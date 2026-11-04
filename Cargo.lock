@@ -4655,7 +4655,9 @@ dependencies = [
 name = "solar-compiler"
 version = "0.3.1"
 dependencies = [
+ "alloy-consensus",
  "alloy-primitives",
+ "evm2",
  "idna_adapter",
  "serde_json",
  "snapbox",
