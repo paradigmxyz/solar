@@ -4634,7 +4634,6 @@ dependencies = [
  "either",
  "libloading",
  "memchr",
- "serde_json",
  "smallvec",
  "snapbox",
  "solar-ast",
@@ -4671,7 +4670,9 @@ dependencies = [
  "solar-macros",
  "solar-mir-interpreter",
  "solar-parse",
+ "solar-pass-plugin",
  "solar-pass-plugin-example",
+ "solar-pass-plugin-fixture",
  "solar-sema",
  "solar-tester",
  "tempfile",
@@ -4881,16 +4882,18 @@ dependencies = [
 [[package]]
 name = "solar-pass-plugin"
 version = "0.3.1"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "solar-pass-plugin-example"
 version = "0.3.1"
 dependencies = [
- "serde_json",
+ "solar-pass-plugin",
+]
+
+[[package]]
+name = "solar-pass-plugin-fixture"
+version = "0.3.1"
+dependencies = [
  "solar-pass-plugin",
 ]
 
