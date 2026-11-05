@@ -4928,6 +4928,7 @@ dependencies = [
  "solar-interface",
  "solar-macros",
  "solar-parse",
+ "solar-pass-plugin",
  "strum",
  "thread_local",
  "tracing",
