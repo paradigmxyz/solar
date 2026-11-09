@@ -4884,6 +4884,7 @@ dependencies = [
 name = "solar-pass-plugin"
 version = "0.3.1"
 dependencies = [
+ "alloy-primitives",
  "libloading",
 ]
 
