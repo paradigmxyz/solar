@@ -24,7 +24,9 @@ namespace SolarTV.Milestone.W1
 
 open SolarTV.Assembly
 
-/-- The opcode of a stack operation, or `none` for one with no single-byte opcode. -/
+/-- The opcode of a stack operation, or `none` for one with no single-byte opcode: `dup` and
+`swap` past the sixteenth word and `exchange` take an immediate, and the exporter writes none
+of them. -/
 def stackItem : EVM.Op → Option Item
   | .add => some (.op 0x01) | .mul => some (.op 0x02) | .sub => some (.op 0x03)
   | .div => some (.op 0x04) | .sdiv => some (.op 0x05) | .mod => some (.op 0x06)
@@ -44,15 +46,15 @@ def stackItem : EVM.Op → Option Item
   | .swap index => if index.val < 16 then some (.op (0x90 + index.val)) else none
   | .exchange _ _ => none
 
-/-- The opcode of a memory instruction, or `none` for one with no single-byte opcode. -/
+/-- The opcode of a memory instruction, or `none` for a copy or hash, which the program runs
+as effects. -/
 def memoryItem : EVM.Memory.Op → Option Item
   | .stack op => stackItem op
   | .load => some (.op 0x51)
   | .store => some (.op 0x52)
   | .storeByte => some (.op 0x53)
   | .size => some (.op 0x59)
-  | .copy => some (.op 0x5e)
-  | .hash => some (.op 0x20)
+  | .copy | .hash => none
 
 /-- The opcode of an effect with its arity, or `none` for one that is no opcode. -/
 def effectItem : Machine.Effect → Nat → Option Item
@@ -79,9 +81,9 @@ def effectItem : Machine.Effect → Nat → Option Item
   | .call .callcode, 7 => some (.op 0xf2)
   | .call .delegatecall, 6 => some (.op 0xf4)
   | .call .staticcall, 6 => some (.op 0xfa)
-  -- NOTE: the runtime code's placeholder, a PUSH32 of zeros that the manifest lists, which the
-  -- deployment code fills with the immutable.
-  | .immutable _, 0 => some (.push 0)
+  -- NOTE: the runtime code's placeholder, a PUSH<bytes> of zeros that the manifest lists, which
+  -- the deployment code links with the immutable (`SolarTV.Assembly.link`).
+  | .immutable id bytes .word, 0 => some (.immutable id bytes)
   | .codecopy, 3 => some (.op 0x39)
   | .create, 3 => some (.op 0xf0)
   | .create2, 4 => some (.op 0xf5)

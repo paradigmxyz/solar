@@ -129,6 +129,16 @@ theorem caller_le_mask (o : Oracle) :
   rw [BitVec.lt_def, BitVec.toNat_setWidth, hm, Nat.mod_eq_of_lt (by omega)]
   omega
 
+/-- An address immutable's `PUSH20` placeholder pushes 20 bytes, which fit. -/
+theorem immutable20_le_mask (o : Oracle) (id : Nat) :
+    ¬ (1461501637330902918203684832716283019655932542975 : Word) < immutableWord o id 20 := by
+  have hm : (1461501637330902918203684832716283019655932542975 : Word).toNat = 2 ^ 160 - 1 := rfl
+  have h := immutableWord_toNat o id 20 (by decide) (by decide)
+  have lt := Nat.mod_lt (immutableValue o id).toNat (by decide : 0 < 256 ^ 20)
+  rw [BitVec.lt_def, hm, h]
+  have : (256 : Nat) ^ 20 = 2 ^ 160 := by decide
+  omega
+
 /-- A width test as solar spells it, by shifting out the address bits, as the mask test. -/
 theorem shr160_eq_zero (x : Word) :
     (Evm.shr 160 x = 0) = ¬ (1461501637330902918203684832716283019655932542975 : Word) < x := by
@@ -253,8 +263,9 @@ variable (o : Oracle) (call : Call) (s : State)
       let memory := s.memory.expand offset.toNat size.toNat
       some (some (o.keccak (memory.read offset.toNat size.toNat)), { s with memory }) := rfl
 
-@[defeq] theorem apply_immutable (id : Nat) : Effect.apply o call (.immutable id) [] s =
-    some (some (o.env "immutable" [] [BitVec.ofNat 256 id]), s) := rfl
+@[defeq] theorem apply_immutable (id bytes : Nat) (read : ImmutableRead) :
+    Effect.apply o call (.immutable id bytes read) [] s =
+      some (some (read.apply (immutableWord o id bytes)), s) := rfl
 @[defeq] theorem apply_codecopy (dest offset size : Word) :
     Effect.apply o call .codecopy [dest, offset, size] s =
       let memory := s.memory.write dest.toNat size.toNat (fun i => codeByte o (offset.toNat + i))
@@ -803,7 +814,7 @@ macro "sym_eval" : tactic => `(tactic|
     apply_mstore, apply_mstore8, apply_msize, apply_sload, apply_sstore, apply_tload,
     apply_tstore, apply_calldatasize, apply_callvalue, apply_caller, apply_address,
     apply_returndatasize, apply_keccak256, apply_log0, apply_log1, apply_log2, apply_log3,
-    apply_log4, logged, apply_gas, apply_immutable, apply_codecopy, apply_create,
+    apply_log4, logged, apply_gas, apply_immutable, ImmutableRead.apply, apply_codecopy, apply_create,
     apply_create2, created, apply_env, apply_calldatacopy, apply_mcopy,
     apply_returndatacopy, apply_call, apply_callcode, apply_delegatecall,
     apply_staticcall, called, returndataSize, BitVec.reduceToNat,
@@ -822,7 +833,7 @@ macro "sym_cond" : tactic => `(tactic|
     cond_ne, cond_eq, cond_sub, cond_lt, cond_gt, cond_iszero, cond_or,
     cond_zero_lt, cond_zero_gt, cond_zero_eq, cond_zero_ne, cond_zero_iszero,
     wordAddComm, wordMulComm, wordAndComm, wordOrComm, wordXorComm, and_mask,
-    mask_and, caller_le_mask, shr160_eq_zero, zero_eq_shr160, and_self, and_true, true_and, and_false, false_and,
+    mask_and, caller_le_mask, immutable20_le_mask, shr160_eq_zero, zero_eq_shr160, and_self, and_true, true_and, and_false, false_and,
     ite_true, ite_false,
     not_false_eq_true, not_true_eq_false, Classical.not_not, ↓reduceIte, Nat.reduceGT, Nat.reduceLT,
     Nat.reduceEqDiff, Nat.reduceLeDiff, Nat.reduceAdd, Nat.reduceSub, Nat.lt_irrefl,
