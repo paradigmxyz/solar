@@ -41,15 +41,15 @@ theorem verify_counter_certified_back (o : Oracle) :
   ((((((((((((evm11_certified_back o).trans (evm10_certified_back o)).trans (evm9_certified_back o)).trans (evm8_certified_back o)).trans (evm7_certified_back o)).trans (evm6_certified_back o)).trans (evm5_certified_back o)).trans (evm4_certified_back o)).trans (evm3_certified_back o)).trans (evm2_certified_back o)).trans (evm1_certified_back o)).trans (sched_certified_back o)).trans (mir1_certified_back o)
 
 /-- info: 'SolarTV.Milestone.VerifyCounter.verify_counter_mir_to_evmir' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms verify_counter_mir_to_evmir
 
 /-- info: 'SolarTV.Milestone.VerifyCounter.verify_counter_certified' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms verify_counter_certified
 
 /-- info: 'SolarTV.Milestone.VerifyCounter.verify_counter_certified_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
+#guard_msgs (whitespace := lax) in
 #print axioms verify_counter_certified_back
 
 end SolarTV.Milestone.VerifyCounter
