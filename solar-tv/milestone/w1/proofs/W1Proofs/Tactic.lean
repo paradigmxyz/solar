@@ -820,9 +820,9 @@ macro "sym_omega" : tactic => `(tactic| (
     omega)))
 
 /-- Two words equal under the cases: with a word combined with itself or added to zero as the
-word it leaves, as numbers, with low masks as remainders and right shifts as quotients, by
-`omega`; else equal up to the order of the operands of AND, OR, XOR and ADD, as the stack
-scheduler commutes them (`ac_rfl`). -/
+word it leaves, as numbers, with low masks as remainders, right shifts as quotients and sums
+under a mask as sums modulo the word size, by `omega`; else equal up to the order of the
+operands of AND, OR, XOR and ADD, as the stack scheduler commutes them (`ac_rfl`). -/
 macro "sym_word" : tactic => `(tactic| (
   (try simp only [Evm.and, Evm.or, Evm.xor, Evm.add, Evm.sub, BitVec.xor_self, BitVec.and_self,
     BitVec.or_self, BitVec.zero_add, BitVec.add_zero] at *)
@@ -832,7 +832,7 @@ macro "sym_word" : tactic => `(tactic| (
   all_goals first
     | (apply BitVec.eq_of_toNat_eq
        (try simp -implicitDefEqProofs only [bitvec_to_nat] at *)
-       (try simp only [BitVec.toNat_and, toNat_shr, toNat_shl, BitVec.toNat_ofNat, Nat.reducePow,
+       (try simp only [BitVec.toNat_and, BitVec.toNat_add, toNat_shr, toNat_shl, BitVec.toNat_ofNat, Nat.reducePow,
          Nat.reduceMod, natMask] at *)
        omega)
     | ac_rfl))
