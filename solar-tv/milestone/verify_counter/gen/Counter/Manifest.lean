@@ -10,7 +10,7 @@ namespace SolarTV.Export.Counter.Manifest
 def sources : List (String × String) :=
   [("solar-tv/milestone/verify_counter/verify_counter.sol", "f1c87a334b8db31fc8f80541febeaf8617318d20b685634f44e26c74146ad326")]
 
-def compiler : String := "0.8.38+commit.c3deb7bf.solar.0.3.0-dev"
+def compiler : String := "0.8.38+commit.ebdc3376.solar.0.3.0-dev"
 
 def arguments : List String :=
   ["solar-tv/milestone/verify_counter/verify_counter.sol",

@@ -118,7 +118,6 @@ def write_cut_points(args, manifest, stages, ns, opens, label, every_doc):
     gm, pm, out = args.gen_module, args.proof_module, args.proof_dir
     contract = manifest["contract"]
     (out / "Runs").mkdir(parents=True, exist_ok=True)
-    opens = opens + " SolarTV.CutPoint (seg SegRel)"
     pairs = list(itertools.pairwise(stages))
     first, last = stages[0], stages[-1]
     for a, b in pairs:
@@ -157,6 +156,7 @@ def write_cut_points(args, manifest, stages, ns, opens, label, every_doc):
                 ns,
                 opens,
             )
+            + "open SolarTV.CutPoint (seg SegRel)\n\n"
             + body
             + "".join(
                 f"/-- info: '{ns}.{n}' depends on axioms within {AXIOMS} -/\n"
