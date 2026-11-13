@@ -933,6 +933,35 @@ elab "sym_absurd" : tactic => withMainContext do
         return
   throwError "sym_absurd: no two hypotheses contradict each other"
 
+open Lean Meta Elab Tactic in
+/-- Orients the equations among the hypotheses as `split_cond` orients a positive case, so
+that `simp_all` rewrites with them towards an end: an equation whose left side occurs in its
+right side, or whose left side is closed and right side open, turns round, and a doubly
+negated equation becomes the equation. `split_cond` leaves the case that a negated equation
+fails as `¬¬(a = b)`; `simp_all` reads it as `a = b`, and for a word equal to its masked
+self (`x = x &&& 255`, as `masks` tests a narrow argument) rewrote `x` into its mask
+without end, so that an edited stage ran out of recursion depth rather than reporting the
+mismatch. -/
+elab "sym_orient" : tactic => withMainContext do
+  let mut goal ← getMainGoal
+  for decl in ← getLCtx do
+    if decl.isImplementationDetail then continue
+    let ty := (← instantiateMVars decl.type).consumeMData
+    let (eq, proof) ← match ty.not? >>= fun p => p.consumeMData.not? with
+      -- byContradiction h : p, for h : ¬¬p
+      | some p => pure (p.consumeMData, mkApp2 (mkConst ``Classical.byContradiction) p decl.toExpr)
+      | none => pure (ty, decl.toExpr)
+    let some (_, a, b) := eq.eq? | continue
+    let closed (e : Expr) : Bool := !e.hasFVar && !e.hasMVar
+    let flip := (a != b && a.occurs b) || (closed a && !closed b)
+    if !flip && eq == ty then continue
+    -- h : a = b as h : b = a
+    let (ty', proof') ← if flip then
+        goal.withContext do pure (← mkEq b a, ← mkEqSymm proof)
+      else pure (eq, proof)
+    goal := (← goal.replace decl.fvarId proof' (some ty')).mvarId
+  replaceMainGoal [goal]
+
 /-- A path whose cases contradict each other once the operands of additions, products and
 bitwise operations are in one order: the stack scheduler commutes them, so the two programs'
 tests of one word can differ in that order alone (`mul a b` against `mul b a`). -/
@@ -941,7 +970,7 @@ macro "sym_comm_contra" : tactic => `(tactic| (
     BitVec.and_comm, BitVec.or_comm, BitVec.xor_comm] at *)
   first
     | sym_absurd
-    | (simp_all; done)))
+    | (sym_orient; simp_all; done)))
 
 open Lean Meta Simp in
 /-- The operands of a commutative word operation `op` in one order, the structural order of
