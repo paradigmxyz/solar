@@ -26,6 +26,11 @@ slow-timeout = { period = "2h" }
 filter = 'package(solar-prove-analyses)'
 success-output = "final"
 
+# The verifier's solver tests print why they skip when z3 is missing; show it on a pass.
+[[profile.default.overrides]]
+filter = 'package(solar-verify)'
+success-output = "final"
+
 [profile.ci]
 fail-fast = false
 status-level = "all"
