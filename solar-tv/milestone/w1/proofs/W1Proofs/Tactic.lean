@@ -887,8 +887,7 @@ macro "sym_eval" : tactic => `(tactic|
     apply_staticcall, called, returndataSize, BitVec.reduceToNat,
     List.map, List.take, List.drop, List.set, List.length, List.find?, Nat.reduceBEq,
     Except.map, Option.map,
-    Option.isSome, Nat.reduceAdd, Nat.reduceSub, Nat.reduceMul, evmNotLit,
-    finValue])
+    Option.isSome, Nat.reduceAdd, Nat.reduceSub, Nat.reduceMul, evmNotLit, finValue])
 
 set_option hygiene false in
 /-- Branch conditions as propositions, decided by the cases split so far. -/
