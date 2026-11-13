@@ -835,7 +835,7 @@ macro "sym_word" : tactic => `(tactic| (
        (try simp only [BitVec.toNat_and, BitVec.toNat_add, toNat_shr, toNat_shl, BitVec.toNat_ofNat, Nat.reducePow,
          Nat.reduceMod, natMask] at *)
        omega)
-    | ac_rfl))
+    | with_reducible ac_rfl))
 
 open Lean Meta Elab Tactic in
 /-- A proof that two ends are equal where they differ only in words: a parallel walk of both
