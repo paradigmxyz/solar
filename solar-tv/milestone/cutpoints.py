@@ -486,7 +486,9 @@ def parse_mir(text):
     of params and blocks by number, a block (phis, insts, term) with phis
     [(dst, [(pred, operand)])]."""
     body = text[text.index("functions := [") + len("functions := [") :]
-    parts = re.split(r"^\s*-- @(\S+)\s*$", body, flags=re.MULTILINE)
+    # A function the runtime does not reach keeps its place, with no blocks, so that positions
+    # stay the compiler's function numbers that configurations name.
+    parts = re.split(r"^\s*-- @([^\s:]+)(?::.*)?$", body, flags=re.MULTILINE)
     funcs = []
     for i in range(1, len(parts), 2):
         chunk = parts[i + 1]

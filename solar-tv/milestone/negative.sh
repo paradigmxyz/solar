@@ -154,7 +154,7 @@ EOF
 # on longer bytecode, the kernel rejects its proof.
 walk_false='(Tactic .decide. proved that the proposition walk bytecode offset 0 items = some stream is false|'
 walk_false+='\(kernel\) application type mismatch id \(Eq.refl true\) argument has type true = true but function has type decide \(walk bytecode offset 0 items = some stream\) = true)'
-mismatch='sym_exec: the runs end in different results on this path'
+mismatch='sym_exec: the runs end in different results on this path|sym_seg: the segments end differently on this path'
 
 edit bytecode-control "$gen/Bytecode.lean" <<<'pass'
 check bytecode-control Bytecode "$proofs/Assembly.lean" pass
