@@ -49,17 +49,6 @@ theorem rel_mem {α β : Type} {rels : List (α → β → Prop)} {Q : α → β
     (mem : Q ∈ rels) (h : Q y y') : ∃ Q ∈ rels, Q y y' := ⟨Q, mem, h⟩
 
 open Lean Meta Simp in
-/-- A stack position, a numeral of `Fin n`, as the number it is: a segment starts from a stack of
-variables, so a `dup` or `swap` reads it at that number. -/
-dsimproc_decl finValLit (Fin.val _) := fun e => do
-  let_expr Fin.val n a := e | return .continue
-  let some n ← Nat.fromExpr? n | return .continue
-  let_expr OfNat.ofNat _ lit _ := a | return .continue
-  let some k := lit.rawNatLit? | return .continue
-  if n == 0 then return .continue
-  return .done (toExpr (k % n))
-
-open Lean Meta Simp in
 /-- `||` and `&&` of a literal, as a cut test of a known block leaves them. -/
 dsimproc_decl boolLit (_ || _) := fun e => do
   let_expr or a b := e | return .continue
