@@ -972,18 +972,6 @@ dsimproc_decl evmNotLit (Evm.not _) := fun e => do
   let some n := lit.rawNatLit? | return .continue
   return .done (← mkNumeral ty (~~~(BitVec.ofNat 256 n)).toNat)
 
-open Lean Meta Simp in
-/-- The value of a `Fin` literal as a number, such as the depth of a `dup` or `swap`, whose
-`Fin 256` index the stack reads as `stack[index.val]?`. -/
-dsimproc_decl finValLit (Fin.val _) := fun e => do
-  let_expr Fin.val _ a := e | return .continue
-  let_expr OfNat.ofNat ty lit _ := a | return .continue
-  let_expr Fin k := ty | return .continue
-  let some n := lit.rawNatLit? | return .continue
-  let some k ← Nat.fromExpr? k | return .continue
-  if k = 0 then return .continue
-  return .done (← mkNumeral (mkConst ``Nat) (n % k))
-
 /-- The definitional evaluation of both layers. -/
 macro "sym_eval" : tactic => `(tactic|
   dsimp only [iterate_mk, iterate_zero, listLookup, listLength, moduleEntry, functionParams,
