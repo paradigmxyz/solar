@@ -39,8 +39,9 @@
 #   word, the bytecode's first placeholder linked before the walk (a byte not zero), and the
 #   manifest listing that placeholder a byte later;
 # - last MIR stage, against the scheduled EVM IR: the values of its first return of several
-#   words in reverse order, and the first further result a call binds left unbound, when
-#   present.
+#   words in reverse order, the first further result a call binds left unbound, and the
+#   first call that publishes its further results to its callee's return buffer left
+#   unpublished, when present.
 #
 # LEAN_MEMORY caps each Lean process (MB, default 3000).
 set -euo pipefail
@@ -517,6 +518,15 @@ import re
 m = re.search(r"(\.call \S+(?: \S+)? \d+ \[[^\[\]]*\] \[[^\[\]]*)some \d+", s)
 if not m: sys.exit(3)
 s = s[:m.end(1)] + "none" + s[m.end():]
+EOF
+
+# The first call that publishes its further results to its callee's return buffer left
+# unpublished: a later read through the buffer's pointer at 0x20 reads other words.
+try "$last_mir-unpublished-results" "$gen/$last_mir.lean" "$last_mir" "$proofs/Runs/Sched.lean" "$mismatch" <<'EOF'
+import re
+m = re.search(r"(\.call \S+(?: \S+)? \d+ \[[^\[\]]*\] \[[^\[\]]*\]) \(some \d+\)", s)
+if not m: sys.exit(3)
+s = s[:m.end(1)] + s[m.end():]
 EOF
 fi
 
