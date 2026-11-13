@@ -386,7 +386,7 @@ def evm_pair(a, b, cuts, fuel_a, fuel_b, heartbeats):
     ]
     for ia, ib, h in cuts:
         ws = words(h)
-        binder = f"∃ ({' '.join(ws)} : Word) (s : State), " if ws else "∃ s : State, "
+        binder = f"∃ ({' '.join(ws)} : EvmRules.Word) (s : State), " if ws else "∃ s : State, "
         rels.append(
             f"fun x x' => {binder}x = ({ia}, {stack_term(ws)}, s) ∧ "
             f"x' = ({ib}, {stack_term(ws)}, s)"
@@ -408,7 +408,7 @@ def evm_pair(a, b, cuts, fuel_a, fuel_b, heartbeats):
     mks = []
     for n, (ia, ib, h) in enumerate(cuts, start=1):
         ws = words(h)
-        wb = f"{{{' '.join(ws)} : Word}} " if ws else ""
+        wb = f"{{{' '.join(ws)} : EvmRules.Word}} " if ws else ""
         name = f"{p}_mk{n}"
         mks.append(name)
         out.append(
@@ -430,7 +430,7 @@ def evm_pair(a, b, cuts, fuel_a, fuel_b, heartbeats):
         binders = ""
         ws = [v for v in vars_ if v != "s"]
         if ws:
-            binders += f" ({' '.join(ws)} : Word)"
+            binders += f" ({' '.join(ws)} : EvmRules.Word)"
         if "s" in vars_:
             binders += " (s : State)"
         out.append(
@@ -657,7 +657,7 @@ def phi_input(func, h, pred, dst):
 
 
 def word_lit(op):
-    return f"({op.split()[1]} : Word)"
+    return f"({op.split()[1]} : EvmRules.Word)"
 
 
 # --- Lean ------------------------------------------------------------------------------------
@@ -963,7 +963,7 @@ def mir_evm_rels(pass_name, funcs, sched_blocks, schedule, cuts):
             rels.append(
                 {
                     "src_vars": [("env", "MIR.Lowered.Env"), ("s", "State")],
-                    "tgt_vars": [(j, "Word") for j in junk],
+                    "tgt_vars": [(j, "EvmRules.Word") for j in junk],
                     "src": f"([], MIR.Lowered.Pos.enter {f} {pa} {h}, env, s)",
                     "tgt": f"({e}, [{', '.join(words)}], s)",
                     "conds": [],
@@ -984,7 +984,7 @@ def mir_evm_rels(pass_name, funcs, sched_blocks, schedule, cuts):
 def evm_evm_rels(cuts):
     rels = []
     for ia, ib, h in cuts:
-        ws = [(f"w{i}", "Word") for i in range(h)]
+        ws = [(f"w{i}", "EvmRules.Word") for i in range(h)]
         st = "[" + ", ".join(w for w, _ in ws) + "]"
         rels.append(
             {

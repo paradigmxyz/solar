@@ -9,7 +9,9 @@ import verify_counter.gen.Counter.Evm10
 
 namespace SolarTV.Milestone.VerifyCounter
 
-open Machine SolarTV.Export.Counter SolarTV.Milestone.W1 SolarTV.CutPoint (seg SegRel)
+open Machine SolarTV.Export.Counter SolarTV.Milestone.W1
+
+open SolarTV.CutPoint (seg SegRel)
 
 def evm11_cutA : Nat × EVM.Stack × State → Bool := fun x => x.1 == 7
 
@@ -24,9 +26,9 @@ theorem evm11_cutB_mk (b : Nat) (st : EVM.Stack) (s : State) :
 /-- The relations at the first configurations and at each pair of cut points, from what the compiler kept across the pass. -/
 def evm11_rels (call : Call) : List (Nat × EVM.Stack × State → Nat × EVM.Stack × State → Prop) :=
   [fun x x' => x = (0, [], State.initial call) ∧ x' = (0, [], State.initial call),
-   fun x x' => ∃ (w0 w1 w2 w3 w4 w5 : Word) (s : State), x = (7, [w0, w1, w2, w3, w4, w5], s) ∧ x' = (8, [w0, w1, w2, w3, w4, w5], s)]
+   fun x x' => ∃ (w0 w1 w2 w3 w4 w5 : EvmRules.Word) (s : State), x = (7, [w0, w1, w2, w3, w4, w5], s) ∧ x' = (8, [w0, w1, w2, w3, w4, w5], s)]
 
-theorem evm11_mk1 {call : Call} {w0 w1 w2 w3 w4 w5 : Word} {s : State} {y : Nat × EVM.Stack × State}
+theorem evm11_mk1 {call : Call} {w0 w1 w2 w3 w4 w5 : EvmRules.Word} {s : State} {y : Nat × EVM.Stack × State}
     (h : y = (8, [w0, w1, w2, w3, w4, w5], s)) :
     ∃ Q ∈ evm11_rels call, Q (7, [w0, w1, w2, w3, w4, w5], s) y := 
   rel_mem (List.Mem.tail _ (List.Mem.head _)) ⟨w0, w1, w2, w3, w4, w5, s, rfl, h⟩
@@ -40,7 +42,7 @@ theorem evm11_seg0 (o : Oracle) (call : Call)  :
   sym_seg [evm11_cutA_mk, evm11_cutB_mk] [evm11_mk1]
 
 set_option maxHeartbeats 2000000 in
-theorem evm11_seg1 (o : Oracle) (call : Call) (w0 w1 w2 w3 w4 w5 : Word) (s : State) :
+theorem evm11_seg1 (o : Oracle) (call : Call) (w0 w1 w2 w3 w4 w5 : EvmRules.Word) (s : State) :
     ∃ k k', SegRel Agree (fun y y' => ∃ Q ∈ evm11_rels call, Q y y')
       (seg (EVM.Program.block o call evm10) evm11_cutA k (7, [w0, w1, w2, w3, w4, w5], s))
       (seg (EVM.Program.block o call evm11) evm11_cutB k' (8, [w0, w1, w2, w3, w4, w5], s)) := by

@@ -9,7 +9,9 @@ import verify_counter.gen.Counter.Stage0
 
 namespace SolarTV.Milestone.VerifyCounter
 
-open Machine SolarTV.Export.Counter SolarTV.Milestone.W1 SolarTV.CutPoint (seg SegRel)
+open Machine SolarTV.Export.Counter SolarTV.Milestone.W1
+
+open SolarTV.CutPoint (seg SegRel)
 
 def mir1_cutA : MIR.Lowered.Frame → Bool := fun x =>
   match x.2.1 with
@@ -36,31 +38,31 @@ theorem mir1_cutB_resume (rs : List MIR.Lowered.Return) (f b : Nat) (is : List M
 /-- The relations at the first configurations and at each pair of cut points, from what the compiler kept across the pass. -/
 def mir1_rels (call : Call) : List (MIR.Lowered.Frame → MIR.Lowered.Frame → Prop) :=
   [fun x x' => x = ([], .enter stage0.entry 0 0, fun _ => 0, MIR.Lowered.Module.startState stage0 (State.initial call)) ∧ x' = ([], .enter mir1.entry 0 0, fun _ => 0, MIR.Lowered.Module.startState mir1 (State.initial call)),
-   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env), x = ([], MIR.Lowered.Pos.enter 4 7 1, env, s) ∧ x' = ([], MIR.Lowered.Pos.enter 4 23 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ (0 : Word) = (0 : Word) ∧ env' 2 = env 2 ∧ (0 : Word) = (0 : Word),
-   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env), x = ([], MIR.Lowered.Pos.enter 4 7 1, env, s) ∧ x' = ([], MIR.Lowered.Pos.enter 4 25 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ env' 20 = (0 : Word) ∧ env' 43 = env 2 ∧ (1 : Word) = (0 : Word),
-   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env), x = ([], MIR.Lowered.Pos.enter 4 10 1, env, s) ∧ x' = ([], MIR.Lowered.Pos.enter 4 23 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ (0 : Word) = env 20 ∧ env' 2 = env 43 ∧ (0 : Word) = (1 : Word),
-   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env), x = ([], MIR.Lowered.Pos.enter 4 10 1, env, s) ∧ x' = ([], MIR.Lowered.Pos.enter 4 25 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ env' 20 = env 20 ∧ env' 43 = env 43 ∧ (1 : Word) = (1 : Word)]
+   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env), x = ([], MIR.Lowered.Pos.enter 4 7 1, env, s) ∧ x' = ([], MIR.Lowered.Pos.enter 4 23 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ (0 : EvmRules.Word) = (0 : EvmRules.Word) ∧ env' 2 = env 2 ∧ (0 : EvmRules.Word) = (0 : EvmRules.Word),
+   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env), x = ([], MIR.Lowered.Pos.enter 4 7 1, env, s) ∧ x' = ([], MIR.Lowered.Pos.enter 4 25 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ env' 20 = (0 : EvmRules.Word) ∧ env' 43 = env 2 ∧ (1 : EvmRules.Word) = (0 : EvmRules.Word),
+   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env), x = ([], MIR.Lowered.Pos.enter 4 10 1, env, s) ∧ x' = ([], MIR.Lowered.Pos.enter 4 23 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ (0 : EvmRules.Word) = env 20 ∧ env' 2 = env 43 ∧ (0 : EvmRules.Word) = (1 : EvmRules.Word),
+   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env), x = ([], MIR.Lowered.Pos.enter 4 10 1, env, s) ∧ x' = ([], MIR.Lowered.Pos.enter 4 25 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ env' 20 = env 20 ∧ env' 43 = env 43 ∧ (1 : EvmRules.Word) = (1 : EvmRules.Word)]
 
 theorem mir1_mk1 {call : Call} {env : MIR.Lowered.Env} {s : State} {y : MIR.Lowered.Frame}
-    (h : ∃ (env' : MIR.Lowered.Env), y = ([], MIR.Lowered.Pos.enter 4 23 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ (0 : Word) = (0 : Word) ∧ env' 2 = env 2 ∧ (0 : Word) = (0 : Word)) :
+    (h : ∃ (env' : MIR.Lowered.Env), y = ([], MIR.Lowered.Pos.enter 4 23 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ (0 : EvmRules.Word) = (0 : EvmRules.Word) ∧ env' 2 = env 2 ∧ (0 : EvmRules.Word) = (0 : EvmRules.Word)) :
     ∃ Q ∈ mir1_rels call, Q ([], MIR.Lowered.Pos.enter 4 7 1, env, s) y := by
   obtain ⟨env', h0, h1, h2, h3, h4, h5⟩ := h
   exact rel_mem (List.Mem.tail _ (List.Mem.head _)) ⟨env, s, env', rfl, h0, h1, h2, h3, h4, h5⟩
 
 theorem mir1_mk2 {call : Call} {env : MIR.Lowered.Env} {s : State} {y : MIR.Lowered.Frame}
-    (h : ∃ (env' : MIR.Lowered.Env), y = ([], MIR.Lowered.Pos.enter 4 25 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ env' 20 = (0 : Word) ∧ env' 43 = env 2 ∧ (1 : Word) = (0 : Word)) :
+    (h : ∃ (env' : MIR.Lowered.Env), y = ([], MIR.Lowered.Pos.enter 4 25 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ env' 20 = (0 : EvmRules.Word) ∧ env' 43 = env 2 ∧ (1 : EvmRules.Word) = (0 : EvmRules.Word)) :
     ∃ Q ∈ mir1_rels call, Q ([], MIR.Lowered.Pos.enter 4 7 1, env, s) y := by
   obtain ⟨env', h0, h1, h2, h3, h4, h5⟩ := h
   exact rel_mem (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))) ⟨env, s, env', rfl, h0, h1, h2, h3, h4, h5⟩
 
 theorem mir1_mk3 {call : Call} {env : MIR.Lowered.Env} {s : State} {y : MIR.Lowered.Frame}
-    (h : ∃ (env' : MIR.Lowered.Env), y = ([], MIR.Lowered.Pos.enter 4 23 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ (0 : Word) = env 20 ∧ env' 2 = env 43 ∧ (0 : Word) = (1 : Word)) :
+    (h : ∃ (env' : MIR.Lowered.Env), y = ([], MIR.Lowered.Pos.enter 4 23 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ (0 : EvmRules.Word) = env 20 ∧ env' 2 = env 43 ∧ (0 : EvmRules.Word) = (1 : EvmRules.Word)) :
     ∃ Q ∈ mir1_rels call, Q ([], MIR.Lowered.Pos.enter 4 10 1, env, s) y := by
   obtain ⟨env', h0, h1, h2, h3, h4, h5⟩ := h
   exact rel_mem (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))) ⟨env, s, env', rfl, h0, h1, h2, h3, h4, h5⟩
 
 theorem mir1_mk4 {call : Call} {env : MIR.Lowered.Env} {s : State} {y : MIR.Lowered.Frame}
-    (h : ∃ (env' : MIR.Lowered.Env), y = ([], MIR.Lowered.Pos.enter 4 25 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ env' 20 = env 20 ∧ env' 43 = env 43 ∧ (1 : Word) = (1 : Word)) :
+    (h : ∃ (env' : MIR.Lowered.Env), y = ([], MIR.Lowered.Pos.enter 4 25 1, env', s) ∧ env' 30 = env 30 ∧ env' 62 = env 62 ∧ env' 20 = env 20 ∧ env' 43 = env 43 ∧ (1 : EvmRules.Word) = (1 : EvmRules.Word)) :
     ∃ Q ∈ mir1_rels call, Q ([], MIR.Lowered.Pos.enter 4 10 1, env, s) y := by
   obtain ⟨env', h0, h1, h2, h3, h4, h5⟩ := h
   exact rel_mem (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))) ⟨env, s, env', rfl, h0, h1, h2, h3, h4, h5⟩
@@ -74,7 +76,7 @@ theorem mir1_seg0 (o : Oracle) (call : Call)  :
   sym_seg [mir1_cutA_enter, mir1_cutA_resume, mir1_cutB_enter, mir1_cutB_resume] [mir1_mk1, mir1_mk2, mir1_mk3, mir1_mk4]
 
 set_option maxHeartbeats 2000000 in
-theorem mir1_seg1 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env) (h0 : env' 30 = env 30) (h1 : env' 62 = env 62) (h2 : (0 : Word) = (0 : Word)) (h3 : env' 2 = env 2) (h4 : (0 : Word) = (0 : Word)) :
+theorem mir1_seg1 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env) (h0 : env' 30 = env 30) (h1 : env' 62 = env 62) (h2 : (0 : EvmRules.Word) = (0 : EvmRules.Word)) (h3 : env' 2 = env 2) (h4 : (0 : EvmRules.Word) = (0 : EvmRules.Word)) :
     ∃ k k', SegRel Agree (fun y y' => ∃ Q ∈ mir1_rels call, Q y y')
       (seg (MIR.Lowered.moduleBlock o call stage0) mir1_cutA k ([], MIR.Lowered.Pos.enter 4 7 1, env, s))
       (seg (MIR.Lowered.moduleBlock o call mir1) mir1_cutB k' ([], MIR.Lowered.Pos.enter 4 23 1, env', s)) := by
@@ -82,7 +84,7 @@ theorem mir1_seg1 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State)
   sym_seg [mir1_cutA_enter, mir1_cutA_resume, mir1_cutB_enter, mir1_cutB_resume] [mir1_mk1, mir1_mk2, mir1_mk3, mir1_mk4]
 
 set_option maxHeartbeats 2000000 in
-theorem mir1_seg2 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env) (h0 : env' 30 = env 30) (h1 : env' 62 = env 62) (h2 : env' 20 = (0 : Word)) (h3 : env' 43 = env 2) (h4 : (1 : Word) = (0 : Word)) :
+theorem mir1_seg2 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env) (h0 : env' 30 = env 30) (h1 : env' 62 = env 62) (h2 : env' 20 = (0 : EvmRules.Word)) (h3 : env' 43 = env 2) (h4 : (1 : EvmRules.Word) = (0 : EvmRules.Word)) :
     ∃ k k', SegRel Agree (fun y y' => ∃ Q ∈ mir1_rels call, Q y y')
       (seg (MIR.Lowered.moduleBlock o call stage0) mir1_cutA k ([], MIR.Lowered.Pos.enter 4 7 1, env, s))
       (seg (MIR.Lowered.moduleBlock o call mir1) mir1_cutB k' ([], MIR.Lowered.Pos.enter 4 25 1, env', s)) := by
@@ -90,7 +92,7 @@ theorem mir1_seg2 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State)
   sym_seg [mir1_cutA_enter, mir1_cutA_resume, mir1_cutB_enter, mir1_cutB_resume] [mir1_mk1, mir1_mk2, mir1_mk3, mir1_mk4]
 
 set_option maxHeartbeats 2000000 in
-theorem mir1_seg3 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env) (h0 : env' 30 = env 30) (h1 : env' 62 = env 62) (h2 : (0 : Word) = env 20) (h3 : env' 2 = env 43) (h4 : (0 : Word) = (1 : Word)) :
+theorem mir1_seg3 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env) (h0 : env' 30 = env 30) (h1 : env' 62 = env 62) (h2 : (0 : EvmRules.Word) = env 20) (h3 : env' 2 = env 43) (h4 : (0 : EvmRules.Word) = (1 : EvmRules.Word)) :
     ∃ k k', SegRel Agree (fun y y' => ∃ Q ∈ mir1_rels call, Q y y')
       (seg (MIR.Lowered.moduleBlock o call stage0) mir1_cutA k ([], MIR.Lowered.Pos.enter 4 10 1, env, s))
       (seg (MIR.Lowered.moduleBlock o call mir1) mir1_cutB k' ([], MIR.Lowered.Pos.enter 4 23 1, env', s)) := by
@@ -98,7 +100,7 @@ theorem mir1_seg3 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State)
   sym_seg [mir1_cutA_enter, mir1_cutA_resume, mir1_cutB_enter, mir1_cutB_resume] [mir1_mk1, mir1_mk2, mir1_mk3, mir1_mk4]
 
 set_option maxHeartbeats 2000000 in
-theorem mir1_seg4 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env) (h0 : env' 30 = env 30) (h1 : env' 62 = env 62) (h2 : env' 20 = env 20) (h3 : env' 43 = env 43) (h4 : (1 : Word) = (1 : Word)) :
+theorem mir1_seg4 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (env' : MIR.Lowered.Env) (h0 : env' 30 = env 30) (h1 : env' 62 = env 62) (h2 : env' 20 = env 20) (h3 : env' 43 = env 43) (h4 : (1 : EvmRules.Word) = (1 : EvmRules.Word)) :
     ∃ k k', SegRel Agree (fun y y' => ∃ Q ∈ mir1_rels call, Q y y')
       (seg (MIR.Lowered.moduleBlock o call stage0) mir1_cutA k ([], MIR.Lowered.Pos.enter 4 10 1, env, s))
       (seg (MIR.Lowered.moduleBlock o call mir1) mir1_cutB k' ([], MIR.Lowered.Pos.enter 4 25 1, env', s)) := by

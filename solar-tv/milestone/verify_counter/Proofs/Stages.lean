@@ -19,7 +19,7 @@ import SolarTV.Composition
 
 namespace SolarTV.Milestone.VerifyCounter
 
-open Machine SolarTV.Export.Counter SolarTV.Milestone.W1 SolarTV.CutPoint (seg SegRel)
+open Machine SolarTV.Export.Counter SolarTV.Milestone.W1
 
 /-- The compilation from the first lowered MIR to the final EVM IR. -/
 def compilation : Compilation :=

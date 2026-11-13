@@ -9,7 +9,9 @@ import verify_counter.gen.Counter.Mir1
 
 namespace SolarTV.Milestone.VerifyCounter
 
-open Machine SolarTV.Export.Counter SolarTV.Milestone.W1 SolarTV.CutPoint (seg SegRel)
+open Machine SolarTV.Export.Counter SolarTV.Milestone.W1
+
+open SolarTV.CutPoint (seg SegRel)
 
 def sched_cutA : MIR.Lowered.Frame → Bool := fun x =>
   match x.2.1 with
@@ -30,17 +32,17 @@ theorem sched_cutB_mk (b : Nat) (st : EVM.Stack) (s : State) :
 /-- The relations at the first configurations and at each pair of cut points, from what the compiler kept across the pass. -/
 def sched_rels (call : Call) : List (MIR.Lowered.Frame → Nat × EVM.Stack × State → Prop) :=
   [fun x x' => x = ([], .enter mir1.entry 0 0, fun _ => 0, MIR.Lowered.Module.startState mir1 (State.initial call)) ∧ x' = (0, [], State.initial call),
-   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (j0 : Word), x = ([], MIR.Lowered.Pos.enter 4 23 1, env, s) ∧ x' = (18, [(0 : Word), (0 : Word), env 30, env 2, env 62, j0], s),
-   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (j0 : Word), x = ([], MIR.Lowered.Pos.enter 4 25 1, env, s) ∧ x' = (18, [(1 : Word), env 20, env 30, env 43, env 62, j0], s)]
+   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (j0 : EvmRules.Word), x = ([], MIR.Lowered.Pos.enter 4 23 1, env, s) ∧ x' = (18, [(0 : EvmRules.Word), (0 : EvmRules.Word), env 30, env 2, env 62, j0], s),
+   fun x x' => ∃ (env : MIR.Lowered.Env) (s : State) (j0 : EvmRules.Word), x = ([], MIR.Lowered.Pos.enter 4 25 1, env, s) ∧ x' = (18, [(1 : EvmRules.Word), env 20, env 30, env 43, env 62, j0], s)]
 
 theorem sched_mk1 {call : Call} {env : MIR.Lowered.Env} {s : State} {y : Nat × EVM.Stack × State}
-    (h : ∃ (j0 : Word), y = (18, [(0 : Word), (0 : Word), env 30, env 2, env 62, j0], s)) :
+    (h : ∃ (j0 : EvmRules.Word), y = (18, [(0 : EvmRules.Word), (0 : EvmRules.Word), env 30, env 2, env 62, j0], s)) :
     ∃ Q ∈ sched_rels call, Q ([], MIR.Lowered.Pos.enter 4 23 1, env, s) y := by
   obtain ⟨j0, h0⟩ := h
   exact rel_mem (List.Mem.tail _ (List.Mem.head _)) ⟨env, s, j0, rfl, h0⟩
 
 theorem sched_mk2 {call : Call} {env : MIR.Lowered.Env} {s : State} {y : Nat × EVM.Stack × State}
-    (h : ∃ (j0 : Word), y = (18, [(1 : Word), env 20, env 30, env 43, env 62, j0], s)) :
+    (h : ∃ (j0 : EvmRules.Word), y = (18, [(1 : EvmRules.Word), env 20, env 30, env 43, env 62, j0], s)) :
     ∃ Q ∈ sched_rels call, Q ([], MIR.Lowered.Pos.enter 4 25 1, env, s) y := by
   obtain ⟨j0, h0⟩ := h
   exact rel_mem (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))) ⟨env, s, j0, rfl, h0⟩
@@ -54,18 +56,18 @@ theorem sched_seg0 (o : Oracle) (call : Call)  :
   sym_seg [sched_cutA_enter, sched_cutA_resume, sched_cutB_mk] [sched_mk1, sched_mk2]
 
 set_option maxHeartbeats 2000000 in
-theorem sched_seg1 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (j0 : Word) :
+theorem sched_seg1 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (j0 : EvmRules.Word) :
     ∃ k k', SegRel Agree (fun y y' => ∃ Q ∈ sched_rels call, Q y y')
       (seg (MIR.Lowered.moduleBlock o call mir1) sched_cutA k ([], MIR.Lowered.Pos.enter 4 23 1, env, s))
-      (seg (EVM.Program.block o call sched) sched_cutB k' (18, [(0 : Word), (0 : Word), env 30, env 2, env 62, j0], s)) := by
+      (seg (EVM.Program.block o call sched) sched_cutB k' (18, [(0 : EvmRules.Word), (0 : EvmRules.Word), env 30, env 2, env 62, j0], s)) := by
   refine ⟨46, 45, ?_⟩
   sym_seg [sched_cutA_enter, sched_cutA_resume, sched_cutB_mk] [sched_mk1, sched_mk2]
 
 set_option maxHeartbeats 2000000 in
-theorem sched_seg2 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (j0 : Word) :
+theorem sched_seg2 (o : Oracle) (call : Call) (env : MIR.Lowered.Env) (s : State) (j0 : EvmRules.Word) :
     ∃ k k', SegRel Agree (fun y y' => ∃ Q ∈ sched_rels call, Q y y')
       (seg (MIR.Lowered.moduleBlock o call mir1) sched_cutA k ([], MIR.Lowered.Pos.enter 4 25 1, env, s))
-      (seg (EVM.Program.block o call sched) sched_cutB k' (18, [(1 : Word), env 20, env 30, env 43, env 62, j0], s)) := by
+      (seg (EVM.Program.block o call sched) sched_cutB k' (18, [(1 : EvmRules.Word), env 20, env 30, env 43, env 62, j0], s)) := by
   refine ⟨46, 45, ?_⟩
   sym_seg [sched_cutA_enter, sched_cutA_resume, sched_cutB_mk] [sched_mk1, sched_mk2]
 
