@@ -181,7 +181,7 @@ trap 'rm -f "$audit"' EXIT
     echo "#check @$final"
     echo "#print axioms $final"
     for module in "${modules[@]}"; do
-        thm="$(sed -n 's/^theorem \([a-z0-9_]*\) .*/\1/p' "milestone/${module//.//}.lean" | head -1)"
+        thm="$(sed -n 's/^theorem \([a-z0-9_]*_\(run\|ends\|certified\)\) .*/\1/p' "milestone/${module//.//}.lean" | head -1)"
         echo "#print axioms SolarTV.Milestone.$cap.$thm"
     done
     echo "#print axioms SolarTV.Milestone.$cap.walk_eq"
