@@ -2639,7 +2639,8 @@ class SpecConnectLoops(unittest.TestCase):
             )
             text = "\n".join(lines)
             self.assertIn(
-                "TreeLoop.contractLoopCheck NS.contract? NS.fuel 7 1 [256] f_tree", text
+                "TreeLoop.contractLoopCheck NS.contract? NS.fuel 7 1 [256] f_tree spec 1",
+                text,
             )
             self.assertIn("kernel_rfl f_loop_eq f_loop? true using u", text)
             self.assertIn("TreeLoop.LoopSpec c NS.fuel 7 [256] f_tree spec :=", text)
@@ -2655,6 +2656,66 @@ class SpecConnectLoops(unittest.TestCase):
         )
         self.assertIn("f_loop_eq", tree)
         self.assertNotIn("f_meets", tree)
+
+    def test_provenance(self):
+        """--loops states the spec of the bundle it names only when that bundle is the core
+        module's contract's export: named alike, of the file the contract was imported from, with
+        that file's SHA-256."""
+        import spec_connect
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "C.sol").write_text("contract C {}\n")
+            sha = hashlib.sha256(b"contract C {}\n").hexdigest()
+            (root / "Core").mkdir()
+            (root / "Core" / "Src.lean").write_text("import Core.Ast\n")
+            (root / "Core" / "Ast.lean").write_text(
+                'namespace X\nnamespace Y\ndef importedSourceName : String := "C.sol"\nend Y\nend X\n'
+            )
+            (root / "Lib" / "gen").mkdir(parents=True)
+            spec = (
+                'def manifest : Manifest :=\n  { source := "C.sol",\n'
+                f'    sourceSha256 := "{sha}",\n    compiler := "" }}\n'
+            )
+            (root / "Lib" / "gen" / "Spec.lean").write_text(spec)
+            self.assertEqual(
+                spec_connect.module_path(root, "gen.Spec"), root / "Lib/gen/Spec.lean"
+            )
+            sources = spec_connect.core_source(root, "Core.Src")
+            self.assertEqual(sources, [("X.Y.importedSourceName", "C.sol")])
+            manifest = spec_connect.manifest_of(spec)
+            ok = spec_connect.provenance_refusal(("C", "C"), manifest, sources, root)
+            self.assertIsNone(ok)
+            for names, man, srcs, word in (
+                (("D", "C"), manifest, sources, "not of the checked contract"),
+                (None, manifest, sources, "names"),
+                (("C", "C"), None, sources, "manifest"),
+                (("C", "C"), manifest, [], "no single importedSourceName"),
+                (("C", "C"), manifest, sources * 2, "no single importedSourceName"),
+                (
+                    ("C", "C"),
+                    manifest,
+                    [("A.importedSourceName", "D.sol")],
+                    "imported from D.sol",
+                ),
+                (("C", "C"), ("C.sol", "0" * 64), sources, "SHA-256"),
+                (
+                    ("C", "C"),
+                    ("E.sol", sha),
+                    [("A.importedSourceName", "E.sol")],
+                    "not in the checkout",
+                ),
+            ):
+                self.assertIn(
+                    word, spec_connect.provenance_refusal(names, man, srcs, root)
+                )
+
+    def test_overloads_refused(self):
+        import spec_connect
+
+        lines = ["fn C.f 1 noerase", "fn C.g 0 noerase", "fn C.f 2 noerase"]
+        self.assertEqual(spec_connect.duplicate_names(lines), ["C.f"])
+        self.assertEqual(spec_connect.lean_string('"C.f\\"x"'), 'C.f"x')
 
 
 class SpecConnectAnyCaller(unittest.TestCase):

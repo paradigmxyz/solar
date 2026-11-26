@@ -30,14 +30,22 @@ With --loops, a function the generic stage does not erase but the loop erasure d
 connected through the loop route instead of `holdsFn_of_tree`. For such a function F it writes
 `F_tree` (the loop erasure's tree), `F_loop_eq` (`kernel_rfl` of `TreeLoop.contractLoopCheck`:
 F's selector dispatches to a function of that many parameters, with those argument widths and word
-returns, whose loop erasure's tree is `F_tree`), `F_meets` (`TreeMeets` of F's exported spec on
+returns, whose loop erasure's tree is `F_tree`, and the bundle is the contract's export with F's spec,
+of F's selector and named for F, at F's index), `F_meets` (`TreeMeets` of F's exported spec on
 `F_tree`) and `F_loop_spec` (`TreeLoop.LoopSpec`, by `TreeLoop.loopSpec_of_check`, Verify/Spec/
 TreeLoopCheck.lean): the source premises of `Verify.LoopSource.Equiv.LeastFuel.eraseLoop_certified`,
 with the export's `Shapes.bundleAllowed` and `Shapes.bundlePost` (at `Shapes.ctxOfCall` and
-`Shapes.idStep`) as `OnTree` of `F_tree`. The loop route is runtime-only, so with --loops a
-constructor that does not deploy refuses only the functions the generic stage erases. A loop
-function with succeeds-if conditions, mapping reads, more than eight parameters or under
+`Shapes.idStep`) as `OnTree` of `F_tree`, and `TreeLoop.ExportedFor` of the bundle. The loop route is
+runtime-only and in the fixed frame (sender 0x2000, value 0, timestamp 1, self 0x1000), so with
+--loops a constructor that does not deploy refuses only the functions the generic stage erases. A
+loop function with succeeds-if conditions, mapping reads, more than eight parameters or under
 --any-caller is refused.
+
+With --loops the bundle must be the export of the core module's contract (`provenance_refusal`):
+the bundle is named for the contract, the export's manifest names the file whose
+`importedSourceName` the core module's imports define, and that file's SHA-256 is the manifest's.
+The module then states `spec_source` (the manifest's source is `importedSourceName`, by `rfl`).
+Function specs that share a name (overloads) are refused, since probe records are keyed by name.
 
 Nothing in the module is trusted: each theorem is checked by the kernel when the module builds,
 and a function whose shape, tree or spec does not check fails the build. A function the generic
@@ -64,6 +72,7 @@ open SolidCore.Refinement SolidCore.Refinement.Generic SolidCore.Solidity
   match {ns}.contract? with
   | .error _ => IO.println "SPEC_CONNECT error the contract does not type check"
   | .ok c =>
+    IO.println s!"SPEC_CONNECT names {{repr ({bundle}).spec.name}} {{repr c.decl.name}}"
     let dep := match TypeCheck.CheckedContract.constructWithContext? {ns}.fuel c (Wide.ctxOf c)
         Source.State.empty SolidCore.Refinement.selfAddress 0 [] with
       | some (Source.CallResult.returned d _) =>
@@ -295,6 +304,112 @@ def loop_refusal(loop, n, spec_slots, args):
     return None
 
 
+def lean_string(text):
+    """The value of a Lean string literal `repr` printed, such as `"Counter"`."""
+    m = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', text.strip())
+    if not m:
+        sys.exit(f"spec_connect: unreadable Lean string: {text[:200]}")
+    return re.sub(r"\\(.)", r"\1", m.group(1))
+
+
+def manifest_of(spec_text):
+    """The (source, sourceSha256) of the exported spec module's `manifest`, or None."""
+    m = re.search(
+        r'def manifest : Manifest :=\s*\{\s*source := "([^"]*)",\s*sourceSha256 := "([0-9a-f]*)"',
+        spec_text,
+    )
+    return (m.group(1), m.group(2)) if m else None
+
+
+def module_path(cwd, module):
+    """The file of a Lean module in the checkout `cwd`: at its path from the root or under one
+    library's source directory (such as Certified/ for `verify_counter.*`); None when there is not
+    exactly one."""
+    root = pathlib.Path(cwd)
+    rel = module.replace(".", "/") + ".lean"
+    if (root / rel).is_file():
+        return root / rel
+    found = [
+        p
+        for p in root.glob(f"*/{rel}")
+        if p.is_file() and ".lake" not in p.relative_to(root).parts
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def core_source(cwd, module):
+    """The `importedSourceName` definitions in the core module's imports within the checkout `cwd`,
+    as (full Lean name, value) pairs: the file the checked contract was imported from."""
+    found, seen, todo = [], set(), [module]
+    root = pathlib.Path(cwd)
+    while todo:
+        mod = todo.pop()
+        if mod in seen:
+            continue
+        seen.add(mod)
+        path = module_path(root, mod)
+        if path is None:
+            continue
+        stack = []
+        for line in path.read_text().splitlines():
+            imp = re.match(r"^import\s+(\S+)\s*$", line)
+            if imp:
+                todo.append(imp.group(1))
+                continue
+            ns = re.match(r"^namespace\s+(\S+)\s*$", line)
+            if ns:
+                stack.append(ns.group(1))
+                continue
+            end = re.match(r"^end\s+(\S+)\s*$", line)
+            if end and stack and stack[-1] == end.group(1):
+                stack.pop()
+                continue
+            d = re.match(r'^def importedSourceName : String := "([^"]*)"\s*$', line)
+            if d:
+                found.append((".".join([*stack, "importedSourceName"]), d.group(1)))
+    return found
+
+
+def provenance_refusal(names, manifest, sources, cwd):
+    """Why the bundle is not the export of the core module's contract, or None: the bundle and the
+    contract are named alike (`names`, the probe's), the export's manifest names the one file the
+    core module's imports say the contract was imported from (`sources`, from `core_source`), and
+    that file's SHA-256 is the manifest's."""
+    import hashlib
+
+    if names is None:
+        return "the probe printed no bundle and contract names"
+    bname, cname = names
+    if bname != cname:
+        return f"the bundle is the export of `{bname}`, not of the checked contract `{cname}`"
+    if manifest is None:
+        return "the exported spec module has no manifest with its source and SHA-256"
+    src, sha = manifest
+    if len(sources) != 1:
+        return (
+            "the core module's imports define no single importedSourceName "
+            f"({len(sources)} found), so the contract's source file is not known"
+        )
+    if sources[0][1] != src:
+        return f"the export is of {src}, but the contract was imported from {sources[0][1]}"
+    path = pathlib.Path(cwd) / src
+    if not path.is_file():
+        return f"the export's source {src} is not in the checkout"
+    got = hashlib.sha256(path.read_bytes()).hexdigest()
+    if got != sha:
+        return f"{src} has SHA-256 {got}, not the export's {sha}"
+    return None
+
+
+def duplicate_names(fn_lines):
+    """The spec names more than one function spec has (overloads): probe records are keyed by name."""
+    seen, dup = set(), set()
+    for line in fn_lines:
+        name = line.split(" ", 2)[1]
+        (dup if name in seen else seen).add(name)
+    return sorted(dup)
+
+
 def loop_block(
     fid, name, i, n, sel, ws, tree, ns, mod, bundle, usings, ghost_fixed, tree_only
 ):
@@ -309,10 +424,10 @@ def loop_block(
         f"def {fid}_tree : Tree :=",
         f"  {tree}",
         "",
-        f"/-- How SolidCore dispatches `{name}`: {n} parameters of widths {ws}, word returns, and the",
-        "loop erasure's tree. -/",
+        f"/-- How SolidCore dispatches `{name}`: {n} parameters of widths {ws}, word returns, the",
+        f"loop erasure's tree, and `spec` the contract's export with `{name}`'s spec at index {i}. -/",
         f"def {fid}_loop? : Bool :=",
-        f"  TreeLoop.contractLoopCheck {ns}.contract? {ns}.fuel {sel} {n} {ws} {fid}_tree",
+        f"  TreeLoop.contractLoopCheck {ns}.contract? {ns}.fuel {sel} {n} {ws} {fid}_tree spec {i}",
         "",
         f"kernel_rfl {fid}_loop_eq {fid}_loop? true using {usings}",
         "",
@@ -329,8 +444,9 @@ def loop_block(
         "",
         f"/-- **`{name}`'s source and spec premises of the loop route**",
         "(`Verify.LoopSource.Equiv.LeastFuel.eraseLoop_certified`): SolidCore's function of its selector,",
-        "its widths, word returns, its loop erasure to the tree above, and the exported spec's allowed",
-        "statuses and postcondition (`Shapes.ctxOfCall`, `Shapes.idStep`) on that tree. -/",
+        "its widths, word returns, its loop erasure to the tree above, the exported spec's allowed",
+        "statuses and postcondition (`Shapes.ctxOfCall`, `Shapes.idStep`: sender 0x2000, value 0,",
+        "timestamp 1, self 0x1000) on that tree, and `spec` the contract's export (`ExportedFor`). -/",
         f"theorem {fid}_loop_spec {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : {ns}.contract? = .ok c) :",
         f"    TreeLoop.LoopSpec c {ns}.fuel {sel} {ws} {fid}_tree spec :=",
         f"  TreeLoop.{of_check} hc {fid}_loop_eq (by decide)",
@@ -634,6 +750,13 @@ def main():
         sys.exit(f"spec_connect: Lean's probe failed:\n{res.stdout}\n{res.stderr}")
     if lines[0].startswith("error"):
         sys.exit(f"spec_connect: {lines[0][6:]}")
+    names = None
+    if lines[0].startswith("names "):
+        bname, cname = re.fullmatch(
+            r'names ("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")', lines[0]
+        ).groups()
+        names = (lean_string(bname), lean_string(cname))
+        lines = lines[1:]
     m = re.fullmatch(r"deployed some (.*)", lines[0], re.DOTALL)
     if not m and not args.loops:
         sys.exit(
@@ -643,9 +766,25 @@ def main():
     # the loop route is runtime-only.
     deployed = m.group(1) if m else None
 
-    spec_slots = spec_mapping_slots(
-        pathlib.Path(args.cwd) / (args.spec_module.replace(".", "/") + ".lean")
-    )
+    spec_path = pathlib.Path(args.cwd) / (args.spec_module.replace(".", "/") + ".lean")
+    if args.loops:
+        # The export may sit under a library's source directory (Certified/).
+        spec_path = module_path(args.cwd, args.spec_module) or spec_path
+    spec_slots = spec_mapping_slots(spec_path)
+    source_def = None
+    if args.loops:
+        # The loop route states the spec of the bundle it names: that bundle must be this
+        # contract's export, from the file the contract was imported from.
+        sources = core_source(args.cwd, args.core_module)
+        why = provenance_refusal(
+            names,
+            manifest_of(spec_path.read_text() if spec_path.exists() else ""),
+            sources,
+            args.cwd,
+        )
+        if why:
+            sys.exit(f"spec_connect: refused (unproved): the exported spec: {why}")
+        source_def = sources[0][0]
     syms = {}
     for line in [x for x in lines[1:] if x.startswith("sym ")]:
         parsed = parse_sym(line)
@@ -657,10 +796,16 @@ def main():
         x for x in lines[1:] if not x.startswith("sym ") and not x.startswith("loop ")
     ]
     fns, refused = [], []
+    dups = duplicate_names(lines[1:]) if args.loops else []
+    for name in dups:
+        if not only or name in only:
+            refused.append(
+                f"{name}: several function specs share the name (overloads), which --loops keys by name"
+            )
     for k, line in enumerate(lines[1:]):
         parts = line.split(" ", 5)
         name = parts[1]
-        if only and name not in only:
+        if (only and name not in only) or name in dups:
             continue
         if parts[2] == "none":
             refused.append(f"{name}: no function of its selector")
@@ -758,6 +903,14 @@ def main():
         "def ctxOf (call : SolarTV.Call) : Ctx := { ctx with value := call.callvalue }",
         "",
     ]
+    if source_def is not None:
+        manifest = args.bundle.rsplit(".", 1)[0] + ".manifest"
+        out += [
+            "/-- The export's manifest names the file SolidCore's contract was imported from (spec_connect.py",
+            "checked besides that the file's SHA-256 is the manifest's and the bundle is named for the contract). -/",
+            f"theorem spec_source : {manifest}.source = {source_def} := rfl",
+            "",
+        ]
     if deployed is not None:
         out += [
             "/-- The storage the constructor leaves. -/",
