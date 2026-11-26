@@ -2710,6 +2710,207 @@ class SpecConnectLoops(unittest.TestCase):
                     word, spec_connect.provenance_refusal(names, man, srcs, root)
                 )
 
+    BUNDLE = (
+        "def C : Bundle where\n"
+        "  fuel := 0\n"
+        "  spec :=\n"
+        '  { name := "C",\n'
+        "    invariants := [\n"
+        "    (.bin .le (.lit 0) (.lit 1))],\n"
+        "    specs := [\n"
+        '    { name := "C.f",\n'
+        "      ensures := [\n"
+        "        (.bin .eq (.arg 0) (.arg 0))],\n"
+        "      succeedsIf := [] }] }\n"
+    )
+
+    def fresh_root(self, d, sha_ok=True, exports=True):
+        """A checkout with C.sol, a front end that prints an AST body, and a solar-verify that
+        exports BUNDLE with the source's SHA-256 (or a wrong one)."""
+        root = pathlib.Path(d)
+        (root / "C.sol").write_text("contract C {}\n")
+        (root / "scripts").mkdir()
+        (root / "scripts" / "solc_ast_to_lean_source.py").write_text(
+            "import sys\n"
+            "ns = sys.argv[sys.argv.index('--namespace') + 1]\n"
+            "print('namespace ' + ns)\n"
+            "print('def importedSourceName : String := \"/abs/C.sol\"')\n"
+            "print('def importedSourceUnit : SourceUnit := { items := [] }')\n"
+            "print('end ' + ns)\n"
+        )
+        verify = root / "fake-solar-verify"
+        verify.write_text(
+            "#!/usr/bin/env python3\n"
+            "import hashlib, sys\n"
+            f"if not {exports!r}:\n"
+            "    sys.exit('error: cannot export to Lean: no')\n"
+            "out, src = sys.argv[2], sys.argv[-1]\n"
+            "sha = hashlib.sha256(open(src, 'rb').read()).hexdigest()\n"
+            f"sha = sha if {sha_ok!r} else '0' * 64\n"
+            "text = ('def manifest : Manifest :=\\n  { source := \"' + src + '\",\\n'\n"
+            "        '    sourceSha256 := \"' + sha + '\",\\n    compiler := \"\" }\\n\\n')\n"
+            f"open(out, 'w').write(text + {self.BUNDLE!r} + '\\n/-- wf -/\\n')\n"
+        )
+        verify.chmod(0o755)
+        return root, str(verify)
+
+    def test_bundle_block(self):
+        import spec_connect
+
+        text = (
+            "x\n\n/-- The specs. -/\n"
+            + self.BUNDLE
+            + "\ntheorem C_wf : C.WF = true := by decide\n"
+        )
+        self.assertEqual(spec_connect.bundle_block(text, "C"), self.BUNDLE)
+        self.assertIsNone(spec_connect.bundle_block(text, "D"))
+
+    def test_fresh_export(self):
+        """--loops binds the bundle's contents to the source bytes: the spec module's bundle must be
+        solar-verify's export of those bytes in this run, character for character; removing the
+        ensures or the invariant is refused."""
+        import spec_connect
+
+        solc = ("/solc", "0.8.35")
+        spec = "/-- s -/\n" + self.BUNDLE + "\n"
+        with tempfile.TemporaryDirectory() as d:
+            root, verify = self.fresh_root(d)
+            got = spec_connect.fresh_export(
+                root, "C.sol", "C", "M", spec, verify, solc, "Out.FreshSource"
+            )
+            self.assertNotIsInstance(got, str, got)
+            block, bsha, sha, ast = got
+            self.assertEqual(block, self.BUNDLE)
+            self.assertEqual(bsha, hashlib.sha256(self.BUNDLE.encode()).hexdigest())
+            self.assertEqual(sha, hashlib.sha256(b"contract C {}\n").hexdigest())
+            self.assertIn("namespace Out.FreshSource", ast)
+            self.assertIn("importedSourceUnit", ast)
+            self.assertNotIn("importedSourceName", ast)
+            for old, new in (
+                (
+                    "      ensures := [\n        (.bin .eq (.arg 0) (.arg 0))],\n",
+                    "      ensures := [],\n",
+                ),
+                (
+                    "    invariants := [\n    (.bin .le (.lit 0) (.lit 1))],\n",
+                    "    invariants := [],\n",
+                ),
+                ("(.arg 0) (.arg 0)", "(.arg 0) (.arg 1)"),
+            ):
+                self.assertIn(old, spec)
+                why = spec_connect.fresh_export(
+                    root,
+                    "C.sol",
+                    "C",
+                    "M",
+                    spec.replace(old, new),
+                    verify,
+                    solc,
+                    "Out.FreshSource",
+                )
+                self.assertIsInstance(why, str)
+                self.assertIn("not solar-verify's export of C.sol in this run", why)
+            self.assertIn(
+                "defines no bundle",
+                spec_connect.fresh_export(
+                    root, "C.sol", "C", "M", "", verify, solc, "N"
+                ),
+            )
+            self.assertIn(
+                "cannot be regenerated",
+                spec_connect.fresh_export(
+                    root, "C.sol", "C", "M", spec, verify, "no solc", "N"
+                ),
+            )
+            self.assertIn(
+                "no bundle `D`",
+                spec_connect.fresh_export(
+                    root, "C.sol", "D", "M", spec, verify, solc, "N"
+                ),
+            )
+        with tempfile.TemporaryDirectory() as d:
+            root, verify = self.fresh_root(d, sha_ok=False)
+            self.assertIn(
+                "does not record its SHA-256",
+                spec_connect.fresh_export(
+                    root, "C.sol", "C", "M", spec, verify, solc, "N"
+                ),
+            )
+        with tempfile.TemporaryDirectory() as d:
+            root, verify = self.fresh_root(d, exports=False)
+            self.assertIn(
+                "does not export",
+                spec_connect.fresh_export(
+                    root, "C.sol", "C", "M", spec, verify, solc, "N"
+                ),
+            )
+
+    def test_pinned_solc(self):
+        import spec_connect
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            self.assertIn("missing", spec_connect.pinned_solc(root))
+            (root / "scripts" / "refinement").mkdir(parents=True)
+            solc = root / "solc"
+            solc.write_bytes(b"solc")
+            sha = hashlib.sha256(b"solc").hexdigest()
+            (root / "scripts/refinement/gen.sh").write_text(
+                f"solc_version=0.8.35\nsolc_sha256={sha}\n"
+            )
+            self.assertEqual(
+                spec_connect.pinned_solc(root, solc), (str(solc), "0.8.35")
+            )
+            solc.write_bytes(b"other")
+            self.assertIn("not the pinned solc", spec_connect.pinned_solc(root, solc))
+
+    def test_fresh_block(self):
+        """The module names this run's export as its spec and has the kernel check the spec
+        module's bundle and the checked contract against it."""
+        import spec_connect
+
+        text = "\n".join(
+            spec_connect.fresh_block(
+                "Out",
+                "NS",
+                "Lib.M.C",
+                "C",
+                "C.sol",
+                "ab" * 32,
+                self.BUNDLE,
+                "cd" * 32,
+                "0.8.35",
+            )
+        )
+        self.assertIn("def exported : Bundle where\n  fuel := 0", text)
+        self.assertIn("theorem spec_is_fresh : Lib.M.C = exported := rfl", text)
+        self.assertIn(
+            'SolidCore.Solidity.TypeCheck.CheckedInput.contract Out.FreshSource.importedSourceUnit "C"',
+            text,
+        )
+        self.assertIn('def exportedSha256 : String := "' + "cd" * 32 + '"', text)
+        self.assertIn("#print axioms source_is_fresh", text)
+        self.assertNotIn("sorry", text)
+        lines = spec_connect.loop_block(
+            "f",
+            "C.f",
+            1,
+            1,
+            7,
+            "[256]",
+            ".stop",
+            "NS",
+            "Out",
+            "Out.exported",
+            "u",
+            False,
+            False,
+        )
+        self.assertIn(
+            "tree_meets [f_tree, f_spec, Out.spec, Out.exported, Out.ctx",
+            "\n".join(lines),
+        )
+
     def test_overloads_refused(self):
         import spec_connect
 

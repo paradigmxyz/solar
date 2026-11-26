@@ -44,8 +44,19 @@ loop function with succeeds-if conditions, mapping reads, more than eight parame
 With --loops the bundle must be the export of the core module's contract (`provenance_refusal`):
 the bundle is named for the contract, the export's manifest names the file whose
 `importedSourceName` the core module's imports define, and that file's SHA-256 is the manifest's.
-The module then states `spec_source` (the manifest's source is `importedSourceName`, by `rfl`).
-Function specs that share a name (overloads) are refused, since probe records are keyed by name.
+The driver then binds the bundle's contents and the checked AST to those source bytes, as the
+published statement binds the bytecode to this run's compile (`runtime_is_fresh`): it copies the bytes
+it hashed, has solar-verify (--solar-verify) export their specs and solidity-lean's front end
+(scripts/solc_ast_to_lean_source.py with the pinned solc) translate them, refuses a bundle whose text
+is not this run's export (`fresh_export`), prints the SHA-256 of the exported bundle's text, and writes
+both outputs into the module as literals: `exported` (with `exportedSha256`) and `FreshSource`. The
+kernel checks `spec_is_fresh` (the bundle the spec module defines is `exported`, by `rfl`: a bundle
+with an ensures, an invariant or any other clause removed or changed fails it) and `source_is_fresh`
+(the core module's `contract?` is the type checker on `FreshSource.importedSourceUnit`), and every
+theorem of the module, the loop route's `_loop_spec` included, names `spec := exported`. The module
+also states `spec_source` (the manifest's source is `importedSourceName` and its SHA-256 is the one the
+driver hashed). Function specs that share a name (overloads) are refused, since probe records are keyed
+by name.
 
 Nothing in the module is trusted: each theorem is checked by the kernel when the module builds,
 and a function whose shape, tree or spec does not check fails the build. A function the generic
@@ -401,6 +412,179 @@ def provenance_refusal(names, manifest, sources, cwd):
     return None
 
 
+def bundle_block(text, cname):
+    """The definition of the bundle `cname` in an exported spec module, as solar-verify printed it:
+    from `def cname : Bundle where` to the blank line that ends it. None when there is none."""
+    m = re.search(
+        rf"^def {re.escape(cname)} : Bundle where\n(?:[^\n]+\n)*?(?=\n)",
+        text,
+        re.MULTILINE,
+    )
+    return m.group(0) if m else None
+
+
+def pinned_solc(cwd, given=None):
+    """The pinned solc of the solidity-lean checkout `cwd` (the version and SHA-256
+    scripts/refinement/gen.sh names), as tools/certify/source_bind.sh finds it: `given`, else SOLC,
+    else the checkout's .cache, else ~/.cache/solc. A (path, version) pair, or the refusal string."""
+    import hashlib
+    import os
+
+    gen = pathlib.Path(cwd) / "scripts/refinement/gen.sh"
+    if not gen.is_file():
+        return f"{gen} is missing, so the pinned solc is not known"
+    text = gen.read_text()
+    ver = re.search(r"^solc_version=(\S+)$", text, re.MULTILINE)
+    sha = re.search(r"^solc_sha256=([0-9a-f]{64})$", text, re.MULTILINE)
+    if not ver or not sha:
+        return f"cannot read the pinned solc from {gen}"
+    ver = ver.group(1)
+    cands = (
+        [given, os.environ.get("SOLC")]
+        if given or os.environ.get("SOLC")
+        else [
+            pathlib.Path(cwd) / f".cache/solc-{ver}",
+            pathlib.Path.home() / f".cache/solc/solc-{ver}",
+        ]
+    )
+    for c in cands:
+        if c and pathlib.Path(c).is_file():
+            got = hashlib.sha256(pathlib.Path(c).read_bytes()).hexdigest()
+            if got != sha.group(1):
+                return f"{c} is not the pinned solc {ver} (SHA-256 {got})"
+            return (str(c), ver)
+    return f"no solc {ver} (set SOLC)"
+
+
+def fresh_export(cwd, src, cname, spec_ns, spec_text, solar_verify, solc, ast_ns):
+    """This run's export and AST of the bytes of `src` (a path in the checkout `cwd`): solar-verify's
+    bundle of `cname` and solidity-lean's front end's AST, from one copy of the bytes, whose SHA-256 the
+    export's manifest must record. The supplied spec module's text `spec_text` must define that same
+    bundle, character for character. Returns (bundle text, its SHA-256, the source's SHA-256, the AST
+    body in namespace `ast_ns`), or the refusal string."""
+    import hashlib
+
+    data = (pathlib.Path(cwd) / src).read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    with tempfile.TemporaryDirectory() as d:
+        copy = pathlib.Path(d) / src
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(data)
+        out = pathlib.Path(d) / "fresh-spec.lean"
+        try:
+            res = subprocess.run(
+                [
+                    solar_verify,
+                    "--emit-lean-spec",
+                    str(out),
+                    "--lean-spec-module",
+                    spec_ns,
+                    src,
+                ],
+                cwd=d,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError as e:
+            return f"solar-verify does not run ({solar_verify}): {e}"
+        if res.returncode != 0 or not out.is_file():
+            err = (res.stderr.strip().splitlines() or ["no output"])[0]
+            return f"solar-verify does not export the specs of {src}: {err[:200]}"
+        fresh = out.read_text()
+        if isinstance(solc, str):
+            return f"the checked AST cannot be regenerated: {solc}"
+        front = pathlib.Path(cwd) / "scripts/solc_ast_to_lean_source.py"
+        try:
+            ast = subprocess.run(
+                [
+                    sys.executable,
+                    str(front),
+                    src,
+                    "--contract",
+                    cname,
+                    "--solc",
+                    solc[0],
+                    "--namespace",
+                    ast_ns,
+                    "--body-only",
+                ],
+                cwd=d,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError as e:
+            return f"the front end does not run: {e}"
+        if ast.returncode != 0 or "importedSourceUnit" not in ast.stdout:
+            err = (ast.stderr.strip().splitlines() or ["no output"])[-1]
+            return f"the front end cannot read {src}: {err[:200]}"
+    if manifest_of(fresh) != (src, sha):
+        return f"solar-verify's export of {src} does not record its SHA-256 {sha}"
+    mine = bundle_block(fresh, cname)
+    if mine is None:
+        return f"solar-verify exported no bundle `{cname}` from {src}"
+    theirs = bundle_block(spec_text, cname)
+    if theirs != mine:
+        if theirs is None:
+            return f"the spec module defines no bundle `{cname}`"
+        a, b = theirs.splitlines(), mine.splitlines()
+        k = next(
+            (i for i in range(min(len(a), len(b))) if a[i] != b[i]), min(len(a), len(b))
+        )
+        got = a[k].strip() if k < len(a) else "(nothing)"
+        want = b[k].strip() if k < len(b) else "(nothing)"
+        return (
+            f"the bundle is not solar-verify's export of {src} in this run: line {k + 1} of "
+            f"`{cname}` is {got[:120]!r}, the export's is {want[:120]!r}"
+        )
+    # The source's path label is dropped: the AST is compared, not where it was read from.
+    body = "\n".join(
+        l
+        for l in ast.stdout.splitlines()
+        if not l.startswith("def importedSourceName :")
+    )
+    return mine, hashlib.sha256(mine.encode()).hexdigest(), sha, body
+
+
+def fresh_block(mod, ns, bundle, cname, src, sha, block, bsha, solc_ver):
+    """--loops: this run's export of the source bytes as the literal `exported`, its hash, and the
+    kernel's checks that the spec module's bundle is `exported` and that the core module's checked
+    contract is the type checker on the front end's AST `FreshSource` of the same bytes."""
+    body = block.split("\n", 1)[1].rstrip("\n")
+    return [
+        f"/-- `{cname}`'s specs as solar-verify exported them in this run from the bytes of {src}",
+        f"(SHA-256 {sha}): the definition's text has SHA-256 {bsha} (`exportedSha256`). -/",
+        "def exported : Bundle where",
+        body,
+        "",
+        "/-- The SHA-256 of the text of `exported`'s definition as solar-verify printed it (named for the",
+        "contract, `def C : Bundle where` and its body), which spec_connect.py printed. -/",
+        f'def exportedSha256 : String := "{bsha}"',
+        "",
+        "/-- **The bundle is this run's export of the source bytes**: the kernel checks that the spec",
+        "module's bundle is the literal `exported`, so a bundle with an ensures, an invariant or any other",
+        "clause removed, added or changed fails here. -/",
+        f"theorem spec_is_fresh : {bundle} = exported := rfl",
+        "",
+        "/-- **The checked contract is the front end's AST of the source bytes**: the core module's",
+        "`contract?` is the type checker on `FreshSource.importedSourceUnit`, which solidity-lean's front end",
+        f"(scripts/solc_ast_to_lean_source.py, solc {solc_ver}) wrote in this run from the bytes above. -/",
+        f"theorem source_is_fresh : {ns}.contract? =",
+        f'    SolidCore.Solidity.TypeCheck.CheckedInput.contract {mod}.FreshSource.importedSourceUnit "{cname}" :=',
+        "  rfl",
+        "",
+        f"/-- info: '{mod}.spec_is_fresh' does not depend on any axioms -/",
+        "#guard_msgs in",
+        "#print axioms spec_is_fresh",
+        "",
+        f"/-- info: '{mod}.source_is_fresh' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
+        "#guard_msgs in",
+        "#print axioms source_is_fresh",
+        "",
+    ]
+
+
 def duplicate_names(fn_lines):
     """The spec names more than one function spec has (overloads): probe records are keyed by name."""
     seen, dup = set(), set()
@@ -425,7 +609,8 @@ def loop_block(
         f"  {tree}",
         "",
         f"/-- How SolidCore dispatches `{name}`: {n} parameters of widths {ws}, word returns, the",
-        f"loop erasure's tree, and `spec` the contract's export with `{name}`'s spec at index {i}. -/",
+        f"loop erasure's tree, and `spec` the contract's export with `{name}`'s spec at index {i}",
+        "(`spec` is `exported`, this run's export of the source bytes: `spec_is_fresh`). -/",
         f"def {fid}_loop? : Bool :=",
         f"  TreeLoop.contractLoopCheck {ns}.contract? {ns}.fuel {sel} {n} {ws} {fid}_tree spec {i}",
         "",
@@ -446,7 +631,8 @@ def loop_block(
         "(`Verify.LoopSource.Equiv.LeastFuel.eraseLoop_certified`): SolidCore's function of its selector,",
         "its widths, word returns, its loop erasure to the tree above, the exported spec's allowed",
         "statuses and postcondition (`Shapes.ctxOfCall`, `Shapes.idStep`: sender 0x2000, value 0,",
-        "timestamp 1, self 0x1000) on that tree, and `spec` the contract's export (`ExportedFor`). -/",
+        "timestamp 1, self 0x1000) on that tree, and `spec` the contract's export (`ExportedFor`), whose",
+        "contents are this run's export of the source bytes (`spec := exported`, `spec_is_fresh`). -/",
         f"theorem {fid}_loop_spec {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : {ns}.contract? = .ok c) :",
         f"    TreeLoop.LoopSpec c {ns}.fuel {sel} {ws} {fid}_tree spec :=",
         f"  TreeLoop.{of_check} hc {fid}_loop_eq (by decide)",
@@ -702,6 +888,18 @@ def main():
         "(eraseLoopStmt) and the loop route's premises (_loop_spec, Verify/Spec/TreeLoopCheck.lean)",
     )
     ap.add_argument(
+        "--solar-verify",
+        default=None,
+        help="with --loops: the solar-verify that exports the source's specs in this run "
+        "(default: SOLAR_VERIFY, else solar-verify on PATH)",
+    )
+    ap.add_argument(
+        "--solc",
+        default=None,
+        help="with --loops: the pinned solc for the front end (default: SOLC, else the checkout's "
+        ".cache, else ~/.cache/solc)",
+    )
+    ap.add_argument(
         "--tree-only",
         action="store_true",
         help="write only the trees, their erasure checks and the specs (no _meets, no _holds)",
@@ -771,7 +969,7 @@ def main():
         # The export may sit under a library's source directory (Certified/).
         spec_path = module_path(args.cwd, args.spec_module) or spec_path
     spec_slots = spec_mapping_slots(spec_path)
-    source_def = None
+    source_def = fresh = fresh_src = solc = None
     if args.loops:
         # The loop route states the spec of the bundle it names: that bundle must be this
         # contract's export, from the file the contract was imported from.
@@ -785,6 +983,28 @@ def main():
         if why:
             sys.exit(f"spec_connect: refused (unproved): the exported spec: {why}")
         source_def = sources[0][0]
+        # The bundle's contents and the checked AST, from the bytes just hashed.
+        import os
+
+        fresh_src = manifest_of(spec_path.read_text())[0]
+        solc = pinned_solc(args.cwd, args.solc)
+        fresh = fresh_export(
+            args.cwd,
+            fresh_src,
+            names[1],
+            args.bundle.rsplit(".", 1)[0],
+            spec_path.read_text(),
+            args.solar_verify or os.environ.get("SOLAR_VERIFY") or "solar-verify",
+            solc,
+            f"{args.module_name}.FreshSource",
+        )
+        if isinstance(fresh, str):
+            sys.exit(f"spec_connect: refused (unproved): the exported spec: {fresh}")
+        print(
+            f"spec_connect: exported bundle {names[1]} SHA-256 {fresh[1]} "
+            f"(source SHA-256 {fresh[2]})",
+            file=sys.stderr,
+        )
     syms = {}
     for line in [x for x in lines[1:] if x.startswith("sym ")]:
         parsed = parse_sym(line)
@@ -855,6 +1075,11 @@ def main():
         sys.exit("spec_connect: refused (unproved):\n" + "\n".join(refused))
 
     ns = args.namespace
+    # With --loops every theorem names this run's export (`exported`), which the kernel checks the
+    # spec module's bundle against (`spec_is_fresh`).
+    bundle_ref = (
+        f"{args.module_name}.exported" if source_def is not None else args.bundle
+    )
     usings = " ".join(
         [f"{ns}.selector_eq", "SolidCore.Verify.VC.mkIdx_eq", *args.using]
     )
@@ -870,6 +1095,7 @@ def main():
         *(["import Verify.Spec.TreeLoopCheck"] if any(x[8] for x in fns) else []),
         "import Verify.VC.KernelIdx",
         "import SolidCore.Refinement.KernelRfl",
+        *(["import SolidCore.Solidity.Checked"] if source_def is not None else []),
         *(["import Verify.Spec.TreeFrom"] if args.any_caller else []),
         *[f"import {m}" for m in args.imports],
         "",
@@ -889,12 +1115,46 @@ def main():
         ),
         "-/",
         "",
+        *(
+            [
+                "/-! The front end's AST of the source bytes this run hashed (`source_is_fresh`). -/",
+                "section",
+                "open SolidCore.Solidity",
+                "",
+                fresh[3],
+                "",
+                "end",
+                "",
+            ]
+            if source_def is not None
+            else []
+        ),
         f"namespace {args.module_name}",
         "",
         "open SolidCore.Spec SolidCore.Refinement SolidCore.Refinement.Generic",
         "",
-        "/-- The exported spec. -/",
-        f"abbrev spec : Bundle := {args.bundle}",
+        *(
+            fresh_block(
+                args.module_name,
+                args.namespace,
+                args.bundle,
+                names[1],
+                fresh_src,
+                fresh[2],
+                fresh[0],
+                fresh[1],
+                solc[1],
+            )
+            if source_def is not None
+            else []
+        ),
+        "/-- The exported spec"
+        + (
+            ": this run's export of the source bytes (`spec_is_fresh`). -/"
+            if source_def is not None
+            else ". -/"
+        ),
+        f"abbrev spec : Bundle := {'exported' if source_def is not None else args.bundle}",
         "",
         "/-- The call context of the stage's calls (no value), as SolidCore's runs see it. -/",
         "def ctx : Ctx := { sender := 0x2000, value := 0, timestamp := 1, self := 0x1000 }",
@@ -906,9 +1166,10 @@ def main():
     if source_def is not None:
         manifest = args.bundle.rsplit(".", 1)[0] + ".manifest"
         out += [
-            "/-- The export's manifest names the file SolidCore's contract was imported from (spec_connect.py",
-            "checked besides that the file's SHA-256 is the manifest's and the bundle is named for the contract). -/",
-            f"theorem spec_source : {manifest}.source = {source_def} := rfl",
+            "/-- The export's manifest names the file SolidCore's contract was imported from, with the SHA-256",
+            "of the bytes spec_connect.py hashed and exported (`exported`, `FreshSource`) in this run. -/",
+            f"theorem spec_source : {manifest}.source = {source_def} ∧",
+            f'    {manifest}.sourceSha256 = "{fresh[2]}" := ⟨rfl, rfl⟩',
             "",
         ]
     if deployed is not None:
@@ -941,7 +1202,7 @@ def main():
                 tree,
                 ns,
                 args.module_name,
-                args.bundle,
+                bundle_ref,
                 usings,
                 args.ghost_fixed,
                 args.tree_only,
@@ -952,16 +1213,16 @@ def main():
         if nests:
             # Mappings of mappings: keccak256's separation on both levels of slots.
             hyp = f" (hsep : NestedSlotsSeparated [{', '.join(map(str, lits))}] [{', '.join(map(str, nests))}])"
-            proof = f"  tree_meets_map2 [{fid}_tree, {fid}_spec, {mod}.spec, {args.bundle}, {mod}.ctx] hsep"
+            proof = f"  tree_meets_map2 [{fid}_tree, {fid}_spec, {mod}.spec, {bundle_ref}, {mod}.ctx] hsep"
             use = f"{fid}_meets hsep"
         elif lits:
             # Mappings: the one hypothesis is keccak256's separation on their slots.
             hyp = f" (hsep : MapSlotsSeparated [{', '.join(map(str, lits))}])"
-            proof = f"  tree_meets_map [{fid}_tree, {fid}_spec, {mod}.spec, {args.bundle}, {mod}.ctx] hsep"
+            proof = f"  tree_meets_map [{fid}_tree, {fid}_spec, {mod}.spec, {bundle_ref}, {mod}.ctx] hsep"
             use = f"{fid}_meets hsep"
         else:
             hyp = ""
-            proof = f"  {tactic} [{fid}_tree, {fid}_spec, spec, {args.bundle}]"
+            proof = f"  {tactic} [{fid}_tree, {fid}_spec, spec, {bundle_ref}]"
             use = f"{fid}_meets"
         out += [
             f"/-- `{name}` as the stage's ABI sees it (only the number of its parameters matters). -/",
@@ -995,7 +1256,7 @@ def main():
                         nsi,
                         ns,
                         mod,
-                        args.bundle,
+                        bundle_ref,
                         ws,
                         usings,
                         payable,
@@ -1004,7 +1265,7 @@ def main():
                 ]
             continue
         out += (
-            succeeds_block(fid, n, hyp, proof, lits, nests, meets, mod, args.bundle)
+            succeeds_block(fid, n, hyp, proof, lits, nests, meets, mod, bundle_ref)
             if nsi
             else [
                 f"/-- `{name}`'s spec holds of its erased tree. -/",
@@ -1063,7 +1324,7 @@ def main():
             _, ws, ftree = syms[name]
             out += [
                 x.replace("@TREE@", ftree)
-                for x in from_block(fid, name, n, nsi, ns, mod, args.bundle, ws, usings)
+                for x in from_block(fid, name, n, nsi, ns, mod, bundle_ref, ws, usings)
             ]
     out += [f"end {args.module_name}", ""]
     args.out.write_text("\n".join(out).replace("`", chr(96)))
