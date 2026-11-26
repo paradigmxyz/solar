@@ -25,10 +25,25 @@ erased tree and the exported spec, for a proof written over them by hand (such a
 succeeds-if conditions, or one whose hash premise is scoped to the slots a call touches), and it
 refuses no function the generic stage erases.
 
+With --loops, a function the generic stage does not erase but the loop erasure does
+(`eraseLoopStmt`, one counted loop, then `brTree`; Verify/LoopSource/Proof/EraseLoop.lean) is
+connected through the loop route instead of `holdsFn_of_tree`. For such a function F it writes
+`F_tree` (the loop erasure's tree), `F_loop_eq` (`kernel_rfl` of `TreeLoop.contractLoopCheck`:
+F's selector dispatches to a function of that many parameters, with those argument widths and word
+returns, whose loop erasure's tree is `F_tree`), `F_meets` (`TreeMeets` of F's exported spec on
+`F_tree`) and `F_loop_spec` (`TreeLoop.LoopSpec`, by `TreeLoop.loopSpec_of_check`, Verify/Spec/
+TreeLoopCheck.lean): the source premises of `Verify.LoopSource.Equiv.LeastFuel.eraseLoop_certified`,
+with the export's `Shapes.bundleAllowed` and `Shapes.bundlePost` (at `Shapes.ctxOfCall` and
+`Shapes.idStep`) as `OnTree` of `F_tree`. The loop route is runtime-only, so with --loops a
+constructor that does not deploy refuses only the functions the generic stage erases. A loop
+function with succeeds-if conditions, mapping reads, more than eight parameters or under
+--any-caller is refused.
+
 Nothing in the module is trusted: each theorem is checked by the kernel when the module builds,
 and a function whose shape, tree or spec does not check fails the build. A function the generic
-stage does not erase, or a spec with succeeds-if conditions, is refused here (exit 1) and listed
-on stderr, never written as passing.
+stage does not erase (without --loops, or with --loops when the loop erasure does not erase it
+either), or a spec with succeeds-if conditions, is refused here (exit 1) and listed on stderr,
+never written as passing.
 """
 
 import argparse
@@ -64,6 +79,34 @@ open SolidCore.Refinement SolidCore.Refinement.Generic SolidCore.Solidity
       | some (n, some t) =>
         IO.println s!"SPEC_CONNECT fn {{fs.name}} {{n}} {{fs.succeedsIf.length}} {{fs.selector}} TREE {{(repr t).pretty 100000}}"
 {sym}"""
+
+# --loops: for each function the generic stage does not erase, its argument widths and the tree of
+# its loop erasure (`eraseLoopStmt`, then `brTree`), as `TreeLoop.contractLoopCheck` reads them.
+PROBE_LOOP = """    for fs in ({bundle}).spec.specs do
+      match c.core.findFunctionBySelector? fs.selector with
+      | none => pure ()
+      | some f =>
+        match eraseFn (envOf c.core) {ns}.fuel f with
+        | some _ => pure ()
+        | none =>
+          match widthsOf f.params f.paramAbiCleanups with
+          | none => IO.println s!"SPEC_CONNECT loop {{fs.name}} nowidths"
+          | some ws =>
+            if f.returns.all wordBinding then
+              match (Loop.eraseLoopStmt {{ envOf c.core with facts := argFacts ws 0 }} {ns}.fuel f.body
+                  (initState f)).bind (brTree f (argFacts ws 0)) with
+              | none => IO.println s!"SPEC_CONNECT loop {{fs.name}} noloop"
+              | some t =>
+                IO.println s!"SPEC_CONNECT loop {{fs.name}} {{fs.succeedsIf.length}} {{fs.selector}} {{repr ws}} TREE {{(repr t).pretty 100000}}"
+            else IO.println s!"SPEC_CONNECT loop {{fs.name}} returns"
+"""
+
+# Why the loop erasure gives no tree, by the probe's word.
+LOOP_REFUSAL = {
+    "nowidths": "outside the generic source stage, and the loop route needs uint or address arguments (widthsOf)",
+    "returns": "outside the generic source stage, and the loop route needs word returns (wordBinding)",
+    "noloop": "outside the generic source stage and the loop erasure (eraseLoopStmt: not one counted loop)",
+}
 
 # --any-caller: the erasure with `msg.sender` the symbolic word (`eraseFnSym`, the stage for
 # every caller), whether the function is payable and its argument widths, after the lines above.
@@ -214,6 +257,91 @@ def any_caller_refusal(sym, slots, tree_only=False):
     if slots[0] or slots[1]:
         return "reads mappings, which the every-caller proof does not cover yet"
     return None
+
+
+def parse_loop(line):
+    """A probe line `loop NAME NSI SEL [w, ...] TREE t` as (nsi, sel, widths, tree), or
+    `loop NAME WHY` as (WHY, None, None, None)."""
+    m = re.fullmatch(r"loop \S+ (\d+) (\d+) (\[[^\]]*\]) TREE (.*)", line, re.DOTALL)
+    if m:
+        return int(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
+    m = re.fullmatch(r"loop \S+ (\w+)", line)
+    if not m:
+        sys.exit(f"spec_connect: unreadable probe line: {line[:200]}")
+    return m.group(1), None, None, None
+
+
+def loop_refusal(loop, n, spec_slots, args):
+    """Why --loops cannot connect a function the generic stage does not erase, or None."""
+    if loop is None:
+        return "outside the generic source stage, and the probe printed no loop erasure"
+    if loop[1] is None:
+        return LOOP_REFUSAL.get(
+            loop[0], f"outside the generic source stage ({loop[0]})"
+        )
+    if args.any_caller:
+        return "a loop function: the loop route states the fixed caller's calls only (selCall)"
+    if n > 8:
+        return "a loop function with more than eight parameters"
+    if args.tree_only:
+        return None
+    if loop[0]:
+        return "a loop function with succeeds-if conditions, which the loop bridge does not prove"
+    slots = mapping_slots(loop[3])
+    if slots is None or slots[0] or slots[1] or spec_slots[0] or spec_slots[1]:
+        return (
+            "a loop function that reads mappings, which the loop bridge does not prove"
+        )
+    return None
+
+
+def loop_block(
+    fid, name, i, n, sel, ws, tree, ns, mod, bundle, usings, ghost_fixed, tree_only
+):
+    """--loops: `fid`'s loop erasure's tree, the kernel's check of it, `fid`'s spec on the tree and
+    the loop route's source and spec premises (`TreeLoop.LoopSpec`, Verify/Spec/TreeLoopCheck.lean)."""
+    meets = "TreeMeetsFixed" if ghost_fixed else "TreeMeets"
+    tactic = "tree_meets_fixed" if ghost_fixed else "tree_meets"
+    of_check = "loopSpec_of_check_fixed" if ghost_fixed else "loopSpec_of_check"
+    out = [
+        f"/-- The loop erasure's tree of `{name}` (`eraseLoopStmt`, then `brTree`): the generic stage",
+        "does not erase it. -/",
+        f"def {fid}_tree : Tree :=",
+        f"  {tree}",
+        "",
+        f"/-- How SolidCore dispatches `{name}`: {n} parameters of widths {ws}, word returns, and the",
+        "loop erasure's tree. -/",
+        f"def {fid}_loop? : Bool :=",
+        f"  TreeLoop.contractLoopCheck {ns}.contract? {ns}.fuel {sel} {n} {ws} {fid}_tree",
+        "",
+        f"kernel_rfl {fid}_loop_eq {fid}_loop? true using {usings}",
+        "",
+        f"/-- `{name}`'s exported spec. -/",
+        f"def {fid}_spec : FnSpec := spec.spec.specs[{i}]'(by decide)",
+        "",
+    ]
+    if tree_only:
+        return out
+    return out + [
+        f"/-- `{name}`'s spec holds of its loop erasure's tree. -/",
+        f"theorem {fid}_meets : {meets} spec {fid}_spec ctx {n} {fid}_tree := by",
+        f"  {tactic} [{fid}_tree, {fid}_spec, {mod}.spec, {bundle}, {mod}.ctx, UnOp.eval]",
+        "",
+        f"/-- **`{name}`'s source and spec premises of the loop route**",
+        "(`Verify.LoopSource.Equiv.LeastFuel.eraseLoop_certified`): SolidCore's function of its selector,",
+        "its widths, word returns, its loop erasure to the tree above, and the exported spec's allowed",
+        "statuses and postcondition (`Shapes.ctxOfCall`, `Shapes.idStep`) on that tree. -/",
+        f"theorem {fid}_loop_spec {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : {ns}.contract? = .ok c) :",
+        f"    TreeLoop.LoopSpec c {ns}.fuel {sel} {ws} {fid}_tree spec :=",
+        f"  TreeLoop.{of_check} hc {fid}_loop_eq (by decide)",
+        f"    (TreeLoop.meets_of_index (P := fun fs => {meets} spec fs TreeLoop.ctx0 {n} {fid}_tree) {i}",
+        f"      (by decide) (by decide) {fid}_meets)",
+        "",
+        f"/-- info: '{mod}.{fid}_loop_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
+        "#guard_msgs in",
+        f"#print axioms {fid}_loop_spec",
+        "",
+    ]
 
 
 def from_block(
@@ -452,6 +580,12 @@ def main():
         "Verify/Spec/TreeFrom.lean), with the ghost state unchanged by its calls as a premise",
     )
     ap.add_argument(
+        "--loops",
+        action="store_true",
+        help="connect functions the generic stage does not erase through the loop erasure "
+        "(eraseLoopStmt) and the loop route's premises (_loop_spec, Verify/Spec/TreeLoopCheck.lean)",
+    )
+    ap.add_argument(
         "--tree-only",
         action="store_true",
         help="write only the trees, their erasure checks and the specs (no _meets, no _holds)",
@@ -463,7 +597,7 @@ def main():
         PROBE_SYM.format(ns=args.namespace, bundle=args.bundle)
         if args.any_caller
         else ""
-    )
+    ) + (PROBE_LOOP.format(ns=args.namespace, bundle=args.bundle) if args.loops else "")
 
     probe = PROBE.format(
         core=args.core_module,
@@ -471,9 +605,10 @@ def main():
         ns=args.namespace,
         bundle=args.bundle,
         sym=sym,
-        sym_import="import SolidCore.Refinement.Generic.StageFrom\n"
-        if args.any_caller
-        else "",
+        sym_import=(
+            "import SolidCore.Refinement.Generic.StageFrom\n" if args.any_caller else ""
+        )
+        + ("import Verify.LoopSource.Proof.EraseLoop\n" if args.loops else ""),
     )
     with tempfile.NamedTemporaryFile(
         "w", suffix=".lean", dir=args.cwd, delete=False
@@ -500,11 +635,13 @@ def main():
     if lines[0].startswith("error"):
         sys.exit(f"spec_connect: {lines[0][6:]}")
     m = re.fullmatch(r"deployed some (.*)", lines[0], re.DOTALL)
-    if not m:
+    if not m and not args.loops:
         sys.exit(
             f"spec_connect: the constructor does not deploy without logs: {lines[0]}"
         )
-    deployed = m.group(1)
+    # With --loops a constructor that does not deploy refuses only the generic stage's functions:
+    # the loop route is runtime-only.
+    deployed = m.group(1) if m else None
 
     spec_slots = spec_mapping_slots(
         pathlib.Path(args.cwd) / (args.spec_module.replace(".", "/") + ".lean")
@@ -513,7 +650,12 @@ def main():
     for line in [x for x in lines[1:] if x.startswith("sym ")]:
         parsed = parse_sym(line)
         syms[parsed[0]] = parsed[1:]
-    lines = [lines[0]] + [x for x in lines[1:] if not x.startswith("sym ")]
+    loops = {}
+    for line in [x for x in lines[1:] if x.startswith("loop ")]:
+        loops[line.split(" ", 2)[1]] = parse_loop(line)
+    lines = [lines[0]] + [
+        x for x in lines[1:] if not x.startswith("sym ") and not x.startswith("loop ")
+    ]
     fns, refused = [], []
     for k, line in enumerate(lines[1:]):
         parts = line.split(" ", 5)
@@ -524,7 +666,22 @@ def main():
             refused.append(f"{name}: no function of its selector")
             continue
         if parts[3] == "noerase":
-            refused.append(f"{name}: outside the generic source stage")
+            if not args.loops:
+                refused.append(f"{name}: outside the generic source stage")
+                continue
+            why = loop_refusal(loops.get(name), int(parts[2]), spec_slots, args)
+            if why:
+                refused.append(f"{name}: {why}")
+                continue
+            _, sel, ws, tree = loops[name]
+            fns.append(
+                (k, name, ident(name), int(parts[2]), sel, tree, ([], []), 0, ws)
+            )
+            continue
+        if deployed is None:
+            refused.append(
+                f"{name}: the constructor does not deploy without logs, which _holds needs: {lines[0]}"
+            )
             continue
         n, nsi, sel = int(parts[2]), int(parts[3]), int(parts[4])
         if n > 8:
@@ -548,7 +705,7 @@ def main():
             if why:
                 refused.append(f"{name}: {why}")
                 continue
-        fns.append((k, name, ident(name), n, sel, tree, slots, nsi))
+        fns.append((k, name, ident(name), n, sel, tree, slots, nsi, None))
     if refused:
         sys.exit("spec_connect: refused (unproved):\n" + "\n".join(refused))
 
@@ -565,6 +722,7 @@ def main():
         "import Verify.Spec.TreeMapNested",
         "import Verify.Spec.TreeIn",
         "import Verify.Spec.TreeSucceeds",
+        *(["import Verify.Spec.TreeLoopCheck"] if any(x[8] for x in fns) else []),
         "import Verify.VC.KernelIdx",
         "import SolidCore.Refinement.KernelRfl",
         *(["import Verify.Spec.TreeFrom"] if args.any_caller else []),
@@ -576,6 +734,14 @@ def main():
         "For each function of the exported spec: the generic source stage's tree (`_erase_eq`, `deploy_eq`),",
         "the spec of the tree (`_meets`) and the spec of SolidCore's contract on the stage's calls",
         "(`_holds`, `SolidCore.Spec.holdsFn_of_tree`). See tools/certify/spec_connect.py.",
+        *(
+            [
+                "Functions the generic stage does not erase are connected through their loop erasure instead",
+                "(`_loop_eq`, `_meets`, `_loop_spec`; Verify/Spec/TreeLoopCheck.lean).",
+            ]
+            if any(x[8] for x in fns)
+            else []
+        ),
         "-/",
         "",
         f"namespace {args.module_name}",
@@ -591,23 +757,43 @@ def main():
         "/-- The call context of every call: `ctx` with the call's value. -/",
         "def ctxOf (call : SolarTV.Call) : Ctx := { ctx with value := call.callvalue }",
         "",
-        "/-- The storage the constructor leaves. -/",
-        f"def deployed : List (Nat × Nat) := {deployed}",
-        "",
-        "/-- Whether the contract deploys with that storage and no logs. -/",
-        "def deploy? : Bool :=",
-        f"  match {args.namespace}.contract? with",
-        f"  | .ok c => Wide.deployedAt {args.namespace}.fuel c deployed",
-        "  | .error _ => false",
-        "",
-        f"kernel_rfl deploy_eq deploy? true using {usings}",
-        "",
     ]
+    if deployed is not None:
+        out += [
+            "/-- The storage the constructor leaves. -/",
+            f"def deployed : List (Nat × Nat) := {deployed}",
+            "",
+            "/-- Whether the contract deploys with that storage and no logs. -/",
+            "def deploy? : Bool :=",
+            f"  match {args.namespace}.contract? with",
+            f"  | .ok c => Wide.deployedAt {args.namespace}.fuel c deployed",
+            "  | .error _ => false",
+            "",
+            f"kernel_rfl deploy_eq deploy? true using {usings}",
+            "",
+        ]
     meets = "TreeMeetsFixed" if args.ghost_fixed else "TreeMeets"
     tactic = "tree_meets_fixed" if args.ghost_fixed else "tree_meets"
     holds = "holdsFn_of_tree_fixed" if args.ghost_fixed else "holdsFn_of_tree"
     hstep = " hstep" if args.ghost_fixed else ""
-    for i, name, fid, n, sel, tree, slots, nsi in fns:
+    for i, name, fid, n, sel, tree, slots, nsi, ws in fns:
+        if ws is not None:
+            out += loop_block(
+                fid,
+                name,
+                i,
+                n,
+                sel,
+                ws,
+                tree,
+                ns,
+                args.module_name,
+                args.bundle,
+                usings,
+                args.ghost_fixed,
+                args.tree_only,
+            )
+            continue
         mod = args.module_name
         lits, nests = slots
         if nests:
@@ -729,7 +915,12 @@ def main():
     out += [f"end {args.module_name}", ""]
     args.out.write_text("\n".join(out).replace("`", chr(96)))
     check_output(args)
-    for _, name, fid, *_ in fns:
+    for _, name, fid, *_, ws in fns:
+        if ws is not None:
+            print(
+                f"{args.module_name}.{fid}_{'tree' if args.tree_only else 'loop_spec'}"
+            )
+            continue
         print(f"{args.module_name}.{fid}_{'tree' if args.tree_only else 'holds'}")
         if args.any_caller:
             print(

@@ -2587,6 +2587,76 @@ def solar_bins(contract, text=None, src=None):
     )
 
 
+class SpecConnectLoops(unittest.TestCase):
+    """--loops reads the loop erasure's probe lines, refuses what the loop bridge does not prove,
+    and states each loop function's premises of the loop route from a kernel check."""
+
+    def args(self, **kw):
+        return argparse.Namespace(
+            **{"any_caller": False, "tree_only": False, "ghost_fixed": False, **kw}
+        )
+
+    def test_parse_and_refusals(self):
+        import spec_connect
+
+        ok = spec_connect.parse_loop("loop C.f 0 2987308228 [256, 160] TREE .stop")
+        self.assertEqual(ok, (0, 2987308228, "[256, 160]", ".stop"))
+        self.assertIsNone(spec_connect.loop_refusal(ok, 2, ([], []), self.args()))
+        for why, word in (
+            ("noloop", "eraseLoopStmt"),
+            ("nowidths", "widthsOf"),
+            ("returns", "wordBinding"),
+        ):
+            got = spec_connect.parse_loop(f"loop C.g {why}")
+            self.assertIn(
+                word, spec_connect.loop_refusal(got, 1, ([], []), self.args())
+            )
+        self.assertIn(
+            "probe", spec_connect.loop_refusal(None, 1, ([], []), self.args())
+        )
+        self.assertIn("eight", spec_connect.loop_refusal(ok, 9, ([], []), self.args()))
+        self.assertIn(
+            "selCall",
+            spec_connect.loop_refusal(ok, 2, ([], []), self.args(any_caller=True)),
+        )
+        succ = spec_connect.parse_loop("loop C.f 1 7 [] TREE .stop")
+        self.assertIn(
+            "succeeds-if", spec_connect.loop_refusal(succ, 0, ([], []), self.args())
+        )
+        self.assertIsNone(
+            spec_connect.loop_refusal(succ, 0, ([], []), self.args(tree_only=True))
+        )
+        self.assertIn(
+            "mappings", spec_connect.loop_refusal(ok, 2, ([3], []), self.args())
+        )
+
+    def test_loop_block(self):
+        import spec_connect
+
+        for fixed in (False, True):
+            lines = spec_connect.loop_block(
+                "f", "C.f", 1, 1, 7, "[256]", ".stop", "NS", "M", "B", "u", fixed, False
+            )
+            text = "\n".join(lines)
+            self.assertIn(
+                "TreeLoop.contractLoopCheck NS.contract? NS.fuel 7 1 [256] f_tree", text
+            )
+            self.assertIn("kernel_rfl f_loop_eq f_loop? true using u", text)
+            self.assertIn("TreeLoop.LoopSpec c NS.fuel 7 [256] f_tree spec :=", text)
+            self.assertIn(
+                "loopSpec_of_check_fixed" if fixed else "loopSpec_of_check hc", text
+            )
+            self.assertIn("#print axioms f_loop_spec", text)
+            self.assertNotIn("sorry", text)
+        tree = "\n".join(
+            spec_connect.loop_block(
+                "f", "C.f", 1, 1, 7, "[256]", ".stop", "NS", "M", "B", "u", False, True
+            )
+        )
+        self.assertIn("f_loop_eq", tree)
+        self.assertNotIn("f_meets", tree)
+
+
 class SpecConnectAnyCaller(unittest.TestCase):
     """--any-caller reads the symbolic-caller probe lines and refuses what holdsFn_of_tree_from
     does not cover, rather than stating it."""
