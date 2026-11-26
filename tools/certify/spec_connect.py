@@ -45,18 +45,26 @@ With --loops the bundle must be the export of the core module's contract (`prove
 the bundle is named for the contract, the export's manifest names the file whose
 `importedSourceName` the core module's imports define, and that file's SHA-256 is the manifest's.
 The driver then binds the bundle's contents and the checked AST to those source bytes, as the
-published statement binds the bytecode to this run's compile (`runtime_is_fresh`): it copies the bytes
-it hashed, has solar-verify (--solar-verify) export their specs and solidity-lean's front end
-(scripts/solc_ast_to_lean_source.py with the pinned solc) translate them, refuses a bundle whose text
-is not this run's export (`fresh_export`), prints the SHA-256 of the exported bundle's text, and writes
-both outputs into the module as literals: `exported` (with `exportedSha256`) and `FreshSource`. The
-kernel checks `spec_is_fresh` (the bundle the spec module defines is `exported`, by `rfl`: a bundle
-with an ensures, an invariant or any other clause removed or changed fails it) and `source_is_fresh`
-(the core module's `contract?` is the type checker on `FreshSource.importedSourceUnit`), and every
-theorem of the module, the loop route's `_loop_spec` included, names `spec := exported`. The module
-also states `spec_source` (the manifest's source is `importedSourceName` and its SHA-256 is the one the
-driver hashed). Function specs that share a name (overloads) are refused, since probe records are keyed
-by name.
+published statement binds the bytecode to this run's compile (`runtime_is_fresh`). It reads the
+source once (a relative path inside the checkout, `snapshot_source`), runs the provenance gate on those
+bytes, copies them, has solar-verify export their specs and solidity-lean's front end
+(scripts/solc_ast_to_lean_source.py and its harness_cache.py, caches off, with the pinned solc) translate
+them, refuses a bundle whose text is not this run's export (`fresh_export`), prints the SHA-256 of the
+exported bundle's text, and writes both outputs into the module as literals: `exported` (with
+`exportedSha256`) and `FreshSource`. solar-verify (--solar-verify) must have the SHA-256
+--solar-verify-sha256 pins, and every tool runs as a copy of the bytes hashed; the module records the
+SHA-256s of the source bytes and of each tool (`sourceSha256`, `exporterSha256`, `astToolSha256`,
+`astToolCacheSha256`, `solcSha256`). The kernel checks `spec_is_fresh` (the bundle the spec module
+defines is `exported`, by `rfl`: a bundle with an ensures, an invariant or any other clause removed or
+changed fails it) and `source_is_fresh` (the core module's `contract?` is the canonical type checker,
+its instance `checkedInputSourceUnit` given explicitly, on `FreshSource.importedSourceUnit`, while
+`source_is_fresh_discriminates` shows the same checker gives another value on an empty source unit),
+and every theorem of the module, the loop route's `_loop_spec` included, names `spec := exported`.
+The module also states `spec_source` (the manifest's source is `importedSourceName` and its SHA-256
+is `sourceSha256`) and `receipt`, the conjunction of the three. After Lean checks the module the
+driver reruns the provenance gate on the file against the receipt's SHA-256 and writes
+OUT.lean.receipt.json with the hashes and the module's SHA-256.
+Function specs that share a name (overloads) are refused, since probe records are keyed by name.
 
 Nothing in the module is trusted: each theorem is checked by the kernel when the module builds,
 and a function whose shape, tree or spec does not check fails the build. A function the generic
@@ -381,11 +389,13 @@ def core_source(cwd, module):
     return found
 
 
-def provenance_refusal(names, manifest, sources, cwd):
+def provenance_refusal(names, manifest, sources, cwd, data=None):
     """Why the bundle is not the export of the core module's contract, or None: the bundle and the
     contract are named alike (`names`, the probe's), the export's manifest names the one file the
-    core module's imports say the contract was imported from (`sources`, from `core_source`), and
-    that file's SHA-256 is the manifest's."""
+    core module's imports say the contract was imported from (`sources`, from `core_source`), a
+    relative path inside the checkout `cwd`, and that file's bytes have the manifest's SHA-256: the
+    bytes `data` when given (the snapshot this run exports and its receipt records), else the
+    file's bytes now."""
     import hashlib
 
     if names is None:
@@ -403,13 +413,71 @@ def provenance_refusal(names, manifest, sources, cwd):
         )
     if sources[0][1] != src:
         return f"the export is of {src}, but the contract was imported from {sources[0][1]}"
-    path = pathlib.Path(cwd) / src
-    if not path.is_file():
-        return f"the export's source {src} is not in the checkout"
-    got = hashlib.sha256(path.read_bytes()).hexdigest()
+    if data is None:
+        data = snapshot_source(cwd, src)
+        if isinstance(data, str):
+            return data
+    got = hashlib.sha256(data).hexdigest()
     if got != sha:
         return f"{src} has SHA-256 {got}, not the export's {sha}"
     return None
+
+
+def snapshot_source(cwd, src):
+    """The bytes of `src`, read once: a relative path inside the checkout `cwd` (no ``..``, not
+    absolute, not a link out of it), so that its copy in a temporary directory is a copy and not
+    the original. The refusal string otherwise."""
+    rel = pathlib.PurePosixPath(src)
+    if not src or rel.is_absolute() or ".." in rel.parts or "\\" in src:
+        return f"the export's source {src!r} is not a relative path inside the checkout"
+    root = pathlib.Path(cwd).resolve()
+    path = root / rel
+    try:
+        path.resolve().relative_to(root)
+    except ValueError:
+        return f"the export's source {src} leads out of the checkout"
+    if not path.is_file():
+        return f"the export's source {src} is not in the checkout"
+    return path.read_bytes()
+
+
+def pinned_exporter(path, sha):
+    """The bytes of the solar-verify at `path` and their SHA-256, which must be the pinned `sha`:
+    the driver runs a copy of exactly those bytes. The refusal string otherwise."""
+    import hashlib
+
+    if not path:
+        return "no solar-verify is given (--solar-verify or SOLAR_VERIFY)"
+    if not sha or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        return (
+            "no pinned SHA-256 of solar-verify is given (--solar-verify-sha256 or "
+            "SOLAR_VERIFY_SHA256, 64 lowercase hex digits)"
+        )
+    p = pathlib.Path(path)
+    if not p.is_file():
+        return f"solar-verify {path} is not a file"
+    data = p.read_bytes()
+    got = hashlib.sha256(data).hexdigest()
+    if got != sha:
+        return f"{path} is not the pinned solar-verify (SHA-256 {got}, pinned {sha})"
+    return data, got
+
+
+# The front end that writes the checked AST: the script and the sibling it loads by path.
+FRONT_END = ("solc_ast_to_lean_source.py", "harness_cache.py")
+
+
+def front_end(cwd):
+    """The bytes of solidity-lean's front end in the checkout `cwd` (`FRONT_END` under scripts/),
+    by file name, read once: the driver runs a copy of exactly these. The refusal string if one is
+    missing."""
+    files = {}
+    for name in FRONT_END:
+        path = pathlib.Path(cwd) / "scripts" / name
+        if not path.is_file():
+            return f"the front end's {path} is missing"
+        files[name] = path.read_bytes()
+    return files
 
 
 def bundle_block(text, cname):
@@ -426,7 +494,8 @@ def bundle_block(text, cname):
 def pinned_solc(cwd, given=None):
     """The pinned solc of the solidity-lean checkout `cwd` (the version and SHA-256
     scripts/refinement/gen.sh names), as tools/certify/source_bind.sh finds it: `given`, else SOLC,
-    else the checkout's .cache, else ~/.cache/solc. A (path, version) pair, or the refusal string."""
+    else the checkout's .cache, else ~/.cache/solc. A (path, version, SHA-256) triple, or the refusal
+    string."""
     import hashlib
     import os
 
@@ -452,29 +521,51 @@ def pinned_solc(cwd, given=None):
             got = hashlib.sha256(pathlib.Path(c).read_bytes()).hexdigest()
             if got != sha.group(1):
                 return f"{c} is not the pinned solc {ver} (SHA-256 {got})"
-            return (str(c), ver)
+            return (str(c), ver, got)
     return f"no solc {ver} (set SOLC)"
 
 
-def fresh_export(cwd, src, cname, spec_ns, spec_text, solar_verify, solc, ast_ns):
-    """This run's export and AST of the bytes of `src` (a path in the checkout `cwd`): solar-verify's
-    bundle of `cname` and solidity-lean's front end's AST, from one copy of the bytes, whose SHA-256 the
-    export's manifest must record. The supplied spec module's text `spec_text` must define that same
-    bundle, character for character. Returns (bundle text, its SHA-256, the source's SHA-256, the AST
-    body in namespace `ast_ns`), or the refusal string."""
+def fresh_export(src, data, cname, spec_ns, spec_text, exporter, solc, front, ast_ns):
+    """This run's export and AST of the bytes `data` of `src` (a relative path the checkout's
+    manifest names; `snapshot_source` checked it): solar-verify's bundle of `cname` and solidity-lean's
+    front end's AST, from one copy of those bytes in a temporary directory, whose SHA-256 the
+    export's manifest must record. `exporter` is the pinned solar-verify's (bytes, SHA-256)
+    (`pinned_exporter`), `front` the front end's files (`front_end`) and `solc` the pinned solc's
+    (path, version, SHA-256): each runs as a copy of the bytes hashed, the front end with its
+    caches off and Python isolated. The supplied spec module's text `spec_text` must define that
+    same bundle, character for character. Returns (bundle text, its SHA-256, the source's SHA-256,
+    the AST body in namespace `ast_ns`), or the refusal string."""
     import hashlib
+    import os
 
-    data = (pathlib.Path(cwd) / src).read_bytes()
     sha = hashlib.sha256(data).hexdigest()
-    with tempfile.TemporaryDirectory() as d:
+    if isinstance(solc, str):
+        return f"the checked AST cannot be regenerated: {solc}"
+    with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as tools:
         copy = pathlib.Path(d) / src
         copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_bytes(data)
+        if hashlib.sha256(copy.read_bytes()).hexdigest() != sha:
+            return f"the copy of {src} is not the bytes hashed"
+        # The tools run from copies of the bytes hashed, in their own directory.
+        verify = pathlib.Path(tools) / "solar-verify"
+        verify.write_bytes(exporter[0])
+        verify.chmod(0o755)
+        solc_data = pathlib.Path(solc[0]).read_bytes()
+        if hashlib.sha256(solc_data).hexdigest() != solc[2]:
+            return (
+                f"{solc[0]} changed after it was found to be the pinned solc {solc[1]}"
+            )
+        solc_copy = pathlib.Path(tools) / "solc"
+        solc_copy.write_bytes(solc_data)
+        solc_copy.chmod(0o755)
+        for name, body in front.items():
+            (pathlib.Path(tools) / name).write_bytes(body)
         out = pathlib.Path(d) / "fresh-spec.lean"
         try:
             res = subprocess.run(
                 [
-                    solar_verify,
+                    str(verify),
                     "--emit-lean-spec",
                     str(out),
                     "--lean-spec-module",
@@ -487,29 +578,30 @@ def fresh_export(cwd, src, cname, spec_ns, spec_text, solar_verify, solc, ast_ns
                 check=False,
             )
         except OSError as e:
-            return f"solar-verify does not run ({solar_verify}): {e}"
+            return f"solar-verify does not run: {e}"
         if res.returncode != 0 or not out.is_file():
             err = (res.stderr.strip().splitlines() or ["no output"])[0]
             return f"solar-verify does not export the specs of {src}: {err[:200]}"
         fresh = out.read_text()
-        if isinstance(solc, str):
-            return f"the checked AST cannot be regenerated: {solc}"
-        front = pathlib.Path(cwd) / "scripts/solc_ast_to_lean_source.py"
+        env = {k: v for k, v in os.environ.items() if k != "CONTEST_CACHE_DIR"}
+        env["CONTEST_DISABLE_CACHE"] = "1"
         try:
             ast = subprocess.run(
                 [
                     sys.executable,
-                    str(front),
+                    "-I",
+                    str(pathlib.Path(tools) / FRONT_END[0]),
                     src,
                     "--contract",
                     cname,
                     "--solc",
-                    solc[0],
+                    str(solc_copy),
                     "--namespace",
                     ast_ns,
                     "--body-only",
                 ],
                 cwd=d,
+                env=env,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -547,12 +639,52 @@ def fresh_export(cwd, src, cname, spec_ns, spec_text, solar_verify, solc, ast_ns
     return mine, hashlib.sha256(mine.encode()).hexdigest(), sha, body
 
 
-def fresh_block(mod, ns, bundle, cname, src, sha, block, bsha, solc_ver):
-    """--loops: this run's export of the source bytes as the literal `exported`, its hash, and the
+def tool_hashes(exporter, front, solc):
+    """The SHA-256s the receipt records of the tools that read the source bytes: solar-verify, each
+    file of the front end, and solc."""
+    import hashlib
+
+    return {
+        "exporterSha256": exporter[1],
+        "astToolSha256": hashlib.sha256(front[FRONT_END[0]]).hexdigest(),
+        "astToolCacheSha256": hashlib.sha256(front[FRONT_END[1]]).hexdigest(),
+        "solcSha256": solc[2],
+    }
+
+
+# The canonical type checker on a source unit, with its instance given rather than found: an import
+# that adds an instance of higher priority cannot change what `source_is_fresh` states.
+CHECKED_CONTRACT = (
+    "@SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.TypeCheck.SourceUnitAst\n"
+    "      SolidCore.Solidity.TypeCheck.checkedInputSourceUnit"
+)
+
+
+def fresh_block(
+    mod, ns, bundle, cname, src, sha, block, bsha, solc_ver, hashes, usings
+):
+    """--loops: this run's export of the source bytes as the literal `exported`, its hash, the
+    SHA-256s of the source bytes and of the tools that read them (`hashes`, `tool_hashes`), and the
     kernel's checks that the spec module's bundle is `exported` and that the core module's checked
-    contract is the type checker on the front end's AST `FreshSource` of the same bytes."""
+    contract is the canonical type checker (its instance given explicitly) on the front end's AST
+    `FreshSource` of the same bytes, and that the same checker on an empty source unit gives
+    another value (`source_is_fresh_discriminates`)."""
     body = block.split("\n", 1)[1].rstrip("\n")
     return [
+        "/-- The SHA-256 of the source bytes this run hashed, exported and translated. -/",
+        f'def sourceSha256 : String := "{sha}"',
+        "",
+        "/-- The SHA-256 of the solar-verify binary that exported them, pinned by spec_connect.py's",
+        "--solar-verify-sha256 and run as a copy of the bytes hashed. -/",
+        f'def exporterSha256 : String := "{hashes["exporterSha256"]}"',
+        "",
+        "/-- The SHA-256s of solidity-lean's front end that translated them, run as copies of the bytes",
+        "hashed: scripts/solc_ast_to_lean_source.py, scripts/harness_cache.py (caches off), and the",
+        f"pinned solc {solc_ver}. -/",
+        f'def astToolSha256 : String := "{hashes["astToolSha256"]}"',
+        f'def astToolCacheSha256 : String := "{hashes["astToolCacheSha256"]}"',
+        f'def solcSha256 : String := "{hashes["solcSha256"]}"',
+        "",
         f"/-- `{cname}`'s specs as solar-verify exported them in this run from the bytes of {src}",
         f"(SHA-256 {sha}): the definition's text has SHA-256 {bsha} (`exportedSha256`). -/",
         "def exported : Bundle where",
@@ -569,10 +701,34 @@ def fresh_block(mod, ns, bundle, cname, src, sha, block, bsha, solc_ver):
         "",
         "/-- **The checked contract is the front end's AST of the source bytes**: the core module's",
         "`contract?` is the type checker on `FreshSource.importedSourceUnit`, which solidity-lean's front end",
-        f"(scripts/solc_ast_to_lean_source.py, solc {solc_ver}) wrote in this run from the bytes above. -/",
+        f"(scripts/solc_ast_to_lean_source.py, solc {solc_ver}) wrote in this run from the bytes above. The",
+        "type checker is the canonical one, `checkedInputSourceUnit`, given explicitly. -/",
         f"theorem source_is_fresh : {ns}.contract? =",
-        f'    SolidCore.Solidity.TypeCheck.CheckedInput.contract {mod}.FreshSource.importedSourceUnit "{cname}" :=',
+        f'    {CHECKED_CONTRACT} {mod}.FreshSource.importedSourceUnit "{cname}" :=',
         "  rfl",
+        "",
+        "/-- Whether the core module's checked contract is a contract, as the kernel evaluates it. -/",
+        f"def contractOk? : Bool := ({ns}.contract?).isOk",
+        "",
+        f"kernel_rfl contractOk_eq contractOk? true using {usings}",
+        "",
+        "/-- Whether the canonical type checker gives a contract on a source unit without it. -/",
+        "def emptyOk? : Bool :=",
+        f'  ({CHECKED_CONTRACT} ({{ items := [] }} : SolidCore.Solidity.SourceUnit) "{cname}").isOk',
+        "",
+        f"kernel_rfl emptyOk_eq emptyOk? false using {usings}",
+        "",
+        "/-- The equality tells source units apart: the canonical type checker on a source unit without",
+        "the contract (a changed AST) gives no contract, while the core module's `contract?` is one. -/",
+        f"theorem source_is_fresh_discriminates : {ns}.contract? ≠",
+        f'    {CHECKED_CONTRACT} ({{ items := [] }} : SolidCore.Solidity.SourceUnit) "{cname}" := by',
+        "  intro h",
+        "  have hl := contractOk_eq",
+        "  have hr := emptyOk_eq",
+        "  unfold contractOk? at hl",
+        "  unfold emptyOk? at hr",
+        "  rw [h, hr] at hl",
+        "  exact Bool.false_ne_true hl",
         "",
         f"/-- info: '{mod}.spec_is_fresh' does not depend on any axioms -/",
         "#guard_msgs in",
@@ -844,6 +1000,27 @@ def check_output(args):
     )
 
 
+def write_receipt(args, cname, src, fresh, hashes):
+    """--loops: OUT.receipt.json beside the module, with what its receipt records (the source and
+    the SHA-256s of its bytes, of the exported bundle's text and of each tool that read the bytes)
+    and the SHA-256 of the module text Lean checked."""
+    import hashlib
+    import json
+
+    rec = {
+        "module": args.module_name,
+        "contract": cname,
+        "source": src,
+        "sourceSha256": fresh[2],
+        "exportedSha256": fresh[1],
+        **hashes,
+        "moduleSha256": hashlib.sha256(args.out.read_bytes()).hexdigest(),
+    }
+    path = args.out.with_name(args.out.name + ".receipt.json")
+    path.write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n")
+    print(f"spec_connect: receipt {path}", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -891,7 +1068,13 @@ def main():
         "--solar-verify",
         default=None,
         help="with --loops: the solar-verify that exports the source's specs in this run "
-        "(default: SOLAR_VERIFY, else solar-verify on PATH)",
+        "(default: SOLAR_VERIFY; required)",
+    )
+    ap.add_argument(
+        "--solar-verify-sha256",
+        default=None,
+        help="with --loops: the SHA-256 that solar-verify's bytes must have; the driver runs a "
+        "copy of exactly those bytes (default: SOLAR_VERIFY_SHA256; required)",
     )
     ap.add_argument(
         "--solc",
@@ -969,40 +1152,54 @@ def main():
         # The export may sit under a library's source directory (Certified/).
         spec_path = module_path(args.cwd, args.spec_module) or spec_path
     spec_slots = spec_mapping_slots(spec_path)
-    source_def = fresh = fresh_src = solc = None
+    source_def = fresh = fresh_src = solc = hashes = sources = manifest0 = None
     if args.loops:
         # The loop route states the spec of the bundle it names: that bundle must be this
-        # contract's export, from the file the contract was imported from.
-        sources = core_source(args.cwd, args.core_module)
-        why = provenance_refusal(
-            names,
-            manifest_of(spec_path.read_text() if spec_path.exists() else ""),
-            sources,
-            args.cwd,
-        )
-        if why:
-            sys.exit(f"spec_connect: refused (unproved): the exported spec: {why}")
-        source_def = sources[0][0]
-        # The bundle's contents and the checked AST, from the bytes just hashed.
+        # contract's export, from the file the contract was imported from. The source is read
+        # once: the provenance gate, the export, the AST and the receipt are all of those bytes.
         import os
 
-        fresh_src = manifest_of(spec_path.read_text())[0]
+        why_pre = "spec_connect: refused (unproved): the exported spec: "
+        spec_text = spec_path.read_text() if spec_path.exists() else ""
+        sources = core_source(args.cwd, args.core_module)
+        manifest0 = manifest_of(spec_text)
+        snapshot = snapshot_source(args.cwd, manifest0[0]) if manifest0 else None
+        if isinstance(snapshot, str):
+            sys.exit(why_pre + snapshot)
+        why = provenance_refusal(names, manifest0, sources, args.cwd, snapshot)
+        if why:
+            sys.exit(why_pre + why)
+        source_def = sources[0][0]
+        fresh_src = manifest0[0]
+        # The tools that read the bytes, each pinned or hashed and run as a copy of what was hashed.
+        exporter = pinned_exporter(
+            args.solar_verify or os.environ.get("SOLAR_VERIFY"),
+            args.solar_verify_sha256 or os.environ.get("SOLAR_VERIFY_SHA256"),
+        )
+        if isinstance(exporter, str):
+            sys.exit(why_pre + exporter)
+        front = front_end(args.cwd)
+        if isinstance(front, str):
+            sys.exit(why_pre + front)
         solc = pinned_solc(args.cwd, args.solc)
         fresh = fresh_export(
-            args.cwd,
             fresh_src,
+            snapshot,
             names[1],
             args.bundle.rsplit(".", 1)[0],
-            spec_path.read_text(),
-            args.solar_verify or os.environ.get("SOLAR_VERIFY") or "solar-verify",
+            spec_text,
+            exporter,
             solc,
+            front,
             f"{args.module_name}.FreshSource",
         )
         if isinstance(fresh, str):
-            sys.exit(f"spec_connect: refused (unproved): the exported spec: {fresh}")
+            sys.exit(why_pre + fresh)
+        hashes = tool_hashes(exporter, front, solc)
         print(
             f"spec_connect: exported bundle {names[1]} SHA-256 {fresh[1]} "
-            f"(source SHA-256 {fresh[2]})",
+            f"(source SHA-256 {fresh[2]}, solar-verify SHA-256 {hashes['exporterSha256']}, "
+            f"front end SHA-256 {hashes['astToolSha256']})",
             file=sys.stderr,
         )
     syms = {}
@@ -1144,6 +1341,8 @@ def main():
                 fresh[0],
                 fresh[1],
                 solc[1],
+                hashes,
+                usings,
             )
             if source_def is not None
             else []
@@ -1169,7 +1368,24 @@ def main():
             "/-- The export's manifest names the file SolidCore's contract was imported from, with the SHA-256",
             "of the bytes spec_connect.py hashed and exported (`exported`, `FreshSource`) in this run. -/",
             f"theorem spec_source : {manifest}.source = {source_def} ∧",
-            f'    {manifest}.sourceSha256 = "{fresh[2]}" := ⟨rfl, rfl⟩',
+            f"    {manifest}.sourceSha256 = sourceSha256 := ⟨rfl, rfl⟩",
+            "",
+            "/-- **The receipt**: the spec module's bundle is this run's export `exported` (`spec_is_fresh`), the",
+            "core module's checked contract is the canonical type checker on this run's AST `FreshSource`",
+            "(`source_is_fresh`), and the export's manifest names the file the contract was imported from, with",
+            "the SHA-256 `sourceSha256` of the bytes that solar-verify (`exporterSha256`) exported and the front",
+            "end (`astToolSha256`, `astToolCacheSha256`, `solcSha256`) translated. spec_connect.py checked those",
+            "bytes against the manifest before the run and the file against them after Lean checked this",
+            "module; replaying the module in Lean does not reread the file. -/",
+            f"theorem receipt : {args.bundle} = exported ∧",
+            f"    {ns}.contract? =",
+            f'      {CHECKED_CONTRACT} {args.module_name}.FreshSource.importedSourceUnit "{names[1]}" ∧',
+            f"    {manifest}.source = {source_def} ∧ {manifest}.sourceSha256 = sourceSha256 :=",
+            "  ⟨spec_is_fresh, source_is_fresh, spec_source.1, spec_source.2⟩",
+            "",
+            f"/-- info: '{args.module_name}.receipt' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
+            "#guard_msgs in",
+            "#print axioms receipt",
             "",
         ]
     if deployed is not None:
@@ -1329,6 +1545,18 @@ def main():
     out += [f"end {args.module_name}", ""]
     args.out.write_text("\n".join(out).replace("`", chr(96)))
     check_output(args)
+    if source_def is not None:
+        # The provenance gate again, after Lean: the file must still be the receipt's bytes.
+        why = provenance_refusal(names, (fresh_src, fresh[2]), sources, args.cwd) or (
+            None
+            if manifest_of(spec_path.read_text()) == manifest0
+            else "the spec module's manifest changed during the run"
+        )
+        if why:
+            sys.exit(
+                f"spec_connect: REJECTED: the receipt's source bytes are no longer the file's: {why}"
+            )
+        write_receipt(args, names[1], fresh_src, fresh, hashes)
     for _, name, fid, *_, ws in fns:
         if ws is not None:
             print(

@@ -2725,13 +2725,27 @@ class SpecConnectLoops(unittest.TestCase):
     )
 
     def fresh_root(self, d, sha_ok=True, exports=True):
-        """A checkout with C.sol, a front end that prints an AST body, and a solar-verify that
-        exports BUNDLE with the source's SHA-256 (or a wrong one)."""
+        """A checkout with C.sol, a front end that prints an AST body (and refuses unless it runs as
+        a copy, with its caches off and Python isolated), and a solar-verify that exports BUNDLE with
+        the source's SHA-256 (or a wrong one). Returns the root, solar-verify's path and its
+        SHA-256."""
         root = pathlib.Path(d)
         (root / "C.sol").write_text("contract C {}\n")
         (root / "scripts").mkdir()
+        (root / "scripts" / "harness_cache.py").write_text("# cache\n")
         (root / "scripts" / "solc_ast_to_lean_source.py").write_text(
-            "import sys\n"
+            "import os, pathlib, sys\n"
+            f"if pathlib.Path(__file__).resolve().parent == pathlib.Path({str(root.resolve() / 'scripts')!r}):\n"
+            "    sys.exit('run from the checkout, not a copy')\n"
+            "if os.environ.get('CONTEST_DISABLE_CACHE') != '1' or 'CONTEST_CACHE_DIR' in os.environ:\n"
+            "    sys.exit('caches on')\n"
+            "if not sys.flags.isolated:\n"
+            "    sys.exit('not isolated')\n"
+            "if not (pathlib.Path(__file__).parent / 'harness_cache.py').is_file():\n"
+            "    sys.exit('no harness_cache.py beside the copy')\n"
+            "solc = sys.argv[sys.argv.index('--solc') + 1]\n"
+            "if open(solc, 'rb').read() != b'solc':\n"
+            "    sys.exit('not the pinned solc')\n"
             "ns = sys.argv[sys.argv.index('--namespace') + 1]\n"
             "print('namespace ' + ns)\n"
             "print('def importedSourceName : String := \"/abs/C.sol\"')\n"
@@ -2752,7 +2766,24 @@ class SpecConnectLoops(unittest.TestCase):
             f"open(out, 'w').write(text + {self.BUNDLE!r} + '\\n/-- wf -/\\n')\n"
         )
         verify.chmod(0o755)
-        return root, str(verify)
+        (root / "solc").write_bytes(b"solc")
+        return root, str(verify), hashlib.sha256(verify.read_bytes()).hexdigest()
+
+    def export(self, root, verify, vsha, spec, cname="C", data=None, solc=None):
+        """fresh_export of C.sol's bytes (or `data`) with the pinned tools of `root`."""
+        import spec_connect
+
+        exporter = spec_connect.pinned_exporter(verify, vsha)
+        self.assertNotIsInstance(exporter, str, exporter)
+        front = spec_connect.front_end(root)
+        self.assertNotIsInstance(front, str, front)
+        if solc is None:
+            solc = (str(root / "solc"), "0.8.35", hashlib.sha256(b"solc").hexdigest())
+        if data is None:
+            data = (root / "C.sol").read_bytes()
+        return spec_connect.fresh_export(
+            "C.sol", data, cname, "M", spec, exporter, solc, front, "Out.FreshSource"
+        )
 
     def test_bundle_block(self):
         import spec_connect
@@ -2768,16 +2799,11 @@ class SpecConnectLoops(unittest.TestCase):
     def test_fresh_export(self):
         """--loops binds the bundle's contents to the source bytes: the spec module's bundle must be
         solar-verify's export of those bytes in this run, character for character; removing the
-        ensures or the invariant is refused."""
-        import spec_connect
-
-        solc = ("/solc", "0.8.35")
+        ensures or the invariant is refused. The tools run as copies of the bytes hashed."""
         spec = "/-- s -/\n" + self.BUNDLE + "\n"
         with tempfile.TemporaryDirectory() as d:
-            root, verify = self.fresh_root(d)
-            got = spec_connect.fresh_export(
-                root, "C.sol", "C", "M", spec, verify, solc, "Out.FreshSource"
-            )
+            root, verify, vsha = self.fresh_root(d)
+            got = self.export(root, verify, vsha, spec)
             self.assertNotIsInstance(got, str, got)
             block, bsha, sha, ast = got
             self.assertEqual(block, self.BUNDLE)
@@ -2786,6 +2812,9 @@ class SpecConnectLoops(unittest.TestCase):
             self.assertIn("namespace Out.FreshSource", ast)
             self.assertIn("importedSourceUnit", ast)
             self.assertNotIn("importedSourceName", ast)
+            # The snapshot's bytes are exported, not the file's now.
+            other = self.export(root, verify, vsha, spec, data=b"contract C { }\n")
+            self.assertEqual(other[2], hashlib.sha256(b"contract C { }\n").hexdigest())
             for old, new in (
                 (
                     "      ensures := [\n        (.bin .eq (.arg 0) (.arg 0))],\n",
@@ -2798,50 +2827,105 @@ class SpecConnectLoops(unittest.TestCase):
                 ("(.arg 0) (.arg 0)", "(.arg 0) (.arg 1)"),
             ):
                 self.assertIn(old, spec)
-                why = spec_connect.fresh_export(
-                    root,
-                    "C.sol",
-                    "C",
-                    "M",
-                    spec.replace(old, new),
-                    verify,
-                    solc,
-                    "Out.FreshSource",
-                )
+                why = self.export(root, verify, vsha, spec.replace(old, new))
                 self.assertIsInstance(why, str)
                 self.assertIn("not solar-verify's export of C.sol in this run", why)
-            self.assertIn(
-                "defines no bundle",
-                spec_connect.fresh_export(
-                    root, "C.sol", "C", "M", "", verify, solc, "N"
-                ),
-            )
+            self.assertIn("defines no bundle", self.export(root, verify, vsha, ""))
             self.assertIn(
                 "cannot be regenerated",
-                spec_connect.fresh_export(
-                    root, "C.sol", "C", "M", spec, verify, "no solc", "N"
-                ),
+                self.export(root, verify, vsha, spec, solc="no solc"),
             )
             self.assertIn(
-                "no bundle `D`",
-                spec_connect.fresh_export(
-                    root, "C.sol", "D", "M", spec, verify, solc, "N"
+                "changed after",
+                self.export(
+                    root,
+                    verify,
+                    vsha,
+                    spec,
+                    solc=(str(root / "solc"), "0.8.35", "0" * 64),
                 ),
+            )
+            self.assertIn("no bundle `D`", self.export(root, verify, vsha, spec, "D"))
+        with tempfile.TemporaryDirectory() as d:
+            root, verify, vsha = self.fresh_root(d, sha_ok=False)
+            self.assertIn(
+                "does not record its SHA-256", self.export(root, verify, vsha, spec)
             )
         with tempfile.TemporaryDirectory() as d:
-            root, verify = self.fresh_root(d, sha_ok=False)
+            root, verify, vsha = self.fresh_root(d, exports=False)
+            self.assertIn("does not export", self.export(root, verify, vsha, spec))
+
+    def test_pinned_exporter(self):
+        """solar-verify runs only when its bytes have the pinned SHA-256."""
+        import spec_connect
+
+        with tempfile.TemporaryDirectory() as d:
+            root, verify, vsha = self.fresh_root(d)
+            data, got = spec_connect.pinned_exporter(verify, vsha)
+            self.assertEqual((data, got), (pathlib.Path(verify).read_bytes(), vsha))
             self.assertIn(
-                "does not record its SHA-256",
-                spec_connect.fresh_export(
-                    root, "C.sol", "C", "M", spec, verify, solc, "N"
+                "not the pinned solar-verify",
+                spec_connect.pinned_exporter(verify, "0" * 64),
+            )
+            self.assertIn(
+                "no pinned SHA-256", spec_connect.pinned_exporter(verify, None)
+            )
+            self.assertIn(
+                "no pinned SHA-256", spec_connect.pinned_exporter(verify, "ab")
+            )
+            self.assertIn("no solar-verify", spec_connect.pinned_exporter(None, vsha))
+            self.assertIn(
+                "not a file", spec_connect.pinned_exporter(str(root / "nope"), vsha)
+            )
+            (root / "scripts" / "harness_cache.py").unlink()
+            self.assertIn("missing", spec_connect.front_end(root))
+
+    def test_snapshot_source(self):
+        """The source the manifest names is a relative path inside the checkout, read once; the
+        provenance gate checks the snapshot's bytes when given."""
+        import spec_connect
+
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as out:
+            root = pathlib.Path(d)
+            (root / "C.sol").write_bytes(b"contract C {}\n")
+            (pathlib.Path(out) / "D.sol").write_bytes(b"contract D {}\n")
+            (root / "L.sol").symlink_to(pathlib.Path(out) / "D.sol")
+            self.assertEqual(
+                spec_connect.snapshot_source(root, "C.sol"), b"contract C {}\n"
+            )
+            for src, word in (
+                (str(root / "C.sol"), "not a relative path"),
+                ("../C.sol", "not a relative path"),
+                ("a/../../C.sol", "not a relative path"),
+                ("", "not a relative path"),
+                ("L.sol", "out of the checkout"),
+                ("E.sol", "not in the checkout"),
+            ):
+                self.assertIn(word, spec_connect.snapshot_source(root, src), src)
+            sha = hashlib.sha256(b"contract C {}\n").hexdigest()
+            srcs = [("A.importedSourceName", "C.sol")]
+            self.assertIsNone(
+                spec_connect.provenance_refusal(
+                    ("C", "C"), ("C.sol", sha), srcs, root, b"contract C {}\n"
+                )
+            )
+            self.assertIn(
+                "not the export's",
+                spec_connect.provenance_refusal(
+                    ("C", "C"), ("C.sol", sha), srcs, root, b"contract C { }\n"
                 ),
             )
-        with tempfile.TemporaryDirectory() as d:
-            root, verify = self.fresh_root(d, exports=False)
+            # The gate after Lean: a file changed since the snapshot is not the receipt's bytes.
+            (root / "C.sol").write_bytes(b"contract C { uint x; }\n")
             self.assertIn(
-                "does not export",
-                spec_connect.fresh_export(
-                    root, "C.sol", "C", "M", spec, verify, solc, "N"
+                "not the export's",
+                spec_connect.provenance_refusal(("C", "C"), ("C.sol", sha), srcs, root),
+            )
+            absolute = [("A.importedSourceName", str(root / "C.sol"))]
+            self.assertIn(
+                "not a relative path",
+                spec_connect.provenance_refusal(
+                    ("C", "C"), (str(root / "C.sol"), sha), absolute, root
                 ),
             )
 
@@ -2859,7 +2943,7 @@ class SpecConnectLoops(unittest.TestCase):
                 f"solc_version=0.8.35\nsolc_sha256={sha}\n"
             )
             self.assertEqual(
-                spec_connect.pinned_solc(root, solc), (str(solc), "0.8.35")
+                spec_connect.pinned_solc(root, solc), (str(solc), "0.8.35", sha)
             )
             solc.write_bytes(b"other")
             self.assertIn("not the pinned solc", spec_connect.pinned_solc(root, solc))
@@ -2880,14 +2964,52 @@ class SpecConnectLoops(unittest.TestCase):
                 self.BUNDLE,
                 "cd" * 32,
                 "0.8.35",
+                {
+                    "exporterSha256": "e" * 64,
+                    "astToolSha256": "f" * 64,
+                    "astToolCacheSha256": "1" * 64,
+                    "solcSha256": "2" * 64,
+                },
+                "NS.selector_eq",
             )
         )
         self.assertIn("def exported : Bundle where\n  fuel := 0", text)
         self.assertIn("theorem spec_is_fresh : Lib.M.C = exported := rfl", text)
+        # The canonical type checker, its instance given: no instance found at elaboration.
+        explicit = (
+            "@SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.TypeCheck.SourceUnitAst\n"
+            "      SolidCore.Solidity.TypeCheck.checkedInputSourceUnit"
+        )
         self.assertIn(
-            'SolidCore.Solidity.TypeCheck.CheckedInput.contract Out.FreshSource.importedSourceUnit "C"',
+            "theorem source_is_fresh : NS.contract? =\n    "
+            + explicit
+            + ' Out.FreshSource.importedSourceUnit "C" :=\n  rfl',
             text,
         )
+        self.assertNotIn(
+            " SolidCore.Solidity.TypeCheck.CheckedInput.contract Out.FreshSource", text
+        )
+        # The changed-AST negative: the kernel checks that the canonical checker on a source unit
+        # without the contract does not give the core module's contract.
+        self.assertIn(
+            "theorem source_is_fresh_discriminates : NS.contract? ≠\n    "
+            + explicit
+            + ' ({ items := [] } : SolidCore.Solidity.SourceUnit) "C" := by',
+            text,
+        )
+        self.assertIn("  rw [h, hr] at hl\n  exact Bool.false_ne_true hl", text)
+        self.assertIn(
+            "kernel_rfl contractOk_eq contractOk? true using NS.selector_eq", text
+        )
+        self.assertIn("kernel_rfl emptyOk_eq emptyOk? false using NS.selector_eq", text)
+        for k, v in (
+            ("sourceSha256", "ab" * 32),
+            ("exporterSha256", "e" * 64),
+            ("astToolSha256", "f" * 64),
+            ("astToolCacheSha256", "1" * 64),
+            ("solcSha256", "2" * 64),
+        ):
+            self.assertIn(f'def {k} : String := "{v}"', text)
         self.assertIn('def exportedSha256 : String := "' + "cd" * 32 + '"', text)
         self.assertIn("#print axioms source_is_fresh", text)
         self.assertNotIn("sorry", text)
