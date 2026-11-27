@@ -1075,6 +1075,37 @@ fn emit_lean_spec_hir_scope() {
     }
 }
 
+/// Spec functions whose bodies are straight-line code (value-typed locals, assignments, then a
+/// return) export as their return expression with each variable's latest value substituted, in
+/// both modes alike (`snapshots/lean_straight_line.sol`); branches, `unchecked` and the rest stay
+/// refused (`lean_unsupported/straight_line_*.sol`).
+#[test]
+fn emit_lean_spec_straight_line() {
+    let f = "tests/snapshots/lean_straight_line.sol";
+    let out = std::env::temp_dir()
+        .join(format!("solar-verify-lean-straight-line-{}.lean", std::process::id()));
+    for hir in [true, false] {
+        let _ = std::fs::remove_file(&out);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args([
+            "--emit-lean-spec",
+            out.to_str().unwrap(),
+            "--lean-spec-module",
+            "SolidCore.Spec.Export.lean_straight_line",
+            f,
+        ])
+        .env("NO_COLOR", "1");
+        if !hir {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let o = cmd.output().expect("run solar-verify");
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let lean = std::fs::read_to_string(&out).unwrap();
+        assert_data_eq!(tidy(&lean), file!["snapshots/lean_straight_line.lean"]);
+    }
+    let _ = std::fs::remove_file(&out);
+}
+
 /// Every construct `--emit-lean-spec` does not translate is an error that names it, and nothing is
 /// written: each file of `snapshots/lean_unsupported` pins the message in its `// expect:` line.
 #[test]
