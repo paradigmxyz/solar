@@ -271,8 +271,12 @@ retains the top 32 facts. A shared Solidity helper before a dense switch and
 a changed return address have kernel coverage checks and independent raw-byte
 replay. The metered spill certificate checks a saved continuation at a
 supplied slot, including the following load and jump and their gas debits.
-Inferring spill locations and lifetimes from the backend and resolving
-arbitrary computed targets remain open.
+The compiler-emitted `Wide` certificate extracts the fixed slots from
+physical instructions and checks the word stored at each load, including
+the caller's continuation. It relates the first lowered MIR helper result
+to the emitted stack at both resume PCs. General spill inference across
+joins, heap placement, and arbitrary computed targets remain open.
+[Proof details](CORRECTNESS.md#compiler-emitted-spill-layout-and-internal-return)
 Identical independently exported stateful graphs have a separate structural
 certificate for every execution bound; opcode and physical-layout bindings
 remain trusted. See

@@ -5297,7 +5297,8 @@ balances. The regression assembles a supplied EVM IR spill and reload,
 composes the actual `PUSH1` for the slot with the load and jump charges,
 and replays an altered reload independently. The symbolic proof takes the
 incoming stack and write footprint as explicit inputs. Checking the
-stackifier's spill allocation and lifetimes remains open.
+stackifier's spill allocation and lifetimes is covered for the fixed-frame
+schedule in [the compiler-emitted spill proof](#compiler-emitted-spill-layout-and-internal-return).
 
 The normalized graph keeps the largest temporary stack
 requirement along each chain of jumps and checks that changed requirements
@@ -5399,6 +5400,62 @@ Using it there requires relating the Solar TV MIR and bytecode semantics
 to the corresponding `solidity-lean` and EthLib definitions. General
 backend coverage, source-specification proofs, and transaction-level gas
 and settlement are separate proof obligations.
+
+## Compiler-emitted spill layout and internal return
+
+The `Wide` Solidity fixture has two public functions with 17 word
+arguments. At `-Onone` on Cancun, both enter the same scheduled body
+for `h` and `z`. The compiler emits real argument and return-address
+spills. The certificate uses the first lowered MIR capture and the exact
+550-byte runtime from that compilation.
+
+`WideMIR.helperPlacement` checks that the direct MIR interpreter's
+returned word is the same value that the emitted schedule places above
+the original caller stack word. All 17 arguments and the caller stack word
+are symbolic. `EntryF.entryThroughReturn` and `EntryG.entryThroughReturn`
+also check the physical ABI entry under the selected function's selector,
+zero call value, and a calldata size word of at least 548 bytes. They
+establish the caller's argument order, the correct continuation literal,
+and the complete helper path to the resumed PC.
+
+The kernel checks the decoded instructions, physical stack motions,
+active-memory expansion, and each opcode debit. All 21 assigned slots are
+distinct, aligned, and contained in the fixed byte interval `[704, 1376)`.
+The first store saves the continuation at `0x540`. The load proofs derive
+each reloaded word from its preceding store and check disjointness against
+the intervening writes. In particular, the continuation reaches the
+final `JUMP` after the intervening argument stores and arithmetic, and
+the target is an actual decoded `JUMPDEST`.
+
+| Cut | Metered steps from entry | Frame gas to reach cut |
+| --- | ---: | ---: |
+| Shared helper, measured from its entry | 229 | 856 |
+| `f` continuation at PC 457 | 290 | 1,053 |
+| `g` continuation at PC 540 | 287 | 1,042 |
+
+The independent Rust MIR and bytecode interpreters agree on the helper
+result. The EVM replay checks both incoming stacks, the live return slot,
+the resumed stacks, and the final ABI results. It reaches each continuation
+with zero remaining gas at its exact cutoff and exhausts one gas below.
+Changing the load at PC 338 from address `0x540` to `0x520` selects a
+data spill and invalidates the return proposal. On the replay input,
+that word is zero and the changed runtime stops with an exception.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --project solar-tv python \
+  solar-tv/tools/check_spill_layout.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-spill-layout-proof
+```
+
+The driver compares the ABI, creation bytecode and runtime bytecode with
+and without capture. It saves the generated Lean files, input and image
+fingerprints, and replay observations. The Rust MIR parser and opcode
+catalog supply the imported definitions. The Lean proof covers this
+fixed-frame schedule and its two callers through the resumed PCs.
+General heap placement, slot reuse across CFG joins, recursive frames,
+and unknown memory writes remain open.
 
 ## Remaining obligations
 
