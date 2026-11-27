@@ -19,9 +19,10 @@
 //! (solar-verify encodes them through a table that differs from `2 ^ k` past 255), `~`, strings and
 //! dynamic bytes, mappings with `bytesN` keys (left-aligned in the hashed word, which
 //! solar-verify's `uintN` model of `bytesN` does not show), arrays of structs, `@custom:check`
-//! (enforced only by `--instrument`, which changes the bytecode), spec functions without a
-//! single-return body, and ensures that read a parameter the body assigns (the spec would read the
-//! final local value, which no observable shows).
+//! (enforced only by `--instrument`, which changes the bytecode), spec functions whose body is
+//! neither a single return nor straight-line code (see `Cx::straight_line`), and ensures that read
+//! a parameter the body assigns (the spec would read the final local value, which no observable
+//! shows).
 //!
 //! Loop invariants, ghost updates, asserts, assumes and lemma uses are statement-level proof
 //! steps: they are not part of a function's external spec and are not exported; the trusted ones
@@ -212,6 +213,9 @@ struct Cx<'p, 'a> {
     /// Inside a spec function's body: its parameters are bound names, and the function's own
     /// parameters and returns are out of scope.
     in_fn: bool,
+    /// Inside a straight-line spec function body: each local (or reassigned parameter) declared
+    /// with its name at the span, with the term of its value there, innermost last.
+    lets: Vec<(String, Span, String)>,
     allow_old: bool,
     allow_result: bool,
     fns: Vec<SpecFnOut>,
@@ -332,6 +336,17 @@ impl<'p, 'a> Cx<'p, 'a> {
     }
 
     fn ident(&mut self, n: &str, sp: Span) -> R<Val> {
+        if self.in_fn
+            && let Some((_, d, t)) = self.lets.iter().rev().find(|(m, _, _)| m == n)
+        {
+            // The local the compiler resolves the name to, where it has an answer.
+            if let Some(names) = self.names
+                && names.decl_of(sp).is_some_and(|u| u != *d)
+            {
+                return Err((sp, disagree(n)));
+            }
+            return Ok(Val::Term(t.clone()));
+        }
         if self.bound.iter().rev().any(|b| b == n) {
             // A spec function's parameter, in its body, is the parameter the compiler resolves.
             if self.in_fn && matches!(self.means(n, sp), Some(Meaning::Var(_))) {
@@ -939,7 +954,6 @@ impl<'p, 'a> Cx<'p, 'a> {
         if self.c.funcs.iter().filter(|g| g.name == f.name).count() > 1 {
             return Err((sp, format!("overloaded spec function `{}`", f.name)));
         }
-        let body = f.spec_body.ok_or((sp, format!("`{}` has no single-return body", f.name)))?;
         let [(_, ret)] = &f.rets[..] else {
             return Err((sp, format!("`{}` needs one return value", f.name)));
         };
@@ -956,7 +970,10 @@ impl<'p, 'a> Cx<'p, 'a> {
         self.bound = f.params.iter().map(|p| p.0.clone()).collect();
         self.in_fn = true;
         self.allow_result = false;
-        let b = self.term(body);
+        let b = match f.spec_body {
+            Some(body) => self.term(body),
+            None => self.straight_line(f, sp),
+        };
         (self.bound, self.in_fn, self.allow_result) = saved;
         self.scope = scope;
         self.at = at;
@@ -964,6 +981,126 @@ impl<'p, 'a> Cx<'p, 'a> {
         let body = b?;
         self.fns.push(SpecFnOut { name: f.name.clone(), params, ret, body, opaque: f.opaque });
         Ok(())
+    }
+}
+
+impl<'p, 'a> Cx<'p, 'a> {
+    /// The value of spec function `f` whose body is straight-line code: declarations of
+    /// value-typed locals with their initial values, assignments (plain or compound arithmetic)
+    /// to those locals or to parameters, then `return e`. Spec terms are total and pure, so each
+    /// variable stands for the term of its latest assignment, and the function's value is `e`
+    /// with them substituted, exactly as the body computes it in the spec language's integers.
+    /// Anything else (branches, loops, blocks, `unchecked`, other statements) is refused.
+    fn straight_line(&mut self, f: &'p Func<'a>, sp: Span) -> R<String> {
+        let no = || (sp, format!("`{}` has no single-return body", f.name));
+        use ast::StateMutability::*;
+        if !matches!(f.item.header.state_mutability(), Pure | View) {
+            return Err(no());
+        }
+        let Some(body) = &f.item.body else { return Err(no()) };
+        let Some((last, init)) = body.stmts.split_last() else { return Err(no()) };
+        let StmtKind::Return(Some(ret)) = &last.kind else { return Err(no()) };
+        let saved = std::mem::take(&mut self.lets);
+        let r = self.straight_stmts(f, init, ret);
+        self.lets = saved;
+        r
+    }
+
+    fn straight_stmts(
+        &mut self,
+        f: &'p Func<'a>,
+        stmts: &'a [ast::Stmt<'a>],
+        ret: &'a Expr<'a>,
+    ) -> R<String> {
+        let refuse = |at: Span, why: &str| {
+            (at, format!("body of spec function `{}` not exported: {why}", f.name))
+        };
+        let params = &f.item.header.parameters.vars;
+        for st in stmts {
+            match &st.kind {
+                StmtKind::DeclSingle(v) => {
+                    let (Some(n), Some(init)) = (v.name, v.initializer.as_deref()) else {
+                        return Err(refuse(st.span, "a local without an initial value"));
+                    };
+                    let value = matches!(
+                        v.ty.kind,
+                        TypeKind::Elementary(
+                            ElementaryType::UInt(_)
+                                | ElementaryType::Int(_)
+                                | ElementaryType::Bool
+                                | ElementaryType::Address(_)
+                        )
+                    );
+                    if !value || v.data_location.is_some() {
+                        return Err(refuse(st.span, "a local not of a value type"));
+                    }
+                    let t = self.term(init)?;
+                    self.lets.push((n.as_str().to_string(), n.span, t));
+                }
+                StmtKind::Expr(e) => {
+                    let ExprKind::Assign(lhs, op, rhs) = &e.kind else {
+                        return Err(refuse(
+                            st.span,
+                            "a statement other than a declaration or an assignment",
+                        ));
+                    };
+                    let ExprKind::Ident(x) = &lhs.peel_parens().kind else {
+                        return Err(refuse(
+                            st.span,
+                            "an assignment to other than a local or parameter",
+                        ));
+                    };
+                    let n = x.as_str();
+                    // The variable assigned: a local of the body, else a parameter.
+                    let decl = match self.lets.iter().rev().find(|(m, _, _)| m == n) {
+                        Some((_, d, _)) => *d,
+                        None => params
+                            .iter()
+                            .find_map(|p| p.name.filter(|i| i.as_str() == n).map(|i| i.span))
+                            .ok_or(refuse(
+                                lhs.span,
+                                "an assignment to other than a local or parameter",
+                            ))?,
+                    };
+                    if let Some(names) = self.names
+                        && names.decl_of(x.span).is_some_and(|u| u != decl)
+                    {
+                        return Err((x.span, disagree(n)));
+                    }
+                    let rv = self.term(rhs)?;
+                    let t = match op {
+                        None => rv,
+                        Some(op) => {
+                            use BinOpKind::*;
+                            let name = match op.kind {
+                                Add => "add",
+                                Sub => "sub",
+                                Mul => "mul",
+                                Div => "div",
+                                Rem => "mod",
+                                _ => {
+                                    return Err(refuse(
+                                        st.span,
+                                        "a compound assignment of that operator",
+                                    ));
+                                }
+                            };
+                            let cur = self.ident(n, x.span)?;
+                            let cur = self.value(cur, x.span)?;
+                            bin(name, &cur, &rv)
+                        }
+                    };
+                    self.lets.push((n.to_string(), decl, t));
+                }
+                _ => {
+                    return Err(refuse(
+                        st.span,
+                        "a statement other than a declaration or an assignment",
+                    ));
+                }
+            }
+        }
+        self.term(ret)
     }
 }
 
@@ -1146,6 +1283,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             f: None,
             bound: vec![],
             in_fn: false,
+            lets: vec![],
             allow_old: false,
             allow_result: false,
             fns: vec![],
