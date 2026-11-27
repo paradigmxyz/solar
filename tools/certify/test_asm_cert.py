@@ -161,7 +161,7 @@ class Returns(unittest.TestCase):
 
 class Fragment(unittest.TestCase):
     """The stack operations the checker executes (`Assemble.stackNeed`), which asm_cert.outside
-    mirrors: the signed ones and EXP are in it, and the opcodes without a rule stay out."""
+    mirrors: the signed ones are in it, and EXP and the opcodes without a rule stay out."""
 
     @staticmethod
     def program(op):
@@ -174,13 +174,13 @@ class Fragment(unittest.TestCase):
         )
 
     def test_signed_operations_are_in_the_fragment(self):
-        for op in ("sdiv", "smod", "signextend", "sar", "exp"):
+        for op in ("sdiv", "smod", "signextend", "sar"):
             with self.subTest(op=op):
                 self.assertIsNone(asm_cert.outside(self.program(op)))
                 self.assertEqual(asm_cert.need_of(op), (2, -1))
 
     def test_operations_without_a_rule_stay_outside(self):
-        for op in ("addmod", "mulmod", "clz", "returndatasize"):
+        for op in ("exp", "addmod", "mulmod", "clz", "returndatasize"):
             with self.subTest(op=op):
                 self.assertEqual(
                     asm_cert.outside(self.program(op)), f"block 0: ('stack', '{op}')"
