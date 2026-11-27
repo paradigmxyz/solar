@@ -212,6 +212,9 @@ pub(crate) struct Program<'a> {
     /// Struct names several contracts declare (`IOld.Item`, `INew.Item`): each such struct is
     /// keyed by its qualified name, and a bare use resolves in the contracts in scope.
     pub qualified_structs: FxHashSet<String>,
+    /// The names of `qualified_structs` that are keyed by declaration only because the
+    /// compiler resolves every use of them (see `build`): a lookup by the bare name is refused.
+    pub hir_qualified: FxHashSet<String>,
     /// Each spec's expression, which is parsed as a file of its own, with the NatSpec tag it
     /// was written in.
     pub spec_sites: Vec<(Span, Span)>,
@@ -274,6 +277,10 @@ impl<'a> Program<'a> {
     /// visible: its bare name, or for a name several contracts declare, the one declaration
     /// in scope (`C.n`), else a file-level one. None when that is not exactly one.
     pub(crate) fn struct_key(&self, scope: &[String], n: &str) -> Option<String> {
+        // Only the compiler's names tell which declaration such a name means here.
+        if self.hir_qualified.contains(n) {
+            return None;
+        }
         if !self.qualified_structs.contains(n) {
             return self.struct_fields(n).is_some().then(|| n.to_string());
         }
@@ -287,6 +294,22 @@ impl<'a> Program<'a> {
             [] => self.struct_fields(n).is_some().then(|| n.to_string()),
             _ => None,
         }
+    }
+
+    /// The key of the struct the compiler resolves the type name of code at `span` to (see
+    /// `crate::hir`): Some(None) when it names another kind of type, None without an answer.
+    pub(crate) fn hir_struct(&self, span: Span) -> Option<Option<String>> {
+        let r = self.names.as_ref()?.type_at(span)?;
+        if r.kind != crate::hir::TypeItem::Struct {
+            return Some(None);
+        }
+        let k = struct_key_of(
+            &self.qualified_structs,
+            &self.hir_qualified,
+            r.container.as_deref(),
+            &r.name,
+        );
+        Some(self.struct_fields(&k).is_some().then_some(k))
     }
 
     /// The key of struct `C.n` written with its contract's name.
@@ -370,6 +393,10 @@ impl<'a> Program<'a> {
 struct Builder<'s, 'a> {
     sess: &'s Session,
     arena: &'a ast::Arena,
+    /// The compiler's names (see `crate::hir`), when it read the program.
+    names: Option<&'s crate::hir::Names>,
+    /// See `Program::hir_qualified`.
+    hir_qualified: FxHashSet<String>,
     quants: Vec<QInfo>,
     errors: Vec<(Span, String)>,
     enums: FxHashMap<String, usize>,
@@ -499,13 +526,31 @@ impl<'s, 'a> Builder<'s, 'a> {
             }
             TypeKind::Function(_) => Ty::Opaque,
             TypeKind::Custom(p) => {
+                // The declaration the compiler resolves the name to, when it read the program.
+                let hir = self.names.and_then(|names| names.type_at(t.span));
+                if let Some(r) = hir
+                    && r.kind == crate::hir::TypeItem::Struct
+                {
+                    let k = self.struct_key_of(r.container.as_deref(), &r.name);
+                    if self.struct_keys.contains(&k) && !self.ambiguous_structs.contains(&r.name) {
+                        return Ty::Struct(k);
+                    }
+                }
+                let not_struct = hir.is_some_and(|r| r.kind != crate::hir::TypeItem::Struct);
                 let mut n = p.last().as_str().to_string();
                 if p.segments().len() == 1
                     && let Some(a) = self.import_aliases.get(&n)
                 {
                     n = a.clone();
                 }
-                if self.qualified_structs.contains(&n) {
+                if self.hir_qualified.contains(&n) && hir.is_none() {
+                    self.errors.push((
+                        t.span,
+                        format!("type name `{n}` names several declarations, and the compiler does not resolve it here"),
+                    ));
+                    return Ty::Opaque;
+                }
+                if self.qualified_structs.contains(&n) && !not_struct {
                     let segs = p.segments();
                     if segs.len() >= 2 {
                         let c = segs[segs.len() - 2].as_str();
@@ -801,6 +846,12 @@ impl<'s, 'a> Builder<'s, 'a> {
         }
     }
 
+    /// The key of struct `n` that contract `c` (None: file level) declares: see
+    /// `Program::struct_key_of`.
+    fn struct_key_of(&self, c: Option<&str>, n: &str) -> String {
+        struct_key_of(&self.qualified_structs, &self.hir_qualified, c, n)
+    }
+
     /// The lemma and group names of a `@custom:broadcast-use` or `@custom:group` tag: `L` or
     /// `C.L`, separated by spaces or commas.
     fn names(&mut self, content: &str, span: Span) -> Vec<(String, Span)> {
@@ -829,14 +880,17 @@ impl<'s, 'a> Builder<'s, 'a> {
 
 /// The program of the verified file, the last of `units`, and of the files it imports, which come
 /// before it.
-pub(crate) fn build<'a>(
-    sess: &Session,
+pub(crate) fn build<'s, 'a>(
+    sess: &'s Session,
     arena: &'a ast::Arena,
     units: &[&'a SourceUnit<'a>],
+    names: Option<&'s crate::hir::Names>,
 ) -> Program<'a> {
     let mut b = Builder {
         sess,
         arena,
+        names,
+        hir_qualified: FxHashSet::default(),
         quants: vec![],
         errors: vec![],
         enums: FxHashMap::default(),
@@ -1034,8 +1088,16 @@ pub(crate) fn build<'a>(
     // Several declarations of a struct name, each in a different contract (and at most one at
     // file level), are told apart by qualified name: `INew.Item`.
     let mut qualified: FxHashSet<String> = FxHashSet::default();
+    // With the compiler's names, every type name of code resolves to its declaration (see
+    // `crate::hir`), so a struct named like a file-level struct, an enum, a contract or a
+    // user-defined value type is keyed by its declaration too: a contract's by its qualified
+    // name, a file-level one by `n@0`, which no name of the source spells. Spec text has no
+    // HIR, so a name any NatSpec comment mentions stays refused.
+    let hir_ok = |n: &str| b.names.is_some() && !natspec_mentions(sess, units, n);
+    let mut hir_qualified: FxHashSet<String> = FxHashSet::default();
     for (n, s) in &spans {
-        if s.len() < 2 || other_kind(n) {
+        let by_hir = hir_ok(n);
+        if !(s.len() >= 2 || other_kind(n)) || ((s.len() < 2 || other_kind(n)) && !by_hir) {
             continue;
         }
         let mut seen: FxHashMap<Option<String>, Span> = FxHashMap::default();
@@ -1052,11 +1114,14 @@ pub(crate) fn build<'a>(
             seen.insert(c.clone(), st.name.span);
         }
         // A contract's struct shadows a file-level one of its name in its own code, but not in
-        // a base's code, which is verified in the derived contract's scope: keep those apart by
-        // refusing them, as before.
-        ok &= !seen.contains_key(&None);
-        if ok {
+        // a base's code, which is verified in the derived contract's scope: without the
+        // compiler's names, keep those apart by refusing them, as before.
+        let plain = ok && !seen.contains_key(&None) && !other_kind(n) && s.len() >= 2;
+        if plain {
             qualified.insert(n.to_string());
+        } else if ok && by_hir {
+            qualified.insert(n.to_string());
+            hir_qualified.insert(n.to_string());
         }
     }
     b.ambiguous_structs = spans
@@ -1064,15 +1129,12 @@ pub(crate) fn build<'a>(
         .filter(|(n, s)| (s.len() > 1 || other_kind(n)) && !qualified.contains(*n))
         .map(|(n, _)| n.to_string())
         .collect();
+    b.qualified_structs = qualified;
+    b.hir_qualified = hir_qualified;
     for (c, st, _) in &b.struct_decls {
-        let n = st.name.as_str();
-        let key = match c {
-            Some(c) if qualified.contains(n) => format!("{c}.{n}"),
-            _ => n.to_string(),
-        };
+        let key = b.struct_key_of(c.as_deref(), st.name.as_str());
         b.struct_keys.insert(key);
     }
-    b.qualified_structs = qualified;
     let only_structs = b.ambiguous_structs.iter().all(|n| !other_kind(n));
     // Enums, user-defined value types and contracts are keyed by bare name too: two of them
     // (or one of each) sharing a name would give one the other's range, size or kind.
@@ -1115,10 +1177,7 @@ pub(crate) fn build<'a>(
         if b.ambiguous_structs.contains(name) {
             continue;
         }
-        let key = match &c {
-            Some(c) if b.qualified_structs.contains(name) => format!("{c}.{name}"),
-            _ => name.to_string(),
-        };
+        let key = b.struct_key_of(c.as_deref(), name);
         if !emitted.insert(key.clone()) {
             continue;
         }
@@ -1787,6 +1846,7 @@ pub(crate) fn build<'a>(
         using,
         import_aliases: b.import_aliases.clone(),
         qualified_structs: b.qualified_structs.clone(),
+        hir_qualified: b.hir_qualified.clone(),
         spec_sites: std::mem::take(&mut b.spec_sites),
         shared_interfaces: shared_ifaces.keys().cloned().collect(),
         names: None,
@@ -1802,6 +1862,63 @@ pub(crate) fn build<'a>(
 }
 
 /// The value of a fixed array's size expression: an integer literal, or a constant naming one.
+/// The key of struct `n` declared in contract `c` (None: at file level): its bare name, or
+/// for a name several declarations share, `c.n`, and `n@0` for the file-level one of a name
+/// keyed by declaration only through the compiler's names.
+fn struct_key_of(
+    qualified: &FxHashSet<String>,
+    hir_qualified: &FxHashSet<String>,
+    c: Option<&str>,
+    n: &str,
+) -> String {
+    match c {
+        Some(c) if qualified.contains(n) => format!("{c}.{n}"),
+        None if hir_qualified.contains(n) => format!("{n}@0"),
+        _ => n.to_string(),
+    }
+}
+
+/// Whether some NatSpec comment (`///` or `/** */`) of the program's files mentions the word
+/// `n`: spec text has no HIR, so such a name cannot be resolved by declaration.
+fn natspec_mentions(sess: &Session, units: &[&SourceUnit<'_>], n: &str) -> bool {
+    let mut seen = FxHashSet::default();
+    for u in units {
+        let Some(first) = u.items.iter().next() else { continue };
+        let file = sess.source_map().lookup_source_file(first.span.lo());
+        if !seen.insert(file.name.clone()) {
+            continue;
+        }
+        let src: &str = &file.src;
+        let mut docs = String::new();
+        let mut rest = src;
+        while let Some(i) = rest.find('/') {
+            let r = &rest[i..];
+            if r.starts_with("///") {
+                let end = r.find('\n').unwrap_or(r.len());
+                docs.push_str(&r[..end]);
+                docs.push('\n');
+                rest = &r[end..];
+            } else if r.starts_with("/**") {
+                let end = r.find("*/").map_or(r.len(), |e| e + 2);
+                docs.push_str(&r[..end]);
+                docs.push('\n');
+                rest = &r[end..];
+            } else if r.starts_with("//") {
+                rest = &r[r.find('\n').unwrap_or(r.len())..];
+            } else {
+                rest = &r[1..];
+            }
+        }
+        if docs
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+            .any(|w| w == n)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn array_size(consts: &FxHashMap<String, u64>, e: &ast::Expr<'_>) -> Option<u64> {
     use solar_parse::ast::{ExprKind, LitKind};
     match &e.kind {

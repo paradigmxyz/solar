@@ -1,6 +1,6 @@
 pragma solidity ^0.8.20;
-// A struct named like an enum or a contract elsewhere has an unknown layout: storage that reaches
-// it is not verified, rather than read with the other declaration's size.
+// A struct named like an enum elsewhere: the state variable's type is the declaration the
+// compiler resolves, `IS.Item` of three slots, so `after_` is slot 4, never the enum's size.
 interface IE {
     enum Item {
         A,
