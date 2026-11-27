@@ -130,6 +130,14 @@ def axioms_check(namespace, name, axioms=AXIOMS):
     )
 
 
+def axioms_within(namespace, name):
+    """The check that a theorem depends on no axiom beyond the standard three."""
+    return (
+        f"/-- info: '{namespace}.{name}' depends on axioms within {AXIOMS} -/\n"
+        f"#guard_msgs in\n#axioms_within {name}\n"
+    )
+
+
 # The option every generated module of a large contract opens with, set by main: the proofs
 # unfold and rewrite the stages' programs, whose lists nest deeper than Lean's default recursion
 # depth allows once they have hundreds of blocks, as the exporter's own modules do.
@@ -375,6 +383,216 @@ def rec_execution(args, ns, exported, label, contract, stages, last_text, code, 
     return ex
 
 
+# The final EVM IR's fixed fuel on the cut-point route. The cut-point stages relate every end of one
+# program to an agreeing end of the next whatever the number of iterations, which is all the
+# composition needs; the published statement also needs the final EVM IR to end within a fixed
+# number of blocks on every call (its gas bound is the assembly checker's at that fuel). That
+# holds when every loop runs a number of iterations the code fixes (the copy loop of a static
+# array's encoding, say) and every cycle of the EVM IR passes through a loop header or a call's
+# return: `loop_bound` finds an iteration bound from the first lowered MIR, `fuel` turns it into a
+# block bound of the final EVM IR, and Runs/Ends.lean proves the bound by `sym_exec` on the final
+# EVM IR itself. The inference is untrusted: a wrong bound leaves the proof's goal open.
+
+# Loops that run longer are refused: Runs/Ends.lean evaluates every iteration of the final EVM IR, and
+# Stages.lean imports it, so a bound the symbolic run cannot reach in time would cost the stages.
+VISIT_CAP = 64
+STEP_CAP = 200000
+WORD_MASK = (1 << 256) - 1
+
+
+def _operand(op, env):
+    """An operand's word when it is known: a constant, or a value the walk evaluated."""
+    op = op.strip()
+    m = re.fullmatch(r"\.const (0x[0-9a-fA-F]+|\d+)", op)
+    if m:
+        return int(m[1], 0) & WORD_MASK
+    m = re.fullmatch(r"\.value (\d+)", op)
+    if m:
+        return env.get(int(m[1]))
+    m = re.fullmatch(r"\(\.(?:const|value) [0-9a-fx]+\)", op)
+    return _operand(op[1:-1], env) if m else None
+
+
+_PURE = {
+    "add": lambda a, b: (a + b) & WORD_MASK,
+    "sub": lambda a, b: (a - b) & WORD_MASK,
+    "mul": lambda a, b: (a * b) & WORD_MASK,
+    "div": lambda a, b: a // b if b else 0,
+    "mod": lambda a, b: a % b if b else 0,
+    "lt": lambda a, b: int(a < b),
+    "gt": lambda a, b: int(a > b),
+    "eq": lambda a, b: int(a == b),
+    "and": lambda a, b: a & b,
+    "or": lambda a, b: a | b,
+    "xor": lambda a, b: a ^ b,
+    "shl": lambda a, b: (b << a) & WORD_MASK if a < 256 else 0,
+    "shr": lambda a, b: b >> a if a < 256 else 0,
+    "iszero": lambda a: int(a == 0),
+    "not": lambda a: a ^ WORD_MASK,
+}
+
+
+def _step_inst(inst, env):
+    """Evaluate one MIR instruction on the known words: a pure word operation on known operands
+    binds its result, every other definition forgets its destination."""
+    m = re.fullmatch(r"\.pure (\d+) \.(\w+) \[(.*)\]", inst.strip(), re.S)
+    if m and m[2] in _PURE:
+        args = [_operand(a, env) for a in cutpoints.split_top(m[3])] if m[3].strip() else []
+        f = _PURE[m[2]]
+        if all(a is not None for a in args) and len(args) == f.__code__.co_argcount:
+            env[int(m[1])] = f(*args)
+            return
+    m = re.fullmatch(r"\.ne (\d+) (\(.*?\)|\.\w+ [0-9a-fx]+) (\(.*?\)|\.\w+ [0-9a-fx]+)", inst.strip())
+    if m:
+        a, b = _operand(m[2], env), _operand(m[3], env)
+        if a is not None and b is not None:
+            env[int(m[1])] = int(a != b)
+            return
+    m = re.fullmatch(r"\.word (\d+) (.*)", inst.strip())
+    if m and _operand(m[2], env) is not None:
+        env[int(m[1])] = _operand(m[2], env)
+        return
+    for d in cutpoints.mir_defs(inst):
+        env.pop(d, None)
+
+
+def _cyclic_blocks(succ):
+    """The blocks on a cycle of the control flow graph (in a strongly connected component with an
+    edge inside it)."""
+    on = set()
+    for b in succ:
+        seen, work = set(), list(succ[b])
+        while work:
+            n = work.pop()
+            if n == b:
+                on.add(b)
+                break
+            if n in seen:
+                continue
+            seen.add(n)
+            work += succ.get(n, [])
+    return on
+
+
+def loop_visits(func):
+    """The most loop-header visits one run of FUNC makes, from its entry with unknown parameters:
+    a walk that evaluates the words its branches read, follows both ways of a branch it cannot
+    decide outside every cycle, and refuses a branch inside a cycle it cannot decide."""
+    blocks = func["blocks"]
+    if not blocks:
+        return 0
+    heads, _, succ = cutpoints.mir_headers(func)
+    cyclic = _cyclic_blocks(succ)
+    if not heads:
+        return 0
+    steps = 0
+    best = 0
+    work = [(0, None, {}, 0, 0)]
+    while work:
+        b, pred, env, visits, length = work.pop()
+        while True:
+            steps += 1
+            length += 1
+            if steps > STEP_CAP or length > STEP_CAP:
+                raise cutpoints.Unsupported(f"@{func['name']}: the loop walk exceeds {STEP_CAP} steps")
+            phis, insts, term = blocks[b]
+            env = dict(env)
+            new = {}
+            for dst, inc in phis:
+                ops = [op for p, op in inc if p == pred]
+                new[dst] = _operand(ops[0], env) if ops else None
+            for dst, v in new.items():
+                if v is None:
+                    env.pop(dst, None)
+                else:
+                    env[dst] = v
+            if b in heads:
+                visits += 1
+                if visits > VISIT_CAP:
+                    raise cutpoints.Unsupported(
+                        f"@{func['name']}: a loop through bb{b} runs more than {VISIT_CAP} iterations, "
+                        "or a number the code does not fix"
+                    )
+            for inst in insts:
+                _step_inst(inst, env)
+            nxt = [s for s in cutpoints.mir_succ(term) if s in blocks]
+            if not nxt:
+                best = max(best, visits)
+                break
+            if term.startswith(".jump"):
+                pred, b = b, nxt[0]
+                continue
+            if term.startswith(".branch"):
+                m = re.fullmatch(r"\.branch (.*) (\d+) (\d+)", term)
+                c = _operand(m[1], env)
+                if c is not None:
+                    pred, b = b, int(m[2]) if c != 0 else int(m[3])
+                    continue
+            if b in cyclic:
+                raise cutpoints.Unsupported(
+                    f"@{func['name']}: bb{b} branches on a word the code does not fix, inside a loop"
+                )
+            for s in nxt:
+                work.append((s, b, env, visits, length))
+            break
+    return best
+
+
+def loop_bound(stage0_text):
+    """A bound on the loop iterations of one run of the first lowered MIR: the most header visits
+    of each function, summed, times one more than the internal call sites (a callee's loops run
+    again on every call). Raises cutpoints.Unsupported when a loop's iterations are not fixed."""
+    funcs = cutpoints.parse_mir(stage0_text)
+    total = sum(loop_visits(f) for f in funcs)
+    return total * (1 + len(re.findall(r"\.call ", stage0_text)))
+
+
+def write_fixed_fuel(args, stages, ns, opens, scope):
+    """Runs/Ends.lean on the cut-point route: the final EVM IR ends within a fixed fuel on every
+    call, by `sym_exec` on the final EVM IR, when the program is not recursive, the stages are
+    about every call and loop_bound finds the loops' iterations fixed. Returns the fuel, or None
+    (removing a stale Ends.lean) when the bound does not apply, and prints why."""
+    out = args.proof_dir / "Runs" / "Ends.lean"
+    first, last = stages[0], stages[-1]
+    why = None
+    if scope != "anyCall":
+        why = "the stages are about part of the calls"
+    elif rec_cuts.is_recursive(args.gen):
+        why = "a recursive function: its calls nest as deep as its arguments say"
+    else:
+        try:
+            K = loop_bound((args.gen / f"{first['module']}.lean").read_text())
+        except cutpoints.Unsupported as e:
+            why = str(e)
+    if why is not None:
+        if out.exists():
+            out.unlink()
+        print(f"certify.py: no fixed fuel for the final EVM IR: {why}", file=sys.stderr)
+        return None
+    last_text = (args.gen / f"{last['module']}.lean").read_text()
+    n = fuel(last_text, K)
+    hb = int(args.heartbeats) * (4 if any(s["calls"] for s in stages) else 1)
+    name = f"{last['def']}_ends"
+    out.write_text(
+        header(
+            ["W1Proofs.Tactic", "W1Proofs.Axioms", f"{args.gen_module}.{last['module']}"],
+            f"The final EVM IR ends on every call within {n} blocks: its block count times the "
+            "square of one more than its call sites, times one more than "
+            f"{K}, a bound on its loops' iterations (certify.py's loop_bound, from the first "
+            "lowered MIR; untrusted: the symbolic run below checks it).",
+            ns,
+            opens,
+        )
+        + f"set_option maxHeartbeats {hb} in\n"
+        f"theorem {name} (o : Oracle) (call : Call) :\n"
+        f"    ({run_fn(last)} o {last['def']} call {n}).isSome = true := by\n"
+        "  sym_exec\n\n"
+        + axioms_within(ns, name)
+        + f"\nend {ns}\n"
+    )
+    return n
+
+
 def write_cut_points(
     args, manifest, stages, ns, opens, label, every_doc, scope="anyCall", scope_def=""
 ):
@@ -504,6 +722,17 @@ def write_cut_points(
         "W1Proofs.Stage",
         "SolarTV.Composition",
     ]
+    fixed = write_fixed_fuel(args, stages, ns, opens, scope)
+    if fixed is not None:
+        imports.append(f"{pm}.Runs.Ends")
+        body.append(
+            f"/-- The final EVM IR ends within {fixed} blocks on every call (Runs/Ends.lean): the "
+            "fixed fuel the published statement's gas bound is taken at. -/\n"
+            f"theorem {last['def']}_ends_within (o : Oracle) : ∀ call, anyCall call →\n"
+            f"    (EVM.Program.run o {last['def']} call {fixed}).isSome = true :=\n"
+            f"  fun call _ => {last['def']}_ends o call\n"
+        )
+        checks += "\n" + axioms_within(ns, f"{last['def']}_ends_within")
     doc = (
         f"The backend stages of `{contract}`, each proved on every call (`anyCall`: any "
         "calldata, call value and storage) under every oracle through cut points, whatever "
