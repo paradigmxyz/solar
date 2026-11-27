@@ -1923,6 +1923,14 @@ def shape? : Option (Contract × Bool) := Generic.shapeOf fuel contract? storage
         *SELECTOR_TABLE, [(f["sig"], f"sel{i}") for i, f in enumerate(fns)]
     )
     using = "selector_eq"
+    # A constructor that leaves storage leaves it in a Std.HashMap, whose bucket index (mkIdx, a
+    # USize mask) the kernel cannot reduce: shape_eq's copies then compute it on Nat by
+    # Verify/VC/KernelIdx.lean's mkIdx_eq, a theorem for either platform width, as SpecConnect's
+    # deploy_eq does. Contracts whose constructor leaves no storage keep their module unchanged.
+    hashmap = ctor is None and str(storage_lit).strip() != "[]"
+    if hashmap:
+        using += " SolidCore.Verify.VC.mkIdx_eq"
+    kidx_import = "import Verify.VC.KernelIdx\n" if hashmap else ""
     digest = ""
     if events:
         digest = (
@@ -1954,7 +1962,7 @@ theorem checkValueSym_stage0 :
     )
     return f"""import SolidCore.Refinement.Generic.Value
 import SolidCore.Refinement.Generic.Shape
-{ctor_import}{sym_import}import SolidCore.Refinement.KernelCopies
+{ctor_import}{sym_import}{kidx_import}import SolidCore.Refinement.KernelCopies
 import SolidCore.Refinement.KernelRfl
 import SolidCore.Refinement.KernelTable
 import {name}.Source
