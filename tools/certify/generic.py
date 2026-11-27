@@ -2268,7 +2268,7 @@ def probe_lean(name, contract, fns):
         f'    | none => "no source function"\n'
         f"    | some fn => match Generic.eraseFn (Generic.envOf core) fuel fn, "
         f"Generic.symTree {X}.stage0 {f['sel']} {len(f['params'])} mirFuel .all with\n"
-        f'      | none, _ => "source tree undefined (erasure)" ++ (match Generic.widthsOf fn.params fn.paramAbiCleanups with\n'
+        f'      | none, _ => "source tree undefined (erasure)" ++ (match Generic.widthsOfT fn.params fn.paramAbiCleanups with\n'
         f'        | none => ": a parameter is not a word"\n'
         f'        | some _ => if fn.returns.all Generic.wordBinding then "" else ": a result is not a word")\n'
         f'      | _, none => "MIR symbolic run undefined"\n'
@@ -2282,7 +2282,7 @@ def probe_lean(name, contract, fns):
         f'    | none => "no source function"\n'
         f"    | some fn => match Generic.eraseFnSym (Generic.envOf core) fuel fn, "
         f"Generic.symTree {X}.stage0 {f['sel']} {len(f['params'])} mirFuel .allSym with\n"
-        f'      | none, _ => "source tree undefined (erasure)" ++ (match Generic.widthsOf fn.params fn.paramAbiCleanups with\n'
+        f'      | none, _ => "source tree undefined (erasure)" ++ (match Generic.widthsOfT fn.params fn.paramAbiCleanups with\n'
         f'        | none => ": a parameter is not a word"\n'
         f'        | some _ => if fn.returns.all Generic.wordBinding then "" else ": a result is not a word")\n'
         f'      | _, none => "MIR symbolic run undefined"\n'
