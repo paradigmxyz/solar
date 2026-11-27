@@ -295,5 +295,52 @@ class Pinned(unittest.TestCase):
                 self.assertIsNone(out["final"], label)
 
 
+class RuntimeTierGate(unittest.TestCase):
+    """The runtime-only tier's source semantics (Generic.Loop.solidCoreRuntime, no constructor) comes
+    only with the generic runtime block, and the block only with that semantics; any other source_sem
+    keeps its meaning (review 264)."""
+
+    RT = "SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
+
+    def shape(self, **over):
+        s = {
+            "kind": "compiled",
+            "contract": "M.Source.contract?",
+            "fuel": "M.Source.fuel",
+            "source_sem": self.RT,
+            "valid": "M.Calls.any",
+            "gas": "fun _ => 5",
+            "env": [],
+            "spec": "none: no specification requested",
+            "spec_modules": ["M.Source", "M.Calls"],
+            "proof_module": "M.Shape",
+            "proof": "M.Shape.published",
+            "generic": {"runtime": True, "style": "core"},
+        }
+        s.update(over)
+        return {k: v for k, v in s.items() if v is not None}
+
+    def test_runtime_shape_passes(self):
+        rc, txt, _ = run(self.shape())
+        self.assertEqual(rc, 0, txt)
+
+    def test_inconsistent_runtime_shapes_fail(self):
+        cases = {
+            "semantics without the block": self.shape(generic={"style": "core"}),
+            "block without the semantics": self.shape(source_sem=None),
+            "block with another semantics": self.shape(source_sem="M.Sem.runtime"),
+            "non-core style": self.shape(generic={"runtime": True, "style": "checked"}),
+            "a specification": self.shape(kind="certified", allowed="fun _ _ => True", post="M.Spec.post"),
+            "storage": self.shape(generic={"runtime": True, "style": "core", "storage": "M.s"}),
+            "another caller": self.shape(generic={"runtime": True, "style": "core", "caller": "any"}),
+            "constructor arguments": self.shape(ctor_args=[{"var": "A0", "lt": "2 ^ 256"}]),
+        }
+        for label, s in cases.items():
+            with self.subTest(label):
+                rc, txt, _ = run(s)
+                self.assertNotEqual(rc, 0, label)
+                self.assertIn("shape.json", txt, label)
+
+
 if __name__ == "__main__":
     unittest.main()
