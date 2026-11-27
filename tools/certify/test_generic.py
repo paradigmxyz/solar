@@ -3357,6 +3357,20 @@ class LoweringTemplate(unittest.TestCase):
         self.assertIn("theorem check_sym_stage0", sym)
         self.assertNotIn("check_sym_stage0", t)
 
+    def test_storage_hashmap(self):
+        # A constructor that leaves storage: shape_eq computes Std.HashMap's bucket index on Nat
+        # (Verify/VC/KernelIdx.lean, mkIdx_eq); without storage the module is unchanged.
+        t = generic.lowering_lean("x_0000abcd", "C", self.FNS, [], "core", "[(2, 4096)]")
+        self.assertIn("import Verify.VC.KernelIdx\n", t)
+        self.assertIn(
+            "kernel_rfl shape_eq shape? (some (coreLit, true)) using selector_eq "
+            "SolidCore.Verify.VC.mkIdx_eq\n",
+            t,
+        )
+        e = generic.lowering_lean("x_0000abcd", "C", self.FNS, [], "core", "[]")
+        self.assertNotIn("KernelIdx", e)
+        self.assertNotIn("mkIdx_eq", e)
+
     def test_no_entries(self):
         t = generic.lowering_lean("x_0000abcd", "C", [], [], "core", "[]")
         self.assertIn("    []\n", t)
