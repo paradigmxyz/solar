@@ -164,6 +164,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// Whether this VC runs a constructor: this contract's address holds no code until it
     /// returns, so outside code it calls cannot call back in (see `external_call`).
     in_ctor: bool,
+    /// The function verified is external: only its callers' frames, never code of its own
+    /// contract, run after it halts (see `selfdestruct`).
+    halt_ok: bool,
     /// While the call being made is a `delegatecall` (see `external_call`).
     delegate: bool,
     /// While computing what entry points open under the reentrancy lock may write: their external
@@ -347,6 +350,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             revert_sites: vec![],
             try_call: None,
             in_ctor: false,
+            halt_ok: false,
             delegate: false,
             lock_modset: std::cell::Cell::new(false),
             effect_frames: Default::default(),
@@ -1598,6 +1602,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     fn init_env(&mut self, ctor: bool) -> R<()> {
+        self.halt_ok = false;
         self.inv_entry.clear();
         self.revert_sites.clear();
         self.env.clear();
@@ -1692,6 +1697,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let ctor = f.item.kind.is_constructor();
         self.in_ctor = ctor;
         self.init_env(ctor)?;
+        self.halt_ok = !ctor && f.item.header.visibility() == Some(ast::Visibility::External);
         self.rets = f.rets.iter().map(|(n, _)| n.clone()).collect();
         let c = self.c;
         if ctor {
@@ -1820,22 +1826,29 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ));
                     }
                 };
-                // NOTE: a base constructor's own modifiers would run around its body; they are not
-                // modelled, so such a constructor is refused rather than run without them.
-                if let Some(m) = bf
+                // A base constructor's own modifiers run around its body, as a function's do
+                // (resolved in this contract, where they may be overridden): through its
+                // function, which the base contract lists.
+                let modified = bf
                     .header
                     .modifiers
                     .iter()
-                    .find(|m| !c.lin.iter().any(|b| b == m.name.last().as_str()))
-                {
-                    return Err((
-                        bf.header.span,
-                        format!(
-                            "modifier `{}` on base constructor {bn} is not supported",
-                            m.name.last()
-                        ),
-                    ));
-                }
+                    .find(|m| !c.lin.iter().any(|b| b == m.name.last().as_str()));
+                let bfunc = match modified {
+                    None => None,
+                    Some(m) => Some(
+                        self.prog
+                            .contract(bn)
+                            .and_then(|bc| bc.funcs.iter().find(|g| std::ptr::eq(g.item, *bf)))
+                            .ok_or((
+                                bf.header.span,
+                                format!(
+                                    "modifier `{}` on base constructor {bn}: the constructor is not found",
+                                    m.name.last()
+                                ),
+                            ))?,
+                    ),
+                };
                 // The base constructor's body sees its own parameters and the state, not the
                 // most derived constructor's names.
                 let outer = self.split_locals();
@@ -1852,7 +1865,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let saved_names = std::mem::replace(&mut self.frame_names, names);
                     self.frames.push(Frame { rets: vec![], exits: vec![] });
                     let outer = std::mem::take(&mut self.decl_scopes);
-                    let r = self.exec_block_stmts(b);
+                    let r = match bfunc {
+                        Some(g) => self.exec_fn_body(g, 0),
+                        None => self.exec_block_stmts(b),
+                    };
                     self.decl_scopes = outer;
                     self.cd_params = saved_cd;
                     self.frame_names = saved_names;
@@ -4737,6 +4753,46 @@ impl<'p, 'a> Vc<'p, 'a> {
                             Ty::Uint(256),
                             format!("(mod ({o} {} {}) {})", a.t, b.t, m.t),
                         )]);
+                    }
+                    "selfdestruct" if argv.len() == 1 => {
+                        // Moves this contract's whole balance to the beneficiary, running none of
+                        // its code, and halts the transaction's frame successfully (EIP-6780: the
+                        // code stays, unless the contract was created in this transaction).
+                        // Halting is returning only in the body of the function verified, where
+                        // nothing (an inlining caller, a modifier, a loop) runs after it, and the
+                        // caller reads no return values; and only in an external one, which no
+                        // code of this contract calls and summarizes as returning: elsewhere it
+                        // is refused.
+                        if !self.halt_ok
+                            || self.depth != 0
+                            || self.in_ctor
+                            || self.frames.len() != 1
+                            || !self.loops.is_empty()
+                            || !self.rets.is_empty()
+                            || self.cur.last().is_none_or(|c| c.is_empty())
+                            || self.in_library()
+                        {
+                            return Err((
+                                e.span,
+                                "`selfdestruct` is modelled only in the body of the external function verified, outside loops and modifiers, without return values"
+                                    .into(),
+                            ));
+                        }
+                        let to = self.eval(argv[0])?;
+                        if let (Some(bal), Some(this)) =
+                            (self.env.get("__balance").cloned(), self.env.get("this").cloned())
+                        {
+                            let emptied = format!("(store {} {} 0)", bal.t, this.t);
+                            let moved = format!(
+                                "(store {emptied} {} (+ (select {emptied} {}) (select {} {})))",
+                                to.t, to.t, bal.t, this.t
+                            );
+                            self.bind("__balance", bal.ty.clone(), Self::val(bal.ty, moved));
+                        }
+                        let st = (self.guard.clone(), self.unwound(0));
+                        self.frames.last_mut().unwrap().exits.push(st);
+                        self.guard = "false".into();
+                        return Ok(vec![]);
                     }
                     "gasleft" | "blockhash" => {
                         let t = self.decl(n, &Ty::Uint(256));
@@ -7748,7 +7804,19 @@ impl<'p, 'a> Vc<'p, 'a> {
                 .prog
                 .contract(&f.contract)
                 .is_some_and(|c| c.kind == ast::ContractKind::Library);
-            let names: FxHashSet<String> = r.iter().cloned().collect();
+            // The storage the argument names: a state variable by its name, or for a storage
+            // parameter or pointer of unknown target (which the callee cannot name, but whose
+            // storage it may reach by another name), any state variable.
+            let mut names: FxHashSet<String> = FxHashSet::default();
+            for n in &r {
+                if self.is_state(n) && !self.env.contains_key(&Self::st_key(n)) {
+                    names.insert(n.clone());
+                } else {
+                    names.extend(
+                        self.c.state.iter().filter(|s| !s.constant).map(|s| s.name.clone()),
+                    );
+                }
+            }
             if !library
                 && !names.is_empty()
                 && self.reaches_names(self.fn_stmts(f), &names, &mut FxHashSet::default())
