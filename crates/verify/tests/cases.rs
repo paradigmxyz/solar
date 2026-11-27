@@ -1642,3 +1642,33 @@ fn gap_spec_uninterpreted() {
 fn gap_qualified_files() {
     check("tests/cases/gap_qualified_files.sol")
 }
+
+#[test]
+fn modifier_loops() {
+    check("tests/cases/modifier_loops.sol")
+}
+
+#[test]
+fn do_while() {
+    check("tests/cases/do_while.sol")
+}
+
+#[test]
+fn base_qualified_call() {
+    check("tests/cases/base_qualified_call.sol")
+}
+
+#[test]
+fn this_call_specs() {
+    check("tests/cases/this_call_specs.sol")
+}
+
+#[test]
+fn selfdestruct() {
+    check("tests/cases/selfdestruct.sol")
+}
+
+#[test]
+fn storage_arg_reach() {
+    check("tests/cases/storage_arg_reach.sol")
+}
