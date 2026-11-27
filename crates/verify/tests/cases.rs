@@ -1566,6 +1566,11 @@ fn sound_using_udvt_overload() {
 }
 
 #[test]
+fn member_call_overloads() {
+    check("tests/cases/member_call_overloads.sol")
+}
+
+#[test]
 fn sound_using_unattached() {
     check("tests/cases/sound_using_unattached.sol")
 }
