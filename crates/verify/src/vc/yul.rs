@@ -495,7 +495,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         if Self::is_local(cx, n) || self.aliases.contains_key(&k) || self.slocals.contains(&k) {
             return Ok(None);
         }
-        let Some(sv) = self.c.state.iter().find(|s| s.name == n) else { return Ok(None) };
+        // A state variable by its key: of several of one name, the one the compiler resolves.
+        let Some(sv) = self.c.state.iter().find(|s| s.name == k) else { return Ok(None) };
         if sv.constant || sv.immutable || sv.ghost {
             return Ok(None);
         }
@@ -518,7 +519,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         if self.spec {
             return unsupported(span, format!("assembly `{n}.slot` inside a spec evaluation"));
         }
-        Ok(Some(self.slot_const(n)))
+        Ok(Some(self.slot_const(&k)))
     }
 
     /// Where raw storage address `p` lies when assembly built it from a `.slot`: the state
@@ -1573,7 +1574,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             return self.y_from_solidity(cx, span, k, &v);
         }
         let c = self.c;
-        if let Some(sv) = c.state.iter().find(|s| s.name == n && s.constant) {
+        if let Some(sv) = c.state.iter().find(|s| (s.name == k || s.name == n) && s.constant) {
             let init = sv.init.ok_or((span, "constant without initializer".to_string()))?;
             let v = self.eval(init)?;
             let v = Var { ty: if v.ty == Ty::Lit { Ty::Lit } else { sv.ty.clone() }, ..v };

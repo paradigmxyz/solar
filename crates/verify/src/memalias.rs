@@ -79,13 +79,16 @@ pub(crate) fn check<'p, 'a>(
     params_own: bool,
 ) -> R<FxHashSet<String>> {
     let mut user_names: FxHashSet<String> = c.funcs.iter().map(|f| f.name.clone()).collect();
-    user_names.extend(c.state.iter().map(|s| s.name.clone()));
+    // State by its name (several variables of one name are one name here): the analysis keys
+    // state as `Names::resolve` does.
+    let shown = |s: &crate::prog::StateVar<'_>| crate::hir::Names::display(&s.name).to_string();
+    user_names.extend(c.state.iter().map(shown));
     let mut p = Pass {
         prog,
         unknown: None,
         scope: c.lin.clone(),
         mem: FxHashMap::default(),
-        storage: c.state.iter().map(|s| s.name.clone()).collect(),
+        storage: c.state.iter().map(shown).collect(),
         borrowed: FxHashSet::default(),
         aliased: FxHashSet::default(),
         user_names,
