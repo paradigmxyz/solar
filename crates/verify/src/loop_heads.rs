@@ -23,6 +23,8 @@ pub(crate) struct FnHeads {
     pub name: String,
     pub contract: String,
     pub status: String,
+    /// Why the function is not verified: one line per failure, or the unsupported reason.
+    pub failures: Vec<String>,
     pub heads: Vec<LoopHead>,
 }
 
@@ -152,7 +154,11 @@ pub(crate) fn manifest(
             );
             *occurrence += 1;
         }
-        functions.push(json!({ "function": f.name, "status": f.status, "loops": loops }));
+        let mut o = json!({ "function": f.name, "status": f.status, "loops": loops });
+        if f.status != "verified" {
+            o["failures"] = json!(f.failures);
+        }
+        functions.push(o);
     }
     Ok(json!({
         "format": FORMAT,

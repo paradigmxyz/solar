@@ -421,6 +421,8 @@ fn run() {
     let sess = session();
     let mut total_ok = 0;
     let mut total_err = 0;
+    // Errors about the file rather than one function's specs: they fail a --emit-loop-heads run.
+    let mut file_err = 0;
     let mut smt_log = String::new();
     let mut json_rows: Vec<String> = vec![];
     let mut statuses = lean::Statuses::new();
@@ -455,6 +457,7 @@ fn run() {
                 for (sp, msg) in &program.errors {
                     report(&sess, msg, *sp, &[]);
                     total_err += 1;
+                    file_err += 1;
                 }
             }
             if !program.refused.is_empty() {
@@ -527,26 +530,28 @@ fn run() {
                     } else {
                         "failed"
                     };
+                    // One line per failure, or the unsupported reason: `LINE:kind: spec (note)`.
+                    let mut msgs: Vec<String> = vec![];
+                    if let Some((sp, m)) = &rep.unsupported {
+                        msgs.push(format!("{}:{}", line(&sess, *sp), m));
+                    }
+                    for fl in &rep.fails {
+                        let sp = fl.spec.as_ref().map(|s| s.1).unwrap_or(fl.span);
+                        let n = fl.note.clone().map(|n| format!(" ({n})")).unwrap_or_default();
+                        msgs.push(format!("{}:{}{}{}", line(&sess, sp), fl.kind, fl.spec.as_ref().map(|s| format!(": {}", s.0)).unwrap_or_default(), n));
+                    }
                     if want_heads {
                         heads.push(loop_heads::FnHeads {
                             name: name.clone(),
                             contract: c.name.clone(),
                             status: status.into(),
+                            failures: if status == "verified" { vec![] } else { msgs.clone() },
                             heads: std::mem::take(&mut rep.loop_heads),
                         });
                     }
                     statuses.insert(name, status.into());
                     if cli.json {
                         let esc = |x: &str| x.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
-                        let mut msgs: Vec<String> = vec![];
-                        if let Some((sp, m)) = &rep.unsupported {
-                            msgs.push(format!("{}:{}", line(&sess, *sp), m));
-                        }
-                        for fl in &rep.fails {
-                            let sp = fl.spec.as_ref().map(|s| s.1).unwrap_or(fl.span);
-                            let n = fl.note.clone().map(|n| format!(" ({n})")).unwrap_or_default();
-                            msgs.push(format!("{}:{}{}{}", line(&sess, sp), fl.kind, fl.spec.as_ref().map(|s| format!(": {}", s.0)).unwrap_or_default(), n));
-                        }
                         let msgs: Vec<String> = msgs.iter().map(|m| format!("\"{}\"", esc(m))).collect();
                         json_rows.push(format!(
                             "{{\"file\":\"{}\",\"fn\":\"{}\",\"status\":\"{status}\",\"ms\":{},\"checks\":{},\"msgs\":[{}]}}",
@@ -652,6 +657,14 @@ fn run() {
                 eprintln!("error: cannot write {}: {e}", out.display());
                 std::process::exit(2);
             }
+            for f in heads.iter().filter(|f| f.status != "verified") {
+                eprintln!(
+                    "loop-head manifest: {}: {}: {}",
+                    f.name,
+                    f.status,
+                    f.failures.join("; ")
+                );
+            }
         }
         if let Some(given) = &cli.check_loop_heads {
             // The manifest is JSON, not a source the session loads.
@@ -714,6 +727,7 @@ fn run() {
             eprintln!("error: --emit-lean: {e}");
         }
         total_err += errors.len();
+        file_err += errors.len();
     }
     if cli.json {
         println!(
@@ -729,7 +743,10 @@ fn run() {
         std::process::exit(2);
     }
     println!("verification results:: {total_ok} verified, {total_err} errors");
-    std::process::exit(if total_err == 0 { 0 } else { 1 });
+    // A written loop-head manifest records each function's status and failures: only errors about
+    // the file fail the run.
+    let failed = if cli.emit_loop_heads.is_some() { file_err } else { total_err };
+    std::process::exit(if failed == 0 { 0 } else { 1 });
 }
 
 /// --spec-check: test the trusted contracts of each file against their code (see `speccheck`).

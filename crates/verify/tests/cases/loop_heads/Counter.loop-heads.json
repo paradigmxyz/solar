@@ -3,16 +3,33 @@
   "format": "solar-verify loop heads 1",
   "functions": [
     {
+      "failures": [
+        "9:postcondition not satisfied: limit == _limit && count == 0 (solver returned unknown (--dry-run))",
+        "4:contract invariant not established by constructor: count <= limit (solver returned unknown (--dry-run))"
+      ],
       "function": "Counter.constructor",
       "loops": [],
       "status": "unknown"
     },
     {
+      "failures": [
+        "15:postcondition not satisfied: count == old(count) + 1 (solver returned unknown (--dry-run))",
+        "4:contract invariant not preserved: count <= limit (solver returned unknown (--dry-run))"
+      ],
       "function": "Counter.increment",
       "loops": [],
       "status": "unknown"
     },
     {
+      "failures": [
+        "23:loop invariant not satisfied on entry: i <= n (solver returned unknown (--dry-run))",
+        "24:loop invariant not satisfied on entry: count == old(count) + i (solver returned unknown (--dry-run))",
+        "23:loop invariant not preserved by the loop body: i <= n (solver returned unknown (--dry-run))",
+        "24:loop invariant not preserved by the loop body: count == old(count) + i (solver returned unknown (--dry-run))",
+        "25:loop does not terminate: decreases clause not decreased: n - i (solver returned unknown (--dry-run))",
+        "20:postcondition not satisfied: count == old(count) + n (solver returned unknown (--dry-run))",
+        "4:contract invariant not preserved: count <= limit (solver returned unknown (--dry-run))"
+      ],
       "function": "Counter.bump",
       "loops": [
         {
@@ -65,6 +82,10 @@
       "status": "unknown"
     },
     {
+      "failures": [
+        "31:postcondition not satisfied: result == (a >= b ? a : b) (solver returned unknown (--dry-run))",
+        "32:postcondition not satisfied: result >= a && result >= b (solver returned unknown (--dry-run))"
+      ],
       "function": "Counter.max",
       "loops": [],
       "status": "unknown"

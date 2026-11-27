@@ -1201,9 +1201,17 @@ fn loop_heads() {
         )
     };
     let emitted = out.join("Counter.loop-heads.json");
-    // The exit code is the verification's (a dry run verifies nothing); the manifest is written.
-    let (_, _, err) = run(&["--emit-loop-heads", emitted.to_str().unwrap()]);
-    assert!(!err.contains("loop-head manifest"), "{err}");
+    // A dry run verifies nothing: every function is unknown, yet the manifest is written and the
+    // run succeeds.
+    let (code, _, err) = run(&["--emit-loop-heads", emitted.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        err.contains(
+            "loop-head manifest: Counter.max: unknown: 31:postcondition not satisfied: \
+             result == (a >= b ? a : b) (solver returned unknown (--dry-run)); 32:"
+        ),
+        "{err}"
+    );
     let text = std::fs::read_to_string(&emitted).unwrap();
     assert_data_eq!(text.clone(), file!["cases/loop_heads/Counter.loop-heads.json"]);
 
@@ -1241,6 +1249,64 @@ fn loop_heads() {
     let (code, _, err) = check(&wrong);
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("].slot is \"1\" in the manifest, \"0\""), "{err}");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// A function whose spec fails does not fail `--emit-loop-heads`: the manifest records its status
+/// and failures, and the loop function's heads are emitted.
+#[test]
+fn loop_heads_failing() {
+    if z3_missing() {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/loop_heads");
+    let out =
+        std::env::temp_dir().join(format!("solar-verify-loop-heads-fail-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .args(["--timeout", TIMEOUT])
+            .args(args)
+            .arg("Failing.sol")
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("SOLAR_TEST_VERSION", "1")
+            .output()
+            .expect("run solar-verify");
+        (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    // Without a manifest the failing assertion fails the run.
+    let (code, _, err) = run(&[]);
+    assert_eq!(code, Some(1), "{err}");
+
+    let emitted = out.join("Failing.loop-heads.json");
+    let (code, stdout, err) = run(&["--emit-loop-heads", emitted.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{err}");
+    assert!(stdout.contains("verification results:: 2 verified, 1 errors"), "{stdout}");
+    assert!(
+        err.contains("loop-head manifest: Failing.bad: failed: 17:assertion failed: x > 0\n"),
+        "{err}"
+    );
+    let text = std::fs::read_to_string(&emitted).unwrap();
+    let m: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let fns = m["functions"].as_array().unwrap();
+    let f =
+        |name: &str| fns.iter().find(|f| f["function"] == name).unwrap_or_else(|| panic!("{name}"));
+    let count = f("Failing.count");
+    assert_eq!(count["status"], "verified", "{text}");
+    assert!(count.get("failures").is_none(), "{text}");
+    assert_eq!(count["loops"].as_array().unwrap().len(), 1, "{text}");
+    let bad = f("Failing.bad");
+    assert_eq!(bad["status"], "failed", "{text}");
+    assert_eq!(bad["failures"], serde_json::json!(["17:assertion failed: x > 0"]), "{text}");
+
+    let (code, stdout, err) = run(&["--check-loop-heads", emitted.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(stdout.contains("loop-head manifest matches"), "{stdout}");
     let _ = std::fs::remove_dir_all(&out);
 }
 
