@@ -2916,8 +2916,8 @@ through the zero-cost REVERT.
 | 3 bytes | 310 | 298 |
 | 65 bytes | 322 | 310 |
 
-ABI reachability of the sampled frame and its composition with the
-repayment proof below remain open in the full symbolic refinement.
+The whole-entry certificate below composes these routes with the ABI
+entry and the repayment certificate.
 
 ```sh
 PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
@@ -2974,6 +2974,39 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
 
 The `target/tv-symbolic-gas/flash-repayment/flash-repayment.json` receipt
 has SHA-256 `7faf121614be544bb2cb9ab399ccb5c6f62148a685b5555bc97f6b79380f49c2`.
+
+##### Morpho ABI entry through callback and repayment
+
+`FlashEntry` composes the actual PC-zero dispatcher and ABI decode,
+the first return-true token transfer, the log and callback GAS sample,
+the STOP borrower, and repayment through the final STOP. The no-code
+route uses the same entry and transfer proof and ends at the empty
+REVERT. The generated theorems quantify over the ABI asset, amount,
+payload, parent journal and gas. They require successful checked
+plans for the indicated routes and the explicit child policies.
+The kernel checks each stage through the interpreter, including
+out-of-gas before or inside the first token call. On the funded path
+it checks the exact terminal bytes, journal and remaining gas.
+
+Lean computed the ABI-to-first-call and first-return-to-callback
+charges for both 3-byte snapshots. Rust replayed the normal and
+no-code routes at their exact thresholds for three payload sizes.
+The original charges 5,257 gas from ABI entry to the callback GAS
+cut in those fixtures. The rewrite charges 5,243. Establishing
+matching checked plans and journals for the two images over the full
+symbolic input domain remains a refinement obligation.
+
+```sh
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_flash_abi.py \
+  --world target/tv-integer-cleanup-bytecode-probe/morpho-blue \
+  --compiler target/tv-pinned-corpus.wa91PI/solar \
+  --replay target/tv-pinned-corpus.wa91PI/solar-tv-replay \
+  --output target/tv-symbolic-gas/flash-abi
+```
+
+The `target/tv-symbolic-gas/flash-abi/flash-abi.json` receipt has SHA-256
+`5d8cd6d4344541b59be0e4633c15de15a4c88baf7223b56c0994cc06b354a1dc`.
 
 #### Authorization gas witnesses
 
