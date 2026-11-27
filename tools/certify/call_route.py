@@ -4,10 +4,11 @@
 A contract whose external functions each make at most one external call, a STATICCALL with no
 value and no arguments of a parameter's address that returns one uint256, is certified as
 Shapes.OpenFunctional (Verify/ShapeCall.lean): its exact bytecode in every environment that meets
-the callee-world assumption (CallEnvOk: each STATICCALL of a successful valid run targets an address
-outside SolidCore's precompile set 0x01-0x0a, whatever code is there, possibly none, or ECRECOVER
-at address 1 with no delegation and at least 3000 gas passed on) against SolidCore's checked source
-in some open world that fits and agrees with a MIR oracle (CallWorldOk), on the valid calls
+the callee-world assumption (CallEnvOk: in a successful valid run, every frame of the code at a
+STATICCALL byte whose run goes on to the run's final frame, reached from the start or not, targets an
+address outside SolidCore's precompile set 0x01-0x0a, whatever code is there, possibly none, or
+ECRECOVER at address 1 with no delegation and at least 3000 gas passed on) against SolidCore's
+checked source in some open world that fits and agrees with a MIR oracle (CallWorldOk), on the valid calls
 (Generic.CValid: no value, any storage, the target argument not the contract itself and its low 160
 bits no address of EthLib's Fusaka precompile set 0x01-0x11 and 0x100), under
 AssembleCallPre.EcrecoverAgree. A returned word is the source's on some admitted world's answer, not
@@ -297,9 +298,10 @@ def shape(name, contract, p, export_ns):
             "(Shapes.OpenFunctional.equiv is existential in the world)",
             "calls whose target argument is the contract itself, or whose low 160 bits are an address "
             "of EthLib's Fusaka precompile set, 0x01-0x11 and 0x100 (Generic.CValid)",
-            "environments in which a STATICCALL of a successful valid run targets an address of "
-            "SolidCore's precompile set 0x01-0x0a other than ECRECOVER priced (CallEnvOk); CallEnvOk "
-            "asks nothing of the callee's code, which may be empty or a delegation",
+            "environments in which, in a successful valid run, a frame of the code at a STATICCALL byte "
+            "whose run goes on to the run's final frame (reached from the start or not) targets an "
+            "address of SolidCore's precompile set 0x01-0x0a other than ECRECOVER priced (CallEnvOk); "
+            "CallEnvOk asks nothing of the callee's code, which may be empty or a delegation",
         ],
     }
 
