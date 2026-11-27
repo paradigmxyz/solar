@@ -8,7 +8,6 @@ contract C {
     /// @custom:ensures r == 0
     function bad_enum_variant() external pure returns (uint256 r) { r = uint256(IA.E.Q); }
     /// @custom:ensures r == 0
-    // Refused rather than resolved by bare name.
-    // expect: share the name
-    function bad_true_spec_enum(IB.E e) external pure returns (uint256 r) { r = uint256(e); }
+    // Resolved by the compiler (refused in name mode, where types are keyed by name).
+    function ok_enum(IB.E e) external pure returns (uint256 r) { r = uint256(e); }
 }

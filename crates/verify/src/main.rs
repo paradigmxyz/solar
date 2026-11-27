@@ -19,6 +19,7 @@ mod spec_lean;
 mod speccheck;
 mod transcript;
 mod ty;
+mod tykeys;
 mod vc;
 mod walk;
 
@@ -458,6 +459,11 @@ fn run() {
             if std::env::var_os("SOLAR_VERIFY_HIR_TRACE").is_some() {
                 eprintln!("hir: names {}", if names.is_some() { "read" } else { "unavailable" });
             }
+            // The Lean export names types by their names.
+            let names = match &cli.emit_lean_spec {
+                Some(_) => names.map(hir::Names::types_by_name),
+                None => names,
+            };
             let mut program = prog::build(&sess, &arena, &loaded.units, names.as_ref());
             if let Some(mut names) = names {
                 names.attach(&program);

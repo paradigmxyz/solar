@@ -271,13 +271,14 @@ impl<'p, 'a> Pass<'p, 'a> {
             ExprKind::Array(_) => true,
             ExprKind::Call(callee, _) => match &callee.peel_parens().kind {
                 ExprKind::New(_) => true,
-                ExprKind::Ident(i) => self.prog.struct_key(&self.scope, i.as_str()).is_some(),
+                ExprKind::Ident(_) => {
+                    self.prog.struct_named(&self.scope, callee.peel_parens()).is_some()
+                }
                 ExprKind::Member(b, m) => match &b.kind {
                     ExprKind::Ident(i) if i.as_str() == "abi" => m.as_str() == "decode",
                     // A struct constructor by its contract's name: `L.Item(..)`.
-                    ExprKind::Ident(i) => {
-                        self.prog.contract(i.as_str()).is_some()
-                            && self.prog.qualified_struct(i.as_str(), m.as_str()).is_some()
+                    ExprKind::Ident(_) => {
+                        self.prog.struct_named(&self.scope, callee.peel_parens()).is_some()
                     }
                     _ => false,
                 },
