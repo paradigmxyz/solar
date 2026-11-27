@@ -27,6 +27,7 @@
 //! steps: they are not part of a function's external spec and are not exported; the trusted ones
 //! (`@custom:assume`, `@custom:trusted`) are listed in the module's `trusted`.
 use crate::{
+    hir::{Meaning, Names, TypeKind as DeclKind},
     prog::{Contract, EnumMember, Func, Program, Spec, StateVar},
     ty::{Ty, parse_ty_text},
     walk,
@@ -169,6 +170,20 @@ enum Val {
     Ghost { name: String, keys: Vec<String>, ty: Ty },
 }
 
+/// A parameter or return value of the function whose spec is exported, by position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Local {
+    Arg(usize),
+    Ret(usize),
+}
+
+/// Why a name is refused when its spelling and the compiler disagree on what it names.
+fn disagree(n: &str) -> String {
+    format!(
+        "`{n}` names one declaration by its spelling and another as the compiler resolves it where the spec is written"
+    )
+}
+
 /// One spec function the specs call.
 struct SpecFnOut {
     name: String,
@@ -203,6 +218,11 @@ struct Cx<'p, 'a> {
     scope: Option<String>,
     /// The file-level constants' declarations: the state a spec written at file level sees.
     file_consts: &'p [Span],
+    /// The compiler's names for the program (None: name mode, every name by its spelling).
+    names: Option<&'p Names>,
+    /// Where the spec being exported is written (its NatSpec tag, or a spec function's header):
+    /// with `scope`, the declarations the compiler resolves its names in.
+    at: Span,
 }
 
 fn paren(s: &str) -> String {
@@ -256,21 +276,75 @@ impl<'p, 'a> Cx<'p, 'a> {
         }
     }
 
+    /// What the compiler says `n`, written at `sp` in the spec being exported, means where the
+    /// spec is written, when no local of the spec's site has the name: in a spec function's body
+    /// (code) the variable or type the identifier resolves to, in a spec (NatSpec text, which has
+    /// no HIR) what the name means in the declarations of `scope`. None where the compiler has no
+    /// answer (name mode, a name no table holds): the name is then resolved by its spelling.
+    fn means(&self, n: &str, sp: Span) -> Option<Meaning> {
+        let names = self.names?;
+        if self.in_fn {
+            if let Some(d) = names.decl_of(sp) {
+                return Some(match names.var(d) {
+                    Some(v) if v.global => Meaning::Var(d),
+                    _ => Meaning::Other,
+                });
+            }
+            return names.type_ref(sp).map(Meaning::Type);
+        }
+        names.in_scope(self.scope.as_deref(), self.at, n).cloned()
+    }
+
+    /// The parameter or return value of `f` that `n` names in its spec: by name, which must be
+    /// the declaration the compiler's scope of the spec's site gives, where it has one.
+    fn local_of(&self, f: &Func<'a>, n: &str, sp: Span) -> R<Option<Local>> {
+        let by = f
+            .params
+            .iter()
+            .position(|p| p.0 == n)
+            .map(Local::Arg)
+            .or_else(|| f.rets.iter().position(|r| r.0 == n).map(Local::Ret));
+        let Some(names) = self.names.filter(|ns| ns.sees(sp)) else { return Ok(by) };
+        let at = |vars: &[ast::VariableDefinition<'_>], d: Span| {
+            vars.iter().position(|v| v.name.is_some_and(|x| x.span == d))
+        };
+        let hir = match names.spec_decl(sp, n) {
+            None => None,
+            Some(d) => Some(
+                at(f.item.header.parameters.vars, d)
+                    .map(Local::Arg)
+                    .or_else(|| {
+                        f.item.header.returns.as_ref().and_then(|r| at(r.vars, d)).map(Local::Ret)
+                    })
+                    .ok_or((sp, disagree(n)))?,
+            ),
+        };
+        if hir != by {
+            return Err((sp, disagree(n)));
+        }
+        Ok(by)
+    }
+
     fn ident(&mut self, n: &str, sp: Span) -> R<Val> {
         if self.bound.iter().rev().any(|b| b == n) {
+            // A spec function's parameter, in its body, is the parameter the compiler resolves.
+            if self.in_fn && matches!(self.means(n, sp), Some(Meaning::Var(_))) {
+                return Err((sp, disagree(n)));
+            }
             return Ok(Val::Term(format!(".var {n:?}")));
         }
         if !self.in_fn
             && let Some(f) = self.f
         {
-            if let Some(i) = f.params.iter().position(|p| p.0 == n) {
-                return Ok(Val::Term(format!(".arg {i}")));
-            }
-            if let Some(i) = f.rets.iter().position(|r| r.0 == n) {
-                if !self.allow_result {
-                    return Err((sp, format!("return value `{n}` outside a postcondition")));
+            match self.local_of(f, n, sp)? {
+                Some(Local::Arg(i)) => return Ok(Val::Term(format!(".arg {i}"))),
+                Some(Local::Ret(i)) => {
+                    if !self.allow_result {
+                        return Err((sp, format!("return value `{n}` outside a postcondition")));
+                    }
+                    return Ok(Val::Term(format!(".ret {i}")));
                 }
-                return Ok(Val::Term(format!(".ret {i}")));
+                None => {}
             }
             if n == "result" {
                 if !self.allow_result || f.rets.len() != 1 {
@@ -325,14 +399,73 @@ impl<'p, 'a> Cx<'p, 'a> {
     /// then reads rather than a global or an enum. A state variable of that name in `c` but not
     /// where the spec is written (or the reverse) is refused (`state_var`).
     fn shadowed(&self, n: &str, sp: Span) -> R<bool> {
-        Ok(self.bound.iter().any(|b| b == n)
-            || (!self.in_fn
-                && self.f.is_some_and(|f| {
-                    f.params.iter().any(|p| p.0 == n)
-                        || f.rets.iter().any(|r| r.0 == n)
-                        || (n == "result" && self.allow_result)
-                }))
-            || self.state_var(n, sp)?.is_some())
+        if self.bound.iter().any(|b| b == n) {
+            return Ok(true);
+        }
+        if !self.in_fn
+            && let Some(f) = self.f
+            && (self.local_of(f, n, sp)?.is_some() || (n == "result" && self.allow_result))
+        {
+            return Ok(true);
+        }
+        Ok(self.state_var(n, sp)?.is_some())
+    }
+
+    /// The state variable `n` names where the spec is written, as the compiler resolves it
+    /// (`means`): the declaration itself, read in `c`'s layout (a base's private variable and a
+    /// derived contract's of the same name each keep their own slot), and checked against the
+    /// lookup by name (`state_by_name`), which must name the same declaration whenever it names
+    /// one. Where the compiler has no answer, the lookup by name decides.
+    fn state_var(&self, n: &str, sp: Span) -> R<Option<&'p StateVar<'a>>> {
+        let by = self.state_by_name(n, sp);
+        let Some(m) = self.means(n, sp) else { return by };
+        match m {
+            Meaning::Var(d) => {
+                let c = self.c;
+                let mut vs = c.state.iter().filter(|v| v.name == n && v.span.contains(d));
+                let sv = vs.next().ok_or((
+                    sp,
+                    format!(
+                        "`{n}` names a declaration where the spec is written that `{}` holds no state for",
+                        c.name
+                    ),
+                ))?;
+                if vs.any(|v| v.span != sv.span) {
+                    return Err((sp, disagree(n)));
+                }
+                match by {
+                    // The lookup by name refuses a name it cannot place (two declarations share it,
+                    // or it means another variable in `c`): the compiler's declaration stands.
+                    Err(_) => Ok(Some(sv)),
+                    Ok(Some(b)) if b.span == sv.span => Ok(Some(sv)),
+                    Ok(_) => Err((sp, disagree(n))),
+                }
+            }
+            // A ghost variable is the spec language's, which no Solidity declaration names.
+            Meaning::Nothing if matches!(by, Ok(Some(b)) if b.ghost_decl.is_some() || b.ghost) => {
+                by
+            }
+            _ => match by {
+                Ok(Some(_)) => Err((sp, disagree(n))),
+                _ => Ok(None),
+            },
+        }
+    }
+
+    /// The index of member `m` of the enum declared with name span `d`.
+    fn enum_index(&self, d: Span, b: &str, m: &str, sp: Span) -> R<usize> {
+        let names = self.names.ok_or((sp, disagree(b)))?;
+        let td = names.type_decl(d).ok_or((sp, disagree(b)))?;
+        let mut ds =
+            self.p.enum_decls.iter().filter(|e| e.name == td.name && e.container == td.container);
+        let e = ds.next().ok_or((sp, disagree(b)))?;
+        if ds.next().is_some() || e.imported {
+            return Err((sp, format!("enum `{b}` is declared in an imported file")));
+        }
+        e.variants
+            .iter()
+            .position(|v| v == m)
+            .ok_or((sp, format!("enum `{b}` has no member `{m}`")))
     }
 
     /// The state variable `n` names where the spec is written (`scope`: that contract's state,
@@ -345,7 +478,7 @@ impl<'p, 'a> Cx<'p, 'a> {
     /// A name two declarations of the hierarchy share (a base's private variable and a derived
     /// contract's of the same name, which Solidity allows) is refused in either contract: which
     /// one it means depends on where it is written, which this lookup does not model.
-    fn state_var(&self, n: &str, sp: Span) -> R<Option<&'p StateVar<'a>>> {
+    fn state_by_name(&self, n: &str, sp: Span) -> R<Option<&'p StateVar<'a>>> {
         let c = self.c;
         let target = unique_state(c, n, self.file_consts, sp)?;
         let here = match self.scope.as_deref() {
@@ -404,6 +537,11 @@ impl<'p, 'a> Cx<'p, 'a> {
             EnumMember::Refused(why) => return Some(Err(why)),
             EnumMember::NotVisible => {}
         }
+        Self::global(b, m)
+    }
+
+    /// The supported global `b.m`, or why it is refused (None: `b` is no such global).
+    fn global(b: &str, m: &str) -> Option<Result<String, String>> {
         match (b, m) {
             ("msg", "sender") => Some(Ok(".env .sender".into())),
             ("msg", "value") => Some(Ok(".env .value".into())),
@@ -541,6 +679,41 @@ impl<'p, 'a> Cx<'p, 'a> {
                     && !self.shadowed(b.as_str(), base.span)?
                 {
                     let b = b.as_str();
+                    // What the compiler resolves `b` to where the spec is written decides, with
+                    // that meaning in every contract that inherits the spec; the lookup by name
+                    // must not say otherwise.
+                    let scope = self.scope.as_deref();
+                    match self.means(b, base.span) {
+                        None => {}
+                        Some(Meaning::Type(d))
+                            if self
+                                .names
+                                .and_then(|ns| ns.type_decl(d))
+                                .is_some_and(|t| t.kind == DeclKind::Enum) =>
+                        {
+                            let t = format!(".lit {}", self.enum_index(d, b, m, sp)?);
+                            return match self.member_in(scope, b, m) {
+                                Some(Ok(u)) if u != t => Err((sp, disagree(b))),
+                                None => Err((sp, disagree(b))),
+                                _ => Ok(Val::Term(t)),
+                            };
+                        }
+                        Some(Meaning::Builtin(g)) if g == b => {
+                            if let EnumMember::Index(_) = self.p.enum_member(scope, b, m) {
+                                return Err((sp, disagree(b)));
+                            }
+                            match Self::global(b, m) {
+                                Some(Ok(t)) => return Ok(Val::Term(t)),
+                                Some(Err(why)) => return Err((sp, why)),
+                                None => {}
+                            }
+                        }
+                        Some(_) => {
+                            if let Some(Ok(_)) = self.member_in(scope, b, m) {
+                                return Err((sp, disagree(b)));
+                            }
+                        }
+                    }
                     match self.member_in(self.scope.as_deref(), b, m) {
                         Some(Ok(t)) => {
                             // A spec inherited from a base is exported for `c` too: refused when
@@ -671,8 +844,31 @@ impl<'p, 'a> Cx<'p, 'a> {
                     .find(|f| f.name == n && f.params.len() == argv.len())
                     .ok_or((sp, format!("call of `{n}` not exported")))?;
                 // The function is the one `c` runs (an override, as an internal call dispatches),
-                // of a function declared where the spec is written.
-                if self.scope.as_deref() != Some(c.name.as_str()) {
+                // of a function declared where the spec is written: the one the compiler resolves
+                // the call to there, where it has an answer.
+                if let Some(g) = self.callee(n, callee, argv.len()) {
+                    let g = g?;
+                    let names = self.names.ok_or((sp, disagree(n)))?;
+                    // `f` runs for `g` when it overrides it: same name and parameter types, and
+                    // `g` is no private function (which nothing overrides: a derived contract's
+                    // function of that signature is another function).
+                    let private = self
+                        .p
+                        .contracts
+                        .iter()
+                        .flat_map(|d| d.funcs.iter().chain(&d.overridden))
+                        .find(|h| h.span == g)
+                        .is_none_or(|h| {
+                            h.item.header.visibility() == Some(ast::Visibility::Private)
+                        });
+                    let overrides = !private
+                        && names.sig(f.span).is_some()
+                        && names.sig(f.span) == names.sig(g)
+                        && names.fn_item(g).is_some_and(|(gn, _)| gn == f.name);
+                    if f.span != g && !overrides {
+                        return Err((sp, disagree(n)));
+                    }
+                } else if self.scope.as_deref() != Some(c.name.as_str()) {
                     let here =
                         self.scope.as_deref().and_then(|s| self.p.contract(s)).is_some_and(|d| {
                             d.funcs
@@ -701,6 +897,31 @@ impl<'p, 'a> Cx<'p, 'a> {
         })
     }
 
+    /// The function (its item's span) the compiler resolves the call of `n` with `arity`
+    /// arguments, whose callee is `callee`, to: in a spec function's body (code) the type
+    /// checker's callee, in a spec the one function of that name and arity visible where the spec
+    /// is written. None where the compiler has no answer; an error when it resolves `n` to no
+    /// one such function.
+    fn callee(&self, n: &str, callee: &Expr<'_>, arity: usize) -> Option<R<Span>> {
+        let names = self.names?;
+        if self.in_fn {
+            return names.callee(callee.span).map(|c| Ok(c.item));
+        }
+        Some(match self.means(n, callee.span)? {
+            Meaning::Fns(items) => {
+                let fit: Vec<Span> = items
+                    .into_iter()
+                    .filter(|&g| names.fn_item(g).is_some_and(|(_, k)| k == arity))
+                    .collect();
+                match fit[..] {
+                    [g] => Ok(g),
+                    _ => Err((callee.span, disagree(n))),
+                }
+            }
+            _ => Err((callee.span, disagree(n))),
+        })
+    }
+
     /// Exports a spec function the specs call, once.
     fn spec_fn(&mut self, f: &'p Func<'a>, sp: Span) -> R<()> {
         if self.fns.iter().any(|g| g.name == f.name) {
@@ -725,12 +946,14 @@ impl<'p, 'a> Cx<'p, 'a> {
         let saved = (std::mem::take(&mut self.bound), self.in_fn, self.allow_result);
         // The body is written where the spec function is declared.
         let scope = std::mem::replace(&mut self.scope, self.p.scope_at(f.item.header.span));
+        let at = std::mem::replace(&mut self.at, f.item.header.span);
         self.bound = f.params.iter().map(|p| p.0.clone()).collect();
         self.in_fn = true;
         self.allow_result = false;
         let b = self.term(body);
         (self.bound, self.in_fn, self.allow_result) = saved;
         self.scope = scope;
+        self.at = at;
         self.visiting.pop();
         let body = b?;
         self.fns.push(SpecFnOut { name: f.name.clone(), params, ret, body, opaque: f.opaque });
@@ -800,10 +1023,21 @@ fn unique_state<'p, 'a>(
     Ok(first)
 }
 
-/// Whether `f`'s body may assign `name`: an assignment, increment or `delete` of it anywhere in
-/// the body, or any inline assembly (whose Yul assignments are not graded here).
-fn assigns(f: &Func<'_>, name: &str) -> bool {
+/// Whether `f`'s body may assign its parameter `name`: an assignment (to it, or to a tuple that
+/// holds it), increment or `delete` of it anywhere in the body, or any inline assembly (whose Yul
+/// assignments are not graded here). An identifier of that name that the compiler resolves to
+/// another declaration (a local that shadows the parameter) is not the parameter.
+fn assigns(f: &Func<'_>, name: &str, names: Option<&Names>) -> bool {
     let Some(body) = &f.item.body else { return false };
+    let decl = f
+        .item
+        .header
+        .parameters
+        .vars
+        .iter()
+        .find_map(|v| v.name.filter(|n| n.as_str() == name).map(|n| n.span));
+    let other =
+        |at: Span| names.zip(decl).is_some_and(|(ns, d)| ns.decl_of(at).is_some_and(|u| u != d));
     let mut hit = false;
     for s in body.stmts.iter() {
         walk::all_stmts(s, &mut |st| {
@@ -827,8 +1061,9 @@ fn assigns(f: &Func<'_>, name: &str) -> bool {
                         }
                         _ => None,
                     };
+                    // The variables the target writes: its root, or each element's of a tuple.
                     if let Some(t) = target
-                        && matches!(&t.kind, ExprKind::Ident(i) if i.as_str() == name)
+                        && walk::root_idents(t).iter().any(|i| i.as_str() == name && !other(i.span))
                     {
                         hit = true;
                     }
@@ -911,6 +1146,8 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             visiting: vec![],
             scope: None,
             file_consts: &file_consts,
+            names: program.names.as_ref(),
+            at: Span::DUMMY,
         };
         // Contract invariants, then struct invariants over every stored value of the struct.
         let mut invs = vec![];
@@ -926,6 +1163,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                         .is_some_and(|d| d.invariants.iter().any(|t| t.span == s.span))
                 })
                 .cloned();
+            cx.at = s.span;
             invs.push(cx.term(s.expr)?);
         }
         for sv in c.state.iter().filter(|s| !s.ghost && !s.constant && !s.immutable) {
@@ -954,6 +1192,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             for s in sinvs {
                 // Written on the struct, where it is declared.
                 cx.scope = program.scope_at(s.span);
+                cx.at = s.span;
                 invs.push(struct_inv(&mut cx, sv, &sn, key.as_ref(), s)?);
             }
         }
@@ -1014,7 +1253,9 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                 }
             }
             for (pn, _) in &f.params {
-                if assigns(f, pn) && f.ensures.iter().any(|s| mentions(s, pn)) {
+                if assigns(f, pn, program.names.as_ref())
+                    && f.ensures.iter().any(|s| mentions(s, pn))
+                {
                     return Err((
                         sp,
                         format!("an ensures reads parameter `{pn}`, which the body assigns"),
@@ -1104,6 +1345,7 @@ fn specs_of<'p, 'a>(cx: &mut Cx<'p, 'a>, list: &[Spec<'a>], post: bool) -> R<Vec
         .iter()
         .map(|s| {
             cx.scope = cx.p.scope_at(s.span);
+            cx.at = s.span;
             cx.term(s.expr)
         })
         .collect::<R<Vec<_>>>();

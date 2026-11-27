@@ -943,8 +943,9 @@ fn emit_lean_spec_enum_scope() {
 
 /// A spec resolves its names where it is written, and a contract that inherits it exports it with
 /// the same meaning: the file-level enum member, `msg.sender`, the file-level constant and the
-/// base's state variable, at the same slot. A derived contract in which one of those names means
-/// something else is refused (`lean_unsupported/inherit_*.sol`).
+/// base's state variable, at the same slot. Where one of those names means something else in a
+/// derived contract, the compiler's resolution where the spec is written decides
+/// (`lean_hir_scope/inherit_*.sol`), and name mode refuses.
 #[test]
 fn emit_lean_spec_inherit_scope() {
     let out = std::env::temp_dir()
@@ -964,7 +965,8 @@ fn emit_lean_spec_inherit_scope() {
 
 /// A base's private variable and the derived contract's of the same name each keep their own slot:
 /// the struct invariant reads both stored structs, each at its declaration's slot. A spec that
-/// names such a name is refused (`lean_unsupported/inherit_private_same_name*.sol`).
+/// names such a name reads the declaration the compiler resolves where the spec is written
+/// (`lean_hir_scope/inherit_private_same_name*.sol`), and name mode refuses it.
 #[test]
 fn emit_lean_spec_same_name_slots() {
     let out = std::env::temp_dir()
@@ -980,6 +982,68 @@ fn emit_lean_spec_same_name_slots() {
     let lean = std::fs::read_to_string(&out).unwrap();
     assert_data_eq!(tidy(&lean), file!["snapshots/lean_export_same_name.lean"]);
     let _ = std::fs::remove_file(&out);
+}
+
+/// A spec's names mean what the compiler resolves where the spec is written (see `hir`): a base's
+/// private variable and a derived contract's of the same name, a file-level constant or enum a
+/// derived contract shadows, a builtin a derived contract's variable shadows, a parameter a local
+/// shadows. Each file of `snapshots/lean_hir_scope` exports as its `.lean` snapshot pins, and in
+/// name mode (`SOLAR_VERIFY_NO_HIR`), which resolves names by their spelling, is refused with the
+/// message its `// name mode:` line pins, and nothing is written.
+#[test]
+fn emit_lean_spec_hir_scope() {
+    let mut files: Vec<_> = std::fs::read_dir("tests/snapshots/lean_hir_scope")
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sol"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty());
+    for f in files {
+        let src = std::fs::read_to_string(&f).unwrap();
+        let expect = src
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("// name mode: "))
+            .unwrap_or_else(|| panic!("{}: no name mode line", f.display()))
+            .to_string();
+        let stem = f.file_stem().unwrap().to_str().unwrap().to_string();
+        let out = std::env::temp_dir()
+            .join(format!("solar-verify-lean-hir-scope-{stem}-{}.lean", std::process::id()));
+        for hir in [true, false] {
+            let _ = std::fs::remove_file(&out);
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+            cmd.args([
+                "--emit-lean-spec",
+                out.to_str().unwrap(),
+                "--lean-spec-module",
+                &format!("SolidCore.Spec.Export.{stem}"),
+                f.to_str().unwrap(),
+            ])
+            .env("NO_COLOR", "1");
+            if !hir {
+                cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+            }
+            let o = cmd.output().expect("run solar-verify");
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            if hir {
+                assert!(o.status.success(), "{}: {stderr}", f.display());
+                let lean = std::fs::read_to_string(&out).unwrap();
+                assert_data_eq!(
+                    tidy(&lean),
+                    snapbox::Data::read_from(&f.with_extension("lean"), None)
+                );
+            } else {
+                assert!(!o.status.success(), "{}: name mode exported", f.display());
+                assert!(
+                    stderr.contains(&expect),
+                    "{}: expected {expect:?} in\n{stderr}",
+                    f.display()
+                );
+                assert!(!out.exists(), "{}: a file was written", f.display());
+            }
+        }
+        let _ = std::fs::remove_file(&out);
+    }
 }
 
 /// Every construct `--emit-lean-spec` does not translate is an error that names it, and nothing is
@@ -1378,6 +1442,13 @@ fn callee_local_scope() {
 #[test]
 fn spec_view_scope() {
     check("tests/cases/spec_view_scope.sol")
+}
+
+/// What the Lean export reads by the compiler's names (`emit_lean_spec_hir_scope`) is what the
+/// verifier proves: a parameter a local shadows, a spec function's state.
+#[test]
+fn spec_export_scope() {
+    check("tests/cases/spec_export_scope.sol")
 }
 
 #[test]
