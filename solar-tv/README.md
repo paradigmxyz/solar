@@ -315,6 +315,11 @@ emitted call site have separate proof obligations. In the pinned
 evaluator, `--funded-calls` opts into this retry and records the default
 counts separately. [Funded-call audit and replay](CORRECTNESS.md#complete-pinned-evm-ir-capture-coverage)
 
+The emitted WETH `permit` and Morpho `flashLoan` call profiles also check
+symbolic memory and gas below the funding threshold, including when the
+caller resumes after an out-of-gas child. The paired certificates state
+the child code and replies they rely on. [Symbolic call profiles and replay](CORRECTNESS.md#symbolic-gas-and-call-policies-in-the-emitted-images)
+
 ### EVM rewrites after precompiles
 
 WETH's predicate peephole replaces `EQ; ISZERO` with `SUB` after a recovery

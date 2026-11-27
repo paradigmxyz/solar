@@ -2787,6 +2787,73 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --project solar-tv python \
 The `target/tv-gas-outline/callback/funded-cuts.json` receipt has SHA-256
 `f1c12dd44be548ae8a9a83cde8216dd878f16cf2d9e56aab2195c7493ad3319d`.
 
+##### Symbolic gas and call policies in the emitted images
+
+`CallBudgetProfile` checks all budgets at the eight emitted sites in
+the table above. The caller's journal, memory, call input and output
+ranges, and live stack tail are symbolic. The proof checks GAS first
+where it is adjacent, then charges account access and both memory
+expansions, derives the EIP-150 forwarded budget, and executes the
+admitted child policy. If the caller exhausts its gas, the boundary
+halts. If the child exhausts its gas, the caller resumes with a zero
+flag, empty returndata and the retained gas. A funded child returns
+its actual reply and the unused forwarded gas.
+
+The policy uses Cancun and zero-value calls. Recovery runs the actual
+`ECRECOVER` semantics on arbitrary bytes with a 3,000-gas debit. Both
+Morpho token calls use the exact return-true bytecode with a 16-gas
+debit. The borrower uses the exact STOP bytecode with a zero debit
+and arbitrary callback calldata. The proofs require a reached frame,
+the specified operands, a stack and depth within EVM limits, and both
+memory expansions within the model's 64 KiB work domain. Runtime bytes
+and opcode prices come from the pinned compiler artifacts and its
+opcode catalog. The kernel checks the opcode at each bound PC.
+
+Given matched caller state and at least as much gas on the candidate
+side, the paired proofs preserve the resumed stack, memory, returndata
+and journal, with at least as much gas, when both sampled calls have the
+same child funding outcome. The zero-debit callback works with different
+request words. The kernel also proves that a source child failure and a
+candidate successful call are distinguishable at the boundary. Their
+resumed stacks differ at the call flag. A whole-parent proof has to show
+what both continuations do with those flags. The callback's earlier GAS
+instruction is kernel-checked at both PCs. The transfer of that sample
+through the intervening emitted instructions to CALL is checked by
+Rust replay for the matrix below. Symbolic ABI reachability, that
+intervening path, and the parent continuations remain open for these pairs.
+
+```sh
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_call_budget_profiles.py \
+  --worlds target/tv-integer-cleanup-bytecode-probe \
+  --compiler target/tv-pinned-corpus.wa91PI/solar \
+  --replay target/tv-pinned-corpus.wa91PI/solar-tv-replay \
+  --output target/tv-symbolic-gas
+```
+
+The receipt records the compiler, replay, world, runtime and proof
+fingerprints and checks the generated theorems' dependencies against
+`propext`, `Classical.choice` and `Quot.sound`. Rust replays a valid
+WETH signature and four invalid signatures, and Morpho amounts 1, 37
+and 257 with callback payloads of 0, 3 and 65 bytes. It compares staged
+calldata and the post-call stack, memory, returndata and gas at caller
+and child funding thresholds. Root replays cover success, revert and
+out-of-gas and compare gas, committed accounts, refunds and logs.
+The run checked 240 call-boundary observations and 730 paired root
+budgets. The separate gas-observing token stored 464,473 and 464,487
+under the two runtimes, outside the admitted child policy.
+
+| Fixture | Before root gas at terminal transition | After |
+| --- | ---: | ---: |
+| WETH invalid signatures, revert | 6,258 | 6,226 |
+| WETH signed permit, success | 50,188 | 50,160 |
+| Morpho amount 1, empty payload | 6,293 | 6,279 |
+| Morpho amount 37, 3-byte payload | 6,296 | 6,282 |
+| Morpho amount 257, 65-byte payload | 6,302 | 6,288 |
+
+The `target/tv-symbolic-gas/call-budget-profiles.json` receipt has SHA-256
+`0b522c7a05519ecb4877733f697dfc87eb0b5c145bc318f71c707c18126bdb5d`.
+
 #### Authorization gas witnesses
 
 The Morpho authorization fixture independently runs each suffix-emitted

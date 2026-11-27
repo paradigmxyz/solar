@@ -100,17 +100,17 @@ theorem paired_recovery (cfg : Config) (execute : ChildExecutor) (world : Journa
       input offset size request₁ fork known depth paid₁⟩
 
 /-- Code of the return-true token in the explicit FlashLoan policy. -/
-private def returnTrueCode : List Byte := [0x60,1,0x5f,0x52,0x60,32,0x5f,0xf3]
+def returnTrueCode : List Byte := [0x60,1,0x5f,0x52,0x60,32,0x5f,0xf3]
 
-theorem returnTrueRun (cfg : Config) (world : Journal) (env : World.Environment)
-    (fuel gas : Nat)
+/-- The exact child instruction path is shared by paid and unpaid callers. -/
+private theorem returnTrueTrace (cfg : Config) (world : Journal) (env : World.Environment)
     (push : available cfg 0x60 = ⟨true,3,0,0,1⟩)
     (zero : available cfg 0x5f = ⟨true,2,0,0,1⟩)
     (store : available cfg 0x52 = ⟨true,3,0,2,0⟩)
-    (returnOp : available cfg 0xf3 = ⟨true,0,0,2,0⟩)
-    (paid : 16 ≤ gas) :
-    run (fuel+6) cfg world ⟨env,returnTrueCode,0,[],[],[],gas⟩ =
-      .ok ⟨.success,wordBytes 1,world,gas-16,6⟩ := by
+    (returnOp : available cfg 0xf3 = ⟨true,0,0,2,0⟩) :
+    ∃ ready, MeteredPrefix cfg world ⟨env,returnTrueCode,0,[],[],[],0⟩ world ready 5 16 ∧
+      ∀ gas, instruction cfg world {ready with gas} =
+        .ok (.done ⟨.success,wordBytes 1,world,gas,0⟩) := by
   let start : Frame := ⟨env,returnTrueCode,0,[],[],[],0⟩
   let first := {start with pc := 2, stack := [1]}
   let second := {first with pc := 3, stack := [0,1]}
@@ -147,7 +147,34 @@ theorem returnTrueRun (cfg : Config) (world : Journal) (env : World.Environment)
     exact output
   have metered : MeteredPrefix cfg world start world ready 5 16 :=
     .step one (.step two (.step three (.step four (.step five (.done _ _)))))
+  exact ⟨ready,metered,last⟩
+
+theorem returnTrueRun (cfg : Config) (world : Journal) (env : World.Environment)
+    (fuel gas : Nat)
+    (push : available cfg 0x60 = ⟨true,3,0,0,1⟩)
+    (zero : available cfg 0x5f = ⟨true,2,0,0,1⟩)
+    (store : available cfg 0x52 = ⟨true,3,0,2,0⟩)
+    (returnOp : available cfg 0xf3 = ⟨true,0,0,2,0⟩)
+    (paid : 16 ≤ gas) :
+    run (fuel+6) cfg world ⟨env,returnTrueCode,0,[],[],[],gas⟩ =
+      .ok ⟨.success,wordBytes 1,world,gas-16,6⟩ := by
+  obtain ⟨_,metered,last⟩ := returnTrueTrace cfg world env push zero store returnOp
   exact metered.paid_halt (fun n => ⟨.success,wordBytes 1,world,n,0⟩) last fuel gas paid
+
+/-- An underfunded return-true token exhausts its child frame, rather than
+producing a word the caller might interpret as true. -/
+theorem returnTrueUnpaid (cfg : Config) (world : Journal) (env : World.Environment)
+    (fuel gas : Nat)
+    (push : available cfg 0x60 = ⟨true,3,0,0,1⟩)
+    (zero : available cfg 0x5f = ⟨true,2,0,0,1⟩)
+    (store : available cfg 0x52 = ⟨true,3,0,2,0⟩)
+    (returnOp : available cfg 0xf3 = ⟨true,0,0,2,0⟩)
+    (short : gas < 16) :
+    ∃ result, run (fuel+6) cfg world ⟨env,returnTrueCode,0,[],[],[],gas⟩ = .ok result ∧
+      result.stop = .outOfGas := by
+  obtain ⟨_,metered,_⟩ := returnTrueTrace cfg world env push zero store returnOp
+  exact (metered.unpaid (fuel+1) gas short).imp (fun _ ⟨reached,stopped,_,_,_⟩ =>
+    ⟨by simpa [Nat.add_assoc] using reached,stopped⟩)
 
 /-- The admitted borrower stub can return all of its budget. -/
 theorem stopRun (cfg : Config) (world : Journal) (env : World.Environment)

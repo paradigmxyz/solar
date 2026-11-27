@@ -75,6 +75,34 @@ def execute (cfg : Config) (child : ChildExecutor) (world : Journal)
     advance cfg child (← instruction cfg nextWorld nextFrame)
   | _ => .error "expected GAS before message"
 
+/-- Decode the exact CALL or STATICCALL regardless of how its request was sampled. -/
+theorem message_action (cfg : Config) (world : Journal) (frame : Frame)
+    (site : Operands) (kind : Kind) (base : Nat) (requested : Word)
+    (fork : cfg.fork = .cancun)
+    (opcode : frame.code[frame.pc]? = some kind.opcode)
+    (schema : available cfg kind.opcode.toNat = ⟨true,base,0,kind.inputs,1⟩)
+    (stack : frame.stack = requested :: site.stack kind) (space : frame.stack.length ≤ 1024) :
+    instruction cfg world frame =
+      let (code,resolution,entered) := executionCode cfg.fork world site.destination
+      if cfg.unknownCode == some code.address then .error "MIR root runtime code is unknown" else
+      withMemory world frame
+          (callBoundaryCharge cfg world ⟨kind.message,site.destination,0,[]⟩
+            kind.opcode.toNat resolution 0 0)
+          site.inputOffset.toNat site.inputSize.toNat fun current =>
+        withMemory world current 0 site.outputOffset.toNat site.outputSize.toNat fun current =>
+          .ok (.call (site.message kind current.memory) site.outputOffset.toNat site.outputSize.toNat
+            requested.toNat code entered
+            {current with stack := site.rest, pc := current.pc+1}) := by
+  obtain ⟨within,_⟩ := List.getElem?_eq_some_iff.mp opcode
+  cases kind
+  all_goals
+    simp [Kind.opcode, Kind.inputs] at opcode schema
+    simp [stack, Operands.stack] at space
+    have fit : ¬ 1024 < site.rest.length + 1 := by omega
+    simp [instruction, instructionWithImage, opcode, schema,
+      Kind.opcode, Kind.message, Operands.stack, Operands.message, Operands.destination,
+      Nat.not_le_of_gt within, stack, fork, Fork.atLeast, Fork.ordinal, fit, pureOp] <;> omega
+
 private theorem sampled_action (cfg : Config) (world : Journal) (frame : Frame)
     (site : Operands) (kind : Kind) (base : Nat)
     (fork : cfg.fork = .cancun)
@@ -93,15 +121,11 @@ private theorem sampled_action (cfg : Config) (world : Journal) (frame : Frame)
           .ok (.call (site.message kind current.memory) site.outputOffset.toNat site.outputSize.toNat
             (BitVec.ofNat 256 (frame.gas-2)).toNat code entered
             {current with stack := site.rest, pc := current.pc+1}) := by
-  obtain ⟨within,_⟩ := List.getElem?_eq_some_iff.mp opcode
-  cases kind
-  all_goals
-    simp [Kind.opcode, Kind.inputs] at opcode schema
-    simp [stack, Operands.stack] at space
-    have fit : ¬ 1024 < site.rest.length + 1 := by omega
-    simp [instruction, instructionWithImage, MessageBoundary.afterGas, opcode, schema,
-      Kind.opcode, Kind.message, Operands.stack, Operands.message, Operands.destination,
-      Nat.not_le_of_gt within, stack, fork, Fork.atLeast, Fork.ordinal, fit, pureOp] <;> omega
+  apply message_action cfg world _ site kind base (BitVec.ofNat 256 (frame.gas-2))
+    fork opcode schema
+  · simp [MessageBoundary.afterGas, stack]
+  · simp [MessageBoundary.afterGas]
+    omega
 
 private theorem memory_paid (world : Journal) (frame : Frame) (charge offset size : Nat)
     (next : Frame → Action) (memory : List Byte)
