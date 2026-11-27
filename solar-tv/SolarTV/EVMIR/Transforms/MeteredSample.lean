@@ -190,7 +190,7 @@ theorem empty_revert (cfg : Config) (world : Journal) (frame : Frame) (tail : EV
   have words : 32 * memoryWords frame.memory ≤ frame.memory.length := by
     simpa [memoryWords, Nat.mul_comm] using Nat.div_mul_le_self frame.memory.length 32
   have expansion : expand frame.memory 0 0 = .ok frame.memory := by
-    simp [expand, requiredWords, Nat.not_lt.mpr (Nat.le_trans words bounded),
+    simp [expand, requiredWords, Nat.not_lt.mpr (memoryLimit_of_small (Nat.le_trans words bounded)),
       Nat.sub_eq_zero_of_le words]
   simp [instruction, instructionWithImage, opcode, Nat.not_le_of_gt inside, schema, shape,
     pureOp, withMemory, memoryCharge, requiredWords, expansion, readBytes, Bind.bind, Except.bind] <;> omega

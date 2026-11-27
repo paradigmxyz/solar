@@ -94,7 +94,7 @@ theorem collect_eq (frame : Frame) (cursor : Word)
     (live : 96 ≤ frame.memory.length) (fmp : readWord frame.memory 64 = cursor)
     (bound : cursor.toNat + frame.returnData.length + 63 ≤ 2^64-1) :
     collectBytes frame cursor = returnDataBytes frame := by
-  have header := expandCovered frame.memory 64 32 aligned live boundedMemory
+  have header := expandCovered frame.memory 64 32 aligned live (memoryLimit_of_small boundedMemory)
   have nBound : frame.returnData.length + 63 < 2^256 := by omega
   let size := (frame.returnData.length+63)/32*32
   have sBound : size < 2^256 := by dsimp [size]; omega
@@ -123,16 +123,16 @@ private theorem expandInfo (memory : List Byte) (offset count : Nat) (next : Lis
     (aligned : memory.length % 32 = 0)
     (h : expand memory offset count = .ok next) :
     (∃ extra, next = memory ++ extra) ∧
-      memory.length ≤ next.length ∧ next.length % 32 = 0 ∧ next.length ≤ 65536 ∧
+      memory.length ≤ next.length ∧ next.length % 32 = 0 ∧ next.length ≤ memoryLimit ∧
       (count = 0 ∨ offset+count ≤ next.length) := by
   let size := 32 * requiredWords memory offset count
   have larger : memory.length ≤ size := by
     unfold size requiredWords memoryWords
     split <;> omega
   unfold expand at h
-  change (if size > 65536 then Except.error "world memory limit of 64 KiB"
+  change (if size > memoryLimit then Except.error "world memory limit of 4 MiB"
     else Except.ok (memory ++ List.replicate (size-memory.length) 0)) = Except.ok next at h
-  by_cases limit : size > 65536
+  by_cases limit : size > memoryLimit
   · simp [limit] at h
   · simp only [limit,ite_false,Except.ok.injEq] at h
     have length : next.length = size := by rw [← h]; simp; omega
@@ -163,7 +163,7 @@ theorem collectedRanges (frame result : Frame) (cursor pointer : Word)
     change (cursor.toNat+32)%2^256 = _
     apply Nat.mod_eq_of_lt
     omega
-  have fmp := expandCovered frame.memory 64 32 aligned live limit
+  have fmp := expandCovered frame.memory 64 32 aligned live (memoryLimit_of_small limit)
   simp only [collectBytes, collectMemory, MIR.TransferFromFrame.storeWord, fmp,
     Bind.bind,Except.bind,Pure.pure,Except.pure] at collected
   cases h : expand first cursor.toNat 32 with

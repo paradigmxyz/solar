@@ -42,6 +42,19 @@ abbrev Run := Except String Result
 
 def memoryCost (words : Nat) : Nat := 3 * words + words * words / 512
 
+/-- The explicit-world harness permits at most 30 million gas from an
+empty frame. The corresponding active memory always fits the work limit. -/
+theorem memoryFitsReplay (words : Nat) (budget : memoryCost words ≤ 30000000) :
+    32 * words ≤ Execution.memoryLimit := by
+  change 32 * words ≤ 4194304
+  apply Nat.le_of_not_gt
+  intro exceeds
+  have wordsBound : 131072 ≤ words := by omega
+  have square := Nat.mul_le_mul wordsBound wordsBound
+  have charge := Nat.div_le_div_right (c := 512) square
+  unfold memoryCost at budget
+  omega
+
 def memoryCharge (memory : List Byte) (offset count : Nat) : Nat :=
   memoryCost (requiredWords memory offset count) - memoryCost (memoryWords memory)
 

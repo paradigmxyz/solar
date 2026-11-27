@@ -12,7 +12,7 @@ from check_gas_refinement import FORK, TIMEOUT, digest
 from validator import audit, entry_proof, heap_entry, world
 from validator.check import build_model
 
-MODULE = "SolarTV.EVMIR.Transforms.FlashEntry"
+MODULE = "SolarTV.EVMIR.Transforms.SuccessBudget"
 HEADER = f"""import {MODULE}
 open SolarTV EvmRules Execution EVM.State EVM.MeteredSample EVM.FlashEntry MIR.CallHandoff
 set_option autoImplicit false
@@ -156,6 +156,102 @@ end Entry
 """
 
 
+def success_profile(first, sample, callback, repay, stop):
+    return f"""
+section UniformSuccess
+open EVM.SuccessBudget
+variable (journal : Journal) (env : World.Environment)
+variable (asset : Address) (amount : Word) (payload : List Byte) (probe : Nat)
+variable (entryPlan samplePlan repayPlan exitPlan : Plan)
+variable (transfer : EVM.FlashRepayment.Site tvWorldConfig entryPlan.journal entryPlan.frame)
+variable (repayment : EVM.FlashRepayment.Site tvWorldConfig repayPlan.journal repayPlan.frame)
+variable (callPlan : Word → Plan) (request : Request) (tail : EVM.Stack)
+variable (returned : Frame) (callbackWorld : Journal) (callbackDebit : Nat)
+local notation "start" => abiFrame image env asset amount payload probe
+local notation "sampled[" word "]" =>
+  ({{samplePlan.frame with
+      pc := samplePlan.frame.pc+1, stack := word :: samplePlan.frame.stack, gas := probe}} : Frame)
+local notation "resume[" word "]" =>
+  ({{(callPlan word).frame with
+      pc := (callPlan word).frame.pc+1, stack := 1 :: tail, returnData := []}} : Frame)
+
+/-- Bind the symbolic callback word to the sampled operand. The ordinary
+callback route must have a uniform charge and leave the same resumed parent. -/
+def success_exit
+    (checkedEntry : plan tvWorldConfig code {first} toTransfer journal start = some entryPlan)
+    (checkedSample : plan tvWorldConfig code {sample} toSample (entered transfer.request entryPlan.journal)
+       transfer.returned = some samplePlan)
+    (callbackRoute : ∀ word : Word,
+      plan tvWorldConfig code {callback} toCallback samplePlan.journal sampled[word] = some (callPlan word) ∧
+      (callPlan word).frame.stack = word :: (request.args ++ tail) ∧
+      (callPlan word).frame.environment.depth < 1024 ∧
+      expand (callPlan word).frame.memory request.offset.toNat request.length.toNat =
+        .ok (callPlan word).frame.memory ∧
+      expand (callPlan word).frame.memory 0 0 = .ok (callPlan word).frame.memory ∧
+      (destination request (callPlan word).journal).bytes = [0] ∧
+      resume[word] = returned ∧ entered request (callPlan word).journal = callbackWorld ∧
+      (callPlan word).debit + charge tvWorldConfig request (callPlan word).journal = callbackDebit)
+    (checkedRepay : plan tvWorldConfig code {repay} toRepayment callbackWorld returned = some repayPlan)
+    (checkedExit : plan tvWorldConfig code {stop} toStop (entered repayment.request repayPlan.journal)
+       repayment.returned = some exitPlan)
+    (caller : request.destination.setWidth 160 = 8738)
+    (room : tail.length ≤ 1017) (sampleRoom : samplePlan.frame.stack.length < 1024)
+    (exitRoom : exitPlan.frame.stack.length ≤ 1024) :
+    Exit tvWorldConfig journal start := by
+  obtain ⟨_,imageEq,entry⟩ := plan_sound tvWorldConfig code toTransfer {first}
+    journal start entryPlan rfl rfl checkedEntry
+  have transferImage : transfer.returned.code = image := imageEq
+  obtain ⟨samplePc,sampleImage,mid⟩ := plan_sound tvWorldConfig code toSample {sample}
+    (entered transfer.request entryPlan.journal) transfer.returned samplePlan rfl transferImage checkedSample
+  have sampledImage (word : Word) : (sampled[word]).code = image := sampleImage.trans transferImage
+  have returnedImage : returned.code = image := by
+    obtain ⟨route,_,_,_,_,_,resumeEq,_,_⟩ := callbackRoute 0
+    obtain ⟨_,fromSample,_⟩ := plan_sound tvWorldConfig code toCallback {callback}
+      samplePlan.journal sampled[0] (callPlan 0) rfl (sampledImage 0) route
+    exact (congrArg Frame.code resumeEq).symm.trans (fromSample.trans (sampledImage 0))
+  obtain ⟨_,repayImage,encode⟩ := plan_sound tvWorldConfig code toRepayment {repay}
+    callbackWorld returned repayPlan rfl returnedImage checkedRepay
+  have repaymentImage : repayment.returned.code = image := repayImage.trans returnedImage
+  obtain ⟨stopPc,stopImage,finish⟩ := plan_sound tvWorldConfig code toStop {stop}
+    (entered repayment.request repayPlan.journal) repayment.returned exitPlan rfl repaymentImage checkedExit
+  have stopOpcode : exitPlan.frame.code[exitPlan.frame.pc]? = some 0 := by
+    rw [stopImage,repaymentImage,stopPc]; decide +kernel
+  have sampleOpcode : samplePlan.frame.code[samplePlan.frame.pc]? = some 0x5a := by
+    rw [sampleImage,transferImage,samplePc]; decide +kernel
+  have ordinary : precompile tvWorldConfig.fork (request.destination.setWidth 160) = false := by
+    rw [caller]; decide +kernel
+  have callbackStep (word : Word) : Path tvWorldConfig samplePlan.journal sampled[word]
+      callbackWorld returned (toCallback.length+2) (0+0) callbackDebit callbackDebit := by
+    obtain ⟨route,shape,depth,input,output,child,after,worldEq,debit⟩ := callbackRoute word
+    obtain ⟨callPc,callImage,priced⟩ := plan_sound tvWorldConfig code toCallback {callback}
+      samplePlan.journal sampled[word] (callPlan word) rfl (sampledImage word) route
+    have opcode : (callPlan word).frame.code[(callPlan word).frame.pc]? = some 0xf1 := by
+      rw [callImage,sampledImage word,callPc]; decide +kernel
+    have borrowed := Path.exactDebit fun gas bound =>
+      Segment.borrower tvWorldConfig (callPlan word).journal (callPlan word).frame
+        {{request with gas := word}} tail gas bound rfl rfl (by decide +kernel) (by decide +kernel)
+        opcode shape room depth input output child ordinary
+    have step := (Path.metered priced).appendExact borrowed
+    change Path _ _ _ (entered request (callPlan word).journal) (resume[word])
+      _ _ ((callPlan word).debit + charge tvWorldConfig request (callPlan word).journal)
+      ((callPlan word).debit + charge tvWorldConfig request (callPlan word).journal) at step
+    rw [after,worldEq,debit] at step
+    exact step
+  have firstCall := Path.exactDebit fun gas bound => Segment.token transfer (gas := gas) bound
+  have lastCall := Path.exactDebit fun gas bound => Segment.token repayment (gas := gas) bound
+  have callback := Path.afterSample (cfg := tvWorldConfig) probe sampleOpcode (by decide +kernel) sampleRoom callbackStep
+  have metered := ((Path.metered entry).appendExact firstCall).appendExact
+    ((Path.metered mid).appendExact (callback.appendExact
+      ((Path.metered encode).appendExact (lastCall.appendExact (Path.metered finish)))))
+  exact ⟨exitPlan.journal,exitPlan.frame,_,_,_,_,metered,
+    EVM.FlashRepayment.stop tvWorldConfig exitPlan.journal exitPlan.frame
+      stopOpcode (by decide +kernel) exitRoom⟩
+
+#print axioms success_exit
+end UniformSuccess
+"""
+
+
 def check(args, side, capture, fixture):
     (compiled,) = json.loads((args.world / side / "combined.json").read_text())[
         "contracts"
@@ -226,6 +322,9 @@ def check(args, side, capture, fixture):
         }
         if label == "amount37-bytes3":
             body = source(first - 1, sample, callback, repay - 1, post["stop"], work)
+            body += success_profile(
+                first - 1, sample, callback, repay - 1, post["stop"]
+            )
             warm = ", ".join(world.warm_addresses(variant, FORK))
             data = variant["calldata"]
             body += f"""
@@ -257,17 +356,52 @@ end AbiSnapshot
         + world.configuration(str(args.compiler), FORK, fixture, 30, args.replay)
         + body
     )
-    verdict = entry_proof.lean(args.output, "FlashAbi" + side.title(), lean, TIMEOUT)
+    name = "FlashAbi" + side.title()
+    verdict = entry_proof.lean(
+        args.output, name, lean, TIMEOUT, module=True, namespace=side.title()
+    )
     (args.output / f"{side}.log").write_text(verdict.stdout + verdict.stderr)
     checked = entry_proof.success(verdict, f"{side} ABI")
-    entry_proof.check_axioms(checked.splitlines(), 4)
+    entry_proof.check_axioms(checked.splitlines(), 5)
     print(f"{side}\n{checked}", flush=True)
     return {
         "runtime_sha256": runtime_sha,
-        "proof_sha256": digest(lean.encode()),
+        "proof_sha256": digest((args.output / f"{name}.lean").read_bytes()),
         "replays": rows,
         "axioms": checked.splitlines(),
     }
+
+
+def paired_profile(directory):
+    source = """
+import FlashAbiBefore
+import FlashAbiAfter
+open SolarTV EvmRules Execution EVM.State EVM.FlashEntry EVM.SuccessBudget
+set_option autoImplicit false
+
+/-- Compare two successful schedules for the same symbolic ABI input.
+Each emitted image supplies its own checked route and settled effects. -/
+theorem flash_refines (before after : Journal) (env : World.Environment)
+    (asset : Address) (amount : Word) (payload : List Byte) (probe : Nat)
+    (old : Exit Before.tvWorldConfig before (abiFrame Before.image env asset amount payload probe))
+    (new : Exit After.tvWorldConfig after (abiFrame After.image env asset amount payload probe))
+    (earlier : new.minimum ≤ old.minimum) (cheaper : new.debit ≤ old.debit)
+    (same : observe Before.tvWorldConfig .exact ⟨.success,[],finalize old.lastWorld,0,0⟩ =
+      observe After.tvWorldConfig .exact ⟨.success,[],finalize new.lastWorld,0,0⟩)
+    (oldFuel newFuel gas : Nat) (word : gas < 2^256) :
+    equivalent Before.tvWorldConfig After.tvWorldConfig .refine
+      (EVM.State.execute (oldFuel+(1+old.work+old.spare)) Before.tvWorldConfig before
+        (abiFrame Before.image env asset amount payload gas))
+      (EVM.State.execute (newFuel+(1+new.work+new.spare)) After.tvWorldConfig after
+        (abiFrame After.image env asset amount payload gas)) :=
+  old.refines new earlier cheaper same oldFuel newFuel gas word
+#print axioms flash_refines
+"""
+    checked = entry_proof.lean(directory, "FlashAbiPair", source, TIMEOUT)
+    (directory / "paired.log").write_text(checked.stdout + checked.stderr)
+    axioms = entry_proof.success(checked, "paired FlashLoan profile").splitlines()
+    entry_proof.check_axioms(axioms, 1)
+    return {"proof_sha256": digest(source.encode()), "axioms": axioms}
 
 
 def main():
@@ -292,6 +426,7 @@ def main():
         "world_sha256": digest((args.world / "world.json").read_bytes()),
         "fork": FORK,
         "runtimes": runtimes,
+        "paired_profile": paired_profile(args.output),
     }
     (args.output / "flash-abi.json").write_text(json.dumps(receipt, indent=2) + "\n")
 

@@ -108,7 +108,7 @@ theorem store_project (memory grown : List Execution.Byte) (offset : Nat) (value
   rw [write_bytes_project limit grown (Execution.wordBytes value) offset
     (by simpa using expanded_active memory grown offset 32 (by decide) expanded)]
   rw [write_word_bytes]
-  rw [expand_project limit memory grown offset 32 aligned bounded expanded]
+  rw [expand_project limit memory grown offset 32 aligned (Execution.memoryLimit_of_small bounded) expanded]
   simp [Memory.store, Memory.expand]
 
 theorem store_byte_project (memory grown : List Execution.Byte) (offset : Nat) (value : Word)
@@ -119,7 +119,7 @@ theorem store_byte_project (memory grown : List Execution.Byte) (offset : Nat) (
   rw [write_bytes_project limit grown [value.setWidth 8] offset
     (by simpa using expanded_active memory grown offset 1 (by decide) expanded)]
   rw [write_byte_bytes]
-  rw [expand_project limit memory grown offset 1 aligned bounded expanded]
+  rw [expand_project limit memory grown offset 1 aligned (Execution.memoryLimit_of_small bounded) expanded]
   simp [Memory.storeByte, Memory.expand]
 
 theorem store_charge (memory grown : List Execution.Byte) (offset value : Word) (stack : EVM.Stack)
@@ -131,7 +131,7 @@ theorem store_charge (memory grown : List Execution.Byte) (offset value : Word) 
   cases isByte <;>
     simpa only [Bool.false_eq_true, ↓reduceIte, EVM.Gas.cost, EVM.Gas.baseCost,
       EVM.Gas.touched, Nat.add_zero] using
-      congrArg (3 + ·) (expansion_charge limit memory grown offset.toNat _ aligned bounded expanded)
+      congrArg (3 + ·) (expansion_charge limit memory grown offset.toNat _ aligned (Execution.memoryLimit_of_small bounded) expanded)
 
 theorem bounded_write_tail (memory grown bytes : List Execution.Byte)
     (expandOffset expandCount destination source count : Nat)
@@ -249,10 +249,9 @@ theorem expanded_aligned (memory grown : List Execution.Byte) (offset count : Na
 
 theorem expanded_bound (memory grown : List Execution.Byte) (offset count : Nat)
     (aligned : memory.length % 32 = 0)
-    (expanded : Execution.expand memory offset count = .ok grown) : grown.length ≤ 65536 := by
+    (expanded : Execution.expand memory offset count = .ok grown) : grown.length ≤ Execution.memoryLimit := by
   rw [expanded_length memory grown offset count aligned expanded]
-  have := required_bound memory grown offset count expanded
-  omega
+  exact required_bound memory grown offset count expanded
 
 theorem expanded_monotone (memory grown : List Execution.Byte) (offset count : Nat)
     (expanded : Execution.expand memory offset count = .ok grown) : memory.length ≤ grown.length := by
@@ -267,7 +266,7 @@ theorem expand_zero (memory : List Execution.Byte) (offset : Nat)
     Execution.expand memory offset 0 = .ok memory := by
   have length : 32 * (memory.length / 32) = memory.length := by omega
   simp [Execution.expand, Execution.requiredWords, Execution.memoryWords, length,
-    show ¬memory.length > 65536 by omega]
+    Nat.not_lt.mpr (Execution.memoryLimit_of_small bounded)]
 
 private theorem grow_toNat (first second : BitVec 251) :
     (Memory.grow first second).toNat = max first.toNat second.toNat := by
@@ -334,7 +333,7 @@ theorem copy_project (memory first grown : List Execution.Byte) (destination sou
         read_project limit memory source count (Or.inr sourceWithin)]
     rw [write_bytes_project limit grown _ destination active, snapshot,
       expand_project limit first grown source count firstAligned firstBound sourceGrowth,
-      expand_project limit memory first destination count aligned bounded destinationGrowth]
+      expand_project limit memory first destination count aligned (Execution.memoryLimit_of_small bounded) destinationGrowth]
     simp only [Memory.copy, Memory.expand, zero, ite_false]
     rw [copy_bytes]
     congr 1
@@ -376,16 +375,20 @@ theorem copy_charge (memory first grown : List Execution.Byte)
         EVM.State.memoryCharge memory destination.toNat count.toNat := by
   have firstAligned := expanded_aligned memory first destination.toNat count.toNat aligned destinationGrowth
   have firstBound := expanded_bound memory first destination.toNat count.toNat aligned destinationGrowth
-  have destinationProject := expand_project limit memory first destination.toNat count.toNat aligned bounded destinationGrowth
+  have destinationProject := expand_project limit memory first destination.toNat count.toNat aligned (Execution.memoryLimit_of_small bounded) destinationGrowth
   have sourceProject := expand_project limit first grown source.toNat count.toNat firstAligned firstBound sourceGrowth
-  have price1 := expansion_charge limit memory first destination.toNat count.toNat aligned bounded destinationGrowth
+  have price1 := expansion_charge limit memory first destination.toNat count.toNat aligned (Execution.memoryLimit_of_small bounded) destinationGrowth
   have price2 := expansion_charge limit first grown source.toNat count.toNat firstAligned firstBound sourceGrowth
   rw [← destinationProject] at price1
   rw [← sourceProject] at price2
   have oldFits : Execution.memoryWords memory < 2^251 := by unfold Execution.memoryWords; omega
-  have firstFits : Execution.memoryWords first < 2^251 := by unfold Execution.memoryWords; omega
+  have firstFits : Execution.memoryWords first < 2^251 := by
+    unfold Execution.memoryWords
+    change _ ≤ 4194304 at firstBound
+    omega
   have grownFits : Execution.memoryWords grown < 2^251 := by
-    have := expanded_bound first grown source.toNat count.toNat firstAligned sourceGrowth
+    have grew := expanded_bound first grown source.toNat count.toNat firstAligned sourceGrowth
+    change _ ≤ 4194304 at grew
     unfold Execution.memoryWords
     omega
   have le1 : EVM.State.memoryCost (Execution.memoryWords memory) ≤ EVM.State.memoryCost (Execution.memoryWords first) :=

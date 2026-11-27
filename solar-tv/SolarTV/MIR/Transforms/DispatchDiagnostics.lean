@@ -53,7 +53,7 @@ theorem expand_small (memory : List Byte) (offset count : Nat)
   have limit := (grown_bounded memory offset count).mpr ⟨bounded, Or.inr range⟩
   simp only [grown, List.length_append, List.length_replicate] at limit
   unfold expand
-  simp [grown, show ¬65536 < 32 * requiredWords memory offset count by omega]
+  simp [grown, Nat.not_lt.mpr (memoryLimit_of_small (by omega : 32 * requiredWords memory offset count ≤ 65536))]
 
 def writeWord (memory : List Byte) (offset : Nat) (word : Word) : List Byte :=
   writeBytes (grown memory offset 32) offset (wordBytes word)

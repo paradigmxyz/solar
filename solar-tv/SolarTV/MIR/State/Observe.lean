@@ -47,6 +47,13 @@ def observe (result : Result) : Observation :=
 def equivalent (before after : Run) : Prop :=
   match before,after with | .ok a,.ok b => observe a = observe b | _,_ => False
 
+/-- The independent direct-MIR interpreter exports at most 64 KiB of memory.
+Apply that limit at its validation boundary. EVM replay has its own gas bound. -/
+def withinReplayMemory (execution : Run) : Run := do
+  let result ← execution
+  if result.memory.length > 65536 then .error "direct MIR replay memory limit of 64 KiB"
+  else return result
+
 instance (a b : Run) : Decidable (equivalent a b) := by
   unfold equivalent
   split <;> infer_instance

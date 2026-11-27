@@ -40,10 +40,10 @@ theorem expandAligned (mem : List Byte) (offset size : Nat) (nonempty : size > 0
   rw [ite_eq_right (by omega : size ≠ 0)]
   by_cases active : offset+size ≤ mem.length
   · rw [Nat.max_eq_left (by omega : (offset+size+31)/32 ≤ mem.length/32)]
-    simp [show 32*(mem.length/32) = mem.length by omega, Nat.not_lt.mpr bounded,
+    simp [show 32*(mem.length/32) = mem.length by omega, Nat.not_lt.mpr (memoryLimit_of_small bounded),
       Nat.sub_eq_zero_of_le active]
   · rw [Nat.max_eq_right (by omega : mem.length/32 ≤ (offset+size+31)/32)]
-    simp [show 32*((offset+size+31)/32) = offset+size by omega, Nat.not_lt.mpr fits]
+    simp [show 32*((offset+size+31)/32) = offset+size by omega, Nat.not_lt.mpr (memoryLimit_of_small fits)]
 
 /-- Array header, six element writes, then the ABI offset word. -/
 def expectedStores (base : Nat) : List Store :=

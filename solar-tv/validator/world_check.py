@@ -27,7 +27,7 @@ UNFOLD = (
 # Typed SSA boxing introduces dependent width casts. Unfold their representation
 # so address arithmetic reduces without unfolding symbolic byte memory.
 MIR_UNFOLD = (
-    "before, after, mirWorldConfig, MIR.State.equivalent, MIR.State.observe, "
+    "before, after, mirWorldConfig, MIR.State.withinReplayMemory, MIR.State.equivalent, MIR.State.observe, "
     "MIR.State.execute, ↓MIR.State.reduceConclude, ↓MIR.State.reduceRun, MIR.State.transition, MIR.State.next, MIR.State.stop, MIR.State.enter, MIR.State.function, MIR.State.start, "
     "MIR.State.typedWords, MIR.State.callSignature, MIR.State.publishReturns, MIR.State.returnLeaves, MIR.State.branch, MIR.State.choose, MIR.State.advance, "
     "MIR.State.instruction, MIR.State.operation, MIR.State.storageOperation, MIR.State.assign, "
@@ -88,12 +88,15 @@ def check(
 
     def relation(left, right):
         if direct_mir:
-            return f"MIR.State.equivalent ({left}) ({right})"
+            return (
+                f"MIR.State.equivalent (MIR.State.withinReplayMemory ({left})) "
+                f"(MIR.State.withinReplayMemory ({right}))"
+            )
         return f"EVM.State.equivalent tvWorldConfig tvWorldConfig .{policy} ({left}) ({right})"
 
     def describe(term):
         return (
-            f"MIR.State.describe ({term})"
+            f"MIR.State.describe (MIR.State.withinReplayMemory ({term}))"
             if direct_mir
             else f"EVM.State.describe tvWorldConfig .{policy} ({term})"
         )
@@ -166,10 +169,22 @@ def check(
         # budget attempting a false universal theorem. A matching sample still
         # requires the quantified proof below. Mismatches need kernel and native replay.
         concrete_zero = " ".join(f"0#{width}" for width in widths)
-        probe = lean(
-            f'#eval IO.println (if decide ({relation("before " + concrete_zero, "after " + concrete_zero)}) then "equivalent" else "different")\n'
-        )
+        if direct_mir:
+            probe_source = f"""#eval IO.println (
+  match MIR.State.withinReplayMemory (before {concrete_zero}),
+        MIR.State.withinReplayMemory (after {concrete_zero}) with
+  | .error reason,_ | _,.error reason => "unsupported: " ++ reason
+  | old,new => if decide (MIR.State.equivalent old new) then "equivalent" else "different")
+"""
+        else:
+            probe_source = (
+                f"#eval IO.println (if decide ({relation('before ' + concrete_zero, 'after ' + concrete_zero)}) "
+                'then "equivalent" else "different")\n'
+            )
+        probe = lean(probe_source)
         lines = probe.stdout.strip().splitlines()
+        if not probe.returncode and lines and lines[-1].startswith("unsupported: "):
+            raise Unsupported(lines[-1])
         if (
             probe.returncode
             or not lines

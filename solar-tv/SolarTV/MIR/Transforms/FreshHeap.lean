@@ -8,7 +8,7 @@ memory. Its equality to the live FMP is an explicit producer obligation. The
 reservation must be infallible, uninitialized and nonwrapping. Memory contents,
 the journal, return data and every other live frame field remain arbitrary.
 
-The 64 KiB bound describes the direct interpreter's supported memory domain.
+The proof keeps the requested object within the checked heap range.
 These lemmas neither establish entry initialization at callers nor certify
 backend placement or physical gas. A complete imported SSA proof must preserve
 the suffix and establish defined executions, rather than accepting equal errors.
@@ -27,13 +27,13 @@ def Contract (frame : State.Frame) (floor : Word) (extent : Nat) : Prop :=
     readWord frame.memory 64 = floor ∧ 128 ≤ floor.toNat ∧
     floor.toNat % 32 = 0 ∧ floor.toNat + extent ≤ 65536
 
-theorem active_slot (memory : List Byte) (bounded : memory.length ≤ 65536)
+theorem active_slot (memory : List Byte) (bounded : memory.length ≤ memoryLimit)
     (aligned : memory.length % 32 = 0) (active : 96 ≤ memory.length) :
     expand memory 64 32 = .ok memory := by
   have length : 32 * (memory.length / 32) = memory.length := by omega
   have enough : (64 + 32 + 31) / 32 ≤ memory.length / 32 := by omega
   simp [expand, requiredWords, memoryWords, Nat.max_eq_left enough, length,
-    show ¬memory.length > 65536 by omega]
+    Nat.not_lt.mpr bounded]
 
 theorem query (cfg : State.Config) (frame : State.Frame) (name : String) (floor : Word)
     (binding : Binding cfg.layout name floor) :
@@ -76,7 +76,7 @@ non-vacuity only; the positive pair proof quantifies arbitrary live bytes. -/
 theorem inhabited (frame : State.Frame) (extent : Nat) (bounded : extent ≤ 65536 - 128) :
     ∃ memory, Contract {frame with memory} (128 : Word) extent := by
   let initial := {frame with memory := List.replicate 96 (0 : Byte)}
-  exact ⟨_, initialized initial 128 extent (by simp [Universal.MemoryValid,initial])
+  exact ⟨_, initialized initial 128 extent (by simp [Universal.MemoryValid,initial,memoryLimit])
     (by simp [initial]) (by decide) (by decide) (by change 128 + extent ≤ 65536; omega)⟩
 
 end SolarTV.MIR.FreshHeap

@@ -24,7 +24,7 @@ def prepared (frame : Frame) (rest : List Word) (price : Nat) : Frame :=
 theorem memory_empty (memory : List Byte) (offset : Nat) (limit : memory.length ≤ 65536) :
     expand memory offset 0 = .ok memory := by
   have words : 32 * (memory.length / 32) ≤ memory.length := by omega
-  simp [expand, requiredWords, memoryWords, Nat.not_lt.mpr (Nat.le_trans words limit),
+  simp [expand, requiredWords, memoryWords, Nat.not_lt.mpr (memoryLimit_of_small (Nat.le_trans words limit)),
     Nat.sub_eq_zero_of_le words]
 
 theorem decode (cfg : Config) (world : Journal) (frame : Frame)

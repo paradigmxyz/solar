@@ -3,7 +3,7 @@ import SolarTV.MIR.State.Observe
 /-! Function-local validation over arbitrary direct-MIR caller state.
 
 A proof quantifies the initial journal, byte memory, return data and caller
-context. The 64 KiB aligned-memory precondition is the direct interpreter's
+context. The aligned-memory precondition covers the direct interpreter's
 explicit work domain, not an assumption that memory starts at zero. Results
 are compared at the normal internal-return boundary, where memory, transient
 storage, access warmth and return data remain live. Unsupported execution and
@@ -17,7 +17,7 @@ open EvmRules
 
 /-- The supported initial byte-memory domain; contents remain arbitrary. -/
 def MemoryValid (frame : State.Frame) : Prop :=
-  frame.memory.length ≤ 65536 ∧ frame.memory.length % 32 = 0
+  frame.memory.length ≤ Execution.memoryLimit ∧ frame.memory.length % 32 = 0
 
 /-- An accepted pair has two actual executions, not two matching model errors. -/
 theorem executions_defined {before after : State.Run}
@@ -44,7 +44,7 @@ theorem expand_defined (memory : List Execution.Byte) (offset count : Nat)
     ∃ next, Execution.expand memory offset count = .ok next := by
   unfold Execution.expand Execution.requiredWords Execution.memoryWords
   split
-  · exact ⟨_, ite_eq_right (by omega)⟩
-  · exact ⟨_, ite_eq_right (by omega)⟩
+  · exact ⟨_, ite_eq_right (Nat.not_lt.mpr (Execution.memoryLimit_of_small (by omega)))⟩
+  · exact ⟨_, ite_eq_right (Nat.not_lt.mpr (Execution.memoryLimit_of_small (by omega)))⟩
 
 end SolarTV.MIR.Universal

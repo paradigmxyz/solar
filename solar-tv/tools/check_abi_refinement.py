@@ -61,19 +61,20 @@ def cases(fixture, permit, observe):
             root = variant["address"]
             (storage,) = (row[4] for row in result[4] if row[0] == root)
             nonce, allowance = storage
-            yield (
-                "signed-warm-allowance",
-                {
-                    **variant,
-                    "accounts": [
-                        {**account, "storage": [(allowance[0], "7")]}
-                        if account["address"] == root
-                        else account
-                        for account in variant["accounts"]
-                    ],
-                    "warm_slots": [(root, nonce[0]), (root, allowance[0])],
-                },
-            )
+            for label, initial in (("overwrite", "7"), ("unchanged", allowance[1])):
+                yield (
+                    f"signed-warm-{label}",
+                    {
+                        **variant,
+                        "accounts": [
+                            {**account, "storage": [(allowance[0], initial)]}
+                            if account["address"] == root
+                            else account
+                            for account in variant["accounts"]
+                        ],
+                        "warm_slots": [(root, nonce[0]), (root, allowance[0])],
+                    },
+                )
 
 
 def setup(name, fixture, environment):
@@ -96,18 +97,42 @@ def candidate : Journal := ⟨newAccounts,newAccounts,[{warm}],[{slots}],[],0⟩
 """
 
 
-def body(index, fixture, budgets, entry):
-    return (
-        setup(f"Case{index}", fixture, world.environment_expression(fixture))
-        + f"""
+def observed_source(budgets, entry):
+    return f"""
 def observed (gas : Nat) : Option (Lean.Json × Lean.Json) :=
   (check .{entry} old new env original candidate gas {PROBE} {SCAN_FUEL}).map fun pair =>
     ((Lean.Json.parse (describe cfg .exact (.ok (BudgetedPath.settle original pair.old.result)))).toOption.getD .null,
      (Lean.Json.parse (describe cfg .exact (.ok (BudgetedPath.settle candidate pair.new.result)))).toOption.getD .null)
 #eval IO.println (Lean.toJson (({budgets} : List Nat).map observed)).compress
-end Case{index}
 """
+
+
+def body(index, fixture, budgets, entry, profile=False):
+    profile_source = ""
+    if profile:
+        profile_source = f"""
+def profile := checkPermitSuccess old new env original candidate {PROBE} {SCAN_FUEL}
+#eval IO.println (Lean.toJson (profile.map fun pair =>
+  [pair.old.minimum,pair.old.debit,pair.new.minimum,pair.new.debit])).compress
+"""
+    return (
+        setup(f"Case{index}", fixture, world.environment_expression(fixture))
+        + observed_source(budgets, entry)
+        + profile_source
+        + f"end Case{index}\n"
     )
+
+
+def success_budget(observe, side, state, spent):
+    """Find the root admission bound, including a cheaper final store's sentry."""
+    low, high = spent, state["gas"]
+    while low < high:
+        mid = (low + high) // 2
+        if observe(side, {**state, "gas": mid})[0] == "success":
+            high = mid
+        else:
+            low = mid + 1
+    return low
 
 
 def extent_check(args, output, header, fixture, observe):
@@ -118,9 +143,8 @@ def extent_check(args, output, header, fixture, observe):
     )
     asset, amount = (int.from_bytes(data[offset : offset + 32]) for offset in (4, 36))
     calldata = word(fixture["calldata"], 3, payload) + [13] * payload
-    before, after = [
-        observe(side, {**fixture, "calldata": calldata}) for side in range(2)
-    ]
+    variant = {**fixture, "calldata": calldata}
+    before, after = [observe(side, variant) for side in range(2)]
     assert before[:2] == after[:2] == ["success", []]
     assert before[3:] == after[3:]
     assert after[2] - before[2] == 14
@@ -128,23 +152,26 @@ def extent_check(args, output, header, fixture, observe):
         f"{{({world.environment_expression(fixture)} : World.Environment) with input := "
         f"EVM.FlashEntry.calldata {asset} {amount} (List.replicate {payload} 13)}}"
     )
+    debits = [fixture["gas"] - result[2] for result in (before, after)]
+    budgets = sorted(
+        {fixture["gas"], *(debit + n for debit in debits for n in (-1, 0, 1))}
+    )
+    replays = [
+        [observe(side, {**variant, "gas": gas}) for side in range(2)] for gas in budgets
+    ]
     source = (
         header
         + setup("MemoryExtent", fixture, environment)
-        + f"""
-#eval IO.println (describe cfg .exact (EVM.State.execute 512 cfg original (old.entry env {fixture["gas"]})))
-#eval IO.println (describe cfg .exact (EVM.State.execute 512 cfg candidate (new.entry env {fixture["gas"]})))
-end MemoryExtent
-"""
+        + observed_source(budgets, "flashLoan")
+        + "end MemoryExtent\n"
     )
     checked = entry_proof.lean(output, "MemoryExtent", source, TIMEOUT)
     (output / "extent.log").write_text(checked.stdout + checked.stderr)
-    expected = "unsupported: world memory limit of 64 KiB"
-    assert entry_proof.success(checked, "memory extent").splitlines() == [expected] * 2
+    assert json.loads(entry_proof.success(checked, "memory extent")) == replays
     return {
         "payload_bytes": payload,
-        "rust": [before, after],
-        "lean": [expected, expected],
+        "budgets": budgets,
+        "observations": replays,
         "source_sha256": digest(source.encode()),
     }
 
@@ -279,18 +306,31 @@ def run_case(args, contract, entry, guard):
         return heap_entry.observe(images[side], state, FORK, args.replay, 30)
 
     rows = []
+    expected = []
     for name, state in cases(fixture, entry == "permit", observe):
         high = [observe(side, state) for side in range(2)]
         cuts = [state["gas"] - report[2] for report in high]
+        profile = None
+        admission = cuts
+        if entry == "permit" and name.startswith("signed-"):
+            admission = [success_budget(observe, i, state, cuts[i]) for i in range(2)]
+            profile = [
+                value for pair in zip(admission, cuts, strict=True) for value in pair
+            ]
         budgets = sorted(
-            {0, state["gas"], *(cut + n for cut in cuts for n in (-1, 0, 1))}
+            {0, state["gas"], *(cut + n for cut in admission for n in (-1, 0, 1))}
         )
         replays = [
             [observe(side, {**state, "gas": gas}) for side in range(2)]
             for gas in budgets
         ]
-        source += body(len(rows), state, budgets, entry)
-        rows.append({"name": name, "budgets": budgets, "observations": replays})
+        source += body(len(rows), state, budgets, entry, profile is not None)
+        row = {"name": name, "budgets": budgets, "observations": replays}
+        expected.append(replays)
+        if profile is not None:
+            row["success_profile"] = profile
+            expected.append(profile)
+        rows.append(row)
         if name == guard:
             guard_state = state
             guard_results = high
@@ -314,13 +354,16 @@ def run_case(args, contract, entry, guard):
                 "observations": [None],
             }
         )
+        expected.append([None])
 
-    source += "#print axioms Pair.refinement\n"
+    source += "#print axioms Pair.refinement\n#print axioms SuccessfulPair.refinement\n"
     result = entry_proof.lean(output, "DiscoveredRoutes", source, TIMEOUT)
     (output / "routes.log").write_text(result.stdout + result.stderr)
-    *observations, axioms = entry_proof.success(result, contract).splitlines()
-    entry_proof.check_axioms([axioms], 1)
-    assert list(map(json.loads, observations)) == [row["observations"] for row in rows]
+    *observations, pointwise, all_gas = entry_proof.success(
+        result, contract
+    ).splitlines()
+    entry_proof.check_axioms([pointwise, all_gas], 2)
+    assert list(map(json.loads, observations)) == expected
     print(
         f"{contract} checked {sum(len(row['budgets']) for row in rows)} replay pairs",
         flush=True,
@@ -331,12 +374,12 @@ def run_case(args, contract, entry, guard):
         "runtime_sha256": [digest(image) for image in images],
         "world_sha256": digest((directory / "world.json").read_bytes()),
         "routes_sha256": digest(source.encode()),
-        "soundness_axioms": axioms,
+        "soundness_axioms": [pointwise, all_gas],
         "guard": guard,
         "replays": rows,
     }
     if entry == "flashLoan":
-        report["memory_limit"] = extent_check(args, output, header, fixture, observe)
+        report["memory_extent"] = extent_check(args, output, header, fixture, observe)
     return report
 
 

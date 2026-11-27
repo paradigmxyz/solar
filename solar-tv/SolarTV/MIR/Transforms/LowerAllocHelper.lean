@@ -82,7 +82,7 @@ theorem checked_helper (cfg : Config) (frame : Frame) (size : Word)
     simp only [memory,padLength]
     exact maxAligned _ _ aligned (by decide)
   have memBound : memory.length ≤ 65536 := by simp only [memory,padLength]; omega
-  have activeSlot := MIR.FreshHeap.active_slot memory memBound memAligned memAtLeast
+  have activeSlot := MIR.FreshHeap.active_slot memory (memoryLimit_of_small memBound) memAligned memAtLeast
   have arithmetic (w : Word) : invalidBump cursor w =
       (decide ((cursor + w).toNat < cursor.toNat) ||
         decide ((cursor + w).toNat > 2^64 - 1)) := by

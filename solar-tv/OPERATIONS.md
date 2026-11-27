@@ -49,12 +49,14 @@ arithmetic, including division, remainder and powers with exact panic codes.
 
 Local memory windows support word/byte reads and writes, overlapping MCOPY,
 Keccak-256, expansion and terminal byte payloads within a 256-byte projection.
-Explicit-world entries use ordinary byte memory with a 64 KiB model limit;
-they are not restricted to that local projection. MIR copies are logical
+Explicit-world entries use ordinary byte memory with a 4 MiB work limit.
+Lean proves that the limit covers expansions funded by the 30 million
+gas replay budget from empty memory. The direct MIR replay boundary
+still limits exported memory to 64 KiB. MIR copies are logical
 memmoves, including before Cancun; EVM MCOPY remains fork-gated.
 The projected read, active-size and expansion-charge lemmas bind MLOAD,
 KECCAK256, RETURN and REVERT to fetched frame instructions for a chosen prefix
-length, including the full 64 KiB domain. Their footprint, configuration and
+length. Their footprint, configuration and
 frame alignment premises stay explicit. The corresponding MSTORE, MSTORE8 and
 MCOPY frame equations prove preservation beyond the write footprint and the
 exact expansion charge, including overlapping and zero-length copies.

@@ -47,7 +47,7 @@ theorem metered (cfg : Config) (journal : Journal) (env : World.Environment)
           .ok (.next journal {ready env floor suffix with gas := gas-12}) := by
     simp [instruction,instructionWithImage,initial,image,first,second,ready,store,pureOp,
       withMemory,memoryCharge,memoryCost,expand,requiredWords,memoryWords,next,
-      Bind.bind,Except.bind]
+      Bind.bind,Except.bind,memoryLimit]
   exact .step firstStep (.step secondStep (.step thirdStep (.done _ _)))
 
 theorem floor_contract (frame : MIR.State.Frame) (env : World.Environment) (floor : Byte)
@@ -61,7 +61,7 @@ theorem floor_contract (frame : MIR.State.Frame) (env : World.Environment) (floo
     have small := floor.isLt
     omega
   apply MIR.FreshHeap.initialized {frame with memory := List.replicate 96 0}
-  · simp [MIR.Universal.MemoryValid]
+  · simp [MIR.Universal.MemoryValid,memoryLimit]
   · simp
   · simpa only [wide] using lower
   · simpa only [wide] using aligned
@@ -98,7 +98,7 @@ theorem metered_store (cfg : Config) (journal : Journal) (frame : Frame)
     have aligned' := maxAligned frame.memory.length 96 aligned (by decide)
     have bounded' : max frame.memory.length 96 ≤ 65536 := by omega
     simp [MIR.HeapCursor.Entry, MIR.HeapCursor.At, MIR.Universal.MemoryValid, value,
-      aligned', bounded', lower, upper]
+      aligned', memoryLimit_of_small bounded', lower, upper]
     exact Nat.le_max_right _ _
 
 end SolarTV.EVM.HeapEntry

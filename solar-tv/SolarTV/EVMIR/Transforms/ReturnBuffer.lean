@@ -49,7 +49,8 @@ theorem expand_end (memory : List Byte) (count : Nat)
   have size : 32*(memoryWords memory+words count) = memory.length+32*words count := by
     unfold memoryWords
     omega
-  simp [expand, required memory count aligned, size, Nat.not_lt.mpr fits]
+  simp [expand, required memory count aligned, size,
+    Nat.not_lt.mpr (memoryLimit_of_small fits)]
 
 theorem expand_at_cursor (memory : List Byte) (cursor count : Nat)
     (atEnd : memory.length = cursor) (aligned : cursor % 32 = 0)
@@ -72,7 +73,8 @@ theorem expand_covered (memory : List Byte) (offset count : Nat)
   have wordsEq : requiredWords memory offset count = memory.length/32 := by
     simp only [requiredWords, memoryWords]
     split <;> omega
-  simp [expand, wordsEq, show 32*(memory.length/32) = memory.length by omega, Nat.not_lt.mpr limit]
+  simp [expand, wordsEq, show 32*(memory.length/32) = memory.length by omega,
+    Nat.not_lt.mpr (memoryLimit_of_small limit)]
 
 theorem charge_covered (memory : List Byte) (offset count : Nat)
     (aligned : memory.length % 32 = 0) (covered : offset+count ≤ memory.length) :

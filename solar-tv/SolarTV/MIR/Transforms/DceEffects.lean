@@ -48,7 +48,7 @@ theorem empty_call (cfg : Config) (functions : Functions) (id : Nat)
 theorem expanded_size (memory grown : List Byte) (offset count : Nat)
     (aligned : memory.length % 32 = 0)
     (expanded : expand memory offset count = .ok grown) :
-    grown.length = 32 * requiredWords memory offset count ∧ grown.length ≤ 65536 := by
+    grown.length = 32 * requiredWords memory offset count ∧ grown.length ≤ memoryLimit := by
   simp only [expand] at expanded
   split at expanded
   · contradiction
@@ -70,7 +70,7 @@ theorem call_output (fuel : Nat) (cfg : Config) (frame parent : Frame)
     (aligned : frame.memory.length % 32 = 0)
     (returned : external fuel cfg frame 0xf1 [destination, amount, inputOffset, inputSize, 0, 32] gas =
       .ok (some (.returned (value,parent),work))) :
-    parent.memory.length % 32 = 0 ∧ parent.memory.length ≤ 65536 ∧ 32 ≤ parent.memory.length := by
+    parent.memory.length % 32 = 0 ∧ parent.memory.length ≤ memoryLimit ∧ 32 ≤ parent.memory.length := by
   simp only [external, Bind.bind, Except.bind, Pure.pure, Except.pure] at returned
   split at returned <;> try contradiction
   split at returned <;> try contradiction
@@ -106,7 +106,7 @@ theorem covered_word_read (cfg : Config) (frame : Frame) (offset : Word)
   have rounded : 32 * (frame.memory.length / 32) = frame.memory.length := by omega
   have fits : (offset.toNat + 32 + 31) / 32 ≤ frame.memory.length / 32 := by omega
   simp only [memoryOperation, expand, requiredWords, memoryWords, Nat.reduceEqDiff, ite_false,
-    Nat.max_eq_left fits, rounded, Nat.not_lt.mpr bounded, Nat.sub_self,
+    Nat.max_eq_left fits, rounded, Nat.not_lt.mpr (memoryLimit_of_small bounded), Nat.sub_self,
     List.replicate_zero, List.append_nil, Except.bind, Bind.bind]
 
 end SolarTV.MIR.State.DceEffects

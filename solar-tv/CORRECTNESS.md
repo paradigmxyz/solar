@@ -3068,10 +3068,11 @@ Morpho. A route may finish early at a guard or at exhaustion.
 interpreter through root settlement. The comparison includes status,
 returndata, committed accounts, logs, refunds and residual gas.
 
-The serial Rust replay matched the executable Lean checker on 61
-input-and-gas pairs per contract. WETH includes malformed and expired
-calldata, invalid signatures, and signed permits starting with both
-fresh and warm populated allowance slots. Morpho includes malformed
+The serial Rust replay matched the executable Lean checker on 69
+WETH input-and-gas pairs and 61 Morpho pairs before the memory-extent
+check. WETH includes malformed and expired calldata, invalid signatures,
+and signed permits with fresh, warm overwritten and warm unchanged
+allowance slots. Morpho includes malformed
 calldata, zero assets, and three payloads with the admitted borrower
 or the no-code guard. The checker rejects the extra borrower containing
 `GAS; POP; STOP` under the exact STOP policy.
@@ -3086,19 +3087,38 @@ rollback, including gas between the two admission thresholds.
 | WETH expired permit | 539 | 498 |
 | Morpho zero assets | 443 | 423 |
 
-The guard theorems specialize calldata and journals. The route
-checker is sound for any accepted concrete input and journal within
-the model's bounds. Completeness across symbolic calldata and
-journals, and all-budget proofs for the successful parent routes,
-remain open.
+The guard theorems specialize calldata and journals.
 
-The Morpho extent control supplies 65,376 callback bytes with the
-admitted token and borrower. At 500,000 initial gas, Rust reaches
-success in both images with identical effects and 473,194 and
-473,208 gas remaining. The Lean interpreter reports its 64 KiB
-memory work limit on both images. The universal claim over ABI
-inputs includes this case and requires a memory model that can
-execute it.
+`checkPermitSuccess` discovers each funded route once and passes the
+exact admission threshold, net debit and terminal journal to
+`SuccessfulPair.refinement`. The kernel proves refinement for every
+word-sized gas budget on each accepted pair, including rollback on a
+short recovery call or an unpaid store. Rust replay independently
+checked these WETH admission thresholds and net debits.
+
+| Signed WETH fixture | Original admission / debit | Rewrite admission / debit |
+| --- | ---: | ---: |
+| Fresh allowance | 50,188 / 50,188 | 50,160 / 50,160 |
+| Warm overwritten allowance | 28,988 / 28,988 | 28,960 / 28,960 |
+| Warm unchanged allowance | 26,615 / 26,188 | 26,584 / 26,160 |
+
+For Morpho the generated `success_exit` verifies each emitted image's
+route plans and composes them through the sampled GAS, borrower STOP
+and repayment. `flash_refines` then compares both images for symbolic
+ABI arguments, entry journals and gas. Its premises require the
+callback route to preserve the resumed parent state and charge across
+every GAS word, and require matching settled effects and ordered
+admission/debit between the images. Discharging those premises across
+the full symbolic input domain remains open.
+
+The shared byte-memory model now admits 4 MiB. Lean proves that the
+maximum memory charge payable from empty memory under the replay
+budget fits that bound. The executable slice reader traverses the
+requested range once and is kernel-proved equal to the indexed reader.
+The Morpho extent check now matches Rust with 65,376 callback bytes
+at seven budgets, including the 26,806 and 26,792 success thresholds
+and rollback below them. At 500,000 starting gas the two images have
+identical effects and 473,194 and 473,208 gas remaining.
 
 ```sh
 PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
@@ -3106,11 +3126,15 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
   --worlds target/tv-integer-cleanup-bytecode-probe \
   --compiler target/tv-pinned-corpus.wa91PI/solar \
   --replay target/tv-pinned-corpus.wa91PI/solar-tv-replay \
-  --output target/tv-abi-refinement/final
+  --output target/tv-abi-refinement/profile
 ```
 
-The `target/tv-abi-refinement/final/abi-refinement.json` receipt has
-SHA-256 `3d274edb6c392e39b4031f4ecf62434294f2a61fd09d12c8b152f0fca942851f`.
+The `target/tv-abi-refinement/profile/abi-refinement.json` receipt has
+SHA-256 `29f661a7d350ec20eff8170236c5d16a4208659e46fedda34dd27563f97c983a`.
+Run `check_flash_abi.py` with the pinned Morpho world and output
+`target/tv-abi-refinement/flash-budget` to check the paired conditional
+FlashLoan proof. Its `flash-abi.json` receipt has SHA-256
+`bbed0719809b6b89c00006f54048b77a78c88fab7cb932aed7eb5c9b17d1f379`.
 
 #### Authorization gas witnesses
 

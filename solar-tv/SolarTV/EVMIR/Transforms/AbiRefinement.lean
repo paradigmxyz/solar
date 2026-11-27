@@ -1,4 +1,4 @@
-import SolarTV.EVMIR.Transforms.RootRefinement
+import SolarTV.EVMIR.Transforms.SuccessBudget
 
 /-! Discover modeled root routes starting from the emitted runtime. At
 messages the call policy validates the actual target, operands, code and
@@ -228,5 +228,73 @@ theorem Pair.refinement {before after environment oldWorld newWorld gas probe}
       (State.execute (oldFuel+pair.old.work) before.cfg oldWorld (before.entry environment gas))
       (State.execute (newFuel+pair.new.work) after.cfg newWorld (after.entry environment gas)) :=
   RootRefinement.refines pair.old pair.new pair.related oldFuel newFuel
+
+/-- Discover the funded permit route once, keeping its exact admission
+and debit separate so the same route certifies smaller starting budgets. -/
+private def permitExit (image : Image) (probe scanFuel : Nat) (world : Journal) (frame : Frame)
+    (boundImage : frame.code = image.code.bytes) (events : List Event) :
+    Option (SuccessBudget.Exit image.cfg world frame) := do
+  let found ← MeteredSample.scan image.cfg image.code image.cancun boundary
+    scanFuel world {frame with gas := probe} boundImage
+  let live := found.last
+  let current := found.journal
+  let liveImage : live.code = image.code.bytes := found.image.trans boundImage
+  let path := SuccessBudget.Path.metered found.checked
+  let trace : SuccessBudget.Path image.cfg world frame current live found.work 0 found.debit found.debit :=
+    ⟨⟨path.funded.affordable,path.funded.run⟩,path.short⟩
+  let next := (if stop : image.code.get? live.pc = some 0 then
+    if checked : available image.cfg 0 = ⟨true,0,0,0,0⟩ ∧ live.stack.length ≤ 1024 then
+      some ⟨current,live,0,0,0,0,SuccessBudget.Path.metered (.done _ _),
+        FlashRepayment.stop image.cfg current live (fetched liveImage stop) checked.1 checked.2⟩
+    else none
+  else
+    match events with
+    | .recover :: more => do
+      let site ← recovery image current live liveImage
+      let failure ← MeteredSample.scan image.cfg image.code image.cancun stops scanFuel
+        (warmAddress current 1) site.failed liveImage
+      if debit : 47 < failure.debit then
+        let tail ← permitExit image probe scanFuel (warmAddress current 1) site.returned liveImage more
+        return tail.prepend (SuccessBudget.Path.recover site failure debit)
+      else none
+    | .store :: more => do
+      let site ← store image current live liveImage
+      let tail ← permitExit image probe scanFuel site.journalAfter site.frameAfter liveImage more
+      return tail.prepend (SuccessBudget.Path.store site)
+    | _ => none : Option (SuccessBudget.Exit image.cfg current live))
+  let tail ← next
+  return tail.prepend trace
+termination_by structural events
+
+structure SuccessfulPair (before after : Image) (environment : World.Environment)
+    (oldWorld newWorld : Journal) (probe : Nat) where
+  old : SuccessBudget.Exit before.cfg oldWorld (before.entry environment probe)
+  new : SuccessBudget.Exit after.cfg newWorld (after.entry environment probe)
+  earlier : new.minimum ≤ old.minimum
+  cheaper : new.debit ≤ old.debit
+  same : observe before.cfg .exact ⟨.success,[],finalize old.lastWorld,0,0⟩ =
+    observe after.cfg .exact ⟨.success,[],finalize new.lastWorld,0,0⟩
+
+def checkPermitSuccess (before after : Image) (environment : World.Environment)
+    (oldWorld newWorld : Journal) (probe scanFuel : Nat) :
+    Option (SuccessfulPair before after environment oldWorld newWorld probe) := do
+  let events := Entry.permit.events environment
+  let old ← permitExit before probe scanFuel oldWorld (before.entry environment probe) rfl events
+  let new ← permitExit after probe scanFuel newWorld (after.entry environment probe) rfl events
+  if checked : new.minimum ≤ old.minimum ∧ new.debit ≤ old.debit ∧
+      observe before.cfg .exact ⟨.success,[],finalize old.lastWorld,0,0⟩ =
+        observe after.cfg .exact ⟨.success,[],finalize new.lastWorld,0,0⟩ then
+    return ⟨old,new,checked.1,checked.2.1,checked.2.2⟩
+  else none
+
+theorem SuccessfulPair.refinement {before after environment oldWorld newWorld probe}
+    (pair : SuccessfulPair before after environment oldWorld newWorld probe) (fuel₁ fuel₂ gas : Nat)
+    (word : gas < 2^256) :
+    equivalent before.cfg after.cfg .refine
+      (State.execute (fuel₁+(1+pair.old.work+pair.old.spare)) before.cfg oldWorld
+        (before.entry environment gas))
+      (State.execute (fuel₂+(1+pair.new.work+pair.new.spare)) after.cfg newWorld
+        (after.entry environment gas)) :=
+  pair.old.refines pair.new pair.earlier pair.cheaper pair.same fuel₁ fuel₂ gas word
 
 end SolarTV.EVM.AbiRefinement

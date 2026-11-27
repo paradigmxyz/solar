@@ -60,10 +60,10 @@ theorem reload (cfg : State.Config) (world : Journal) (frame : State.Frame)
       if frame.gas < charge then State.stepExhausted world
       else .ok (.next world {frame with
         pc := frame.pc+1, stack := continuation :: tail, memory := grown, gas := frame.gas-charge}) := by
-  have within : slot.toNat + 32 ≤ 65536 :=
+  have within : slot.toNat + 32 ≤ memoryLimit :=
     Nat.le_trans (Memory.Projection.expanded_active _ _ _ _ (by decide) expanded)
       (Memory.Projection.expanded_bound _ _ _ _ aligned expanded)
-  rw [Memory.Projection.load_instruction 65536 cfg world frame slot tail base dynamic
+  rw [Memory.Projection.load_instruction memoryLimit cfg world frame slot tail base dynamic
     opcode found stack within fits]
   have value : readWord grown slot.toNat = continuation :=
     (Memory.Projection.load_expanded _ _ _ _ _ expanded).trans before

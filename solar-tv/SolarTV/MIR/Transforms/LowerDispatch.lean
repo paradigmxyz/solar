@@ -44,7 +44,7 @@ private theorem expand_empty (memory : List Byte) (bounded : memory.length ≤ 6
     expand memory 0 0 = .ok memory := by
   have h : 32 * memoryWords memory ≤ memory.length := by
     simpa [memoryWords, Nat.mul_comm] using Nat.div_mul_le_self memory.length 32
-  simp [expand, requiredWords, Nat.not_lt.mpr (Nat.le_trans h bounded), Nat.sub_eq_zero_of_le h]
+  simp [expand, requiredWords, Nat.not_lt.mpr (memoryLimit_of_small (Nat.le_trans h bounded)), Nat.sub_eq_zero_of_le h]
 
 private theorem run_enter (cfg : Config) (functions : Functions) (entry block fuel : Nat)
     (frame : Frame) (pred : Option Nat) {body code}

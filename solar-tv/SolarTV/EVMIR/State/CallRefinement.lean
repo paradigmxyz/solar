@@ -143,7 +143,7 @@ private theorem returnTrueTrace (cfg : Config) (world : Journal) (env : World.En
       .ok (.done ⟨.success,wordBytes 1,world,n,0⟩) := by
     simp [instruction,instructionWithImage,start,first,second,stored,sized,ready,returnTrueCode,returnOp,
       pureOp,withMemory,memoryCharge,memoryCost,expand,requiredWords,memoryWords,
-      Bind.bind,Except.bind]
+      Bind.bind,Except.bind,Execution.memoryLimit]
     exact output
   have metered : MeteredPrefix cfg world start world ready 5 16 :=
     .step one (.step two (.step three (.step four (.step five (.done _ _)))))

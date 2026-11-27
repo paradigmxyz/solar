@@ -94,7 +94,7 @@ theorem raw_store_at (cfg : Config) (frame next : Frame) (floor : Word) (head ad
 
 theorem entry_inhabited (frame : Frame) :
     Entry {frame with memory := writeBytes (List.replicate 96 0) 64 (wordBytes 128)} 128 := by
-  simp [Entry, At, Universal.MemoryValid, ↓readWord_writeWord, BitVec.ofNat]
+  simp [Entry, At, Universal.MemoryValid, ↓readWord_writeWord, BitVec.ofNat, memoryLimit]
 
 theorem offset_nat (floor : Word) (offset : Nat)
     (bounded : floor.toNat ≤ 2^64 - 1) (small : offset ≤ 65536) :

@@ -33,10 +33,10 @@ theorem expand_aligned_end (memory : List Execution.Byte) (offset count : Nat)
   by_cases covered : offset + count ≤ memory.length
   · rw [Nat.max_eq_left (by omega : (offset+count+31)/32 ≤ memory.length/32)]
     have active : 32*(memory.length/32) ≤ memory.length := by omega
-    simp [Nat.not_lt.mpr (Nat.le_trans active bounded), Nat.sub_eq_zero_of_le active,
+    simp [Nat.not_lt.mpr (Execution.memoryLimit_of_small (Nat.le_trans active bounded)), Nat.sub_eq_zero_of_le active,
       Nat.sub_eq_zero_of_le covered]
   · rw [Nat.max_eq_right (by omega : memory.length/32 ≤ (offset+count+31)/32)]
-    simp [show 32*((offset+count+31)/32) = offset+count by omega, Nat.not_lt.mpr fits]
+    simp [show 32*((offset+count+31)/32) = offset+count by omega, Nat.not_lt.mpr (Execution.memoryLimit_of_small fits)]
 
 theorem warm_account (journal : Execution.Journal) (owner address : Execution.Address)
     (key : EvmRules.Word) :

@@ -71,7 +71,7 @@ private theorem writeFits (memory : List Byte) (offset : Nat) (word : Word)
   have length : ext.length = size := by simp [ext]; omega
   have expanded : expand memory offset 32 = .ok ext := by
     simpa [expand, requiredWords, memoryWords, ← show offset + 32 + 31 = offset + 63 by omega,
-      ext, size] using Nat.not_lt.mpr limit
+      ext, size] using Nat.not_lt.mpr (memoryLimit_of_small limit)
   let next := writeBytes ext offset (wordBytes word)
   have nextLength : next.length = size := by simpa [next] using length
   refine ⟨next, by unfold storeWord; rw [expanded]; rfl, nextLength.trans maximum,
@@ -142,7 +142,7 @@ theorem encode (frame : Frame) (sender receiver amount : Word)
   let p := readWord frame.memory 64
   change 128 ≤ p.toNat at heap
   change p.toNat + 160 ≤ 65536 at valid
-  have hdr := FinalCallBudget.expandCovered frame.memory 64 32 aligned live bounded
+  have hdr := FinalCallBudget.expandCovered frame.memory 64 32 aligned live (memoryLimit_of_small bounded)
   obtain ⟨m0,m1,m2,m3,m4,m5,h0,h1,h2,h3,h4,h5,length,limit,word,cursor⟩ :=
     written frame.memory p sender receiver amount aligned bounded live valid heap
   refine ⟨m5,?_,?_,length,limit,word,cursor⟩
@@ -309,7 +309,7 @@ theorem projectedInput (memory : List Byte) (sender receiver amount : Word)
   refine ⟨m5,?_,payloadAfterStores p sender receiver amount m1 m2 m3 m4 m5 h2 h3 h4 h5
     (by have := storeExtent _ _ _ _ h2; omega) (storeExtent _ _ _ _ h3)
     (storeExtent _ _ _ _ h4) (storeExtent _ _ _ _ h5)⟩
-  have hdr := FinalCallBudget.expandCovered memory 64 32 aligned live bounded
+  have hdr := FinalCallBudget.expandCovered memory 64 32 aligned live (memoryLimit_of_small bounded)
   simp only [stores,runMemory,hdr,Bind.bind,Except.bind,EVM.CallBudget.Address.at,Nat.add_zero]
   erw [h0]
   dsimp only

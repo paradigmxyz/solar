@@ -490,9 +490,11 @@ Dynamic addresses and larger ranges are inconclusive, not assumed in bounds.
 [MemoryProjection.lean](SolarTV/EVMIR/MemoryProjection.lean) relates bounded
 reads and full active size to the frame interpreter. Its fetched MLOAD,
 KECCAK256, RETURN and REVERT equations retain actual gas and failure branches.
-The theorem's prefix length is a parameter, covering the full 64 KiB domain.
-For aligned heaps in the 64 KiB model domain, expansion and its quadratic gas
-charge commute with projection. The funded MLOAD step also preserves the local
+The theorem's prefix length is a parameter. For aligned heaps in the
+explicit-world model, expansion and its quadratic gas charge commute with
+projection. The 4 MiB memory work limit accommodates the maximum expansion
+funded from empty memory by the replay harness's 30 million gas budget.
+The funded MLOAD step also preserves the local
 stack and memory result. Independent raw EVM replay checks emitted reads with
 active heaps of 1,056 and 65,536 bytes, changed addresses and a corrupted
 opcode.
@@ -1131,7 +1133,7 @@ environment, scalar and memory fragment, including SLOTNUM; account, state, log,
 call and creation operations remain unsupported until two-resource gas is modeled.
 History is bounded to 256 entries and blob hashes to 64. Limits are 32 initial
 accounts, 64 storage cells per account,
-64 KiB private memory per frame and 512 evaluator steps/depth by default
+4 MiB private memory per frame and 512 evaluator steps/depth by default
 (`fuel: 1..2048`). BLAKE2F has a separate 4,096-round model work limit;
 ModExp permits at most 64 KiB per operand (Osaka's protocol limit is 1,024 bytes).
 A model limit or unsupported path prevents verification; it is never
@@ -2191,8 +2193,8 @@ solar-tv/solar-tv mir solar-tv/examples/mir/fresh-heap/{before,broken}.mir \
 Reports name `producer-valid-fresh-heap-ssa` with `semantic-effects`. The theorem
 quantifies arbitrary live memory, journal, returndata and context satisfying
 the explicit condition: an aligned named floor of at least 128 equals the word
-at `0x40`, that word is active, and the source reservation fits the interpreter's
-64 KiB memory-work domain. No zeroed heap or particular cursor is supplied.
+at `0x40`, that word is active, and the source reservation fits the checked
+64 KiB heap range. No zeroed heap or particular cursor is supplied.
 Every accepted source extent has valid frames; an impossible work-range
 condition cannot establish a vacuous success.
 

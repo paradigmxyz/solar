@@ -101,7 +101,7 @@ theorem load_bump (cfg : Config) (frame : Frame) (size : Word) (zeroed checked :
     simp only [active, padLength]
     exact maxAligned _ _ aligned (by decide)
   have activeSlot : expand active 64 32 = .ok active :=
-    MIR.FreshHeap.active_slot active activeBound activeAligned (by simp only [active, padLength]; omega)
+    MIR.FreshHeap.active_slot active (memoryLimit_of_small activeBound) activeAligned (by simp only [active, padLength]; omega)
   have cursor : readWord active 64 = readWord frame.memory 64 := by
     unfold readWord
     rw [← read_view active, expand_view _ _ _ _ expanded, read_view]
@@ -128,6 +128,6 @@ theorem floor_bump (cfg : Config) (frame : Frame) (name : String) (floor size : 
   unfold fromFloor
   rw [MIR.FreshHeap.query cfg frame name floor binding]
   exact active_bump cfg frame floor size zeroed checked bounded
-    (MIR.FreshHeap.active_slot _ bounded aligned active) live valid
+    (MIR.FreshHeap.active_slot _ (memoryLimit_of_small bounded) aligned active) live valid
 
 end SolarTV.MIR.LowerAlloc.Stage

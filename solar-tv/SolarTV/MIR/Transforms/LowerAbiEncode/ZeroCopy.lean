@@ -176,13 +176,13 @@ theorem expand_fits (memory : List Byte) (address size : Nat)
   by_cases empty : size = 0
   · simp only [empty, ite_true]
     have bounded : 32 * (memory.length / 32) ≤ 65536 := by omega
-    simp [Nat.not_lt.mpr bounded] <;> omega
+    simp [Nat.not_lt.mpr (memoryLimit_of_small bounded)] <;> omega
   · simp only [empty, ite_false]
     have bounded : 32 * max (memory.length / 32) ((address + size + 31) / 32) ≤ 65536 := by
       omega
     have covers : address + size ≤ 32 * max (memory.length / 32) ((address + size + 31) / 32) := by
       omega
-    simp [Nat.not_lt.mpr bounded] <;> omega
+    simp [Nat.not_lt.mpr (memoryLimit_of_small bounded)] <;> omega
 
 
 def writeMemory (memory : List Byte) (address : Nat) (bytes : List Byte) : Except String (List Byte) := do

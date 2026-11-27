@@ -88,11 +88,11 @@ theorem words_expanded (memory grown : List Execution.Byte) (offset count : Nat)
 
 theorem required_bound (memory grown : List Execution.Byte) (offset count : Nat)
     (expanded : Execution.expand memory offset count = .ok grown) :
-    Execution.requiredWords memory offset count ≤ 2048 := by
+    32 * Execution.requiredWords memory offset count ≤ Execution.memoryLimit := by
   dsimp only [Execution.expand] at expanded
   split at expanded
   · contradiction
-  · omega
+  · exact Nat.le_of_not_gt ‹_›
 
 /-- Equal projections of two expansions from the same aligned heap also
 preserve every unprojected byte. Equality of the active size fixes the zero
@@ -106,10 +106,12 @@ theorem expanded_eq_of_project_eq (memory first second : List Execution.Byte)
   have firstWords := words_expanded memory first firstOffset firstCount aligned left
   have secondWords := words_expanded memory second secondOffset secondCount aligned right
   have firstFits : Execution.memoryWords first < 2^251 := by
-    have := required_bound memory first firstOffset firstCount left
+    have bound := required_bound memory first firstOffset firstCount left
+    change _ ≤ 4194304 at bound
     omega
   have secondFits : Execution.memoryWords second < 2^251 := by
-    have := required_bound memory second secondOffset secondCount right
+    have bound := required_bound memory second secondOffset secondCount right
+    change _ ≤ 4194304 at bound
     omega
   have wordEquality := congrArg (fun state => state.words.toNat) equal
   have sameWords : Execution.memoryWords first = Execution.memoryWords second := by
@@ -137,13 +139,14 @@ private theorem grow_ofNat (old required : Nat) (oldFits : old < 2^251)
 /-- Under actual frame alignment, active size and zero-extended bytes commute
 with every successful expansion, including accesses beyond the projection. -/
 theorem expand_project (memory grown : List Execution.Byte) (offset count : Nat)
-    (aligned : memory.length % 32 = 0) (bounded : memory.length ≤ 65536)
+    (aligned : memory.length % 32 = 0) (bounded : memory.length ≤ Execution.memoryLimit)
     (expanded : Execution.expand memory offset count = .ok grown) :
     project limit grown = Memory.expand (project limit memory) offset count := by
   have bytes := projected_bytes_expanded limit memory grown offset count expanded
   have words := words_expanded memory grown offset count aligned expanded
   have oldFits : Execution.memoryWords memory < 2^251 := by
     unfold Execution.memoryWords
+    change _ ≤ 4194304 at bounded
     omega
   by_cases zero : count = 0
   · subst count
@@ -153,6 +156,7 @@ theorem expand_project (memory grown : List Execution.Byte) (offset count : Nat)
     simp only [words, Execution.requiredWords, ite_true]
   · have requiredBound := required_bound memory grown offset count expanded
     have newFits : (offset + count + 31) / 32 < 2^251 := by
+      change _ ≤ 4194304 at requiredBound
       unfold Execution.requiredWords at requiredBound
       simp only [zero, ite_false] at requiredBound
       omega
@@ -166,15 +170,17 @@ theorem expand_project (memory grown : List Execution.Byte) (offset count : Nat)
 expansion cost. Successful full-memory expansion proves that neither word
 count wraps its representation. -/
 theorem expansion_charge (memory grown : List Execution.Byte) (offset count : Nat)
-    (aligned : memory.length % 32 = 0) (bounded : memory.length ≤ 65536)
+    (aligned : memory.length % 32 = 0) (bounded : memory.length ≤ Execution.memoryLimit)
     (expanded : Execution.expand memory offset count = .ok grown) :
     EVM.Gas.expansionCost (project limit memory) (Memory.expand (project limit memory) offset count) =
       EVM.State.memoryCharge memory offset count := by
   have oldFits : Execution.memoryWords memory < 2^251 := by
     unfold Execution.memoryWords
+    change _ ≤ 4194304 at bounded
     omega
   have newFits : Execution.requiredWords memory offset count < 2^251 := by
-    have := required_bound memory grown offset count expanded
+    have bound := required_bound memory grown offset count expanded
+    change _ ≤ 4194304 at bound
     omega
   rw [← expand_project limit memory grown offset count aligned bounded expanded]
   simp only [EVM.Gas.expansionCost, project, BitVec.toNat_ofNat,
@@ -188,7 +194,7 @@ theorem load_charge (memory grown : List Execution.Byte) (offset : Word) (stack 
     EVM.Gas.cost .load (offset :: stack) (project limit memory) fork =
       3 + EVM.State.memoryCharge memory offset.toNat 32 := by
   simpa only [EVM.Gas.cost, EVM.Gas.baseCost, EVM.Gas.touched, Nat.add_zero] using
-    congrArg (3 + ·) (expansion_charge limit memory grown offset.toNat 32 aligned bounded expanded)
+    congrArg (3 + ·) (expansion_charge limit memory grown offset.toNat 32 aligned (Execution.memoryLimit_of_small bounded) expanded)
 
 private theorem append_word (high : BitVec upper) (low : BitVec lower) :
     (high ++ low).setWidth 256 = (high.setWidth 256 <<< lower) ||| low.setWidth 256 := by
@@ -301,7 +307,7 @@ theorem load_frame (config : EVM.State.Config) (world : Execution.Journal)
     simp [EVM.State.withMemory, enough, expanded, EVM.State.next, Bind.bind, Except.bind,
       load_project, within, load_expanded frame.memory grown offset.toNat 32 offset.toNat expanded]
   · rw [words, load_step limit _ frame.memory offset stack within fits,
-      ← expand_project limit frame.memory grown offset.toNat 32 aligned bounded expanded]
+      ← expand_project limit frame.memory grown offset.toNat 32 aligned (Execution.memoryLimit_of_small bounded) expanded]
 
 theorem hash_opcode (config : EVM.State.Config) (world : Execution.Journal)
     (frame : EVM.State.Frame) (offset count : Word) (stack : EVM.Stack)

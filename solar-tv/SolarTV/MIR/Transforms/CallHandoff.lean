@@ -262,7 +262,7 @@ theorem agrees (fuel : Nat) (cfg : MIR.State.Config) (ext : EVM.State.Config)
     split at covered
     · contradiction
     · simp only [requiredWords, ite_true]
-      have small : ¬ 32 * memoryWords memory > 65536 := by omega
+      have small : ¬ 32 * memoryWords memory > memoryLimit := by omega
       have size : 32 * memoryWords memory ≤ memory.length := by unfold memoryWords; omega
       simp [small, Nat.sub_eq_zero_of_le size]
   have message : request.message mir.memory = request.message frame.memory := by

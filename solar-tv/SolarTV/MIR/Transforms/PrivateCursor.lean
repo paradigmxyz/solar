@@ -63,7 +63,7 @@ theorem grow (left right : List Byte) (offset size : Nat) (related : Agree left 
   have same : requiredWords left offset size = requiredWords right offset size := by
     simp [requiredWords, memoryWords, related.1]
   simp only [expand, same, related.1]
-  by_cases cap : 65536 < 32 * requiredWords right offset size
+  by_cases cap : memoryLimit < 32 * requiredWords right offset size
   · simp [cap]
   · simp only [ite_eq_right (fun h => False.elim (cap h))]
     refine ⟨by simp [related.1], ?_⟩
@@ -93,7 +93,7 @@ theorem skip_store (cfg : Config) (left right : Frame) (word : Word)
     (aligned : left.memory.length % 32 = 0) (bounded : left.memory.length ≤ 65536) :
     Results (memoryOperation cfg left .store [64,word]) (effect right) := by
   have expanded : expand left.memory (64 : Word).toNat (wordBytes word).length = .ok left.memory := by
-    simpa using FreshHeap.active_slot _ bounded aligned active
+    simpa using FreshHeap.active_slot _ (memoryLimit_of_small bounded) aligned active
   simp only [memoryOperation, expanded, Bind.bind, Except.bind, effect, Results]
   exact ⟨True.intro, related.1, publish _ _ _ related.2⟩
 

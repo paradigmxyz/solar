@@ -157,7 +157,7 @@ structure Ready (entry : Entry) (frame : Frame) (object target : Word) (words : 
 
 theorem expandCovered (memory : List Byte) (offset size : Nat)
     (aligned : memory.length % 32 = 0) (covered : offset+size ≤ memory.length)
-    (bounded : memory.length ≤ 65536) :
+    (bounded : memory.length ≤ memoryLimit) :
     expand memory offset size = .ok memory := by
   have words : 32 * memoryWords memory = memory.length := by
     unfold memoryWords
@@ -206,10 +206,10 @@ theorem callRanges (trace : Trace) (shape : trace = referenceTrace 6)
     change (entry.fmp+32)%2^256 = entry.fmp+32
     exact Nat.mod_eq_of_lt (by have := ready.limit; omega)
   have header := expandCovered frame.memory object.toNat 32 aligned
-    (by rw [ready.pointer]; omega) ready.limit
+    (by rw [ready.pointer]; omega) (memoryLimit_of_small ready.limit)
   have payload := expandCovered frame.memory (object+32).toNat 100 aligned
-    (by rw [dataPointer]; omega) ready.limit
-  have noOutput := expandCovered frame.memory 0 0 aligned (by simp) ready.limit
+    (by rw [dataPointer]; omega) (memoryLimit_of_small ready.limit)
+  have noOutput := expandCovered frame.memory 0 0 aligned (by simp) (memoryLimit_of_small ready.limit)
   exact ⟨header,payload,noOutput⟩
 
 /-- The concrete object footprint proves that neither the header load nor the

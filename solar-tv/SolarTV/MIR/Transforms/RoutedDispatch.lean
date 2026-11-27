@@ -104,7 +104,7 @@ theorem expand_zero (memory : List Byte) (bounded : memory.length ≤ 65536) :
     expand memory 0 0 = .ok memory := by
   have h : 32 * memoryWords memory ≤ memory.length := by
     simpa [memoryWords, Nat.mul_comm] using Nat.div_mul_le_self memory.length 32
-  simp [expand, requiredWords, Nat.not_lt.mpr (Nat.le_trans h bounded), Nat.sub_eq_zero_of_le h]
+  simp [expand, requiredWords, Nat.not_lt.mpr (memoryLimit_of_small (Nat.le_trans h bounded)), Nat.sub_eq_zero_of_le h]
 
 theorem short_selector (input : List Byte) (short : input.length < 4) :
     (TransferFromDispatch.selector input).setWidth 8 = 0 := by

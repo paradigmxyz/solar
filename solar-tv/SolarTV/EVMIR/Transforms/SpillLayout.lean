@@ -23,7 +23,7 @@ theorem length_put (memory : List Byte) (size address : Nat) (value : Word)
 theorem expand_at (memory : List Byte) (size address count : Nat)
     (extent : 32 * requiredWords memory address count = size) (bounded : size ≤ 65536) :
     expand memory address count = .ok (pad memory size) := by
-  simp [expand, extent, pad, Nat.not_lt.mpr bounded]
+  simp [expand, extent, pad, Nat.not_lt.mpr (memoryLimit_of_small bounded)]
 
 theorem read_padded (memory : List Byte) (address : Nat) :
     readWord (pad memory size) address = readWord memory address := by

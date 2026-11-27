@@ -58,7 +58,7 @@ theorem expanded_read (memory grown : List Byte) (offset size source : Nat)
 theorem expanded_extent (memory grown : List Byte) (offset size : Nat)
     (aligned : memory.length % 32 = 0) (nonempty : 0 < size)
     (success : expand memory offset size = .ok grown) :
-    grown.length % 32 = 0 ∧ grown.length ≤ 65536 ∧ offset + size ≤ grown.length := by
+    grown.length % 32 = 0 ∧ grown.length ≤ memoryLimit ∧ offset + size ≤ grown.length := by
   have ⟨length, bound⟩ := DceEffects.expanded_size memory grown offset size aligned success
   have covers : (offset + size + 31) / 32 ≤ requiredWords memory offset size := by
     simp only [requiredWords, Nat.ne_of_gt nonempty, ite_false]
@@ -68,7 +68,7 @@ theorem expanded_extent (memory grown : List Byte) (offset size : Nat)
 theorem store_word (cfg : Config) (frame next : Frame) (offset word : Word)
     (aligned : frame.memory.length % 32 = 0)
     (success : memoryOperation cfg frame .store [offset,word] = effect next) :
-    next.memory.length % 32 = 0 ∧ next.memory.length ≤ 65536 ∧
+    next.memory.length % 32 = 0 ∧ next.memory.length ≤ memoryLimit ∧
       offset.toNat + 32 ≤ next.memory.length ∧ readWord next.memory offset.toNat = word := by
   simp only [memoryOperation, wordBytes_length, effect, Bind.bind, Except.bind] at success
   split at success
@@ -106,7 +106,7 @@ theorem repeated_store (cfg : Config) (frame : Frame) (offset word : Word)
   have fits : (offset.toNat + 32 + 31) / 32 ≤ frame.memory.length / 32 := by omega
   have write := writeBytes_existing frame.memory (wordBytes word) offset.toNat (by simpa using same)
   simp only [memoryOperation, wordBytes_length, expand, requiredWords, memoryWords,
-    Nat.reduceEqDiff, ite_false, Nat.max_eq_left fits, rounded, Nat.not_lt.mpr bounded,
+    Nat.reduceEqDiff, ite_false, Nat.max_eq_left fits, rounded, Nat.not_lt.mpr (memoryLimit_of_small bounded),
     Nat.sub_self, List.replicate_zero, List.append_nil, Except.bind, Bind.bind, write]
 
 def stopStores (cfg : Config) : List (Word × Word) → Frame → Except String Observation
@@ -135,8 +135,10 @@ theorem stop_stores (cfg : Config) (stores : List (Word × Word)) (frame : Frame
     let grown := frame.memory ++ List.replicate
       (32 * requiredWords frame.memory offset.toNat 32 - frame.memory.length) 0
     have expanded : expand frame.memory offset.toNat 32 = .ok grown := by
-      simp [expand, Nat.not_lt.mpr cap, grown]
-    obtain ⟨nextAligned,nextBounded,_⟩ := expanded_extent _ _ _ _ aligned (by decide) expanded
+      simp [expand, Nat.not_lt.mpr (memoryLimit_of_small cap), grown]
+    obtain ⟨nextLength,_⟩ := DceEffects.expanded_size _ _ _ _ aligned expanded
+    have nextAligned : grown.length % 32 = 0 := by omega
+    have nextBounded : grown.length ≤ 65536 := by omega
     let next := {frame with memory := writeBytes grown offset.toNat (wordBytes word)}
     have stored : memoryOperation cfg frame .store [offset,word] = effect next := by
       simp [memoryOperation, expanded, Bind.bind, Except.bind, next]
@@ -157,7 +159,7 @@ theorem fixed_stop_stores (cfg : Config) (offsets values : List Word) (frame : F
 theorem load_word (cfg : Config) (frame next : Frame) (offset word : Word)
     (aligned : frame.memory.length % 32 = 0)
     (success : memoryOperation cfg frame .load [offset] = value next word) :
-    next.memory.length % 32 = 0 ∧ next.memory.length ≤ 65536 ∧
+    next.memory.length % 32 = 0 ∧ next.memory.length ≤ memoryLimit ∧
       offset.toNat + 32 ≤ next.memory.length ∧ readWord next.memory offset.toNat = word := by
   simp only [memoryOperation, value, Bind.bind, Except.bind] at success
   split at success
@@ -245,7 +247,7 @@ theorem mapping_sets (frame next : Frame) (key slot word : Word)
     (hash : List Byte → Word) (aligned : frame.memory.length % 32 = 0)
     (success : fixedSlot frame [key,slot] hash = .ok (word,next)) :
     word = hash (mappingBytes key slot) ∧ next.memory.length % 32 = 0 ∧
-      next.memory.length ≤ 65536 ∧ 64 ≤ next.memory.length ∧
+      next.memory.length ≤ memoryLimit ∧ 64 ≤ next.memory.length ∧
       readBytes next.memory 0 64 = mappingBytes key slot := by
   simp only [fixedSlot, List.flatMap_cons, List.flatMap_nil, List.append_nil,
     List.length_append, wordBytes_length, Nat.reduceAdd, Bind.bind, Except.bind,
