@@ -367,7 +367,26 @@ def main():
     last = f"{X}.{stages['last']}"
     value = "check_value" in g
     any_route = any_caller_route(a.name, shape, g, root, gen, contract, stages, value)
-    valid = f"{S}.genericValid{'' if value else '0'} ({g['fns']}) ({g['storage']})"
+    runtime = g.get("runtime") is True
+    if runtime:
+        # The runtime tier (Verify/ShapeGenericRuntime.lean): no constructor, any storage.
+        if (
+            g["style"] != "core"
+            or kind != "compiled"
+            or g.get("ctor") is not None
+            or any_route is not None
+            or shape.get("source_sem") != "SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
+            or "storage" in g
+        ):
+            fail(
+                "generic.runtime needs style core, kind compiled, no ctor, the fixed caller, no storage "
+                "and source_sem SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
+            )
+        valid = f"{S}.runtimeValid{'' if value else '0'} ({g['fns']})"
+    else:
+        if "source_sem" in shape:
+            fail("shape.json: source_sem is for generic.runtime only")
+        valid = f"{S}.genericValid{'' if value else '0'} ({g['fns']}) ({g['storage']})"
     if shape.get("valid") != valid:
         fail(f"shape.json: valid must be {valid!r} for this generic block")
     env = shape.get("env", [])
@@ -375,7 +394,17 @@ def main():
     ctor = g.get("ctor")
     if ctor is not None and (g["style"] != "core" or not value or kind != "compiled"):
         fail("generic.ctor needs style core, check_value and kind compiled")
-    if g["style"] == "core" and ctor is not None:
+    if runtime:
+        # The Lowering module's checks are about its literal core; `hk` is that it is `c.core`.
+        start = (
+            f"  have hk := {ns}.core_of hc\n"
+            f"  have hchk := hk ▸ {ns}.{g['check']}\n"
+        )
+        if value:
+            start += f"  have hval := hk ▸ {ns}.{g['check_value']}\n"
+        okthm = "contract_ok"
+        okdef = contract_ok_lean(ns) + "\n"
+    elif g["style"] == "core" and ctor is not None:
         # Every constructor argument list (Verify/Generic/CtorWords.lean): the deployment on the
         # statement's words A0, A1, ..., each below 2 ^ its width, from the Lowering module's one
         # evaluation of the constructor's erasure.
@@ -442,7 +471,18 @@ def main():
         f"      ({M}.{stages['compose']} {S}.oracle) (fun _ _ => trivial) ends check_ok\n"
         f"      (Nat.lt_of_le_of_lt gas_le (by decide))"
     )
-    if ctor is not None:
+    if runtime:
+        comp = (
+            f"{S}.compiled{'' if value else '0'}Runtime hchk {'hval ' if value else ''}"
+            f"({S}.runtimeValid{'' if value else '0'}_inhabited _ _)\n"
+            f"      ({M}.{stages['compose']} {S}.oracle) (fun _ _ => trivial) ends check_ok\n"
+            f"      (Nat.lt_of_le_of_lt gas_le (by decide))"
+        )
+        shape_t = (
+            f"{S}.Compiled (Generic.Loop.solidCoreRuntime {sns}.fuel) c code ({valid}) ({gas})"
+        )
+        body = f"  exact ⟨c, hc, ({comp}).mono_gas (fun _ => gas_le) (fun _ => by decide)⟩\n"
+    elif ctor is not None:
         comp = (
             f"{S}.compiledArgs hd hcov hchk hval ({S}.genericValid_inhabited _ _ _)\n"
             f"      ({M}.{stages['compose']} {S}.oracle) (fun _ _ => trivial) ends check_ok\n"
@@ -787,6 +827,7 @@ theorem nonvacuous :
         "Verify.ShapeGeneric",
         *(["Verify.Generic.CtorWords"] if ctor is not None else []),
         *(["Verify.Generic.CtorLoop"] if ctor is not None and ctor.get("loops") else []),
+        *(["Verify.ShapeGenericRuntime"] if runtime else []),
         "SolidCore.Refinement.Solar.AssembleCheckFast",
         g["lowering"],
         f"{a.name}.Proofs.Stages",
