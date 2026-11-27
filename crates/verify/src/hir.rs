@@ -75,6 +75,27 @@ pub(crate) struct TypeRef {
 pub(crate) struct Callee {
     /// The span of the function's item.
     pub item: Span,
+    /// A member call the compiler attached to its receiver through `using for`: the receiver
+    /// is the function's first argument.
+    pub attached: bool,
+}
+
+/// What kind of user-defined type a declaration is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TypeKind {
+    Struct,
+    Enum,
+    Udvt,
+    Contract,
+}
+
+/// A user-defined type's declaration, as the compiler has it.
+#[derive(Clone, Debug)]
+pub(crate) struct TypeDecl {
+    pub kind: TypeKind,
+    pub name: String,
+    /// The name of the contract that declares it, if any.
+    pub container: Option<String>,
 }
 
 /// The locals (name, name span) each site sees, outermost first.
@@ -97,6 +118,15 @@ pub(crate) struct Names {
     types: FxHashMap<Span, TypeRef>,
     /// Every spec expression's span and site, ordered by position.
     specs: Vec<(Span, Site)>,
+    /// Name span of every contract -> the names of its linearized bases, the contract itself
+    /// first (C3, as the compiler computes it). Absent where the linearization failed.
+    lins: FxHashMap<Span, Vec<String>>,
+    /// Span of every type name and type expression of code that names a user-defined type
+    /// (struct, enum, user-defined value type or contract) -> the span of its declaration's
+    /// name.
+    type_refs: FxHashMap<Span, Span>,
+    /// Name span of every user-defined type's declaration -> the declaration.
+    type_decls: FxHashMap<Span, TypeDecl>,
 }
 
 impl Names {
@@ -113,6 +143,28 @@ impl Names {
     /// The function the callee at `span` resolves to.
     pub(crate) fn callee(&self, span: Span) -> Option<Callee> {
         self.callees.get(&span).copied()
+    }
+
+    /// The linearization of the contract whose name is declared at `name`, most derived
+    /// first, as the compiler computes it.
+    pub(crate) fn lin(&self, name: Span) -> Option<&[String]> {
+        self.lins.get(&name).map(Vec::as_slice)
+    }
+
+    /// The declaration (its name's span) of the user-defined type the type name or type
+    /// expression at `span` names.
+    pub(crate) fn type_ref(&self, span: Span) -> Option<Span> {
+        self.type_refs.get(&span).copied()
+    }
+
+    /// The user-defined type declared with its name at `decl`.
+    pub(crate) fn type_decl(&self, decl: Span) -> Option<&TypeDecl> {
+        self.type_decls.get(&decl)
+    }
+
+    /// Every user-defined type's declaration, by its name's span.
+    pub(crate) fn type_decls(&self) -> impl Iterator<Item = (Span, &TypeDecl)> {
+        self.type_decls.iter().map(|(s, d)| (*s, d))
     }
 
     /// The parameter types of the function whose item has span `item`.
@@ -195,8 +247,9 @@ impl Names {
 }
 
 /// Runs Solar's semantic analysis over `files` (parsed into `sess`'s source map) and reads its
-/// names: what `prog::build` needs to key types, and the scope of every statement and block,
-/// which `Names::attach` gives the program's specs. None when the compiler reports an error.
+/// names: what `prog::build` needs to key types and take the linearization from, and the scope
+/// of every statement and block, which `Names::attach` gives the program's specs. None when the
+/// compiler reports an error.
 pub(crate) fn read(
     sess: &Session,
     files: &[Arc<SourceFile>],
@@ -261,11 +314,49 @@ fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
         let sig: Vec<String> = tys.iter().map(|t| t.display(gcx).to_string()).collect();
         names.sigs.insert(f.span, sig.join(","));
     }
+    let cname = |c: Option<hir::ContractId>| c.map(|c| hir.contract(c).name.as_str().to_string());
+    for (_, c) in hir.contracts_enumerated() {
+        let d = TypeDecl {
+            kind: TypeKind::Contract,
+            name: c.name.as_str().to_string(),
+            container: None,
+        };
+        names.type_decls.insert(c.name.span, d);
+        if !c.linearization_failed() {
+            let lin = c.linearized_bases.iter().map(|&b| hir.contract(b).name.as_str().to_string());
+            names.lins.insert(c.name.span, lin.collect());
+        }
+    }
+    for (_, st) in hir.structs_enumerated() {
+        let d = TypeDecl {
+            kind: TypeKind::Struct,
+            name: st.name.as_str().to_string(),
+            container: cname(st.contract),
+        };
+        names.type_decls.insert(st.name.span, d);
+    }
+    for (_, e) in hir.enums_enumerated() {
+        let d = TypeDecl {
+            kind: TypeKind::Enum,
+            name: e.name.as_str().to_string(),
+            container: cname(e.contract),
+        };
+        names.type_decls.insert(e.name.span, d);
+    }
+    for (_, u) in hir.udvts_enumerated() {
+        let d = TypeDecl {
+            kind: TypeKind::Udvt,
+            name: u.name.as_str().to_string(),
+            container: cname(u.contract),
+        };
+        names.type_decls.insert(u.name.span, d);
+    }
     let mut uses = Uses {
         gcx,
         uses: FxHashMap::default(),
         callees: FxHashMap::default(),
         types: FxHashMap::default(),
+        type_refs: FxHashMap::default(),
     };
     for id in hir.function_ids() {
         let _ = uses.visit_nested_function(id);
@@ -281,6 +372,7 @@ fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
     names.uses = uses.uses;
     names.callees = uses.callees;
     names.types = uses.types;
+    names.type_refs = uses.type_refs;
     let mut scopes = Scopes { found: FxHashMap::default(), stack: vec![] };
     for (_, f) in hir.functions_enumerated() {
         let mut outer = vec![];
@@ -298,17 +390,32 @@ fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
     names
 }
 
+/// The declaration's name span of a user-defined type item.
+fn type_item_name(hir: &hir::Hir<'_>, item: hir::ItemId) -> Option<Span> {
+    Some(match item {
+        hir::ItemId::Struct(id) => hir.strukt(id).name.span,
+        hir::ItemId::Enum(id) => hir.enumm(id).name.span,
+        hir::ItemId::Udvt(id) => hir.udvt(id).name.span,
+        hir::ItemId::Contract(id) => hir.contract(id).name.span,
+        _ => return None,
+    })
+}
+
 /// Every identifier that names a variable, every resolved callee, and every type name.
 struct Uses<'gcx> {
     gcx: solar_sema::Gcx<'gcx>,
     uses: FxHashMap<Span, Span>,
     callees: FxHashMap<Span, Callee>,
     types: FxHashMap<Span, TypeRef>,
+    type_refs: FxHashMap<Span, Span>,
 }
 
 impl Uses<'_> {
     fn note_type(&mut self, span: Span, item: hir::ItemId) {
         let hir = &self.gcx.hir;
+        if let Some(d) = type_item_name(hir, item) {
+            self.type_refs.insert(span, d);
+        }
         let contract_name =
             |c: Option<hir::ContractId>| c.map(|c| hir.contract(c).name.as_str().to_string());
         let (kind, name, container) = match item {
@@ -352,11 +459,21 @@ impl<'gcx> Visit<'gcx> for Uses<'gcx> {
             self.note_type(expr.span, item);
         }
         match &expr.kind {
-            hir::ExprKind::Ident(_) => {
-                if let Some(v) = self.gcx.resolved_variable(expr)
-                    && let Some(n) = self.gcx.hir.variable(v).name
-                {
-                    self.uses.insert(expr.span, n.span);
+            hir::ExprKind::Ident(_) | hir::ExprKind::Member(..) => {
+                match self.gcx.resolved_expr(expr) {
+                    Some(hir::Res::Item(hir::ItemId::Variable(v))) => {
+                        if matches!(expr.kind, hir::ExprKind::Ident(_))
+                            && let Some(n) = self.gcx.hir.variable(v).name
+                        {
+                            self.uses.insert(expr.span, n.span);
+                        }
+                    }
+                    Some(hir::Res::Item(item)) => {
+                        if let Some(d) = type_item_name(&self.gcx.hir, item) {
+                            self.type_refs.insert(expr.span, d);
+                        }
+                    }
+                    _ => {}
                 }
             }
             hir::ExprKind::Call(callee, ..) => {
@@ -365,7 +482,7 @@ impl<'gcx> Visit<'gcx> for Uses<'gcx> {
                 {
                     let callee = callee.split_call_options().0.peel_parens();
                     let item = self.gcx.hir.function(f).span;
-                    self.callees.insert(callee.span, Callee { item });
+                    self.callees.insert(callee.span, Callee { item, attached: r.attached });
                 }
             }
             _ => {}
