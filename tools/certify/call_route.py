@@ -3,8 +3,9 @@
 
 A contract whose external functions each make at most one external call, a STATICCALL with no
 value and no arguments of a parameter's address that returns one uint256, is certified as
-Shapes.OpenFunctional (Verify/ShapeCall.lean): its exact bytecode in every environment that meets
-the callee-world assumption (CallEnvOk: in a successful valid run, every frame of the code at a
+Shapes.OpenFunctional (Verify/ShapeCall.lean): its exact bytecode, at every gas below 2 ^ 256, in
+every environment that meets the callee-world assumption (CallEnvOk: in a successful valid run at a
+gas below 2 ^ 256, every frame of the code at a
 STATICCALL byte whose run goes on to the run's final frame, reached from the start or not, targets an
 address outside SolidCore's precompile set 0x01-0x0a, whatever code is there, possibly none, or
 ECRECOVER at address 1 with no delegation and at least 3000 gas passed on) against SolidCore's
@@ -293,12 +294,13 @@ def shape(name, contract, p, export_ns):
         "export_ns": export_ns,
         "excluded": [
             "resources: no gas bound (a callee may spend any gas it is forwarded)",
+            "runs at a gas of 2 ^ 256 or more: OpenFunctional and CallEnvOk quantify over gas below 2 ^ 256",
             "the callee's answer: a returned word matches the source on some admitted world's answer "
             "(CallWorldOk), not necessarily the answer this environment's actual callee gives "
             "(Shapes.OpenFunctional.equiv is existential in the world)",
             "calls whose target argument is the contract itself, or whose low 160 bits are an address "
             "of EthLib's Fusaka precompile set, 0x01-0x11 and 0x100 (Generic.CValid)",
-            "environments in which, in a successful valid run, a frame of the code at a STATICCALL byte "
+            "environments in which, in a successful valid run at a gas below 2 ^ 256, a frame of the code at a STATICCALL byte "
             "whose run goes on to the run's final frame (reached from the start or not) targets an "
             "address of SolidCore's precompile set 0x01-0x0a other than ECRECOVER at address 1 with no "
             "delegation there and at least 3000 gas passed on (CallEnvOk); "
