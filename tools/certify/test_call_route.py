@@ -77,6 +77,14 @@ class Plan(unittest.TestCase):
         self.assertFalse(call_route.route_class("bytecode opcode outside fragment: CALL"))
         self.assertFalse(call_route.route_class("assembly fragment: stack signextend"))
 
+    def test_shape_scope(self):
+        """The shape's excluded list names the precompile sets and that the answer is some admitted
+        world's, not the actual callee's."""
+        ex = " ".join(call_route.shape("R", "Reader", None, "SolarTV.Export.Reader")["excluded"])
+        self.assertIn("0x01-0x11 and 0x100", ex)
+        self.assertIn("0x01-0x0a", ex)
+        self.assertIn("not necessarily the answer this environment's actual callee gives", ex)
+
 
 SOLAR = os.environ.get("SOLAR", str(here.parents[1] / "target/release/solar"))
 
