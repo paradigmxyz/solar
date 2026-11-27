@@ -1381,6 +1381,11 @@ fn spec_view_scope() {
 }
 
 #[test]
+fn env_decl_keys() {
+    check("tests/cases/env_decl_keys.sol")
+}
+
+#[test]
 fn base_call() {
     check("tests/cases/base_call.sol")
 }
