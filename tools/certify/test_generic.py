@@ -3303,7 +3303,7 @@ class NoConstructorRoute(unittest.TestCase):
         # And the probe says why the erasure is undefined when a parameter or a result is not one
         # of its words: the static ABI envelope (static_words) admits those, and the erasure decides.
         why = (
-            '"source tree undefined (erasure)" ++ (match Generic.widthsOf fn.params fn.paramAbiCleanups with\n'
+            '"source tree undefined (erasure)" ++ (match Generic.widthsOfT fn.params fn.paramAbiCleanups with\n'
             '        | none => ": a parameter is not a word"\n'
             '        | some _ => if fn.returns.all Generic.wordBinding then "" else ": a result is not a word")\n'
         )
