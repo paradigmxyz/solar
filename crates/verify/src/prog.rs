@@ -138,6 +138,12 @@ pub(crate) struct Contract<'a> {
     /// A contract in the hierarchy gives a custom storage layout (`layout at S`): the declared
     /// state variables do not start at slot 0.
     pub custom_layout: bool,
+    /// The names several declarations of `state` share (a base's private variable and a derived
+    /// contract's of the same name, or a constant and a file-level one): which one a use means
+    /// is the compiler's answer, not the spelling's. With the compiler's names each of them is
+    /// keyed by its declaration (`hir::Names::key`, see `key_shared`); without them the
+    /// verifier cannot tell them apart and refuses every function that runs in this contract.
+    pub shared: Vec<String>,
 }
 
 /// An enum declaration.
@@ -181,6 +187,10 @@ pub(crate) struct Program<'a> {
     pub enum_decls: Vec<EnumDecl>,
     /// Each contract's declaration, by name: what a span inside one is written in.
     pub contract_spans: Vec<(String, Span)>,
+    /// The contract each NatSpec tag of a contract's own doc comment (its invariants, its
+    /// reentrancy guard) is written on, by the tag's span: the doc comment is outside the
+    /// contract's declaration.
+    pub doc_scopes: FxHashMap<Span, String>,
     pub structs: Vec<(String, Vec<(String, Ty)>)>,
     pub udvts: FxHashMap<String, Ty>,
     /// User-defined value types over a `bytesN` (left-aligned in their ABI word).
@@ -466,6 +476,17 @@ impl<'a> Program<'a> {
     /// structs: None at file level.
     pub(crate) fn scope_at(&self, sp: Span) -> Option<String> {
         self.contract_spans.iter().find(|(_, s)| s.contains(sp)).map(|(n, _)| n.clone())
+    }
+
+    /// The contract whose declarations the spec code at `span` is written in (`spec_site`):
+    /// the contract that holds its NatSpec tag, or whose own doc comment does; None at file
+    /// level, and for code that is no spec.
+    pub(crate) fn spec_scope(&self, span: Span) -> Option<String> {
+        let tag = self.spec_site(span);
+        if tag == span {
+            return None;
+        }
+        self.doc_scopes.get(&tag).cloned().or_else(|| self.scope_at(tag))
     }
 
     pub(crate) fn contract(&self, name: &str) -> Option<&Contract<'a>> {
@@ -1400,6 +1421,8 @@ pub(crate) fn build<'s, 'a>(
         udvts.insert(n, b.ty(t));
     }
     let mut contracts = vec![];
+    // The contract each of the hierarchy's doc comment tags is written on.
+    let mut doc_scopes: FxHashMap<Span, String> = FxHashMap::default();
     for name in &order {
         // Solidity's C3 linearization, most base first; a depth-first order where it fails
         // (solc rejects such a hierarchy).
@@ -1497,6 +1520,7 @@ pub(crate) fn build<'s, 'a>(
             imported: imported.contains(name),
             base_args: FxHashMap::default(),
             custom_layout: lin.iter().any(|cn| items[cn].1.layout.is_some()),
+            shared: vec![],
         };
         let mut has_asm = false;
         // whether the contract's code creates contracts (`new C`; assembly may too)
@@ -1522,6 +1546,7 @@ pub(crate) fn build<'s, 'a>(
         for cn in &lin {
             let (item, c) = items[cn];
             for (tag, content, span) in custom_tags(&item.docs) {
+                doc_scopes.insert(span, cn.clone());
                 match tag.as_str() {
                     "invariant" => con.invariants.extend(b.parse_spec(&content, span)),
                     "broadcast-use" => con.broadcast_use.extend(b.names(&content, span)),
@@ -1733,6 +1758,7 @@ pub(crate) fn build<'s, 'a>(
                 });
             }
         }
+        con.shared = key_shared(&mut con.state, names.is_some());
         if (con.kind == ContractKind::Contract || con.kind == ContractKind::AbstractContract)
             && (has_asm || lib_asm)
         {
@@ -1941,6 +1967,7 @@ pub(crate) fn build<'s, 'a>(
             imported: free_fns.iter().all(|(_, _, imp)| *imp),
             base_args: FxHashMap::default(),
             custom_layout: false,
+            shared: vec![],
         };
         for (it, f, _) in &free_fns {
             con.funcs.push(b.func(FREE, it, f));
@@ -1961,6 +1988,7 @@ pub(crate) fn build<'s, 'a>(
                 });
             }
         }
+        con.shared = key_shared(&mut con.state, names.is_some());
         contracts.push(con);
     }
     // What `using` directives attach in each contract: its own, its file's and every global one.
@@ -2029,6 +2057,7 @@ pub(crate) fn build<'s, 'a>(
         enum_variants: b.enum_variants,
         enum_decls: std::mem::take(&mut b.enum_decls),
         contract_spans: items.iter().map(|(n, (it, _))| (n.clone(), it.span)).collect(),
+        doc_scopes,
         structs,
         udvts,
         udvt_bytes,
@@ -2067,6 +2096,32 @@ pub(crate) fn build<'s, 'a>(
     }
     program.ghost_errors = ghost_errors;
     program
+}
+
+/// The names several Solidity declarations among `state` share (see `Contract::shared`), in
+/// order of first declaration. With `keyed` (the compiler's names are read), each such variable
+/// takes the key of its declaration in place of its name; every other keeps its name, so a
+/// program without such names is modelled exactly as by name. The model's own variables
+/// (`__balance` and the like) and `@custom:ghost` declarations are no Solidity declarations.
+fn key_shared(state: &mut [StateVar<'_>], keyed: bool) -> Vec<String> {
+    let decl = |s: &StateVar<'_>| s.ghost_decl.is_none() && !s.span.is_dummy();
+    let mut count: FxHashMap<&str, usize> = FxHashMap::default();
+    let mut order: Vec<String> = vec![];
+    for s in state.iter().filter(|s| decl(s)) {
+        let k = count.entry(s.name.as_str()).or_default();
+        *k += 1;
+        if *k == 2 {
+            order.push(s.name.clone());
+        }
+    }
+    if keyed {
+        for s in state.iter_mut() {
+            if decl(s) && order.contains(&s.name) {
+                s.name = crate::hir::Names::key(&s.name, s.span);
+            }
+        }
+    }
+    order
 }
 
 /// The value of a fixed array's size expression: an integer literal, or a constant naming one.

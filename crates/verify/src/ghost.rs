@@ -158,7 +158,11 @@ impl<'p, 'a> Cx<'p, 'a> {
 
     fn contract(&mut self, c: &'p Contract<'a>) {
         // A ghost named like a real state variable is reported once below; the name stays real.
-        let real = |n: &str| c.state.iter().any(|s| s.ghost_decl.is_none() && s.name == n);
+        let real = |n: &str| {
+            c.state
+                .iter()
+                .any(|s| s.ghost_decl.is_none() && crate::hir::Names::display(&s.name) == n)
+        };
         let ghosts: FxHashSet<String> = c
             .state
             .iter()

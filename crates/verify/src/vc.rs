@@ -1206,9 +1206,13 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn rooted_in_state(&self, e: &'a Expr<'a>) -> bool {
         let c = self.c;
         crate::walk::root_idents(e).iter().any(|r| {
-            c.state.iter().any(|s| s.name == r.as_str() && !s.ghost)
+            let n = self.sname(r);
+            c.state.iter().any(|s| s.name == n && !s.ghost)
                 || self.aliases.get(&self.key(r)).is_some_and(|t| {
-                    crate::walk::root(t).iter().any(|r2| c.state.iter().any(|s| &s.name == r2))
+                    crate::walk::root_idents(t).iter().any(|r2| {
+                        let n2 = self.sname(r2);
+                        c.state.iter().any(|s| s.name == n2)
+                    })
                 })
         })
     }
@@ -1585,13 +1589,14 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     // ---------------------------------------------------------------- function driver
     pub(crate) fn verify_fn(&mut self, f: &'p Func<'a>) -> FnReport {
-        if let Some(why) = self.prog.refused_fn(f) {
+        let shared = self.shared_by_name(self.c);
+        if let Some(why) = self.prog.refused_fn(f).cloned().or(shared) {
             let span = f.item.header.name.map_or(f.item.header.span, |n| n.span);
             return FnReport {
                 name: format!("{}.{}", self.c.name, f.name),
                 checks: 0,
                 fails: vec![],
-                unsupported: Some((span, why.clone())),
+                unsupported: Some((span, why)),
                 warnings: vec![],
                 inferred: vec![],
                 loop_heads: vec![],
@@ -1724,7 +1729,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.fresh_var(&sv.name, &sv.ty)
             };
             if (!ctor && sv.ty.bounds().is_some() || matches!(sv.ty, Ty::Bool)) && !sv.ghost {
-                self.cex_terms.push((sv.name.clone(), v.t.clone()));
+                self.cex_terms.push((crate::hir::Names::display(&sv.name).into(), v.t.clone()));
             }
             self.env.insert(sv.name.clone(), v);
         }
@@ -2078,7 +2083,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 .map(|s| (s.name.clone(), s.ty.clone()))
                 .collect();
             for inv in &c.invariants {
-                if !trans.iter().any(|(n, _)| inv.text.contains(n.as_str())) {
+                if !trans.iter().any(|(n, _)| inv.text.contains(crate::hir::Names::display(n))) {
                     continue;
                 }
                 let saved = self.env.clone();
@@ -2572,6 +2577,9 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// spec, a name no parameter, return or state variable has: a local of the body's outermost
     /// block, which the postconditions read as the body left it.
     fn resolve_at(&self, names: &crate::hir::Names, name: &str, span: Span) -> Option<String> {
+        if let Some(k) = self.shared_key(names, name, span) {
+            return Some(k);
+        }
         names.resolve(name, span).or_else(|| {
             if self.is_state(name) {
                 return None;
@@ -2579,6 +2587,77 @@ impl<'p, 'a> Vc<'p, 'a> {
             let d = names.exit_decl(span, name)?;
             Some(crate::hir::Names::key(name, d))
         })
+    }
+
+    /// For a name several state variables of the running contract share (`Contract::shared`),
+    /// written at `span` where it names no local: the key of the one the compiler resolves. In
+    /// code that is the declaration the identifier names; in a spec, what the name means where
+    /// the spec is written (`Names::in_scope`), so a spec written in a base reads the base's
+    /// variable and one written in the derived contract the derived contract's, whichever
+    /// contract runs it. Where the compiler has no answer, which one it means would be a guess,
+    /// and the function is refused (`unresolved`). None for every other name, for a local of
+    /// the name, and for code the compiler resolves to no variable (a function, a builtin).
+    fn shared_key(&self, names: &crate::hir::Names, name: &str, span: Span) -> Option<String> {
+        if !self.c.shared.iter().any(|s| s == name) {
+            return None;
+        }
+        let decl = match names.decl_of(span) {
+            Some(d) => match names.var(d) {
+                Some(v) if v.global => Some(d),
+                _ => return None,
+            },
+            None if names.spec_decl(span, name).is_some() => return None,
+            None if self.prog.spec_site(span) == span => return None,
+            None => {
+                let scope = self.prog.spec_scope(span);
+                match names.in_scope(scope.as_deref(), self.prog.spec_site(span), name) {
+                    Some(crate::hir::Meaning::Var(d)) => Some(*d),
+                    Some(_) => return None,
+                    None => None,
+                }
+            }
+        };
+        let sv = decl.and_then(|d| {
+            self.c
+                .state
+                .iter()
+                .find(|s| s.ghost_decl.is_none() && !s.span.is_dummy() && s.span.contains(d))
+        });
+        match sv {
+            Some(sv) => Some(sv.name.clone()),
+            None => {
+                self.unresolved.borrow_mut().get_or_insert_with(|| {
+                    (span, format!("cannot tell which state variable `{name}` names here"))
+                });
+                Some(name.to_string())
+            }
+        }
+    }
+
+    /// The name the running contract's state keys the variable `id` names by: for a name several
+    /// of its state variables share, the key of the one the compiler resolves (`shared_key`),
+    /// else the identifier's name, as every other state variable is keyed.
+    fn sname(&self, id: &Ident) -> String {
+        let n = id.as_str();
+        match &self.prog.names {
+            Some(names) if !self.bound.iter().any(|b| b == n) => {
+                self.shared_key(names, n, id.span).unwrap_or_else(|| n.to_string())
+            }
+            _ => n.to_string(),
+        }
+    }
+
+    /// Without the compiler's names, state is keyed by name: a contract several of whose state
+    /// variables share a name (`Contract::shared`) cannot be modelled, and why.
+    fn shared_by_name(&self, c: &Contract<'_>) -> Option<String> {
+        if self.prog.names.is_some() {
+            return None;
+        }
+        let n = c.shared.first()?;
+        Some(format!(
+            "several state variables of `{}` share the name `{n}`: state is keyed by name, and the compiler's names that tell them apart are unavailable",
+            c.name
+        ))
     }
 
     /// `vkey` of an identifier.
@@ -3576,7 +3655,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && matches!(v.ty, Ty::Fn(_) | Ty::Opaque)
             }),
         };
-        declared || self.c.state.iter().any(|v| v.name == n && matches!(v.ty, Ty::Fn(_)))
+        declared
+            || self
+                .c
+                .state
+                .iter()
+                .any(|v| crate::hir::Names::display(&v.name) == n && matches!(v.ty, Ty::Fn(_)))
     }
 
     /// Whether calling `n(..)` is no call through a function pointer: a builtin, a type
@@ -3834,9 +3918,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut out = FxHashSet::default();
         walk::sub_exprs(e, &mut |x| {
             if let ExprKind::Ident(i) = &x.kind
-                && self.c.state.iter().any(|s| s.name == i.as_str())
+                && let n = self.sname(i)
+                && self.c.state.iter().any(|s| s.name == n)
             {
-                out.insert(i.as_str().to_string());
+                out.insert(n);
             }
         });
         out
@@ -4291,7 +4376,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                     return Err((e.span, "`result` needs exactly one return value (name multiple returns and use the names)".into()));
                 }
                 let c = self.c;
-                if let Some(v) = self.eval_const(c, n, e.span) {
+                let cn = if c.state.iter().any(|s| s.name == k && s.constant) { &k } else { n };
+                if let Some(v) = self.eval_const(c, cn, e.span) {
                     return v;
                 }
                 if let Some(v) = self.fn_ref(None, n, e.span)? {
@@ -6838,7 +6924,11 @@ impl<'p, 'a> Vc<'p, 'a> {
         if b == "abi" {
             return decls.is_empty()
                 && self.prog.contract(b).is_none()
-                && !self.prog.contracts.iter().any(|c| c.state.iter().any(|s| s.name == b));
+                && !self
+                    .prog
+                    .contracts
+                    .iter()
+                    .any(|c| c.state.iter().any(|s| crate::hir::Names::display(&s.name) == b));
         }
         if !matches!(m, "call" | "staticcall" | "delegatecall") || decls.is_empty() {
             return false;
@@ -6944,11 +7034,30 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// The lock condition in the current state: the guard variable, or the guard expression.
     fn lock_term(&mut self) -> Option<R<String>> {
         let c = self.c;
-        let (g, _) = c.lock.as_ref()?;
+        let (g, gspan) = c.lock.as_ref()?;
         if let Some(sp) = &c.lock_expr {
             return Some(self.eval_spec(sp.expr).map(|v| v.t));
         }
-        self.env.get(g).map(|v| Ok(v.t.clone()))
+        self.env.get(&self.guard_key(g, *gspan)).map(|v| Ok(v.t.clone()))
+    }
+
+    /// The key of the plain guard variable `g` of `@custom:reentrancy-guard` (its tag at
+    /// `gspan`): of several state variables of its name (`Contract::shared`), the one the name
+    /// means on the contract whose doc comment holds the tag; else its name.
+    fn guard_key(&self, g: &str, gspan: Span) -> String {
+        if let Some(names) = &self.prog.names
+            && self.c.shared.iter().any(|s| s == g)
+            && let Some(cn) = self.prog.doc_scopes.get(&gspan)
+            && let Some(crate::hir::Meaning::Var(d)) = names.in_scope(Some(cn), gspan, g)
+            && let Some(sv) = self
+                .c
+                .state
+                .iter()
+                .find(|s| s.ghost_decl.is_none() && !s.span.is_dummy() && s.span.contains(*d))
+        {
+            return sv.name.clone();
+        }
+        g.to_string()
     }
 
     fn lock_held(&mut self) -> bool {
@@ -6969,9 +7078,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         if let Some(sp) = &self.c.lock_expr {
             walk::sub_exprs(sp.expr, &mut |x| {
                 if let ExprKind::Ident(i) = &x.kind
-                    && self.c.state.iter().any(|s| s.name == i.as_str() && !s.ghost)
+                    && let n = self.sname(i)
+                    && self.c.state.iter().any(|s| s.name == n && !s.ghost)
                 {
-                    out.insert(i.as_str().to_string());
+                    out.insert(n);
                 }
             });
         }
@@ -6994,7 +7104,15 @@ impl<'p, 'a> Vc<'p, 'a> {
             walk::all_stmts(s, &mut |s| {
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| match &x.kind {
-                        ExprKind::Ident(i) if names.contains(i.as_str()) => hit = true,
+                        // By spelling: a state variable's key reaches every use of its name.
+                        ExprKind::Ident(i)
+                            if names.contains(i.as_str())
+                                || names
+                                    .iter()
+                                    .any(|n| crate::hir::Names::display(n) == i.as_str()) =>
+                        {
+                            hit = true
+                        }
                         ExprKind::Call(c, args) => match &c.peel_parens().kind {
                             ExprKind::Ident(i) => calls.push((i.as_str().to_string(), args.len())),
                             // `super.f(..)`, and `A.f(..)` for a contract `A` of the hierarchy
@@ -7824,6 +7942,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         span: Span,
         library: bool,
     ) -> R<Vec<Val>> {
+        if let Some(why) = self.shared_by_name(c) {
+            return Err((span, why));
+        }
         if self.spec && f.opaque && self.reveal.as_deref() != Some(f.name.as_str()) {
             let ret = f
                 .rets
