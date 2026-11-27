@@ -59,18 +59,18 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         self.set_concrete(s.pre);
-        for ((n, ty), t) in f.params.iter().zip(s.args) {
+        for ((n, ty), t) in self.keyed_params(f).iter().zip(s.args) {
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: t.clone(), len: None });
         }
-        self.rets = f.rets.iter().map(|(n, _)| n.clone()).collect();
-        for (n, ty) in &f.rets {
+        self.rets = self.ret_keys(f);
+        for (n, ty) in &self.keyed_rets(f) {
             let z = self.zero_var(ty);
             self.env.insert(n.clone(), z);
         }
         if let Some(post) = s.post {
             self.old = Some(self.env.clone());
             self.set_concrete(post);
-            for ((n, ty), t) in f.rets.iter().zip(s.rets) {
+            for ((n, ty), t) in self.keyed_rets(f).iter().zip(s.rets) {
                 self.env.insert(n.clone(), Var { ty: ty.clone(), t: t.clone(), len: None });
             }
         }
