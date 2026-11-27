@@ -59,24 +59,26 @@ theorem opcodeAt (cfg : Config) (world : Journal) (code : CodeChunks) (before : 
 
 theorem storeInstruction (cfg : Config) (journal : Journal) (code : CodeChunks)
     (env : World.Environment) (pc : Nat) (slot value : Word) (stack : List Word)
-    (memory : List Byte) (balance : Nat) (fork : cfg.fork = .cancun)
+    (memory returnData : List Byte) (balance : Nat) (fork : cfg.fork = .cancun)
     (schema : available cfg 85 = ⟨true,5000,0,2,0⟩) (writable : env.isStatic = false)
     (inside : pc < code.size) (height : stack.length ≤ 1024) :
     let price := storePrice cfg journal env.address slot value
     let result := Step.next (storeSlot cfg journal env.address slot value)
-      {frame code env (pc+1) stack memory with gas := balance-price.gas}
-    instructionWithImage cfg journal {frame code env pc (slot :: value :: stack) memory with gas := balance}
+      {frame code env (pc+1) stack memory with returnData, gas := balance-price.gas}
+    instructionWithImage cfg journal
+      {frame code env pc (slot :: value :: stack) memory with returnData, gas := balance}
       code.size 85 (code.immediate pc) (fun target => (code.jumps 0).contains target.toNat) =
         if balance < max 2301 price.gas then stepExhausted journal else .ok result := by
   dsimp
   have check :
-      instructionWithImage cfg journal {frame code env pc (slot :: value :: stack) memory with gas := balance}
+      instructionWithImage cfg journal
+        {frame code env pc (slot :: value :: stack) memory with returnData, gas := balance}
         code.size 85 (code.immediate pc) (fun target => (code.jumps 0).contains target.toNat) =
           if balance ≤ 2300 then stepExhausted journal else
           if balance < (storePrice cfg journal env.address slot value).gas then stepExhausted journal
           else .ok (.next (storeSlot cfg journal env.address slot value)
             {frame code env (pc+1) stack memory with
-              gas := balance-(storePrice cfg journal env.address slot value).gas}) := by
+              returnData, gas := balance-(storePrice cfg journal env.address slot value).gas}) := by
     have operands : ¬ stack.length + 1 + 1 < 2 := by omega
     simp [instructionWithImage,frame,schema,fork,Nat.not_le_of_gt inside,
       Nat.not_lt_of_ge height,Fork.atLeast,Fork.ordinal,pureOp,writable,

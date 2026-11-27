@@ -12,6 +12,12 @@ def OutOfGas (execution : Run) : Prop :=
   ∃ result, execution = .ok result ∧
     result.stop = .outOfGas ∧ result.data = [] ∧ result.gas = 0
 
+theorem OutOfGas.rollback {fuel cfg world frame}
+    (halt : OutOfGas (run fuel cfg world frame)) :
+    ∃ work, State.execute fuel cfg world frame = .ok ⟨.outOfGas,[],world,0,work⟩ := by
+  obtain ⟨result,ran,stop,data,_⟩ := halt
+  exact ⟨result.work,by simp [State.execute, ran, stop, data, Bind.bind, Except.bind, Pure.pure, Except.pure]⟩
+
 private theorem OutOfGas.addWork {execution : Run} (failed : OutOfGas execution) (work : Nat) :
     OutOfGas (execution.map fun result => {result with work := result.work+work}) := by
   obtain ⟨result,run,stop,data,gas⟩ := failed

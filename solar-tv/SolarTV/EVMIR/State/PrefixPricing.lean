@@ -52,7 +52,7 @@ private theorem checkedNext (world journal : Journal) (frame : Frame) (stack : O
 stack, memory and journal. Control transfers are priced before they branch. -/
 def admitted (opcode : Nat) : Bool :=
   (pureOp opcode).isSome || (0x60 ≤ opcode && opcode ≤ 0x9f) ||
-    [0x30, 0x33, 0x34, 0x35, 0x36, 0x37, 0x3b, 0x3d, 0x3e, 0x50, 0x51, 0x52,
+    [0x20, 0x30, 0x33, 0x34, 0x35, 0x36, 0x37, 0x3b, 0x3d, 0x3e, 0x42, 0x46, 0x50, 0x51, 0x52, 0x54,
       0x56, 0x57, 0x5b, 0x5f, 0xa3].contains opcode
 
 private theorem memoryNext (world : Journal) (journal : List Byte → Journal) (frame : Frame)
@@ -119,9 +119,10 @@ private theorem instruction_stable (cfg : Config) (world : Journal) (frame : Fra
         exact checkedNext world world live _ _
       simp only [ite_eq_right permutation]
       have range : ¬(0x60 ≤ opcode ∧ opcode ≤ 0x9f) := by omega
-      have cases : opcode = 0x30 ∨ opcode = 0x33 ∨ opcode = 0x34 ∨ opcode = 0x35 ∨
+      have cases : opcode = 0x20 ∨ opcode = 0x30 ∨ opcode = 0x33 ∨ opcode = 0x34 ∨ opcode = 0x35 ∨
           opcode = 0x36 ∨ opcode = 0x37 ∨ opcode = 0x3b ∨ opcode = 0x3d ∨ opcode = 0x3e ∨
-          opcode = 0x50 ∨ opcode = 0x51 ∨ opcode = 0x52 ∨ opcode = 0x56 ∨ opcode = 0x57 ∨
+          opcode = 0x42 ∨ opcode = 0x46 ∨ opcode = 0x50 ∨ opcode = 0x51 ∨ opcode = 0x52 ∨
+          opcode = 0x54 ∨ opcode = 0x56 ∨ opcode = 0x57 ∨
           opcode = 0x5b ∨ opcode = 0x5f ∨ opcode = 0xa3 := by
         simpa [admitted, pure, Bool.or_eq_true, decide_eq_true_eq, range] using allowed
       let info := available cfg opcode
@@ -133,7 +134,11 @@ private theorem instruction_stable (cfg : Config) (world : Journal) (frame : Fra
         apply BitVec.eq_of_toNat_eq
         rw [BitVec.toNat_ofNat, ← opcodeEq, Nat.mod_eq_of_lt byte.isLt]
       subst byte
-      rcases cases with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
+      rcases cases with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
+      · subst opcode
+        exact memoryNext world (fun _ => world) live (info.base+info.dynamic*((b.toNat+31)/32))
+          a.toNat b.toNat (fun grown => ⟨env,code,pc+1,Keccak.hash (readBytes grown a.toNat b.toNat) :: rest,
+            grown,returnData,startGas⟩)
       · subst opcode
         exact fixedNext world world live (env.address.setWidth 256 :: rest) info.base
       · subst opcode
@@ -172,6 +177,10 @@ private theorem instruction_stable (cfg : Config) (world : Journal) (frame : Fra
           a.toNat c.toNat (fun grown => ⟨env,code,pc+1,rest,
             writeBytes grown a.toNat (readBytes returnData b.toNat c.toNat),returnData,startGas⟩)
       · subst opcode
+        exact fixedNext world world live (environmentValue cfg 0x42 a :: rest) info.base
+      · subst opcode
+        exact fixedNext world world live (environmentValue cfg 0x46 a :: rest) info.base
+      · subst opcode
         exact fixedNext world world live rest info.base
       · subst opcode
         exact memoryNext world (fun _ => world) live info.base a.toNat 32
@@ -180,6 +189,10 @@ private theorem instruction_stable (cfg : Config) (world : Journal) (frame : Fra
         exact memoryNext world (fun _ => world) live info.base a.toNat 32
           (fun grown => ⟨env,code,pc+1,rest,writeBytes grown a.toNat (wordBytes b),
             returnData,startGas⟩)
+      · subst opcode
+        exact fixedNext world (warmSlot world env.address a) live
+          (slotsRead (account world env.address).storage a :: rest)
+          (Storage.readPrice cfg.fork (world.warmSlots.contains (env.address,a)))
       · subst opcode
         change Stable world (fun gas => if gas < info.base then stepExhausted world
           else if !jump a then _ else _)

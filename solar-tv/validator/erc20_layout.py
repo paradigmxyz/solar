@@ -377,7 +377,7 @@ theorem step{index} {binders} (balance : Nat) :
     facts += [f"h{k}" for k in case]
     facts += [fact.split()[1] for fact in step.facts]
     if step.sentry:
-        out += """  refine storeInstruction cfg _ code env _ _ _ _ _ balance fork schema writable ?_ ?_
+        out += """  refine storeInstruction cfg _ code env _ _ _ _ _ [] balance fork schema writable ?_ ?_
   · simp [runtimeSize]
   · simp
 """

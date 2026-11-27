@@ -3008,6 +3008,54 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
 The `target/tv-symbolic-gas/flash-abi/flash-abi.json` receipt has SHA-256
 `5d8cd6d4344541b59be0e4633c15de15a4c88baf7223b56c0994cc06b354a1dc`.
 
+##### WETH permit ABI entry through recovery
+
+`PermitRecovery` composes the PC-zero ABI route, its physical
+`GAS; STATICCALL`, the Cancun recovery precompile, and the emitted
+parent continuation. The paid call uses the actual recovery function.
+Its checked continuations end at the invalid-permit revert
+(`0xddafbaef`) or at STOP after the nonce write, allowance write and
+Approval log. The write proof computes warmth, original and current
+storage, refunds, and the 2,301-gas SSTORE admission floor.
+
+The kernel checks these routes for symbolic ABI words, journals and gas
+budgets, under the checked plans and call-site hypotheses. Below the
+recovery funding threshold, EIP-150 can leave at most 47 gas after the
+call. The checked failure suffix costs 51 gas in the pinned fixtures,
+including the valid signature when recovery runs short. The general
+`FlashEntry.OutOfGas.rollback` lemma restores the entry journal on every
+certified out-of-gas execution.
+
+Rust replay checked each threshold and all 160 mixed-funding pairs
+across four invalid signatures and one signed permit.
+
+| Pinned route or cut | Before minimum gas | After minimum gas |
+|---|---:|---:|
+| Fund recovery | 6,254 | 6,222 |
+| Return invalid-permit revert | 6,258 | 6,226 |
+| Complete signed permit | 50,188 | 50,160 |
+
+At 50,188 gas, Rust observed identical storage, logs, refund and output.
+The rewritten runtime retained 28 gas. Lean independently computed the
+signed continuation charges, both writes, and the log from Rust
+snapshots at recovery return and the allowance write. Those numeric
+checks take the snapshot stack and memory as inputs. The symbolic
+theorem checks the connecting routes when supplied with executable
+plans. Deriving paired plans and proving observation refinement for
+all ABI inputs and journals remain open.
+
+```sh
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_permit_abi.py \
+  --world target/tv-integer-cleanup-bytecode-probe/solady-weth \
+  --compiler target/tv-pinned-corpus.wa91PI/solar \
+  --replay target/tv-pinned-corpus.wa91PI/solar-tv-replay \
+  --output target/tv-symbolic-gas/permit-abi
+```
+
+The `target/tv-symbolic-gas/permit-abi/permit-abi.json` receipt has SHA-256
+`8147735262ac302111479997111c1d5eb9107247c5e1be9bd2d2e8169faf1f1b`.
+
 #### Authorization gas witnesses
 
 The Morpho authorization fixture independently runs each suffix-emitted
