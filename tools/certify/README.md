@@ -107,7 +107,8 @@ an external call. The contract and the code it inlines have none of:
 - reads of other accounts (`code`, `codehash`, `balance`) and of `selfdestruct`, `gasleft` or
   `blockhash`;
 - loops, apart from the counted `for` loops the source erasure covers (one per external function,
-  below), which still block until the published statement applies their join;
+  below), which still block until the published statement applies their join, and loops only
+  creation runs (below);
 - recursion: a function or modifier that can reach itself through internal calls or modifier
   invocations (directly or through others), and calls through internal function values, whose
   callee the source does not name. The generic stage proofs need a cut point at every back edge,
@@ -136,6 +137,23 @@ constructor with no arguments), and a constructor body the erasure does not cove
 to a storage field other than an unsigned scalar or mapping). The creation bytecode is not part of
 the statement, as for a constructor without parameters; the lifecycle tier
 (`--tier lifecycle --constructor-args`) states it for given words.
+
+### Loops only creation runs
+
+A loop that only creation runs (in the constructor, a modifier on it, an internal function only it
+calls, or a state variable's initializer, and reached from no public or external function,
+fallback or receive: `generic.creation_only_loops`, which counts nothing as creation-only when a
+call cannot be resolved) leaves no loop in the runtime bytecode the compiled tier's statement binds.
+It is not a block there; it changes only the deployment, which the Lowering module decides in the
+kernel. A constructor without parameters is run by SolidCore (`Generic.shapeOf`, as for any other
+constructor). A constructor with word parameters is erased for every argument list by
+`Loop.eraseLoopCall` (solidity-lean `Verify/LoopSource/Proof/EraseLoopCall.lean`: `eraseLoopStmt`'s
+counted loops, in the body and in the internal functions it calls) through `Generic.ctorShapeOfL`
+and `deployed_of_ctorShapeOfL` (`Verify/Generic/CtorLoop.lean`), at the SolidCore fuel
+`2 ^ 256 + 64` (`CTOR_LOOP_FUEL`; a counted loop takes `2 ^ 256 + 1` more than its body) for the
+constructor and every call alike. A body outside that erasure is refused by the probe ("outside the
+erasure (eraseLoopCall)"). The lifecycle tier, which states the creation itself, still blocks such
+loops.
 
 ### Loop cut-point certificates
 
