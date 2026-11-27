@@ -141,7 +141,7 @@ PROBE_LOOP = """    for fs in ({bundle}).spec.specs do
                   (initState f)).bind (brTree f (argFacts ws 0)) with
               | none => IO.println s!"SPEC_CONNECT loop {{fs.name}} noloop"
               | some t =>
-                IO.println s!"SPEC_CONNECT loop {{fs.name}} {{fs.succeedsIf.length}} {{fs.selector}} {{repr ws}} TREE {{(repr t).pretty 100000}}"
+                IO.println s!"SPEC_CONNECT loop {{fs.name}} {{fs.succeedsIf.length}} {{fs.selector}} {{(repr ws).pretty 100000}} TREE {{(repr t).pretty 100000}}"
             else IO.println s!"SPEC_CONNECT loop {{fs.name}} returns"
 """
 
@@ -168,7 +168,7 @@ PROBE_WHILE = """    for fs in ({bundle}).spec.specs do
               match Verify.LoopSource.Invariant.Final.whileOf {ns}.contract? fs.selector {ns}.fuel {wns}.wd with
               | none => IO.println s!"SPEC_CONNECT while {{fs.name}} nowhile"
               | some (n, _, t) =>
-                IO.println s!"SPEC_CONNECT while {{fs.name}} {{fs.succeedsIf.length}} {{fs.selector}} {{repr ws}} {{n}} TREE {{(repr t).pretty 100000}}"
+                IO.println s!"SPEC_CONNECT while {{fs.name}} {{fs.succeedsIf.length}} {{fs.selector}} {{(repr ws).pretty 100000}} {{n}} TREE {{(repr t).pretty 100000}}"
             else IO.println s!"SPEC_CONNECT while {{fs.name}} returns"
 """
 
@@ -189,7 +189,7 @@ PROBE_SYM = """    for fs in ({bundle}).spec.specs do
         match eraseFnSym (envOf c.core) {ns}.fuel f with
         | none => IO.println s!"SPEC_CONNECT sym {{fs.name}} noerase"
         | some t =>
-          IO.println s!"SPEC_CONNECT sym {{fs.name}} {{f.payable}} {{repr (widthsOf f.params f.paramAbiCleanups)}} TREE {{(repr t).pretty 100000}}"
+          IO.println s!"SPEC_CONNECT sym {{fs.name}} {{f.payable}} {{(repr (widthsOf f.params f.paramAbiCleanups)).pretty 100000}} TREE {{(repr t).pretty 100000}}"
 """
 
 
