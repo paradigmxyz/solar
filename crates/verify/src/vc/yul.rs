@@ -1405,10 +1405,12 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.y_set_local(&n, v);
             return Ok(());
         }
-        if self.aliases.contains_key(&self.key(&p.segments()[0])) {
+        // The Solidity variable, by its key (see `Vc::key`).
+        let k = self.key(&p.segments()[0]);
+        if self.aliases.contains_key(&k) {
             return unsupported(span, format!("assembly assignment to storage pointer `{n}`"));
         }
-        let Some(var) = self.env.get(&n).cloned() else {
+        let Some(var) = self.env.get(&k).cloned() else {
             return unsupported(span, format!("unknown assembly identifier `{n}`"));
         };
         let l = self.y_lin(&v);
@@ -1417,7 +1419,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // a bytes/string pointer set from assembly: its contents become unknown
                 cx.ptrs.insert(n.clone(), v);
                 let t = self.decl("asmbytes", &Ty::Opaque);
-                self.bind(&n, Ty::Opaque, Var { ty: Ty::Opaque, t, len: None });
+                self.bind(&k, Ty::Opaque, Var { ty: Ty::Opaque, t, len: None });
                 return Ok(());
             }
             Ty::Bool => self.y_cond(&v),
@@ -1440,7 +1442,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         format!("assembly assignment to enum `{n}` in a spec"),
                     );
                 }
-                self.raw_enums.insert(n.clone());
+                self.raw_enums.insert(k.clone());
                 v
             }
             Ty::Uint(k) => self.y_modp(cx, l, &pow2(*k as u32)).render(),
@@ -1458,11 +1460,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         };
         let ty = var.ty;
-        self.bind(&n, ty.clone(), Var { ty, t, len: None });
+        self.bind(&k, ty.clone(), Var { ty, t, len: None });
         Ok(())
     }
 
-    fn y_from_solidity(&mut self, cx: &mut Yc<'a>, span: Span, n: &str, v: &Var) -> R<String> {
+    /// The word Solidity variable `v` (of env key `k`) holds on the stack.
+    fn y_from_solidity(&mut self, cx: &mut Yc<'a>, span: Span, k: &str, v: &Var) -> R<String> {
+        let n = crate::hir::Names::display(k);
         match &v.ty {
             Ty::Bool => Ok(Self::y_flagt(&v.t)),
             // On the stack a `bytesN` holds its bytes first: the value shifted to the top.
@@ -1470,7 +1474,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             Ty::Bytes(k) => Ok(format!("(* {} {})", v.t, num(&pow2(256 - *k as u32)))),
             Ty::Uint(_) | Ty::Addr | Ty::Contract(_) | Ty::Enum(..) => {
                 // an enum assembly set holds a raw word: no range is known of it
-                let raw = matches!(v.ty, Ty::Enum(..)) && self.raw_enums.contains(n);
+                let raw = matches!(v.ty, Ty::Enum(..)) && self.raw_enums.contains(k);
                 if !raw
                     && let Some(b) = v.ty.bounds()
                     && !v.t.contains(' ')
@@ -1565,8 +1569,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         if self.aliases.contains_key(k) {
             return unsupported(span, format!("assembly use of storage pointer `{n}`"));
         }
-        if let Some(v) = self.env.get(n).cloned() {
-            return self.y_from_solidity(cx, span, n, &v);
+        if let Some(v) = self.env.get(k).cloned() {
+            return self.y_from_solidity(cx, span, k, &v);
         }
         let c = self.c;
         if let Some(sv) = c.state.iter().find(|s| s.name == n && s.constant) {
@@ -1622,7 +1626,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     if (f == "offset" || f == "length")
                         && !Self::is_local(cx, v)
-                        && let Some(var) = self.env.get(v).cloned()
+                        && let Some(var) = self.env.get(&self.key(vi)).cloned()
                         && matches!(var.ty, Ty::Opaque | Ty::Arr(..))
                     {
                         // a calldata slice: where it starts is unknown; its length is
@@ -1887,9 +1891,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let k = c.arguments.len();
         let (off, len) = (&c.arguments[k - 3], &c.arguments[k - 2]);
         let path = |e: &yul::Expr<'_>| match &e.kind {
-            yul::ExprKind::Path(p) if p.segments().len() == 1 => {
-                Some(p.segments()[0].as_str().to_string())
-            }
+            yul::ExprKind::Path(p) if p.segments().len() == 1 => Some(p.segments()[0]),
             _ => None,
         };
         let lit32 = |e: &yul::Expr<'_>| matches!(&e.kind, yul::ExprKind::Lit(l) if matches!(&l.kind, LitKind::Number(n) if *n == 32u64));
@@ -1904,10 +1906,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             (None, Some(p)) if lit32(x) => p,
             _ => return None,
         };
-        if path(&ml.arguments[0]).as_deref() != Some(p.as_str()) || Self::is_local(cx, &p) {
+        if path(&ml.arguments[0]).map(|i| i.name) != Some(p.name) || Self::is_local(cx, p.as_str())
+        {
             return None;
         }
-        let v = self.env.get(&p)?;
+        let v = self.env.get(&self.key(&p))?;
         self.creation_code.get(&v.t).cloned()
     }
 
@@ -2473,10 +2476,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let saved_env = self.env.clone();
         let saved_c = std::mem::replace(&mut self.c, c);
-        for ((n, ty), a) in f.params.iter().zip(args) {
+        for ((n, ty), a) in self.keyed_params(f).iter().zip(args) {
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
         }
-        for (n, ty) in &f.rets {
+        for (n, ty) in &self.keyed_rets(f) {
             let z = self.zero_var(ty);
             self.env.insert(n.clone(), z);
         }
@@ -2507,8 +2510,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                             }
                             None => self.zero_var(&ty),
                         };
-                        let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
-                        self.bind(&name, ty, val);
+                        let key = self.var_key(v);
+                        self.bind(&key, ty, val);
                     }
                     StmtKind::Expr(e) => {
                         if reverts(e) {
@@ -2525,7 +2528,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 }
                                 self.eval_multi(e)
                             }
-                            None => Ok(f.rets.iter().map(|(n, _)| self.env[n].clone()).collect()),
+                            None => {
+                                Ok(self.ret_keys(f).iter().map(|n| self.env[n].clone()).collect())
+                            }
                         };
                     }
                     StmtKind::If(..)
@@ -2536,7 +2541,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     _ => return bad("unsupported statement"),
                 }
             }
-            Ok(f.rets.iter().map(|(n, _)| self.env[n].clone()).collect())
+            Ok(self.ret_keys(f).iter().map(|n| self.env[n].clone()).collect())
         })();
         self.depth -= 1;
         self.env = saved_env;
@@ -2583,11 +2588,14 @@ fn reverts<'a>(e: &'a Expr<'a>) -> bool {
 
 /// Write effects of an assembly block: Solidity variables it assigns, `__raw` when it may
 /// sstore; `all` when it may call out (call, delegatecall, create...).
+/// What assembly block `b` may write: the Solidity variables it assigns, by `key` (see
+/// `Vc::roots`), and raw storage, creations and calls out.
 pub(super) fn asm_effects(
     b: &yul::Block<'_>,
     out: &mut BTreeSet<String>,
     all: &mut bool,
     lock: bool,
+    key: &dyn Fn(&Ident) -> String,
 ) {
     fn ex(e: &yul::Expr<'_>, out: &mut BTreeSet<String>, all: &mut bool, lock: bool) {
         if let yul::ExprKind::Call(c) = &e.kind {
@@ -2618,14 +2626,14 @@ pub(super) fn asm_effects(
     for s in b.stmts.iter() {
         use yul::StmtKind as K;
         match &s.kind {
-            K::Block(b) => asm_effects(b, out, all, lock),
+            K::Block(b) => asm_effects(b, out, all, lock, key),
             K::AssignSingle(p, e) => {
-                out.insert(p.segments()[0].as_str().to_string());
+                out.insert(key(&p.segments()[0]));
                 ex(e, out, all, lock);
             }
             K::AssignMulti(ps, e) => {
                 for p in ps.iter() {
-                    out.insert(p.segments()[0].as_str().to_string());
+                    out.insert(key(&p.segments()[0]));
                 }
                 ex(e, out, all, lock);
             }
@@ -2633,21 +2641,21 @@ pub(super) fn asm_effects(
             K::VarDecl(_, Some(e)) => ex(e, out, all, lock),
             K::If(c, b) => {
                 ex(c, out, all, lock);
-                asm_effects(b, out, all, lock);
+                asm_effects(b, out, all, lock, key);
             }
             K::Switch(sw) => {
                 ex(&sw.selector, out, all, lock);
                 for c in sw.cases.iter() {
-                    asm_effects(&c.body, out, all, lock);
+                    asm_effects(&c.body, out, all, lock, key);
                 }
             }
             K::For(f) => {
-                asm_effects(&f.init, out, all, lock);
+                asm_effects(&f.init, out, all, lock, key);
                 ex(&f.cond, out, all, lock);
-                asm_effects(&f.step, out, all, lock);
-                asm_effects(&f.body, out, all, lock);
+                asm_effects(&f.step, out, all, lock, key);
+                asm_effects(&f.body, out, all, lock, key);
             }
-            K::FunctionDef(f) => asm_effects(&f.body, out, all, lock),
+            K::FunctionDef(f) => asm_effects(&f.body, out, all, lock, key),
             _ => {}
         }
     }

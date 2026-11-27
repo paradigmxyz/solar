@@ -33,6 +33,9 @@ type R<T> = Result<T, (Span, String)>;
 
 struct Pass<'p, 'a> {
     prog: &'p Program<'a>,
+    /// An identifier the compiler did not resolve while a variable of its name is declared
+    /// here (HIR mode): which one it names is not known, so the function is refused.
+    unknown: Option<(Span, String)>,
     /// The verified contract's linearization, where struct names resolve.
     scope: Vec<String>,
     /// Memory locals and parameters of a struct or array type.
@@ -79,6 +82,7 @@ pub(crate) fn check<'p, 'a>(
     user_names.extend(c.state.iter().map(|s| s.name.clone()));
     let mut p = Pass {
         prog,
+        unknown: None,
         scope: c.lin.clone(),
         mem: FxHashMap::default(),
         storage: c.state.iter().map(|s| s.name.clone()).collect(),
@@ -131,10 +135,10 @@ pub(crate) fn check<'p, 'a>(
                 let fresh = v.initializer.as_deref().is_none_or(|i| p.fresh(i));
                 p.declare(v, !fresh);
                 if !fresh
-                    && let (Some(n), Some(i)) = (v.name, v.initializer.as_deref())
-                    && p.mem.contains_key(n.as_str())
+                    && let (Some(_), Some(i)) = (v.name, v.initializer.as_deref())
+                    && p.mem.contains_key(&p.dkey(v))
                 {
-                    p.aliased.insert(n.as_str().to_string());
+                    p.aliased.insert(p.dkey(v));
                     p.note_alias(i);
                 }
             }
@@ -151,12 +155,16 @@ pub(crate) fn check<'p, 'a>(
             p.walk(s, *modifier);
         }
     }
+    if let Some(e) = p.unknown.take() {
+        return Err(e);
+    }
     for (v, w, wl, span) in &p.writes {
         let shared = p
             .shares
             .iter()
             .any(|(r, at, sl)| r == v && (at < w || sl.iter().any(|l| wl.contains(l))));
         if p.borrowed.contains(v) || shared {
+            let v = crate::hir::Names::display(v);
             return Err((
                 *span,
                 format!(
@@ -171,6 +179,43 @@ pub(crate) fn check<'p, 'a>(
 }
 
 impl<'p, 'a> Pass<'p, 'a> {
+    /// The key of the variable identifier `i` names (see `Vc::key`): its declaration's for a
+    /// local the compiler resolves, else its name. A name the compiler did not resolve, while
+    /// a local of that name is declared here, refuses the function.
+    fn key(&mut self, i: &solar_parse::interface::Ident) -> String {
+        let n = i.as_str();
+        let Some(names) = &self.prog.names else { return n.to_string() };
+        if let Some(k) = names.resolve(n, i.span) {
+            return k;
+        }
+        let local = |k: &String| k != n && crate::hir::Names::display(k) == n;
+        if self.unknown.is_none() && (self.mem.keys().any(local) || self.storage.iter().any(local))
+        {
+            self.unknown = Some((i.span, format!("cannot tell which variable `{n}` names here")));
+        }
+        n.to_string()
+    }
+
+    /// `key` without recording a name the compiler did not resolve.
+    fn key_ro(&self, i: &solar_parse::interface::Ident) -> String {
+        let n = i.as_str();
+        self.prog.names.as_ref().and_then(|m| m.resolve(n, i.span)).unwrap_or_else(|| n.to_string())
+    }
+
+    /// The key of the variable `v` declares.
+    fn dkey(&self, v: &ast::VariableDefinition<'_>) -> String {
+        match (v.name, &self.prog.names) {
+            (Some(n), Some(_)) => crate::hir::Names::key(n.as_str(), n.span),
+            (Some(n), None) => n.as_str().to_string(),
+            (None, _) => String::new(),
+        }
+    }
+
+    /// The keys of the roots of `e` (see `walk::root`).
+    fn roots(&mut self, e: &'a Expr<'a>) -> Vec<String> {
+        crate::walk::root_idents(e).iter().map(|i| self.key(i)).collect()
+    }
+
     /// Reads statement s and the statements nested in it, in source order, with the loops
     /// around each.
     fn walk(&mut self, s: &'a Stmt<'a>, modifier: bool) {
@@ -198,8 +243,9 @@ impl<'p, 'a> Pass<'p, 'a> {
     }
 
     fn declare(&mut self, v: &'a ast::VariableDefinition<'a>, borrowed: bool) {
-        let Some(n) = v.name.map(|n| n.as_str().to_string()) else { return };
-        self.user_names.insert(n.clone());
+        let Some(shown) = v.name.map(|n| n.as_str().to_string()) else { return };
+        self.user_names.insert(shown);
+        let n = self.dkey(v);
         // A local of a state variable's name is that local wherever it is in scope: the name
         // no longer surely names storage (the analysis is over names, so it never does).
         if v.data_location != Some(ast::DataLocation::Storage) {
@@ -226,7 +272,8 @@ impl<'p, 'a> Pass<'p, 'a> {
     fn chain(&self, e: &'a Expr<'a>) -> Option<(String, Ty)> {
         match &e.peel_parens().kind {
             ExprKind::Ident(i) => {
-                self.mem.get(i.as_str()).map(|t| (i.as_str().to_string(), t.clone()))
+                let k = self.key_ro(i);
+                self.mem.get(&k).map(|t| (k, t.clone()))
             }
             ExprKind::Member(b, m) => {
                 let (r, t) = self.chain(b)?;
@@ -256,7 +303,7 @@ impl<'p, 'a> Pass<'p, 'a> {
     }
 
     fn is_storage(&self, e: &'a Expr<'a>) -> bool {
-        crate::walk::root(e).iter().any(|r| self.storage.contains(r))
+        crate::walk::root_idents(e).iter().any(|i| self.storage.contains(&self.key_ro(i)))
     }
 
     /// Whether a value of a struct or array type is freshly allocated: what a variable it
@@ -328,7 +375,11 @@ impl<'p, 'a> Pass<'p, 'a> {
             self.share(r);
         }
         match &e.peel_parens().kind {
-            ExprKind::Ident(_) | ExprKind::Lit(..) => {}
+            ExprKind::Ident(i) => {
+                // records a name the compiler did not resolve (see `key`)
+                self.key(i);
+            }
+            ExprKind::Lit(..) => {}
             ExprKind::Member(b, _) => self.expr(b, true),
             ExprKind::Index(b, k) => {
                 self.expr(b, true);
@@ -346,10 +397,11 @@ impl<'p, 'a> Pass<'p, 'a> {
                 self.target(l);
                 if op.is_none()
                     && let ExprKind::Ident(i) = &l.peel_parens().kind
-                    && self.mem.contains_key(i.as_str())
+                    && let k = self.key(i)
+                    && self.mem.contains_key(&k)
                     && !self.fresh(r)
                 {
-                    self.borrowed.insert(i.as_str().to_string());
+                    self.borrowed.insert(k);
                     self.note_alias(r);
                 }
                 let copy = self.is_storage(l);
@@ -404,7 +456,7 @@ impl<'p, 'a> Pass<'p, 'a> {
             }
             ExprKind::Ident(_) => {}
             ExprKind::Member(..) | ExprKind::Index(..) => {
-                if let Some(r) = crate::walk::root(l).into_iter().next()
+                if let Some(r) = self.roots(l).into_iter().next()
                     && self.mem.contains_key(&r)
                 {
                     let at = if self.modifier { usize::MAX } else { self.pos };
