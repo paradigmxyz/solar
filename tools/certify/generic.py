@@ -595,13 +595,14 @@ def creation_reach(cdef, lin=None, extra=()):
         and n.get("stateVariable")
         and n.get("value")
     ]
-    return _reach_from(roots, cdef, lin, extra)
+    return callable_reach(lin, extra, roots)
 
 
-def _reach_from(roots, cdef, lin, extra):
-    """The ids of the AST nodes reachable from ROOTS ((node, callable id or None) pairs) through
-    internal calls and modifier invocations, resolved as they run in CDEF (Dispatch over LIN, then
-    the inlined sibling code EXTRA), and whether some call could not be resolved."""
+def callable_reach(lin, extra, roots):
+    """The ids of the AST nodes reachable from ROOTS ([(node, the callable it runs in or None)])
+    through internal calls and modifier invocations, resolved as they run in LIN's most derived
+    contract (Dispatch), else to the inlined sibling code EXTRA; and whether some call or
+    invocation could not be resolved."""
     disp = Dispatch(lin)
     defs = dict(disp.callables)
     for n in (m for f in extra for m in walk(f)):
@@ -664,7 +665,7 @@ def runtime_reach(cdef, lin=None, extra=()):
             or (n.get("kind") == "function" and n.get("visibility") in ("public", "external"))
         )
     ]
-    return _reach_from(roots, cdef, lin, extra)
+    return callable_reach(lin, extra, roots)
 
 
 def creation_only_loops(cdef, lin=None, extra=()):
@@ -837,12 +838,15 @@ def envelope(
     reasons = []
     ctor_ps, ctor_node = None, None
 
-    def block(feature, node, detail):
+    def block(feature, node, detail, creation=False):
+        # CREATION marks a reason about code only creation runs (the constructor, its base
+        # constructor invocations, what only they reach): the runtime tier below needs none of it.
         reasons.append(
             {
                 "feature": feature,
                 "where": line_of(text, node) if node else "",
                 "detail": detail,
+                **({"creation": True} if creation else {}),
             }
         )
 
@@ -889,6 +893,7 @@ def envelope(
                     spec,
                     f"{c.get('name')} passes arguments to the base constructor "
                     f"{(spec.get('baseName') or {}).get('name')}: base constructor arguments are not handled yet",
+                    creation=True,
                 )
         for n in c.get("nodes", []):
             if (
@@ -907,6 +912,7 @@ def envelope(
                             m,
                             f"{c.get('name')}'s constructor passes arguments to the base constructor "
                             f"{(m.get('modifierName') or {}).get('name')}: base constructor arguments are not handled yet",
+                            creation=True,
                         )
                 elif c is not cdef:
                     block(
@@ -914,6 +920,7 @@ def envelope(
                         m,
                         f"the constructor of base {c.get('name')} has the modifier "
                         f"{(m.get('modifierName') or {}).get('name')}: modifiers on base constructors are not handled",
+                        creation=True,
                     )
     # Only the named contract is certified: its siblings (other contracts, interfaces, libraries)
     # are compiled into its bytecode only as the library and free functions it (or a base in its
@@ -954,6 +961,7 @@ def envelope(
     # still blocks them.
     creation_loops = set() if lifecycle else creation_only_loops(cdef, lin, inline_defs)
     ctor_loops = []
+    runtime_nodes, runtime_unresolved = runtime_reach(cdef, lin, inline_defs)
     enums = {}
     for n in walk(ast):
         if n.get("nodeType") == "EnumDefinition":
@@ -1010,6 +1018,7 @@ def envelope(
                     if invariants
                     else ""
                 ),
+                creation=not runtime_unresolved and id(n) not in runtime_nodes,
             )
         elif t == "FunctionDefinition":
             if n.get("stateMutability") == "payable":
@@ -1017,6 +1026,7 @@ def envelope(
                     "value transfer",
                     n,
                     f"{n.get('kind')} {n.get('name') or ''} is payable",
+                    creation=n.get("kind") == "constructor",
                 )
             if (
                 n.get("kind") == "constructor"
@@ -1025,7 +1035,7 @@ def envelope(
             ):
                 ctor_ps, ctor_why = ctor_word_params(n)
                 for why in ctor_why:
-                    block("constructor parameters", n, why)
+                    block("constructor parameters", n, why, creation=True)
                 if not ctor_why:
                     ctor_node = n
             if n.get("kind") in ("receive", "fallback"):
@@ -1225,6 +1235,23 @@ def envelope(
                 "depend on the arguments, and the statement binds one runtime bytecode",
             )
         fns.ctor = {"params": ctor_ps, "loops": bool(ctor_loops)}
+    if (
+        reasons
+        and not natspec
+        and not lifecycle
+        and all(r.get("creation") for r in reasons)
+        and not immutables(ast, contract)
+    ):
+        # The runtime tier (no specification): every reason is about code only creation runs, so
+        # the statement is about the runtime code alone, from any storage (Verify/ShapeGenericRuntime
+        # .lean, SolidCore's dispatcher with no constructor: Generic.Loop.solidCoreRuntime), and the
+        # deployment is outside it, recorded with these reasons. Immutables keep blocking: the
+        # runtime bytes the constructor deploys then depend on it.
+        fns.ctor = None
+        fns.runtime = {
+            "why": [f"{r['feature']} ({r['where']}): {r['detail']}" for r in reasons],
+        }
+        reasons.clear()
     if reasons:
         raise Blocked(reasons)
     return contract, fns, events
@@ -1617,6 +1644,7 @@ class Fns(list):
     ctor = None
     # The loops only creation runs (envelope: creation_only_loops), each {"where", "function"}.
     ctor_loops = ()
+    runtime = None
 
 
 # A constructor parameter bound for every argument word (Verify/Generic/CtorWords.lean,
@@ -1878,7 +1906,34 @@ def lowering_lean(name, contract, fns, events, core_lit, storage_lit, sym=False)
     loops = ctor is not None and ctor.get("loops")
     fuel_def = CTOR_LOOP_FUEL if loops else "4096"
     ctor_shape = "Generic.ctorShapeOfL" if loops else "Generic.ctorShapeOf"
-    if ctor is not None:
+    runtime = getattr(fns, "runtime", None)
+    shape_rhs = "(some (coreLit, true))"
+    if runtime is not None:
+        # The runtime tier: SolidCore's checked core only; no constructor is run or stated.
+        if ctor is not None or str(storage_lit).strip() != "runtime":
+            raise Failed("runtime tier: the probe ran or printed a constructor")
+        if sym:
+            raise Failed("runtime tier: stated for the fixed caller only")
+        storage_defs = ""
+        shape_def = """/-- SolidCore's checked core of the contract. The runtime tier runs no constructor. -/
+def shape? : Option Contract :=
+  match contract? with
+  | .ok c => some c.core
+  | .error _ => none"""
+        shape_rhs = "(some coreLit)"
+        deployed_def = """/-- The checked contract's core is §coreLit§. -/
+theorem core_of {c : TypeCheck.CheckedContract} (hc : contract? = .ok c) : c.core = coreLit := by
+  have h := shape_eq
+  unfold shape? at h
+  rw [hc] at h
+  exact Option.some.inj h"""
+        ctor_import = ""
+        intro_doc = (
+            "§coreLit§ is SolidCore's own evaluation of the checked contract, printed by the driver's probe\n"
+            "and read back; §shape_eq§ proves in the kernel that it is what §contract?§ gives, so the probe\n"
+            "is not trusted. The runtime tier states nothing about the constructor, which is not run."
+        )
+    elif ctor is not None:
         # The probe's storage line for a constructor with word parameters: "ctorArgs WIDTHS WRITES",
         # the parameters' widths and the writes of its body's one normal leaf (ctorShapeOf).
         m = re.fullmatch(
@@ -2071,7 +2126,7 @@ def coreLit : Contract :=
 {table}
 {digest}{shape_def}
 
-kernel_rfl shape_eq shape? (some (coreLit, true)) using {using}
+kernel_rfl shape_eq shape? {shape_rhs} using {using}
 
 set_option maxRecDepth 100000 in
 /-- The kernel's evaluation: the generic check accepts stage0 for every function. -/
@@ -2149,7 +2204,11 @@ def probe_lean(name, contract, fns):
   | some _ => IO.println "PROBE constructor: does not return (reverts or fails) with no arguments"
   | none => IO.println "PROBE constructor: undefined with no arguments\""""
     probe_fuel = "4096"
-    if getattr(fns, "ctor", None):
+    if getattr(fns, "runtime", None):
+        # The runtime tier: nothing about the constructor is evaluated or stated.
+        ctor_run = """  IO.println "PROBE runtime: the constructor is not run (runtime tier: deployment outside the statement)"
+  IO.println "PROBE storage: runtime\""""
+    elif getattr(fns, "ctor", None):
         loops = fns.ctor.get("loops")
         probe_fuel = CTOR_LOOP_FUEL if loops else "4096"
         erase = "Generic.Loop.eraseLoopCall" if loops else "Generic.eraseStmt"
@@ -2518,6 +2577,14 @@ def decide_route(res, fns, reasons, witness, probe_dir, contract):
             None,
             [],
             "caller route: the fixed caller 0x2000 (constructor arguments are stated on the fixed caller)",
+        )
+    if getattr(fns, "runtime", None):
+        return (
+            "0x2000",
+            None,
+            [],
+            "caller route: the fixed caller 0x2000 (runtime tier: SolidCore's runtime dispatcher, "
+            "Generic.Loop.solidCoreRuntime, runs calls from it; deployment outside the statement)",
         )
     if caller != "any":
         return (
@@ -4302,6 +4369,31 @@ def shape_json(
             "contract": contract,
         },
     }
+    runtime = getattr(fns, "runtime", None)
+    if runtime is not None:
+        # The runtime tier (Verify/ShapeGenericRuntime.lean): SolidCore's dispatcher on the runtime
+        # code alone (Generic.Loop.solidCoreRuntime), every call of a function of the ABI from any
+        # storage, at any value; the constructor is not run and the deployment is outside it.
+        if ctor is not None or spec_witness is not None or any_gas is not None:
+            raise Failed("runtime tier: stated on the compiled tier with the fixed caller only")
+        shape["valid"] = f"SolidCore.Refinement.Shapes.runtimeValid ({ns}.fns)"
+        shape["source_sem"] = "SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
+        shape["spec_modules"].append("Verify.ShapeGenericRuntime")
+        shape["generic"]["runtime"] = True
+        del shape["generic"]["storage"]
+        shape["runtime"] = {"why": list(runtime["why"])}
+        shape["excluded"][0] = (
+            "deployment: the init code and the constructor are not covered (runtime tier): the statement "
+            "is about the runtime bytecode from any storage, against SolidCore's dispatcher on the "
+            "runtime code alone (Generic.Loop.solidCoreRuntime), with no constructor run; it says "
+            "nothing about what the constructor writes. Creation is outside it because: "
+            + "; ".join(runtime["why"])
+        )
+        shape["excluded"][-1] = (
+            f"valid calls: {sigs} ABI-encoded on any argument words, any value below 2^256 (no "
+            "function is payable: the value reverts on both sides), from any storage; other call data "
+            "is outside the statement"
+        )
     if ctor is not None:
         shape["ctor_args"] = [
             {"var": v, "lt": f"2 ^ {p['width']}"} for v, p in zip(args, ctor["params"])
