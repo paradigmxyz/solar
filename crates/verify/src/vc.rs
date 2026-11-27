@@ -4945,8 +4945,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if let Some(idx) = n.strip_prefix("__q").and_then(|i| i.parse::<usize>().ok()) {
                     return Ok(vec![self.quant(e, idx, argv[0])?]);
                 }
-                if let Some(k) = self.prog.struct_key(&self.c.lin, n)
-                    && let Some(fields) = self.prog.struct_fields(&k).cloned()
+                let hk = self.prog.hir_struct(id.span);
+                if let Some(k) = match hk {
+                    Some(k) => k,
+                    None => self.prog.struct_key(&self.c.lin, n),
+                } && let Some(fields) = self.prog.struct_fields(&k).cloned()
                 {
                     return Ok(vec![self.mk_struct(&k, &fields, args, e.span)?]);
                 }
@@ -5136,10 +5139,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                             let mut out = vec![];
                             let n_tys = tys.len();
                             for te in tys {
+                                let hs = self.prog.hir_struct(te.span);
                                 let ty = match &te.kind {
                                     ExprKind::Type(t) => self.ty_of_decl(t),
+                                    ExprKind::Ident(_) if matches!(hs, Some(Some(_))) => {
+                                        Ty::Struct(hs.flatten().unwrap())
+                                    }
                                     ExprKind::Ident(i)
-                                        if self.prog.struct_fields(i.as_str()).is_some() =>
+                                        if hs.is_none()
+                                            && !self.prog.hir_qualified.contains(i.as_str())
+                                            && self.prog.struct_fields(i.as_str()).is_some() =>
                                     {
                                         Ty::Struct(i.as_str().into())
                                     }
@@ -8030,6 +8039,22 @@ fn enum_index(p: &Program<'_>, e: &str, m: &str) -> Option<usize> {
 
 pub(crate) fn ty_of<'a>(p: &Program<'a>, scope: &[String], t: &'a ast::Type<'a>) -> Ty {
     use ast::{ElementaryType as E, TypeKind as K};
+    // A struct the compiler resolves the name to (see `crate::hir`); another kind of type
+    // keeps its bare name below, and a name only the compiler can tell apart is refused
+    // without its answer.
+    let hir = match &t.kind {
+        K::Custom(_) => p.hir_struct(t.span),
+        _ => None,
+    };
+    if let Some(Some(k)) = &hir {
+        return Ty::Struct(k.clone());
+    }
+    if let K::Custom(path) = &t.kind
+        && p.hir_qualified.contains(path.last().as_str())
+        && hir.is_none()
+    {
+        return Ty::Opaque;
+    }
     match &t.kind {
         K::Elementary(e) => match e {
             E::Bool => Ty::Bool,
@@ -8051,7 +8076,7 @@ pub(crate) fn ty_of<'a>(p: &Program<'a>, scope: &[String], t: &'a ast::Type<'a>)
             let rets = f.returns().iter().map(|v| ty_of(p, scope, &v.ty)).collect();
             Ty::Fn(Box::new((params, rets)))
         }
-        K::Custom(path) if p.qualified_structs.contains(path.last().as_str()) => {
+        K::Custom(path) if p.qualified_structs.contains(path.last().as_str()) && hir.is_none() => {
             let n = path.last().as_str();
             let segs = path.segments();
             let key = if segs.len() >= 2 {

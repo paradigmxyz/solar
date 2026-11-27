@@ -273,7 +273,7 @@ fn run_parallel(cli: &Cli) -> ! {
         let loader = cli.loader(&sess, &arena);
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
-            let program = prog::build(&sess, &arena, &loaded.units);
+            let program = prog::build(&sess, &arena, &loaded.units, None);
             for (sp, msg) in &program.errors {
                 report(&sess, msg, *sp, &[]);
                 fe_errors += 1;
@@ -450,12 +450,16 @@ fn run() {
         let loader = cli.loader(&sess, &arena);
         for (path, mutant) in cli.inputs() {
             let loaded = loader.load(path, mutant)?;
-            let mut program = prog::build(&sess, &arena, &loaded.units);
-            if cli.instrument.is_none() && cli.emit_lean_spec.is_none() && hir_enabled() {
-                program.names = hir::resolve(&sess, &loaded.files, &cli.imports, &program);
-                if std::env::var_os("SOLAR_VERIFY_HIR_TRACE").is_some() {
-                    eprintln!("hir: names {}", if program.names.is_some() { "read" } else { "unavailable" });
-                }
+            let names = (cli.instrument.is_none() && cli.emit_lean_spec.is_none() && hir_enabled())
+                .then(|| hir::read(&sess, &loaded.files, &cli.imports))
+                .flatten();
+            if std::env::var_os("SOLAR_VERIFY_HIR_TRACE").is_some() {
+                eprintln!("hir: names {}", if names.is_some() { "read" } else { "unavailable" });
+            }
+            let mut program = prog::build(&sess, &arena, &loaded.units, names.as_ref());
+            if let Some(mut names) = names {
+                names.attach(&program);
+                program.names = Some(names);
             }
             if let Some(out) = &cli.instrument {
                 instrument(&sess, &program, &loaded.file, out);
@@ -760,7 +764,7 @@ fn spec_check(cli: &Cli) -> ! {
         let loader = cli.loader(&sess, &arena);
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
-            let program = prog::build(&sess, &arena, &loaded.units);
+            let program = prog::build(&sess, &arena, &loaded.units, None);
             for (sp, msg) in &program.errors {
                 report(&sess, msg, *sp, &[]);
             }
