@@ -15,9 +15,9 @@ evaluation of the checker re-derives every claim, so a wrong inference only fail
 import re
 
 # The two-word stack operations of the checker's fragment (`Assemble.stackNeed`). SDIV, SMOD,
-# SIGNEXTEND, SAR and EXP run there with EthLib's own rules, which compute SolarTV's words
-# (`AssembleSigned.sdiv_agree`, `smod_agree`, `signextend_agree`, `sar_agree`, `exp_agree`);
-# EXP's price (at most 1610, `exp_cost_le`) is within the 22100 the checker budgets per item.
+# SIGNEXTEND and SAR run there with EthLib's own rules, which compute EvmRules' words
+# (`AssembleSigned.sdiv_agree`, `smod_agree`, `signextend_agree`, `sar_agree`). EXP is outside
+# it (its rule is not a 5-gas two-operand rule; see AssembleSigned's NOTE).
 STACK2 = {
     "add",
     "mul",
@@ -27,7 +27,6 @@ STACK2 = {
     "mod",
     "smod",
     "signextend",
-    "exp",
     "lt",
     "gt",
     "slt",
