@@ -4875,5 +4875,44 @@ class LoopVerdict(unittest.TestCase):
         self.assertEqual(e.exception.status, "COMPILED")
 
 
+class InlineAssemblyRefusal(unittest.TestCase):
+    """An inline assembly block stays refused (SolidCore has no Yul), and the refusal names what
+    the block runs: the builtins it calls, its control statements and the Solidity names it
+    reaches, as the solc AST gives them."""
+
+    def block(self, statements, refs=()):
+        return {
+            "nodeType": "InlineAssembly",
+            "AST": {"nodeType": "YulBlock", "statements": statements},
+            "externalReferences": [{"declaration": 1, "src": s} for s in refs],
+        }
+
+    @staticmethod
+    def call(name, *args, src="0:1:0"):
+        return {
+            "nodeType": "YulFunctionCall",
+            "functionName": {"nodeType": "YulIdentifier", "name": name, "src": src},
+            "arguments": list(args),
+        }
+
+    def test_names_builtins_and_slots(self):
+        k = {"nodeType": "YulIdentifier", "name": "p.slot", "src": "5:6:0"}
+        n = self.block(
+            [{"nodeType": "YulExpressionStatement", "expression": self.call("sstore", k, self.call("sload", k))}],
+            refs=["5:6:0"],
+        )
+        self.assertEqual(generic.yul_detail(n), " (Yul: calls sstore, sload; Solidity names p.slot)")
+
+    def test_own_functions_are_not_builtins(self):
+        f = {"nodeType": "YulFunctionDefinition", "name": "double", "body": {"nodeType": "YulBlock",
+             "statements": [{"nodeType": "YulExpressionStatement", "expression": self.call("add")}]}}
+        n = self.block([f, {"nodeType": "YulExpressionStatement", "expression": self.call("double")}])
+        self.assertEqual(generic.yul_detail(n), " (Yul: calls add; statements function)")
+
+    def test_the_envelope_still_refuses(self):
+        n = self.block([{"nodeType": "YulExpressionStatement", "expression": self.call("sstore")}])
+        self.assertTrue(generic.yul_detail(n))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

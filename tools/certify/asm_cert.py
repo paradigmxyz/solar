@@ -14,12 +14,20 @@ evaluation of the checker re-derives every claim, so a wrong inference only fail
 
 import re
 
+# The two-word stack operations of the checker's fragment (`Assemble.stackNeed`). SDIV, SMOD,
+# SIGNEXTEND, SAR and EXP run there with EthLib's own rules, which compute SolarTV's words
+# (`AssembleSigned.sdiv_agree`, `smod_agree`, `signextend_agree`, `sar_agree`, `exp_agree`);
+# EXP's price (at most 1610, `exp_cost_le`) is within the 22100 the checker budgets per item.
 STACK2 = {
     "add",
     "mul",
     "sub",
     "div",
+    "sdiv",
     "mod",
+    "smod",
+    "signextend",
+    "exp",
     "lt",
     "gt",
     "slt",
@@ -31,6 +39,7 @@ STACK2 = {
     "byte",
     "shl",
     "shr",
+    "sar",
 }
 
 
@@ -59,7 +68,7 @@ def num(s):
 def parse_instr(s):
     """One instruction as a tuple: ('push', v), ('dup', i), ('swap', i), ('stack', name),
     ('store',), ('load',), ('mem', name), ('effect', name, arity), ('log', n, arity),
-    ('jump', t), ('jumpi', t), ('pushLabel', t), ('jumpDyn',), ('stop',), ('ret',),
+    ('jump', t), ('jumpi', t), ('pushLabel', t), ('jumpDyn',), ('jumpiDyn',), ('stop',), ('ret',),
     ('revert',), ('other', s)."""
     s = " ".join(s.split())
     m = re.fullmatch(r"\.op \(\.stack \(\.push (\S+)\)\)", s)
@@ -86,7 +95,7 @@ def parse_instr(s):
     m = re.fullmatch(r"\.(jump|jumpi|pushLabel) (\d+)", s)
     if m:
         return (m.group(1), int(m.group(2)))
-    m = re.fullmatch(r"\.(jumpDyn|stop|ret|revert)", s)
+    m = re.fullmatch(r"\.(jumpDyn|jumpiDyn|stop|ret|revert)", s)
     if m:
         return (m.group(1),)
     return ("other", s)
@@ -338,6 +347,11 @@ def run_block(blocks, turned, rets, b, h, ty, dyn=False, bail=None):
         elif tag == "jumpDyn":
             edges += [(t, h - 1, ty[1:]) for t in rets]
             return edges, items, top
+        elif tag == "jumpiDyn":
+            # JUMPI to the return label on top when the word below it is not zero
+            # (AssembleLoop.blockStepL): to every return label, as jumpDyn, and on otherwise.
+            edges += [(t, h - 2, ty[2:]) for t in rets]
+            h, known, ty = h - 2, [], ty[2:]
         elif tag in ("ret", "revert"):
             if not dyn and not two(known) and bail is not None:
                 bail.append(b)
@@ -581,6 +595,7 @@ def outside(program_text, dyn=False):
                     "jumpi",
                     "pushLabel",
                     "jumpDyn",
+                    "jumpiDyn",
                     "stop",
                     "ret",
                     "revert",
@@ -629,6 +644,12 @@ def infer_frames(program_text, code, heads, entry):
     program leaves that shape. As infer, nothing here is trusted: the kernel's evaluation of
     checkF re-derives every claim."""
     blocks = parse_program(program_text)
+    for b, instrs in enumerate(blocks):
+        if any(x[0] == "jumpiDyn" for x in instrs):
+            raise SystemExit(
+                f"error: block {b} jumps to a label on the stack under a condition (jumpiDyn): the "
+                "checker with frames (AssembleRec.checkF) has no conditional dynamic jump"
+            )
     n = len(blocks)
     turned, offsets, labelled = layout(blocks, code)
     rets = []
