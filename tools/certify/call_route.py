@@ -300,7 +300,8 @@ def shape(name, contract, p, export_ns):
             "of EthLib's Fusaka precompile set, 0x01-0x11 and 0x100 (Generic.CValid)",
             "environments in which, in a successful valid run, a frame of the code at a STATICCALL byte "
             "whose run goes on to the run's final frame (reached from the start or not) targets an "
-            "address of SolidCore's precompile set 0x01-0x0a other than ECRECOVER priced (CallEnvOk); "
+            "address of SolidCore's precompile set 0x01-0x0a other than ECRECOVER at address 1 with no "
+            "delegation there and at least 3000 gas passed on (CallEnvOk); "
             "CallEnvOk asks nothing of the code at a target outside 0x01-0x0a, which may be empty or a "
             "delegation; for ECRECOVER (address 1) it asks that the code there, if any, is no delegation",
         ],
