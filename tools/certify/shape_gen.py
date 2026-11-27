@@ -79,6 +79,30 @@ def last_stage(stages_text):
         r"theorem (\w+_mir_to_evmir) \(o : Oracle\) : Stage \(mirSem o\) \(evmirSem o\) (\w+) (\w+) anyCall",
         stages_text,
     )
+    if ns and comp and not st:
+        # Cut-point stages (certify.py's write_cut_points): the composition relates the programs
+        # whatever their loops' iterations, and Runs/Ends.lean, when certify.py found the final EVM
+        # IR's fuel fixed, proves that it ends within that fuel on every call.
+        within = re.search(
+            r"theorem (\w+)_ends_within \(o : Oracle\) : ∀ call, anyCall call →\n"
+            r"\s+\(EVM\.Program\.run o (\w+) call (\d+)\)\.isSome = true :=",
+            stages_text,
+        )
+        if within is None:
+            fail(
+                "Stages.lean: cut-point stages and no fixed fuel for the final EVM IR "
+                "(certify.py's Runs/Ends.lean)"
+            )
+        if not (within.group(1) == within.group(2) == comp.group(3)):  # ty: ignore[unresolved-attribute]
+            fail("Stages.lean: the fixed fuel is not of the composition's target")
+        return {
+            "ns": ns.group(1),  # ty: ignore[unresolved-attribute]
+            "last": comp.group(3),  # ty: ignore[unresolved-attribute]
+            "fuel": int(within.group(3)),
+            "ends_within": f"{within.group(1)}_ends_within",
+            "compose": comp.group(1),  # ty: ignore[unresolved-attribute]
+            "first": comp.group(2),  # ty: ignore[unresolved-attribute]
+        }
     if not (ns and st and comp):
         fail("Stages.lean: no EVM IR stage chain to the final EVM IR")
     _, prev, last, fuel0, fuel, prev_ends, last_run = st[-1]
@@ -95,6 +119,22 @@ def last_stage(stages_text):
         "compose": comp.group(1),  # ty: ignore[unresolved-attribute]
         "first": comp.group(2),  # ty: ignore[unresolved-attribute]
     }
+
+
+def ends_term(stages, X, o, indent, call="call"):
+    """The term of `(EVM.Program.run O LAST CALL N).isSome = true`: the final EVM IR ends within
+    the last stage's fuel, from the plain chain's last two runs (ends_of_runs) or, for cut-point
+    stages, from Stages.lean's fixed fuel (`LAST_ends_within`)."""
+    M = stages["ns"]
+    if "ends_within" in stages:
+        return f"{M}.{stages['ends_within']} {o} {call} trivial"
+    return (
+        "SolarTV.Milestone.W1.ends_of_runs (A := EVM.Program.layer) (B := EVM.Program.layer)\n"
+        f"{indent}(o := {o}) (p := {X}.{stages['prev']}) (q := {X}.{stages['last']}) "
+        f"(n := {stages['fuel0']}) (m := {stages['fuel']})\n"
+        f"{indent}({M}.{stages['prev_ends']} {o}) (fun call _ => {M}.{stages['last_run']} {o} call) "
+        f"{call} trivial"
+    )
 
 
 def any_caller_lean(name, contract, g, shape, stages, bound, K, export=None):
@@ -172,9 +212,7 @@ theorem published_any : ∀ ctx : SolidCore.Verify.Generic.Context, ctx.Ok →
       (EVM.Program.run o (AssembleCtxGas.guard {C}.F (AssembleCtx.norm {last})) call {N}).isSome = true :=
     fun o call _ => by
       rw [guard_eq]
-      exact SolarTV.Milestone.W1.ends_of_runs (A := EVM.Program.layer) (B := EVM.Program.layer)
-        (o := o) (p := {X}.{stages["prev"]}) (q := {last}) (n := {stages["fuel0"]}) (m := {N})
-        ({M}.{stages["prev_ends"]} o) (fun call _ => {M}.{stages["last_run"]} o call) call trivial
+      exact {ends_term(stages, X, "o", "        ")}
   have guard_run : ∀ o call, SolidCore.Verify.AnyCaller.scope ({g["storage"]}) ({g["fns"]}) call →
       EVM.Program.run o (AssembleCtx.norm {last}) call {N} =
         EVM.Program.run o (AssembleCtxGas.guard {C}.F (AssembleCtx.norm {last})) call {N} :=
@@ -810,9 +848,7 @@ theorem check_ok : {L}.checkL {last} code cert maxs = true :=
 
 /-- The final EVM IR ends within {N} blocks on every call, under the bytecode's oracle. -/
 theorem ends (call : Call) : (EVM.Program.run {S}.oracle {last} call {N}).isSome = true :=
-  SolarTV.Milestone.W1.ends_of_runs (A := EVM.Program.layer) (B := EVM.Program.layer)
-    (o := {S}.oracle) (p := {X}.{stages["prev"]}) (q := {last}) (n := {stages["fuel0"]}) (m := {N})
-    ({M}.{stages["prev_ends"]} {S}.oracle) (fun call _ => {M}.{stages["last_run"]} {S}.oracle call) call trivial
+  {ends_term(stages, X, S + ".oracle", "    ")}
 
 /-- The bytecode with byte `i` replaced by `b`. -/
 def mutant (i b : Nat) : ByteArray := ⟨(({X}.bytecode.set i b).map UInt8.ofNat).toArray⟩
