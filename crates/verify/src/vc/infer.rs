@@ -42,6 +42,9 @@ const MAX_CANDIDATES: usize = 400;
 /// The most literal constants mined from a loop.
 const MAX_CONSTANTS: usize = 8;
 
+/// The most iterations of a loop that runs a modifier's `_` (see `Vc::exec_loop_unrolled`).
+const MAX_UNROLL: usize = 64;
+
 /// How a candidate is evaluated in a state.
 #[derive(Clone)]
 pub(crate) enum Shape<'p, 'a> {
@@ -136,7 +139,7 @@ pub(super) struct Snapshot<'p, 'a> {
     checks: usize,
     inferred: usize,
     loop_recs: usize,
-    ph: Vec<(&'p crate::prog::Func<'a>, usize, Env)>,
+    ph: Vec<super::Ph<'p, 'a>>,
 }
 
 impl<'p, 'a> Vc<'p, 'a> {
@@ -164,7 +167,14 @@ impl<'p, 'a> Vc<'p, 'a> {
             placeholder |= matches!(x.kind, StmtKind::Placeholder);
         });
         if placeholder {
-            return Err((s.span, "modifier placeholder `_` inside a loop is not supported".into()));
+            if !decs.is_empty() {
+                return Err((
+                    s.span,
+                    "modifier placeholder `_` inside a loop with a decreases clause is not supported"
+                        .into(),
+                ));
+            }
+            return self.exec_loop_unrolled(s, cond, next, body, false, &invs);
         }
         let targets = self.loop_targets(cond, body, next);
         // NOTE: a call in the body that writes a memory array passed to it havocs that array at
@@ -355,6 +365,130 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.guard = g_head;
         self.env = env_head;
         self.assume(&format!("(not {c})"));
+        let mut exits = ctx.breaks;
+        exits.push((self.guard.clone(), self.env.clone()));
+        let (g, e) = self.merge(exits);
+        self.guard = g;
+        self.env = e;
+        Ok(())
+    }
+
+    /// Execute a loop whose body runs a modifier's `_` by unrolling it. The function body's
+    /// writes to its own locals and returns are out of reach of a cut at the loop's head, so
+    /// each iteration runs on the state the one before left, exactly: no head is havocked and
+    /// nothing is inferred. Unrolling stops once the solver proves that no path enters another
+    /// iteration (an unknown answer counts as one that does); a loop that may run more than
+    /// `MAX_UNROLL` times is refused. Hand-written invariants must hold at every head reached.
+    /// With `do_while`, the body runs once before the condition is first tested.
+    pub(super) fn exec_loop_unrolled(
+        &mut self,
+        s: &'a Stmt<'a>,
+        cond: Option<&'a Expr<'a>>,
+        next: Option<&'a Expr<'a>>,
+        body: &'a Stmt<'a>,
+        do_while: bool,
+        invs: &[&'p Spec<'a>],
+    ) -> R<()> {
+        let p0 = self.ptr_state();
+        let mut exits = vec![];
+        for k in 0..=MAX_UNROLL {
+            for inv in invs {
+                let v = self.eval_spec(inv.expr)?;
+                self.check(
+                    &v.t,
+                    "loop invariant not satisfied at the loop's head",
+                    inv.span,
+                    Some(inv),
+                );
+            }
+            if !(do_while && k == 0) {
+                let c = match cond {
+                    Some(c) => self.eval(c)?.t,
+                    None => "true".into(),
+                };
+                // exit here: the condition is false
+                let g0 = self.guard.clone();
+                self.assume(&format!("(not {c})"));
+                exits.push((std::mem::replace(&mut self.guard, g0), self.env.clone()));
+                self.assume(&c);
+            }
+            if self.guard == "false" || self.valid("false") {
+                break;
+            }
+            if k == MAX_UNROLL {
+                return Err((
+                    s.span,
+                    format!(
+                        "modifier placeholder `_` inside a loop that may run more than {MAX_UNROLL} times is not supported"
+                    ),
+                ));
+            }
+            self.loops.push(LoopCtx {
+                breaks: vec![],
+                conts: vec![],
+                depth: self.decl_scopes.len(),
+            });
+            let r = self.exec_stmt(body);
+            let ctx = self.loops.pop().unwrap();
+            r?;
+            // Storage pointers are not merged across iterations: each must end where it began.
+            if !Self::same_ptrs(&p0, &self.ptr_state()) {
+                return Err((
+                    s.span,
+                    "storage pointer pointed elsewhere inside a loop is not supported".into(),
+                ));
+            }
+            exits.extend(ctx.breaks);
+            let mut st = ctx.conts;
+            st.push((self.guard.clone(), self.env.clone()));
+            let (g, e) = self.merge(st);
+            self.guard = g;
+            self.env = e;
+            if let Some(n) = next {
+                self.eval(n)?;
+            }
+        }
+        let (g, e) = self.merge(exits);
+        self.guard = g;
+        self.env = e;
+        Ok(())
+    }
+
+    /// Execute `do body while (cond);`: the first iteration runs before the condition is
+    /// tested, and the rest are the loop `while (cond) body`, cut at its head like any other
+    /// (a `continue` in the first iteration goes on to that head, a `break` past the loop).
+    /// A body that runs a modifier's `_` is unrolled instead (see `exec_loop_unrolled`).
+    pub(super) fn exec_do_while(
+        &mut self,
+        s: &'a Stmt<'a>,
+        body: &'a Stmt<'a>,
+        cond: &'a Expr<'a>,
+    ) -> R<()> {
+        let mut placeholder = false;
+        crate::walk::all_stmts(body, &mut |x| {
+            placeholder |= matches!(x.kind, StmtKind::Placeholder);
+        });
+        if placeholder {
+            if !self.stmt_specs(s, "decreases").is_empty() {
+                return Err((
+                    s.span,
+                    "modifier placeholder `_` inside a loop with a decreases clause is not supported"
+                        .into(),
+                ));
+            }
+            let invs = self.stmt_specs(s, "invariant");
+            return self.exec_loop_unrolled(s, Some(cond), None, body, true, &invs);
+        }
+        self.loops.push(LoopCtx { breaks: vec![], conts: vec![], depth: self.decl_scopes.len() });
+        let r = self.exec_stmt(body);
+        let ctx = self.loops.pop().unwrap();
+        r?;
+        let mut st = ctx.conts;
+        st.push((self.guard.clone(), self.env.clone()));
+        let (g, e) = self.merge(st);
+        self.guard = g;
+        self.env = e;
+        self.exec_loop(s, Some(cond), None, body)?;
         let mut exits = ctx.breaks;
         exits.push((self.guard.clone(), self.env.clone()));
         let (g, e) = self.merge(exits);

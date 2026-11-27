@@ -1662,3 +1662,23 @@ fn gap_returndata() {
 fn gap_mcopy() {
     check("tests/cases/gap_mcopy.sol")
 }
+
+#[test]
+fn modifier_loops() {
+    check("tests/cases/modifier_loops.sol")
+}
+
+#[test]
+fn do_while() {
+    check("tests/cases/do_while.sol")
+}
+
+#[test]
+fn base_qualified_call() {
+    check("tests/cases/base_qualified_call.sol")
+}
+
+#[test]
+fn this_call_specs() {
+    check("tests/cases/this_call_specs.sol")
+}

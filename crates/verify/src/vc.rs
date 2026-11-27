@@ -71,6 +71,22 @@ struct Frame {
     exits: Vec<(String, Env)>,
 }
 
+/// A modifier running around a function body (see `Vc::exec_fn_body_inner`), for its `_`.
+#[derive(Clone)]
+struct Ph<'p, 'a> {
+    f: &'p Func<'a>,
+    /// The modifier (or the body, past the last) that `_` runs.
+    next: usize,
+    /// The function's locals (its parameters and returns) as the modifier received them: each
+    /// `_` runs the body from these.
+    entry: Env,
+    /// The function's locals as the last `_` left them: its returns hold what that run
+    /// returned, and the modifier's end gives them back.
+    cur: Env,
+    /// How many times `_` has run.
+    runs: usize,
+}
+
 #[derive(Clone)]
 struct LoopCtx {
     breaks: Vec<(String, Env)>,
@@ -150,7 +166,7 @@ pub(crate) struct Vc<'p, 'a> {
     old: Option<Env>,
     frames: Vec<Frame>,
     loops: Vec<LoopCtx>,
-    ph: Vec<(&'p Func<'a>, usize, Env)>,
+    ph: Vec<Ph<'p, 'a>>,
     unchecked: bool,
     spec: bool,
     bound: Vec<String>,
@@ -1018,17 +1034,24 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok(())
     }
 
-    fn iface_env(&mut self, f: &'p Func<'a>, args: &[Val], rets: &[Val]) -> (Env, Vec<String>) {
+    fn iface_env(
+        &mut self,
+        f: &'p Func<'a>,
+        args: &[Val],
+        rets: &[Val],
+        value: &str,
+    ) -> (Env, Vec<String>) {
         let saved = std::mem::take(&mut self.env);
         for k in ["this", "block.timestamp"] {
             if let Some(v) = saved.get(k) {
                 self.env.insert(k.to_string(), v.clone());
             }
         }
-        // in the callee, msg.sender is the calling contract
+        // in the callee, msg.sender is the calling contract and msg.value what the call sends
         if let Some(v) = saved.get("this") {
             self.env.insert("msg.sender".to_string(), v.clone());
         }
+        self.env.insert("msg.value".to_string(), Self::val(Ty::Uint(256), value));
         for ((n, ty), a) in f.params.iter().zip(args) {
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
         }
@@ -1038,8 +1061,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         let r = std::mem::replace(&mut self.rets, f.rets.iter().map(|(n, _)| n.clone()).collect());
         (saved, r)
     }
-    fn iface_requires(&mut self, f: &'p Func<'a>, args: &[Val], span: Span) -> R<()> {
-        let (saved, rets) = self.iface_env(f, args, &[]);
+    fn iface_requires(&mut self, f: &'p Func<'a>, args: &[Val], value: &str, span: Span) -> R<()> {
+        let (saved, rets) = self.iface_env(f, args, &[], value);
         let r = (|| -> R<()> {
             for rq in &f.requires {
                 let v = self.eval_spec(rq.expr).map_err(|(s, m)| (s, format!("interface specs may mention only the call's parameters and returns: {m}")))?;
@@ -1057,8 +1080,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         r
     }
     /// An interface function's succeeds-if conditions at this call, as one term.
-    fn iface_succeeds(&mut self, f: &'p Func<'a>, args: &[Val]) -> R<String> {
-        let (saved, rets) = self.iface_env(f, args, &[]);
+    fn iface_succeeds(&mut self, f: &'p Func<'a>, args: &[Val], value: &str) -> R<String> {
+        let (saved, rets) = self.iface_env(f, args, &[], value);
         let r = (|| -> R<String> {
             let mut ps = vec![];
             for sp in &f.succeeds {
@@ -1070,8 +1093,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.rets = rets;
         r
     }
-    fn iface_ensures(&mut self, f: &'p Func<'a>, args: &[Val], out: &[Val], _span: Span) -> R<()> {
-        let (saved, rets) = self.iface_env(f, args, out);
+    fn iface_ensures(
+        &mut self,
+        f: &'p Func<'a>,
+        args: &[Val],
+        out: &[Val],
+        value: &str,
+        _span: Span,
+    ) -> R<()> {
+        let (saved, rets) = self.iface_env(f, args, out, value);
         let r = (|| -> R<()> {
             for en in &f.ensures {
                 let v = self.eval_spec(en.expr).map_err(|(s, m)| (s, format!("interface specs may mention only the call's parameters and returns: {m}")))?;
@@ -2136,7 +2166,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.shadow(&n);
                 self.env.insert(n, v);
             }
-            self.ph.push((f, mi + 1, fn_locals));
+            self.ph.push(Ph { f, next: mi + 1, entry: fn_locals.clone(), cur: fn_locals, runs: 0 });
             if let Some(b) = &mdef.body {
                 // The modifier's names may shadow the function's or state; its body (and the
                 // function's under `_`) counts no name as calldata.
@@ -2152,7 +2182,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.frame_names = saved_names;
                 r?;
             }
-            let (_, _, fn_locals) = self.ph.pop().unwrap();
+            let fn_locals = self.ph.pop().unwrap().cur;
             self.split_locals();
             self.restore_locals(fn_locals);
             return Ok(());
@@ -2648,6 +2678,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // The blocks the return leaves end: their names stand for what they did before,
                 // and then the return variables take the values returned.
                 let mut env = self.unwound(0);
+                // In a modifier's own body (never under its `_`): the call returns what the last
+                // `_` returned, so the function's locals come back in place of the modifier's,
+                // as at the modifier's end (`exec_fn_body_inner`).
+                if self.cur.last().is_some_and(String::is_empty)
+                    && let Some(ph) = self.ph.last()
+                {
+                    let fn_locals = ph.cur.clone();
+                    let saved = std::mem::replace(&mut self.env, env);
+                    self.split_locals();
+                    self.restore_locals(fn_locals);
+                    env = std::mem::replace(&mut self.env, saved);
+                }
                 for ((n, ty), v) in rets.iter().zip(vals) {
                     let v = Self::coerce(ty, v);
                     env.insert(n.clone(), Var { ty: ty.clone(), t: v.t, len: v.len });
@@ -2686,10 +2728,30 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.guard = "false".into();
             }
             StmtKind::Placeholder => {
-                let (f, i, fn_locals) =
+                let Ph { f, next: i, entry, runs, .. } =
                     self.ph.pop().ok_or((s.span, "placeholder outside modifier".to_string()))?;
+                // Each `_` runs the body as a call of its own, as the compiler (and solc's
+                // via-IR) lowers it: the parameters as the modifier received them and the
+                // returns at their values on entry, never what an earlier `_` left in them.
+                // A memory parameter is a reference, though: what an earlier run wrote through
+                // it stays, and a body that may write one is refused when it runs again.
+                let written = |(p, (n, ty)): &(&ast::VariableDefinition<'_>, &(String, Ty))| {
+                    Self::mem_ref_param(p, ty)
+                        && f.item.body.as_ref().is_some_and(|b| self.name_written(b, n))
+                };
+                if runs > 0
+                    && let Some((_, (n, _))) =
+                        f.item.header.parameters.iter().zip(&f.params).find(written)
+                {
+                    return Err((
+                        s.span,
+                        format!(
+                            "`_` runs the function body again, and the body may write its memory parameter `{n}`: not supported"
+                        ),
+                    ));
+                }
                 let mod_locals = self.split_locals();
-                self.restore_locals(fn_locals);
+                self.restore_locals(entry.clone());
                 self.frames.push(Frame { rets: f.rets.clone(), exits: vec![] });
                 // The function's body runs with its own calldata parameters.
                 let saved_cd = std::mem::replace(&mut self.cd_params, Self::frame_of(f.item).0);
@@ -2738,9 +2800,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let (g, e) = self.merge(st);
                 self.guard = g;
                 self.env = e;
-                let fn_locals = self.split_locals();
+                // What the run gives back is what it returned: the parameters stay as the
+                // modifier received them.
+                let after = self.split_locals();
+                let mut cur = entry.clone();
+                for (n, _) in &f.rets {
+                    if let Some(v) = after.get(n) {
+                        cur.insert(n.clone(), v.clone());
+                    }
+                }
                 self.restore_locals(mod_locals);
-                self.ph.push((f, i, fn_locals));
+                self.ph.push(Ph { f, next: i, entry, cur, runs: runs + 1 });
             }
             StmtKind::Assembly(a) => self.exec_asm(a, s.span)?,
             StmtKind::Try(t) => {
@@ -2808,9 +2878,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.guard = g;
                 self.env = e;
             }
-            StmtKind::DoWhile(..) => {
-                return Err((s.span, "do-while is not supported (use while)".into()));
-            }
+            StmtKind::DoWhile(body, cond) => self.exec_do_while(s, body, cond)?,
         }
         Ok(())
     }
@@ -3001,6 +3069,23 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     self.call_effects(f, &argv, out, all, seen);
                                 }
                                 return;
+                            }
+                            // `A.f(..)` for a contract `A` of the hierarchy: any definition of that
+                            // name it may run (over-approximation), as for `super`
+                            if !self.env.contains_key(b) && self.c.lin.iter().any(|x| x == b) {
+                                let fs: Vec<&'p Func<'a>> = self
+                                    .c
+                                    .funcs
+                                    .iter()
+                                    .chain(self.c.overridden.iter())
+                                    .filter(|f| f.name == m && f.params.len() == argv.len())
+                                    .collect();
+                                if !fs.is_empty() {
+                                    for f in fs {
+                                        self.call_effects(f, &argv, out, all, seen);
+                                    }
+                                    return;
+                                }
                             }
                             if let Some(lib) = self
                                 .prog
@@ -5051,6 +5136,40 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.write_back_storage_params(f, &argv, &caps, e.span)?;
                         return Ok(rets);
                     }
+                    // `A.f(..)` where `A` is in this contract's hierarchy: the `f` that `A` defines
+                    // or inherits (the last definition in `A`'s linearization), called internally
+                    // and never dispatched to an override.
+                    if !self.env.contains_key(bn)
+                        && self.c.lin.iter().any(|x| x == bn)
+                        && let Some(base) = self.prog.contract(bn)
+                    {
+                        let c = self.c;
+                        let defs = |n: usize| -> Vec<&'p Func<'a>> {
+                            c.funcs
+                                .iter()
+                                .chain(c.overridden.iter())
+                                .filter(|f| f.name == m && f.params.len() == n)
+                                .collect()
+                        };
+                        let owner = base
+                            .lin
+                            .iter()
+                            .rev()
+                            .find(|d| defs(argv.len()).iter().any(|f| f.contract == **d));
+                        if let Some(owner) = owner {
+                            let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
+                            let cands: Vec<&'p Func<'a>> = defs(vals.len())
+                                .into_iter()
+                                .filter(|f| f.contract == *owner)
+                                .collect();
+                            let f = pick_in(cands, &vals)
+                                .ok_or((e.span, format!("cannot resolve `{bn}.{m}` here")))?;
+                            let caps = self.storage_arg_caps(f, &argv, e.span)?;
+                            let rets = self.internal_call(c, f, vals, e.span, false)?;
+                            self.write_back_storage_params(f, &argv, &caps, e.span)?;
+                            return Ok(rets);
+                        }
+                    }
                 }
                 if opts.is_some() && matches!(base.kind, ExprKind::Type(_)) {
                     return Err((e.span, "unsupported call options on this call".to_string()));
@@ -5187,6 +5306,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                             }
                             None => (vec![Ty::Opaque], false),
                         };
+                        // the value the callee's specs read as msg.value
+                        let sent = value.clone().unwrap_or_else(|| "0".into());
                         // a high-level call with value reverts unless the value is sent
                         if let Some(v) = value {
                             self.send_value(&v, None);
@@ -5202,14 +5323,21 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     .is_some_and(|c| c.kind.is_interface() || f.item.body.is_none())
                         });
                         if let Some(f) = iface {
-                            self.iface_requires(f, &avals, e.span)?;
+                            self.iface_requires(f, &avals, &sent, e.span)?;
                         }
                         // Any external call may revert (the callee reverts, runs out of gas, or
                         // isn't a contract), unless a try catches it or the interface promises it
                         // returns under its succeeds-if.
                         if self.try_call != Some(e.span) {
                             let live = match target.filter(|f| !f.succeeds.is_empty()) {
-                                Some(f) => Some(self.iface_succeeds(f, &avals)?),
+                                // The succeeds-if of a function with code may read what the call
+                                // cannot see from here (the callee's state): the call may then
+                                // revert, as one without a succeeds-if may.
+                                Some(f) => match self.iface_succeeds(f, &avals, &sent) {
+                                    Ok(p) => Some(p),
+                                    Err(_) if iface.is_none() => None,
+                                    Err(err) => return Err(err),
+                                },
                                 None => None,
                             };
                             match live {
@@ -5240,7 +5368,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             self.deterministic_view(cn, m, &tv, &avals, &mut out);
                         }
                         if let Some(f) = iface {
-                            self.iface_ensures(f, &avals, &out, e.span)?;
+                            self.iface_ensures(f, &avals, &out, &sent, e.span)?;
                         }
                         Ok(out)
                     }
@@ -6295,16 +6423,24 @@ impl<'p, 'a> Vc<'p, 'a> {
         seen: &mut FxHashSet<String>,
     ) -> bool {
         let mut hit = false;
-        let mut calls: Vec<String> = vec![];
+        // Each call by its name and its number of arguments: an overload of another arity is
+        // another function (Solidity has no default arguments).
+        let mut calls: Vec<(String, usize)> = vec![];
         for s in &stmts {
             walk::all_stmts(s, &mut |s| {
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| match &x.kind {
                         ExprKind::Ident(i) if names.contains(i.as_str()) => hit = true,
-                        ExprKind::Call(c, _) => match &c.kind {
-                            ExprKind::Ident(i) => calls.push(i.as_str().to_string()),
-                            ExprKind::Member(b, m) if matches!(&b.kind, ExprKind::Ident(i) if i.name == sym::super_) => {
-                                calls.push(m.as_str().to_string())
+                        ExprKind::Call(c, args) => match &c.peel_parens().kind {
+                            ExprKind::Ident(i) => calls.push((i.as_str().to_string(), args.len())),
+                            // `super.f(..)`, and `A.f(..)` for a contract `A` of the hierarchy
+                            ExprKind::Member(b, m)
+                                if matches!(&b.kind, ExprKind::Ident(i)
+                                    if i.name == sym::super_
+                                        || !self.env.contains_key(i.as_str())
+                                            && self.c.lin.iter().any(|x| x == i.as_str())) =>
+                            {
+                                calls.push((m.as_str().to_string(), args.len()))
                             }
                             _ => {}
                         },
@@ -6317,8 +6453,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             return true;
         }
         let c = self.c;
-        for n in calls {
-            for g in c.funcs.iter().chain(c.overridden.iter()).filter(|g| g.name == n) {
+        for (n, nargs) in calls {
+            for g in c
+                .funcs
+                .iter()
+                .chain(c.overridden.iter())
+                .filter(|g| g.name == n && g.params.len() == nargs)
+            {
                 let key = format!(
                     "{}.{}/{}@{:x}",
                     g.contract,
