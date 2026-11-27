@@ -4,10 +4,14 @@
 A contract whose external functions each make at most one external call, a STATICCALL with no
 value and no arguments of a parameter's address that returns one uint256, is certified as
 Shapes.OpenFunctional (Verify/ShapeCall.lean): its exact bytecode in every environment that meets
-the callee-world assumption (CallEnvOk: each STATICCALL of a successful valid run calls code)
-against SolidCore's checked source in every open world that fits and agrees with a MIR oracle
-(CallWorldOk), on the valid calls (Generic.CValid: no value, any storage, the target argument
-neither the contract itself nor a precompile), under AssembleCallPre.EcrecoverAgree.
+the callee-world assumption (CallEnvOk: each STATICCALL of a successful valid run targets an address
+outside SolidCore's precompile set 0x01-0x0a, whatever code is there, possibly none, or ECRECOVER
+at address 1 with no delegation and at least 3000 gas passed on) against SolidCore's checked source
+in some open world that fits and agrees with a MIR oracle (CallWorldOk), on the valid calls
+(Generic.CValid: no value, any storage, the target argument not the contract itself and its low 160
+bits no address of EthLib's Fusaka precompile set 0x01-0x11 and 0x100), under
+AssembleCallPre.EcrecoverAgree. A returned word is the source's on some admitted world's answer, not
+necessarily on the answer this environment's callee gives.
 
 What the route writes, beside the generic driver's Source module, stage exports and stage proofs:
 
@@ -245,7 +249,8 @@ theorem check_eq' : callCheck Certified.{name}.CallSpec.contract? Certified.{nam
     {export}.stage0 ({cfn(f0)} :: {rest_l}) = true := check_eq
 
 /-- **The claim**: under EcrecoverAgree, {contract}'s exact bytecode in every environment that meets the
-callee-world assumption, against SolidCore's checked {contract} in every admitted open world. -/
+callee-world assumption (CallEnvOk), against SolidCore's checked {contract} in some admitted open
+world (CallWorldOk), not necessarily the one this environment's callee computes. -/
 theorem claim (h : AssembleCallPre.EcrecoverAgree) :
     ∃ c, Certified.{name}.CallSpec.contract? = .ok c ∧
       OpenFunctional Certified.{name}.CallSpec.fuel c ⟨({export}.bytecode.map UInt8.ofNat).toArray⟩
@@ -287,9 +292,14 @@ def shape(name, contract, p, export_ns):
         "export_ns": export_ns,
         "excluded": [
             "resources: no gas bound (a callee may spend any gas it is forwarded)",
-            "the world a result is explained by is an admitted one, not shown to be the one this "
-            "environment's callee computes (Shapes.OpenFunctional.equiv is existential in the world)",
-            "calls whose target argument is the contract itself or a precompile (Generic.CValid)",
+            "the callee's answer: a returned word matches the source on some admitted world's answer "
+            "(CallWorldOk), not necessarily the answer this environment's actual callee gives "
+            "(Shapes.OpenFunctional.equiv is existential in the world)",
+            "calls whose target argument is the contract itself, or whose low 160 bits are an address "
+            "of EthLib's Fusaka precompile set, 0x01-0x11 and 0x100 (Generic.CValid)",
+            "environments in which a STATICCALL of a successful valid run targets an address of "
+            "SolidCore's precompile set 0x01-0x0a other than ECRECOVER priced (CallEnvOk); CallEnvOk "
+            "asks nothing of the callee's code, which may be empty or a delegation",
         ],
     }
 
