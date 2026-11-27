@@ -2300,6 +2300,26 @@ impl<'p, 'a> Vc<'p, 'a> {
         pick(funcs, n, vals)
     }
 
+    /// The function a call `B.f(..)` with callee at `callee` runs, when `B` is a contract the
+    /// running contract inherits (not a library or an interface) and the compiler resolves the
+    /// callee to one of its functions: that function itself, overridden or not (see
+    /// `crate::hir`). None otherwise, and for a name a local or state variable takes.
+    fn base_call_target(&self, callee: Span, b: &str) -> Option<&'p Func<'a>> {
+        let names = self.prog.names.as_ref()?;
+        let item = names.callee(callee)?.item;
+        let c = self.c;
+        if self.env.contains_key(b) || !c.lin.iter().any(|x| x == b) {
+            return None;
+        }
+        let base = self.prog.contract(b)?;
+        if base.kind != ast::ContractKind::Contract
+            && base.kind != ast::ContractKind::AbstractContract
+        {
+            return None;
+        }
+        c.funcs.iter().chain(c.overridden.iter()).find(|f| f.span == item && f.contract == b)
+    }
+
     /// The key of the local declared with name `name` at `decl` (its name's span).
     fn decl_key(&self, name: &str, decl: Span) -> String {
         match &self.prog.names {
@@ -3065,6 +3085,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 {
                                     self.call_effects(f, &argv, out, all, seen);
                                 }
+                                return;
+                            }
+                            if let Some(f) = self.base_call_target(callee.span, b) {
+                                self.call_effects(f, &argv, out, all, seen);
                                 return;
                             }
                             if let Some(lib) = self
@@ -4899,6 +4923,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && opts.is_none()
                 {
                     let bn = b.as_str();
+                    if let Some(f) = self.base_call_target(callee.span, bn) {
+                        // `Base.f(..)`: Base's own f, not the override that a bare `f` runs.
+                        let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
+                        let c = self.c;
+                        let caps = self.storage_arg_caps(f, &argv, e.span)?;
+                        let rets = self.internal_call(c, f, vals, e.span, false)?;
+                        self.write_back_storage_params(f, &argv, &caps, e.span)?;
+                        return Ok(rets);
+                    }
                     if bn == "super" {
                         let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
                         let f = self

@@ -1381,6 +1381,11 @@ fn spec_view_scope() {
 }
 
 #[test]
+fn base_call() {
+    check("tests/cases/base_call.sol")
+}
+
+#[test]
 fn modifier_pointer_scope() {
     check("tests/cases/modifier_pointer_scope.sol")
 }
