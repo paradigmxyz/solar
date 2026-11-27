@@ -3068,14 +3068,15 @@ Morpho. A route may finish early at a guard or at exhaustion.
 interpreter through root settlement. The comparison includes status,
 returndata, committed accounts, logs, refunds and residual gas.
 
-The serial Rust replay matched the executable Lean checker on 69
-WETH input-and-gas pairs and 61 Morpho pairs before the memory-extent
-check. WETH includes malformed and expired calldata, invalid signatures,
-and signed permits with fresh, warm overwritten and warm unchanged
-allowance slots. Morpho includes malformed
-calldata, zero assets, and three payloads with the admitted borrower
-or the no-code guard. The checker rejects the extra borrower containing
-`GAS; POP; STOP` under the exact STOP policy.
+The serial Rust replay matched the executable Lean checker on 77 WETH
+input-and-gas pairs and 61 Morpho pairs before the memory-extent check.
+WETH includes malformed and expired calldata, invalid signatures, and
+signed permits with fresh, cold overwritten, warm overwritten and warm
+unchanged allowance slots. Morpho includes malformed calldata, zero
+assets, and three payloads with the admitted borrower or the no-code
+guard. Both of Morpho's paired checkers reject the extra borrower
+containing `GAS; POP; STOP`. Rust confirms it can execute successfully
+outside the exact STOP policy.
 
 For the two pinned early guards below, Lean separately kernel-checks
 every emitted route segment and relates both artifacts for **all
@@ -3089,27 +3090,61 @@ rollback, including gas between the two admission thresholds.
 
 The guard theorems specialize calldata and journals.
 
-`checkPermitSuccess` discovers each funded route once and passes the
-exact admission threshold, net debit and terminal journal to
-`SuccessfulPair.refinement`. The kernel proves refinement for every
-word-sized gas budget on each accepted pair, including rollback on a
-short recovery call or an unpaid store. Rust replay independently
-checked these WETH admission thresholds and net debits.
+`AbiRefinement.checkSuccess` discovers each funded route once and passes
+the exact admission threshold, net debit and terminal journal to
+`SuccessfulPair.refinement`. Given an accepted pair, the kernel proves
+refinement for every initial gas balance below `2^256`, including root
+rollback below admission. Reaching STOP must consume the full event
+schedule.
+
+For WETH, `PermitRefinement.route` expresses the admission and debit of
+the physical path using the recovery debit, both store quotes and the
+cumulative ordinary costs. `PermitRefinement.bounds` compares those
+budgets for every common recovery and store price. Its premises are
+four inequalities on ordinary costs through the effect cuts and STOP.
+The kernel checks those inequalities for the emitted cold and warm
+routes sampled by the replay. Two more theorems connect the shared
+write operands and approval event to exact storage prices and committed
+observations for arbitrary journals equal after erasing root code.
+They include original and current storage, warmth, signed refunds, and
+any existing logs. They allow the two store keys to alias.
 
 | Signed WETH fixture | Original admission / debit | Rewrite admission / debit |
 | --- | ---: | ---: |
 | Fresh allowance | 50,188 / 50,188 | 50,160 / 50,160 |
+| Cold overwritten allowance | 33,088 / 33,088 | 33,060 / 33,060 |
 | Warm overwritten allowance | 28,988 / 28,988 | 28,960 / 28,960 |
 | Warm unchanged allowance | 26,615 / 26,188 | 26,584 / 26,160 |
 
-For Morpho the generated `success_exit` verifies each emitted image's
-route plans and composes them through the sampled GAS, borrower STOP
-and repayment. `flash_refines` then compares both images for symbolic
-ABI arguments, entry journals and gas. Its premises require the
-callback route to preserve the resumed parent state and charge across
-every GAS word, and require matching settled effects and ordered
-admission/debit between the images. Discharging those premises across
-the full symbolic input domain remains open.
+For Morpho, `SlotCarry.decoded` proves that replacing a distinguished
+stack word changes only its output stack position across each admitted
+instruction. The check follows the actual decoder, maintains stack
+admission, and rejects an instruction that consumes or duplicates the
+word. `SlotCarry.scan` lifts that theorem to the exact metered prefix.
+It uses the journal and other operands of the reached path, so changes
+to the sample leave its charge and successor state unchanged up to
+the tracked slot. At CALL, the STOP policy accepts every requested
+amount and returns the entire forwarded balance. The resumed frame,
+journal and net debit consequently agree for all sample words.
+The route theorem instantiates this with the real GAS result at each
+starting balance. The executable checker then composes both token
+calls and checks committed effects and ordered admission and debit.
+
+Lean independently checks the tracked slot across the 64 instructions
+at each pinned GAS-to-CALL interval. Rust checks the requested word
+at 100,000 and 500,000 starting gas. Changing the last `SWAP7` to
+`SWAP6` changes the actual request from 494,741 to zero in Rust, and Lean
+rejects its arrival in slot zero. The three successful payloads cost
+6,293 / 6,279, 6,296 / 6,282, and 6,302 / 6,288 gas, respectively.
+For each pair admission equals debit.
+
+Universal discovery and comparison across the full successful ABI and
+initial-journal domain remain open. WETH still needs a symbolic
+physical route ensuring the same recovery input, store operands and
+approval log, with the required ordinary cost inequalities. Morpho's
+sample independence is proved for discovered prefixes, with success
+routes, matching effects and gas ordering still checked per input and
+journal. The explicit token and borrower code policy remains a premise.
 
 The shared byte-memory model now admits 4 MiB. Lean proves that the
 maximum memory charge payable from empty memory under the replay
@@ -3126,11 +3161,14 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
   --worlds target/tv-integer-cleanup-bytecode-probe \
   --compiler target/tv-pinned-corpus.wa91PI/solar \
   --replay target/tv-pinned-corpus.wa91PI/solar-tv-replay \
-  --output target/tv-abi-refinement/profile
+  --output target/tv-abi-refinement/final-symbolic
 ```
 
-The `target/tv-abi-refinement/profile/abi-refinement.json` receipt has
-SHA-256 `29f661a7d350ec20eff8170236c5d16a4208659e46fedda34dd27563f97c983a`.
+The `target/tv-abi-refinement/final-symbolic/abi-refinement.json`
+receipt has SHA-256
+`c45b71885f02b85bd1ec04d49884a373225041c11ebafd7b89f2e594669e09b7`.
+It records the compiler, Rust replay, runtime, model and input
+fingerprints, plus the kernel axiom reports and replay observations.
 Run `check_flash_abi.py` with the pinned Morpho world and output
 `target/tv-abi-refinement/flash-budget` to check the paired conditional
 FlashLoan proof. Its `flash-abi.json` receipt has SHA-256

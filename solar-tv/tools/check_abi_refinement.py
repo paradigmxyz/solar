@@ -6,6 +6,7 @@ from itertools import batched
 from pathlib import Path
 
 from check_call_budget_profiles import BORROWER, fixtures
+from check_callback_sample import SAMPLE_PCS, callback_route, changed_slot_control
 from check_gas_refinement import FORK, TIMEOUT, digest
 from validator import audit, entry_proof, heap_entry, world
 from validator.check import build_model
@@ -15,6 +16,7 @@ MODULE = "SolarTV.EVMIR.Transforms.AbiRefinement"
 PROBE = 30_000_000
 SCAN_FUEL = 512
 HEADER = f"""import {MODULE}
+import SolarTV.EVMIR.Transforms.PermitRefinement
 import SolarTV.MIR.Transforms.EntryTrace
 open SolarTV EvmRules Execution EVM.State EVM.AbiRefinement EVM.RootRefinement EVM.MeteredSample
 set_option autoImplicit false
@@ -61,9 +63,17 @@ def cases(fixture, permit, observe):
             root = variant["address"]
             (storage,) = (row[4] for row in result[4] if row[0] == root)
             nonce, allowance = storage
-            for label, initial in (("overwrite", "7"), ("unchanged", allowance[1])):
+            for label, initial, warm_slots in (
+                ("cold-overwrite", "7", []),
+                ("warm-overwrite", "7", [(root, nonce[0]), (root, allowance[0])]),
+                (
+                    "warm-unchanged",
+                    allowance[1],
+                    [(root, nonce[0]), (root, allowance[0])],
+                ),
+            ):
                 yield (
-                    f"signed-warm-{label}",
+                    f"signed-{label}",
                     {
                         **variant,
                         "accounts": [
@@ -72,7 +82,7 @@ def cases(fixture, permit, observe):
                             else account
                             for account in variant["accounts"]
                         ],
-                        "warm_slots": [(root, nonce[0]), (root, allowance[0])],
+                        "warm_slots": warm_slots,
                     },
                 )
 
@@ -111,7 +121,7 @@ def body(index, fixture, budgets, entry, profile=False):
     profile_source = ""
     if profile:
         profile_source = f"""
-def profile := checkPermitSuccess old new env original candidate {PROBE} {SCAN_FUEL}
+def profile := checkSuccess .{entry} old new env original candidate {PROBE} {SCAN_FUEL}
 #eval IO.println (Lean.toJson (profile.map fun pair =>
   [pair.old.minimum,pair.old.debit,pair.new.minimum,pair.new.debit])).compress
 """
@@ -278,6 +288,129 @@ theorem guard_refinement (gas oldFuel newFuel : Nat) :
     }
 
 
+def permit_cuts(args, image, state, call, stop, result):
+    """Separate the two store quotes and recovery debit from ordinary gas."""
+    finish = heap_entry.observe(image, state, FORK, args.replay, 30, pc=stop)
+    stores = [pc for pc in finish["pcs"] if image[pc] == 0x55]
+    nonce, allowance = stores
+    pcs = (call - 1, call + 1, nonce, nonce + 1, allowance, allowance + 1)
+    entry, recovered, first, wrote_nonce, second, wrote_allowance = [
+        heap_entry.observe(image, state, FORK, args.replay, 30, pc=pc) for pc in pcs
+    ]
+    fee = entry["gas"] - recovered["gas"]
+    quote1 = first["gas"] - wrote_nonce["gas"]
+    quote2 = second["gas"] - wrote_allowance["gas"]
+    overheads = [
+        state["gas"] - entry["gas"],
+        state["gas"] - first["gas"] - fee,
+        state["gas"] - second["gas"] - fee - quote1,
+        state["gas"] - result[2] - fee - quote1 - quote2,
+    ]
+    operands = [[int(v) for v in cut["stack"][:2]] for cut in (first, second)]
+    return {"ordinary": overheads, "quotes": [fee, quote1, quote2], "stores": operands}
+
+
+def permit_summary(args, images, manifest, state, results, profile, index):
+    before, after = [
+        permit_cuts(args, image, state, manifest[side]["calls"][0]["pc"], stop, result)
+        for image, side, stop, result in zip(
+            images, ("before", "after"), (1617, 1549), results, strict=True
+        )
+    ]
+    assert before["quotes"] == after["quotes"] and before["stores"] == after["stores"]
+    fee, nonce, allowance = before["quotes"]
+    first, second = (
+        "⟨" + ", ".join(map(str, side["ordinary"])) + "⟩" for side in (before, after)
+    )
+    values = [
+        item
+        for side in ("before", "after")
+        for item in (
+            f"{side}.minimum {fee} {nonce} {allowance}",
+            f"{side}.debit {fee} {nonce} {allowance}",
+        )
+    ]
+    (nonce_key, nonce_value), (allowance_key, allowance_value) = before["stores"]
+    ((address, topics, data),) = results[0][5]
+    topics = [int(topic) for topic in topics]
+    return (
+        f"""
+namespace Permit{index}
+open Case{index}
+def before : EVM.PermitRefinement.Overheads := {first}
+def after : EVM.PermitRefinement.Overheads := {second}
+theorem measured :
+    [{", ".join(values)}] = {profile} := by decide +kernel
+theorem ordered (fee nonce allowance : Nat) :
+    after.minimum fee nonce allowance ≤ before.minimum fee nonce allowance ∧
+    after.debit fee nonce allowance ≤ before.debit fee nonce allowance :=
+  EVM.PermitRefinement.bounds before after (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) fee nonce allowance
+def commit (journal : Journal) : Journal :=
+  let warmed := warmAddress journal 1
+  let incremented := EVM.ERC20Layout.storeSlot cfg warmed {address} {nonce_key} {nonce_value}
+  let allowed := EVM.ERC20Layout.storeSlot cfg incremented {address} {allowance_key} {allowance_value}
+  EVM.ERC20Layout.log allowed {address} {topics} {data}
+theorem effects :
+    observe cfg .exact ⟨.success,[],finalize (commit original),0,0⟩ =
+      observe cfg .exact ⟨.success,[],finalize (commit candidate),0,0⟩ :=
+  EVM.PermitRefinement.settled cfg {address} {nonce_key} {nonce_value} {allowance_key} {allowance_value}
+    {topics} {data} original candidate (by decide +kernel)
+end Permit{index}
+""",
+        {"before": before, "after": after},
+    )
+
+
+def sample_flow(args, manifest, images, fixture):
+    """Kernel-check slot positions at the actual opcode offsets."""
+    source = ""
+    rows = []
+    for side, image in zip(("Before", "After"), images, strict=True):
+        sample = SAMPLE_PCS[side]
+        call = manifest[side.lower()]["calls"][1]["pc"]
+        pcs = callback_route(image, sample, call)[1:]
+        offsets = ", ".join(map(str, pcs))
+        source += f"""
+theorem carried{side} :
+    ([{offsets}] : List Nat).foldlM (fun slot pc => do
+      let byte ← {side}.code.get? pc
+      SlotCarry.nextSlot tvWorldConfig byte.toNat slot) 0 = some 0 := by
+  decide +kernel
+"""
+        samples = []
+        for gas in (100_000, fixture["gas"]):
+            state = {**fixture, "gas": gas}
+            at_sample, at_call = [
+                heap_entry.observe(image, state, FORK, args.replay, 30, pc=pc)
+                for pc in (sample, call)
+            ]
+            request = int(at_call["stack"][0])
+            assert request == at_sample["gas"] - 2
+            samples.append({"gas": gas, "request": request, "at_call": at_call["gas"]})
+        rows.append({"sample": sample, "call": call, "replay": samples})
+    changed, control = changed_slot_control(
+        images[0], fixture, args.replay, rows[0]["sample"], rows[0]["call"]
+    )
+    offsets = ", ".join(
+        str(pc - rows[0]["sample"])
+        for pc in callback_route(images[0], rows[0]["sample"], rows[0]["call"])[1:]
+    )
+    source += (
+        "\nnamespace Changed\n"
+        + entry_proof.image_definitions(changed)
+        + f"""
+theorem rejects :
+    ([{offsets}] : List Nat).foldlM (fun slot pc => do
+      let byte ← code.get? pc
+      SlotCarry.nextSlot tvWorldConfig byte.toNat slot) 0 ≠ some 0 := by
+  decide +kernel
+end Changed
+"""
+    )
+    return source, {"images": rows, "control": control}
+
+
 def run_case(args, contract, entry, guard):
     directory = args.worlds / contract
     output = args.output / contract
@@ -307,12 +440,13 @@ def run_case(args, contract, entry, guard):
 
     rows = []
     expected = []
+    permit_axioms = []
     for name, state in cases(fixture, entry == "permit", observe):
         high = [observe(side, state) for side in range(2)]
         cuts = [state["gas"] - report[2] for report in high]
         profile = None
         admission = cuts
-        if entry == "permit" and name.startswith("signed-"):
+        if all(report[0] == "success" for report in high):
             admission = [success_budget(observe, i, state, cuts[i]) for i in range(2)]
             profile = [
                 value for pair in zip(admission, cuts, strict=True) for value in pair
@@ -330,6 +464,17 @@ def run_case(args, contract, entry, guard):
         if profile is not None:
             row["success_profile"] = profile
             expected.append(profile)
+            if entry == "permit":
+                index = len(rows)
+                summary, cuts = permit_summary(
+                    args, images, manifest, state, high, profile, index
+                )
+                source += summary
+                row["success_cuts"] = cuts
+                permit_axioms += [
+                    f"Permit{index}.{name}"
+                    for name in ("measured", "ordered", "effects")
+                ]
         rows.append(row)
         if name == guard:
             guard_state = state
@@ -346,7 +491,8 @@ def run_case(args, contract, entry, guard):
                 for account in fixture["accounts"]
             ],
         }
-        source += body(len(rows), changed, [fixture["gas"]], entry)
+        assert all(observe(side, changed)[0] == "success" for side in range(2))
+        source += body(len(rows), changed, [fixture["gas"]], entry, profile=True)
         rows.append(
             {
                 "name": "outside-policy-borrower",
@@ -354,15 +500,31 @@ def run_case(args, contract, entry, guard):
                 "observations": [None],
             }
         )
-        expected.append([None])
+        expected.extend(([None], None))
 
-    source += "#print axioms Pair.refinement\n#print axioms SuccessfulPair.refinement\n"
+    axioms = ["Pair.refinement", "SuccessfulPair.refinement"]
+    if entry == "permit":
+        axioms += [
+            "EVM.PermitRefinement.prices",
+            "EVM.PermitRefinement.settled",
+            "EVM.PermitRefinement.route",
+            *permit_axioms,
+        ]
+    if entry == "flashLoan":
+        checked_flow, flow = sample_flow(args, manifest, images, fixture)
+        source += checked_flow
+        axioms += [
+            "SlotCarry.decoded",
+            "carriedBefore",
+            "carriedAfter",
+            "Changed.rejects",
+        ]
+    source += "".join(f"#print axioms {name}\n" for name in axioms)
     result = entry_proof.lean(output, "DiscoveredRoutes", source, TIMEOUT)
     (output / "routes.log").write_text(result.stdout + result.stderr)
-    *observations, pointwise, all_gas = entry_proof.success(
-        result, contract
-    ).splitlines()
-    entry_proof.check_axioms([pointwise, all_gas], 2)
+    lines = entry_proof.success(result, contract).splitlines()
+    observations, checked_axioms = lines[: -len(axioms)], lines[-len(axioms) :]
+    entry_proof.check_axioms(checked_axioms, len(axioms))
     assert list(map(json.loads, observations)) == expected
     print(
         f"{contract} checked {sum(len(row['budgets']) for row in rows)} replay pairs",
@@ -374,11 +536,12 @@ def run_case(args, contract, entry, guard):
         "runtime_sha256": [digest(image) for image in images],
         "world_sha256": digest((directory / "world.json").read_bytes()),
         "routes_sha256": digest(source.encode()),
-        "soundness_axioms": [pointwise, all_gas],
+        "soundness_axioms": checked_axioms,
         "guard": guard,
         "replays": rows,
     }
     if entry == "flashLoan":
+        report["sample_flow"] = flow
         report["memory_extent"] = extent_check(args, output, header, fixture, observe)
     return report
 

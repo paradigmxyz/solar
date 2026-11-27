@@ -27,7 +27,7 @@ def pushedWord (opcode : Nat) (immediate : Nat → Word) : Option Word :=
 def stopsControl (opcode : Nat) : Bool :=
   [0x00, 0xf3, 0xfd, 0xfe, 0xff].contains opcode
 
-private def pureInputs : EVM.Op → Nat
+def pureInputs : EVM.Op → Nat
   | .not | .iszero | .clz => 1
   | .addmod | .mulmod => 3
   | _ => 2
@@ -51,7 +51,7 @@ private theorem pure_motion (opcode : Nat) (op : EVM.Op) (ctx : EVM.Context)
     cases ran
     first | exact ⟨_,_,_,rfl,rfl⟩ | exact ⟨_,rfl⟩
 
-private def noResult (opcode : Nat) : Bool :=
+def noResult (opcode : Nat) : Bool :=
   [0x3c,0x37,0x39,0x3e,0x50,0x52,0x53,0x55,0x5d,0x56,0x57,0x5b,0x5e].contains opcode ||
     (0xa0 ≤ opcode && opcode ≤ 0xa4)
 

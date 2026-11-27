@@ -1,4 +1,5 @@
 import SolarTV.EVMIR.Transforms.SuccessBudget
+import SolarTV.EVMIR.State.SlotCarry
 
 /-! Discover modeled root routes starting from the emitted runtime. At
 messages the call policy validates the actual target, operands, code and
@@ -87,11 +88,18 @@ private def token (image : Image) (world : Journal) (frame : Frame)
     else none
   | _ => none
 
+private structure BorrowerSite (image : Image) (world : Journal) (frame : Frame) where
+  request : Request
+  resumed : Frame
+  sameCode : resumed.code = frame.code
+  original : SlotCarry.replace frame 0 request.gas = frame
+  segment : ∀ sample gas, gas < 2^256 →
+    Segment image.cfg world (SlotCarry.replace frame 0 sample) (entered request world)
+      resumed gas 2 (charge image.cfg request world)
+
 private def borrower (image : Image) (world : Journal) (frame : Frame)
-    (boundImage : frame.code = image.code.bytes) (gas : Nat)
-    (word : gas < 2^256) (caller : Address) :
-    Option (Σ p : Journal × Frame × Nat,
-      PLift (p.2.1.code = frame.code ∧ Segment image.cfg world frame p.1 p.2.1 gas 2 p.2.2)) :=
+    (boundImage : frame.code = image.code.bytes) (caller : Address) :
+    Option (BorrowerSite image world frame) :=
   match stack : frame.stack with
   | requestGas :: target :: value :: off :: len :: out :: size :: tail =>
     let request : Request := ⟨requestGas,target,off,len⟩
@@ -103,10 +111,19 @@ private def borrower (image : Image) (world : Journal) (frame : Frame)
       have ⟨value,out,size,_target,schema,stop,opcode,room,depth,input,output,child,ordinary⟩ := checked
       have shape : frame.stack = request.gas :: (request.args ++ tail) := by
         simpa [request, Request.args, value, out, size] using stack
-      some ⟨⟨entered request world,
-        {frame with pc := frame.pc+1, stack := 1 :: tail, returnData := []},charge image.cfg request world⟩,
-        ⟨rfl, Segment.borrower image.cfg world frame request tail gas word image.cancun image.known
-          schema stop (fetched boundImage opcode) shape room depth (expanded input) (expanded output) child ordinary⟩⟩
+      some {
+        request
+        resumed := {frame with pc := frame.pc+1, stack := 1 :: tail, returnData := []}
+        sameCode := rfl
+        original := by cases frame; simp_all [SlotCarry.replace, request]
+        segment := fun sample gas word => by
+          have carried : (SlotCarry.replace frame 0 sample).stack = sample :: (request.args ++ tail) := by
+            simp only [SlotCarry.replace, shape, List.set_cons_zero]
+          exact Segment.borrower image.cfg world (SlotCarry.replace frame 0 sample)
+            {request with gas := sample} tail gas word image.cancun image.known
+            schema stop (fetched boundImage opcode) carried room depth (expanded input) (expanded output)
+            child ordinary
+      }
     else none
   | _ => none
 
@@ -182,10 +199,10 @@ def follow (image : Image) (probe scanFuel : Nat) (world : Journal) (frame : Fra
                 follow image probe scanFuel current sampled liveImage (balance-2) (by omega) more
           else none
         | .borrower caller :: more => do
-          let ⟨⟨nextWorld,resumed,debit⟩,⟨sameCode,segment⟩⟩ ← borrower image current live liveImage balance balanceWord caller
-          Closed.resume segment fun _ =>
-            follow image probe scanFuel nextWorld resumed (sameCode.trans liveImage)
-              (balance-debit) (by omega) more
+          let site ← borrower image current live liveImage caller
+          Closed.resume (site.original ▸ site.segment site.request.gas balance balanceWord) fun _ =>
+            follow image probe scanFuel (entered site.request current) site.resumed
+              (site.sameCode.trans liveImage) (balance-charge image.cfg site.request current) (by omega) more
         | [] => none : Option (Closed image.cfg current live balance))
     let tail ← next
     return .prepend trace tail
@@ -229,9 +246,9 @@ theorem Pair.refinement {before after environment oldWorld newWorld gas probe}
       (State.execute (newFuel+pair.new.work) after.cfg newWorld (after.entry environment gas)) :=
   RootRefinement.refines pair.old pair.new pair.related oldFuel newFuel
 
-/-- Discover the funded permit route once, keeping its exact admission
-and debit separate so the same route certifies smaller starting budgets. -/
-private def permitExit (image : Image) (probe scanFuel : Nat) (world : Journal) (frame : Frame)
+/-- Discover a funded route once. The exact admission and debit then
+certify that route at every starting budget. -/
+private def successExit (image : Image) (probe scanFuel : Nat) (world : Journal) (frame : Frame)
     (boundImage : frame.code = image.code.bytes) (events : List Event) :
     Option (SuccessBudget.Exit image.cfg world frame) := do
   let found ← MeteredSample.scan image.cfg image.code image.cancun boundary
@@ -242,10 +259,10 @@ private def permitExit (image : Image) (probe scanFuel : Nat) (world : Journal) 
   let path := SuccessBudget.Path.metered found.checked
   let trace : SuccessBudget.Path image.cfg world frame current live found.work 0 found.debit found.debit :=
     ⟨⟨path.funded.affordable,path.funded.run⟩,path.short⟩
-  let next := (if stop : image.code.get? live.pc = some 0 then
+  let next := (if stop : image.code.get? live.pc = some 0 ∧ events.isEmpty = true then
     if checked : available image.cfg 0 = ⟨true,0,0,0,0⟩ ∧ live.stack.length ≤ 1024 then
       some ⟨current,live,0,0,0,0,SuccessBudget.Path.metered (.done _ _),
-        FlashRepayment.stop image.cfg current live (fetched liveImage stop) checked.1 checked.2⟩
+        FlashRepayment.stop image.cfg current live (fetched liveImage stop.1) checked.1 checked.2⟩
     else none
   else
     match events with
@@ -254,13 +271,37 @@ private def permitExit (image : Image) (probe scanFuel : Nat) (world : Journal) 
       let failure ← MeteredSample.scan image.cfg image.code image.cancun stops scanFuel
         (warmAddress current 1) site.failed liveImage
       if debit : 47 < failure.debit then
-        let tail ← permitExit image probe scanFuel (warmAddress current 1) site.returned liveImage more
+        let tail ← successExit image probe scanFuel (warmAddress current 1) site.returned liveImage more
         return tail.prepend (SuccessBudget.Path.recover site failure debit)
       else none
     | .store :: more => do
       let site ← store image current live liveImage
-      let tail ← permitExit image probe scanFuel site.journalAfter site.frameAfter liveImage more
+      let tail ← successExit image probe scanFuel site.journalAfter site.frameAfter liveImage more
       return tail.prepend (SuccessBudget.Path.store site)
+    | .token asset :: more => do
+      let site ← token image current live liveImage asset
+      let tail ← successExit image probe scanFuel (entered site.request current) site.returned liveImage more
+      return tail.prepend (SuccessBudget.Path.exactDebit fun gas word => Segment.token site (gas := gas) word)
+    | .sample :: .borrower caller :: more => do
+      if checked : image.code.get? live.pc = some 0x5a ∧
+          available image.cfg 0x5a = ⟨true,2,0,0,1⟩ ∧ live.stack.length < 1024 then
+        let sampled := {live with pc := live.pc+1, stack := 0 :: live.stack, gas := probe}
+        let route ← SlotCarry.scan image.cfg image.code image.cancun boundary scanFuel current sampled 0 liveImage
+        if top : route.lastSlot = 0 then
+          let callImage : route.last.code = image.code.bytes := route.image.trans liveImage
+          let site ← borrower image route.journal route.last callImage caller
+          let tail ← successExit image probe scanFuel (entered site.request route.journal)
+            site.resumed (site.sameCode.trans callImage) more
+          let debit := route.debit + charge image.cfg site.request route.journal
+          return tail.prepend (SuccessBudget.Path.afterSample (work := route.work+2)
+            (spare := 0) (minimum := debit) (debit := debit) probe
+            (fetched liveImage checked.1) checked.2.1 checked.2.2 fun sample => by
+              have carried := route.checked sample
+              rw [top] at carried
+              exact (SuccessBudget.Path.metered carried).appendExact
+                (SuccessBudget.Path.exactDebit (site.segment sample)))
+        else none
+      else none
     | _ => none : Option (SuccessBudget.Exit image.cfg current live))
   let tail ← next
   return tail.prepend trace
@@ -275,17 +316,19 @@ structure SuccessfulPair (before after : Image) (environment : World.Environment
   same : observe before.cfg .exact ⟨.success,[],finalize old.lastWorld,0,0⟩ =
     observe after.cfg .exact ⟨.success,[],finalize new.lastWorld,0,0⟩
 
-def checkPermitSuccess (before after : Image) (environment : World.Environment)
+def checkSuccess (entry : Entry) (before after : Image) (environment : World.Environment)
     (oldWorld newWorld : Journal) (probe scanFuel : Nat) :
     Option (SuccessfulPair before after environment oldWorld newWorld probe) := do
-  let events := Entry.permit.events environment
-  let old ← permitExit before probe scanFuel oldWorld (before.entry environment probe) rfl events
-  let new ← permitExit after probe scanFuel newWorld (after.entry environment probe) rfl events
+  let events := entry.events environment
+  let old ← successExit before probe scanFuel oldWorld (before.entry environment probe) rfl events
+  let new ← successExit after probe scanFuel newWorld (after.entry environment probe) rfl events
   if checked : new.minimum ≤ old.minimum ∧ new.debit ≤ old.debit ∧
       observe before.cfg .exact ⟨.success,[],finalize old.lastWorld,0,0⟩ =
         observe after.cfg .exact ⟨.success,[],finalize new.lastWorld,0,0⟩ then
     return ⟨old,new,checked.1,checked.2.1,checked.2.2⟩
   else none
+
+abbrev checkPermitSuccess := checkSuccess .permit
 
 theorem SuccessfulPair.refinement {before after environment oldWorld newWorld probe}
     (pair : SuccessfulPair before after environment oldWorld newWorld probe) (fuel₁ fuel₂ gas : Nat)
