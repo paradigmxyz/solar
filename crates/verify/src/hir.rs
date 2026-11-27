@@ -18,7 +18,10 @@
 //! and returns; a statement's specs see the locals in scope before that statement, and a `for`
 //! loop's also its init declaration; a block-end assert sees the block's locals. Quantifier
 //! binders and the spec language's own names are the evaluator's (they are no declarations), and
-//! any other name is state or a constant, which stays keyed by its name.
+//! any other name is state or a constant, which stays keyed by its name, unless several state
+//! variables of the running contract share it (a base's private variable and a derived
+//! contract's): then each is keyed by its declaration, and a spec's name means the one
+//! [`Names::in_scope`] gives where the spec is written (see `prog::Contract::shared`).
 //!
 //! The VC generator keys a local by [`Names::key`]: its name and where it is declared. Two
 //! locals of one name (a callee's and its caller's, an inner scope's and an outer one's) are two
@@ -37,7 +40,8 @@ use std::{ops::ControlFlow, path::PathBuf, sync::Arc};
 /// A named variable, as the compiler declares it.
 #[derive(Clone, Debug)]
 pub(crate) struct Var {
-    /// A state or file-level variable, keyed by its name.
+    /// A state or file-level variable, keyed by its name (by its declaration where several
+    /// state variables of a contract share the name, see `prog::Contract::shared`).
     pub global: bool,
 }
 

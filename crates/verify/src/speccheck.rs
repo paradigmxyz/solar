@@ -554,6 +554,11 @@ fn state_slots<'a>(
 ) -> Vec<Slot> {
     let mut out = vec![];
     for sv in c.state.iter().filter(|s| !s.constant && !s.ghost && !s.transient) {
+        // One of several variables of its name (keyed by declaration): no harness member can
+        // name it alone.
+        if crate::hir::Names::display(&sv.name) != sv.name {
+            continue;
+        }
         // The declaration, in the contract or a base whose variable it can reach.
         let decl = std::iter::once(&c.name).chain(c.lin.iter().rev()).find_map(|b| {
             ast_contract(items, b)?.body.iter().find_map(|it| match &it.kind {

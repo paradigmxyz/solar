@@ -178,6 +178,12 @@ enum Local {
 }
 
 /// Why a name is refused when its spelling and the compiler disagree on what it names.
+/// A state variable's source name (several of one name are keyed by declaration, see
+/// `Contract::shared`).
+fn shown<'s>(s: &'s StateVar<'_>) -> &'s str {
+    Names::display(&s.name)
+}
+
 fn disagree(n: &str) -> String {
     format!(
         "`{n}` names one declaration by its spelling and another as the compiler resolves it where the spec is written"
@@ -418,7 +424,7 @@ impl<'p, 'a> Cx<'p, 'a> {
         match m {
             Meaning::Var(d) => {
                 let c = self.c;
-                let mut vs = c.state.iter().filter(|v| v.name == n && v.span.contains(d));
+                let mut vs = c.state.iter().filter(|v| shown(v) == n && v.span.contains(d));
                 let sv = vs.next().ok_or((
                     sp,
                     format!(
@@ -486,7 +492,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                     .ok_or((sp, format!("no contract `{s}` to resolve `{n}` in")))?;
                 unique_state(d, n, self.file_consts, sp)?
             }
-            None => c.state.iter().find(|v| v.name == n && self.file_consts.contains(&v.span)),
+            None => c.state.iter().find(|v| shown(v) == n && self.file_consts.contains(&v.span)),
         };
         match (here, target) {
             (None, None) => Ok(None),
@@ -1002,8 +1008,8 @@ fn unique_state<'p, 'a>(
     sp: Span,
 ) -> R<Option<&'p StateVar<'a>>> {
     let at_file = |s: &StateVar<'_>| file_consts.contains(&s.span);
-    let own = c.state.iter().any(|s| s.name == n && !at_file(s));
-    let mut vars = c.state.iter().filter(|s| s.name == n && (!own || !at_file(s)));
+    let own = c.state.iter().any(|s| shown(s) == n && !at_file(s));
+    let mut vars = c.state.iter().filter(|s| shown(s) == n && (!own || !at_file(s)));
     let first = vars.next();
     if let Some(a) = first
         && vars.any(|b| b.span != a.span)
@@ -1177,7 +1183,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                             csp,
                             format!(
                                 "invariant of struct `{sn}` stored in `{}`: only struct and mapping-of-struct variables are exported",
-                                sv.name
+                                shown(sv)
                             ),
                         ));
                     }
