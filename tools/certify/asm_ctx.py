@@ -286,11 +286,13 @@ theorem not_call_free : AssembleNoCall.callFree code = false := by decide +kerne
 
 /-- **The bytecode runs as the final EVM IR in every environment, with the world read from
 EthLib**: for every environment of other accounts (any code, storage, balance and nonce:
-Shapes.TargetEnv.WF), every gas below 2 ^ 256 and every call in scope whose successful run makes
-each of its STATICCALLs to an address outside SolidCore's precompile set (0x01-0x0a, whatever code,
-possibly none, is there) or to ECRECOVER priced (AssembleCallOpen.CalleesRunOpen), under
+Shapes.TargetEnv.WF), every gas below 2 ^ 256 and every call in scope such that, when its run
+succeeds, every frame of the code at a STATICCALL byte whose run goes on to the run's final frame
+(reached from the start or not) calls an address outside SolidCore's precompile set (0x01-0x0a,
+whatever code, possibly none, is there) or ECRECOVER priced (AssembleCallOpen.CalleesRunOpen), under
 AssembleCallPre.EcrecoverAgree, there are an oracle and an open world that agree with it, whose
-static calls to code answer fewer than 2 ^ 256 bytes (AssembleCallOpen.Fits) and whose answers are
+static calls to code (AssembleCallWorld.toCode: those SolidCore does not answer as a precompile)
+answer fewer than 2 ^ 256 bytes (AssembleCallOpen.Fits) and whose answers are
 callee frames of EthLib's runner (AssembleCallOpen.RunWorld), under which every result of the
 bytecode in that environment is the final EVM IR's or a failure that changes nothing. Nothing is
 assumed of the message runner. -/
