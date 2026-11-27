@@ -3,6 +3,7 @@ mod absint;
 mod broadcast;
 mod bvlower;
 mod ghost;
+mod hir;
 mod interval;
 mod lean;
 mod loop_heads;
@@ -244,6 +245,12 @@ fn mark(ok: bool) -> &'static str {
     }
 }
 
+/// Whether locals are keyed by the compiler's names (see `hir`): `SOLAR_VERIFY_NO_HIR` turns it
+/// off, keying every local by its name.
+fn hir_enabled() -> bool {
+    std::env::var_os("SOLAR_VERIFY_NO_HIR").is_none()
+}
+
 /// A session whose diagnostics go to stderr. None are deduplicated (two failures may read alike)
 /// or tracked (they are verification results, not compiler bugs).
 fn session() -> Session {
@@ -443,7 +450,13 @@ fn run() {
         let loader = cli.loader(&sess, &arena);
         for (path, mutant) in cli.inputs() {
             let loaded = loader.load(path, mutant)?;
-            let program = prog::build(&sess, &arena, &loaded.units);
+            let mut program = prog::build(&sess, &arena, &loaded.units);
+            if cli.instrument.is_none() && cli.emit_lean_spec.is_none() && hir_enabled() {
+                program.names = hir::resolve(&sess, &loaded.files, &cli.imports, &program);
+                if std::env::var_os("SOLAR_VERIFY_HIR_TRACE").is_some() {
+                    eprintln!("hir: names {}", if program.names.is_some() { "read" } else { "unavailable" });
+                }
+            }
             if let Some(out) = &cli.instrument {
                 instrument(&sess, &program, &loaded.file, out);
                 std::process::exit(if program.errors.is_empty() { 0 } else { 1 });
