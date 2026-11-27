@@ -811,6 +811,61 @@ def sibling_code(ast, cdef, lin=None):
     return reached, delegate
 
 
+# The Yul statements the solc AST names, by kind, as the refusal of an inline assembly block
+# lists them (yul_detail).
+YUL_CONTROL = {
+    "YulSwitch": "switch",
+    "YulForLoop": "for",
+    "YulFunctionDefinition": "function",
+    "YulLeave": "leave",
+    "YulBreak": "break",
+    "YulContinue": "continue",
+}
+
+
+def yul_detail(node):
+    """What an inline assembly block runs, for its refusal: the Yul builtins it calls (the
+    functions it does not define itself), its control statements, and the Solidity names it
+    reads or writes (with .slot and .offset), so the refusal says exactly which part of Yul the
+    source semantics would need. SolidCore has no Yul: every block is refused, whatever it runs."""
+    yul = node.get("AST") or {}
+    own = {
+        y.get("name")
+        for y in walk(yul)
+        if isinstance(y, dict) and y.get("nodeType") == "YulFunctionDefinition"
+    }
+    calls, control = [], []
+    for y in walk(yul):
+        if not isinstance(y, dict):
+            continue
+        k = y.get("nodeType")
+        if k == "YulFunctionCall":
+            f = (y.get("functionName") or {}).get("name")
+            if f and f not in own and f not in calls:
+                calls.append(f)
+        elif k in YUL_CONTROL and YUL_CONTROL[k] not in control:
+            control.append(YUL_CONTROL[k])
+    # externalReferences names a Solidity declaration by the src of its Yul identifier.
+    names = {
+        y.get("src"): y.get("name")
+        for y in walk(yul)
+        if isinstance(y, dict) and y.get("nodeType") == "YulIdentifier"
+    }
+    refs = []
+    for r in node.get("externalReferences") or []:
+        x = names.get(r.get("src")) if isinstance(r, dict) else None
+        if x and x not in refs:
+            refs.append(x)
+    parts = []
+    if calls:
+        parts.append("calls " + ", ".join(calls))
+    if control:
+        parts.append("statements " + ", ".join(control))
+    if refs:
+        parts.append("Solidity names " + ", ".join(refs))
+    return f" (Yul: {'; '.join(parts)})" if parts else ""
+
+
 def envelope(
     text,
     ast,
@@ -965,7 +1020,7 @@ def envelope(
             block(
                 "inline assembly",
                 n,
-                "assembly blocks have no SolidCore source semantics here",
+                "assembly blocks have no SolidCore source semantics here" + yul_detail(n),
             )
         elif t == "TryStatement":
             block("external call", n, "try/catch makes an external call")
