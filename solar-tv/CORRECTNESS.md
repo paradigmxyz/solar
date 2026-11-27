@@ -2869,9 +2869,8 @@ the parent balance. For a balance that fits a word, the earlier request
 covers the full cap after the caller charges. Stack shape, admitted
 memory ranges and borrower code are explicit hypotheses. The proof starts
 at the emitted GAS instruction and requires the fallthrough path to
-complete. Entry reachability, costs and exits along paths that leave
-this prefix early, and the parent continuation after the child returns
-remain separate obligations.
+complete. The metering proof below accounts for the cost of reaching
+that cut and for the no-code guard's early exit.
 
 Rust follows the same physical route at 42 call-boundary observations
 with 0-, 3- and 65-byte inputs. A separate gas-reading borrower measures
@@ -2890,6 +2889,47 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
 
 The `target/tv-symbolic-gas/callback-sample/callback-sample.json` receipt
 has SHA-256 `a54cf9de868437377b02e647820305f221f3d2e35eed2de76d67cfd9ca07d333`.
+
+##### Metering the callback prefix and no-code guard
+
+`MeteredSample.plan` prices the actual emitted instructions on either
+route after GAS. The reference run holds the earlier GAS word fixed and
+uses the live calldata, stack, memory and journal to determine the
+instruction charges. For each successful plan, Lean proves that the
+real balance pays exactly those charges to reach the cut, or exhausts
+at the first instruction it cannot pay. The proof includes memory
+expansion, copy-word charges and warm or cold external-code access.
+The taken guard lands at PC 113 and, after two PUSH0 instructions,
+executes the zero-cost empty REVERT at PC 116. The terminal equation
+requires the two zero stack operands and bounded memory.
+
+Independent Rust replay checked 72 starting budgets across the two
+images, both routes and three calldata fixtures. Each threshold was
+checked one unit below, exactly at and one unit above it. Lean also
+computed the two route debits for the 3-byte snapshot from each
+image. The local debit includes GAS and runs up to the CALL cut or
+through the zero-cost REVERT.
+
+| Callback payload | Local gas to CALL | Local gas to empty revert |
+| --- | ---: | ---: |
+| 0 bytes | 304 | 292 |
+| 3 bytes | 310 | 298 |
+| 65 bytes | 322 | 310 |
+
+ABI reachability of the sampled frame and the continuation after the
+borrower's return remain open in the full symbolic refinement.
+
+```sh
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_callback_metering.py \
+  --world target/tv-integer-cleanup-bytecode-probe/morpho-blue \
+  --compiler target/tv-pinned-corpus.wa91PI/solar \
+  --replay target/tv-pinned-corpus.wa91PI/solar-tv-replay \
+  --output target/tv-symbolic-gas/callback-metering
+```
+
+The `target/tv-symbolic-gas/callback-metering/callback-metering.json` receipt
+has SHA-256 `f9e41ce51c552af2a21a19cf5409726ad6d6a81bb7cb2b4ca6af4b6fcff044c0`.
 
 #### Authorization gas witnesses
 
