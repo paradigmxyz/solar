@@ -2363,7 +2363,7 @@ def probe_lean(name, contract, fns):
   | none => IO.println "PROBE constructor: returns on no argument list tried (all zeros, all ones): no witness"
   | some w =>
     IO.println ("PROBE constructor: returns" ++ (match b with | .leaf _ => " for every argument list" | _ => " where its erasure does not revert"))
-    IO.println ("PROBE storage: ctorArgs " ++ reprStr wds ++ " ;; " ++ ((repr b).pretty 100000000).replace "\\n" " " ++
+    IO.println ("PROBE storage: ctorArgs " ++ (repr wds).pretty 100000000 ++ " ;; " ++ ((repr b).pretty 100000000).replace "\\n" " " ++
       " ;; " ++ ((repr S.writes).pretty 100000000).replace "\\n" " " ++ " ;; " ++ reprStr w)"""
         )
         ctor_helper = """
