@@ -31,6 +31,9 @@ pub(crate) struct Func<'a> {
     pub name: String,
     pub contract: String,
     pub item: &'a ItemFunction<'a>,
+    /// The span of the function's item (`Span::DUMMY` for a synthetic one): the compiler's
+    /// HIR knows the function by it (see `crate::hir`).
+    pub span: Span,
     pub requires: Vec<Spec<'a>>,
     pub ensures: Vec<Spec<'a>>,
     /// `@custom:succeeds_if P`: from a pre-state where P (and the requires) hold, the function
@@ -215,6 +218,9 @@ pub(crate) struct Program<'a> {
     /// Interfaces several files declare alike (see `sources::same_interface`): one interface
     /// here, with the members of each.
     pub shared_interfaces: FxHashSet<String>,
+    /// The compiler's names for the program (see `crate::hir`), once read; without them every
+    /// local is keyed by its name.
+    pub names: Option<crate::hir::Names>,
 }
 
 impl<'a> Program<'a> {
@@ -775,6 +781,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             name,
             contract: cname.to_string(),
             item: f,
+            span: item.span,
             requires,
             ensures,
             succeeds,
@@ -1570,6 +1577,7 @@ pub(crate) fn build<'a>(
                     name: "constructor".into(),
                     contract: name.clone(),
                     item: fake,
+                    span: Span::DUMMY,
                     requires: vec![],
                     ensures: vec![],
                     succeeds: vec![],
@@ -1781,6 +1789,7 @@ pub(crate) fn build<'a>(
         qualified_structs: b.qualified_structs.clone(),
         spec_sites: std::mem::take(&mut b.spec_sites),
         shared_interfaces: shared_ifaces.keys().cloned().collect(),
+        names: None,
     };
     let (ghost_errors, lemmas) = crate::ghost::check(&program);
     for c in &mut program.contracts {
