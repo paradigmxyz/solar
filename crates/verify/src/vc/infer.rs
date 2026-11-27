@@ -182,6 +182,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         // solver answers unknown where a concrete counterexample exists. Refuse such loops until
         // the call's writes are modelled precisely.
         if let Some((callee, arg)) = self.mem_call_writes.borrow_mut().drain(..).next() {
+            let arg = crate::hir::Names::display(Self::unq(&arg)).to_string();
             return Err((
                 s.span,
                 format!(
@@ -775,7 +776,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut visit = |e: &'a Expr<'a>| {
             walk::sub_exprs(e, &mut |x| match &x.kind {
                 ExprKind::Ident(id) => {
-                    read.insert(id.as_str().to_string());
+                    read.insert(self.vkey_id(id));
                 }
                 ExprKind::Lit(l, None) => {
                     if let LitKind::Number(n) = &l.kind
@@ -796,6 +797,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut seen = FxHashSet::default();
         let mut push = |cands: &mut Vec<Cand<'p, 'a>>, t: String, text: String| {
             if seen.insert(t.clone()) {
+                // diagnostics show a local's name, not its key
+                let text = crate::hir::Names::strip_keys(&text).into_owned();
                 cands.push(Cand { shape: Shape::Term(t), text, origin: "guard" });
             }
         };
@@ -891,15 +894,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 text: sp.text.clone(),
                 origin: "spec",
             });
-            for (b, len) in bounds.iter().filter(|(b, _)| mentions(&sp.text, b)) {
+            let shown_of = |k: &str| crate::hir::Names::display(k).to_string();
+            for (b, len) in
+                bounds.iter().filter(|(b, _)| mentions(&sp.text, crate::hir::Names::display(b)))
+            {
                 for i in &counters {
-                    let shown = if *len { format!("{b}.length") } else { b.clone() };
+                    let shown = if *len { format!("{}.length", shown_of(b)) } else { shown_of(b) };
                     cands.push(Cand {
                         shape: Shape::Spec {
                             spec: sp,
                             subst: Some(Subst { name: b.clone(), len: *len, counter: i.clone() }),
                         },
-                        text: format!("{} [{shown} := {i}]", sp.text),
+                        text: format!("{} [{shown} := {}]", sp.text, shown_of(i)),
                         origin: "spec",
                     });
                 }
@@ -914,10 +920,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 && let ExprKind::Assign(a, None, b) = &e.peel_parens().kind
                 && let (ExprKind::Ident(a), ExprKind::Ident(b)) =
                     (&a.peel_parens().kind, &b.peel_parens().kind)
-                && entry.get(a.as_str()).is_some_and(int)
-                && entry.get(b.as_str()).is_some_and(int)
+                && entry.get(&self.vkey_id(a)).is_some_and(int)
+                && entry.get(&self.vkey_id(b)).is_some_and(int)
             {
-                let pair = (a.as_str().to_string(), b.as_str().to_string());
+                let pair = (self.vkey_id(a), self.vkey_id(b));
                 if !copies.contains(&pair) {
                     copies.push(pair);
                 }
@@ -939,11 +945,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                     };
                     cands.push(mk(None, None, text.clone()));
                     for (to, from) in &copies {
-                        if mentions(&text, to) {
+                        let (t, f) =
+                            (crate::hir::Names::display(to), crate::hir::Names::display(from));
+                        if mentions(&text, t) {
                             cands.push(mk(
                                 Some((to.clone(), from.clone())),
                                 None,
-                                format!("{text} [{to} := {from}]"),
+                                format!("{text} [{t} := {f}]"),
                             ));
                         }
                     }
@@ -1027,7 +1035,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut visit = |e: &'a Expr<'a>| {
             walk::sub_exprs(e, &mut |x| {
                 if let ExprKind::Ident(id) = &x.kind {
-                    keep.insert(id.as_str().to_string());
+                    keep.insert(self.vkey_id(id));
                 }
             });
         };
@@ -1036,8 +1044,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         walk::all_stmts(body, &mut |st| walk::stmt_exprs(st, &mut visit));
         if let Some(f) = self.cur_func {
-            keep.extend(f.params.iter().map(|(n, _)| n.clone()));
-            keep.extend(f.rets.iter().map(|(n, _)| n.clone()));
+            keep.extend(self.param_keys(f));
+            keep.extend(self.ret_keys(f));
         }
         keep
     }
