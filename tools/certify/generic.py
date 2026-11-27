@@ -1879,8 +1879,9 @@ def lowering_lean(name, contract, fns, events, core_lit, storage_lit, sym=False)
     fuel_def = CTOR_LOOP_FUEL if loops else "4096"
     ctor_shape = "Generic.ctorShapeOfL" if loops else "Generic.ctorShapeOf"
     if ctor is not None:
-        # The probe's storage line for a constructor with word parameters: "ctorArgs WIDTHS WRITES",
-        # the parameters' widths and the writes of its body's one normal leaf (ctorShapeOf).
+        # The probe's storage line for a constructor with word parameters: "ctorArgs BOUNDS WRITES",
+        # the parameters' bounds (Generic.widthsOf: the largest clean word of each, 2 ^ width - 1)
+        # and the writes of its body's one normal leaf (ctorShapeOf).
         m = re.fullmatch(
             r"ctorArgs \[([0-9, ]*)\] ;; (.+) ;; (\[.*\]) ;; \[([0-9, ]*)\]",
             str(storage_lit).strip(),
@@ -1891,10 +1892,10 @@ def lowering_lean(name, contract, fns, events, core_lit, storage_lit, sym=False)
                 "constructor parameters: the probe did not print the constructor's writes for every argument"
             )
         widths = [int(x) for x in m.group(1).split(",") if x.strip()]
-        want = [p["width"] for p in ctor["params"]]
+        want = [2 ** p["width"] - 1 for p in ctor["params"]]
         if widths != want:
             raise Failed(
-                f"constructor parameters: SolidCore's widths {widths} are not the ABI's {want}"
+                f"constructor parameters: SolidCore's bounds {widths} are not the ABI's {want}"
             )
         if sym:
             raise Failed(
@@ -1907,8 +1908,8 @@ def lowering_lean(name, contract, fns, events, core_lit, storage_lit, sym=False)
         branches = not tree.lstrip("(").startswith("SolidCore.Refinement.Generic.Br.leaf")
         ctor["branches"] = branches
         ctor["witness"] = witness
-        storage_defs = f"""/-- The widths of the constructor's parameters (§uint256§-typed words their width, addresses
-160), as SolidCore's check reads them (checked by §shape_eq§). -/
+        storage_defs = f"""/-- The bounds of the constructor's parameters (the largest clean word: §2 ^ b - 1§ for a
+§uint b§ word, §2 ^ 160 - 1§ for an address), as SolidCore's check reads them (checked by §shape_eq§). -/
 def ctorWidths : List Nat := {widths}
 
 /-- The erasure of the constructor's body over the argument words (§WExpr.arg i§), as the probe

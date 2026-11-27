@@ -353,7 +353,9 @@ def hsub_proof(nargs, bounded):
             "fun x hx => by simp only [List.mem_cons, List.not_mem_nil, or_false] at hx; "
             f"rcases hx with {alts}{' <;> ' if nargs > 1 else '; '}assumption"
         )
-        conj = hs[0] if nargs == 1 else "⟨" + ", ".join(hs) + "⟩"
+        # argsClean bounds each word by 2 ^ 256 - 1 (Generic.widthsOf): from h_i : a_i < 2 ^ 256.
+        bs = [f"Nat.le_of_lt_succ {h}" for h in hs]
+        conj = bs[0] if nargs == 1 else "⟨" + ", ".join(bs) + "⟩"
         clean = (
             "by simp only [SolidCore.Refinement.Generic.argsClean, Bool.and_true, Bool.and_eq_true, "
             f"decide_eq_true_eq]; exact {conj}"
