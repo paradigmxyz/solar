@@ -75,6 +75,18 @@ pub(crate) fn sub_exprs_direct<'a>(e: &'a Expr<'a>, f: &mut dyn FnMut(&'a Expr<'
 }
 
 /// Root variable name of an lvalue (`a[i][j].x` -> `a`).
+/// The identifiers `root` names, with their spans.
+pub(crate) fn root_idents<'a>(e: &'a Expr<'a>) -> Vec<solar_parse::interface::Ident> {
+    match &e.peel_parens().kind {
+        ExprKind::Ident(i) => vec![*i],
+        ExprKind::Index(b, _) | ExprKind::Member(b, _) => root_idents(b),
+        ExprKind::Tuple(xs) => {
+            xs.iter().filter_map(|x| x.as_ref().unspan()).flat_map(|x| root_idents(x)).collect()
+        }
+        _ => vec![],
+    }
+}
+
 pub(crate) fn root<'a>(e: &'a Expr<'a>) -> Vec<String> {
     match &e.peel_parens().kind {
         ExprKind::Ident(i) => vec![i.as_str().to_string()],

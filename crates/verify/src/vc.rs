@@ -17,7 +17,7 @@ use num_bigint::BigInt;
 use solar_parse::{
     ast::{self, BinOpKind, Expr, ExprKind, IndexKind, LitKind, Stmt, StmtKind, UnOpKind},
     interface::{
-        ByteSymbol, Span,
+        ByteSymbol, Ident, Span,
         data_structures::map::{FxHashMap, FxHashSet},
         sym,
     },
@@ -100,6 +100,8 @@ struct LoopCtx {
 #[derive(Clone)]
 struct Decl<'a> {
     name: String,
+    /// The key of the declared local in the maps of storage pointers (see `Vc::key`).
+    key: String,
     slocal: bool,
     alias: Option<&'a Expr<'a>>,
     alias_env: Option<Env>,
@@ -277,6 +279,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// Facts about terms a quantified spec's body built from its binders (hashes of them),
     /// one frame per quantifier being evaluated: `quant` makes them part of its body.
     pub(crate) quant_facts: Vec<Vec<String>>,
+    /// A name the compiler did not resolve while a storage pointer of that name is bound (see
+    /// `key_at`): the function is not verified.
+    unresolved: std::cell::RefCell<Option<(Span, String)>>,
 }
 
 fn is_atom(t: &str) -> bool {
@@ -398,6 +403,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             creation_code: FxHashMap::default(),
             known_code: vec![],
             quant_facts: vec![],
+            unresolved: Default::default(),
         }
     }
 
@@ -1156,9 +1162,9 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
     fn rooted_in_state(&self, e: &'a Expr<'a>) -> bool {
         let c = self.c;
-        crate::walk::root(e).iter().any(|r| {
-            c.state.iter().any(|s| &s.name == r && !s.ghost)
-                || self.aliases.get(r).is_some_and(|t| {
+        crate::walk::root_idents(e).iter().any(|r| {
+            c.state.iter().any(|s| s.name == r.as_str() && !s.ghost)
+                || self.aliases.get(&self.key(r)).is_some_and(|t| {
                     crate::walk::root(t).iter().any(|r2| c.state.iter().any(|s| &s.name == r2))
                 })
         })
@@ -1568,6 +1574,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         self.smt.send("(pop 1)\n");
+        if let Some(e) = self.unresolved.take() {
+            r = r.and(Err(e));
+        }
         FnReport {
             name: format!("{}.{}", self.c.name, f.name),
             checks: self.checks,
@@ -1725,9 +1734,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.shadow(n);
             self.env.insert(n.clone(), z);
         }
-        for (p, (n, _)) in f.item.header.returns().iter().zip(&f.rets) {
+        for (p, k) in f.item.header.returns().iter().zip(self.ret_keys(f)) {
             if p.data_location == Some(ast::DataLocation::Storage) {
-                self.slocals.insert(n.clone());
+                self.slocals.insert(k);
             }
         }
         (self.cd_params, self.frame_names) = Self::frame_of(f.item);
@@ -2207,7 +2216,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// declaration is in scope (see `shadow`), and in the innermost scope, what `n` stands for
     /// now (an outer local's value, a storage pointer, or nothing), the first time this scope
     /// declares it.
-    fn note_decl(&mut self, n: &str) {
+    fn note_decl(&mut self, n: &str, k: &str) {
         let stashed = self.shadow(n);
         let Some(top) = self.decl_scopes.last() else { return };
         if top.iter().any(|e| e.name == n) {
@@ -2215,9 +2224,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let e = Decl {
             name: n.to_string(),
-            slocal: self.slocals.contains(n),
-            alias: self.aliases.get(n).copied(),
-            alias_env: self.alias_env.get(n).cloned(),
+            key: k.to_string(),
+            slocal: self.slocals.contains(k),
+            alias: self.aliases.get(k).copied(),
+            alias_env: self.alias_env.get(k).cloned(),
             val: if stashed { None } else { self.env.get(n).cloned() },
             stashed,
             calldata: self.cd_params.contains(n),
@@ -2230,11 +2240,11 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn end_scope(&mut self) {
         for d in self.decl_scopes.pop().unwrap_or_default().into_iter().rev() {
             Self::undo_decl(&mut self.env, &d);
-            let n = d.name;
+            let (n, k) = (d.name, d.key);
             if d.slocal {
-                self.slocals.insert(n.clone());
+                self.slocals.insert(k.clone());
             } else {
-                self.slocals.remove(&n);
+                self.slocals.remove(&k);
             }
             if d.calldata {
                 self.cd_params.insert(n.clone());
@@ -2242,12 +2252,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.cd_params.remove(&n);
             }
             match d.alias {
-                Some(a) => self.aliases.insert(n.clone(), a),
-                None => self.aliases.remove(&n),
+                Some(a) => self.aliases.insert(k.clone(), a),
+                None => self.aliases.remove(&k),
             };
             match d.alias_env {
-                Some(e) => self.alias_env.insert(n, e),
-                None => self.alias_env.remove(&n),
+                Some(e) => self.alias_env.insert(k, e),
+                None => self.alias_env.remove(&k),
             };
         }
     }
@@ -2277,6 +2287,70 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         env
+    }
+
+    /// The key of the variable that identifier `id` names, in the maps of storage pointers
+    /// (`aliases`, `alias_env`, `slocals`): for a local, its name and declaration as the
+    /// compiler resolves it (see `crate::hir`), so a local of another scope or function never
+    /// answers for it; for state, a constant, or any name of a program without the compiler's
+    /// names, the name.
+    fn key(&self, id: &Ident) -> String {
+        self.key_at(id.as_str(), id.span)
+    }
+
+    /// `key` of the identifier `name` written at `span` (in code, or in a spec).
+    fn key_at(&self, name: &str, span: Span) -> String {
+        let Some(names) = &self.prog.names else { return name.to_string() };
+        let decl = names.decl_of(span).or_else(|| names.spec_decl(span, name));
+        if let Some(d) = decl {
+            return match names.var(d) {
+                Some(v) if !v.global => crate::hir::Names::key(name, d),
+                _ => name.to_string(),
+            };
+        }
+        // Not a local the compiler resolved (a builtin, a function, a binder, a name of the
+        // spec language): no storage pointer of the name may then be in scope, which would
+        // leave which one it means to a guess.
+        let live = |k: &String| crate::hir::Names::name_of(k) == name;
+        if (self.aliases.keys().any(live) || self.slocals.iter().any(live))
+            && !self.bound.iter().any(|b| b == name)
+        {
+            self.unresolved.borrow_mut().get_or_insert_with(|| {
+                (span, format!("cannot tell which storage pointer `{name}` names here"))
+            });
+        }
+        name.to_string()
+    }
+
+    /// The key of the local declared with name `name` at `decl` (its name's span).
+    fn decl_key(&self, name: &str, decl: Span) -> String {
+        match &self.prog.names {
+            Some(_) if !decl.is_dummy() => crate::hir::Names::key(name, decl),
+            _ => name.to_string(),
+        }
+    }
+
+    /// The key of the local a declaration declares (`decl_key` of its name).
+    fn var_key(&self, v: &ast::VariableDefinition<'_>) -> String {
+        match v.name {
+            Some(n) => self.decl_key(n.as_str(), n.span),
+            None => String::new(),
+        }
+    }
+
+    /// The keys of function `f`'s returns, in order (an unnamed one is keyed by the name
+    /// `Func::rets` gives it).
+    fn ret_keys(&self, f: &Func<'a>) -> Vec<String> {
+        f.item
+            .header
+            .returns()
+            .iter()
+            .zip(&f.rets)
+            .map(|(p, (n, _))| match p.name {
+                Some(i) => self.decl_key(i.as_str(), i.span),
+                None => n.clone(),
+            })
+            .collect()
     }
 
     /// Where a state variable `n` is held while a local of its name shadows it. Every other
@@ -2400,11 +2474,12 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
     }
 
-    /// A memory or value local of `name` names no storage pointer while it is in scope.
-    fn unalias(&mut self, name: &str) {
-        self.slocals.remove(name);
-        self.aliases.remove(name);
-        self.alias_env.remove(name);
+    /// A memory or value local of key `k` (see `key`) names no storage pointer while it is
+    /// in scope.
+    fn unalias(&mut self, k: &str) {
+        self.slocals.remove(k);
+        self.aliases.remove(k);
+        self.alias_env.remove(k);
     }
 
     /// A block's statements without a scope of their own: a function, modifier or constructor
@@ -2478,28 +2553,30 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }) =>
             {
                 let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
+                let key = self.var_key(v);
                 let init: &'a Expr<'a> = v.initializer.as_deref().unwrap();
                 // A storage pointer: reads and writes go to the aliased location, whose index
                 // values are fixed where the pointer is bound.
                 let cap;
                 let init = match &init.peel_parens().kind {
                     ExprKind::Ident(i) => {
-                        cap = self.alias_env.get(i.as_str()).cloned();
-                        self.aliases.get(i.as_str()).copied().unwrap_or(init)
+                        let ik = self.key(i);
+                        cap = self.alias_env.get(&ik).cloned();
+                        self.aliases.get(&ik).copied().unwrap_or(init)
                     }
                     _ => {
                         cap = self.index_capture(init)?;
                         init
                     }
                 };
-                self.note_decl(&name);
+                self.note_decl(&name, &key);
                 self.env.remove(&name);
-                self.slocals.insert(name.clone());
+                self.slocals.insert(key.clone());
                 match cap {
-                    Some(c) => self.alias_env.insert(name.clone(), c),
-                    None => self.alias_env.remove(&name),
+                    Some(c) => self.alias_env.insert(key.clone(), c),
+                    None => self.alias_env.remove(&key),
                 };
-                self.aliases.insert(name, init);
+                self.aliases.insert(key, init);
             }
             StmtKind::DeclSingle(v)
                 if v.data_location == Some(ast::DataLocation::Storage)
@@ -2520,11 +2597,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ),
                     ));
                 };
-                self.note_decl(&name);
+                let key = self.var_key(v);
+                self.note_decl(&name, &key);
                 self.env.remove(&name);
-                self.slocals.insert(name.clone());
-                self.alias_env.insert(name.clone(), env);
-                self.aliases.insert(name, t);
+                self.slocals.insert(key.clone());
+                self.alias_env.insert(key.clone(), env);
+                self.aliases.insert(key, t);
             }
             StmtKind::DeclSingle(v) if v.data_location == Some(ast::DataLocation::Storage) => {
                 let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
@@ -2536,9 +2614,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ),
                     ));
                 }
-                self.note_decl(&name);
+                let key = self.var_key(v);
+                self.note_decl(&name, &key);
                 self.env.remove(&name);
-                self.slocals.insert(name);
+                self.slocals.insert(key);
             }
             StmtKind::DeclMulti(vars, _)
                 if vars.iter().any(|v| {
@@ -2556,8 +2635,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     None => self.zero_var(&ty),
                 };
                 let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
-                self.note_decl(&name);
-                self.unalias(&name);
+                let key = self.var_key(v);
+                self.note_decl(&name, &key);
+                self.unalias(&key);
                 self.note_calldata(&name, v.data_location);
                 self.bind(&name, ty, val);
             }
@@ -2567,8 +2647,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     if let Some(v) = v.as_ref().unspan() {
                         let ty = self.ty_of_decl(&v.ty);
                         let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
-                        self.note_decl(&name);
-                        self.unalias(&name);
+                        let key = self.var_key(v);
+                        self.note_decl(&name, &key);
+                        self.unalias(&key);
                         self.note_calldata(&name, v.data_location);
                         self.bind(&name, ty, val);
                     }
@@ -2730,17 +2811,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.cd_params = saved_cd;
                 // The function's own storage returns keep what its body bound them to: the call
                 // returns them once the modifier ends.
-                let rets: Vec<_> = f
-                    .rets
-                    .iter()
-                    .map(|(n, _)| {
-                        let sl = self.slocals.contains(n);
-                        (
-                            n.clone(),
-                            sl,
-                            self.aliases.get(n).copied(),
-                            self.alias_env.get(n).cloned(),
-                        )
+                let rets: Vec<_> = self
+                    .ret_keys(f)
+                    .into_iter()
+                    .map(|k| {
+                        let sl = self.slocals.contains(&k);
+                        let al = self.aliases.get(&k).copied();
+                        let ae = self.alias_env.get(&k).cloned();
+                        (k, sl, al, ae)
                     })
                     .collect();
                 (self.slocals, self.aliases, self.alias_env) = ptrs;
@@ -2800,8 +2878,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     for (p, val) in c.args.iter().zip(vals) {
                         if let Some(n) = p.name {
                             let ty = self.ty_of_decl(&p.ty);
-                            self.note_decl(n.as_str());
-                            self.unalias(n.as_str());
+                            let key = self.decl_key(n.as_str(), n.span);
+                            self.note_decl(n.as_str(), &key);
+                            self.unalias(&key);
                             self.cd_params.remove(n.as_str());
                             self.bind(n.as_str(), ty, val);
                         }
@@ -2821,8 +2900,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if let Some(n) = p.name {
                             let ty = self.ty_of_decl(&p.ty);
                             let v = self.fresh_var(n.as_str(), &ty);
-                            self.note_decl(n.as_str());
-                            self.unalias(n.as_str());
+                            let key = self.decl_key(n.as_str(), n.span);
+                            self.note_decl(n.as_str(), &key);
+                            self.unalias(&key);
                             self.cd_params.remove(n.as_str());
                             self.bind(n.as_str(), ty, v);
                         }
@@ -2931,8 +3011,17 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         });
         let mut al = Self::alias_roots(&[body], &[]);
+        // The effects above are by name: a bound pointer stands for what it points at under
+        // its name, and two bound pointers of one name for both.
+        let mut bound: FxHashMap<String, Vec<String>> = FxHashMap::default();
         for (k, v) in &self.aliases {
-            al.entry(k.clone()).or_insert_with(|| walk::root(v));
+            bound
+                .entry(crate::hir::Names::name_of(k).to_string())
+                .or_default()
+                .extend(walk::root(v));
+        }
+        for (n, roots) in bound {
+            al.entry(n).or_insert(roots);
         }
         let mut out = Self::expand(out, &al);
         if out.remove("*") {
@@ -3463,8 +3552,8 @@ impl<'p, 'a> Vc<'p, 'a> {
     // ---------------------------------------------------------------- lvalues
     fn assign(&mut self, l: &'a Expr<'a>, v: Val) -> R<()> {
         match &l.peel_parens().kind {
-            ExprKind::Ident(id) if self.aliases.contains_key(id.as_str()) => {
-                self.with_alias(id.as_str(), |s, t| s.assign(t, v))
+            ExprKind::Ident(id) if self.aliases.contains_key(&self.key(id)) => {
+                self.with_alias(&self.key(id), |s, t| s.assign(t, v))
             }
             ExprKind::Ident(id) => {
                 let n = id.as_str().to_string();
@@ -3612,7 +3701,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Assign(l, None, r) if matches!(l.peel_parens().kind, ExprKind::Tuple(_)) => {
                 if let ExprKind::Tuple(ls) = &l.peel_parens().kind {
                     for x in ls.iter().filter_map(|x| x.as_ref().unspan()) {
-                        if matches!(&x.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains(i.as_str()))
+                        if matches!(&x.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains(&self.key(i)))
                         {
                             return Err((
                                 e.span,
@@ -3774,10 +3863,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         match &e.kind {
             ExprKind::Lit(lit, sub) => self.lit(lit, *sub, e.span),
             ExprKind::Ident(id)
-                if self.aliases.contains_key(id.as_str())
-                    && !self.bound.iter().any(|b| b == id.as_str()) =>
+                if !self.bound.iter().any(|b| b == id.as_str())
+                    && self.aliases.contains_key(&self.key(id)) =>
             {
-                self.with_alias(id.as_str(), |s, t| s.eval(t))
+                self.with_alias(&self.key(id), |s, t| s.eval(t))
             }
             ExprKind::Ident(id) => {
                 let n = id.as_str();
@@ -3812,15 +3901,17 @@ impl<'p, 'a> Vc<'p, 'a> {
             },
             ExprKind::Unary(op, x) => self.unary(e, op.kind, x),
             ExprKind::Binary(l, op, r) => self.binary(e, op.kind, l, r),
-            ExprKind::Assign(l, None, r) if matches!(&l.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains(i.as_str())) =>
+            ExprKind::Assign(l, None, r) if matches!(&l.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains(&self.key(i))) =>
             {
                 let ExprKind::Ident(i) = &l.peel_parens().kind else { unreachable!() };
                 let name = i.as_str().to_string();
+                let key = self.key(i);
                 let cap;
                 let target: &'a Expr<'a> = match &r.peel_parens().kind {
-                    ExprKind::Ident(j) if self.aliases.contains_key(j.as_str()) => {
-                        cap = self.alias_env.get(j.as_str()).cloned();
-                        self.aliases[j.as_str()]
+                    ExprKind::Ident(j) if self.aliases.contains_key(&self.key(j)) => {
+                        let jk = self.key(j);
+                        cap = self.alias_env.get(&jk).cloned();
+                        self.aliases[&jk]
                     }
                     ExprKind::Ident(_) | ExprKind::Index(..) | ExprKind::Member(..) => {
                         cap = self.index_capture(r)?;
@@ -3854,7 +3945,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ));
                     }
                 };
-                if let Some(old) = self.aliases.get(&name)
+                if let Some(old) = self.aliases.get(&key)
                     && !std::ptr::eq(*old, target)
                 {
                     return Err((
@@ -3863,12 +3954,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ));
                 }
                 self.env.remove(&name);
-                self.aliases.insert(name.clone(), target);
+                self.aliases.insert(key.clone(), target);
                 match cap {
-                    Some(c) => self.alias_env.insert(name.clone(), c),
-                    None => self.alias_env.remove(&name),
+                    Some(c) => self.alias_env.insert(key.clone(), c),
+                    None => self.alias_env.remove(&key),
                 };
-                self.with_alias(&name, |s, t| s.eval(t))
+                self.with_alias(&key, |s, t| s.eval(t))
             }
             ExprKind::Assign(l, op, r) => {
                 if matches!(l.peel_parens().kind, ExprKind::Tuple(_)) {
@@ -5628,11 +5719,12 @@ impl<'p, 'a> Vc<'p, 'a> {
         ) {
             return false;
         }
-        let roots = walk::root(e);
+        let roots = walk::root_idents(e);
         !roots.is_empty()
-            && roots.iter().all(|r| {
+            && roots.iter().all(|i| {
+                let r = i.as_str();
                 (self.is_state(r) && !self.env.contains_key(&Self::st_key(r)))
-                    || self.slocals.contains(r)
+                    || self.slocals.contains(&self.key(i))
                     || self.cd_params.contains(r)
             })
     }
@@ -7323,9 +7415,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     self.shadow(n);
                     self.env.insert(n.clone(), z);
                 }
-                for (p, (n, _)) in f.item.header.returns().iter().zip(&f.rets) {
+                for (p, k) in f.item.header.returns().iter().zip(self.ret_keys(f)) {
                     if p.data_location == Some(ast::DataLocation::Storage) {
-                        self.slocals.insert(n.clone());
+                        self.slocals.insert(k);
                     }
                 }
                 self.frames.push(Frame { rets: f.rets.clone(), exits: vec![] });
@@ -7348,25 +7440,27 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             let mut out: Vec<Val> = vec![];
             let mut ra = None;
-            for (p, (n, _)) in f.item.header.returns().iter().zip(&f.rets) {
+            let ret_keys = self.ret_keys(f);
+            for (p, k) in f.item.header.returns().iter().zip(&ret_keys) {
                 if p.data_location != Some(ast::DataLocation::Storage) {
                     continue;
                 }
-                if let Some(t) = self.aliases.get(n).copied() {
+                if let Some(t) = self.aliases.get(k).copied() {
                     // capture the callee's own names the location is built from
-                    let mut cap = self.alias_env.get(n).cloned().unwrap_or_default();
+                    let mut cap = self.alias_env.get(k).cloned().unwrap_or_default();
                     let mut ids = vec![];
                     walk::sub_exprs(t, &mut |x| {
                         if let ExprKind::Ident(i) = &x.kind {
-                            ids.push(i.as_str().to_string());
+                            ids.push(*i);
                         }
                     });
                     let mut ok = true;
-                    for i in ids {
+                    for id in ids {
+                        let i = id.as_str().to_string();
                         if cap.contains_key(&i) || c.state.iter().any(|s| s.name == i) {
                             continue;
                         }
-                        if self.aliases.contains_key(&i) {
+                        if self.aliases.contains_key(&self.key(&id)) {
                             ok = false;
                         } else if let Some(v) = self.env.get(&i) {
                             cap.insert(i, v.clone());
@@ -7382,8 +7476,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             for (n, _) in &f.rets {
                 self.check_raw_enum(n, span)?;
             }
-            for (n, _) in &f.rets {
-                match self.aliases.get(n).copied() {
+            for ((n, _), k) in f.rets.iter().zip(&ret_keys) {
+                match self.aliases.get(k).copied() {
                     // a storage return variable pointed somewhere: its current value
                     Some(t) => out.push(self.eval(t)?),
                     None => out.push(
@@ -7642,7 +7736,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let mut cap = Env::new();
         for (n, span) in &ids {
-            if self.aliases.contains_key(n) {
+            if self.aliases.contains_key(&self.key_at(n, *span)) {
                 return Err((
                     *span,
                     format!(
@@ -7689,7 +7783,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ),
                 ));
             }
-            if self.aliases.contains_key(&n) {
+            if self.aliases.contains_key(&self.key_at(&n, span)) {
                 return Err((
                     span,
                     format!(
@@ -7786,8 +7880,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             let a = args[i];
             let mut r = walk::root(a);
-            if let [n] = &r[..]
-                && let Some(t) = self.aliases.get(n)
+            if let [n] = &walk::root_idents(a)[..]
+                && let Some(t) = self.aliases.get(&self.key(n))
             {
                 r = walk::root(t);
             }

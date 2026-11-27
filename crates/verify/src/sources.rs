@@ -77,6 +77,8 @@ impl ImportOpts {
 pub(crate) struct Loaded<'a> {
     /// The file to verify.
     pub file: Arc<SourceFile>,
+    /// The source files of `units`, in their order.
+    pub files: Vec<Arc<SourceFile>>,
     /// The parsed files, each after the files it imports, so the file to verify is last.
     pub units: Vec<&'a SourceUnit<'a>>,
 }
@@ -140,7 +142,7 @@ impl<'s, 'a> Loader<'s, 'a> {
             return Err(());
         }
         unique?;
-        Ok(Loaded { file: root, units })
+        Ok(Loaded { file: root, files, units })
     }
 
     /// Reports names that two files define: resolving names globally would pick one of them.
