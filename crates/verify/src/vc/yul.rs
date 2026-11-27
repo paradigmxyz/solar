@@ -26,7 +26,7 @@ use num_traits::{One, Signed, Zero};
 use solar_parse::{
     ast::{self, Expr, ExprKind, LitKind, StmtKind, yul},
     interface::{
-        Span,
+        Ident, Span,
         data_structures::map::{FxHashMap, FxHashSet},
         sym,
     },
@@ -491,8 +491,10 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// `n.slot` / `n.offset` of a state variable in assembly, or None when `n` is not one.
-    fn y_state_slot(&mut self, cx: &Yc<'a>, span: Span, n: &str, f: &str) -> R<Option<String>> {
-        if Self::is_local(cx, n) || self.aliases.contains_key(n) || self.slocals.contains(n) {
+    fn y_state_slot(&mut self, cx: &Yc<'a>, span: Span, id: &Ident, f: &str) -> R<Option<String>> {
+        let n = id.as_str();
+        let k = self.key(id);
+        if Self::is_local(cx, n) || self.aliases.contains_key(&k) || self.slocals.contains(&k) {
             return Ok(None);
         }
         let Some(sv) = self.c.state.iter().find(|s| s.name == n) else { return Ok(None) };
@@ -1686,7 +1688,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.y_set_local(&n, v);
             return Ok(());
         }
-        if self.aliases.contains_key(&n) {
+        if self.aliases.contains_key(&self.key(&p.segments()[0])) {
             return unsupported(span, format!("assembly assignment to storage pointer `{n}`"));
         }
         let Some(var) = self.env.get(&n).cloned() else {
@@ -1834,7 +1836,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
     }
 
-    fn y_read(&mut self, cx: &mut Yc<'a>, span: Span, n: &str) -> R<String> {
+    /// Reads identifier `n` of key `k` (see `Vc::key`).
+    fn y_read(&mut self, cx: &mut Yc<'a>, span: Span, n: &str, k: &str) -> R<String> {
         if Self::is_local(cx, n) {
             return self
                 .env
@@ -1842,7 +1845,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 .map(|v| v.t.clone())
                 .ok_or((span, format!("assembly variable `{n}` read out of scope")));
         }
-        if self.aliases.contains_key(n) {
+        if self.aliases.contains_key(k) {
             return unsupported(span, format!("assembly use of storage pointer `{n}`"));
         }
         if let Some(v) = self.env.get(n).cloned() {
@@ -1893,10 +1896,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             yul::ExprKind::Lit(l) => Ok(vec![self.y_lit(e.span, l)?]),
             yul::ExprKind::Path(p) => {
                 let segs = p.segments();
-                if let [v, f] = segs {
-                    let (v, f) = (v.as_str(), f.as_str());
+                if let [vi, f] = segs {
+                    let (v, f) = (vi.as_str(), f.as_str());
                     if (f == "slot" || f == "offset")
-                        && let Some(t) = self.y_state_slot(cx, e.span, v, f)?
+                        && let Some(t) = self.y_state_slot(cx, e.span, vi, f)?
                     {
                         return Ok(vec![t]);
                     }
@@ -1922,7 +1925,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                 }
                 let n = self.y_path(e.span, p)?;
-                Ok(vec![self.y_read(cx, e.span, &n)?])
+                let k = self.key(&p.segments()[0]);
+                Ok(vec![self.y_read(cx, e.span, &n, &k)?])
             }
             yul::ExprKind::Call(c) => self.y_call(cx, e.span, c),
         }
@@ -2060,7 +2064,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         if segs.len() != 2 || segs[1].name != sym::slot {
             return Ok(None);
         }
-        let ptr = segs[0].as_str().to_string();
+        let ptr = self.key(&segs[0]);
         if !self.aliases.contains_key(&ptr) {
             return Ok(None);
         }

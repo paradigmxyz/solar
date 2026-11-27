@@ -4754,6 +4754,7 @@ dependencies = [
  "snapbox",
  "solar-cli",
  "solar-parse",
+ "solar-sema",
 ]
 
 [[package]]
