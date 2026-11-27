@@ -1752,6 +1752,20 @@ def main():
         sem_fn = shape.get("source_sem", "SolidCore.Refinement.solidCore")
         if not isinstance(sem_fn, str) or not NAME.match(sem_fn):
             fail("shape.json: source_sem must be a Lean name")
+        if "source_sem" in shape and not (
+            sem_fn == "SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
+            and kind == "compiled"
+            and (shape.get("generic") or {}).get("runtime") is True
+            and not any(k in shape for k in ("spec_export", "allowed_export", "storage", "ctor_args",
+                                               "ctor_returns", "any_caller", "post", "allowed"))
+            and not any(k in shape["generic"] for k in ("ctor", "storage", "spec_connect", "triples", "checks"))
+            and shape["generic"].get("caller", "0x2000") == "0x2000"
+        ):
+            # The runtime-only tier is the one statement here with another source semantics.
+            fail(
+                "shape.json: source_sem is for the runtime-only tier: kind compiled, generic.runtime, "
+                "SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
+            )
         source = f"({fuel}) c" if opened else f"(_root_.{sem_fn} ({fuel})) c"
         exists = f"∃ c, {contract} = .ok c ∧\n      "
     ctor_args, ctor_claim = ctor_binders(shape, kind)
