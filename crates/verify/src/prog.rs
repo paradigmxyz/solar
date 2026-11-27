@@ -212,6 +212,13 @@ pub(crate) struct Program<'a> {
     /// Struct names several contracts declare (`IOld.Item`, `INew.Item`): each such struct is
     /// keyed by its qualified name, and a bare use resolves in the contracts in scope.
     pub qualified_structs: FxHashSet<String>,
+    /// Of `qualified_structs`, those several contracts and no file declare, and no other kind of
+    /// type: a bare use of one resolves among the contracts in scope (`struct_key`). The same
+    /// set without the compiler's names.
+    pub scoped_structs: FxHashSet<String>,
+    /// User-defined types keyed by declaration (see `crate::tykeys`), with the compiler's
+    /// names; then `qualified_structs` holds every name several declarations share.
+    pub types: Option<crate::tykeys::TypeKeys>,
     /// Each spec's expression, which is parsed as a file of its own, with the NatSpec tag it
     /// was written in.
     pub spec_sites: Vec<(Span, Span)>,
@@ -277,6 +284,11 @@ impl<'a> Program<'a> {
         if !self.qualified_structs.contains(n) {
             return self.struct_fields(n).is_some().then(|| n.to_string());
         }
+        // A name types share otherwise (a file-level declaration, or one of another kind) is
+        // resolved only by the compiler (`type_at`).
+        if !self.scoped_structs.contains(n) {
+            return None;
+        }
         let found: Vec<String> = scope
             .iter()
             .map(|c| format!("{c}.{n}"))
@@ -299,6 +311,85 @@ impl<'a> Program<'a> {
         // A struct only one declaration has keeps its bare name.
         (!self.qualified_structs.contains(n) && self.struct_fields(n).is_some())
             .then(|| n.to_string())
+    }
+
+    /// What the type name or type expression (an identifier or a member path such as
+    /// `IEscrow.Deposit`) at `span` names, by the compiler, when types are keyed by declaration.
+    pub(crate) fn type_at(&self, span: Span) -> Option<&crate::tykeys::TypeRef> {
+        self.types.as_ref()?.at(span)
+    }
+
+    /// The type the type name or type expression at `span` names, by the compiler (see
+    /// `type_at`): None without its answer, or for one the program does not model.
+    pub(crate) fn type_named_at(&self, span: Span) -> Option<Ty> {
+        use crate::hir::TypeKind as K;
+        let r = self.type_at(span)?;
+        match r.kind {
+            K::Struct => self.struct_fields(&r.key).is_some().then(|| Ty::Struct(r.key.clone())),
+            K::Enum => self.enums.get(&r.key).map(|&k| Ty::Enum(r.key.clone(), k)),
+            K::Udvt => self.udvts.get(&r.key).cloned(),
+            K::Contract => self.contract(&r.key).is_some().then(|| Ty::Contract(r.key.clone())),
+        }
+    }
+
+    /// The key of the struct that the type expression `e` (a constructor's callee, `S` or
+    /// `C.S`) names: the compiler's answer, else by name in the contracts `scope`.
+    pub(crate) fn struct_named(&self, scope: &[String], e: &Expr<'_>) -> Option<String> {
+        use crate::hir::TypeKind as K;
+        if let Some(r) = self.type_at(e.span) {
+            return (r.kind == K::Struct && self.struct_fields(&r.key).is_some())
+                .then(|| r.key.clone());
+        }
+        match &e.kind {
+            ast::ExprKind::Ident(i) => self.struct_key(scope, i.as_str()),
+            ast::ExprKind::Member(b, m) => match &b.kind {
+                ast::ExprKind::Ident(c) if self.contract(c.as_str()).is_some() => {
+                    self.qualified_struct(c.as_str(), m.as_str())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The key of the enum that the type expression `e` (`E`, or `C.E`) names: the compiler's
+    /// answer, else by its name (`C.E` only for an enum of a contract `C`).
+    pub(crate) fn enum_named(&self, e: &Expr<'_>) -> Option<String> {
+        if let Some(r) = self.type_at(e.span) {
+            return (r.kind == crate::hir::TypeKind::Enum && self.enums.contains_key(&r.key))
+                .then(|| r.key.clone());
+        }
+        match &e.kind {
+            ast::ExprKind::Ident(i) => {
+                self.enums.contains_key(i.as_str()).then(|| i.as_str().to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// The key of the user-defined value type that the identifier `e` names: the compiler's
+    /// answer, else by its name.
+    pub(crate) fn udvt_named(&self, e: &Expr<'_>) -> Option<String> {
+        if let Some(r) = self.type_at(e.span) {
+            return (r.kind == crate::hir::TypeKind::Udvt && self.udvts.contains_key(&r.key))
+                .then(|| r.key.clone());
+        }
+        match &e.kind {
+            ast::ExprKind::Ident(i) => {
+                self.udvts.contains_key(i.as_str()).then(|| i.as_str().to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `n` is the name of a user-defined type, a struct or a contract (one several
+    /// declarations share, with the compiler's names, included).
+    pub(crate) fn is_type_name(&self, n: &str) -> bool {
+        self.struct_fields(n).is_some()
+            || self.contract(n).is_some()
+            || self.enums.contains_key(n)
+            || self.udvts.contains_key(n)
+            || self.types.as_ref().is_some_and(|tk| tk.shared.contains(n))
     }
 
     /// What `e.m` names when written in the declarations of contract `scope` (None: at file
@@ -392,6 +483,15 @@ struct Builder<'s, 'a> {
     /// See `Program::qualified_structs`; `struct_keys` holds every struct's key.
     qualified_structs: FxHashSet<String>,
     struct_keys: FxHashSet<String>,
+    /// See `Program::scoped_structs`.
+    scoped_structs: FxHashSet<String>,
+    /// Every struct, enum and user-defined value type declaration, with each enum's members
+    /// and each user-defined value type's underlying type by its name's span.
+    type_decls: Vec<crate::tykeys::Decl>,
+    enum_members: Vec<(Span, Vec<String>)>,
+    udvt_types: Vec<(Span, &'a Type<'a>)>,
+    /// Types keyed by declaration (see `crate::tykeys`); None keys them by name.
+    types: Option<crate::tykeys::TypeKeys>,
     /// See `Program::spec_sites`.
     spec_sites: Vec<(Span, Span)>,
     /// The contracts whose declarations are visible where types are being read.
@@ -499,6 +599,23 @@ impl<'s, 'a> Builder<'s, 'a> {
             }
             TypeKind::Function(_) => Ty::Opaque,
             TypeKind::Custom(p) => {
+                // The declaration the compiler resolves the name to.
+                if let Some(r) = self.types.as_ref().and_then(|tk| tk.at(t.span)).cloned() {
+                    use crate::hir::TypeKind as K;
+                    let enum_len = self.enums.get(&r.key).copied();
+                    let udvt = self.udvts.get(&r.key).copied();
+                    match (r.kind, enum_len, udvt) {
+                        (K::Struct, ..) if self.struct_keys.contains(&r.key) => {
+                            return Ty::Struct(r.key);
+                        }
+                        (K::Enum, Some(k), _) => return Ty::Enum(r.key, k),
+                        (K::Udvt, _, Some(u)) => return self.ty(u),
+                        (K::Contract, ..) if self.contract_names.contains(&r.key) => {
+                            return Ty::Contract(r.key);
+                        }
+                        _ => {}
+                    }
+                }
                 let mut n = p.last().as_str().to_string();
                 if p.segments().len() == 1
                     && let Some(a) = self.import_aliases.get(&n)
@@ -514,6 +631,15 @@ impl<'s, 'a> Builder<'s, 'a> {
                         if self.struct_keys.contains(&k) {
                             return Ty::Struct(k);
                         }
+                    }
+                    // Without the compiler's answer, only a name several contracts (and no file)
+                    // declare resolves by the contracts in scope.
+                    if !self.scoped_structs.contains(&n) {
+                        self.errors.push((
+                            t.span,
+                            format!("type name `{n}` does not name one declaration here"),
+                        ));
+                        return Ty::Opaque;
                     }
                     let found: Vec<String> = self
                         .scope
@@ -855,6 +981,11 @@ pub(crate) fn build<'a>(
         struct_decls: vec![],
         qualified_structs: FxHashSet::default(),
         struct_keys: FxHashSet::default(),
+        scoped_structs: FxHashSet::default(),
+        type_decls: vec![],
+        enum_members: vec![],
+        udvt_types: vec![],
+        types: None,
         spec_sites: vec![],
         scope: vec![],
         const_conflicts: FxHashSet::default(),
@@ -912,6 +1043,15 @@ pub(crate) fn build<'a>(
                     variants: e.variants.iter().map(|v| v.name.as_str().to_string()).collect(),
                 });
                 b.type_spans.entry(e.name.as_str().to_string()).or_default().insert(e.name.span);
+                b.type_decls.push(crate::tykeys::Decl {
+                    kind: crate::hir::TypeKind::Enum,
+                    name: e.name.as_str().to_string(),
+                    span: e.name.span,
+                });
+                b.enum_members.push((
+                    e.name.span,
+                    e.variants.iter().map(|v| v.name.as_str().to_string()).collect(),
+                ));
                 b.enums.insert(e.name.as_str().to_string(), e.variants.len());
                 for (i, v) in e.variants.iter().enumerate() {
                     b.enum_variants.insert(format!("{}.{}", e.name.as_str(), v.name.as_str()), i);
@@ -919,9 +1059,20 @@ pub(crate) fn build<'a>(
             }
             ItemKind::Udvt(u) => {
                 b.type_spans.entry(u.name.as_str().to_string()).or_default().insert(u.name.span);
+                b.type_decls.push(crate::tykeys::Decl {
+                    kind: crate::hir::TypeKind::Udvt,
+                    name: u.name.as_str().to_string(),
+                    span: u.name.span,
+                });
+                b.udvt_types.push((u.name.span, &u.ty));
                 b.udvts.insert(u.name.as_str().to_string(), &u.ty);
             }
             ItemKind::Struct(st) => {
+                b.type_decls.push(crate::tykeys::Decl {
+                    kind: crate::hir::TypeKind::Struct,
+                    name: st.name.as_str().to_string(),
+                    span: st.name.span,
+                });
                 b.struct_decls.push((container.map(str::to_string), st, &it.docs));
                 b.struct_items.push(st);
                 b.struct_names.insert(st.name.as_str().to_string());
@@ -1083,6 +1234,29 @@ pub(crate) fn build<'a>(
         b.type_spans.iter().filter(|(_, s)| s.len() > 1).map(|(n, _)| n.clone()).collect();
     let only_structs = only_structs && other_ambiguous.is_empty();
     b.ambiguous_structs.extend(other_ambiguous);
+    // The struct names a use resolves by the contracts in scope where the compiler gives no
+    // answer: those several contracts declare, as name mode keys them.
+    b.scoped_structs = b.qualified_structs.clone();
+    // With the compiler's names, each type is keyed by its declaration (see `crate::tykeys`):
+    // no name stands for several types, and nothing is refused for one.
+    b.types = names.as_ref().and_then(|n| crate::tykeys::TypeKeys::new(n, &b.type_decls));
+    if let Some(tk) = &b.types {
+        let key = |s: Span| tk.key(s).map(str::to_string);
+        b.enums.clear();
+        b.enum_variants.clear();
+        for (s, members) in &b.enum_members {
+            let Some(k) = key(*s) else { continue };
+            b.enums.insert(k.clone(), members.len());
+            for (i, m) in members.iter().enumerate() {
+                b.enum_variants.insert(format!("{k}.{m}"), i);
+            }
+        }
+        b.udvts = b.udvt_types.iter().filter_map(|(s, t)| Some((key(*s)?, *t))).collect();
+        b.struct_names = b.struct_decls.iter().filter_map(|(_, st, _)| key(st.name.span)).collect();
+        b.struct_keys = b.struct_names.clone();
+        b.qualified_structs = tk.shared.clone();
+        b.ambiguous_structs.clear();
+    }
     // An ambiguous type's values are opaque, so overloads, hashes and length writes on them
     // could prove false facts: nothing that reaches one is verified (see `refuse_ambiguous`).
     let (refused, refused_fns) = refuse_ambiguous(sess, units, &b.ambiguous_structs, only_structs);
@@ -1118,8 +1292,12 @@ pub(crate) fn build<'a>(
         if b.ambiguous_structs.contains(name) {
             continue;
         }
-        let key = match &c {
-            Some(c) if b.qualified_structs.contains(name) => format!("{c}.{name}"),
+        let key = match (&b.types, &c) {
+            (Some(tk), _) => match tk.key(st.name.span) {
+                Some(k) => k.to_string(),
+                None => continue,
+            },
+            (None, Some(c)) if b.qualified_structs.contains(name) => format!("{c}.{name}"),
             _ => name.to_string(),
         };
         if !emitted.insert(key.clone()) {
@@ -1405,15 +1583,23 @@ pub(crate) fn build<'a>(
                     ItemKind::Function(f) => {
                         let func = b.func(cn, sub, f);
                         let sm = b.sess.source_map();
+                        // A parameter type as written, and with types keyed by declaration, the
+                        // declarations it names: `U` of two declarations is two types.
+                        let tkeys = b.types.as_ref();
                         let texts = |it: &ItemFunction<'_>| -> Vec<String> {
                             it.header
                                 .parameters
                                 .iter()
                                 .map(|p| {
-                                    sm.span_to_snippet(p.ty.span)
+                                    let mut s = sm
+                                        .span_to_snippet(p.ty.span)
                                         .unwrap_or_default()
                                         .split_whitespace()
-                                        .collect::<String>()
+                                        .collect::<String>();
+                                    if let Some(tk) = tkeys {
+                                        s.push_str(&tk.keys_in(&p.ty));
+                                    }
+                                    s
                                 })
                                 .collect()
                         };
@@ -1799,6 +1985,8 @@ pub(crate) fn build<'a>(
         using,
         import_aliases: b.import_aliases.clone(),
         qualified_structs: b.qualified_structs.clone(),
+        scoped_structs: b.scoped_structs.clone(),
+        types: b.types.take(),
         spec_sites: std::mem::take(&mut b.spec_sites),
         shared_interfaces: shared_ifaces.keys().cloned().collect(),
         names: None,

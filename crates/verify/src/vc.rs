@@ -539,7 +539,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let m = m.as_str();
                 if let ExprKind::Ident(b) = &base.kind {
                     let b = b.as_str();
-                    if b == "abi" || self.prog.udvts.contains_key(b) {
+                    if b == "abi" || self.prog.udvt_named(base).is_some() {
                         return false;
                     }
                     if b == "super" {
@@ -3282,7 +3282,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         if let ExprKind::Ident(b) = &base.kind {
                             let b = b.as_str();
-                            if b == "abi" || self.prog.udvts.contains_key(b) {
+                            if b == "abi" || self.prog.udvt_named(base).is_some() {
                                 return;
                             }
                             if b == "super" {
@@ -3406,12 +3406,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             "__implies",
             "payable",
         ];
-        BUILTINS.contains(&n)
-            || n.starts_with("__q")
-            || self.prog.struct_fields(n).is_some()
-            || self.prog.contract(n).is_some()
-            || self.prog.enums.contains_key(n)
-            || self.prog.udvts.contains_key(n)
+        BUILTINS.contains(&n) || n.starts_with("__q") || self.prog.is_type_name(n)
     }
 
     /// What a call through a function pointer may write: what any internal function of its
@@ -4732,6 +4727,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 return Ok(self.named_const(&k, &Ty::Bytes(32)));
             }
         }
+        // `E.m` or `C.E.m` of the enum the compiler resolves `E` or `C.E` to.
+        if let Some(r) = self.prog.type_at(base.span)
+            && r.kind == crate::hir::TypeKind::Enum
+        {
+            let en = r.key.clone();
+            return match enum_index(self.prog, &en, m) {
+                Some(i) => Ok(Self::val(Ty::Lit, i.to_string())),
+                None => Err((e.span, format!("enum `{en}` has no member `{m}`"))),
+            };
+        }
         if let ExprKind::Member(b2, en) = &base.kind {
             // `C.Enum.Variant`
             if let ExprKind::Ident(cn) = &b2.kind
@@ -5080,7 +5085,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if let Some(idx) = n.strip_prefix("__q").and_then(|i| i.parse::<usize>().ok()) {
                     return Ok(vec![self.quant(e, idx, argv[0])?]);
                 }
-                if let Some(k) = self.prog.struct_key(&self.c.lin, n)
+                if let Some(k) = self.prog.struct_named(&self.c.lin, callee)
                     && let Some(fields) = self.prog.struct_fields(&k).cloned()
                 {
                     return Ok(vec![self.mk_struct(&k, &fields, args, e.span)?]);
@@ -5089,9 +5094,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let v = self.eval(argv[0])?;
                     return Ok(vec![Self::val(Ty::Contract(n.into()), v.t)]);
                 }
-                if let Some(k) = self.prog.enums.get(n) {
+                if let Some(en) = self.prog.enum_named(callee) {
                     let v = self.eval(argv[0])?;
-                    let ty = Ty::Enum(n.into(), *k);
+                    let ty = Ty::Enum(en.clone(), self.prog.enums[&en]);
                     self.panic_unless(
                         &ty.range(&v.t).unwrap(),
                         "enum conversion out of range",
@@ -5271,8 +5276,23 @@ impl<'p, 'a> Vc<'p, 'a> {
                             let mut out = vec![];
                             let n_tys = tys.len();
                             for te in tys {
+                                let named = self.prog.type_named_at(te.span).filter(|t| {
+                                    matches!(t, Ty::Struct(_) | Ty::Enum(..) | Ty::Contract(_))
+                                });
                                 let ty = match &te.kind {
                                     ExprKind::Type(t) => self.ty_of_decl(t),
+                                    // the type the compiler resolves the name to
+                                    ExprKind::Ident(_) if self.prog.type_at(te.span).is_some() => {
+                                        match named {
+                                            Some(t) => t,
+                                            None => {
+                                                return Err((
+                                                    te.span,
+                                                    "unsupported type in abi.decode".into(),
+                                                ));
+                                            }
+                                        }
+                                    }
                                     ExprKind::Ident(i)
                                         if self.prog.struct_fields(i.as_str()).is_some() =>
                                     {
@@ -5360,13 +5380,19 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let t = self.decl("abi", &Ty::Opaque);
                         return Ok(vec![Self::val(Ty::Opaque, t)]);
                     }
-                    if let Some(k) =
-                        self.contract_named(bn).and_then(|_| self.prog.qualified_struct(bn, m))
+                    let qualified = match self.prog.type_at(callee.span) {
+                        Some(_) => self.prog.struct_named(&[], callee),
+                        None => {
+                            self.contract_named(bn).and_then(|_| self.prog.qualified_struct(bn, m))
+                        }
+                    };
+                    if let Some(k) = qualified
                         && let Some(fields) = self.prog.struct_fields(&k).cloned()
                     {
                         return Ok(vec![self.mk_struct(&k, &fields, args, e.span)?]);
                     }
-                    if let Some(uty) = self.prog.udvts.get(bn).cloned()
+                    if let Some(uty) =
+                        self.prog.udvt_named(base).and_then(|k| self.prog.udvts.get(&k).cloned())
                         && (m == "wrap" || m == "unwrap")
                     {
                         let v = self.eval(argv[0])?;
@@ -7221,6 +7247,12 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// User-defined value types share their underlying type in `Ty`, so this is what tells
     /// overloads such as TransientSlot's `tload(BooleanSlot)` and `tload(Int256Slot)` apart.
     fn nominal(&self, e: &'a Expr<'a>) -> Option<String> {
+        // A name several declarations share names no one type.
+        self.nominal_by_name(e)
+            .filter(|n| !self.prog.types.as_ref().is_some_and(|tk| tk.shared.contains(n)))
+    }
+
+    fn nominal_by_name(&self, e: &'a Expr<'a>) -> Option<String> {
         if let ExprKind::Ident(n) = &e.peel_parens().kind {
             return self.var_type_name(n.as_str());
         }
@@ -8221,6 +8253,9 @@ pub(crate) fn ty_of<'a>(p: &Program<'a>, scope: &[String], t: &'a ast::Type<'a>)
             let params = f.parameters.iter().map(|v| ty_of(p, scope, &v.ty)).collect();
             let rets = f.returns().iter().map(|v| ty_of(p, scope, &v.ty)).collect();
             Ty::Fn(Box::new((params, rets)))
+        }
+        K::Custom(_) if p.type_at(t.span).is_some() => {
+            p.type_named_at(t.span).unwrap_or(Ty::Opaque)
         }
         K::Custom(path) if p.qualified_structs.contains(path.last().as_str()) => {
             let n = path.last().as_str();

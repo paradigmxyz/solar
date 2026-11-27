@@ -81,6 +81,35 @@ fn statuses(stdout: &str) -> BTreeMap<String, Vec<String>> {
     out
 }
 
+/// `fn -> status` (by `Contract.fn`) and stderr of `file` in name mode (`SOLAR_VERIFY_NO_HIR`),
+/// where types are keyed by name.
+fn name_mode(file: &str) -> (BTreeMap<String, String>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+        .args(["--json", "--timeout", TIMEOUT, file])
+        .env("NO_COLOR", "1")
+        .env("SOLAR_VERIFY_NO_HIR", "1")
+        .output()
+        .expect("run solar-verify");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let json = stdout.lines().find_map(|l| l.strip_prefix("JSON ")).unwrap_or("[]");
+    let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
+    let got = rows
+        .iter()
+        .map(|r| (r["fn"].as_str().unwrap().to_string(), r["status"].as_str().unwrap().to_string()))
+        .collect();
+    (got, stderr)
+}
+
+/// In name mode, each of `fns` (`Contract.fn`) of `file` is refused, saying `why`.
+fn name_mode_refuses(file: &str, fns: &[&str], why: &str) {
+    let (got, stderr) = name_mode(file);
+    for f in fns {
+        assert_eq!(got.get(*f).map(String::as_str), Some("unsupported"), "{f}\n{stderr}");
+    }
+    assert!(stderr.contains(why), "missing `{why}`\n{stderr}");
+}
+
 fn check(file: &str) {
     if z3_missing() {
         return;
@@ -1323,8 +1352,8 @@ fn mem_param_cycle() {
     check("tests/cases/mem_param_cycle.sol")
 }
 
-/// A base constructor that reaches a shared struct name refuses the derived constructor that
-/// runs it.
+/// A base constructor that reaches a name a struct and an enum share: with the compiler's names
+/// both constructors are verified; in name mode the derived constructor that runs it is refused.
 #[test]
 fn struct_names_base_ctor() {
     let file = "tests/cases/struct_names_base_ctor.sol";
@@ -1337,9 +1366,19 @@ fn struct_names_base_ctor() {
     let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
     let got: BTreeMap<&str, &str> =
         rows.iter().map(|r| (r["fn"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
-    for (f, want) in [("Base.constructor", "unsupported"), ("Derived.constructor", "unsupported")] {
+    for (f, want) in [
+        ("Base.constructor", "verified"),
+        ("Derived.constructor", "verified"),
+        ("DerivedWrong.constructor", "failed"),
+    ] {
         assert_eq!(got.get(f), Some(&want), "{f}\n{}\n{}", run.stdout, run.stderr);
     }
+    // Name mode keys types by name: whatever reaches `Item` is refused.
+    name_mode_refuses(
+        file,
+        &["Base.constructor", "Derived.constructor", "DerivedWrong.constructor", "Derived.ok_item"],
+        "several types share the name `Item`",
+    );
 }
 
 #[test]
@@ -1483,15 +1522,17 @@ fn encode_library_push() {
 
 #[test]
 fn struct_names_other_kind() {
-    // The function is refused before any query, but the run starts z3 for the rest.
+    // With the compiler's names the struct's layout is its own (and the clobber is found).
+    let file = "tests/cases/struct_names_other_kind.sol";
+    check(file);
     if z3_missing() {
         return;
     }
-    let run = run_verifier(&["--json", "tests/cases/struct_names_other_kind.sol"]);
+    // In name mode the storage that reaches it is refused before any query.
+    let (got, stderr) = name_mode(file);
     let want = "share the name `Item`";
-    assert!(run.stderr.contains(want), "missing `{want}`\n{}", run.stderr);
-    assert!(!run.stdout.contains("\"verified\""), "{}\n{}", run.stdout, run.stderr);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(stderr.contains(want), "missing `{want}`\n{stderr}");
+    assert!(!got.values().any(|s| s == "verified"), "{got:?}\n{stderr}");
 }
 
 #[test]
@@ -1606,17 +1647,32 @@ fn sound_names_enum_contract() {
 
 #[test]
 fn sound_names_enum_enum() {
-    check("tests/cases/sound_names_enum_enum.sol")
+    let file = "tests/cases/sound_names_enum_enum.sol";
+    check(file);
+    if z3_missing() {
+        return;
+    }
+    name_mode_refuses(file, &["C.ok_enum"], "share the name");
 }
 
 #[test]
 fn sound_names_enum_udvt() {
-    check("tests/cases/sound_names_enum_udvt.sol")
+    let file = "tests/cases/sound_names_enum_udvt.sol";
+    check(file);
+    if z3_missing() {
+        return;
+    }
+    name_mode_refuses(file, &["C.ok_enum_udvt"], "share the name");
 }
 
 #[test]
 fn sound_names_udvt_shadow() {
-    check("tests/cases/sound_names_udvt_shadow.sol")
+    let file = "tests/cases/sound_names_udvt_shadow.sol";
+    check(file);
+    if z3_missing() {
+        return;
+    }
+    name_mode_refuses(file, &["C.ok_udvt_shadow"], "share the name");
 }
 
 #[test]
@@ -1686,7 +1742,30 @@ fn gap_import_alias() {
 
 #[test]
 fn gap_qualified_structs() {
-    check("tests/cases/gap_qualified_structs.sol")
+    let file = "tests/cases/gap_qualified_structs.sol";
+    check(file);
+    if z3_missing() {
+        return;
+    }
+    name_mode_refuses(
+        file,
+        &["Shadows.ok_shadowed", "Shadows.bad_shadowed"],
+        "several structs share the name `Top`",
+    );
+}
+
+/// Structs, enums and user-defined value types that share a name, each keyed by its
+/// declaration; in name mode the file is refused.
+#[test]
+fn types_by_decl() {
+    let file = "tests/cases/types_by_decl.sol";
+    check(file);
+    if z3_missing() {
+        return;
+    }
+    let (got, stderr) = name_mode(file);
+    assert!(stderr.contains("so this file is not verified"), "{stderr}");
+    assert!(!got.values().any(|s| s == "verified"), "{got:?}\n{stderr}");
 }
 
 #[test]

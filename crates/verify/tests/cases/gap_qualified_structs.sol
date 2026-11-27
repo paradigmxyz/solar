@@ -77,8 +77,9 @@ contract UsesLibs {
     }
 }
 
-// A contract's struct that shadows a file-level one of its name would name the contract's in a
-// base's code verified in a derived contract: such names are still refused.
+// A contract's struct that shadows a file-level one of its name: with the compiler's names each
+// use is the declaration it resolves to (see types_by_decl.sol); without them (name mode) such
+// names are still refused.
 struct Top {
     uint256 z;
 }
@@ -89,10 +90,15 @@ contract Shadows {
         uint256 w;
     }
 
-    // expect: Top
     /// @custom:ensures r == v
-    function refused_shadowed(uint256 v) external pure returns (uint256 r) {
+    function ok_shadowed(uint256 v) external pure returns (uint256 r) {
         Top memory t = Top(v, 0);
         r = t.y;
+    }
+
+    /// @custom:ensures r == v
+    function bad_shadowed(uint256 v) external pure returns (uint256 r) {
+        Top memory t = Top(v, 1);
+        r = t.w;
     }
 }

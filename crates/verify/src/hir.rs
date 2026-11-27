@@ -133,6 +133,8 @@ pub(crate) struct Names {
     scope_names: FxHashMap<(Span, String), Meaning>,
     /// Item span of every function -> its name and number of parameters.
     fn_items: FxHashMap<Span, (String, usize)>,
+    /// Key user-defined types by name, not by declaration (see `Names::types_by_name`).
+    types_by_name: bool,
 }
 
 impl Names {
@@ -171,6 +173,24 @@ impl Names {
     /// Every user-defined type's declaration, by its name's span.
     pub(crate) fn type_decls(&self) -> impl Iterator<Item = (Span, &TypeDecl)> {
         self.type_decls.iter().map(|(s, d)| (*s, d))
+    }
+
+    /// Every type name and type expression of code that names a user-defined type, with the
+    /// span of its declaration's name (see `type_ref`).
+    pub(crate) fn type_refs(&self) -> impl Iterator<Item = (Span, Span)> + '_ {
+        self.type_refs.iter().map(|(r, d)| (*r, *d))
+    }
+
+    /// These names, with user-defined types keyed by their names rather than by declaration
+    /// (see `crate::tykeys`), as the Lean export, which names types by their names, needs.
+    pub(crate) fn types_by_name(mut self) -> Self {
+        self.types_by_name = true;
+        self
+    }
+
+    /// Whether user-defined types are to be keyed by their names (see `types_by_name`).
+    pub(crate) fn keys_types_by_name(&self) -> bool {
+        self.types_by_name
     }
 
     /// The parameter types of the function whose item has span `item`.

@@ -5,8 +5,7 @@ contract C {
     /// @custom:ensures r < 256
     function bad_udvt_shadow(U x) external pure returns (uint256 r) { r = U.unwrap(x); }
     /// @custom:ensures r == 300
-    // Refused rather than resolved by bare name.
-    // expect: share the name
-    function bad_true_spec_udvt_shadow() external pure returns (uint256 r) { r = U.unwrap(U.wrap(300)); }
+    // Resolved by the compiler (refused in name mode, where types are keyed by name).
+    function ok_udvt_shadow() external pure returns (uint256 r) { r = U.unwrap(U.wrap(300)); }
 }
 type U is uint8;
