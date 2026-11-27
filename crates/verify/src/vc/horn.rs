@@ -258,7 +258,7 @@ fn solve<'p, 'a>(script: &str, l: &LoopRec) -> Option<Cand<'p, 'a>> {
             for (p, v) in params.iter().zip(&l.vars) {
                 let n = p.as_list()?.first()?.as_atom()?.to_string();
                 place.insert(n.clone(), format!("|$v:{}|", v.0));
-                shown.insert(n, v.0.clone());
+                shown.insert(n, crate::hir::Names::display(&v.0).to_string());
             }
             let t = rename(body, &place).to_string();
             let text = rename(body, &shown).to_string();
