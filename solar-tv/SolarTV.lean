@@ -73,6 +73,7 @@ import SolarTV.EVMIR.State.FundedTrace
 import SolarTV.EVMIR.Transforms.SampledCall
 import SolarTV.EVMIR.Transforms.FundedCallWindow
 import SolarTV.EVMIR.Transforms.CallBudgetProfile
+import SolarTV.EVMIR.Transforms.SampledRequest
 import SolarTV.EVMIR.Transforms.HeapEntry
 import SolarTV.EVMIR.Transforms.ReturnBuffer
 import SolarTV.EVMIR.Transforms.CompactPushes

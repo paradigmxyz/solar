@@ -57,6 +57,73 @@ theorem KnownStack.empty_matches (stack : EVM.Stack) : KnownStack.matches [] sta
 private def swappedIndex (index depth : Nat) : Nat :=
   if index = 0 then depth else if index = depth then 0 else index
 
+/-- The pre-instruction position of a word carried without computation.
+Results made by the instruction have no source position. -/
+def StackMotion.source (motion : StackMotion) (depth : Nat) : Option Nat :=
+  match motion with
+  | .push _ inputs => if depth = 0 then none else some (depth-1+inputs)
+  | .dup index => some (if depth = 0 then index.val else depth-1)
+  | .swap index => some (swappedIndex depth (index.val+1))
+  | .replace inputs outputs => if depth < outputs then none else some (depth-outputs+inputs)
+  | .binary _ => if depth = 0 then none else some (depth+1)
+
+theorem StackMotion.source_sound (motion : StackMotion) (before after : EVM.Stack)
+    (depth sourceDepth : Nat) (realized : motion.realizes before after)
+    (source : motion.source depth = some sourceDepth) :
+    after[depth]? = before[sourceDepth]? := by
+  cases motion with
+  | push word inputs =>
+    subst after
+    cases depth <;> simp_all [StackMotion.source, List.getElem?_drop, Nat.add_comm]
+  | dup index =>
+    simp only [StackMotion.realizes, EVM.step] at realized
+    cases read : before[index.val]? with
+    | none => simp [read] at realized
+    | some value =>
+      simp only [read, Option.map_some, Option.some.injEq] at realized
+      subst after
+      cases depth <;> simp_all [StackMotion.source]
+  | swap index =>
+    cases before with
+    | nil => simp [StackMotion.realizes, EVM.step] at realized
+    | cons top tail =>
+      simp only [StackMotion.realizes, EVM.step] at realized
+      cases read : tail[index.val]? with
+      | none => simp [read] at realized
+      | some value =>
+        simp only [read, Option.map_some, Option.some.injEq] at realized
+        subst after
+        cases depth with
+        | zero =>
+          simp only [StackMotion.source, swappedIndex, ite_true, Option.some.injEq] at source
+          subst sourceDepth
+          simpa using read.symm
+        | succ depth =>
+          by_cases atIndex : depth = index.val
+          · subst depth
+            have fits := (List.getElem?_eq_some_iff.mp read).1
+            simp [StackMotion.source, swappedIndex] at source
+            subst sourceDepth
+            simp [List.getElem?_set_self fits]
+          · simp [StackMotion.source, swappedIndex, atIndex] at source
+            subst sourceDepth
+            simp [List.getElem?_set_ne (Ne.symm atIndex)]
+  | replace inputs outputs =>
+    obtain ⟨words,length,rfl⟩ := realized
+    by_cases overwritten : depth < outputs
+    · simp [StackMotion.source, overwritten] at source
+    · simp only [StackMotion.source, ite_eq_right overwritten, Option.some.injEq] at source
+      subst sourceDepth
+      rw [List.getElem?_append_right (by omega), length, List.getElem?_drop, Nat.add_comm]
+  | binary eval =>
+    obtain ⟨first,second,tail,rfl,rfl⟩ := realized
+    cases depth with
+    | zero => simp [StackMotion.source] at source
+    | succ depth =>
+      simp [StackMotion.source] at source
+      subst sourceDepth
+      rfl
+
 private def KnownStack.binary (words : KnownStack) (eval : Word → Word → Word) : Option Word := do
   let first ← words.word 0
   (eval first) <$> words.word 1

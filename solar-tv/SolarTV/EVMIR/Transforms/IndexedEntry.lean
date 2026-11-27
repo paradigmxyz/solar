@@ -135,7 +135,7 @@ theorem successor_of_resume (code : State.CodeChunks) (data : List State.Byte)
     obtain ⟨afterPc, resumed⟩ :=
       State.advance_control cfg execute signal planned after cost afterWorld continued advanced
     rw [← opcode, same, beforePc] at described
-    obtain ⟨effect, stackEffect⟩ := described
+    obtain ⟨effect, stackEffect, _⟩ := described
     have literals := pushed_with_data code data before.pc inst.opcode (next ▸ inside)
     have motion : (State.stackMotion cfg before.pc inst.opcode (code.immediate before.pc)).realizes
         frame.stack after.stack := by

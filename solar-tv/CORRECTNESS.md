@@ -2817,10 +2817,8 @@ request words. The kernel also proves that a source child failure and a
 candidate successful call are distinguishable at the boundary. Their
 resumed stacks differ at the call flag. A whole-parent proof has to show
 what both continuations do with those flags. The callback's earlier GAS
-instruction is kernel-checked at both PCs. The transfer of that sample
-through the intervening emitted instructions to CALL is checked by
-Rust replay for the matrix below. Symbolic ABI reachability, that
-intervening path, and the parent continuations remain open for these pairs.
+instruction is kernel-checked at both PCs. Symbolic ABI reachability
+and the parent continuations remain open for these pairs.
 
 ```sh
 PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
@@ -2853,6 +2851,45 @@ under the two runtimes, outside the admitted child policy.
 
 The `target/tv-symbolic-gas/call-budget-profiles.json` receipt has SHA-256
 `0b522c7a05519ecb4877733f697dfc87eb0b5c145bc318f71c707c18126bdb5d`.
+
+##### Carrying Morpho's callback GAS word to CALL
+
+`SampledRequest` checks the 64 intervening instructions from the GAS
+at PCs 6,572 and 6,397 to the CALL at PCs 6,652 and 6,477. For every
+execution that follows these fallthrough edges, the stack projection
+preserves the GAS word and restores it to the top at CALL. The caller
+inputs and gas budget are symbolic. The proof uses the physical
+interpreter's stack effects, including the live suffix across stores,
+calldata copy, external code size and the conditional guard. The
+certificate composes this result
+with the zero-value CALL profile and the exact STOP borrower policy,
+so the EIP-150 calculation uses the earlier sample and the current
+balance. Every step preserves the code image and can only decrease
+the parent balance. For a balance that fits a word, the earlier request
+covers the full cap after the caller charges. Stack shape, admitted
+memory ranges and borrower code are explicit hypotheses. The proof starts
+at the emitted GAS instruction and requires the fallthrough path to
+complete. Entry reachability, costs and exits along paths that leave
+this prefix early, and the parent continuation after the child returns
+remain separate obligations.
+
+Rust follows the same physical route at 42 call-boundary observations
+with 0-, 3- and 65-byte inputs. A separate gas-reading borrower measures
+forwarded balances of 486,615 and 486,629. Replacing the final SWAP7
+with SWAP6 breaks the Lean stack-origin check and changes the request
+at the original CALL from 494,741 to zero in Rust.
+
+```sh
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_callback_sample.py \
+  --world target/tv-integer-cleanup-bytecode-probe/morpho-blue \
+  --compiler target/tv-pinned-corpus.wa91PI/solar \
+  --replay target/tv-pinned-corpus.wa91PI/solar-tv-replay \
+  --output target/tv-symbolic-gas/callback-sample
+```
+
+The `target/tv-symbolic-gas/callback-sample/callback-sample.json` receipt
+has SHA-256 `a54cf9de868437377b02e647820305f221f3d2e35eed2de76d67cfd9ca07d333`.
 
 #### Authorization gas witnesses
 

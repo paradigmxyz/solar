@@ -85,8 +85,9 @@ def ControlEffect (frame after : Frame) (opcode inputs : Nat)
 def InstructionEffect (cfg : Config) (frame after : Frame) (signal : Step)
     (opcode : Nat) (immediate : Nat → Word) (jump : Word → Bool) : Prop :=
   ControlEffect frame after opcode (available cfg opcode).inputs immediate jump ∧
-    ∀ stack, signal.resumedStack stack →
-      (stackMotion cfg frame.pc opcode immediate).realizes frame.stack stack
+    (∀ stack, signal.resumedStack stack →
+      (stackMotion cfg frame.pc opcode immediate).realizes frame.stack stack) ∧
+    after.code = frame.code ∧ after.gas ≤ frame.gas
 
 private def ResumesWith (action : Action) (property : Step → Frame → Prop) : Prop :=
   ∀ signal after, action = .ok signal → signal.continuation = some after → property signal after
@@ -236,6 +237,7 @@ theorem instruction_control (cfg : Config) (world : Journal) (frame : Frame)
       have notJump : ¬(opcode = 0x56 ∨ opcode = 0x57) := by omega
       simp [notZero, pushRange, notJump] <;> omega
     all_goals simp_all [Step.resumedStack, stackMotion, pushedWord, noResult]
+    all_goals try omega
     all_goals
       have noPermutation : ¬(0x80 ≤ opcode ∧ opcode ≤ 0x9f) := by omega
       simp [noPermutation] <;> omega
@@ -258,7 +260,9 @@ theorem instruction_control (cfg : Config) (world : Journal) (frame : Frame)
         omega
       simp [InstructionEffect, ControlEffect, pushedWord, h₁, h₂, h₃, h₄, pure,
         stackMotion, Step.resumedStack]
-      exact pure_motion _ _ _ _ _ pure (by assumption)
+      first
+      | exact pure_motion _ _ _ _ _ pure (by assumption)
+      | exact ⟨pure_motion _ _ _ _ _ pure (by assumption), by omega⟩
 
 /-- Resolving a child call or creation keeps the parent's continuation PC.
 Child execution supplies one reply to the caller's remaining stack. -/
