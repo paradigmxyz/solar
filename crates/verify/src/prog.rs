@@ -1273,14 +1273,23 @@ pub(crate) fn build<'s, 'a>(
                 lin.push(n.to_string());
             }
         }
-        match c3(name, &items, &base_name, 0) {
-            Some(mut l) => {
-                l.reverse();
-                lin = l;
-            }
-            None => dfs(name, &items, &base_name, &mut lin),
-        }
         let (_, own) = items[name];
+        // The compiler's linearization, where it has one that names contracts this program
+        // holds, each once; else the verifier's own.
+        let hir_lin = names.and_then(|n| n.lin(own.name.span)).filter(|l| {
+            let mut seen = FxHashSet::default();
+            l.iter().all(|c| items.contains_key(c) && seen.insert(c.as_str()))
+        });
+        match hir_lin {
+            Some(l) => lin = l.iter().rev().cloned().collect(),
+            None => match c3(name, &items, &base_name, 0) {
+                Some(mut l) => {
+                    l.reverse();
+                    lin = l;
+                }
+                None => dfs(name, &items, &base_name, &mut lin),
+            },
+        }
         let mut con = Contract {
             name: name.clone(),
             kind: own.kind,
