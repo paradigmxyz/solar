@@ -1999,6 +1999,13 @@ def NonVacuous : Prop :=
     elif nonvac is not None:
         nonvac_def = nonvac_text(ns, valid, post, allowed, allowed_vac, ib)
         nonvac_conj = f"_root_.{ns}.NonVacuous ∧\n    "
+    # An open statement's docstring lists what it does not cover (shape.json's excluded, verbatim),
+    # so the reader of the statement sees it beside the theorem, not only in final.json.
+    stmt_doc = ""
+    if opened and shape.get("excluded"):
+        stmt_doc = "\n\nNot covered (shape.json's `excluded`):\n" + "".join(
+            f"\n* {str(x).replace('-/', '- /')}" for x in shape["excluded"]
+        ) + "\n"
     stmt_text = (
         "\n".join(lines)
         + f"""
@@ -2026,7 +2033,7 @@ def runtimeBytes : List Nat :=
 /-- The freshly exported bytecode the obligations speak of. -/
 def code : ByteArray := ⟨({export}.bytecode.map UInt8.ofNat).toArray⟩
 {nonvac_def}
-/-- **The published statement.** -/
+/-- **The published statement.**{stmt_doc} -/
 def Statement : Prop :=
   _root_.{ns}.code.data.toList.map (·.toNat) = _root_.{ns}.runtimeBytes ∧
     {nonvac_conj}({premises}{ctor_claim}{exists}{shape_t} {source} _root_.{ns}.code
