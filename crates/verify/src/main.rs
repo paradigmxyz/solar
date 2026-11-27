@@ -19,6 +19,7 @@ mod spec_lean;
 mod speccheck;
 mod transcript;
 mod ty;
+mod tykeys;
 mod vc;
 mod walk;
 
@@ -471,6 +472,11 @@ fn run() {
                 analyse(&sess, &loaded.files, &cli.imports)
             } else {
                 None
+            };
+            // The Lean export names types by their names.
+            let names = match &cli.emit_lean_spec {
+                Some(_) => names.map(hir::Names::types_by_name),
+                None => names,
             };
             let program = prog::build(&sess, &arena, &loaded.units, names);
             if let Some(out) = &cli.instrument {
