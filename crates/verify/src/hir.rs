@@ -29,9 +29,7 @@
 
 use crate::prog::Program;
 use solar_parse::interface::{
-    Session, Span,
-    data_structures::map::{FxHashMap, FxHashSet},
-    source_map::SourceFile,
+    Session, Span, data_structures::map::FxHashMap, source_map::SourceFile,
 };
 use solar_sema::hir::{self, Visit};
 use std::{ops::ControlFlow, path::PathBuf, sync::Arc};
@@ -52,6 +50,24 @@ pub(crate) enum Site {
     Stmt(Span),
     /// An assert or assume at the end of the block with this span.
     BlockEnd(Span),
+}
+
+/// What kind of declaration a type name stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TypeItem {
+    Struct,
+    Enum,
+    Udvt,
+    Contract,
+}
+
+/// The declaration a type name of code (a type, or a struct constructor's callee) names.
+#[derive(Clone, Debug)]
+pub(crate) struct TypeRef {
+    pub kind: TypeItem,
+    pub name: String,
+    /// The contract that declares it, or None at file level.
+    pub container: Option<String>,
 }
 
 /// A call's callee as the type checker resolved it.
@@ -77,6 +93,8 @@ pub(crate) struct Names {
     sigs: FxHashMap<Span, String>,
     /// The locals each site sees.
     scopes: Found,
+    /// Span of a type name of code (a type, or an expression naming a type) -> its declaration.
+    types: FxHashMap<Span, TypeRef>,
     /// Every spec expression's span and site, ordered by position.
     specs: Vec<(Span, Site)>,
 }
@@ -100,6 +118,12 @@ impl Names {
     /// The parameter types of the function whose item has span `item`.
     pub(crate) fn sig(&self, item: Span) -> Option<&str> {
         self.sigs.get(&item).map(String::as_str)
+    }
+
+    /// The declaration the type name of code at `span` (a type, or an expression such as a
+    /// struct constructor's callee) names.
+    pub(crate) fn type_at(&self, span: Span) -> Option<&TypeRef> {
+        self.types.get(&span)
     }
 
     /// The site of the spec whose expression holds `span`.
@@ -129,8 +153,8 @@ impl Names {
         key.split('@').next().unwrap_or(key)
     }
 
-    /// Records the site of every spec of `prog` and the scopes computed for them.
-    fn attach(&mut self, prog: &Program<'_>, found: Found) {
+    /// Records the site of every spec of `prog`, whose scopes `read` computed.
+    pub(crate) fn attach(&mut self, prog: &Program<'_>) {
         let mut specs = vec![];
         for c in &prog.contracts {
             for f in c.funcs.iter().chain(&c.overridden) {
@@ -167,35 +191,25 @@ impl Names {
         specs.retain(|(s, _)| count[s] == 1);
         specs.sort_by_key(|(s, _)| s.lo());
         self.specs = specs;
-        self.scopes = found;
     }
 }
 
 /// Runs Solar's semantic analysis over `files` (parsed into `sess`'s source map) and reads its
-/// names for `prog`. None when the compiler reports an error.
-pub(crate) fn resolve(
+/// names: what `prog::build` needs to key types, and the scope of every statement and block,
+/// which `Names::attach` gives the program's specs. None when the compiler reports an error.
+pub(crate) fn read(
     sess: &Session,
     files: &[Arc<SourceFile>],
     imports: &crate::sources::ImportOpts,
-    prog: &Program<'_>,
 ) -> Option<Names> {
     let source_map = sess.clone_source_map();
     let files = files.to_vec();
     let remappings = imports.parsed_remappings().ok()?;
     let base_path: Option<PathBuf> = imports.base_path.clone();
     let include_paths = imports.include_paths.clone();
-    let mut want: FxHashSet<Site> = FxHashSet::default();
-    for c in &prog.contracts {
-        for f in c.funcs.iter().chain(&c.overridden) {
-            want.insert(Site::Func(f.span));
-        }
-    }
-    want.extend(prog.stmt_specs.keys().map(|s| Site::Stmt(*s)));
-    want.extend(prog.absint.keys().map(|s| Site::Stmt(*s)));
-    want.extend(prog.block_tail.keys().map(|s| Site::BlockEnd(*s)));
     // The compiler gets a session (and thread) of its own over the shared source map: its
     // symbols and diagnostics stay its own, and only plain data comes back.
-    let out = std::thread::Builder::new()
+    std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || {
             let opts = solar_sema::interface::config::CompileOpts {
@@ -211,7 +225,7 @@ pub(crate) fn resolve(
                 .single_threaded()
                 .build();
             let mut compiler = solar_sema::Compiler::new(sess);
-            compiler.enter_mut(|c| -> Option<(Names, Found)> {
+            compiler.enter_mut(|c| -> Option<Names> {
                 let mut pcx = c.parse();
                 pcx.add_files(files);
                 pcx.parse();
@@ -226,18 +240,15 @@ pub(crate) fn resolve(
                 if analysed.is_err() || c.dcx().has_errors().is_err() {
                     return None;
                 }
-                Some(collect(c.gcx(), want))
+                Some(collect(c.gcx()))
             })
         })
         .ok()?
         .join()
-        .ok()??;
-    let (mut names, found) = out;
-    names.attach(prog, found);
-    Some(names)
+        .ok()?
 }
 
-fn collect(gcx: solar_sema::Gcx<'_>, want: FxHashSet<Site>) -> (Names, Found) {
+fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
     let hir = &gcx.hir;
     let mut names = Names::default();
     for (_, v) in hir.variables_enumerated() {
@@ -250,7 +261,12 @@ fn collect(gcx: solar_sema::Gcx<'_>, want: FxHashSet<Site>) -> (Names, Found) {
         let sig: Vec<String> = tys.iter().map(|t| t.display(gcx).to_string()).collect();
         names.sigs.insert(f.span, sig.join(","));
     }
-    let mut uses = Uses { gcx, uses: FxHashMap::default(), callees: FxHashMap::default() };
+    let mut uses = Uses {
+        gcx,
+        uses: FxHashMap::default(),
+        callees: FxHashMap::default(),
+        types: FxHashMap::default(),
+    };
     for id in hir.function_ids() {
         let _ = uses.visit_nested_function(id);
     }
@@ -264,7 +280,8 @@ fn collect(gcx: solar_sema::Gcx<'_>, want: FxHashSet<Site>) -> (Names, Found) {
     }
     names.uses = uses.uses;
     names.callees = uses.callees;
-    let mut scopes = Scopes { want, found: FxHashMap::default(), stack: vec![] };
+    names.types = uses.types;
+    let mut scopes = Scopes { found: FxHashMap::default(), stack: vec![] };
     for (_, f) in hir.functions_enumerated() {
         let mut outer = vec![];
         for &p in f.parameters.iter().chain(f.returns) {
@@ -272,21 +289,46 @@ fn collect(gcx: solar_sema::Gcx<'_>, want: FxHashSet<Site>) -> (Names, Found) {
                 outer.push((n.as_str().to_string(), n.span));
             }
         }
-        if scopes.want.contains(&Site::Func(f.span)) {
-            scopes.found.insert(Site::Func(f.span), outer.clone());
-        }
+        scopes.found.insert(Site::Func(f.span), outer.clone());
         let Some(body) = &f.body else { continue };
         scopes.stack = vec![outer];
         scopes.block(hir, body.span, body.stmts);
     }
-    (names, scopes.found)
+    names.scopes = scopes.found;
+    names
 }
 
-/// Every identifier that names a variable, and every resolved callee.
+/// Every identifier that names a variable, every resolved callee, and every type name.
 struct Uses<'gcx> {
     gcx: solar_sema::Gcx<'gcx>,
     uses: FxHashMap<Span, Span>,
     callees: FxHashMap<Span, Callee>,
+    types: FxHashMap<Span, TypeRef>,
+}
+
+impl Uses<'_> {
+    fn note_type(&mut self, span: Span, item: hir::ItemId) {
+        let hir = &self.gcx.hir;
+        let contract_name =
+            |c: Option<hir::ContractId>| c.map(|c| hir.contract(c).name.as_str().to_string());
+        let (kind, name, container) = match item {
+            hir::ItemId::Struct(id) => {
+                let s = hir.strukt(id);
+                (TypeItem::Struct, s.name, contract_name(s.contract))
+            }
+            hir::ItemId::Enum(id) => {
+                let e = hir.enumm(id);
+                (TypeItem::Enum, e.name, contract_name(e.contract))
+            }
+            hir::ItemId::Udvt(id) => {
+                let u = hir.udvt(id);
+                (TypeItem::Udvt, u.name, contract_name(u.contract))
+            }
+            hir::ItemId::Contract(id) => (TypeItem::Contract, hir.contract(id).name, None),
+            _ => return,
+        };
+        self.types.insert(span, TypeRef { kind, name: name.as_str().to_string(), container });
+    }
 }
 
 impl<'gcx> Visit<'gcx> for Uses<'gcx> {
@@ -296,7 +338,19 @@ impl<'gcx> Visit<'gcx> for Uses<'gcx> {
         &self.gcx.hir
     }
 
+    fn visit_ty(&mut self, ty: &'gcx hir::Type<'gcx>) -> ControlFlow<()> {
+        if let hir::TypeKind::Custom(item) = ty.kind {
+            self.note_type(ty.span, item);
+        }
+        self.walk_ty(ty)
+    }
+
     fn visit_expr(&mut self, expr: &'gcx hir::Expr<'gcx>) -> ControlFlow<()> {
+        if matches!(expr.kind, hir::ExprKind::Ident(_) | hir::ExprKind::Member(..))
+            && let Some(hir::Res::Item(item)) = self.gcx.resolved_expr(expr)
+        {
+            self.note_type(expr.span, item);
+        }
         match &expr.kind {
             hir::ExprKind::Ident(_) => {
                 if let Some(v) = self.gcx.resolved_variable(expr)
@@ -320,9 +374,8 @@ impl<'gcx> Visit<'gcx> for Uses<'gcx> {
     }
 }
 
-/// The locals in scope at each wanted site, by a walk of each function body.
+/// The locals in scope at each statement and at each block's end, by a walk of each body.
 struct Scopes {
-    want: FxHashSet<Site>,
     found: Found,
     /// The scopes open where the walk is, outermost (the parameters and returns) first.
     stack: Vec<Vec<(String, Span)>>,
@@ -346,9 +399,7 @@ impl Scopes {
         for s in stmts {
             self.stmt(hir, s);
         }
-        if self.want.contains(&Site::BlockEnd(span)) {
-            self.found.insert(Site::BlockEnd(span), self.visible());
-        }
+        self.found.insert(Site::BlockEnd(span), self.visible());
         self.stack.pop();
     }
 
@@ -356,9 +407,7 @@ impl Scopes {
         // Of the statements of one span, the last the walk meets is the one a spec of that span
         // sees: a lowered `for` is a block of its init and a loop of the same span, and the loop
         // sees the init's declaration.
-        if self.want.contains(&Site::Stmt(s.span)) {
-            self.found.insert(Site::Stmt(s.span), self.visible());
-        }
+        self.found.insert(Site::Stmt(s.span), self.visible());
         match &s.kind {
             hir::StmtKind::DeclSingle(v) => self.declare(hir, *v),
             hir::StmtKind::DeclMulti(vs, _) => {
