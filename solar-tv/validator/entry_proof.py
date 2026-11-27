@@ -31,7 +31,7 @@ set_option Elab.async false
 
 
 def lean(
-    directory, name, source, timeout, *, module=False, namespace=None, memory=2048
+    directory, name, source, timeout, *, module=False, namespace=None, memory=4096
 ):
     path = directory / f"{name}.lean"
     if namespace is not None:
