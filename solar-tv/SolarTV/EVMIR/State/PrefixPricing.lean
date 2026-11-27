@@ -48,11 +48,11 @@ private theorem checkedNext (world journal : Journal) (frame : Frame) (stack : O
     by_cases short : reference < charge <;> simp [short, stepExhausted, stepFailed] at paid
   | some output => exact fixedNext world journal frame output charge
 
-/-- Operations in the callback prefix with a fixed charge for a given live
+/-- Prefix operations with a fixed charge for a given live
 stack, memory and journal. Control transfers are priced before they branch. -/
 def admitted (opcode : Nat) : Bool :=
   (pureOp opcode).isSome || (0x60 ≤ opcode && opcode ≤ 0x9f) ||
-    [0x33, 0x37, 0x3b, 0x51, 0x52, 0x57, 0x5b, 0x5f].contains opcode
+    [0x30, 0x33, 0x37, 0x3b, 0x3d, 0x3e, 0x50, 0x51, 0x52, 0x56, 0x57, 0x5b, 0x5f].contains opcode
 
 private theorem memoryNext (world journal : Journal) (frame : Frame)
     (charge offset count : Nat) (update : List Byte → Frame) :
@@ -118,8 +118,9 @@ private theorem instruction_stable (cfg : Config) (world : Journal) (frame : Fra
         exact checkedNext world world live _ _
       simp only [ite_eq_right permutation]
       have range : ¬(0x60 ≤ opcode ∧ opcode ≤ 0x9f) := by omega
-      have cases : opcode = 0x33 ∨ opcode = 0x37 ∨ opcode = 0x3b ∨ opcode = 0x51 ∨
-          opcode = 0x52 ∨ opcode = 0x57 ∨ opcode = 0x5b ∨ opcode = 0x5f := by
+      have cases : opcode = 0x30 ∨ opcode = 0x33 ∨ opcode = 0x37 ∨ opcode = 0x3b ∨
+          opcode = 0x3d ∨ opcode = 0x3e ∨ opcode = 0x50 ∨ opcode = 0x51 ∨
+          opcode = 0x52 ∨ opcode = 0x56 ∨ opcode = 0x57 ∨ opcode = 0x5b ∨ opcode = 0x5f := by
         simpa [admitted, pure, Bool.or_eq_true, decide_eq_true_eq, range] using allowed
       let info := available cfg opcode
       let a := (stack.take info.inputs)[0]?.getD 0
@@ -130,7 +131,9 @@ private theorem instruction_stable (cfg : Config) (world : Journal) (frame : Fra
         apply BitVec.eq_of_toNat_eq
         rw [BitVec.toNat_ofNat, ← opcodeEq, Nat.mod_eq_of_lt byte.isLt]
       subst byte
-      rcases cases with h | h | h | h | h | h | h | h
+      rcases cases with h | h | h | h | h | h | h | h | h | h | h | h | h
+      · subst opcode
+        exact fixedNext world world live (env.address.setWidth 256 :: rest) info.base
       · subst opcode
         exact fixedNext world world live (env.caller.setWidth 256 :: rest) info.base
       · subst opcode
@@ -147,12 +150,36 @@ private theorem instruction_stable (cfg : Config) (world : Journal) (frame : Fra
         exact fixedNext world (warmAddress world address) live
           (BitVec.ofNat 256 (account world address).code.length :: rest) _
       · subst opcode
+        exact fixedNext world world live (BitVec.ofNat 256 returnData.length :: rest) info.base
+      · subst opcode
+        change Stable world (fun gas =>
+          if (true && decide (b.toNat+c.toNat > returnData.length)) = true then
+            stepFailed world else _)
+        simp only [Bool.true_and, decide_eq_true_eq]
+        by_cases invalid : b.toNat+c.toNat > returnData.length
+        · simp only [ite_eq_left invalid]
+          exact noNext _ _ (by simp [stepFailed])
+        simp only [ite_eq_right invalid]
+        exact memoryNext world world live (info.base + info.dynamic * ((c.toNat+31)/32))
+          a.toNat c.toNat (fun grown => ⟨env,code,pc+1,rest,
+            writeBytes grown a.toNat (readBytes returnData b.toNat c.toNat),returnData,startGas⟩)
+      · subst opcode
+        exact fixedNext world world live rest info.base
+      · subst opcode
         exact memoryNext world world live info.base a.toNat 32
           (fun grown => {live with pc := pc+1, stack := readWord grown a.toNat :: rest, memory := grown})
       · subst opcode
         exact memoryNext world world live info.base a.toNat 32
           (fun grown => ⟨env,code,pc+1,rest,writeBytes grown a.toNat (wordBytes b),
             returnData,startGas⟩)
+      · subst opcode
+        change Stable world (fun gas => if gas < info.base then stepExhausted world
+          else if !jump a then _ else _)
+        by_cases target : (!jump a) = true
+        · simp only [target, ite_true]
+          exact guarded _ _ _ (by simp [stepFailed])
+        simp only [ite_eq_right target]
+        exact fixed world world {live with pc := a.toNat, stack := rest} info.base
       · subst opcode
         change Stable world (fun gas => if gas < info.base then stepExhausted world
           else if b == 0 then _ else if !jump a then _ else _)

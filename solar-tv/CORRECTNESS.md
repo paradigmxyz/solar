@@ -2916,8 +2916,8 @@ through the zero-cost REVERT.
 | 3 bytes | 310 | 298 |
 | 65 bytes | 322 | 310 |
 
-ABI reachability of the sampled frame and the continuation after the
-borrower's return remain open in the full symbolic refinement.
+ABI reachability of the sampled frame and its composition with the
+repayment proof below remain open in the full symbolic refinement.
 
 ```sh
 PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
@@ -2930,6 +2930,50 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
 
 The `target/tv-symbolic-gas/callback-metering/callback-metering.json` receipt
 has SHA-256 `f9e41ce51c552af2a21a19cf5409726ad6d6a81bb7cb2b4ca6af4b6fcff044c0`.
+
+##### Repayment and STOP after the callback returns
+
+`FlashRepayment.parent_exit` composes the metered repayment encoder,
+the sampled zero-value token CALL and the parent suffix. The emitted
+certificates start at the callback return PCs 6,653 and 6,478, enter
+repayment at GAS PCs 3,161 and 3,110, and run through returndata
+decoding and the internal return to STOP PCs 2,200 and 2,162. The
+theorem keeps the post-callback frame and gas symbolic. It requires
+the two checked route plans, staged call memory and the exact
+return-true token policy.
+
+A funded repayment returns the word one with a 16-gas child debit.
+When the caller can afford CALL and the child is short, the available
+budget is less than 16, so the EIP-150 reserve is zero. The token
+exhausts that budget and the parent resumes with a zero flag, empty
+returndata and zero gas. The immediately following RETURNDATASIZE
+then exhausts the parent. The combined theorem covers any shortfall
+in the encoder, the call or the suffix. At the full threshold it
+halts with empty success and the exact terminal journal and gas.
+
+Rust replay checked 66 budgets across both images and three input
+fixtures. It checked the exact repayment payload, the flags and
+returndata on either side of child funding, and rollback of the
+root log on exhaustion. Lean also certified the encoder and suffix
+debits on the 3-byte replay snapshots from both images.
+
+| Callback payload | Encoder debit | Repayment debit | Suffix debit |
+| --- | ---: | ---: | ---: |
+| 0 bytes | 286 | 118 | 228 |
+| 3 bytes | 283 | 118 | 228 |
+| 65 bytes | 283 | 118 | 222 |
+
+```sh
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_flash_repayment.py \
+  --world target/tv-integer-cleanup-bytecode-probe/morpho-blue \
+  --compiler target/tv-pinned-corpus.wa91PI/solar \
+  --replay target/tv-pinned-corpus.wa91PI/solar-tv-replay \
+  --output target/tv-symbolic-gas/flash-repayment
+```
+
+The `target/tv-symbolic-gas/flash-repayment/flash-repayment.json` receipt
+has SHA-256 `7faf121614be544bb2cb9ab399ccb5c6f62148a685b5555bc97f6b79380f49c2`.
 
 #### Authorization gas witnesses
 

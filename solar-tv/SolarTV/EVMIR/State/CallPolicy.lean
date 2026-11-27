@@ -94,6 +94,28 @@ def recovery (execute : ChildExecutor) (cfg : Config) (checkpoint : Journal)
       Nat.not_le_of_gt depth, short, precompile, Fork.atLeast, Fork.ordinal,
       Bind.bind, Except.bind, Pure.pure, Except.pure]
 
+theorem token_exhausted (cfg : Config) (checkpoint : Journal) (parent : World.Environment)
+    (destination : Address) (input : List Byte) (fuel supplied : Nat)
+    (known : cfg.unknownCode = none) (depth : parent.depth < 1024)
+    (ordinary : precompile cfg.fork destination = false)
+    (push : available cfg 0x60 = ⟨true,3,0,0,1⟩)
+    (zero : available cfg 0x5f = ⟨true,2,0,0,1⟩)
+    (store : available cfg 0x52 = ⟨true,3,0,2,0⟩)
+    (returnOp : available cfg 0xf3 = ⟨true,0,0,2,0⟩) (short : supplied < 16) :
+    ∃ work, work ≤ 5 ∧
+      executeCall (run (fuel+6) cfg) cfg checkpoint parent ⟨.call,destination,0,input⟩
+        ⟨destination,CallRefinement.returnTrueCode,false⟩ supplied =
+        .ok ⟨0,[],checkpoint,0,work⟩ := by
+  obtain ⟨result, executed, failed, work⟩ :=
+    CallRefinement.returnTrueUnpaid cfg checkpoint
+      {(Calls.childEnvironment parent ⟨.call,destination,0,input⟩) with codeAddress := destination}
+      fuel supplied push zero store returnOp short
+  refine ⟨result.work, work, ?_⟩
+  simp [executeCall, known, Nat.not_le_of_gt depth, ordinary, BitVec.ult,
+    transfer, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  erw [executed]
+  simp [failed]
+
 /-- Both transfer sites admit this exact token implementation. It has no
 state effects, accepts every input and needs 16 units of forwarded gas. -/
 def token (cfg : Config) (checkpoint : Journal) (parent : World.Environment)
@@ -118,15 +140,10 @@ def token (cfg : Config) (checkpoint : Journal) (parent : World.Environment)
     erw [executed]
     rfl
   unpaid supplied short := by
-    obtain ⟨result, executed, failed⟩ :=
-      CallRefinement.returnTrueUnpaid cfg checkpoint
-        {(Calls.childEnvironment parent ⟨.call,destination,0,input⟩) with codeAddress := destination}
-        fuel supplied push zero store returnOp short
-    refine ⟨result.work, ?_⟩
-    simp [executeCall, known, Nat.not_le_of_gt depth, ordinary, BitVec.ult,
-      transfer, Bind.bind, Except.bind, Pure.pure, Except.pure]
-    erw [executed]
-    simp [failed]
+    obtain ⟨work,_,reply⟩ :=
+      token_exhausted cfg checkpoint parent destination input fuel supplied
+        known depth ordinary push zero store returnOp short
+    exact ⟨work,reply⟩
 
 /-- The admitted borrower executes STOP and can succeed even at zero
 forwarded gas. Its callback input is unrestricted. -/

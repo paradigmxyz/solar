@@ -171,10 +171,10 @@ theorem returnTrueUnpaid (cfg : Config) (world : Journal) (env : World.Environme
     (returnOp : available cfg 0xf3 = ⟨true,0,0,2,0⟩)
     (short : gas < 16) :
     ∃ result, run (fuel+6) cfg world ⟨env,returnTrueCode,0,[],[],[],gas⟩ = .ok result ∧
-      result.stop = .outOfGas := by
+      result.stop = .outOfGas ∧ result.work ≤ 5 := by
   obtain ⟨_,metered,_⟩ := returnTrueTrace cfg world env push zero store returnOp
-  exact (metered.unpaid (fuel+1) gas short).imp (fun _ ⟨reached,stopped,_,_,_⟩ =>
-    ⟨by simpa [Nat.add_assoc] using reached,stopped⟩)
+  exact (metered.unpaid (fuel+1) gas short).imp (fun _ ⟨reached,stopped,_,_,work⟩ =>
+    ⟨by simpa [Nat.add_assoc] using reached,stopped,work⟩)
 
 /-- The admitted borrower stub can return all of its budget. -/
 theorem stopRun (cfg : Config) (world : Journal) (env : World.Environment)
