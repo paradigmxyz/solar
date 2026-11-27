@@ -301,7 +301,8 @@ def shape(name, contract, p, export_ns):
             "environments in which, in a successful valid run, a frame of the code at a STATICCALL byte "
             "whose run goes on to the run's final frame (reached from the start or not) targets an "
             "address of SolidCore's precompile set 0x01-0x0a other than ECRECOVER priced (CallEnvOk); "
-            "CallEnvOk asks nothing of the callee's code, which may be empty or a delegation",
+            "CallEnvOk asks nothing of the code at a target outside 0x01-0x0a, which may be empty or a "
+            "delegation; for ECRECOVER (address 1) it asks that the code there, if any, is no delegation",
         ],
     }
 
