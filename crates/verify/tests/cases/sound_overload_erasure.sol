@@ -9,7 +9,8 @@ contract Base {
 }
 
 // g(uint256) and h(bytes) are new overloads, not overrides: Base's g(W) and h(string) stay
-// callable and are the ones picked for W and string arguments.
+// callable and are the ones picked for W and string arguments. The verifier erases W to uint256
+// and string to bytes, so it takes the overload the compiler's type checker selects.
 contract Derived is Base {
     function g(uint256 x) internal pure returns (uint256) { return x + 2; }
     function h(bytes memory) internal pure returns (uint256) { return 20; }
@@ -18,15 +19,11 @@ contract Derived is Base {
     function bad_udvt() public pure returns (uint256 r) { r = g(W.wrap(5)); }
 
     /// @custom:ensures r == 6
-    // Refused rather than resolved by bare name.
-    // expect: cannot tell the overloads
-    function bad_true_spec_udvt() public pure returns (uint256 r) { r = g(W.wrap(5)); }
+    function ok_udvt() public pure returns (uint256 r) { r = g(W.wrap(5)); }
 
     /// @custom:ensures r == 20
     function bad_str() public pure returns (uint256 r) { r = h(string("a")); }
 
     /// @custom:ensures r == 10
-    // Refused rather than resolved by bare name.
-    // expect: cannot tell the overloads
-    function bad_true_spec_str() public pure returns (uint256 r) { r = h(string("a")); }
+    function ok_str() public pure returns (uint256 r) { r = h(string("a")); }
 }
