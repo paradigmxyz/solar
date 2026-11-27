@@ -43,6 +43,12 @@ import succeeds_witness
 import gen_ctxgas
 
 
+def ctor_bounds_term(n):
+    """Each constructor argument word at most its bound 2 ^ w - 1, from h_i : A_i < 2 ^ w."""
+    hs = [f"Nat.le_of_lt_succ h{i}" for i in range(n)]
+    return hs[0] if n == 1 else "⟨" + ", ".join(hs) + "⟩"
+
+
 def fail(msg):
     print(f"shape_gen.py: {msg}", file=sys.stderr)
     sys.exit(1)
@@ -434,7 +440,8 @@ def main():
             f"    rcases ha with {alts}\n"
             + "".join("  " + l + "\n" for l in lifts.splitlines())
             + f"  have hcl : Generic.argsClean {ns}.ctorWidths [{', '.join(args)}] = true := by\n"
-            f"    simp only [Generic.argsClean, {ns}.ctorWidths, {', '.join(f'decide_eq_true h{i}' for i in range(len(args)))}, Bool.and_self, Bool.and_true]\n"
+            f"    simp only [Generic.argsClean, {ns}.ctorWidths, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]\n"
+            f"    exact {ctor_bounds_term(len(args))}\n"
             + (
                 "  have hret := hR\n"
                 if ctor.get("branches")
