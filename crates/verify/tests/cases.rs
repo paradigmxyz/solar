@@ -1690,6 +1690,34 @@ fn sound_overload_erasure() {
     check("tests/cases/sound_overload_erasure.sol")
 }
 
+/// A base's private state variable and a derived contract's of the same name are two variables,
+/// each use the one the compiler resolves; by name the derived contract is refused.
+#[test]
+fn sound_state_shared_name() {
+    let file = "tests/cases/sound_state_shared_name.sol";
+    check(file);
+    if z3_missing() {
+        return;
+    }
+    let fns = [
+        "Derived.setBase",
+        "Derived.bad_set",
+        "Derived.ok_keep",
+        "Derived.ok_loop_base",
+        "Derived.ok_inv_derived",
+        "Derived.ok_slots",
+        "PlainDerived.bad_set_plain",
+        "PlainDerived.ok_keep_plain",
+        "GuardDerived.ok_guarded",
+    ];
+    name_mode_refuses(file, &fns, "several state variables of `Derived` share the name `x`");
+    name_mode_refuses(file, &fns, "of `PlainDerived` share the name `y`");
+    name_mode_refuses(file, &fns, "of `GuardDerived` share the name `locked`");
+    let (got, _) = name_mode(file);
+    assert_eq!(got.get("Base.setBase").map(String::as_str), Some("verified"));
+    assert_eq!(got.get("Plain.setPlain").map(String::as_str), Some("verified"));
+}
+
 #[test]
 fn sound_using_udvt_overload() {
     check("tests/cases/sound_using_udvt_overload.sol")
