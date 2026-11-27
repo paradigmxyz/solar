@@ -148,7 +148,8 @@ It is not a block there; it changes only the deployment, which the Lowering modu
 kernel. A constructor without parameters is run by SolidCore (`Generic.shapeOf`, as for any other
 constructor). A constructor with word parameters is erased for every argument list by
 `Loop.eraseLoopCall` (solidity-lean `Verify/LoopSource/Proof/EraseLoopCall.lean`: `eraseLoopStmt`'s
-counted loops, in the body and in the internal functions it calls) through `Generic.ctorShapeOfL`
+counted loops, and loops whose condition is a closed word at every iteration unrolled, at most 256
+iterations, in the body and in the internal functions it calls) through `Generic.ctorShapeOfL`
 and `deployed_of_ctorShapeOfL` (`Verify/Generic/CtorLoop.lean`), at the SolidCore fuel
 `2 ^ 256 + 64` (`CTOR_LOOP_FUEL`; a counted loop takes `2 ^ 256 + 1` more than its body) for the
 constructor and every call alike. A body outside that erasure is refused by the probe ("outside the
