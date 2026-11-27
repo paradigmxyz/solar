@@ -289,7 +289,8 @@ EthLib**: for every environment of other accounts (any code, storage, balance an
 Shapes.TargetEnv.WF), every gas below 2 ^ 256 and every call in scope such that, when its run
 succeeds, every frame of the code at a STATICCALL byte whose run goes on to the run's final frame
 (reached from the start or not) calls an address outside SolidCore's precompile set (0x01-0x0a,
-whatever code, possibly none, is there) or ECRECOVER priced (AssembleCallOpen.CalleesRunOpen), under
+whatever code, possibly none, is there) or ECRECOVER at address 1 with no delegation there and at
+least 3000 gas passed on (AssembleCallOpen.CalleesRunOpen), under
 AssembleCallPre.EcrecoverAgree, there are an oracle and an open world that agree with it, whose
 static calls to code (SolidCore.Refinement.Witness.toCode: those SolidCore does not answer as a precompile)
 answer fewer than 2 ^ 256 bytes (AssembleCallOpen.Fits) and whose answers are
