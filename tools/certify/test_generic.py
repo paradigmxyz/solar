@@ -3325,6 +3325,45 @@ class NoConstructorRoute(unittest.TestCase):
             )
 
 
+class CtorLoopTemplate(unittest.TestCase):
+    """A constructor with word parameters and loops only creation runs (envelope: ctor["loops"]):
+    the probe erases its body with Loop.eraseLoopCall and the Lowering module states the deployment
+    through Generic.ctorShapeOfL, both at CTOR_LOOP_FUEL; without loops both stay at fuel 4096 with
+    eraseStmt and ctorShapeOf."""
+
+    FNS = [{"sig": "get()", "sel": 0x6D4CE63C, "params": []}]
+    STORAGE = "ctorArgs [256] ;; (SolidCore.Refinement.Generic.Br.leaf x) ;; [] ;; [0]"
+
+    def fns(self, loops):
+        f = generic.Fns(self.FNS)
+        f.ctor = {"params": [{"name": "n", "type": "uint256", "width": 256}], "loops": loops}
+        return f
+
+    def test_probe(self):
+        loop = generic.probe_lean("x_0000abcd", "C", self.fns(True))
+        plain = generic.probe_lean("x_0000abcd", "C", self.fns(False))
+        self.assertIn(f"def fuel : Nat := {generic.CTOR_LOOP_FUEL}\n", loop)
+        self.assertIn("match Generic.Loop.eraseLoopCall {", loop)
+        self.assertIn("import Verify.Generic.CtorLoop\n", loop)
+        self.assertIn("def fuel : Nat := 4096\n", plain)
+        self.assertIn("match Generic.eraseStmt {", plain)
+        self.assertNotIn("CtorLoop", plain)
+
+    def test_lowering(self):
+        loop = generic.lowering_lean("x_0000abcd", "C", self.fns(True), [], "core", self.STORAGE)
+        plain = generic.lowering_lean("x_0000abcd", "C", self.fns(False), [], "core", self.STORAGE)
+        self.assertIn(f"def fuel : Nat := {generic.CTOR_LOOP_FUEL}\n", loop)
+        self.assertIn(":= Generic.ctorShapeOfL fuel contract?", loop)
+        self.assertIn("Generic.deployed_of_ctorShapeOfL shape_eq hc", loop)
+        self.assertIn("unfold shape? Generic.ctorShapeOfL at h", loop)
+        self.assertIn("import Verify.Generic.CtorLoop\n", loop)
+        self.assertIn("def fuel : Nat := 4096\n", plain)
+        self.assertIn(":= Generic.ctorShapeOf fuel contract?", plain)
+        self.assertIn("Generic.deployed_of_ctorShapeOf shape_eq hc", plain)
+        self.assertNotIn("CtorLoop", plain)
+        self.assertNotIn("ctorShapeOfL", plain)
+
+
 class LoweringTemplate(unittest.TestCase):
     """The generated modules state each Keccak table as data (KernelTable.tableOr) and prove it
     in one line from one equation per entry, whatever the number of entries; the source check's
@@ -3644,6 +3683,63 @@ class LifecycleEnvelope(unittest.TestCase):
             n for n in generic.walk(cdef) if n.get("nodeType") == "ForStatement"
         )
         self.assertNotIn(id(loop), reach)
+
+    def test_creation_only_loops_compiled_tier(self):
+        """On the compiled tier a loop only creation runs (in the constructor, a modifier on it, an
+        internal function only it calls, a state variable's initializer) is not a block: the
+        runtime bytecode has none of it, and the Lowering module decides the deployment in the
+        kernel. The envelope records it in fns.ctor_loops, and a constructor with word parameters
+        is marked for the erasure with loops (ctorShapeOfL). LoopBaseCtor still blocks on its base
+        constructor arguments, and LoopRuntime's runtime loop still blocks."""
+        for ex in ("LoopCtor", "LoopCtorHelper", "LoopCtorModifier", "LoopInitializer"):
+            with self.subTest(ex):
+                src = LIFE / f"{ex}.sol"
+                ast, contracts = generic.solc_ast(str(SOLC), src)
+                contract, fns, _ = generic.envelope(
+                    src.read_text(), ast, contracts, ex, None, False, False
+                )
+                self.assertEqual(contract, ex)
+                self.assertEqual(len(fns.ctor_loops), 1, ex)
+                self.assertEqual(fns.ctor, {"params": fns.ctor["params"], "loops": True})
+        src = LIFE / "LoopBaseCtor.sol"
+        ast, contracts = generic.solc_ast(str(SOLC), src)
+        with self.assertRaises(generic.Blocked) as e:
+            generic.envelope(src.read_text(), ast, contracts, "LoopBaseCtor", None, False, False)
+        feats = [r["feature"] for r in e.exception.reasons]
+        self.assertEqual(feats, ["inheritance: base constructor arguments"])
+        src = LIFE / "LoopRuntime.sol"
+        ast, contracts = generic.solc_ast(str(SOLC), src)
+        with self.assertRaises(generic.Blocked) as e:
+            generic.envelope(src.read_text(), ast, contracts, None, None, False, False)
+        self.assertIn("loop", [r["feature"] for r in e.exception.reasons])
+
+    def test_shared_loop_blocks(self):
+        """A loop in an internal function both the constructor and a runtime function call runs at
+        runtime too: it still blocks the compiled tier. So does one behind a call through a
+        function value, which neither walk resolves."""
+        cases = {
+            "shared": (
+                "    constructor(uint256 n) { bump(n); }\n"
+                "    function bump(uint256 n) internal { for (uint256 i = 0; i < n; i++) { count = count + 1; } }\n"
+                "    function more(uint256 n) external { bump(n); }\n"
+            ),
+            "pointer": (
+                "    constructor(uint256 n) { function(uint256) internal f = bump; f(n); }\n"
+                "    function bump(uint256 n) internal { for (uint256 i = 0; i < n; i++) { count = count + 1; } }\n"
+                "    function get() external view returns (uint256) { return count; }\n"
+            ),
+        }
+        for name, body in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                src = pathlib.Path(d) / "S.sol"
+                src.write_text(
+                    "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n"
+                    "contract S {\n    uint256 public count;\n" + body + "}\n"
+                )
+                ast, contracts = generic.solc_ast(str(SOLC), src)
+                with self.assertRaises(generic.Blocked) as e:
+                    generic.envelope(src.read_text(), ast, contracts, "S", None, False, False)
+                self.assertIn("loop", [r["feature"] for r in e.exception.reasons])
 
     def test_runtime_loop_cli_reaches_lifecycle(self):
         """The driver on LoopRuntime with --tier lifecycle passes the envelope with the loop OPEN and
