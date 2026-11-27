@@ -59,7 +59,8 @@ impl Vc<'_, '_> {
         for name in keep {
             let (Some(h), Some(e)) = (self.env.get(name), entry.get(name)) else { continue };
             vars.push(HeadVar {
-                name: name.clone(),
+                // its source name, never a local's key
+                name: crate::hir::Names::display(name).to_string(),
                 kind: self.var_kind(name),
                 havocked: targets.contains(name),
                 head: h.t.clone(),
@@ -91,9 +92,9 @@ impl Vc<'_, '_> {
             return "model";
         }
         let Some(f) = self.cur_func else { return "local" };
-        if f.params.iter().any(|(n, _)| n == name) {
+        if self.param_keys(f).iter().any(|n| n == name) {
             "param"
-        } else if f.rets.iter().any(|(n, _)| n == name) {
+        } else if self.ret_keys(f).iter().any(|n| n == name) {
             "return"
         } else {
             "local"

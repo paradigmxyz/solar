@@ -135,6 +135,8 @@ pub(crate) struct Names {
     fn_items: FxHashMap<Span, (String, usize)>,
     /// Key user-defined types by name, not by declaration (see `Names::types_by_name`).
     types_by_name: bool,
+    /// Item span of every function with a body -> the body's span.
+    bodies: FxHashMap<Span, Span>,
 }
 
 impl Names {
@@ -257,6 +259,28 @@ impl Names {
         self.fn_items.get(&item).map(|(n, k)| (n.as_str(), *k))
     }
 
+    /// What the identifier `name` written at `span` (in code, or in a spec) names, as an env
+    /// key: for a local the compiler resolves, [`Names::key`] of its declaration; for a state or
+    /// file-level variable, its name. None when the compiler resolves no variable there (a
+    /// builtin, a function, a binder, a name of the spec language).
+    pub(crate) fn resolve(&self, name: &str, span: Span) -> Option<String> {
+        let d = self.decl_of(span).or_else(|| self.spec_decl(span, name))?;
+        Some(match self.var(d) {
+            Some(v) if !v.global => Self::key(name, d),
+            _ => name.to_string(),
+        })
+    }
+
+    /// The local of name `name` declared in the outermost block of the body of the function
+    /// whose spec holds `span` (a function's postconditions read its body's outermost locals
+    /// once it returns), or a parameter or return of that name.
+    pub(crate) fn exit_decl(&self, span: Span, name: &str) -> Option<Span> {
+        let Site::Func(item) = self.site_of(span)? else { return None };
+        let body = self.bodies.get(&item)?;
+        let scope = self.scopes.get(&Site::BlockEnd(*body))?;
+        scope.iter().rev().find(|(n, _)| n == name).map(|(_, d)| *d)
+    }
+
     /// The key of a local declared with name span `decl`: its name and position.
     pub(crate) fn key(name: &str, decl: Span) -> String {
         format!("{name}@{}", decl.lo().0)
@@ -265,6 +289,46 @@ impl Names {
     /// The name part of a key that [`Names::key`] made (a bare name is its own).
     pub(crate) fn name_of(key: &str) -> &str {
         key.split('@').next().unwrap_or(key)
+    }
+
+    /// The source name of an env key: a key [`Names::key`] made without its position, and any
+    /// other key (a state variable, `@host.x`, `msg.sender`) as it is.
+    pub(crate) fn display(key: &str) -> &str {
+        match key.rsplit_once('@') {
+            Some((n, d))
+                if !n.is_empty() && !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                n
+            }
+            _ => key,
+        }
+    }
+
+    /// `s` with the position of every key [`Names::key`] made in it dropped (`x@12.length` is
+    /// `x.length`), for names shown to people or given to SMT symbols.
+    pub(crate) fn strip_keys(s: &str) -> std::borrow::Cow<'_, str> {
+        if !s.contains('@') {
+            return s.into();
+        }
+        let b = s.as_bytes();
+        let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'@' && i > 0 && word(b[i - 1]) {
+                let mut j = i + 1;
+                while j < b.len() && b[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j > i + 1 && (j == b.len() || !word(b[j])) {
+                    i = j;
+                    continue;
+                }
+            }
+            out.push(b[i]);
+            i += 1;
+        }
+        String::from_utf8(out).map_or_else(|_| s.to_string().into(), Into::into)
     }
 
     /// Records the site of every spec of `prog`, whose scopes `analyse` computed for every
@@ -451,6 +515,7 @@ fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
         }
         scopes.found.insert(Site::Func(f.span), outer.clone());
         let Some(body) = &f.body else { continue };
+        names.bodies.insert(f.span, body.span);
         scopes.stack = vec![outer];
         scopes.block(hir, body.span, body.stmts);
     }
