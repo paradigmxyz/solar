@@ -509,7 +509,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                 if let ExprKind::Ident(l) = &b.peel_parens().kind {
                     let l = l.as_str();
                     if matches!(l, "abi" | "bytes" | "string" | "block" | "msg" | "tx")
-                        || self.prog.udvts.contains_key(l)
+                        || self.prog.udvt_named(b.peel_parens()).is_some()
                     {
                         return Callees::Builtin;
                     }
@@ -525,8 +525,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                         return Callees::External(format!("this.{m}"));
                     }
                     // A struct a contract or interface declares, constructed by its qualified name.
-                    if self.prog.contract(l).is_some() && self.prog.qualified_struct(l, m).is_some()
-                    {
+                    if self.prog.struct_named(&[], callee.peel_parens()).is_some() {
                         return Callees::Builtin;
                     }
                     if let Some(lc) = self.prog.contract(l)
