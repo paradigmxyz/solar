@@ -8,6 +8,9 @@
 //! - for every identifier of the program's code (Solidity and inline assembly) that names a
 //!   variable, the declaration it names ([`Names::decl_of`]);
 //! - for every named variable, whether it is a local or state ([`Var`]);
+//! - for every call whose callee the type checker resolved to a function, that function (the
+//!   overload it selects, or the base function `B.f` names), by the callee's span, and every
+//!   function's parameter types;
 //! - which locals a specification sees where it is written ([`Names::spec_decl`]).
 //!
 //! A spec is parsed from its NatSpec text as a file of its own, so no HIR exists for it: its
@@ -51,6 +54,13 @@ pub(crate) enum Site {
     BlockEnd(Span),
 }
 
+/// A call's callee as the type checker resolved it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Callee {
+    /// The span of the function's item.
+    pub item: Span,
+}
+
 /// The locals (name, name span) each site sees, outermost first.
 type Found = FxHashMap<Site, Vec<(String, Span)>>;
 
@@ -61,6 +71,10 @@ pub(crate) struct Names {
     uses: FxHashMap<Span, Span>,
     /// Name span of every named variable -> the variable.
     vars: FxHashMap<Span, Var>,
+    /// Callee span -> the function it resolves to.
+    callees: FxHashMap<Span, Callee>,
+    /// Item span of every function -> its parameter types, as the type checker prints them.
+    sigs: FxHashMap<Span, String>,
     /// The locals each site sees.
     scopes: Found,
     /// Every spec expression's span and site, ordered by position.
@@ -76,6 +90,16 @@ impl Names {
     /// The variable declared with its name at `decl`.
     pub(crate) fn var(&self, decl: Span) -> Option<&Var> {
         self.vars.get(&decl)
+    }
+
+    /// The function the callee at `span` resolves to.
+    pub(crate) fn callee(&self, span: Span) -> Option<Callee> {
+        self.callees.get(&span).copied()
+    }
+
+    /// The parameter types of the function whose item has span `item`.
+    pub(crate) fn sig(&self, item: Span) -> Option<&str> {
+        self.sigs.get(&item).map(String::as_str)
     }
 
     /// The site of the spec whose expression holds `span`.
@@ -221,7 +245,12 @@ fn collect(gcx: solar_sema::Gcx<'_>, want: FxHashSet<Site>) -> (Names, Found) {
         let global = matches!(v.kind, hir::VarKind::Global | hir::VarKind::State);
         names.vars.insert(name.span, Var { global });
     }
-    let mut uses = Uses { gcx, uses: FxHashMap::default() };
+    for (id, f) in hir.functions_enumerated() {
+        let tys = gcx.item_parameter_types(hir::ItemId::Function(id));
+        let sig: Vec<String> = tys.iter().map(|t| t.display(gcx).to_string()).collect();
+        names.sigs.insert(f.span, sig.join(","));
+    }
+    let mut uses = Uses { gcx, uses: FxHashMap::default(), callees: FxHashMap::default() };
     for id in hir.function_ids() {
         let _ = uses.visit_nested_function(id);
     }
@@ -234,6 +263,7 @@ fn collect(gcx: solar_sema::Gcx<'_>, want: FxHashSet<Site>) -> (Names, Found) {
         }
     }
     names.uses = uses.uses;
+    names.callees = uses.callees;
     let mut scopes = Scopes { want, found: FxHashMap::default(), stack: vec![] };
     for (_, f) in hir.functions_enumerated() {
         let mut outer = vec![];
@@ -252,10 +282,11 @@ fn collect(gcx: solar_sema::Gcx<'_>, want: FxHashSet<Site>) -> (Names, Found) {
     (names, scopes.found)
 }
 
-/// Every identifier that names a variable.
+/// Every identifier that names a variable, and every resolved callee.
 struct Uses<'gcx> {
     gcx: solar_sema::Gcx<'gcx>,
     uses: FxHashMap<Span, Span>,
+    callees: FxHashMap<Span, Callee>,
 }
 
 impl<'gcx> Visit<'gcx> for Uses<'gcx> {
@@ -266,11 +297,24 @@ impl<'gcx> Visit<'gcx> for Uses<'gcx> {
     }
 
     fn visit_expr(&mut self, expr: &'gcx hir::Expr<'gcx>) -> ControlFlow<()> {
-        if let hir::ExprKind::Ident(_) = &expr.kind
-            && let Some(v) = self.gcx.resolved_variable(expr)
-            && let Some(n) = self.gcx.hir.variable(v).name
-        {
-            self.uses.insert(expr.span, n.span);
+        match &expr.kind {
+            hir::ExprKind::Ident(_) => {
+                if let Some(v) = self.gcx.resolved_variable(expr)
+                    && let Some(n) = self.gcx.hir.variable(v).name
+                {
+                    self.uses.insert(expr.span, n.span);
+                }
+            }
+            hir::ExprKind::Call(callee, ..) => {
+                if let Some(r) = self.gcx.resolved_call(expr)
+                    && let hir::Res::Item(hir::ItemId::Function(f)) = r.res
+                {
+                    let callee = callee.split_call_options().0.peel_parens();
+                    let item = self.gcx.hir.function(f).span;
+                    self.callees.insert(callee.span, Callee { item });
+                }
+            }
+            _ => {}
         }
         self.walk_expr(expr)
     }

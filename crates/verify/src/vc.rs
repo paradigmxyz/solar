@@ -2276,6 +2276,30 @@ impl<'p, 'a> Vc<'p, 'a> {
         name.to_string()
     }
 
+    /// The function among `funcs` that a call of `n` with arguments `vals`, whose callee is
+    /// at `callee`, runs: the overload the compiler's type checker selects (see `crate::hir`),
+    /// as `funcs` holds it after overriding (the function of its name and parameter types).
+    /// Without the compiler's answer, the overload the argument values select (`pick`).
+    fn pick_resolved<'q>(
+        &self,
+        funcs: &'q [Func<'a>],
+        n: &str,
+        vals: &[Val],
+        callee: Span,
+    ) -> Option<&'q Func<'a>> {
+        if let Some(names) = &self.prog.names
+            && let Some(sig) = names.callee(callee).and_then(|c| names.sig(c.item))
+        {
+            let mut m = funcs.iter().filter(|f| {
+                f.name == n && f.params.len() == vals.len() && names.sig(f.span) == Some(sig)
+            });
+            if let (Some(f), None) = (m.next(), m.next()) {
+                return Some(f);
+            }
+        }
+        pick(funcs, n, vals)
+    }
+
     /// The key of the local declared with name `name` at `decl` (its name's span).
     fn decl_key(&self, name: &str, decl: Span) -> String {
         match &self.prog.names {
@@ -4774,7 +4798,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 let c = self.c;
                 let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
-                if let Some(f) = pick(&c.funcs, n, &vals) {
+                if let Some(f) = self.pick_resolved(&c.funcs, n, &vals, id.span) {
                     let caps = self.storage_arg_caps(f, &argv, e.span)?;
                     let rets = self.internal_call(c, f, vals, e.span, false)?;
                     self.write_back_storage_params(f, &argv, &caps, e.span)?;
@@ -4782,7 +4806,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 // a file-level (free) function
                 let free = self.prog.contract(FREE);
-                let Some((lib, f)) = free.and_then(|l| Some((l, pick(&l.funcs, n, &vals)?))) else {
+                let Some((lib, f)) =
+                    free.and_then(|l| Some((l, self.pick_resolved(&l.funcs, n, &vals, id.span)?)))
+                else {
                     let overloads = c
                         .funcs
                         .iter()
