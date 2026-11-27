@@ -180,5 +180,51 @@ class Returns(unittest.TestCase):
         self.assertEqual(out[4][3] + out[3][4], 1)
 
 
+class Fragment(unittest.TestCase):
+    """The stack operations the checker executes (`Assemble.stackNeed`), which asm_cert.outside
+    mirrors: the signed ones and EXP are in it, and the opcodes without a rule stay out."""
+
+    @staticmethod
+    def program(op):
+        return (
+            "def evm : Program := { blocks := [\n"
+            "  -- bb0\n"
+            "  [.op (.stack (.push 0x1)), .op (.stack (.push 0x2)), "
+            f".op (.stack .{op}), .op (.stack .pop), .stop]\n"
+            "] }\n"
+        )
+
+    def test_signed_operations_are_in_the_fragment(self):
+        for op in ("sdiv", "smod", "signextend", "sar", "exp"):
+            with self.subTest(op=op):
+                self.assertIsNone(asm_cert.outside(self.program(op)))
+                self.assertEqual(asm_cert.need_of(op), (2, -1))
+
+    def test_operations_without_a_rule_stay_outside(self):
+        for op in ("addmod", "mulmod", "clz", "returndatasize"):
+            with self.subTest(op=op):
+                self.assertEqual(
+                    asm_cert.outside(self.program(op)), f"block 0: ('stack', '{op}')"
+                )
+
+    def test_conditional_dynamic_jump(self):
+        # The label on top, the condition below: a JUMPI to every return label with both words
+        # gone, and on with the rest of the block (AssembleLoop.blockStepL).
+        text = (
+            "def evm : Program := { blocks := [\n"
+            "  -- bb0\n"
+            "  [.op (.stack (.push 0x1)), .pushLabel 1, .jumpiDyn, .stop],\n"
+            "  -- bb1\n"
+            "  [.stop]\n"
+            "] }\n"
+        )
+        self.assertIsNone(asm_cert.outside(text))
+        blocks = asm_cert.parse_program(text)
+        self.assertEqual(blocks[0][2], ("jumpiDyn",))
+        edges, items, _ = asm_cert.run_block(blocks, [], [1], 0, 0, [])
+        self.assertEqual(edges, [(1, 0, [])])
+        self.assertEqual(items, 3)
+
+
 if __name__ == "__main__":
     unittest.main()
