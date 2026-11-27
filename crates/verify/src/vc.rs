@@ -2225,27 +2225,34 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// `super.name(args)` from a function defined in the contract on top of `cur`: the nearest
-    /// definition before it in the linearization.
-    fn super_target(&self, name: &str, args: &[Val]) -> Option<&'p Func<'a>> {
+    /// definition before it in the running contract's linearization. The compiler resolves
+    /// `super` in the declaring contract's own linearization, which is not what runs in a
+    /// derived contract, so its answer (for the callee at `callee`) only says which overload:
+    /// the nearest definition with that overload's parameter types is what runs, as solc
+    /// resolves a super call by name and parameter types in the most derived contract.
+    fn super_target(&self, name: &str, args: &[Val], callee: Span) -> Option<&'p Func<'a>> {
         let c = self.c;
         let from = self.cur.last()?;
         let pos = |n: &str| c.lin.iter().position(|x| x == n);
         let here = pos(from)?;
-        let best = c
+        let all: Vec<&'p Func<'a>> = c
             .funcs
             .iter()
             .chain(c.overridden.iter())
             .filter(|f| f.name == name && f.params.len() == args.len())
-            .filter_map(|f| pos(&f.contract).filter(|p| *p < here))
-            .max()?;
-        let cands: Vec<&'p Func<'a>> = c
-            .funcs
-            .iter()
-            .chain(c.overridden.iter())
-            .filter(|f| {
-                f.name == name && f.params.len() == args.len() && pos(&f.contract) == Some(best)
-            })
             .collect();
+        let resolved = self.same_overload(&all, callee).filter(|v| !v.is_empty());
+        let pool = resolved.as_ref().unwrap_or(&all);
+        let best = pool.iter().filter_map(|f| pos(&f.contract).filter(|p| *p < here)).max()?;
+        let cands: Vec<&'p Func<'a>> =
+            pool.iter().copied().filter(|f| pos(&f.contract) == Some(best)).collect();
+        if resolved.is_some() {
+            // One contract defines one function of a name and parameter types.
+            return match cands[..] {
+                [f] => Some(f),
+                _ => None,
+            };
+        }
         pick_in(cands, args)
     }
 
@@ -2396,8 +2403,8 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// The function a call `B.f(..)` with callee at `callee` runs, when `B` is a contract the
     /// running contract inherits (not a library or an interface) and the compiler resolves the
-    /// callee to one of its functions: that function itself, overridden or not (see
-    /// `crate::hir`). None otherwise, and for a name a local or state variable takes.
+    /// callee to a function `B` defines or inherits: that function itself, overridden or not
+    /// (see `crate::hir`). None otherwise, and for a name a local or state variable takes.
     fn base_call_target(&self, callee: Span, b: &str) -> Option<&'p Func<'a>> {
         let names = self.prog.names.as_ref()?;
         let item = names.callee(callee)?.item;
@@ -2411,7 +2418,119 @@ impl<'p, 'a> Vc<'p, 'a> {
         {
             return None;
         }
-        c.funcs.iter().chain(c.overridden.iter()).find(|f| f.span == item && f.contract == b)
+        // `B.f` names the last definition in B's linearization, which may be one B inherits.
+        c.funcs
+            .iter()
+            .chain(c.overridden.iter())
+            .find(|f| !item.is_dummy() && f.span == item && base.lin.contains(&f.contract))
+    }
+
+    /// The overload the type checker resolves the callee at `callee` to, among `cands`
+    /// (functions of the callee's name and arity): those with the resolved function's parameter
+    /// types, as the compiler prints them. A function and every override of it have the same
+    /// parameter types and two overloads never do, so this keeps the overload whichever of its
+    /// overrides runs. None, to decide as without the compiler, when it has no answer, or when
+    /// a candidate's types differ from it only in data locations: that may be an override (an
+    /// external function overridden as public) as well as another overload.
+    fn same_overload<'q>(&self, cands: &[&'q Func<'a>], callee: Span) -> Option<Vec<&'q Func<'a>>> {
+        let names = self.prog.names.as_ref()?;
+        let want = names.sig(names.callee(callee)?.item)?;
+        let mut out = vec![];
+        for f in cands {
+            let have = names.sig(f.span)?;
+            if have == want {
+                out.push(*f);
+            } else if loose_sig(have) == loose_sig(want) {
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+    /// For write effects: those of `cands` that may be the overload the callee at `callee`
+    /// resolves to (its parameter types, up to data locations), or all of them when the
+    /// compiler has no answer. A candidate whose types the compiler did not give counts.
+    fn may_be_overload<'q>(&self, cands: Vec<&'q Func<'a>>, callee: Span) -> Vec<&'q Func<'a>> {
+        let Some(names) = &self.prog.names else { return cands };
+        let Some(want) = names.callee(callee).and_then(|c| names.sig(c.item)) else {
+            return cands;
+        };
+        let want = loose_sig(want);
+        let kept: Vec<&'q Func<'a>> = cands
+            .iter()
+            .copied()
+            .filter(|f| names.sig(f.span).is_none_or(|s| loose_sig(s) == want))
+            .collect();
+        // None of them: execution then decides as without the compiler, among all of them.
+        if kept.is_empty() { cands } else { kept }
+    }
+
+    /// The function a member call whose callee is at `callee` runs when the type checker
+    /// resolves it to a library function, or with `attached` to a library or free function
+    /// that `using for` attaches to the receiver: that function (library functions are never
+    /// overridden), with the library (or the free functions) that declares it. None when the
+    /// compiler has no such answer or it maps to no one function of the program.
+    fn resolved_lib_fn(
+        &self,
+        callee: Span,
+        attached: bool,
+    ) -> Option<(&'p Contract<'a>, &'p Func<'a>)> {
+        let r = self.prog.names.as_ref()?.callee(callee)?;
+        if r.attached != attached || r.item.is_dummy() {
+            return None;
+        }
+        let prog: &'p Program<'a> = self.prog;
+        let mut found = prog
+            .contracts
+            .iter()
+            .filter(|l| l.kind == ast::ContractKind::Library && (attached || l.name != FREE))
+            .flat_map(|l| {
+                l.funcs
+                    .iter()
+                    .filter(|f| f.span == r.item && !f.item.kind.is_modifier())
+                    .map(move |f| (l, f))
+            });
+        match (found.next(), found.next()) {
+            (Some(x), None) => Some(x),
+            _ => None,
+        }
+    }
+
+    /// The function a high-level call of `m` with `n` arguments on a contract of type `cn`
+    /// declares (whose specs, mutability and returns the call takes), the callee being at
+    /// `callee`. With the compiler's names, among several of that name and arity, the one of
+    /// the overload the type checker resolves (an error when that is not one); otherwise the
+    /// first of the name and arity.
+    fn external_target(
+        &self,
+        cn: &str,
+        m: &str,
+        n: usize,
+        callee: Span,
+        span: Span,
+    ) -> R<Option<&'p Func<'a>>> {
+        let prog: &'p Program<'a> = self.prog;
+        let Some(c) = prog.contract(cn) else { return Ok(None) };
+        let cands: Vec<&'p Func<'a>> =
+            c.funcs.iter().filter(|f| f.name == m && f.params.len() == n).collect();
+        let Some(names) = &self.prog.names else { return Ok(cands.first().copied()) };
+        if cands.len() <= 1 {
+            return Ok(cands.first().copied());
+        }
+        let item = names.callee(callee).map(|r| r.item).filter(|s| !s.is_dummy());
+        let at_item = |fs: &[&'p Func<'a>]| fs.iter().copied().find(|f| Some(f.span) == item);
+        // Of the resolved overload's declarations (several when interfaces several files
+        // declare alike are one, with the members of each), the resolved one, else the first:
+        // all have its parameter types.
+        if let Some(v) = self.same_overload(&cands, callee)
+            && let Some(f) = at_item(&v).or(v.first().copied())
+        {
+            return Ok(Some(f));
+        }
+        if let Some(f) = at_item(&cands) {
+            return Ok(Some(f));
+        }
+        Err((span, format!("cannot tell which overload of `{m}` this call runs")))
     }
 
     /// The key of the local declared with name `name` at `decl` (its name's span).
@@ -3182,6 +3301,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     ExprKind::Member(base, m) => {
                         let m = m.as_str();
+                        // A call the type checker resolves to a function `using for` attaches
+                        // runs that function alone, with the receiver as its first argument.
+                        if let Some((_, f)) = self.resolved_lib_fn(callee.span, true) {
+                            let mut a2: Vec<&'a Expr<'a>> = vec![&**base];
+                            a2.extend(argv.iter().copied());
+                            self.call_effects(f, &a2, out, all, seen);
+                            return;
+                        }
                         if m == "push" || m == "pop" {
                             out.extend(walk::root(base));
                             // A bound library method of that name may be what runs instead.
@@ -3207,14 +3334,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 return;
                             }
                             if b == "super" {
-                                // any definition super may reach (over-approximation)
-                                for f in self
+                                // any definition super may reach (over-approximation), of the
+                                // overload the type checker resolves when it has
+                                let fs: Vec<&'p Func<'a>> = self
                                     .c
                                     .funcs
                                     .iter()
                                     .chain(self.c.overridden.iter())
                                     .filter(|f| f.name == m && f.params.len() == argv.len())
-                                {
+                                    .collect();
+                                for f in self.may_be_overload(fs, callee.span) {
                                     self.call_effects(f, &argv, out, all, seen);
                                 }
                                 return;
@@ -3237,7 +3366,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     .filter(|f| f.name == m && f.params.len() == argv.len())
                                     .collect();
                                 if !fs.is_empty() {
-                                    for f in fs {
+                                    for f in self.may_be_overload(fs, callee.span) {
                                         self.call_effects(f, &argv, out, all, seen);
                                     }
                                     return;
@@ -3248,6 +3377,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 .contract(b)
                                 .filter(|c| c.kind == ast::ContractKind::Library)
                             {
+                                // the function the type checker resolves `L.f` to, else any
+                                // of the name and arity
+                                let resolved = self
+                                    .resolved_lib_fn(callee.span, false)
+                                    .filter(|(l, _)| std::ptr::eq(*l, lib));
+                                if let Some((_, f)) = resolved {
+                                    self.call_effects(f, &argv, out, all, seen);
+                                    return;
+                                }
                                 for f in lib
                                     .funcs
                                     .iter()
@@ -5160,7 +5298,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     if bn == "super" {
                         let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
                         let f = self
-                            .super_target(m, &vals)
+                            .super_target(m, &vals, callee.span)
                             .ok_or((e.span, format!("cannot resolve `super.{m}` here")))?;
                         let c = self.c;
                         let caps = self.storage_arg_caps(f, &argv, e.span)?;
@@ -5347,7 +5485,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.prog.contract(bn).filter(|c| c.kind == ast::ContractKind::Library)
                     {
                         let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
-                        let f = pick(&lib.funcs, m, &vals)
+                        // The function the type checker resolves `L.f` to, else the overload
+                        // the argument values select.
+                        let resolved = self
+                            .resolved_lib_fn(callee.span, false)
+                            .filter(|(l, _)| std::ptr::eq(*l, lib))
+                            .map(|(_, f)| f);
+                        let f = resolved
+                            .or_else(|| pick(&lib.funcs, m, &vals))
                             .ok_or((e.span, format!("unknown library function `{bn}.{m}`")))?;
                         let caps = self.storage_arg_caps(f, &argv, e.span)?;
                         let rets = self.internal_call(lib, f, vals, e.span, true)?;
@@ -5395,7 +5540,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // A bound library function is an internal call, which takes no options: a call
                 // with options is external, even when a library function has the same name.
                 if opts.is_none()
-                    && let Some((lib, f, vals, all)) = self.pick_using(base, m, &argv)?
+                    && let Some((lib, f, vals, all)) =
+                        self.pick_using(base, m, &argv, callee.span)?
                 {
                     let caps = self.storage_arg_caps(f, &all, e.span)?;
                     let rets = self.internal_call(lib, f, vals, e.span, true)?;
@@ -5515,9 +5661,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                         for a in &argv {
                             avals.push(self.eval(a)?);
                         }
-                        let target = self.prog.contract(cn).and_then(|c| {
-                            c.funcs.iter().find(|f| f.name == m && f.params.len() == argv.len())
-                        });
+                        let target =
+                            self.external_target(cn, m, argv.len(), callee.span, e.span)?;
                         let (rets, st) = match target {
                             Some(f) => {
                                 (f.rets.iter().map(|(_, t)| t.clone()).collect(), f.is_static())
@@ -5583,7 +5728,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.assume(&format!("(not (= {} 0))", bv.t));
                         if st && target.is_some() {
                             let tv = Var { ty: bv.ty.clone(), t: bv.t.clone(), len: None };
-                            self.deterministic_view(cn, m, &tv, &avals, &mut out);
+                            self.deterministic_view(cn, m, target, &tv, &avals, &mut out);
                         }
                         if let Some(f) = iface {
                             self.iface_ensures(f, &avals, &out, &sent, e.span)?;
@@ -7205,6 +7350,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         &mut self,
         cn: &str,
         m: &str,
+        func: Option<&'p Func<'a>>,
         target: &Var,
         args: &[Val],
         out: &mut [Val],
@@ -7258,8 +7404,20 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut avs = vec![target.t.clone()];
         avs.extend(args.iter().map(|a| a.t.clone()));
         avs.push(w);
+        // Overloads of one name and arity are different functions, whose arguments may erase
+        // to the same terms (`f(uint256)` and `f(address)`): with the compiler's names, each
+        // overload's results are a function of their own, named by its parameter types.
+        let overload = self.prog.names.as_ref().and_then(|names| {
+            let f = func?;
+            let c = self.prog.contract(cn)?;
+            let n = c.funcs.iter().filter(|g| g.name == m && g.params.len() == args.len()).count();
+            if n > 1 { names.sig(f.span) } else { None }
+        });
         for (i, o) in out.iter_mut().enumerate() {
-            let f = format!("|sv_view {cn}.{m}/{} {i}|", args.len());
+            let f = match overload {
+                Some(sig) => format!("|sv_view {cn}.{m}({sig}) {i}|"),
+                None => format!("|sv_view {cn}.{m}/{} {i}|", args.len()),
+            };
             if self.declared_funs.insert(format!("{f}:{}", asorts.join(","))) {
                 self.smt.send(&format!(
                     "(declare-fun {f} ({}) {})\n",
@@ -7344,23 +7502,39 @@ impl<'p, 'a> Vc<'p, 'a> {
         if names.len() == 1 { names.into_iter().next().unwrap() } else { None }
     }
 
-    /// Resolve `base.m(argv)` to a `using L for T` library function: by the receiver's declared
-    /// named type when it is known, otherwise by argument types.
+    /// Resolve `base.m(argv)`, whose callee is at `callee`, to a library or free function a
+    /// `using` directive attaches: the one the type checker resolves it to, when the compiler
+    /// has that answer; else by the receiver's declared named type when it is known, otherwise
+    /// by argument types.
     #[allow(clippy::type_complexity)]
     fn pick_using(
         &mut self,
         base: &'a Expr<'a>,
         m: &str,
         argv: &[&'a Expr<'a>],
+        callee: Span,
     ) -> R<Option<(&'p Contract<'a>, &'p Func<'a>, Vec<Val>, Vec<&'a Expr<'a>>)>> {
+        let mut all: Vec<&'a Expr<'a>> = vec![base];
+        all.extend(argv.iter().copied());
+        if let Some(names) = &self.prog.names
+            && let Some(r) = names.callee(callee)
+        {
+            // The compiler resolved the call to a function: one `using for` attaches runs
+            // exactly that function, and any other function is no bound call.
+            if !r.attached {
+                return Ok(None);
+            }
+            if let Some((lib, f)) = self.resolved_lib_fn(callee, true) {
+                let vals = all.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
+                return Ok(Some((lib, f, vals, all)));
+            }
+        }
         // Only what a `using` directive in force here attaches: without one `arr.pop()` is
         // the builtin, whatever library function shares its name.
         let cands = self.prog.attached_fns(&self.c.name, m, argv.len());
         if cands.is_empty() {
             return Ok(None);
         }
-        let mut all: Vec<&'a Expr<'a>> = vec![base];
-        all.extend(argv.iter().copied());
         let vals = all.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
         let (lib, f) = if cands.len() == 1 {
             cands[0]
@@ -8357,6 +8531,11 @@ fn decl_type_name(ty: &ast::Type<'_>) -> Option<String> {
         ast::TypeKind::Custom(p) => Some(p.last().as_str().to_string()),
         _ => None,
     }
+}
+
+/// Parameter types as `crate::hir::Names::sig` prints them, without data locations.
+fn loose_sig(sig: &str) -> String {
+    sig.replace(" memory", "").replace(" calldata", "").replace(" storage", "")
 }
 
 fn pick<'q, 'a>(funcs: &'q [Func<'a>], name: &str, args: &[Val]) -> Option<&'q Func<'a>> {
