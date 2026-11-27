@@ -452,7 +452,7 @@ fn run() {
         let loader = cli.loader(&sess, &arena);
         for (path, mutant) in cli.inputs() {
             let loaded = loader.load(path, mutant)?;
-            let names = (cli.instrument.is_none() && cli.emit_lean_spec.is_none() && hir_enabled())
+            let names = (cli.instrument.is_none() && hir_enabled())
                 .then(|| hir::read(&sess, &loaded.files, &cli.imports))
                 .flatten();
             if std::env::var_os("SOLAR_VERIFY_HIR_TRACE").is_some() {
