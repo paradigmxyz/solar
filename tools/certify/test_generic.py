@@ -3341,7 +3341,10 @@ class CtorLoopTemplate(unittest.TestCase):
 
     def fns(self, loops):
         f = generic.Fns(self.FNS)
-        f.ctor = {"params": [{"name": "n", "type": "uint256", "width": 256}], "loops": loops}
+        f.ctor = {
+            "params": [{"name": "n", "type": "uint256", "width": 256}],
+            "loops": loops,
+        }
         return f
 
     def test_probe(self):
@@ -3355,8 +3358,12 @@ class CtorLoopTemplate(unittest.TestCase):
         self.assertNotIn("CtorLoop", plain)
 
     def test_lowering(self):
-        loop = generic.lowering_lean("x_0000abcd", "C", self.fns(True), [], "core", self.STORAGE)
-        plain = generic.lowering_lean("x_0000abcd", "C", self.fns(False), [], "core", self.STORAGE)
+        loop = generic.lowering_lean(
+            "x_0000abcd", "C", self.fns(True), [], "core", self.STORAGE
+        )
+        plain = generic.lowering_lean(
+            "x_0000abcd", "C", self.fns(False), [], "core", self.STORAGE
+        )
         self.assertIn(f"def fuel : Nat := {generic.CTOR_LOOP_FUEL}\n", loop)
         self.assertIn(":= Generic.ctorShapeOfL fuel contract?", loop)
         self.assertIn("Generic.deployed_of_ctorShapeOfL shape_eq hc", loop)
@@ -3413,7 +3420,9 @@ class LoweringTemplate(unittest.TestCase):
     def test_storage_hashmap(self):
         # A constructor that leaves storage: shape_eq computes Std.HashMap's bucket index on Nat
         # (Verify/VC/KernelIdx.lean, mkIdx_eq); without storage the module is unchanged.
-        t = generic.lowering_lean("x_0000abcd", "C", self.FNS, [], "core", "[(2, 4096)]")
+        t = generic.lowering_lean(
+            "x_0000abcd", "C", self.FNS, [], "core", "[(2, 4096)]"
+        )
         self.assertIn("import Verify.VC.KernelIdx\n", t)
         self.assertIn(
             "kernel_rfl shape_eq shape? (some (coreLit, true)) using selector_eq "
@@ -3611,11 +3620,85 @@ class LifecycleEnvelope(unittest.TestCase):
                     "    function get() external view returns (uint256) { return x; }\n}\n"
                 )
                 ast, contracts = generic.solc_ast(str(SOLC), src)
+                # With a specification they block; without one only creation reads them, so the
+                # run takes the runtime tier (no constructor), with the refusal recorded.
                 with self.assertRaises(generic.Blocked) as e:
                     generic.envelope(
-                        src.read_text(), ast, contracts, None, None, False, False
+                        src.read_text(), ast, contracts, None, None, True, False
                     )
                 self.assertIn(why, str(e.exception.reasons), decl)
+                _, fns, _ = generic.envelope(
+                    src.read_text(), ast, contracts, None, None, False, False
+                )
+                self.assertIsNone(fns.ctor, decl)
+                self.assertIn(why, " ".join(fns.runtime["why"]), decl)
+
+    def test_runtime_tier_for_creation_only_reasons(self):
+        """Without a specification, a contract whose every envelope reason is about code only
+        creation runs (a loop in the constructor, in a helper or modifier only it reaches, in a
+        state variable's initializer, base constructor arguments) takes the runtime tier: no
+        constructor, the reasons recorded. A runtime loop, immutables, a specification or the
+        lifecycle tier keep blocking."""
+        for ex in (
+            "LoopCtor",
+            "LoopCtorHelper",
+            "LoopCtorModifier",
+            "LoopInitializer",
+            "LoopBaseCtor",
+        ):
+            with self.subTest(ex):
+                src = LIFE / f"{ex}.sol"
+                ast, contracts = generic.solc_ast(str(SOLC), src)
+                _, fns, _ = generic.envelope(
+                    src.read_text(), ast, contracts, ex, None, False, False, []
+                )
+                self.assertIsNone(fns.ctor)
+                self.assertTrue(
+                    any(w.startswith("loop") for w in fns.runtime["why"]), fns.runtime
+                )
+                if ex == "LoopBaseCtor":
+                    self.assertTrue(
+                        any(
+                            "base constructor arguments" in w
+                            for w in fns.runtime["why"]
+                        )
+                    )
+                with self.assertRaises(generic.Blocked):
+                    generic.envelope(
+                        src.read_text(), ast, contracts, ex, None, True, False, []
+                    )
+                with self.assertRaises(generic.Blocked):
+                    generic.envelope(
+                        src.read_text(), ast, contracts, ex, None, False, True, []
+                    )
+        for ex, feat in (("LoopRuntime", "loop"), ("ImmutableCtor", None)):
+            with self.subTest(ex):
+                src = LIFE / f"{ex}.sol"
+                ast, contracts = generic.solc_ast(str(SOLC), src)
+                try:
+                    _, fns, _ = generic.envelope(
+                        src.read_text(), ast, contracts, ex, None, False, False, []
+                    )
+                except generic.Blocked as b:
+                    if feat:
+                        self.assertIn(feat, [r["feature"] for r in b.reasons])
+                    continue
+                self.assertIsNone(fns.runtime, ex)
+        # A loop a runtime function reaches through an internal call is a runtime loop.
+        with tempfile.TemporaryDirectory() as d:
+            src = pathlib.Path(d) / "C.sol"
+            src.write_text(
+                "pragma solidity ^0.8.0;\ncontract C {\n    uint256 public x;\n"
+                "    constructor(uint256 n) { fill(n); }\n"
+                "    function fill(uint256 n) internal { for (uint256 i = 0; i < n; i++) { x = x + 1; } }\n"
+                "    function more(uint256 n) external { fill(n); }\n}\n"
+            )
+            ast, contracts = generic.solc_ast(str(SOLC), src)
+            with self.assertRaises(generic.Blocked) as e:
+                generic.envelope(
+                    src.read_text(), ast, contracts, None, None, False, False, []
+                )
+            self.assertIn("loop", [r["feature"] for r in e.exception.reasons])
 
     def test_runtime_loop_is_open_not_rejected(self):
         """A runtime loop (LoopRuntime: Counter's shape) does not stop the lifecycle tier: it is
@@ -3721,11 +3804,15 @@ class LifecycleEnvelope(unittest.TestCase):
                 )
                 self.assertEqual(contract, ex)
                 self.assertEqual(len(fns.ctor_loops), 1, ex)
-                self.assertEqual(fns.ctor, {"params": fns.ctor["params"], "loops": True})
+                self.assertEqual(
+                    fns.ctor, {"params": fns.ctor["params"], "loops": True}
+                )
         src = LIFE / "LoopBaseCtor.sol"
         ast, contracts = generic.solc_ast(str(SOLC), src)
         with self.assertRaises(generic.Blocked) as e:
-            generic.envelope(src.read_text(), ast, contracts, "LoopBaseCtor", None, False, False)
+            generic.envelope(
+                src.read_text(), ast, contracts, "LoopBaseCtor", None, False, False
+            )
         feats = [r["feature"] for r in e.exception.reasons]
         self.assertEqual(feats, ["inheritance: base constructor arguments"])
         src = LIFE / "LoopRuntime.sol"
@@ -3759,7 +3846,9 @@ class LifecycleEnvelope(unittest.TestCase):
                 )
                 ast, contracts = generic.solc_ast(str(SOLC), src)
                 with self.assertRaises(generic.Blocked) as e:
-                    generic.envelope(src.read_text(), ast, contracts, "S", None, False, False)
+                    generic.envelope(
+                        src.read_text(), ast, contracts, "S", None, False, False
+                    )
                 self.assertIn("loop", [r["feature"] for r in e.exception.reasons])
 
     def test_runtime_loop_cli_reaches_lifecycle(self):
@@ -5024,19 +5113,49 @@ class InlineAssemblyRefusal(unittest.TestCase):
     def test_names_builtins_and_slots(self):
         k = {"nodeType": "YulIdentifier", "name": "p.slot", "src": "5:6:0"}
         n = self.block(
-            [{"nodeType": "YulExpressionStatement", "expression": self.call("sstore", k, self.call("sload", k))}],
+            [
+                {
+                    "nodeType": "YulExpressionStatement",
+                    "expression": self.call("sstore", k, self.call("sload", k)),
+                }
+            ],
             refs=["5:6:0"],
         )
-        self.assertEqual(generic.yul_detail(n), " (Yul: calls sstore, sload; Solidity names p.slot)")
+        self.assertEqual(
+            generic.yul_detail(n), " (Yul: calls sstore, sload; Solidity names p.slot)"
+        )
 
     def test_own_functions_are_not_builtins(self):
-        f = {"nodeType": "YulFunctionDefinition", "name": "double", "body": {"nodeType": "YulBlock",
-             "statements": [{"nodeType": "YulExpressionStatement", "expression": self.call("add")}]}}
-        n = self.block([f, {"nodeType": "YulExpressionStatement", "expression": self.call("double")}])
-        self.assertEqual(generic.yul_detail(n), " (Yul: calls add; statements function)")
+        f = {
+            "nodeType": "YulFunctionDefinition",
+            "name": "double",
+            "body": {
+                "nodeType": "YulBlock",
+                "statements": [
+                    {
+                        "nodeType": "YulExpressionStatement",
+                        "expression": self.call("add"),
+                    }
+                ],
+            },
+        }
+        n = self.block(
+            [
+                f,
+                {
+                    "nodeType": "YulExpressionStatement",
+                    "expression": self.call("double"),
+                },
+            ]
+        )
+        self.assertEqual(
+            generic.yul_detail(n), " (Yul: calls add; statements function)"
+        )
 
     def test_the_envelope_still_refuses(self):
-        n = self.block([{"nodeType": "YulExpressionStatement", "expression": self.call("sstore")}])
+        n = self.block(
+            [{"nodeType": "YulExpressionStatement", "expression": self.call("sstore")}]
+        )
         self.assertTrue(generic.yul_detail(n))
 
 
