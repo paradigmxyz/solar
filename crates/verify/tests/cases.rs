@@ -1682,3 +1682,13 @@ fn base_qualified_call() {
 fn this_call_specs() {
     check("tests/cases/this_call_specs.sol")
 }
+
+#[test]
+fn selfdestruct() {
+    check("tests/cases/selfdestruct.sol")
+}
+
+#[test]
+fn storage_arg_reach() {
+    check("tests/cases/storage_arg_reach.sol")
+}
