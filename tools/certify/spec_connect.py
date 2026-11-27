@@ -1263,12 +1263,17 @@ def succeeds_block(fid, n, hyp, proof, lits, nests, meets, mod, bundle):
         if meets == "TreeMeetsFixed"
         else "treeMeets_of_succeeds"
     )
+    # The case split of a spec whose functions read and write several entries of one mapping (a
+    # transfer between two balances) nests deeply: its simp steps need more recursion depth than
+    # Lean's default (512). Only elaboration's limit; the kernel checks the term as ever.
     return [
+        "set_option maxRecDepth 400000 in",
         "set_option maxHeartbeats 4000000 in",
         f"/-- `{fid}`'s spec without its succeeds-if conditions holds of its erased tree. -/",
         f"theorem {fid}_meets0{hyp} : {meets} spec {fid}_spec.noSucc ctx {n} {fid}_tree := by",
         proof0,
         "",
+        "set_option maxRecDepth 400000 in",
         "set_option maxHeartbeats 4000000 in",
         "set_option linter.unusedTactic false in",
         "set_option linter.unreachableTactic false in",
