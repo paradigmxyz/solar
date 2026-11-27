@@ -1259,8 +1259,8 @@ fn mem_param_cycle() {
     check("tests/cases/mem_param_cycle.sol")
 }
 
-/// A base constructor that reaches a shared struct name refuses the derived constructor that
-/// runs it.
+/// A base constructor that builds a struct whose name an enum shares is verified, as is the
+/// derived constructor that runs it: the compiler resolves which declaration the name means.
 #[test]
 fn struct_names_base_ctor() {
     let file = "tests/cases/struct_names_base_ctor.sol";
@@ -1273,7 +1273,7 @@ fn struct_names_base_ctor() {
     let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
     let got: BTreeMap<&str, &str> =
         rows.iter().map(|r| (r["fn"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
-    for (f, want) in [("Base.constructor", "unsupported"), ("Derived.constructor", "unsupported")] {
+    for (f, want) in [("Base.constructor", "verified"), ("Derived.constructor", "verified")] {
         assert_eq!(got.get(f), Some(&want), "{f}\n{}\n{}", run.stdout, run.stderr);
     }
 }
@@ -1412,14 +1412,16 @@ fn encode_library_push() {
 
 #[test]
 fn struct_names_other_kind() {
-    // The function is refused before any query, but the run starts z3 for the rest.
+    // The overlap is a solver verdict.
     if z3_missing() {
         return;
     }
     let run = run_verifier(&["--json", "tests/cases/struct_names_other_kind.sol"]);
-    let want = "share the name `Item`";
+    let want =
+        "raw storage slot may overlap a declared state variable (they take at most slots 0 to 4)";
     assert!(run.stderr.contains(want), "missing `{want}`\n{}", run.stderr);
-    assert!(!run.stdout.contains("\"verified\""), "{}\n{}", run.stdout, run.stderr);
+    let failed = "\"fn\":\"EnumCollide.bad_clobber\",\"status\":\"failed\"";
+    assert!(run.stdout.contains(failed), "{}\n{}", run.stdout, run.stderr);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
 }
 

@@ -1,7 +1,7 @@
 pragma solidity ^0.8.20;
-// A base constructor that reaches the ambiguous name `Item` (a struct and an enum share it) runs
-// as part of the derived one, which never mentions it: the derived constructor is not verified
-// either.
+// A struct and an enum share the name `Item`: each use names the declaration the compiler
+// resolves it to, so the base constructor that builds an `INew.Item`, and the derived one it
+// runs in, are verified.
 interface IOld {
     enum Item {
         A,
