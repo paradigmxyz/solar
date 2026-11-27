@@ -829,10 +829,13 @@ impl<'s, 'a> Builder<'s, 'a> {
 
 /// The program of the verified file, the last of `units`, and of the files it imports, which come
 /// before it.
+/// Builds the program from the parsed `units`, with the compiler's `names` for them when it
+/// accepted them (see `crate::hir::analyse`): inheritance is then the compiler's linearization.
 pub(crate) fn build<'a>(
     sess: &Session,
     arena: &'a ast::Arena,
     units: &[&'a SourceUnit<'a>],
+    names: Option<crate::hir::Names>,
 ) -> Program<'a> {
     let mut b = Builder {
         sess,
@@ -1214,14 +1217,23 @@ pub(crate) fn build<'a>(
                 lin.push(n.to_string());
             }
         }
-        match c3(name, &items, &base_name, 0) {
-            Some(mut l) => {
-                l.reverse();
-                lin = l;
-            }
-            None => dfs(name, &items, &base_name, &mut lin),
-        }
         let (_, own) = items[name];
+        // The compiler's linearization, where it has one that names contracts this program
+        // holds, each once; else the verifier's own.
+        let hir_lin = names.as_ref().and_then(|n| n.lin(own.name.span)).filter(|l| {
+            let mut seen = FxHashSet::default();
+            l.iter().all(|c| items.contains_key(c) && seen.insert(c.as_str()))
+        });
+        match hir_lin {
+            Some(l) => lin = l.iter().rev().cloned().collect(),
+            None => match c3(name, &items, &base_name, 0) {
+                Some(mut l) => {
+                    l.reverse();
+                    lin = l;
+                }
+                None => dfs(name, &items, &base_name, &mut lin),
+            },
+        }
         let mut con = Contract {
             name: name.clone(),
             kind: own.kind,
@@ -1791,6 +1803,11 @@ pub(crate) fn build<'a>(
         shared_interfaces: shared_ifaces.keys().cloned().collect(),
         names: None,
     };
+    let mut names = names;
+    if let Some(n) = &mut names {
+        n.attach(&program);
+    }
+    program.names = names;
     let (ghost_errors, lemmas) = crate::ghost::check(&program);
     for c in &mut program.contracts {
         for f in c.funcs.iter_mut().chain(&mut c.overridden) {

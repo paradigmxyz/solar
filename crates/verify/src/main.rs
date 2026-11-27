@@ -251,6 +251,21 @@ fn hir_enabled() -> bool {
     std::env::var_os("SOLAR_VERIFY_NO_HIR").is_none()
 }
 
+/// The compiler's names for the loaded files (see `hir::analyse`). `SOLAR_VERIFY_HIR_TRACE`
+/// reports on stderr whether the compiler accepted the program; where it does not, every name
+/// is resolved by its spelling (name mode).
+fn analyse(
+    sess: &Session,
+    files: &[std::sync::Arc<solar_parse::interface::source_map::SourceFile>],
+    imports: &sources::ImportOpts,
+) -> Option<hir::Names> {
+    let names = hir::analyse(sess, files, imports);
+    if std::env::var_os("SOLAR_VERIFY_HIR_TRACE").is_some() {
+        eprintln!("hir: names {}", if names.is_some() { "read" } else { "unavailable" });
+    }
+    names
+}
+
 /// A session whose diagnostics go to stderr. None are deduplicated (two failures may read alike)
 /// or tracked (they are verification results, not compiler bugs).
 fn session() -> Session {
@@ -273,7 +288,9 @@ fn run_parallel(cli: &Cli) -> ! {
         let loader = cli.loader(&sess, &arena);
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
-            let program = prog::build(&sess, &arena, &loaded.units);
+            let hnames =
+                if hir_enabled() { analyse(&sess, &loaded.files, &cli.imports) } else { None };
+            let program = prog::build(&sess, &arena, &loaded.units, hnames);
             for (sp, msg) in &program.errors {
                 report(&sess, msg, *sp, &[]);
                 fe_errors += 1;
@@ -450,13 +467,12 @@ fn run() {
         let loader = cli.loader(&sess, &arena);
         for (path, mutant) in cli.inputs() {
             let loaded = loader.load(path, mutant)?;
-            let mut program = prog::build(&sess, &arena, &loaded.units);
-            if cli.instrument.is_none() && cli.emit_lean_spec.is_none() && hir_enabled() {
-                program.names = hir::resolve(&sess, &loaded.files, &cli.imports, &program);
-                if std::env::var_os("SOLAR_VERIFY_HIR_TRACE").is_some() {
-                    eprintln!("hir: names {}", if program.names.is_some() { "read" } else { "unavailable" });
-                }
-            }
+            let names = if cli.instrument.is_none() && hir_enabled() {
+                analyse(&sess, &loaded.files, &cli.imports)
+            } else {
+                None
+            };
+            let program = prog::build(&sess, &arena, &loaded.units, names);
             if let Some(out) = &cli.instrument {
                 instrument(&sess, &program, &loaded.file, out);
                 std::process::exit(if program.errors.is_empty() { 0 } else { 1 });
@@ -760,7 +776,7 @@ fn spec_check(cli: &Cli) -> ! {
         let loader = cli.loader(&sess, &arena);
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
-            let program = prog::build(&sess, &arena, &loaded.units);
+            let program = prog::build(&sess, &arena, &loaded.units, None);
             for (sp, msg) in &program.errors {
                 report(&sess, msg, *sp, &[]);
             }
