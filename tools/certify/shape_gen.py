@@ -51,7 +51,7 @@ def fail(msg):
 def contract_ok_lean(ns, shape_fn="shapeOf"):
     """`contract_ok`: SolidCore type checks the contract, read off the Lowering module's `shape_eq`.
     A Lowering module defines `shape?` either through `Generic.shapeOf` (the current template;
-    `Generic.ctorShapeOf`, SHAPE_FN, for constructor arguments) or
+    `Generic.ctorShapeOf` or `ctorShapeOfL`, SHAPE_FN, for constructor arguments) or
     as the same match inline (archived records, such as Certified/record/acc4-flag, which do not
     import it): `shapeOf` is unfolded only when it is there (`unfold` fails on a name it cannot
     resolve or a hypothesis it does not change), and either way the match on `contract?` is what
@@ -372,7 +372,8 @@ def main():
             f"  have hval := hk ▸ {ns}.{g['check_value']}\n"
         )
         okthm = "contract_ok"
-        okdef = contract_ok_lean(ns, "ctorShapeOf") + "\n"
+        # A constructor with counted loops is erased by eraseLoopStmt (Verify/Generic/CtorLoop.lean).
+        okdef = contract_ok_lean(ns, "ctorShapeOfL" if ctor.get("loops") else "ctorShapeOf") + "\n"
     elif g["style"] == "core":
         # The Lowering module's checks are about its literal core; `hk` is that it is `c.core`.
         start = (
@@ -763,6 +764,7 @@ theorem nonvacuous :
     mods = [
         "Verify.ShapeGeneric",
         *(["Verify.Generic.CtorWords"] if ctor is not None else []),
+        *(["Verify.Generic.CtorLoop"] if ctor is not None and ctor.get("loops") else []),
         "SolidCore.Refinement.Solar.AssembleCheckFast",
         g["lowering"],
         f"{a.name}.Proofs.Stages",

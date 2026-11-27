@@ -619,20 +619,6 @@ def creation_reach(cdef, lin=None, extra=()):
     derived first), every base's constructor and initializers are roots too, and calls resolve as
     they run in CDEF (Dispatch)."""
     lin = lin or [cdef]
-    disp = Dispatch(lin)
-    defs = dict(disp.callables)
-    for n in (m for f in extra for m in walk(f)):
-        if (
-            n.get("nodeType") in ("FunctionDefinition", "ModifierDefinition")
-            and "id" in n
-        ):
-            defs.setdefault(n["id"], n)
-
-    def resolve(ref, node, site):
-        # The callable of LIN a call runs (Dispatch), else the inlined sibling function it names.
-        k = disp.target(ref, node, site)
-        return k if k is not None else (ref if ref in defs else None)
-
     roots = [
         (n, n["id"])
         for c in lin
@@ -647,6 +633,27 @@ def creation_reach(cdef, lin=None, extra=()):
         and n.get("stateVariable")
         and n.get("value")
     ]
+    return _reach_from(roots, cdef, lin, extra)
+
+
+def _reach_from(roots, cdef, lin, extra):
+    """The ids of the AST nodes reachable from ROOTS ((node, callable id or None) pairs) through
+    internal calls and modifier invocations, resolved as they run in CDEF (Dispatch over LIN, then
+    the inlined sibling code EXTRA), and whether some call could not be resolved."""
+    disp = Dispatch(lin)
+    defs = dict(disp.callables)
+    for n in (m for f in extra for m in walk(f)):
+        if (
+            n.get("nodeType") in ("FunctionDefinition", "ModifierDefinition")
+            and "id" in n
+        ):
+            defs.setdefault(n["id"], n)
+
+    def resolve(ref, node, site):
+        # The callable of LIN a call runs (Dispatch), else the inlined sibling function it names.
+        k = disp.target(ref, node, site)
+        return k if k is not None else (ref if ref in defs else None)
+
     bases = {c["id"] for c in lin}
     unresolved = False
     seen, todo, reach = set(), list(roots), set()
@@ -680,6 +687,48 @@ def creation_reach(cdef, lin=None, extra=()):
                 ):
                     unresolved = True  # an internal call not to a known function (a function value)
     return reach, unresolved
+
+
+def runtime_reach(cdef, lin=None, extra=()):
+    """The AST nodes a call of the deployed runtime can run in CDEF: every public or external
+    function, fallback and receive of LIN (each base's too, overridden or not: an over-approximation)
+    with its modifiers, and through internal calls and modifier invocations every function and
+    modifier they reach, as creation_reach walks them. Returns (the ids of those nodes, whether some
+    call or invocation could not be resolved, in which case every node counts as runtime)."""
+    lin = lin or [cdef]
+    roots = [
+        (n, n["id"])
+        for c in lin
+        for n in c.get("nodes", [])
+        if n.get("nodeType") == "FunctionDefinition"
+        and (
+            n.get("kind") in ("fallback", "receive")
+            or (
+                n.get("kind") == "function"
+                and n.get("visibility") in ("public", "external")
+            )
+        )
+    ]
+    return _reach_from(roots, cdef, lin, extra)
+
+
+def creation_only_loops(cdef, lin=None, extra=()):
+    """The ids of the loop nodes only creation runs: reached from the constructor, its modifiers
+    and the state variables' initializers (creation_reach), and from no runtime entry point
+    (runtime_reach). Empty when either walk meets a call it cannot resolve."""
+    creation, cu = creation_reach(cdef, lin, extra)
+    runtime, ru = runtime_reach(cdef, lin, extra)
+    if cu or ru:
+        return set()
+    lin = lin or [cdef]
+    nodes = [m for c in lin for m in walk(c)] + [m for f in extra for m in walk(f)]
+    return {
+        id(m)
+        for m in nodes
+        if m.get("nodeType") in ("ForStatement", "WhileStatement", "DoWhileStatement")
+        and id(m) in creation
+        and id(m) not in runtime
+    }
 
 
 def sibling_code(ast, cdef, lin=None):
@@ -893,6 +942,15 @@ def envelope(
                     ),
                 )
     creation, creation_unresolved = creation_reach(cdef, lin, inline_defs)
+    # Loops only creation runs (the constructor, its modifiers and callees, state variable
+    # initializers; never a runtime entry point). The runtime bytecode the statement binds has none
+    # of them: on the compiled tier they change only the deployment, which the Lowering module
+    # decides in the kernel (a constructor without parameters by SolidCore's run, Generic.shapeOf;
+    # with word parameters by the erasure with counted loops, Generic.ctorShapeOfL), and which
+    # refuses whatever it does not cover. The lifecycle tier, which states the creation itself,
+    # still blocks them.
+    creation_loops = set() if lifecycle else creation_only_loops(cdef, lin, inline_defs)
+    ctor_loops = []
     enums = {}
     for n in walk(ast):
         if n.get("nodeType") == "EnumDefinition":
@@ -925,6 +983,16 @@ def envelope(
                     "where": line_of(text, n),
                     "detail": "a runtime loop, outside the lifecycle tier's statement: its fixed-fuel "
                     "resource obligation and loop proofs are OPEN, not required here",
+                }
+            )
+        elif (
+            t in ("ForStatement", "WhileStatement", "DoWhileStatement")
+            and id(n) in creation_loops
+        ):
+            ctor_loops.append(
+                {
+                    "where": line_of(text, n),
+                    "function": loop_why.get(id(n), ("", None))[0],
                 }
             )
         elif t in ("ForStatement", "WhileStatement", "DoWhileStatement"):
@@ -1146,6 +1214,7 @@ def envelope(
     if not fns:
         block("no functions", None, "the contract has no external functions")
     fns = Fns(fns)
+    fns.ctor_loops = ctor_loops
     if ctor_node is not None:
         # A constructor with static word parameters: the statement is for every argument list
         # (Verify/Generic/CtorWords.lean), on the compiled tier only, and the runtime bytes must
@@ -1165,7 +1234,7 @@ def envelope(
                 f"immutable {v} with constructor arguments: the runtime bytes the constructor deploys "
                 "depend on the arguments, and the statement binds one runtime bytecode",
             )
-        fns.ctor = {"params": ctor_ps}
+        fns.ctor = {"params": ctor_ps, "loops": bool(ctor_loops)}
     if reasons:
         raise Blocked(reasons)
     return contract, fns, events
@@ -1544,12 +1613,20 @@ def constructor_params(ast, contract):
     return []
 
 
+# The SolidCore fuel of a run whose constructor has counted loops (Verify/Generic/CtorLoop.lean):
+# its erasure (Loop.eraseLoopCall) takes 2 ^ 256 + 1 more for a loop than for its body, and one for
+# each block and internal call around it; 64 leaves room for that nesting.
+CTOR_LOOP_FUEL = "2 ^ 256 + 64"
+
+
 class Fns(list):
     """The external functions of the contract (a list), and in `ctor` its constructor's static word
     parameters ({"params": [{"name", "type", "width"}]}) when it takes arguments, else None: every
     generator of the run receives the functions, so the constructor rides with them."""
 
     ctor = None
+    # The loops only creation runs (envelope: creation_only_loops), each {"where", "function"}.
+    ctor_loops = ()
 
 
 # A constructor parameter bound for every argument word (Verify/Generic/CtorWords.lean,
@@ -1807,6 +1884,12 @@ def lowering_lean(name, contract, fns, events, core_lit, storage_lit, sym=False)
     X = export_ns.of_run(name, contract)
     ns = f"Certified.{name}.Lowering"
     ctor = getattr(fns, "ctor", None)
+    # A constructor with loops (envelope: creation_only_loops) and word parameters is erased by
+    # eraseLoopCall (Verify/Generic/CtorLoop.lean), whose counted loops need fuel above 2 ^ 256: the
+    # run's SolidCore fuel is then CTOR_LOOP_FUEL, for the constructor and every call alike.
+    loops = ctor is not None and ctor.get("loops")
+    fuel_def = CTOR_LOOP_FUEL if loops else "4096"
+    ctor_shape = "Generic.ctorShapeOfL" if loops else "Generic.ctorShapeOf"
     if ctor is not None:
         # The probe's storage line for a constructor with word parameters: "ctorArgs WIDTHS WRITES",
         # the parameters' widths and the writes of its body's one normal leaf (ctorShapeOf).
@@ -1855,9 +1938,13 @@ def ctorWrites : Generic.Writes :=
 /-- What the constructor leaves in storage on the argument words §ws§: each slot it writes, with its
 word. -/
 def storageOf (ws : List Nat) : List (Nat × Nat) := Generic.storageOf ctorWrites ws"""
-        shape_def = """/-- SolidCore's checked core, and whether the constructor's body erases, with §ctorWidths§, to one
+        shape_def = (
+            """/-- SolidCore's checked core, and whether the constructor's body erases, with §ctorWidths§, to one
 normal leaf with the writes §ctorWrites§ and no logs. -/
-def shape? : Option (Contract × Bool) := Generic.ctorShapeOf fuel contract? ctorWidths ctorTree ctorWrites"""
+def shape? : Option (Contract × Bool) := """
+            + ctor_shape
+            + """ fuel contract? ctorWidths ctorTree ctorWrites"""
+        )
         deployed_def = (
             """/-- The deployment on every argument list of the parameters' count, each word below §2 ^ 256§ and
 clean for its width, on which the constructor returns: it leaves a state with no logs, and a storage
@@ -1872,7 +1959,13 @@ theorem deployed_of {c : TypeCheck.CheckedContract} (hc : contract? = .ok c) :
       (∀ ws, ws.length = ctorWidths.length → (∀ a ∈ ws, a < 2 ^ 256) →
         Generic.argsClean ctorWidths ws = true → Generic.normalAt ctorTree ws = true →
         Generic.CtorReturns fuel contract? ws) :=
-  Generic.deployed_of_ctorShapeOf shape_eq hc
+  """
+            + (
+                "Generic.deployed_of_ctorShapeOfL"
+                if loops
+                else "Generic.deployed_of_ctorShapeOf"
+            )
+            + """ shape_eq hc
 
 /-- The constructor returns on the witness words """
             + str(witness)
@@ -1881,7 +1974,9 @@ theorem ctorReturns_witness : Generic.CtorReturns fuel contract? """
             + str(witness)
             + """ := by
   have h := shape_eq
-  unfold shape? Generic.ctorShapeOf at h
+  unfold shape? """
+            + ctor_shape
+            + """ at h
   split at h
   · next c hc =>
     exact (deployed_of hc).2.2 """
@@ -1889,7 +1984,9 @@ theorem ctorReturns_witness : Generic.CtorReturns fuel contract? """
             + """ rfl (by decide) (by decide +kernel) (by decide +kernel)
   · simp at h"""
         )
-        ctor_import = "import Verify.Generic.CtorWords\n"
+        ctor_import = "import Verify.Generic.CtorWords\n" + (
+            "import Verify.Generic.CtorLoop\n" if loops else ""
+        )
         intro_doc = (
             "§coreLit§ is SolidCore's own evaluation of the checked contract, and §ctorWidths§ and\n"
             "§ctorWrites§ the erasure of its constructor's body for every argument list, printed by the\n"
@@ -1984,7 +2081,7 @@ open SolidCore.Refinement SolidCore.Refinement.Abi SolidCore.Solidity SolidCore.
 open EthLib.Base SolidCore.Refinement.Evm.Wide
 
 /-- The interpreter fuel of SolidCore's runs. -/
-def fuel : Nat := 4096
+def fuel : Nat := {fuel_def}
 
 /-- The interpreter fuel of the symbolic run of the module: steps along each path. -/
 def mirFuel : Nat := 4096
@@ -2085,12 +2182,19 @@ def probe_lean(name, contract, fns):
     IO.println ("PROBE storage: " ++ reprStr d.storage.toList)
   | some _ => IO.println "PROBE constructor: does not return (reverts or fails) with no arguments"
   | none => IO.println "PROBE constructor: undefined with no arguments\""""
+    probe_fuel = "4096"
     if getattr(fns, "ctor", None):
+        loops = fns.ctor.get("loops")
+        probe_fuel = CTOR_LOOP_FUEL if loops else "4096"
+        erase = "Generic.Loop.eraseLoopCall" if loops else "Generic.eraseStmt"
         # A constructor with static word parameters: its body's erasure with the parameters' width
         # facts (Verify/Generic/CtorWords.lean, ctorShapeOf), for every argument list at once. The
         # storage line carries the widths and the writes (Lowering reads them back as literals).
-        ctor_import = "import Verify.Generic.CtorWords\n"
-        ctor_run = """  match TypeCheck.CheckedProgram.constructorFunctionFor? c.program c.decl with
+        ctor_import = "import Verify.Generic.CtorWords\n" + (
+            "import Verify.Generic.CtorLoop\n" if loops else ""
+        )
+        ctor_run = (
+            """  match TypeCheck.CheckedProgram.constructorFunctionFor? c.program c.decl with
   | none => IO.println "PROBE constructor: no constructor function"
   | some fn =>
   match Generic.widthsOf fn.params fn.paramAbiCleanups with
@@ -2100,11 +2204,15 @@ def probe_lean(name, contract, fns):
     IO.println "PROBE constructor: a parameter is not a uint256-typed or address word"
   else if !fn.returns.isEmpty then IO.println "PROBE constructor: returns values"
   else
-  match Generic.eraseStmt { Generic.envOf core with facts := Generic.argFacts wds 0 } fuel fn.body
+  match """
+            + erase
+            + """ { Generic.envOf core with facts := Generic.argFacts wds 0 } fuel fn.body
       { Generic.initState fn with caller := .lit SolidCore.Refinement.selfAddress } with
   | none =>
     let bad := (core.storageFields.filter fun f => !Generic.fieldOk f && !Generic.mapOk f).map (·.name)
-    IO.println ("PROBE constructor: the constructor's body is outside the erasure (eraseStmt)" ++
+    IO.println ("PROBE constructor: the constructor's body is outside the erasure ("""
+            + erase.split(".")[-1]
+            + """)" ++
       (if bad.isEmpty then "" else "; storage fields outside its unsigned scalars and mappings: " ++ ", ".intercalate bad))
   | some b =>
   match firstNormal b with
@@ -2121,6 +2229,7 @@ def probe_lean(name, contract, fns):
     IO.println ("PROBE constructor: returns" ++ (match b with | .leaf _ => " for every argument list" | _ => " where its erasure does not revert"))
     IO.println ("PROBE storage: ctorArgs " ++ reprStr wds ++ " ;; " ++ ((repr b).pretty 100000000).replace "\\n" " " ++
       " ;; " ++ ((repr S.writes).pretty 100000000).replace "\\n" " " ++ " ;; " ++ reprStr w)"""
+        )
         ctor_helper = """
 /-- The first normal leaf of an erasure tree. -/
 def firstNormal : Generic.Br → Option Generic.SymState
@@ -2138,7 +2247,7 @@ namespace Certified.{name}.Probe
 open SolidCore.Refinement SolidCore.Refinement.Abi SolidCore.Solidity SolidCore.Solidity.Source
 open EthLib.Base SolidCore.Refinement.Evm.Wide
 
-def fuel : Nat := 4096
+def fuel : Nat := {probe_fuel}
 def mirFuel : Nat := 4096
 
 def contract? : Except TypeCheck.TypeError TypeCheck.CheckedContract :=
@@ -4243,6 +4352,7 @@ def shape_json(
             "args": args,
             "widths": [p["width"] for p in ctor["params"]],
             "branches": bool(ctor.get("branches")),
+            "loops": bool(ctor.get("loops")),
         }
         if ctor.get("branches"):
             # The constructor may revert (its erasure branches to reverts): the statement covers
