@@ -273,7 +273,9 @@ fn run_parallel(cli: &Cli) -> ! {
         let loader = cli.loader(&sess, &arena);
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
-            let program = prog::build(&sess, &arena, &loaded.units, None);
+            let hnames =
+                hir_enabled().then(|| hir::read(&sess, &loaded.files, &cli.imports)).flatten();
+            let program = prog::build(&sess, &arena, &loaded.units, hnames.as_ref());
             for (sp, msg) in &program.errors {
                 report(&sess, msg, *sp, &[]);
                 fe_errors += 1;
