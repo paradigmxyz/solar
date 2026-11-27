@@ -675,6 +675,14 @@ def callable_reach(lin, extra, roots):
                     pass  # a base constructor specifier: every base constructor is a root
                 else:
                     unresolved = True  # an unknown modifier
+            elif t in ("BinaryOperation", "UnaryOperation") and m.get("function") is not None:
+                # A user-defined operator: the call of the function it is bound to.
+                ref = m.get("function")
+                k = ref if ref in defs else None
+                if k is not None:
+                    todo.append((defs[k], k))
+                else:
+                    unresolved = True
             elif t == "FunctionCall" and m.get("kind") == "functionCall":
                 e = m.get("expression") or {}
                 ref = e.get("referencedDeclaration")
@@ -1079,7 +1087,14 @@ def envelope(
                     if invariants
                     else ""
                 ),
-                creation=not runtime_unresolved and id(n) not in runtime_nodes,
+                # Creation-only: creation reaches it, no runtime entry point does, nothing is
+                # unresolved either way, and it is the contract's own code (a loop in inlined
+                # library or free function code never counts, whatever reaches it).
+                creation=not runtime_unresolved
+                and not creation_unresolved
+                and id(n) in creation
+                and id(n) not in runtime_nodes
+                and n.get("id") in own,
             )
         elif t == "FunctionDefinition":
             if n.get("stateMutability") == "payable":
@@ -1305,13 +1320,19 @@ def envelope(
         and not natspec
         and not lifecycle
         and all(r.get("creation") for r in reasons)
-        and not immutables(ast, contract)
+        and not [
+            v
+            for c in lin
+            for v in c.get("nodes", [])
+            if v.get("nodeType") == "VariableDeclaration" and v.get("mutability") == "immutable"
+        ]
     ):
-        # The runtime tier (no specification): every reason is about code only creation runs, so
-        # the statement is about the runtime code alone, from any storage (Verify/ShapeGenericRuntime
-        # .lean, SolidCore's dispatcher with no constructor: Generic.Loop.solidCoreRuntime), and the
-        # deployment is outside it, recorded with these reasons. Immutables keep blocking: the
-        # runtime bytes the constructor deploys then depend on it.
+        # The runtime-only tier (no specification requested): every reason is about code creation
+        # reaches and no runtime entry point does, so the statement is about the runtime code alone,
+        # from any storage (Verify/ShapeGenericRuntime.lean, SolidCore's dispatcher with no
+        # constructor: Generic.Loop.solidCoreRuntime); the constructor is neither run nor certified
+        # and the deployment is outside it, recorded with these reasons. Immutables anywhere in the
+        # linearization keep blocking: the runtime bytes the constructor deploys then depend on it.
         fns.ctor = None
         fns.runtime = {
             "why": [f"{r['feature']} ({r['where']}): {r['detail']}" for r in reasons],
@@ -2680,8 +2701,9 @@ def decide_route(res, fns, reasons, witness, probe_dir, contract):
             "0x2000",
             None,
             [],
-            "caller route: the fixed caller 0x2000 (runtime tier: SolidCore's runtime dispatcher, "
-            "Generic.Loop.solidCoreRuntime, runs calls from it; deployment outside the statement)",
+            "caller route: the fixed caller 0x2000 (runtime-only tier: the constructor is neither run "
+            "nor certified; SolidCore's runtime dispatcher, Generic.Loop.solidCoreRuntime, runs calls "
+            "from it, from any storage; deployment outside the statement)",
         )
     if caller != "any":
         return (
@@ -4480,7 +4502,7 @@ def shape_json(
         del shape["generic"]["storage"]
         shape["runtime"] = {"why": list(runtime["why"])}
         shape["excluded"][0] = (
-            "deployment: the init code and the constructor are not covered (runtime tier): the statement "
+            "deployment: runtime-only tier, the init code and the constructor are neither run nor certified: the statement "
             "is about the runtime bytecode from any storage, against SolidCore's dispatcher on the "
             "runtime code alone (Generic.Loop.solidCoreRuntime), with no constructor run; it says "
             "nothing about what the constructor writes. Creation is outside it because: "

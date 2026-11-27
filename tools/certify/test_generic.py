@@ -3699,6 +3699,27 @@ class LifecycleEnvelope(unittest.TestCase):
                     src.read_text(), ast, contracts, None, None, False, False, []
                 )
             self.assertIn("loop", [r["feature"] for r in e.exception.reasons])
+        # Review 264: a loop a user-defined operator runs, an immutable a base declares, and a loop
+        # neither creation nor the runtime reaches all keep blocking.
+        cases = {
+            "operator": "type W is uint256;\nusing {plus as +} for W global;\n"
+            "function plus(W a, W b) pure returns (W) { uint256 s = W.unwrap(a); "
+            "for (uint256 i = 0; i < W.unwrap(b); i++) { s = s + 1; } return W.wrap(s); }\n"
+            "contract C {\n    uint256 public x;\n    constructor(uint256 n) { for (uint256 i = 0; i < n; i++) { x = x + 1; } }\n"
+            "    function f(uint256 a) external pure returns (uint256) { return W.unwrap(W.wrap(a) + W.wrap(a)); }\n}\n",
+            "inherited_immutable": "contract B {\n    uint256 public immutable stored;\n    constructor(uint256 n) { stored = n; }\n}\n"
+            "contract C is B {\n    constructor(uint256 n) B(n) {}\n}\n",
+            "dead_loop": "contract C {\n    uint256 public x;\n"
+            "    function dead(uint256 n) internal { for (uint256 i = 0; i < n; i++) { x = x + 1; } }\n"
+            "    function get() external view returns (uint256) { return x; }\n}\n",
+        }
+        for label, body in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as d:
+                src = pathlib.Path(d) / "C.sol"
+                src.write_text("pragma solidity ^0.8.20;\n" + body)
+                ast, contracts = generic.solc_ast(str(SOLC), src)
+                with self.assertRaises(generic.Blocked):
+                    generic.envelope(src.read_text(), ast, contracts, "C", None, False, False, [])
 
     def test_runtime_loop_is_open_not_rejected(self):
         """A runtime loop (LoopRuntime: Counter's shape) does not stop the lifecycle tier: it is

@@ -368,17 +368,25 @@ def main():
     )
     last = f"{X}.{stages['last']}"
     value = "check_value" in g
-    any_route = any_caller_route(a.name, shape, g, root, gen, contract, stages, value)
     runtime = g.get("runtime") is True
+    if runtime and (
+        g.get("caller", "0x2000") != "0x2000"
+        or "any_caller" in shape
+        or any(k in g for k in ("ctor", "storage", "spec_connect", "triples", "checks"))
+        or any(k in shape for k in ("ctor_args", "ctor_returns", "spec_export", "allowed_export", "storage", "statement", "post", "allowed"))
+    ):
+        fail(
+            "generic.runtime: the runtime-only tier is the fixed caller with no constructor, storage or "
+            "specification"
+        )
+    any_route = any_caller_route(a.name, shape, g, root, gen, contract, stages, value)
     if runtime:
-        # The runtime tier (Verify/ShapeGenericRuntime.lean): no constructor, any storage.
+        # The runtime-only tier (Verify/ShapeGenericRuntime.lean): no constructor, any storage.
         if (
             g["style"] != "core"
             or kind != "compiled"
-            or g.get("ctor") is not None
             or any_route is not None
             or shape.get("source_sem") != "SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
-            or "storage" in g
         ):
             fail(
                 "generic.runtime needs style core, kind compiled, no ctor, the fixed caller, no storage "
