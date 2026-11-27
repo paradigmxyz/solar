@@ -15,6 +15,56 @@ structure Plan where
   frame : Frame
   debit : Nat
 
+/-- An ordinary prefix discovered by running the emitted instructions.
+The terminal opcode is left for its own gas or call proof. -/
+structure Prefix (cfg : Config) (world : Journal) (frame : Frame) where
+  journal : Journal
+  last : Frame
+  work : Nat
+  debit : Nat
+  image : last.code = frame.code
+  checked : MeteredPrefix cfg world frame journal last work debit
+
+/-- Follow the physical successor of each admitted opcode. This requires
+no proposed PC list or live frame after the entry. Fuel bounds the search. -/
+def scan (cfg : Config) (code : CodeChunks) (fork : cfg.fork = .cancun)
+    (boundary : Byte → Bool) (fuel : Nat) (world : Journal) (frame : Frame)
+    (image : frame.code = code.bytes) : Option (Prefix cfg world frame) :=
+  match found : code.get? frame.pc with
+  | none => none
+  | some byte => do
+    if boundary byte then
+      return ⟨world,frame,0,0,rfl,.done _ _⟩
+    else
+      match fuel with
+      | 0 => none
+      | fuel+1 =>
+        if allowed : PrefixPricing.admitted byte.toNat = true then
+          let action := instructionWithImage cfg world frame code.size byte
+            (code.immediate frame.pc) (fun target => (code.jumps 0).contains target.toNat)
+          match ran : action with
+          | .ok (.next updated nextFrame) =>
+            have fetched : frame.code[frame.pc]? = some byte := by
+              rw [image, ← CodeChunks.get_eq]
+              exact found
+            have step : instruction cfg world frame = .ok (.next updated nextFrame) := by
+              have decode := code.instruction_eq cfg world frame
+              have withCode : ({frame with code := code.bytes} : Frame) = frame := by
+                cases frame
+                simp_all
+              rw [withCode, found, Option.getD_some] at decode
+              exact decode.trans ran
+            have nextImage := (instruction_control cfg world frame frame.code.length byte
+              (pushValue frame.code frame.pc) (validJump frame.code) (.next updated nextFrame)
+              nextFrame (by simpa only [instruction, fetched, Option.getD_some] using step)
+              rfl).2.2.1
+            let rest ← scan cfg code fork boundary fuel updated nextFrame (nextImage.trans image)
+            return ⟨rest.journal,rest.last,rest.work+1,(frame.gas-nextFrame.gas)+rest.debit,
+              rest.image.trans nextImage,.step (PrefixPricing.metered_step cfg world updated
+                frame nextFrame fork (by simpa [fetched] using allowed) step) rest.checked⟩
+          | _ => none
+        else none
+
 /-- Follow the checked parent PCs without executing the destination. All
 steps run the actual interpreter at the supplied reference balance. -/
 def plan (cfg : Config) (code : CodeChunks) (target : Nat) :

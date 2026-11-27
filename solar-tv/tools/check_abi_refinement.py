@@ -1,0 +1,373 @@
+"""Exercise discovered ABI routes in Lean and independently replay emitted bytes."""
+
+import argparse
+import json
+from itertools import batched
+from pathlib import Path
+
+from check_call_budget_profiles import BORROWER, fixtures
+from check_gas_refinement import FORK, TIMEOUT, digest
+from validator import audit, entry_proof, heap_entry, world
+from validator.check import build_model
+from validator.common import Unsupported
+
+MODULE = "SolarTV.EVMIR.Transforms.AbiRefinement"
+PROBE = 30_000_000
+SCAN_FUEL = 512
+HEADER = f"""import {MODULE}
+import SolarTV.MIR.Transforms.EntryTrace
+open SolarTV EvmRules Execution EVM.State EVM.AbiRefinement EVM.RootRefinement EVM.MeteredSample
+set_option autoImplicit false
+set_option quotPrecheck false
+set_option maxRecDepth 65536
+set_option maxHeartbeats 16000000
+set_option Elab.async false
+"""
+
+
+def word(data, index, value):
+    start = 4 + 32 * index
+    return data[:start] + list(value.to_bytes(32, "big")) + data[start + 32 :]
+
+
+def cases(fixture, permit, observe):
+    yield "malformed", {**fixture, "calldata": fixture["calldata"][:4]}
+    if permit:
+        yield (
+            "expired",
+            {
+                **fixture,
+                "block": {**fixture["block"], "timestamp": "1001"},
+            },
+        )
+    else:
+        yield "zero", {**fixture, "calldata": word(fixture["calldata"], 1, 0)}
+    for name, variant in fixtures(fixture, permit):
+        yield name, variant
+        if not permit:
+            yield (
+                name + "-no-code",
+                {
+                    **variant,
+                    "accounts": [
+                        account
+                        for account in variant["accounts"]
+                        if int(account["address"]) != BORROWER[1]
+                    ],
+                },
+            )
+        elif name == "signed-permit":
+            result = observe(0, variant)
+            root = variant["address"]
+            (storage,) = (row[4] for row in result[4] if row[0] == root)
+            nonce, allowance = storage
+            yield (
+                "signed-warm-allowance",
+                {
+                    **variant,
+                    "accounts": [
+                        {**account, "storage": [(allowance[0], "7")]}
+                        if account["address"] == root
+                        else account
+                        for account in variant["accounts"]
+                    ],
+                    "warm_slots": [(root, nonce[0]), (root, allowance[0])],
+                },
+            )
+
+
+def setup(name, fixture, environment):
+    accounts = world.accounts_expression(fixture)
+    warm = ", ".join(world.warm_addresses(fixture, FORK))
+    slots = ", ".join(f"({a},{k})" for a, k in fixture["warm_slots"])
+    return f"""
+namespace {name}
+def cfg : Config := {{tvWorldConfig with block := {world.context_expression(fixture)}}}
+def old : Image := ⟨cfg,Before.code,rfl,rfl⟩
+def new : Image := ⟨cfg,After.code,rfl,rfl⟩
+def env : World.Environment := {environment}
+def accounts : List Account := {accounts}
+def oldAccounts := accounts.map
+  (fun account => if account.address = env.address then {{account with code := Before.image}} else account)
+def newAccounts := accounts.map
+  (fun account => if account.address = env.address then {{account with code := After.image}} else account)
+def original : Journal := ⟨oldAccounts,oldAccounts,[{warm}],[{slots}],[],0⟩
+def candidate : Journal := ⟨newAccounts,newAccounts,[{warm}],[{slots}],[],0⟩
+"""
+
+
+def body(index, fixture, budgets, entry):
+    return (
+        setup(f"Case{index}", fixture, world.environment_expression(fixture))
+        + f"""
+def observed (gas : Nat) : Option (Lean.Json × Lean.Json) :=
+  (check .{entry} old new env original candidate gas {PROBE} {SCAN_FUEL}).map fun pair =>
+    ((Lean.Json.parse (describe cfg .exact (.ok (BudgetedPath.settle original pair.old.result)))).toOption.getD .null,
+     (Lean.Json.parse (describe cfg .exact (.ok (BudgetedPath.settle candidate pair.new.result)))).toOption.getD .null)
+#eval IO.println (Lean.toJson (({budgets} : List Nat).map observed)).compress
+end Case{index}
+"""
+    )
+
+
+def extent_check(args, output, header, fixture, observe):
+    payload = 65_376
+    data = bytes(fixture["calldata"])
+    assert (
+        len(data) == 132 and int.from_bytes(data[68:100]) == 96 and not any(data[100:])
+    )
+    asset, amount = (int.from_bytes(data[offset : offset + 32]) for offset in (4, 36))
+    calldata = word(fixture["calldata"], 3, payload) + [13] * payload
+    before, after = [
+        observe(side, {**fixture, "calldata": calldata}) for side in range(2)
+    ]
+    assert before[:2] == after[:2] == ["success", []]
+    assert before[3:] == after[3:]
+    assert after[2] - before[2] == 14
+    environment = (
+        f"{{({world.environment_expression(fixture)} : World.Environment) with input := "
+        f"EVM.FlashEntry.calldata {asset} {amount} (List.replicate {payload} 13)}}"
+    )
+    source = (
+        header
+        + setup("MemoryExtent", fixture, environment)
+        + f"""
+#eval IO.println (describe cfg .exact (EVM.State.execute 512 cfg original (old.entry env {fixture["gas"]})))
+#eval IO.println (describe cfg .exact (EVM.State.execute 512 cfg candidate (new.entry env {fixture["gas"]})))
+end MemoryExtent
+"""
+    )
+    checked = entry_proof.lean(output, "MemoryExtent", source, TIMEOUT)
+    (output / "extent.log").write_text(checked.stdout + checked.stderr)
+    expected = "unsupported: world memory limit of 64 KiB"
+    assert entry_proof.success(checked, "memory extent").splitlines() == [expected] * 2
+    return {
+        "payload_bytes": payload,
+        "rust": [before, after],
+        "lean": [expected, expected],
+        "source_sha256": digest(source.encode()),
+    }
+
+
+def revert_site(image, state, replay):
+    pc = 0
+    while pc < len(image):
+        byte = image[pc]
+        if byte == 0xFD:
+            try:
+                return heap_entry.observe(image, state, FORK, replay, 30, pc)
+            except Unsupported as error:
+                if not str(error).startswith(
+                    "Rust replay: bytecode probe was not reached"
+                ):
+                    raise
+        pc += 1 + (byte - 0x5F if 0x60 <= byte <= 0x7F else 0)
+    raise AssertionError("the expected revert instruction was not reached")
+
+
+def guard_route(side, image, state, result, replay):
+    terminal = revert_site(image, state, replay)
+    assert result[0] == "revert"
+    assert result[2] == terminal["gas"]
+    warm = ", ".join(world.warm_addresses(state, FORK))
+    source = f"""
+namespace {side}
+def env : World.Environment := {world.environment_expression(state)}
+def cfg : Config := {{tvWorldConfig with block := {world.context_expression(state)}}}
+def accounts : List Account := ({world.accounts_expression(state)} : List Account).map
+  (fun account => if account.address = env.address then {{account with code := image}} else account)
+def journal : Journal := ⟨accounts,accounts,[{warm}],[],[],0⟩
+def start : Frame := ⟨env,image,0,[],[],[],{state["gas"]}⟩
+"""
+    paths = list(map(list, batched(terminal["pcs"], 8)))
+    previous = "start"
+    gas = state["gas"]
+    for index, path in enumerate(paths, 1):
+        end = (
+            heap_entry.observe(image, state, FORK, replay, 30, paths[index][0])
+            if index < len(paths)
+            else terminal
+        )
+        position = end["pc"]
+        debit = gas - end["gas"]
+        source += f"""
+def cut{index} : Frame := ⟨env,image,{position},[{", ".join(end["stack"])}],
+  {end["memory"]},{end["returndata"]},{end["gas"]}⟩
+check_chunk run{index} : plan cfg code {position} {path} journal {previous} =
+    some ⟨journal,cut{index},{debit}⟩
+private theorem prefix{index} :
+    MeteredPrefix cfg journal {previous} journal cut{index} {len(path)} {debit} :=
+  (plan_sound cfg code {path} {position} journal {previous} _ rfl rfl run{index}).2.2
+"""
+        previous = f"cut{index}"
+        gas = end["gas"]
+    whole = "prefix1"
+    for n in range(2, len(paths) + 1):
+        whole = f"({whole}).append prefix{n}"
+    offset, size, *rest = terminal["stack"]
+    source += f"""
+theorem metered :
+    MeteredPrefix cfg journal start journal {previous} {len(terminal["pcs"])} {state["gas"] - gas} :=
+  {whole}
+theorem halted (gas : Nat) :
+    instruction cfg journal {{{previous} with gas}} = .ok (.done ⟨.reverted,{result[1]},journal,gas,0⟩) := by
+  have found : code.get? {previous}.pc = some 0xfd := by decide +kernel
+  have opcode : {previous}.code[{previous}.pc]? = some 0xfd :=
+    (CodeChunks.get_eq code _).symm.trans found
+  change instruction cfg journal {{{previous} with gas}} =
+    .ok (.done ⟨.reverted,readBytes {previous}.memory {offset} {size},journal,gas,0⟩)
+  exact revertReady cfg journal {previous} {offset} {size} [{", ".join(rest)}]
+    opcode (by decide +kernel) rfl (by decide +kernel) (by rfl) gas
+end {side}
+"""
+    return source, {"debit": state["gas"] - gas, "work": len(terminal["pcs"])}
+
+
+def guard_proof(args, output, header, images, state, results, guard):
+    source = header
+    routes = []
+    for side, image, result in zip(("Before", "After"), images, results, strict=True):
+        proof, route = guard_route(side, image, state, result, args.replay)
+        source += proof
+        routes.append(route)
+    before, after = routes
+    source += f"""
+theorem guard_refinement (gas oldFuel newFuel : Nat) :
+    equivalent Before.cfg After.cfg .refine
+      (EVM.State.execute (oldFuel+1+{before["work"]}) Before.cfg Before.journal {{Before.start with gas}})
+      (EVM.State.execute (newFuel+1+{after["work"]}) After.cfg After.journal {{After.start with gas}}) :=
+  revertRefines Before.metered After.metered {results[0][1]} (by decide +kernel)
+    Before.halted After.halted (by decide +kernel) oldFuel newFuel gas
+#print axioms guard_refinement
+"""
+    checked = entry_proof.lean(output, "GuardRefinement", source, TIMEOUT)
+    (output / "guard.log").write_text(checked.stdout + checked.stderr)
+    entry_proof.check_axioms(entry_proof.success(checked, guard).splitlines(), 1)
+    return {
+        "case": guard,
+        "proof_sha256": digest(source.encode()),
+        "before": before,
+        "after": after,
+    }
+
+
+def run_case(args, contract, entry, guard):
+    directory = args.worlds / contract
+    output = args.output / contract
+    output.mkdir(exist_ok=True)
+    manifest = json.loads((directory / "physical-calls.json").read_text())
+    fixture = world.read(directory / "world.json", str(args.compiler), "exact")
+    images = []
+    source = HEADER + world.configuration(
+        str(args.compiler), FORK, fixture, 30, args.replay
+    )
+    for side in ("before", "after"):
+        (artifact,) = json.loads((directory / side / "combined.json").read_text())[
+            "contracts"
+        ].values()
+        image = bytes.fromhex(artifact["bin-runtime"])
+        assert digest(image) == manifest[side]["runtime_sha256"]
+        images.append(image)
+        source += (
+            f"namespace {side.title()}\n"
+            + entry_proof.image_definitions(image)
+            + f"end {side.title()}\n"
+        )
+    header = source
+
+    def observe(side, state):
+        return heap_entry.observe(images[side], state, FORK, args.replay, 30)
+
+    rows = []
+    for name, state in cases(fixture, entry == "permit", observe):
+        high = [observe(side, state) for side in range(2)]
+        cuts = [state["gas"] - report[2] for report in high]
+        budgets = sorted(
+            {0, state["gas"], *(cut + n for cut in cuts for n in (-1, 0, 1))}
+        )
+        replays = [
+            [observe(side, {**state, "gas": gas}) for side in range(2)]
+            for gas in budgets
+        ]
+        source += body(len(rows), state, budgets, entry)
+        rows.append({"name": name, "budgets": budgets, "observations": replays})
+        if name == guard:
+            guard_state = state
+            guard_results = high
+
+    # Extra calls or different child bytecode must never pass the policy.
+    if entry == "flashLoan":
+        changed = {
+            **fixture,
+            "accounts": [
+                {**account, "code": [0x5A, 0x50, 0]}
+                if int(account["address"]) == BORROWER[1]
+                else account
+                for account in fixture["accounts"]
+            ],
+        }
+        source += body(len(rows), changed, [fixture["gas"]], entry)
+        rows.append(
+            {
+                "name": "outside-policy-borrower",
+                "budgets": [fixture["gas"]],
+                "observations": [None],
+            }
+        )
+
+    source += "#print axioms Pair.refinement\n"
+    result = entry_proof.lean(output, "DiscoveredRoutes", source, TIMEOUT)
+    (output / "routes.log").write_text(result.stdout + result.stderr)
+    *observations, axioms = entry_proof.success(result, contract).splitlines()
+    entry_proof.check_axioms([axioms], 1)
+    assert list(map(json.loads, observations)) == [row["observations"] for row in rows]
+    print(
+        f"{contract} checked {sum(len(row['budgets']) for row in rows)} replay pairs",
+        flush=True,
+    )
+
+    guard = guard_proof(args, output, header, images, guard_state, guard_results, guard)
+    report = {
+        "runtime_sha256": [digest(image) for image in images],
+        "world_sha256": digest((directory / "world.json").read_bytes()),
+        "routes_sha256": digest(source.encode()),
+        "soundness_axioms": axioms,
+        "guard": guard,
+        "replays": rows,
+    }
+    if entry == "flashLoan":
+        report["memory_limit"] = extent_check(args, output, header, fixture, observe)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for flag in ("worlds", "output", "compiler", "replay"):
+        parser.add_argument(
+            f"--{flag}", required=True, type=lambda text: Path(text).resolve()
+        )
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    semantics = audit.semantics()
+    entry_proof.success(build_model(TIMEOUT, MODULE), MODULE)
+    cases = {
+        contract: run_case(args, contract, entry, guard)
+        for contract, entry, guard in (
+            ("solady-weth", "permit", "expired"),
+            ("morpho-blue", "flashLoan", "zero"),
+        )
+    }
+    assert audit.semantics() == semantics
+    receipt = {
+        "semantics": semantics,
+        "compiler_sha256": digest(args.compiler.read_bytes()),
+        "replay_sha256": digest(args.replay.read_bytes()),
+        "contracts": cases,
+    }
+    (args.output / "abi-refinement.json").write_text(
+        json.dumps(receipt, indent=2) + "\n"
+    )
+
+
+if __name__ == "__main__":
+    main()

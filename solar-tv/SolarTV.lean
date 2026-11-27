@@ -78,6 +78,7 @@ import SolarTV.EVMIR.Transforms.MeteredSample
 import SolarTV.EVMIR.Transforms.FlashRepayment
 import SolarTV.EVMIR.Transforms.FlashEntry
 import SolarTV.EVMIR.Transforms.PermitRecovery
+import SolarTV.EVMIR.Transforms.AbiRefinement
 import SolarTV.EVMIR.Transforms.HeapEntry
 import SolarTV.EVMIR.Transforms.ReturnBuffer
 import SolarTV.EVMIR.Transforms.CompactPushes

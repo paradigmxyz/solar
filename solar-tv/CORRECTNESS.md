@@ -3041,8 +3041,8 @@ signed continuation charges, both writes, and the log from Rust
 snapshots at recovery return and the allowance write. Those numeric
 checks take the snapshot stack and memory as inputs. The symbolic
 theorem checks the connecting routes when supplied with executable
-plans. Deriving paired plans and proving observation refinement for
-all ABI inputs and journals remain open.
+plans. The paired route checker below derives these for concrete entry
+states. A universal observation theorem remains open.
 
 ```sh
 PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
@@ -3055,6 +3055,62 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
 
 The `target/tv-symbolic-gas/permit-abi/permit-abi.json` receipt has SHA-256
 `8147735262ac302111479997111c1d5eb9107247c5e1be9bd2d2e8169faf1f1b`.
+
+##### Paired ABI route discovery and all-budget guard refinement
+
+`AbiRefinement.check` starts at PC zero on each emitted image. It takes
+the ABI bytes, journals, Cancun environment and initial gas and follows
+the reached instruction edges. The call policy binds the actual stack
+operands and target code. It admits recovery and the two stores for WETH
+and the return-true token, sampled borrower call and repayment for
+Morpho. A route may finish early at a guard or at exhaustion.
+`Pair.refinement` proves the accepted pair in the ordinary EVM
+interpreter through root settlement. The comparison includes status,
+returndata, committed accounts, logs, refunds and residual gas.
+
+The serial Rust replay matched the executable Lean checker on 61
+input-and-gas pairs per contract. WETH includes malformed and expired
+calldata, invalid signatures, and signed permits starting with both
+fresh and warm populated allowance slots. Morpho includes malformed
+calldata, zero assets, and three payloads with the admitted borrower
+or the no-code guard. The checker rejects the extra borrower containing
+`GAS; POP; STOP` under the exact STOP policy.
+
+For the two pinned early guards below, Lean separately kernel-checks
+every emitted route segment and relates both artifacts for **all
+initial gas budgets**. The theorem covers preserved revert bytes and
+rollback, including gas between the two admission thresholds.
+
+| Guard | Original threshold | Rewrite threshold |
+| --- | ---: | ---: |
+| WETH expired permit | 539 | 498 |
+| Morpho zero assets | 443 | 423 |
+
+The guard theorems specialize calldata and journals. The route
+checker is sound for any accepted concrete input and journal within
+the model's bounds. Completeness across symbolic calldata and
+journals, and all-budget proofs for the successful parent routes,
+remain open.
+
+The Morpho extent control supplies 65,376 callback bytes with the
+admitted token and borrower. At 500,000 initial gas, Rust reaches
+success in both images with identical effects and 473,194 and
+473,208 gas remaining. The Lean interpreter reports its 64 KiB
+memory work limit on both images. The universal claim over ABI
+inputs includes this case and requires a memory model that can
+execute it.
+
+```sh
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_abi_refinement.py \
+  --worlds target/tv-integer-cleanup-bytecode-probe \
+  --compiler target/tv-pinned-corpus.wa91PI/solar \
+  --replay target/tv-pinned-corpus.wa91PI/solar-tv-replay \
+  --output target/tv-abi-refinement/final
+```
+
+The `target/tv-abi-refinement/final/abi-refinement.json` receipt has
+SHA-256 `3d274edb6c392e39b4031f4ecf62434294f2a61fd09d12c8b152f0fca942851f`.
 
 #### Authorization gas witnesses
 

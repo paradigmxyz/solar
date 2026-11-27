@@ -1,0 +1,232 @@
+import SolarTV.EVMIR.Transforms.RootRefinement
+
+/-! Discover modeled root routes starting from the emitted runtime. At
+messages the call policy validates the actual target, operands, code and
+memory. The search takes ABI bytes and a journal, rather than plans or
+intermediate snapshots. -/
+
+namespace SolarTV.EVM.AbiRefinement
+open EvmRules SolarTV.Execution State FlashEntry RootRefinement MIR.CallHandoff
+
+structure Image where
+  cfg : Config
+  code : CodeChunks
+  cancun : cfg.fork = .cancun
+  known : cfg.unknownCode = none
+
+def Image.entry (image : Image) (environment : World.Environment) (probe : Nat) : Frame :=
+  ⟨environment,image.code.bytes,0,[],[],[],probe⟩
+
+private theorem expanded {memory : List Byte} {offset count : Nat}
+    (same : (expand memory offset count).toOption = some memory) :
+    expand memory offset count = .ok memory := by
+  cases growth : expand memory offset count <;> simp_all [Except.toOption]
+
+private theorem fetched {image : Image} {frame : Frame} {pc : Nat} {byte : Byte}
+    (boundImage : frame.code = image.code.bytes) (found : image.code.get? pc = some byte) :
+    frame.code[pc]? = some byte := by
+  rw [boundImage, ← CodeChunks.get_eq]
+  exact found
+
+private def recovery (image : Image) (world : Journal) (frame : Frame)
+    (boundImage : frame.code = image.code.bytes) :
+    Option (PermitRecovery.Site image.cfg world frame) :=
+  match shape : frame.stack with
+  | target :: off :: len :: out :: size :: tail => do
+    if checks : target = 1 ∧ available image.cfg 0x5a = ⟨true,2,0,0,1⟩ ∧
+        available image.cfg 0xfa = ⟨true,2600,0,6,1⟩ ∧
+        image.code.get? frame.pc = some 0x5a ∧ image.code.get? (frame.pc+1) = some 0xfa ∧
+        tail.length+5 < 1024 ∧ frame.environment.depth < 1024 ∧ (account world 1).code = [] ∧
+        (expand frame.memory off.toNat len.toNat).toOption = some frame.memory ∧
+        (expand frame.memory out.toNat size.toNat).toOption = some frame.memory then
+      have ⟨targetOne,gasSchema,callSchema,gasOp,callOp,room,depth,empty,input,output⟩ := checks
+      return ⟨off,len,out,size,tail,image.cancun,image.known,gasSchema,callSchema,
+        fetched boundImage gasOp,fetched boundImage callOp,by simpa only [targetOne] using shape,room,depth,empty,expanded input,expanded output⟩
+    else none
+  | _ => none
+
+private def store (image : Image) (world : Journal) (frame : Frame)
+    (boundImage : frame.code = image.code.bytes) : Option (PermitRecovery.Store image.cfg world frame image.code) :=
+  match shape : frame.stack with
+  | slot :: value :: tail =>
+    if checks : image.code.get? frame.pc = some 0x55 ∧
+        available image.cfg 0x55 = ⟨true,5000,0,2,0⟩ ∧
+        frame.environment.isStatic = false ∧ frame.pc < image.code.size ∧ tail.length ≤ 1024 then
+      some ⟨slot,value,tail,boundImage,checks.1,image.cancun,checks.2.1,checks.2.2.1,
+        checks.2.2.2.1,shape,checks.2.2.2.2⟩
+    else none
+  | _ => none
+
+private def token (image : Image) (world : Journal) (frame : Frame)
+    (boundImage : frame.code = image.code.bytes) (asset : Address) :
+    Option (FlashRepayment.Site image.cfg world frame) :=
+  match stack : frame.stack with
+  | target :: value :: off :: len :: out :: size :: tail =>
+    let request : Request := ⟨0,target,off,len⟩
+    if checked : value = 0 ∧ out = 0 ∧ size = 0 ∧ target.setWidth 160 = asset ∧
+        available image.cfg 0x5a = ⟨true,2,0,0,1⟩ ∧ available image.cfg 0xf1 = ⟨true,2600,0,7,1⟩ ∧
+        available image.cfg 0x3d = ⟨true,2,0,0,1⟩ ∧ available image.cfg 0x60 = ⟨true,3,0,0,1⟩ ∧
+        available image.cfg 0x5f = ⟨true,2,0,0,1⟩ ∧ available image.cfg 0x52 = ⟨true,3,0,2,0⟩ ∧
+        available image.cfg 0xf3 = ⟨true,0,0,2,0⟩ ∧
+        image.code.get? frame.pc = some 0x5a ∧ image.code.get? (frame.pc+1) = some 0xf1 ∧
+        image.code.get? (frame.pc+2) = some 0x3d ∧ tail.length+6 < 1024 ∧
+        frame.environment.depth < 1024 ∧ (expand frame.memory off.toNat len.toNat).toOption = some frame.memory ∧
+        (expand frame.memory 0 0).toOption = some frame.memory ∧
+        (destination request world).bytes = CallRefinement.returnTrueCode ∧
+        precompile image.cfg.fork (target.setWidth 160) = false then
+      have ⟨value, out, size, _target, gasSchema, callSchema, sizeSchema, push, zero, mstore,
+        ret, gasOp, callOp, sizeOp, room, depth, input, output, child, ordinary⟩ := checked
+      some {
+        request, tail, fork := image.cancun, known := image.known, gasSchema, callSchema,
+        sizeSchema, push, zero, store := mstore, returnOp := ret,
+        gasOp := fetched boundImage gasOp, callOp := fetched boundImage callOp,
+        sizeOp := fetched boundImage sizeOp,
+        shape := by simpa [request, Request.args, value, out, size] using stack,
+        room, depth, input := expanded input, output := expanded output, code := child, ordinary
+      }
+    else none
+  | _ => none
+
+private def borrower (image : Image) (world : Journal) (frame : Frame)
+    (boundImage : frame.code = image.code.bytes) (gas : Nat)
+    (word : gas < 2^256) (caller : Address) :
+    Option (Σ p : Journal × Frame × Nat,
+      PLift (p.2.1.code = frame.code ∧ Segment image.cfg world frame p.1 p.2.1 gas 2 p.2.2)) :=
+  match stack : frame.stack with
+  | requestGas :: target :: value :: off :: len :: out :: size :: tail =>
+    let request : Request := ⟨requestGas,target,off,len⟩
+    if checked : value = 0 ∧ out = 0 ∧ size = 0 ∧ target.setWidth 160 = caller ∧
+        available image.cfg 0xf1 = ⟨true,2600,0,7,1⟩ ∧ available image.cfg 0 = ⟨true,0,0,0,0⟩ ∧
+        image.code.get? frame.pc = some 0xf1 ∧ tail.length ≤ 1017 ∧ frame.environment.depth < 1024 ∧
+        (expand frame.memory off.toNat len.toNat).toOption = some frame.memory ∧ (expand frame.memory 0 0).toOption = some frame.memory ∧
+        (destination request world).bytes = [0] ∧ precompile image.cfg.fork (target.setWidth 160) = false then
+      have ⟨value,out,size,_target,schema,stop,opcode,room,depth,input,output,child,ordinary⟩ := checked
+      have shape : frame.stack = request.gas :: (request.args ++ tail) := by
+        simpa [request, Request.args, value, out, size] using stack
+      some ⟨⟨entered request world,
+        {frame with pc := frame.pc+1, stack := 1 :: tail, returnData := []},charge image.cfg request world⟩,
+        ⟨rfl, Segment.borrower image.cfg world frame request tail gas word image.cancun image.known
+          schema stop (fetched boundImage opcode) shape room depth (expanded input) (expanded output) child ordinary⟩⟩
+    else none
+  | _ => none
+
+inductive Event where
+  | recover | store | token (asset : Address) | sample | borrower (caller : Address)
+
+/-- The opened frame can follow either guard exit before the next
+scheduled event. All other cuts must match the remaining call policy. -/
+private def stops (opcode : Byte) : Bool :=
+  [0,0xf3,0xfd,0xfe].contains opcode
+
+private def boundary (opcode : Byte) : Bool :=
+  stops opcode || [0x5a,0x55,0xf1].contains opcode
+
+private def terminal (image : Image) (world : Journal) (frame : Frame) (gas : Nat)
+    (boundImage : frame.code = image.code.bytes) (byte : Byte)
+    (opcode : image.code.get? frame.pc = some byte) : Option (Closed image.cfg world frame gas) :=
+  let action := instructionWithImage image.cfg world {frame with gas} image.code.size byte
+    (image.code.immediate frame.pc) (fun target => (image.code.jumps 0).contains target.toNat)
+  match executed : action with
+  | .ok (.done result) =>
+    some (.halt result (ERC20Layout.opcodeAt image.cfg world image.code frame gas byte _ boundImage opcode executed))
+  | _ => none
+
+def follow (image : Image) (probe scanFuel : Nat) (world : Journal) (frame : Frame)
+    (boundImage : frame.code = image.code.bytes) (gas : Nat) (word : gas < 2^256)
+    (events : List Event) : Option (Closed image.cfg world frame gas) := do
+  let path ← MeteredSample.scan image.cfg image.code image.cancun boundary
+    scanFuel world {frame with gas := probe} boundImage
+  let live := path.last
+  let current := path.journal
+  let liveImage : live.code = image.code.bytes := path.image.trans boundImage
+  let trace : Segment image.cfg world frame current live gas path.work path.debit :=
+    ⟨(Segment.metered path.checked).paid, (Segment.metered path.checked).unpaid⟩
+  if short : gas < path.debit then
+    return .exhausted path.work (trace.unpaid short)
+  else
+    let balance := gas-path.debit
+    have balanceWord : balance < 2^256 := by dsimp [balance]; omega
+    let next := (match opcode : image.code.get? live.pc with
+    | none => none
+    | some byte =>
+      if stops byte then terminal image current live balance liveImage byte opcode
+      else
+        match events with
+        | .recover :: more => do
+          let site ← recovery image current live liveImage
+          if short : balance < 2+site.fee+3047 then
+            let failure ← MeteredSample.scan image.cfg image.code image.cancun stops scanFuel
+              (warmAddress current 1) site.failed liveImage
+            if debit : 47 < failure.debit then
+              return .recoveryShort site failure debit balanceWord short
+            else none
+          else
+            let tail ← follow image probe scanFuel (warmAddress current 1) site.returned liveImage
+              (balance-(2+site.fee+3000)) (by omega) more
+            return .recoveryPaid site balanceWord (by omega) tail
+        | .store :: more => do
+          let checked ← store image current live liveImage
+          Closed.resume (checked.segment balance) fun _ =>
+            follow image probe scanFuel checked.journalAfter checked.frameAfter liveImage
+              (balance-checked.debit balance) (by omega) more
+        | .token asset :: more => do
+          let site ← token image current live liveImage asset
+          Closed.resume (Segment.token site balanceWord) fun _ =>
+            follow image probe scanFuel (entered site.request current) site.returned liveImage
+              (balance-site.debit) (by omega) more
+        | .sample :: more =>
+          if checked : byte = 0x5a ∧ available image.cfg 0x5a = ⟨true,2,0,0,1⟩ ∧ live.stack.length < 1024 then
+            let sampled : Frame := {(MessageBoundary.afterGas {live with gas := balance}) with gas := probe}
+            Closed.resume (Segment.sample image.cfg current live balance probe
+              (fetched liveImage (checked.1 ▸ opcode)) checked.2.1 checked.2.2) fun _ =>
+                follow image probe scanFuel current sampled liveImage (balance-2) (by omega) more
+          else none
+        | .borrower caller :: more => do
+          let ⟨⟨nextWorld,resumed,debit⟩,⟨sameCode,segment⟩⟩ ← borrower image current live liveImage balance balanceWord caller
+          Closed.resume segment fun _ =>
+            follow image probe scanFuel nextWorld resumed (sameCode.trans liveImage)
+              (balance-debit) (by omega) more
+        | [] => none : Option (Closed image.cfg current live balance))
+    let tail ← next
+    return .prepend trace tail
+termination_by structural events
+
+inductive Entry where
+  | permit | flashLoan
+
+def Entry.events (entry : Entry) (environment : World.Environment) : List Event :=
+  match entry with
+  | .permit => [.recover,.store,.store]
+  | .flashLoan =>
+    let asset := (readWord environment.input 4).setWidth 160
+    [.token asset,.sample,.borrower environment.caller,.token asset]
+
+structure Pair (before after : Image) (environment : World.Environment)
+    (oldWorld newWorld : Journal) (gas probe : Nat) where
+  old : Closed before.cfg oldWorld (before.entry environment probe) gas
+  new : Closed after.cfg newWorld (after.entry environment probe) gas
+  related : equivalent before.cfg after.cfg .refine
+    (.ok (BudgetedPath.settle oldWorld old.result)) (.ok (BudgetedPath.settle newWorld new.result))
+
+def check (entry : Entry) (before after : Image) (environment : World.Environment)
+    (oldWorld newWorld : Journal) (gas probe scanFuel : Nat) :
+    Option (Pair before after environment oldWorld newWorld gas probe) := do
+  if word : gas < 2^256 then
+    let old ← follow before probe scanFuel oldWorld (before.entry environment probe) rfl gas word
+      (entry.events environment)
+    let new ← follow after probe scanFuel newWorld (after.entry environment probe) rfl gas word
+      (entry.events environment)
+    if related : equivalent before.cfg after.cfg .refine
+      (.ok (BudgetedPath.settle oldWorld old.result)) (.ok (BudgetedPath.settle newWorld new.result)) then
+      return ⟨old,new,related⟩
+    else none
+  else none
+
+theorem Pair.refinement {before after environment oldWorld newWorld gas probe}
+    (pair : Pair before after environment oldWorld newWorld gas probe) (oldFuel newFuel : Nat) :
+    equivalent before.cfg after.cfg .refine
+      (State.execute (oldFuel+pair.old.work) before.cfg oldWorld (before.entry environment gas))
+      (State.execute (newFuel+pair.new.work) after.cfg newWorld (after.entry environment gas)) :=
+  RootRefinement.refines pair.old pair.new pair.related oldFuel newFuel
+
+end SolarTV.EVM.AbiRefinement
