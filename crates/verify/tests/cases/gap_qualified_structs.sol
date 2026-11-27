@@ -77,9 +77,9 @@ contract UsesLibs {
     }
 }
 
-// A contract's struct that shadows a file-level one of its name: each use of the name is the
-// declaration the compiler resolves it to, the contract's here and the file-level one in a base
-// that sees only that one.
+// A contract's struct that shadows a file-level one of its name: with the compiler's names each
+// use is the declaration it resolves to (see types_by_decl.sol); without them (name mode) such
+// names are still refused.
 struct Top {
     uint256 z;
 }
