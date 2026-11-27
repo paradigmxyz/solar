@@ -80,6 +80,25 @@ pub(crate) struct TypeDecl {
     pub container: Option<String>,
 }
 
+/// What a name means in a declaration scope (a contract's, its bases' visible declarations
+/// included, or a source file's), as the compiler resolves an unqualified name there: what a spec
+/// written in that scope reads, when no local of its site has the name (see [`Names::in_scope`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Meaning {
+    /// A state or file-level variable or constant: its name's span.
+    Var(Span),
+    /// Functions (an overload set): their items' spans.
+    Fns(Vec<Span>),
+    /// A struct, enum, user-defined value type or contract: its name's span.
+    Type(Span),
+    /// A builtin, such as `msg`, `block` or `this`, by its name.
+    Builtin(String),
+    /// No declaration of that name is visible there.
+    Nothing,
+    /// Anything else: an event, an error, a modifier, an import namespace, or several kinds.
+    Other,
+}
+
 /// The locals (name, name span) each site sees, outermost first.
 type Found = FxHashMap<Site, Vec<(String, Span)>>;
 
@@ -107,6 +126,13 @@ pub(crate) struct Names {
     type_refs: FxHashMap<Span, Span>,
     /// Name span of every user-defined type's declaration -> the declaration.
     type_decls: FxHashMap<Span, TypeDecl>,
+    /// Every source file's extent.
+    sources: Vec<Span>,
+    /// (scope, name) -> what the name means there, for every identifier-like word of the scope's
+    /// source file: the scope is a contract (its name's span) or the file (its extent).
+    scope_names: FxHashMap<(Span, String), Meaning>,
+    /// Item span of every function -> its name and number of parameters.
+    fn_items: FxHashMap<Span, (String, usize)>,
 }
 
 impl Names {
@@ -167,6 +193,48 @@ impl Names {
         let site = self.site_of(span)?;
         let scope = self.scopes.get(&site)?;
         scope.iter().rev().find(|(n, _)| n == name).map(|(_, d)| *d)
+    }
+
+    /// Whether the spec expression holding `span` has a site whose locals are known: then
+    /// [`Names::spec_decl`]'s None means no local of its scope has the name.
+    pub(crate) fn sees(&self, span: Span) -> bool {
+        self.site_of(span).is_some_and(|s| self.scopes.contains_key(&s))
+    }
+
+    /// What `name` means, as the compiler resolves it, in the declarations of the contract named
+    /// `contract` (None: at file level) of the source file that holds `at`. None when the
+    /// compiler has no answer: no one source holds `at`, no one contract of that name is declared
+    /// in it, or `name` is no word of that file.
+    pub(crate) fn in_scope(
+        &self,
+        contract: Option<&str>,
+        at: Span,
+        name: &str,
+    ) -> Option<&Meaning> {
+        let mut files = self.sources.iter().filter(|f| f.contains(at));
+        let file = *files.next()?;
+        if files.next().is_some() {
+            return None;
+        }
+        let key = match contract {
+            None => file,
+            Some(cn) => {
+                let mut cs = self.type_decls.iter().filter(|(s, d)| {
+                    d.kind == TypeKind::Contract && d.name == cn && file.contains(**s)
+                });
+                let (s, _) = cs.next()?;
+                if cs.next().is_some() {
+                    return None;
+                }
+                *s
+            }
+        };
+        self.scope_names.get(&(key, name.to_string()))
+    }
+
+    /// The name and number of parameters of the function whose item has span `item`.
+    pub(crate) fn fn_item(&self, item: Span) -> Option<(&str, usize)> {
+        self.fn_items.get(&item).map(|(n, k)| (n.as_str(), *k))
     }
 
     /// The key of a local declared with name span `decl`: its name and position.
@@ -285,6 +353,12 @@ fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
         let global = matches!(v.kind, hir::VarKind::Global | hir::VarKind::State);
         names.vars.insert(name.span, Var { global });
     }
+    for (_, f) in hir.functions_enumerated() {
+        if let Some(n) = f.name {
+            names.fn_items.insert(f.span, (n.as_str().to_string(), f.parameters.len()));
+        }
+    }
+    scope_names(gcx, &mut names);
     for (id, f) in hir.functions_enumerated() {
         let tys = gcx.item_parameter_types(hir::ItemId::Function(id));
         let sig: Vec<String> = tys.iter().map(|t| t.display(gcx).to_string()).collect();
@@ -362,6 +436,83 @@ fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
     }
     names.scopes = scopes.found;
     names
+}
+
+/// Every identifier-like word of `src` (a spec's names are words of the file it is written in).
+fn words(src: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = vec![];
+    let b = src.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+    let mut i = 0;
+    while i < b.len() {
+        if ident(b[i]) {
+            let j = (i..b.len()).find(|&j| !ident(b[j])).unwrap_or(b.len());
+            if !b[i].is_ascii_digit() {
+                out.push(&src[i..j]);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// What each word of every source file means in that file's scope and in each of its contracts'
+/// (`Names::in_scope`), by the compiler's own lookup of an unqualified name.
+fn scope_names(gcx: solar_sema::Gcx<'_>, names: &mut Names) {
+    use solar_parse::interface::{Ident, Symbol};
+    let hir = &gcx.hir;
+    for (sid, source) in hir.sources_enumerated() {
+        let file = &source.file;
+        let extent = Span::new(file.start_pos, file.end_position());
+        names.sources.push(extent);
+        let mut scopes: Vec<(Span, Option<hir::ContractId>)> = vec![(extent, None)];
+        for &item in source.items {
+            if let hir::ItemId::Contract(c) = item {
+                scopes.push((hir.contract(c).name.span, Some(c)));
+            }
+        }
+        for w in words(&file.src) {
+            let ident = Ident::new(Symbol::intern(w), Span::DUMMY);
+            for &(key, contract) in &scopes {
+                let res = gcx.source_path_resolutions(&[ident], sid, contract);
+                let m = match res.as_deref() {
+                    None | Some([]) => Meaning::Nothing,
+                    Some([decls]) => meaning(hir, decls),
+                    Some(_) => Meaning::Other,
+                };
+                names.scope_names.insert((key, w.to_string()), m);
+            }
+        }
+    }
+}
+
+/// What a name's declarations are, as one [`Meaning`].
+fn meaning(hir: &hir::Hir<'_>, decls: &[hir::Res]) -> Meaning {
+    let fns: Option<Vec<Span>> = decls
+        .iter()
+        .map(|r| match r {
+            hir::Res::Item(hir::ItemId::Function(f)) => Some(hir.function(*f).span),
+            _ => None,
+        })
+        .collect();
+    match (decls, fns) {
+        ([], _) => Meaning::Nothing,
+        (_, Some(fs)) => Meaning::Fns(fs),
+        ([hir::Res::Item(hir::ItemId::Variable(v))], _) => match hir.variable(*v).name {
+            Some(n) => Meaning::Var(n.span),
+            None => Meaning::Other,
+        },
+        ([hir::Res::Item(item)], _) => match type_item_name(hir, *item) {
+            Some(d) => Meaning::Type(d),
+            None => Meaning::Other,
+        },
+        ([hir::Res::Builtin(b)], _) => Meaning::Builtin(b.name().as_str().to_string()),
+        _ => Meaning::Other,
+    }
 }
 
 /// The declaration's name span of a user-defined type item.
