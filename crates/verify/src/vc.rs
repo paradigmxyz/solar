@@ -213,8 +213,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                 .structs
                 .iter()
                 .map(|(n, fs)| {
-                    let fields: Vec<String> =
+                    let mut fields: Vec<String> =
                         fs.iter().map(|(f, t)| format!("(|{n}.{f}| {})", t.sort())).collect();
+                    // a dynamic array field's length is part of the value too (hidden fields
+                    // after the declared ones), so equal struct values have equal lengths
+                    for f in dyn_fields(fs) {
+                        fields.push(format!("(|{n}.{f}.length| Int)"));
+                    }
                     format!("((|mk.{n}| {}))", fields.join(" "))
                 })
                 .collect();
@@ -232,6 +237,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                 ));
             }
             for (n, fs) in &prog.structs {
+                for f in dyn_fields(fs) {
+                    pre.push_str(&format!(
+                        "(assert (= (|{n}.{f}.length| |S.{n}.zero|) 0))
+"
+                    ));
+                }
                 for (f, t) in fs {
                     pre.push_str(&format!(
                         "(assert (= (|{n}.{f}| |S.{n}.zero|) {}))
@@ -2914,12 +2925,23 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if !fields.iter().any(|(f, _)| f == m.as_str()) {
                     return Err((l.span, format!("struct `{sn}` has no field `{m}`")));
                 }
-                let args: Vec<String> = fields
+                let mut args: Vec<String> = fields
                     .iter()
                     .map(|(f, _)| {
                         if f == m.as_str() { v.t.clone() } else { format!("(|{sn}.{f}| {})", b.t) }
                     })
                     .collect();
+                for f in dyn_fields(&fields) {
+                    let len = if f == m.as_str() {
+                        match &v.len {
+                            Some(l) => l.clone(),
+                            None => self.decl("len", &Ty::Uint(256)),
+                        }
+                    } else {
+                        format!("(|{sn}.{f}.length| {})", b.t)
+                    };
+                    args.push(len);
+                }
                 let nb = Var {
                     ty: b.ty.clone(),
                     t: format!("(|mk.{sn}| {})", args.join(" ")),
@@ -3179,12 +3201,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                         .iter()
                         .find(|na| na.name.as_str() == f)
                         .ok_or((span, format!("missing field `{f}`")))?;
-                    vals.push(self.eval(a.value)?.t);
+                    vals.push(self.eval(a.value)?);
                 }
             }
             ast::CallArgsKind::Unnamed(_) => {
                 for a in args.exprs() {
-                    vals.push(self.eval(a)?.t);
+                    vals.push(self.eval(a)?);
                 }
             }
         }
@@ -3194,7 +3216,17 @@ impl<'p, 'a> Vc<'p, 'a> {
         if vals.is_empty() {
             return Ok(Self::val(Ty::Struct(n.into()), format!("|S.{n}.zero|")));
         }
-        let v = Self::val(Ty::Struct(n.into()), format!("(|mk.{n}| {})", vals.join(" ")));
+        let mut ts: Vec<String> = vals.iter().map(|v| v.t.clone()).collect();
+        for ((_, t), v) in fields.iter().zip(&vals) {
+            if matches!(t, Ty::Arr(_, None)) {
+                let len = match &v.len {
+                    Some(l) => l.clone(),
+                    None => self.decl("len", &Ty::Uint(256)),
+                };
+                ts.push(len);
+            }
+        }
+        let v = Self::val(Ty::Struct(n.into()), format!("(|mk.{n}| {})", ts.join(" ")));
         if !self.spec
             && let Some(i) = self.struct_inv(n, &v.t)?
         {
@@ -3915,11 +3947,24 @@ impl<'p, 'a> Vc<'p, 'a> {
 "
                     ));
                 }
-                return Ok(Var {
-                    len: if let Ty::Arr(_, Some(n)) = fty { Some(n.to_string()) } else { None },
-                    ty: fty,
-                    t,
-                });
+                let len = match fty {
+                    Ty::Arr(_, Some(n)) => Some(n.to_string()),
+                    // the struct value's own length of its dynamic array field: read twice
+                    // (in code and in a spec) from one value, it is the same
+                    Ty::Arr(_, None) => {
+                        let l = format!("(|{sn}.{m}.length| {})", b.t);
+                        if self.bound.is_empty() {
+                            self.smt.send(&format!(
+                                "(assert {})
+",
+                                Ty::Uint(256).range(&l).unwrap()
+                            ));
+                        }
+                        Some(l)
+                    }
+                    _ => None,
+                };
+                return Ok(Var { len, ty: fty, t });
             }
             return Err((e.span, format!("unsupported member access `.{m}` on {}", b.ty.name())));
         }
@@ -4290,9 +4335,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     let fields =
                                         self.prog.struct_fields(sn).cloned().unwrap_or_default();
                                     let mut ts = vec![];
+                                    let mut lens = vec![];
                                     for (f, fty) in &fields {
-                                        ts.push(self.fresh_var(f, fty).t);
+                                        let v = self.fresh_var(f, fty);
+                                        if matches!(fty, Ty::Arr(_, None)) {
+                                            lens.push(v.len.clone().unwrap_or_else(|| "0".into()));
+                                        }
+                                        ts.push(v.t);
                                     }
+                                    ts.extend(lens);
                                     let t = if ts.is_empty() {
                                         format!("|S.{sn}.zero|")
                                     } else {
@@ -6605,4 +6656,10 @@ pub(crate) fn quiet_initcode(code: &[u8]) -> bool {
         pc += 1;
     }
     false
+}
+
+/// The fields of a struct that are dynamic arrays, whose lengths the struct's datatype keeps in
+/// hidden fields `|S.f.length|` after the declared ones.
+fn dyn_fields(fields: &[(String, Ty)]) -> Vec<String> {
+    fields.iter().filter(|(_, t)| matches!(t, Ty::Arr(_, None))).map(|(f, _)| f.clone()).collect()
 }

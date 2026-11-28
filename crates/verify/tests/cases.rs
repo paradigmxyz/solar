@@ -1031,3 +1031,8 @@ fn apply_specs_features() {
     let _ = std::fs::remove_dir_all(&out);
     assert_data_eq!(got, file!["apply_specs/A.expected.sol"]);
 }
+
+#[test]
+fn struct_len() {
+    check("tests/cases/struct_len.sol")
+}

@@ -1711,6 +1711,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 _ => raw,
             });
         }
+        if let Some(fields) = self.prog.struct_fields(&sn) {
+            for f in super::dyn_fields(fields) {
+                args.push(format!("(|{sn}.{f}.length| {})", cur.t));
+            }
+        }
         let nb = Var { ty: cur.ty, t: format!("(|mk.{sn}| {})", args.join(" ")), len: None };
         self.with_alias(&ptr, |s, t| s.assign(t, nb))?;
         Ok(Some(vec![]))
