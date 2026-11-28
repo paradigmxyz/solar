@@ -2497,6 +2497,13 @@ def run_probe(lean_dir, work, name, contract, fns, source_text, cache):
         cwd=pl,
         env=env,
     )
+    if rc == 0:
+        # The generated Source and Stage0 the probe runs on: every declaration, used or not.
+        why = module_axioms.guard(
+            run, LAKE, pl, env, name, [f"{name}.Source", f"{name}.gen.{contract}.Stage0"]
+        )
+        if why is not None:
+            rc, err = 1, err + "\nerror: " + why
     if rc != 0:
         ln, _ = keep_log(f"{name}.Probe", out + err)
         raise Failed(
