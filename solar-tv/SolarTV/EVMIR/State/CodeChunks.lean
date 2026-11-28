@@ -17,6 +17,10 @@ private def scanBlock : Nat → Nat → List Byte → Option (Nat × List Nat)
         return (used+1, if byte.toNat = 0x5b then pc :: jumps else jumps)
   | 0, _, _ => none
 
+/-- The prefix ends after complete instructions, including their PUSH bytes. -/
+def instructionBoundary (code : List Byte) (pc : Nat) : Bool :=
+  decide (pc ≤ code.length) && (scanBlock pc 0 (code.take pc)).isSome
+
 private theorem scanBlock_append (bound pc used fuel : Nat) (bytes suffix : List Byte)
     (jumps : List Nat) (checked : scanBlock bound pc bytes = some (used,jumps))
     (enough : used ≤ fuel) :
