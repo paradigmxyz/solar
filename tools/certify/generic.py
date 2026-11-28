@@ -5060,7 +5060,9 @@ def loop_checker_gas(last_text, code, fuel):
             ]
         )
     try:
-        inferred = asm_cert.infer(last_text, code)
+        # The checker the Shape module uses (asm_cert.infer_route): checkL first, checkK when only
+        # constants known across blocks bound the memory, so the bound matches its certificate.
+        _, inferred = asm_cert.infer_route(last_text, code)
     except asm_cert.Unbounded as e:
         raise Blocked(
             [

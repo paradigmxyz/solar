@@ -228,16 +228,49 @@ def ty_swap(ty, i):
     return out
 
 
-def run_block(blocks, turned, rets, b, h, ty, dyn=False, bail=None):
+def run_block(blocks, turned, rets, b, h, ty, dyn=False, bail=None, kn=None):
     """The run of block b from height h and entry types ty (`AssembleInfer.go`): its edges
     (target, height, types), its items and the memory it reaches.
+
+    With `kn`, the constants the block is entered with, it mirrors `AssembleLoop.checkK` instead:
+    constants known across blocks, each edge (target, height, types, constants), SWAP exchanging what
+    it knows, ADD of two known words known and a JUMPI that falls through keeping what it knows
+    below its condition.
 
     With `dyn` it mirrors `AssembleCut.checkC` instead: memory operations at any offset and size,
     GAS and CALLDATACOPY, which run at the frame's own gas and need a memory bound of `DYN_TOP`.
     A static run that stops at memory it cannot bound appends the block to `bail`."""
+    edges, items, top = _run_block(blocks, turned, rets, b, h, ty, dyn, bail, kn)
+    if kn is None:
+        edges = [e[:3] for e in edges]
+    return edges, items, top
+
+
+def kswap(known, i):
+    """`AssembleLoop.kSwap`: what SWAP i leaves known."""
+    def kat(j):
+        return known[j] if j < len(known) else None
+
+    return [kat(i + 1)] + [
+        kat(0) if j == i else kat(j + 1) for j in range(max(len(known) - 1, i + 1))
+    ]
+
+
+def kop(op, known):
+    """`AssembleLoop.kOp`: the word a stack operation leaves known on top (ADD of two known words)."""
+    def kat(j):
+        return known[j] if j < len(known) else None
+
+    if op == "add" and kat(0) is not None and kat(1) is not None:
+        return (kat(0) + kat(1)) % 2**256
+    return None
+
+
+def _run_block(blocks, turned, rets, b, h, ty, dyn, bail, kn):
     n = len(blocks)
     instrs = blocks[b]
-    edges, items, top, known = [], 0, 0, []
+    edges, items, top = [], 0, 0
+    known = list(kn) if kn is not None else []
 
     def kat(known, j):
         return known[j] if j < len(known) else None
@@ -254,22 +287,22 @@ def run_block(blocks, turned, rets, b, h, ty, dyn=False, bail=None):
         last = k == len(instrs) - 1
         if b in turned and k == len(instrs) - 2:
             e = instrs[-1][1]
-            edges += [(e, h - 1, ty[1:]), (b + 1, h - 1, ty[1:])]
+            edges += [(e, h - 1, ty[1:], known[1:]), (b + 1, h - 1, ty[1:], known[1:])]
             return edges, items + 3, top
         if last and (
             (i[0] == "jump" and i[1] == b + 1) or (i[0] == "stop" and b + 1 == n)
         ):
             if i[0] != "stop":
-                edges.append((b + 1, h, ty))
+                edges.append((b + 1, h, ty, known))
             return edges, items, top
         tag = i[0]
         if tag in ("jump",):
-            edges.append((i[1], h, ty))
+            edges.append((i[1], h, ty, known))
             return edges, items + 2, top
         if tag == "jumpi":
-            edges.append((i[1], h - 1, ty[1:]))
+            edges.append((i[1], h - 1, ty[1:], known[1:]))
             items += 2
-            h, known, ty = h - 1, [], ty[1:]
+            h, known, ty = h - 1, (known[1:] if kn is not None else []), ty[1:]
             continue
         items += 1
         if tag == "push":
@@ -279,7 +312,7 @@ def run_block(blocks, turned, rets, b, h, ty, dyn=False, bail=None):
             known = [kat(known, j)] + known
             h, ty = h + 1, [ty_at(ty, j)] + ty
         elif tag == "swap":
-            known, ty = [], ty_swap(ty, i[1])
+            known, ty = (kswap(known, i[1]) if kn is not None else []), ty_swap(ty, i[1])
         elif tag == "stack" and i[1] == "pop":
             h, known, ty = h - 1, [], ty[1:]
         elif tag == "stack":
@@ -288,7 +321,7 @@ def run_block(blocks, turned, rets, b, h, ty, dyn=False, bail=None):
                 return edges, items, top
             h, known, ty = (
                 max(h + nd[1], 0),
-                [None] + known[nd[0] :],
+                [kop(i[1], known) if kn is not None else None] + known[nd[0] :],
                 [False] + ty[nd[0] :],
             )
         elif tag == "store" and dyn:
@@ -315,7 +348,7 @@ def run_block(blocks, turned, rets, b, h, ty, dyn=False, bail=None):
                     bail.append(b)
                 return edges, items, top
             top = max(top, known[0] + 32)  # ty: ignore[unsupported-operator]
-            known, ty = [], [False] + ty[1:]
+            known, ty = ([None] + known[1:] if kn is not None else []), [False] + ty[1:]
         elif tag == "effect" and i[1] == "caller":
             h, known, ty = h + 1, [None] + known, [False] + ty
         elif (tag == "effect" and i[1] in ("callvalue", "calldatasize", "address")) or (
@@ -345,12 +378,12 @@ def run_block(blocks, turned, rets, b, h, ty, dyn=False, bail=None):
         elif tag == "pushLabel":
             h, known, ty = h + 1, [], [True] + ty
         elif tag == "jumpDyn":
-            edges += [(t, h - 1, ty[1:]) for t in rets]
+            edges += [(t, h - 1, ty[1:], known[1:]) for t in rets]
             return edges, items, top
         elif tag == "jumpiDyn":
             # JUMPI to the return label on top when the word below it is not zero
             # (AssembleLoop.blockStepL): to every return label, as jumpDyn, and on otherwise.
-            edges += [(t, h - 2, ty[2:]) for t in rets]
+            edges += [(t, h - 2, ty[2:], known[2:]) for t in rets]
             h, known, ty = h - 2, [], ty[2:]
         elif tag in ("ret", "revert"):
             if not dyn and not two(known) and bail is not None:
@@ -359,7 +392,7 @@ def run_block(blocks, turned, rets, b, h, ty, dyn=False, bail=None):
         else:
             return edges, items - (1 if tag == "stop" else 0), top
         h = max(h, 0)
-    edges.append((b + 1, h, ty))
+    edges.append((b + 1, h, ty, known))
     return edges, items, top
 
 
@@ -499,6 +532,110 @@ def infer(program_text, code, dyn=False, bail=None, heads=None):
         "maxs": [e[1] for e in entry],
         "heads": sorted(heads),
     }
+
+
+def kmeet(a, b):
+    """The constants two edges into a block both know: their common words, up to the shorter."""
+    out = [x if x == y else None for x, y in zip(a, b)]
+    while out and out[-1] is None:
+        out.pop()
+    return out
+
+
+def infer_known(program_text, code, bail=None):
+    """`infer` for `AssembleLoop.checkK`: the same fields and, as `knowns`, the constants each
+    block is entered with, the meet of what every edge into it knows (none for block 0, which the
+    call enters with an empty stack). No recursive heads."""
+    blocks = parse_program(program_text)
+    n = len(blocks)
+    turned, offsets, labelled = layout(blocks, code)
+    rets = []
+    for instrs in blocks:
+        for i in instrs:
+            if i[0] == "pushLabel" and i[1] not in rets:
+                rets.append(i[1])
+    env = any(i[0] == "effect" and i[1] in ("caller", "keccak256") for bl in blocks for i in bl)
+    reads = any(i[0] == "env" for bl in blocks for i in bl)
+    entry = [None] * n
+    entry[0] = (0, 0, [], [])
+    raised = [None] * n
+    for _ in range(4 * n + 8):
+        changed, rising = False, []
+        for b in range(n):
+            current = entry[b]
+            if current is None:
+                continue
+            need, high, ty, kn = current
+            edges, _, _ = run_block(blocks, turned, rets, b, need, ty[:need], kn=kn)
+            for t, h, tty, tkn in edges:
+                if t >= n:
+                    continue
+                new = (h, high + h - need, tty, kmeet(tkn, tkn))
+                old = entry[t]
+                if old is not None:
+                    new = (
+                        min(old[0], new[0]),
+                        max(old[1], new[1]),
+                        meet(old[2], new[2]),
+                        [] if t == 0 else kmeet(old[3], new[3]),
+                    )
+                elif t == 0:
+                    new = (new[0], new[1], new[2], [])
+                if old is None or new[1] > old[1]:
+                    raised[t] = b
+                    rising.append(t)
+                if new != old:
+                    entry[t], changed = new, True
+        if not changed:
+            break
+    else:
+        raise Unbounded(gaining_cycle(blocks, raised, rising, n))
+    entry = [e if e is not None else (0, 0, [], []) for e in entry]
+    needs = [e[0] for e in entry]
+    types = [(e[2][: e[0]] + [None] * e[0])[: e[0]] for e in entry]
+    knowns = [e[3] for e in entry]
+    costs, top = [], 0
+    for b in range(n):
+        _, items, t = run_block(blocks, turned, rets, b, needs[b], types[b], bail=bail, kn=knowns[b])
+        costs.append((1 if b in labelled else 0) + items)
+        top = max(top, t)
+    return {
+        "offsets": offsets,
+        "needs": needs,
+        "top": (top + 31) // 32 * 32,
+        "turned": turned,
+        "costs": costs,
+        "types": types,
+        "rets": rets,
+        "env": env,
+        "reads": reads,
+        "maxs": [e[1] for e in entry],
+        "heads": [],
+        "knowns": knowns,
+    }
+
+
+def infer_route(program_text, code):
+    """Which loop checker certifies the final EVM IR, and its certificate: `checkL` (`"L"`) when it
+    bounds every memory access, else `checkK` (`"K"`) when constants known across blocks bound them
+    all, else `checkL`'s certificate, whose check then fails as before. `checkL` comes first."""
+    bail = []
+    inferred = infer(program_text, code, bail=bail)
+    if not bail:
+        return "L", inferred
+    bail_k = []
+    known = infer_known(program_text, code, bail=bail_k)
+    if not bail_k:
+        return "K", known
+    return "L", inferred
+
+
+def lean_known(c):
+    """The constants each block is entered with, as a Lean `List AssembleLoop.Known` literal."""
+    def word(v):
+        return "none" if v is None else f"some {v}"
+
+    return "[" + ", ".join("[" + ", ".join(word(v) for v in k) + "]" for k in c["knowns"]) + "]"
 
 
 def ty_le(known, want):
