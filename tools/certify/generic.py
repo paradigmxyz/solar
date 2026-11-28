@@ -7325,9 +7325,6 @@ def main():
         finish("REJECTED", 1, f"REJECTED: driver: {type(e).__name__}: {e}")
 
 
-if __name__ == "__main__":
-    main()
-
 
 def public_getters(ast, contract):
     """{selector: name} of the public state variables of CONTRACT and its bases that solc gives a
@@ -7347,3 +7344,8 @@ def public_getters(ast, contract):
             ):
                 out.setdefault(int(sel, 16), n.get("name"))
     return out
+
+
+if __name__ == "__main__":
+    main()
+
