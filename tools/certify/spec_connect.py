@@ -1569,6 +1569,14 @@ def main():
     )
     args = ap.parse_args()
     only = {x for x in args.only.split(",") if x}
+    if not args.ctor_args:
+        # generic.py's lowering for a constructor with word parameters defines ctorWidths and
+        # deployed_of for every argument list: such a core module is connected with --ctor-args.
+        core_path = module_path(args.cwd, args.core_module)
+        if core_path is not None:
+            core_text = pathlib.Path(core_path).read_text()
+            if "\ndef ctorWidths : List Nat :=" in core_text and "\ntheorem deployed_of " in core_text:
+                args.ctor_args = True
     whiles = while_specs(args.whiles)
     if whiles and not args.loops:
         sys.exit("spec_connect: --while needs --loops")
