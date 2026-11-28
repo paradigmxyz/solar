@@ -229,6 +229,10 @@ contract TickToPriceRules {
     /// @custom:requires qOf(x + 1) == qOf(x) + 1
     /// @custom:ensures wPos(x) <= wPos(x + 1)
     function wPosStepJumps(int256 x) internal pure {
+        /// At a jump r goes from ln2 - offset - 1 to -offset, where expR halves exactly.
+        /// @custom:assert rOf(x) == 370535965570485438 && rOf(x + 1) == -322611214989459870
+        /// @custom:assert expROf(x) == 1447663323139670138 && expROf(x + 1) == 723831661569835069
+        /// @custom:assert 2 ** uint256(qOf(x + 1)) == 2 * 2 ** uint256(qOf(x))
         /// @custom:use wPosRange(x)
         /// @custom:use wPosRange(x + 1)
         /// @custom:reveal wPos(x)
