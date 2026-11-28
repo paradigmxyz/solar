@@ -1767,6 +1767,11 @@ fn lib_summary_writes() {
 }
 
 #[test]
+fn lib_transient() {
+    check("tests/cases/lib_transient.sol")
+}
+
+#[test]
 fn sound_try_decode() {
     check("tests/cases/sound_try_decode.sol")
 }
