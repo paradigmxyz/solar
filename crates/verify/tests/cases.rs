@@ -1687,6 +1687,11 @@ fn struct_array_len() {
 }
 
 #[test]
+fn lanes_meet_281() {
+    check("tests/cases/lanes_meet_281.sol")
+}
+
+#[test]
 fn sound_scopes() {
     check("tests/cases/sound_scopes.sol")
 }
