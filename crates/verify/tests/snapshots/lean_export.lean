@@ -84,16 +84,17 @@ def Export : Bundle where
 /-- Every spec function call resolves and nests within the fuel. -/
 theorem Export_wf : Export.WF = true := by decide +kernel
 
-/-- The ghost updates of `Export`'s functions, in program order: `(g, keys, e)` sets ghost `g`
-at `keys` to `e`, which reads the call's arguments (`.arg`), its environment (`.env`), literals
-and the ghost state the previous sets left (`.ghost`; the pre-state's before the first), and no
-storage. A function listed with none runs no ghost code. -/
-def Export_ghostSets : List (String × List (String × List Term × Term)) := [
-    ("Export.deposit", [("total", [], (.bin .add (.ghost "total" []) (.lit 1)))]),
-    ("Export.call", []),
-    ("Export.probe", [])]
+/-- The complete ghost transition of each of `Export`'s exported functions, by name and
+selector: its ghost updates in program order, `(g, keys, e)` setting ghost `g` at `keys` to `e`,
+which reads the call's arguments (`.arg`), its environment (`.env`), literals and the ghost
+state the previous sets left (`.ghost`; the pre-state's before the first), and no storage. A
+function listed with none leaves the ghost state as it was. -/
+def Export_ghostSets : List (String × Nat × List (String × List Term × Term)) := [
+    ("Export.deposit", 0xb6b55f25, [("total", [], (.bin .add (.ghost "total" []) (.lit 1)))]),
+    ("Export.call", 0x4ae00041, []),
+    ("Export.probe", 0xe357a605, [])]
 
-/-- The functions whose ghost code is not exported, with why: their ghost step is not stated. -/
+/-- The functions (by signature) whose ghost transition is not stated, with why. -/
 def Export_ghostRefused : List (String × String) := []
 
 /-- Trusted-base items these specs' proofs rely on beyond the verdict

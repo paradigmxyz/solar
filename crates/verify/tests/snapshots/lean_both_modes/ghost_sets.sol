@@ -86,4 +86,60 @@ contract G {
         /// @custom:ghost total = total + 1
         other = 6;
     }
+
+    modifier setTo(uint256 v) {
+        _;
+    }
+
+    // A modifier argument reassigns `a` before the body runs: the update reads `a + 1`.
+    /// @custom:ensures stored == old(stored) + a
+    function modifier_arg(uint256 a) external setTo(a = a + 1) {
+        /// @custom:ghost total = total + a
+        stored += a - 1;
+    }
+
+    // Two levels down, a helper sets `total` before the update here.
+    /// @custom:ensures stored == old(stored) + a
+    function indirect(uint256 a) external {
+        outer(a);
+        /// @custom:ghost total = total + 1
+        other = 7;
+    }
+
+    function outer(uint256 a) internal {
+        inner(a);
+    }
+
+    function inner(uint256 a) internal {
+        /// @custom:ghost total = 2
+        stored += a;
+    }
+
+    // An external call may re-enter `add`, which updates ghosts.
+    /// @custom:ensures stored == old(stored)
+    function calls_out(address t) external {
+        (bool ok, ) = t.call("");
+        ok;
+    }
+
+    // A successful halt before the update.
+    /// @custom:ensures stored == old(stored)
+    function halts(address payable t, bool b) external {
+        if (b) selfdestruct(t);
+        /// @custom:ghost total = total + 1
+        other = 8;
+    }
+
+    // Overloads: each is keyed by its selector.
+    /// @custom:ensures stored == old(stored) + a
+    function over(uint256 a) external {
+        /// @custom:ghost total = total + a
+        stored += a;
+    }
+
+    /// @custom:ensures stored == old(stored) + a
+    function over(uint128 a) external {
+        /// @custom:ghost total = total + 2 * a
+        stored += a;
+    }
 }
