@@ -810,7 +810,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.declare_fun(&f, flat.len(), "Int");
         self.ret_bound(&f, &Ty::Uint(256));
         if !(kind == "encodePacked" && tags.iter().any(|t| t == "dyn")) {
-            self.injective(&f, flat.len());
+            self.injective(&f, &flat);
         }
         if flat.is_empty() { f } else { format!("({f} {})", flat.join(" ")) }
     }
@@ -2032,6 +2032,36 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                 }
             }
+            // EIP-7939: the number of leading zero bits, 256 for 0. One case per bit length the
+            // word's known range allows: clz(x) = 256 - k for the least k with x < 2^k.
+            "clz" => {
+                want(1)?;
+                let (lo, hi) = self
+                    .iv(&a[0])
+                    .map(|(l, h)| (l.max(BigInt::zero()), h.min(w256() - 1)))
+                    .unwrap_or((BigInt::zero(), w256() - 1));
+                if let Some(k) = self.y_konst(&a[0])
+                    && !k.is_negative()
+                    && k < w256()
+                {
+                    return one((256 - k.bits()).to_string());
+                }
+                let (kmin, kmax) = (lo.bits(), hi.bits());
+                let mut acc = (256 - kmax).to_string();
+                for k in (kmin..kmax).rev() {
+                    acc = format!("(ite (< {} {}) {} {acc})", a[0], num(&pow2(k as u32)), 256 - k);
+                }
+                if self.spec {
+                    return one(acc);
+                }
+                let x = self.y_fresh(span, "clz")?;
+                self.smt.send(&format!(
+                    "(assert (= {x} {acc}))
+"
+                ));
+                self.ranges.insert(x.clone(), (BigInt::from(256 - kmax), BigInt::from(256 - kmin)));
+                one(x)
+            }
             "caller" | "address" | "callvalue" | "timestamp" | "number" | "chainid" | "origin" => {
                 want(0)?;
                 let k = match name {
@@ -2478,6 +2508,64 @@ pub(super) fn asm_effects(
             _ => {}
         }
     }
+}
+
+/// The Solidity names an assembly block mentions: the first segment of every path it reads or
+/// assigns (`x`, `x.slot`, `x.offset`), its own locals included.
+pub(super) fn asm_names(b: &yul::Block<'_>) -> BTreeSet<String> {
+    fn ex(e: &yul::Expr<'_>, out: &mut BTreeSet<String>) {
+        match &e.kind {
+            yul::ExprKind::Path(p) => {
+                out.insert(p.segments()[0].as_str().to_string());
+            }
+            yul::ExprKind::Call(c) => {
+                for a in c.arguments.iter() {
+                    ex(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn blk(b: &yul::Block<'_>, out: &mut BTreeSet<String>) {
+        use yul::StmtKind as K;
+        for s in b.stmts.iter() {
+            match &s.kind {
+                K::Block(b) => blk(b, out),
+                K::AssignSingle(p, e) => {
+                    out.insert(p.segments()[0].as_str().to_string());
+                    ex(e, out);
+                }
+                K::AssignMulti(ps, e) => {
+                    for p in ps.iter() {
+                        out.insert(p.segments()[0].as_str().to_string());
+                    }
+                    ex(e, out);
+                }
+                K::Expr(e) | K::VarDecl(_, Some(e)) => ex(e, out),
+                K::If(c, b) => {
+                    ex(c, out);
+                    blk(b, out);
+                }
+                K::Switch(sw) => {
+                    ex(&sw.selector, out);
+                    for c in sw.cases.iter() {
+                        blk(&c.body, out);
+                    }
+                }
+                K::For(f) => {
+                    blk(&f.init, out);
+                    ex(&f.cond, out);
+                    blk(&f.step, out);
+                    blk(&f.body, out);
+                }
+                K::FunctionDef(f) => blk(&f.body, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    blk(b, &mut out);
+    out
 }
 
 /// State variables whose `.slot` some assembly in the program reads.
