@@ -84,6 +84,18 @@ def Export : Bundle where
 /-- Every spec function call resolves and nests within the fuel. -/
 theorem Export_wf : Export.WF = true := by decide +kernel
 
+/-- The ghost updates of `Export`'s functions, in program order: `(g, keys, e)` sets ghost `g`
+at `keys` to `e`, which reads the call's arguments (`.arg`), its environment (`.env`), literals
+and the ghost state the previous sets left (`.ghost`; the pre-state's before the first), and no
+storage. A function listed with none runs no ghost code. -/
+def Export_ghostSets : List (String × List (String × List Term × Term)) := [
+    ("Export.deposit", [("total", [], (.bin .add (.ghost "total" []) (.lit 1)))]),
+    ("Export.call", []),
+    ("Export.probe", [])]
+
+/-- The functions whose ghost code is not exported, with why: their ghost step is not stated. -/
+def Export_ghostRefused : List (String × String) := []
+
 /-- Trusted-base items these specs' proofs rely on beyond the verdict
 (`SolidCore.Spec.Assumptions`). -/
 def trusted : List String := []

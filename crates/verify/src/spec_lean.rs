@@ -26,9 +26,12 @@
 //! argument as the caller passed it, as solar-verify's postconditions do (`Vc::spec_exit_env`):
 //! it is exported as `.arg`.
 //!
-//! Loop invariants, ghost updates, asserts, assumes and lemma uses are statement-level proof
-//! steps: they are not part of a function's external spec and are not exported; the trusted ones
-//! (`@custom:assume`, `@custom:trusted`) are listed in the module's `trusted`.
+//! Loop invariants, asserts, assumes and lemma uses are statement-level proof steps: they are not
+//! part of a function's external spec and are not exported; the trusted ones (`@custom:assume`,
+//! `@custom:trusted`) are listed in the module's `trusted`. A contract with ghost variables also
+//! gets `C_ghostSets`: each function's ghost updates, when they are straight-line code at the top
+//! of its body that reads only arguments, the environment, ghosts and literals (see
+//! `Cx::ghost_sets`), and `C_ghostRefused`: every other function with ghost code, with why.
 use crate::{
     hir::{Meaning, Names, TypeKind as DeclKind},
     prog::{Contract, EnumMember, Func, Program, Spec, StateVar},
@@ -38,9 +41,12 @@ use crate::{
 use solar_parse::{
     ast::{
         self, BinOpKind, ElementaryType, Expr, ExprKind, IndexKind, ItemKind, LitKind, SourceUnit,
-        StmtKind, TypeKind, UnOpKind,
+        Stmt, StmtKind, TypeKind, UnOpKind,
     },
-    interface::{Span, SpannedOption, data_structures::map::FxHashMap},
+    interface::{
+        Span, SpannedOption,
+        data_structures::map::{FxHashMap, FxHashSet},
+    },
 };
 use std::fmt::Write;
 
@@ -224,6 +230,8 @@ struct Cx<'p, 'a> {
     bound_tys: Vec<Ty>,
     /// The quantifier binders in scope with their types, outermost first.
     quants: Vec<(String, Ty)>,
+    /// Exporting a ghost update's right side, which may not read storage.
+    ghost_rhs: bool,
     /// Inside a spec function's body: its parameters are bound names, and the function's own
     /// parameters and returns are out of scope.
     in_fn: bool,
@@ -391,6 +399,9 @@ impl<'p, 'a> Cx<'p, 'a> {
                 return Ok(Val::Term(".ret 0".into()));
             }
         }
+        if self.ghost_rhs && n == "__time" {
+            return Err((sp, "a ghost update reads `__time`, which is state".into()));
+        }
         match n {
             "__time" => return Ok(Val::Term(".env .time".into())),
             // the Lean semantics has no return data of the latest call
@@ -401,6 +412,9 @@ impl<'p, 'a> Cx<'p, 'a> {
             _ => {}
         }
         if let Some(sv) = self.state_var(n, sp)? {
+            if self.ghost_rhs && sv.ghost_decl.is_none() && !sv.constant {
+                return Err((sp, format!("a ghost update reads storage `{n}`")));
+            }
             if sv.ghost_decl.is_some() {
                 return Ok(Val::Ghost { name: n.into(), keys: vec![], ty: sv.ty.clone() });
             }
@@ -1288,6 +1302,257 @@ impl<'p, 'a> Cx<'p, 'a> {
     }
 }
 
+impl<'p, 'a> Cx<'p, 'a> {
+    /// The ghost updates of `f` (an entry point or a constructor), each `(g, keys, e)` as Lean
+    /// text, in program order; or why `f`'s ghost code is not exported. Exported only when every
+    /// update to a ghost of the contract that `f` runs is straight-line code: a ghost tag on a
+    /// statement at the top of `f`'s body, before any `return`, in a body without inline assembly,
+    /// whose modifiers each run it exactly once and run no ghost code, and that calls no function
+    /// or modifier with ghost code (`ghost_names`). Each right side reads only the arguments (of
+    /// parameters the body never assigns: solar-verify reads their current values), the
+    /// environment, literals and ghosts, as solar-verify evaluates it: unbounded, in spec mode.
+    fn ghost_sets(&mut self, f: &'p Func<'a>, ghost_names: &FxHashSet<String>) -> R<Vec<String>> {
+        let sp = f.item.header.span;
+        let Some(body) = &f.item.body else { return Ok(vec![]) };
+        let ghost_of = |e: &'a Expr<'a>| -> bool {
+            matches!(&e.kind, ExprKind::Assign(l, ..) if walk::root_idents(l).iter().any(|r| {
+                self.c.state.iter().any(|s| s.ghost_decl.is_some() && s.name == r.as_str())
+            }))
+        };
+        let updates_at = |st: &'a Stmt<'a>| -> Vec<&'p Spec<'a>> {
+            self.p
+                .stmt_specs
+                .get(&st.span)
+                .map(|v| {
+                    v.iter()
+                        .filter(|(t, s)| t == "ghost" && ghost_of(s.expr))
+                        .map(|(_, s)| s)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut top = vec![];
+        let mut last = None;
+        let mut nested = false;
+        for st in body.stmts.iter() {
+            let here = updates_at(st);
+            if !here.is_empty() {
+                last = Some(st.span);
+            }
+            top.extend(here);
+            walk::sub_stmts(st, &mut |c| {
+                walk::all_stmts(c, &mut |x| nested |= !updates_at(x).is_empty());
+            });
+        }
+        if nested {
+            return Err((
+                sp,
+                format!("a ghost update of `{}` is inside a block, branch or loop", f.name),
+            ));
+        }
+        // What runs with the body: its modifiers, and every call it or they make.
+        let mut stmts: Vec<&'a Stmt<'a>> = body.stmts.iter().collect();
+        let mut exprs: Vec<&'a Expr<'a>> = vec![];
+        for m in f.item.header.modifiers.iter() {
+            let mn = m.name.last().as_str();
+            exprs.extend(m.arguments.exprs());
+            let Some(md) = self.c.modifiers.get(mn) else {
+                if self.p.contract(mn).is_some() {
+                    continue;
+                }
+                return Err((sp, format!("modifier `{mn}` of `{}` is not found", f.name)));
+            };
+            if ghost_names.contains(mn) {
+                return Err((sp, format!("modifier `{mn}` runs ghost code")));
+            }
+            let Some(mb) = &md.body else { continue };
+            if !top.is_empty() {
+                let mut placeholders = 0;
+                let mut bad = false;
+                for st in mb.stmts.iter() {
+                    walk::all_stmts(st, &mut |x| match x.kind {
+                        StmtKind::Placeholder => placeholders += 1,
+                        StmtKind::Return(_) | StmtKind::Assembly(..) => bad = true,
+                        _ => {}
+                    });
+                }
+                let at_top = mb.stmts.iter().any(|st| matches!(st.kind, StmtKind::Placeholder));
+                if bad || placeholders != 1 || !at_top {
+                    return Err((
+                        sp,
+                        format!("modifier `{mn}` may run the body of `{}` other than once", f.name),
+                    ));
+                }
+            }
+            stmts.extend(mb.stmts.iter());
+        }
+        let mut calls = None;
+        let mut early_return = false;
+        let mut asm = false;
+        for st in &stmts {
+            walk::all_stmts(st, &mut |x| {
+                match x.kind {
+                    StmtKind::Return(_) if last.is_some_and(|l| x.span.lo() < l.lo()) => {
+                        early_return = true
+                    }
+                    StmtKind::Assembly(..) => asm = true,
+                    _ => {}
+                }
+                walk::stmt_exprs(x, &mut |e| exprs.push(e));
+            });
+        }
+        for e in exprs {
+            walk::sub_exprs(e, &mut |x| {
+                if let ExprKind::Call(callee, _) = &x.kind {
+                    let n = match &callee.peel_parens().kind {
+                        ExprKind::Ident(i) => Some(i.as_str()),
+                        ExprKind::Member(_, m) => Some(m.as_str()),
+                        _ => None,
+                    };
+                    if let Some(n) = n
+                        && ghost_names.contains(n)
+                    {
+                        calls.get_or_insert_with(|| n.to_string());
+                    }
+                }
+            });
+        }
+        if let Some(g) = calls {
+            return Err((sp, format!("`{}` calls `{g}`, which runs ghost code", f.name)));
+        }
+        if top.is_empty() {
+            return Ok(vec![]);
+        }
+        if early_return {
+            return Err((sp, format!("`{}` may return before a ghost update", f.name)));
+        }
+        if asm {
+            return Err((sp, format!("`{}` has inline assembly and ghost updates", f.name)));
+        }
+        let saved = (self.f, self.allow_old, self.allow_result, self.ghost_rhs);
+        self.f = Some(f);
+        self.allow_old = false;
+        self.allow_result = false;
+        self.ghost_rhs = true;
+        let r = top.iter().map(|u| self.ghost_set(f, u)).collect::<R<Vec<_>>>();
+        (self.f, self.allow_old, self.allow_result, self.ghost_rhs) = saved;
+        r
+    }
+
+    /// One ghost update `g[k..] = e` (or `op=`) of `f`, as `(g, [k..], e)`.
+    fn ghost_set(&mut self, f: &'p Func<'a>, u: &'p Spec<'a>) -> R<String> {
+        let ExprKind::Assign(l, op, r) = &u.expr.kind else {
+            return Err((u.span, "ghost update is not an assignment".into()));
+        };
+        self.scope = self.p.scope_at(u.span);
+        self.at = u.span;
+        // A local is no argument, and a parameter the body assigns has its current value there.
+        let mut locals: Vec<String> = vec![];
+        for st in f.item.body.iter().flat_map(|b| b.stmts.iter()) {
+            walk::all_stmts(st, &mut |x| match &x.kind {
+                StmtKind::DeclSingle(v) => locals.extend(v.name.map(|n| n.as_str().to_string())),
+                StmtKind::DeclMulti(vs, _) => locals.extend(
+                    vs.iter()
+                        .filter_map(|v| match v {
+                            SpannedOption::Some(v) => v.name,
+                            SpannedOption::None(_) => None,
+                        })
+                        .map(|n| n.as_str().to_string()),
+                ),
+                _ => {}
+            });
+        }
+        for e in [&**l, &**r] {
+            let mut hit = None;
+            walk::sub_exprs(e, &mut |x| {
+                if let ExprKind::Ident(i) = &x.kind {
+                    let n = i.as_str();
+                    if locals.iter().any(|m| m == n) {
+                        hit.get_or_insert_with(|| format!("a ghost update reads local `{n}`"));
+                    } else if f.params.iter().any(|(p, _)| p == n) && assigns(f, n, self.names) {
+                        hit.get_or_insert_with(|| {
+                            format!("a ghost update reads parameter `{n}`, which the body assigns")
+                        });
+                    }
+                }
+            });
+            if let Some(why) = hit {
+                return Err((u.span, why));
+            }
+        }
+        let mut keys = vec![];
+        let mut target = l.peel_parens();
+        while let ExprKind::Index(base, IndexKind::Index(Some(k))) = &target.kind {
+            keys.push(self.term(k)?);
+            target = base.peel_parens();
+        }
+        keys.reverse();
+        let ExprKind::Ident(g) = &target.kind else {
+            return Err((u.span, "ghost update of a struct field or slice".into()));
+        };
+        let g = g.as_str();
+        let rv = self.term(r)?;
+        let ks: Vec<String> = keys.iter().map(|k| paren(k)).collect();
+        let cur = format!(".ghost {g:?} [{}]", ks.join(", "));
+        let t = match op {
+            None => rv,
+            Some(op) => {
+                use BinOpKind::*;
+                let name = match op.kind {
+                    Add => "add",
+                    Sub => "sub",
+                    Mul => "mul",
+                    Div => "div",
+                    Rem => "mod",
+                    _ => return Err((u.span, "ghost update with that compound operator".into())),
+                };
+                bin(name, &cur, &rv)
+            }
+        };
+        Ok(format!("({g:?}, [{}], {})", ks.join(", "), paren(&t)))
+    }
+}
+
+/// The functions and modifiers of `c`'s hierarchy whose bodies update a ghost of `c`, anywhere.
+fn ghost_code_names<'a>(p: &Program<'a>, c: &Contract<'a>) -> FxHashSet<String> {
+    let is_ghost = |n: &str| c.state.iter().any(|s| s.ghost_decl.is_some() && s.name == n);
+    let updates = |body: &'a ast::Block<'a>| {
+        let mut hit = false;
+        for st in body.stmts.iter() {
+            walk::all_stmts(st, &mut |x| {
+                if let Some(v) = p.stmt_specs.get(&x.span) {
+                    for (t, s) in v {
+                        if let ExprKind::Assign(l, ..) = &s.expr.kind
+                            && t == "ghost"
+                            && walk::root_idents(l).iter().any(|r| is_ghost(r.as_str()))
+                        {
+                            hit = true;
+                        }
+                    }
+                }
+            });
+        }
+        hit
+    };
+    let mut out = FxHashSet::default();
+    for f in c.funcs.iter().chain(&c.overridden) {
+        if f.item.body.as_ref().is_some_and(updates) {
+            out.insert(f.name.clone());
+        }
+    }
+    for (n, m) in &c.modifiers {
+        if m.body.as_ref().is_some_and(updates) {
+            out.insert(n.clone());
+        }
+    }
+    for (_, item) in &c.base_ctors {
+        if item.body.as_ref().is_some_and(updates) {
+            out.insert("constructor".into());
+        }
+    }
+    out
+}
+
 /// Why keccak256 under a quantifier is refused, its hashed bytes reading binders of types `tys`.
 /// Such a spec states a property of keccak256 for every value of the binders, such as that equal
 /// hashes have equal inputs: in Lean keccak256 is the real function, which cannot be shown to have
@@ -1426,6 +1691,11 @@ fn assigns(f: &Func<'_>, name: &str, names: Option<&Names>) -> bool {
     hit
 }
 
+/// Lean list items, one per line (`[]` for none).
+fn block(items: &[String]) -> String {
+    if items.is_empty() { "[]".into() } else { format!("[\n    {}]", items.join(",\n    ")) }
+}
+
 fn q(s: &str) -> String {
     format!("{s:?}")
 }
@@ -1493,6 +1763,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             bound: vec![],
             bound_tys: vec![],
             quants: vec![],
+            ghost_rhs: false,
             in_fn: false,
             lets: vec![],
             allow_old: false,
@@ -1553,6 +1824,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         }
         // Function specs, for every external entry point.
         let mut specs = vec![];
+        let mut spec_fns: Vec<&Func<'_>> = vec![];
         for f in c
             .funcs
             .iter()
@@ -1642,6 +1914,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                 .collect::<Option<Vec<_>>>()
                 .ok_or((sp, "parameter type without an ABI name".to_string()))?;
             let sel = selector(&format!("{}({})", f.name, sig.join(",")));
+            spec_fns.push(f);
             let payable = f.item.header.state_mutability() == ast::StateMutability::Payable;
             specs.push(format!(
                 "{{ name := {},\n      selector := 0x{sel:08x},\n      params := [{}],\n      rets := [{}],\n      payable := {payable},\n      requires := {},\n      ensures := {},\n      succeedsIf := {} }}",
@@ -1655,6 +1928,23 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         }
         let ghosts: Vec<String> =
             c.state.iter().filter(|s| s.ghost_decl.is_some()).map(|s| q(&s.name)).collect();
+        // Each exported function's ghost updates (and the constructor's), or why not.
+        let mut ghost_out = vec![];
+        let mut ghost_refused = vec![];
+        if !ghosts.is_empty() {
+            let ghost_names = ghost_code_names(program, c);
+            let ctor =
+                c.funcs.iter().find(|f| f.item.kind.is_constructor() && f.item.body.is_some());
+            for f in spec_fns.iter().copied().chain(ctor) {
+                let fname = q(&format!("{}.{}", c.name, f.name));
+                match cx.ghost_sets(f, &ghost_names) {
+                    Ok(sets) => {
+                        ghost_out.push(format!("({fname}, [{}])", sets.join(",\n        ")))
+                    }
+                    Err((_, why)) => ghost_refused.push(format!("({fname}, {})", q(&why))),
+                }
+            }
+        }
         let fuel = fuel(&cx.fns);
         let fns_txt: Vec<String> = cx
             .fns
@@ -1682,6 +1972,15 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             specs.join(",\n    "),
             name = c.name,
         );
+        if !ghosts.is_empty() {
+            let _ = writeln!(
+                out,
+                "/-- The ghost updates of `{name}`'s functions, in program order: `(g, keys, e)` sets ghost `g`\nat `keys` to `e`, which reads the call's arguments (`.arg`), its environment (`.env`), literals\nand the ghost state the previous sets left (`.ghost`; the pre-state's before the first), and no\nstorage. A function listed with none runs no ghost code. -/\ndef {name}_ghostSets : List (String × List (String × List Term × Term)) := {}\n\n/-- The functions whose ghost code is not exported, with why: their ghost step is not stated. -/\ndef {name}_ghostRefused : List (String × String) := {}\n",
+                block(&ghost_out),
+                block(&ghost_refused),
+                name = c.name,
+            );
+        }
     }
     let mut assumes: Vec<String> = program
         .stmt_specs
