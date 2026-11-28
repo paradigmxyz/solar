@@ -1408,9 +1408,9 @@ def write(
                     "deployment: the statement is about the contract SolidCore's constructor leaves on "
                     "every list of uint256 argument words (solidCoreFromArgs), with the creation "
                     "(solar's init code with the encoded words deploys these runtime bytes, by the "
-                    "symbolic creation frame); calls from storage covering what the constructor writes; "
-                    "the creation's storage (the symbolic frame's) and the constructor's (SolidCore's) "
-                    "are both stated, not equated"
+                    "symbolic creation frame); calls from storage covering the storage that creation "
+                    "leaves, which the statement proves equal to SolidCore's constructor storage on the "
+                    "same words (observationally: every slot reads alike)"
                 )
                 if e.startswith("runtime only:")
                 else e
@@ -2339,6 +2339,8 @@ def deployed_module(name, contract, ctor, init, parts):
     bvs = "[" + ", ".join(f"BitVec.ofNat 256 {a}" for a in A) + "]"
     ct = contract_term(name, contract)
     S = "Verify.Lifecycle.Creation.Sym"
+    # The storage the actual creation leaves (the symbolic frame's, for these words).
+    cstore = f"({S}.storeOf {bvs} ({S}.specStore frameFuel init {n}))"
     G = "SolidCore.Refinement.Generic"
     imports = [
         DEPLOYED_LEMMAS,
@@ -2350,7 +2352,7 @@ def deployed_module(name, contract, ctor, init, parts):
     thms = []
     for p in parts:
         if p.get("kind") == "plain":
-            thms.append(deployed_plain(name, contract, p, binders, wlist, mem, lconj, hA, ct, G))
+            thms.append(deployed_plain(name, contract, p, binders, wlist, mem, lconj, hA, ct, G, cstore))
             imports += [p["join"], p["res"]]
             continue
         m, f, facts = p["m"], p["fname"], p["facts"]
@@ -2377,7 +2379,7 @@ def deployed_module(name, contract, ctor, init, parts):
             )
         else:
             amem, aclean = "(fun x hx => by simp at hx)", "rfl"
-        inh = ", ".join(["storageOf " + wlist, *["0"] * k, *["by decide"] * k, *kinh, "rfl"])
+        inh = ", ".join([cstore, *["0"] * k, *["by decide"] * k, *kinh, "rfl"])
         pat = ", ".join(["σ", *args, *hs, *kpat, "rfl"])
         thms.append(f"""/-- **{f}, deployed**: the join's statement over the contract SolidCore's constructor leaves on
 {wlist}, on the valid calls whose storage covers what it writes. -/
@@ -2385,7 +2387,7 @@ theorem part_{f} {binders}{kb} :
     ∃ c, {ct} = .ok c ∧
       SolidCore.Refinement.Shapes.Certified
         (SolidCore.Refinement.solidCoreFromArgs SolidCore.Refinement.callerAddress ({FUEL}) {wlist}) c
-        {R}.code (fun call => {V}{kapp} call ∧ {G}.Covers (storageOf {wlist}) call.storage)
+        {R}.code (fun call => {V}{kapp} call ∧ {G}.Covers {cstore} call.storage)
         (fun _ _ => True) (fun _ _ => True) (fun _ => {kt} * {facts['per_iteration_gas']} + {facts['exit_gas']}) := by
   obtain ⟨c, hc, h⟩ := {J}.join{' hK' if facts['bounded'] else ''}
   obtain ⟨hdep, -⟩ := {G}.deployed_of_ctorShapeOf_snd shape_ok hc
@@ -2395,6 +2397,7 @@ theorem part_{f} {binders}{kb} :
   refine ⟨c, hc, SolidCore.Refinement.Shapes.Certified.fromArgs_of_runtime h (fun _ hv => hv.1) ?_
     ⟨_, ⟨{inh}⟩, {G}.covers_refl _⟩⟩
   rintro call ⟨⟨{pat}⟩, hcv⟩
+  rw [creation_store {' '.join(hA)}] at hcv
   exact {G}.Loop.runEq_of_erasedOf (by decide) {O}.erasedOf_eq {J}.sigOf_eq hc hd
     (args := [{', '.join(args)}]) rfl {amem} {aclean} (hcov _ hcv)
 
@@ -2492,6 +2495,24 @@ theorem creation_at {binders} :
   rw [{S}.codeOf_of_consts code_consts,
     {S}.ba_ext (a := {S}.ba {R0}.code.data.toList) (b := {R0}.code) ({S}.ba_data _)] at h
   simpa only [List.map_cons, List.map_nil, BitVec.toNat_ofNat, {nbits}] using h
+
+-- The kernel's evaluation: the creation's storage specification and the constructor's writes agree
+-- entry by entry (Sym.storesAgree).
+def agreeV : Bool := {S}.storesAgree ({S}.specStore frameFuel init {n}) ctorWrites
+
+kernel_rfl agree_eq agreeV true
+
+/-- **The creation's storage is the constructor's**: the storage solar's init code leaves on the
+encoded words is, as a list, SolidCore's constructor storage on the same words. -/
+theorem creation_store {binders} : {cstore} = storageOf {wlist} := by
+  have h := {S}.storeOf_eq_storageOf agree_eq {bvs}
+  simpa only [List.map_cons, List.map_nil, BitVec.toNat_ofNat, {nbits}] using h
+
+/-- **Observationally**: every slot reads alike in the two storages. -/
+theorem creation_obs {binders} :
+    ∀ k, SolarTV.slotValue {cstore} k = SolarTV.slotValue (storageOf {wlist}) k := by
+  intro k
+  rw [creation_store {' '.join(hA)}]
 
 {chr(10).join(thms)}
 end Certified.{name}.LoopDeployed
@@ -2747,7 +2768,7 @@ def plain_entries(ast, contract, loop_fnames):
     return out
 
 
-def deployed_plain(name, contract, p, binders, wlist, mem, lconj, hA, ct, G):
+def deployed_plain(name, contract, p, binders, wlist, mem, lconj, hA, ct, G, cstore):
     """deployed_module's theorem for a loop-free part P (plain_modules' info): its join over the
     deployed contract, by runEq_of_check on its generic source check."""
     f, n, PJ, PR = p["fname"], p["nargs"], f"Certified.{p['join']}", f"Certified.{p['res']}"
@@ -2760,7 +2781,7 @@ def deployed_plain(name, contract, p, binders, wlist, mem, lconj, hA, ct, G):
         )
     else:
         amem = "(fun x hx => by simp at hx)"
-    inh = ", ".join(["storageOf " + wlist, *["0"] * n, *["by decide"] * n, "rfl"])
+    inh = ", ".join([cstore, *["0"] * n, *["by decide"] * n, "rfl"])
     pat = ", ".join(["σ", *args, *hs, "rfl"])
     code = f"Certified.{p['r0']}.code" if p.get("r0") else None
     return f"""/-- **{f}, deployed**: the loop-free part's statement over the contract SolidCore's constructor
@@ -2769,7 +2790,7 @@ theorem part_{f} {binders} :
     ∃ c, {ct} = .ok c ∧
       SolidCore.Refinement.Shapes.Certified
         (SolidCore.Refinement.solidCoreFromArgs SolidCore.Refinement.callerAddress ({FUEL}) {wlist}) c
-        {code} (fun call => {PR}.Valid call ∧ {G}.Covers (storageOf {wlist}) call.storage)
+        {code} (fun call => {PR}.Valid call ∧ {G}.Covers {cstore} call.storage)
         (fun _ _ => True) (fun _ _ => True) (fun _ => 0 * 0 + {p['gas']}) := by
   obtain ⟨c, hc, h⟩ := {PJ}.join
   obtain ⟨hdep, -⟩ := {G}.deployed_of_ctorShapeOf_snd shape_ok hc
@@ -2779,6 +2800,7 @@ theorem part_{f} {binders} :
   refine ⟨c, hc, SolidCore.Refinement.Shapes.Certified.fromArgs_of_runtime h (fun _ hv => hv.1) ?_
     ⟨_, ⟨{inh}⟩, {G}.covers_refl _⟩⟩
   rintro call ⟨⟨{pat}⟩, hcv⟩
+  rw [creation_store {' '.join(hA)}] at hcv
   exact {G}.Loop.runEq_of_check ({PJ}.checked hc) List.mem_cons_self hd (hcov _ hcv)
     [{', '.join(args)}] rfl {amem}
 
