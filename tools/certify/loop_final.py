@@ -1439,6 +1439,28 @@ def shape_parts(name, shapes, expected=None):
     return top
 
 
+# certify.py's milestone modules the loop final never imports (it uses NAME.Proofs.Stages).
+UNUSED_PROOF_FILES = ("Proofs.lean", "Proofs/Assembly.lean", "Proofs/Execution.lean")
+# Scripts the loop route runs with lean --run (loop_cuts: the obligation generator, the while
+# probe and emitter) under Loops/FNAME/; nothing imports them, and what they print is re-checked.
+LOOP_SCRIPTS = ("Gen.lean", "WhileProbe.lean", "WhileEmit.lean")
+
+
+def stray_modules(d, name, check_out):
+    """The generated modules under D (Certified/NAME) that are neither in the final's closure,
+    as check_final's MODULE lines list it, nor one of the loop route's scripts."""
+    closure = {l.split()[1] for l in check_out.splitlines() if l.startswith("MODULE ") and len(l.split()) > 1}
+    out = []
+    for f in sorted(pathlib.Path(d).rglob("*.lean")):
+        rel = f.relative_to(d)
+        if rel.name in LOOP_SCRIPTS and len(rel.parts) == 3 and rel.parts[0] == "Loops":
+            continue
+        m = ".".join((name, *rel.with_suffix("").parts))
+        if m not in closure:
+            out.append(m)
+    return out
+
+
 def replay_closure(run, lean_dir, name, env):
     """The kernel replay of NAME.Final's constant closure (tools/certify/replay_closure.lean), as
     scripts/certify's step 6b runs it: an olean records declarations the kernel need not have
@@ -1920,6 +1942,11 @@ def attach(
                 "stages",
                 f"certify.py cannot write the stage proofs: {err.strip()[-300:]}",
             )
+        # certify.py also writes its milestone route's assembly and execution modules and the
+        # umbrella NAME.Proofs; the loop final uses only NAME.Proofs.Stages and its runs (the bytes
+        # edge is the loop join's), so they are removed rather than left unbuilt and unchecked.
+        for f in UNUSED_PROOF_FILES:
+            (d / f).unlink(missing_ok=True)
 
         def build(mods):
             rc, out, err = run(
@@ -2056,6 +2083,16 @@ def attach(
         )
         if rc != 0:
             raise Refused("check", f"check_final refuses: {(out + err).strip()[-300:]}")
+        # check_final checked every declaration of the run's modules in the final's closure (its
+        # MODULE lines). No other generated module may remain beside it: each is in that closure, or
+        # a script lean --run executes and nothing imports (the generators and the while probes).
+        stray = stray_modules(d, name, out)
+        if stray:
+            raise Refused(
+                "check",
+                "generated modules outside the final's closure, which no axiom guard checked: "
+                + ", ".join(stray[:10]),
+            )
         # The kernel replays the final's whole constant closure before it is accepted.
         replayed = replay_closure(run, lean_dir, name, lake_env)
         log(f"loop final: kernel replay of the closure: {replayed['closure']} constants")
