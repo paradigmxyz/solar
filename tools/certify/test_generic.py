@@ -3337,7 +3337,9 @@ class CtorLoopTemplate(unittest.TestCase):
     eraseStmt and ctorShapeOf."""
 
     FNS = [{"sig": "get()", "sel": 0x6D4CE63C, "params": []}]
-    STORAGE = "ctorArgs [256] ;; (SolidCore.Refinement.Generic.Br.leaf x) ;; [] ;; [0]"
+    # The probe prints each parameter's bound (Generic.widthsOf: the largest clean word, 2 ^ 256 - 1
+    # for a uint256), not its width.
+    STORAGE = f"ctorArgs [{2**256 - 1}] ;; (SolidCore.Refinement.Generic.Br.leaf x) ;; [] ;; [0]"
 
     def fns(self, loops):
         f = generic.Fns(self.FNS)
@@ -3635,10 +3637,11 @@ class LifecycleEnvelope(unittest.TestCase):
 
     def test_runtime_tier_for_creation_only_reasons(self):
         """Without a specification, a contract whose every envelope reason is about code only
-        creation runs (a loop in the constructor, in a helper or modifier only it reaches, in a
-        state variable's initializer, base constructor arguments) takes the runtime tier: no
-        constructor, the reasons recorded. A runtime loop, immutables, a specification or the
-        lifecycle tier keep blocking."""
+        creation runs takes the runtime tier: no constructor, the reasons recorded. A loop only
+        creation runs is no reason on the compiled tier (creation_only_loops: the constructor
+        erasure with counted loops runs it), so the LoopCtor family keeps its constructor and
+        never reaches the runtime tier; LoopBaseCtor's base constructor arguments do. A runtime
+        loop, immutables, a specification or the lifecycle tier keep blocking."""
         for ex in (
             "LoopCtor",
             "LoopCtorHelper",
@@ -3652,17 +3655,29 @@ class LifecycleEnvelope(unittest.TestCase):
                 _, fns, _ = generic.envelope(
                     src.read_text(), ast, contracts, ex, None, False, False, []
                 )
-                self.assertIsNone(fns.ctor)
-                self.assertTrue(
-                    any(w.startswith("loop") for w in fns.runtime["why"]), fns.runtime
-                )
+                self.assertEqual(len(fns.ctor_loops), 1, ex)
                 if ex == "LoopBaseCtor":
+                    self.assertIsNone(fns.ctor)
                     self.assertTrue(
                         any(
                             "base constructor arguments" in w
                             for w in fns.runtime["why"]
                         )
                     )
+                    self.assertFalse(
+                        any(w.startswith("loop") for w in fns.runtime["why"]),
+                        fns.runtime,
+                    )
+                    # The recorded creation loop rides with neither route's constructor: the probe
+                    # runs no constructor, at the default fuel, without the loop erasure.
+                    probe = generic.probe_lean("x_0000abcd", ex, fns)
+                    self.assertIn('IO.println "PROBE storage: runtime', probe)
+                    self.assertIn("def fuel : Nat := 4096\n", probe)
+                    self.assertNotIn("CtorLoop", probe)
+                    self.assertNotIn("eraseLoopCall", probe)
+                else:
+                    self.assertIsNone(fns.runtime, ex)
+                    self.assertTrue(fns.ctor["loops"], ex)
                 with self.assertRaises(generic.Blocked):
                     generic.envelope(
                         src.read_text(), ast, contracts, ex, None, True, False, []
@@ -3719,7 +3734,9 @@ class LifecycleEnvelope(unittest.TestCase):
                 src.write_text("pragma solidity ^0.8.20;\n" + body)
                 ast, contracts = generic.solc_ast(str(SOLC), src)
                 with self.assertRaises(generic.Blocked):
-                    generic.envelope(src.read_text(), ast, contracts, "C", None, False, False, [])
+                    generic.envelope(
+                        src.read_text(), ast, contracts, "C", None, False, False, []
+                    )
 
     def test_runtime_loop_is_open_not_rejected(self):
         """A runtime loop (LoopRuntime: Counter's shape) does not stop the lifecycle tier: it is
@@ -3814,8 +3831,10 @@ class LifecycleEnvelope(unittest.TestCase):
         internal function only it calls, a state variable's initializer) is not a block: the
         runtime bytecode has none of it, and the Lowering module decides the deployment in the
         kernel. The envelope records it in fns.ctor_loops, and a constructor with word parameters
-        is marked for the erasure with loops (ctorShapeOfL). LoopBaseCtor still blocks on its base
-        constructor arguments, and LoopRuntime's runtime loop still blocks."""
+        is marked for the erasure with loops (ctorShapeOfL). LoopBaseCtor's loop is recorded the
+        same way; its base constructor arguments, its only reason, send it to the runtime tier
+        (no specification: no constructor, the reason recorded). LoopRuntime's runtime loop
+        still blocks."""
         for ex in ("LoopCtor", "LoopCtorHelper", "LoopCtorModifier", "LoopInitializer"):
             with self.subTest(ex):
                 src = LIFE / f"{ex}.sol"
@@ -3830,12 +3849,15 @@ class LifecycleEnvelope(unittest.TestCase):
                 )
         src = LIFE / "LoopBaseCtor.sol"
         ast, contracts = generic.solc_ast(str(SOLC), src)
-        with self.assertRaises(generic.Blocked) as e:
-            generic.envelope(
-                src.read_text(), ast, contracts, "LoopBaseCtor", None, False, False
-            )
-        feats = [r["feature"] for r in e.exception.reasons]
-        self.assertEqual(feats, ["inheritance: base constructor arguments"])
+        _, fns, _ = generic.envelope(
+            src.read_text(), ast, contracts, "LoopBaseCtor", None, False, False
+        )
+        self.assertEqual(len(fns.ctor_loops), 1)
+        self.assertIsNone(fns.ctor)
+        self.assertEqual(
+            [w.split(" (")[0] for w in fns.runtime["why"]],
+            ["inheritance: base constructor arguments"],
+        )
         src = LIFE / "LoopRuntime.sol"
         ast, contracts = generic.solc_ast(str(SOLC), src)
         with self.assertRaises(generic.Blocked) as e:
