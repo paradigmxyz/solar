@@ -1,9 +1,9 @@
 {
-  "about": "The solar-verify that exports a loop function's spec (tools/certify/loop_final.py spec_exporter): an immutable copy of O6's binary, checked by SHA-256; the shared checkout's solar-verify lacks O6's spec-scope fixes (review 189). Built with cargo build --locked -p solar-verify --bin solar-verify (debug) in the tree at the commit, then copied read-only to binary. Debug builds are not reproducible across machines and caches, so nothing rebuilds it at run time. The pinned commit also writes the loop heads of every function past a failing spec (abca4e4c5: --emit-loop-heads exits 0 and records each failing function's status and failures), which tools/certify/loop_cuts.py's heads_exporter runs. This pin is the archived rebuild of that commit (release asset, fetchable), which replaced the earlier 88ddbdce copy that was never archived.",
-  "branch": "o6/spec-loop-bridge",
-  "commit": "abca4e4c5b9f3899c94842fd7ea81cb2cf884f22",
+  "about": "The solar-verify that exports a loop function's spec (tools/certify/loop_final.py spec_exporter): an immutable copy of the binary, checked by SHA-256. Built with cargo build --locked -p solar-verify --bin solar-verify (debug) in the tree at the commit, then copied read-only to binary. Debug builds are not reproducible across machines and caches, so nothing rebuilds it at run time. This pin is lane 271's 47fd25590 (export the constructor's own specs) on O6's abca4e4c5 (loop heads past failing specs, and the VERIFY_FIXES), built on lane 274's box pyramid-prd-l274e-0f6e; the binary is archived as a release asset.",
+  "branch": "lane271/ctor-ensures-o6",
+  "commit": "47fd25590236c2bdfa9e9d91029f2d8f6c20c775",
   "tree": ".",
-  "binary": "target/certify/solar-verify-eb88102f3d9e437eeca6abd9ed7841d7f0ffbc59fd252e7f8a68a6b398c8179d",
-  "sha256": "eb88102f3d9e437eeca6abd9ed7841d7f0ffbc59fd252e7f8a68a6b398c8179d",
-  "release": "tempoxyz/solar-verification-archive release lane232-loop-217-repro-bins, asset solar-verify-abca4e4c5-debug"
+  "binary": "target/certify/solar-verify-f418f7ed1a9d0c2c84eed0040b02ad5487cfd16658ecaae8911a9e564c753fa3",
+  "sha256": "f418f7ed1a9d0c2c84eed0040b02ad5487cfd16658ecaae8911a9e564c753fa3",
+  "release": "tempoxyz/solar-verification-archive release lane274-e4-exporter, asset solar-verify-47fd25590-debug"
 }
