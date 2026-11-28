@@ -13,3 +13,6 @@ harness/AuthHarness.sol
 harness/OfferTree.sol
 # acct
 harness/AcctHarness.sol
+# liq
+harness/LiqLemmas.sol
+harness/Liq.sol
