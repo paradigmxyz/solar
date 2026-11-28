@@ -2064,13 +2064,9 @@ fn call_kind(p: &Program<'_>, c: &Contract<'_>, callee: &Expr<'_>) -> CallKind {
                     None => CallKind::Unknown,
                 };
             }
-            // Without the compiler's names the receiver's type is unknown: only `push` and `pop`
-            // of a state array are builtins, and any other call may be an external one.
-            let state_array = matches!(&base.peel_parens().kind, ExprKind::Ident(b)
-                if c.state.iter().any(|s| s.name == b.as_str() && matches!(s.ty, Ty::Arr(..))));
-            if matches!(m, "push" | "pop") && state_array {
-                return CallKind::Builtin;
-            }
+            // Without the compiler's names neither the receiver's binding nor its type is known
+            // (a parameter may shadow a state array of its spelling, and `using for` may attach a
+            // function of the member's name), so any other member call may be an external one.
             CallKind::External
         }
         _ => CallKind::Unknown,
