@@ -2,7 +2,7 @@
 pragma solidity ^0.8.20;
 
 // lean/scripts/verify/Counter's code with its NatSpec removed: a loop function, two loop-free
-// functions, two public getters and a constructor with a uint256 word (lane 264, E3 and E6).
+// functions, two public getters and a constructor with a uint256 word.
 contract Counter {
     uint256 public count;
     uint256 public limit;

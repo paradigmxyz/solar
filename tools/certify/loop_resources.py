@@ -1337,7 +1337,7 @@ def for_run(
 
 
 def noloop(*, ns, contract, last, gen_dir, plain, sel, nargs, code_term, code_import):
-    """The fixed-fuel premise of a loop-free function of a contract with loops (lane 264, E3): from
+    """The fixed-fuel premise of a loop-free function of a contract with loops: from
     the program's entry, every path a call of SEL with NARGS word arguments takes halts within E
     blocks, so Loops holds with no header ever reached (guard False, measure 0: Measured.loops_of
     with its iteration and exit vacuous) and the run ends within fixedFuel E 1 1 0 = E + 1 blocks.
