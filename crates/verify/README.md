@@ -287,6 +287,10 @@ within its object's contents, and the destination, which must name its variable,
 as a write in place gives it. A copy within one object, of a symbolic length, or from or into
 other memory is not supported.
 
+A memory local initialized from another memory reference of its type (`T memory b = a;`) is run as
+that reference when neither name is ever assigned as a whole and `b` is only the base of member and
+index accesses: a write through either name is seen through both (HIR mode).
+
 Not supported: Yul `for` loops, memory at symbolic offsets, writes through a memory struct or array
 that may share its memory with another reference (one assigned from, passed as or stored into
 another reference: the executor models memory values as copies), `.slot` and `.offset` of anything else,
