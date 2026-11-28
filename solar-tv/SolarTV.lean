@@ -29,6 +29,7 @@ import SolarTV.EVMIR.Transforms.ContinuationLayout
 import SolarTV.EVMIR.Transforms.SymbolicPlacement
 import SolarTV.EVMIR.State.StackFrame
 import SolarTV.EVMIR.State.BackendEntry
+import SolarTV.EVMIR.State.SymbolicEntry
 import SolarTV.EVMIR.Transforms.StopTail
 import SolarTV.EVMIR.Transforms.ERC20Layout
 import SolarTV.EVMIR.StackSafety
