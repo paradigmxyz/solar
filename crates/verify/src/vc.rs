@@ -3778,7 +3778,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             let (lo, hi) =
                                 code_ty.bounds().unwrap_or((BigInt::from(0), pow2(256) - 1));
                             return Ok(Self::val(
-                                ty.clone(),
+                                ty,
                                 self.wrapr(&code_ty, &format!("(* {x} {p})"), &lo, &hi),
                             ));
                         }
@@ -3794,7 +3794,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             let (lo, hi) =
                                 code_ty.bounds().unwrap_or((BigInt::from(0), pow2(256) - 1));
                             return Ok(Self::val(
-                                ty.clone(),
+                                ty,
                                 self.wrapr(&code_ty, &format!("(* {x} {p})"), &lo, &hi),
                             ));
                         }
