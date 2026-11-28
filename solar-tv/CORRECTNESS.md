@@ -2225,6 +2225,15 @@ thresholds and one gas below. The nested EIP-1559 fixture
 compares fee settlement and the block fixture checks transient lifetime
 across nested calls in consecutive transactions.
 
+The composed CALL-to-CREATE2 regression gives the constructor a reservoir
+that spills its new-slot charge into execution gas. Clearing the slot
+repays the spill before the one-byte code deposit. A warm creator saves
+2,900 execution gas while preserving the outcome and state charge. A
+constructor halt or a later creator revert leaves no deployment and
+restores the reservoir. The revert also restores the creator's nonce.
+Lean and Rust agreed in all four cases. See
+`target/tv-m4-nested-create-focused.log`.
+
 The full Lean library built successfully. The serial transaction suite
 passed 36 tests and 43 subtests. The split, revert, halt and child-resume
 theorems report only `propext` and `Quot.sound`.
@@ -2233,7 +2242,7 @@ These transaction certificates use concrete caller and block fixtures. The EIP-1
 checker uses up to 512 steps per transaction, gas limits below 2^32 and up
 to 16 messages per block fixture. The outer signer, opcode schema, and the
 host fixture renderer are inputs. Other transaction envelopes, consensus
-header validation, and state and receipt roots are separate obligations.
+header checks and block commitments are described below.
 
 ### Amsterdam split-gas pair validation
 

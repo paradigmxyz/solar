@@ -1132,6 +1132,70 @@ class TransactionTests(unittest.TestCase):
             [(int(row[0]), int(row[1])) for row in result[4]], [(65536, 2)]
         )
 
+    def test_amsterdam_call_creation_refills_and_rolls_back(self):
+        # CREATE2 initcode stores and clears a word before depositing one byte.
+        initcode = bytes.fromhex("60015f555f5f555f5f5360015ff3")
+        create = (
+            push(int.from_bytes(initcode, "big"))
+            + bytes.fromhex("5f52")
+            + b"".join(map(push, [1, len(initcode), 32 - len(initcode), 0]))
+            + b"\xf5"
+        )
+        caller = call(0xF1, 65537, output=32) + bytes.fromhex("60205260405ff3")
+        cold = self.check_amsterdam_frame(
+            caller,
+            gas=160_000,
+            reservoir=200_000,
+            accounts=[account(65537, create + bytes.fromhex("5f5260205ff3"))],
+        )
+        warm = self.check_amsterdam_frame(
+            caller,
+            gas=160_000,
+            reservoir=200_000,
+            accounts=[account(65537, create + bytes.fromhex("5f5260205ff3"))],
+            warm=[65537],
+        )
+        self.assertEqual(cold[0], "success")
+        target = int.from_bytes(bytes(cold[1][:32]), "big")
+        self.assertNotEqual(target, 0)
+        self.assertEqual(cold[1][32:], [0] * 31 + [1])
+        self.assertEqual(warm[1], cold[1])
+        self.assertEqual(warm[2] - cold[2], 2900)
+        self.assertEqual(cold[-1][1:], [14_870, 185_130, 0])
+        self.assertEqual(warm[-1][1:], cold[-1][1:])
+        deployed = next(row for row in cold[4] if int(row[0]) == target)
+        self.assertEqual(deployed[3:5], [[0], []])
+
+        reverted = self.check_amsterdam_frame(
+            caller,
+            gas=160_000,
+            reservoir=200_000,
+            accounts=[account(65537, create + bytes.fromhex("5f5ffd"))],
+        )
+        self.assertEqual(reverted[:2], ["success", [0] * 64])
+        self.assertEqual(reverted[-1][1:], [200_000, 0, 0])
+        self.assertEqual(reverted[3], 0)
+        self.assertNotIn(target, [int(row[0]) for row in reverted[4]])
+        creator = next(row for row in reverted[4] if int(row[0]) == 65537)
+        self.assertEqual(creator[1], "1")
+
+        halted = self.check_amsterdam_frame(
+            caller,
+            gas=160_000,
+            reservoir=200_000,
+            accounts=[
+                account(
+                    65537,
+                    create.replace(initcode, initcode[:-1] + b"\xfe")
+                    + bytes.fromhex("5f5260205ff3"),
+                )
+            ],
+        )
+        self.assertEqual(halted[:2], ["success", [0] * 63 + [1]])
+        self.assertEqual(halted[-1][1:], [200_000, 0, 0])
+        self.assertEqual(halted[3], 0)
+        self.assertNotIn(target, [int(row[0]) for row in halted[4]])
+
     def test_amsterdam_transaction_prices_nested_value_transfer(self):
         request = json.loads((EXAMPLES / "amsterdam-dynamic-fee.json").read_text())
         recipient = 65540
