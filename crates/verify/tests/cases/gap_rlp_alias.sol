@@ -16,7 +16,7 @@ library RlpLike {
 
 contract RlpAlias {
     // outer.len reads the 1 written through inner.
-    // expect: aliases `outer` and `inner` is written
+    // expect: postcondition not satisfied
     /// @custom:ensures r == 5
     function bad_alias(uint256 v) external pure returns (uint256 r) {
         RlpLike.Item memory outer = RlpLike.Item(5, v);
@@ -25,7 +25,7 @@ contract RlpAlias {
         r = outer.len;
     }
 
-    // expect: aliases
+    // expect: may alias a caller object the callee writes
     /// @custom:ensures r == 5
     function bad_alias_library(uint256 v) external pure returns (uint256 r) {
         r = RlpLike.shrink(RlpLike.Item(5, v));

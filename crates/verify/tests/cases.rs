@@ -1931,6 +1931,11 @@ fn gap_rlp_alias() {
 }
 
 #[test]
+fn memory_must_alias() {
+    check("tests/cases/memory_must_alias.sol")
+}
+
+#[test]
 fn gap_asm_scratch() {
     check("tests/cases/gap_asm_scratch.sol")
 }

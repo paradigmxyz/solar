@@ -59,6 +59,8 @@ struct Pass<'p, 'a> {
     pos: usize,
     loops: Vec<usize>,
     modifier: bool,
+    /// Locals that are another name for a memory reference (see [`must_alias`]): keyed as it.
+    rename: FxHashMap<String, String>,
 }
 
 /// A struct, an array, or (in memory) bytes or a string.
@@ -78,6 +80,7 @@ pub(crate) fn check<'p, 'a>(
     c: &'p Contract<'a>,
     f: &'p Func<'a>,
     params_own: bool,
+    rename: FxHashMap<String, String>,
 ) -> R<FxHashSet<String>> {
     let mut user_names: FxHashSet<String> = c.funcs.iter().map(|f| f.name.clone()).collect();
     // State by its name (several variables of one name are one name here): the analysis keys
@@ -98,6 +101,7 @@ pub(crate) fn check<'p, 'a>(
         pos: 1,
         loops: vec![],
         modifier: false,
+        rename,
     };
     let mut bodies: Vec<(&'a ast::Block<'a>, bool)> = vec![];
     if let Some(b) = &f.item.body {
@@ -135,6 +139,8 @@ pub(crate) fn check<'p, 'a>(
     }
     for s in &stmts {
         match &s.kind {
+            // another name for its initializer's reference: not a new reference
+            StmtKind::DeclSingle(v) if p.rename.contains_key(&p.dkey(v)) => {}
             StmtKind::DeclSingle(v) => {
                 let fresh = v.initializer.as_deref().is_none_or(|i| p.fresh(i));
                 p.declare(v, !fresh);
@@ -190,7 +196,7 @@ impl<'p, 'a> Pass<'p, 'a> {
         let n = i.as_str();
         let Some(names) = &self.prog.names else { return n.to_string() };
         if let Some(k) = names.resolve(n, i.span) {
-            return k;
+            return self.rename.get(&k).cloned().unwrap_or(k);
         }
         let local = |k: &String| k != n && crate::hir::Names::display(k) == n;
         if self.unknown.is_none() && (self.mem.keys().any(local) || self.storage.iter().any(local))
@@ -203,7 +209,8 @@ impl<'p, 'a> Pass<'p, 'a> {
     /// `key` without recording a name the compiler did not resolve.
     fn key_ro(&self, i: &solar_parse::interface::Ident) -> String {
         let n = i.as_str();
-        self.prog.names.as_ref().and_then(|m| m.resolve(n, i.span)).unwrap_or_else(|| n.to_string())
+        let k = self.prog.names.as_ref().and_then(|m| m.resolve(n, i.span));
+        k.map(|k| self.rename.get(&k).cloned().unwrap_or(k)).unwrap_or_else(|| n.to_string())
     }
 
     /// The key of the variable `v` declares.
@@ -384,6 +391,8 @@ impl<'p, 'a> Pass<'p, 'a> {
                 }
             }
             StmtKind::Expr(e) => self.expr(e, true),
+            // `b = a` naming `a` again (see `must_alias`): `a` does not escape
+            StmtKind::DeclSingle(v) if self.rename.contains_key(&self.dkey(v)) => {}
             StmtKind::DeclSingle(v) => {
                 if let Some(i) = &v.initializer {
                     let copy = v.data_location == Some(ast::DataLocation::Storage);
@@ -610,4 +619,138 @@ impl<'p, 'a> Pass<'p, 'a> {
             _ => false,
         }
     }
+}
+
+/// Memory locals that are only another name for a memory reference of the same function:
+/// `T memory b = a;` with `a` a memory struct or array of type `T` (a parameter, return or
+/// local of `f`), where neither `a` nor `b` is ever assigned as a whole (no `a = ..`,
+/// `b = ..`, `delete a`, tuple targets, assembly) and `b` is used only as the base of a
+/// member or index access (`b.f`, `b[i]`, read or written; never as a value, a call
+/// receiver or argument). Both names then hold one pointer wherever `b` is in scope (`a` is
+/// in scope at `b`'s declaration, so its scope encloses `b`'s), so reading or writing
+/// `b.f` is reading or writing `a.f`: the executor runs `b` as `a` (see `Vc::resolve_at`)
+/// and the alias analyses key it as `a`. Returns the declaration key of each such `b` mapped
+/// to `a`'s. HIR mode only: by name, another variable of either name could be meant.
+pub(crate) fn must_alias<'p, 'a>(
+    prog: &'p Program<'a>,
+    c: &'p Contract<'a>,
+    f: &'p Func<'a>,
+) -> FxHashMap<String, String> {
+    let mut out = FxHashMap::default();
+    let Some(names) = &prog.names else { return out };
+    let Some(body) = &f.item.body else { return out };
+    let dkey = |v: &ast::VariableDefinition<'_>| {
+        v.name.map(|n| crate::hir::Names::key(n.as_str(), n.span))
+    };
+    let resolve = |i: &solar_parse::interface::Ident| names.resolve(i.as_str(), i.span);
+    // memory references of `f` by key, with their types
+    let mut mem: FxHashMap<String, Ty> = FxHashMap::default();
+    let note = |v: &'a ast::VariableDefinition<'a>, mem: &mut FxHashMap<String, Ty>| {
+        if v.data_location != Some(ast::DataLocation::Memory) {
+            return None;
+        }
+        let k = dkey(v)?;
+        let t = ty_of(prog, &c.lin, &v.ty);
+        if !is_ref(&t) {
+            return None;
+        }
+        mem.insert(k.clone(), t);
+        Some(k)
+    };
+    for v in f.item.header.parameters.iter().chain(f.item.header.returns().iter()) {
+        note(v, &mut mem);
+    }
+    let mut stmts: Vec<&'a Stmt<'a>> = vec![];
+    for s in body.stmts.iter() {
+        crate::walk::all_stmts(s, &mut |s| stmts.push(s));
+    }
+    let mut cands = vec![];
+    for s in &stmts {
+        match &s.kind {
+            // assembly may assign either name
+            StmtKind::Assembly(_) => return out,
+            StmtKind::DeclSingle(v) => {
+                if let Some(k) = note(v, &mut mem)
+                    && let Some(i) = v.initializer.as_deref()
+                    && let ExprKind::Ident(id) = &i.peel_parens().kind
+                {
+                    cands.push((k, *id));
+                }
+            }
+            _ => {}
+        }
+    }
+    // every expression of the body and of the modifier arguments (evaluated in its scope)
+    let mut exprs: Vec<&'a Expr<'a>> = vec![];
+    for s in &stmts {
+        crate::walk::stmt_exprs(s, &mut |e| crate::walk::sub_exprs(e, &mut |x| exprs.push(x)));
+    }
+    for m in f.item.header.modifiers.iter() {
+        for a in m.arguments.exprs() {
+            crate::walk::sub_exprs(a, &mut |x| exprs.push(x));
+        }
+    }
+    // uses of each name, uses as the base of an access, and names assigned as a whole
+    let mut uses: FxHashMap<String, usize> = FxHashMap::default();
+    let mut based: FxHashMap<String, usize> = FxHashMap::default();
+    let mut whole: FxHashSet<String> = FxHashSet::default();
+    let ident_key = |e: &'a Expr<'a>| match &e.peel_parens().kind {
+        ExprKind::Ident(i) => resolve(i),
+        _ => None,
+    };
+    let targets = |l: &'a Expr<'a>, whole: &mut FxHashSet<String>| {
+        let mut stack = vec![l];
+        while let Some(t) = stack.pop() {
+            match &t.peel_parens().kind {
+                ExprKind::Tuple(xs) => {
+                    stack.extend(xs.iter().filter_map(|x| x.as_ref().unspan().map(|x| &**x)))
+                }
+                ExprKind::Ident(_) => whole.extend(ident_key(t)),
+                _ => {}
+            }
+        }
+    };
+    for x in &exprs {
+        match &x.kind {
+            ExprKind::Ident(i) => {
+                if let Some(k) = resolve(i) {
+                    *uses.entry(k).or_default() += 1;
+                }
+            }
+            ExprKind::Member(b, _) | ExprKind::Index(b, _) => {
+                if let Some(k) = ident_key(b) {
+                    *based.entry(k).or_default() += 1;
+                }
+            }
+            ExprKind::Assign(l, ..) => targets(l, &mut whole),
+            ExprKind::Delete(y) => targets(y, &mut whole),
+            ExprKind::Unary(op, y) if op.kind.has_side_effects() => targets(y, &mut whole),
+            // `b.m(..)` passes `b` along
+            ExprKind::Call(callee, _) => {
+                let callee = match &callee.peel_parens().kind {
+                    ExprKind::CallOptions(c, _) => c,
+                    _ => callee,
+                };
+                if let ExprKind::Member(b, _) = &callee.peel_parens().kind {
+                    whole.extend(ident_key(b));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (k, id) in cands {
+        let Some(src) = resolve(&id) else { continue };
+        let ok = src != k
+            && mem.get(&src).is_some_and(|t| Some(t) == mem.get(&k))
+            && !whole.contains(&src)
+            && !whole.contains(&k)
+            && uses.get(&k).copied().unwrap_or(0) == based.get(&k).copied().unwrap_or(0);
+        if ok {
+            out.insert(k, src);
+        }
+    }
+    // a source that is itself renamed was used as a value (its initializer here): never
+    let renamed: Vec<String> = out.keys().cloned().collect();
+    out.retain(|_, s| !renamed.contains(s));
+    out
 }

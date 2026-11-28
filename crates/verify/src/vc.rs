@@ -260,6 +260,10 @@ pub(crate) struct Vc<'p, 'a> {
     /// Memory references of the running body that an assignment may have made share memory
     /// (see `memalias::check`).
     mem_shared: FxHashSet<String>,
+    /// Memory locals that are only another name for a memory reference (see
+    /// `memalias::must_alias`): each declaration's key, to the key of the reference it names,
+    /// which every identifier of the local resolves to (`resolve_at`).
+    mem_rename: FxHashMap<String, String>,
     /// values of the callee's names a pointer returned by a function was built from
     alias_env: FxHashMap<String, Env>,
     /// the location a just-inlined function's storage return points at
@@ -423,6 +427,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             cd_params: FxHashSet::default(),
             frame_names: FxHashSet::default(),
             mem_shared: FxHashSet::default(),
+            mem_rename: FxHashMap::default(),
             alias_env: Default::default(),
             ret_alias: None,
             ret_alias_out: None,
@@ -2187,9 +2192,14 @@ impl<'p, 'a> Vc<'p, 'a> {
         {
             return Err((f.item.header.span, why.clone()));
         }
-        if mi == 0 {
-            self.mem_alias_check(f)?;
-        }
+        let rename = if mi == 0 {
+            let rename = crate::memalias::must_alias(self.prog, self.c, f);
+            self.mem_rename.extend(rename.iter().map(|(k, v)| (k.clone(), v.clone())));
+            self.mem_alias_check(f, &rename)?;
+            rename
+        } else {
+            FxHashMap::default()
+        };
         let mods: Vec<&'a ast::Modifier<'a>> = f
             .item
             .header
@@ -2201,8 +2211,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             .collect();
         if mi == 0 {
             // Memory structs and arrays are values here: refuse writes through shared ones.
-            self.mem_shared =
-                crate::memalias::check(self.prog, self.c, f, self.depth == 0 && f.is_entry())?;
+            self.mem_shared = crate::memalias::check(
+                self.prog,
+                self.c,
+                f,
+                self.depth == 0 && f.is_entry(),
+                rename,
+            )?;
         }
         if mi < mods.len() {
             let m = mods[mi];
@@ -2596,13 +2611,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         if let Some(k) = self.shared_key(names, name, span) {
             return Some(k);
         }
-        names.resolve(name, span).or_else(|| {
+        let k = names.resolve(name, span).or_else(|| {
             if self.is_state(name) {
                 return None;
             }
             let d = names.exit_decl(span, name)?;
             Some(crate::hir::Names::key(name, d))
-        })
+        });
+        // a local that is another name for a memory reference is that reference
+        k.map(|k| self.mem_rename.get(&k).cloned().unwrap_or(k))
     }
 
     /// For a name several state variables of the running contract share (`Contract::shared`),
@@ -2974,6 +2991,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         match &s.kind {
+            // another name for a memory reference (see `memalias::must_alias`): binds nothing,
+            // its identifiers resolve to that reference
+            StmtKind::DeclSingle(v) if self.mem_rename.contains_key(&self.var_key(v)) => {}
             StmtKind::DeclSingle(v)
                 if v.data_location == Some(ast::DataLocation::Storage)
                     && v.initializer.as_ref().is_some_and(|i| {
@@ -6524,7 +6544,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// drift apart once either is written. Refuse a function that copies a memory reference into
     /// another name (`b = a`, `S memory s = xs[i]`, a call passing it that may return it) and
     /// then writes through either name.
-    fn mem_alias_check(&self, f: &'p Func<'a>) -> R<()> {
+    fn mem_alias_check(&self, f: &'p Func<'a>, rename: &FxHashMap<String, String>) -> R<()> {
         let Some(body) = &f.item.body else {
             return Ok(());
         };
@@ -6566,9 +6586,20 @@ impl<'p, 'a> Vc<'p, 'a> {
                 _ => vec![],
             }
         };
+        // Locals that name another reference again (`memalias::must_alias`) are no new
+        // reference; a write through one is a write through what it names, and the reverse.
+        let mut class: Vec<(String, String)> = vec![];
         let mut pairs: Vec<(String, String, Span)> = vec![];
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
+                if let StmtKind::DeclSingle(v) = &s.kind
+                    && let Some(n) = v.name
+                    && rename.contains_key(&self.var_key(v))
+                {
+                    let src = v.initializer.as_deref().map(walk::root).unwrap_or_default();
+                    class.extend(src.into_iter().map(|r| (n.as_str().to_string(), r)));
+                    return;
+                }
                 if let StmtKind::DeclSingle(v) = &s.kind
                     && let Some(n) = v.name
                     && mem.contains(n.as_str())
@@ -6597,7 +6628,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                 continue;
             }
             for n in [&a, &b] {
-                if self.name_written(body, n) {
+                let written = self.name_written(body, n)
+                    || class.iter().any(|(x, y)| {
+                        (x == n && self.name_written(body, y))
+                            || (y == n && self.name_written(body, x))
+                    });
+                if written {
                     return Err((
                         span,
                         format!(
@@ -6614,6 +6650,15 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// Passing it to a call counts too (the callee may write it), unless the call is
     /// the alias-creating one itself, which `mem_alias_check` already records.
     fn name_written(&self, body: &'a ast::Block<'a>, n: &str) -> bool {
+        // A local run as another name for `n`'s object (`memalias::must_alias`) writes it too;
+        // by name, so a local of another body may count as well.
+        let mut ns = vec![n.to_string()];
+        for (k, src) in &self.mem_rename {
+            if crate::hir::Names::name_of(src) == n {
+                ns.push(crate::hir::Names::name_of(k).to_string());
+            }
+        }
+        let is_n = |r: &String| ns.contains(r);
         let mut out = BTreeSet::new();
         let mut hit = false;
         for s in body.stmts.iter() {
@@ -6630,12 +6675,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ExprKind::Delete(y) => out.extend(walk::root(y)),
                         ExprKind::Call(callee, args) if self.user_call(callee) => {
                             for a in args.exprs() {
-                                if walk::root(a).iter().any(|r| r == n) {
+                                if walk::root(a).iter().any(is_n) {
                                     hit = true;
                                 }
                             }
                             if let ExprKind::Member(b, _) = &callee.peel_parens().kind
-                                && walk::root(b).iter().any(|r| r == n)
+                                && walk::root(b).iter().any(is_n)
                             {
                                 hit = true;
                             }
@@ -6645,7 +6690,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 });
             });
         }
-        hit || out.contains(n)
+        hit || out.iter().any(is_n)
     }
 
     /// Whether some library declares a function named `m`, which a bound call `x.m(..)` may

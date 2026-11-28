@@ -91,7 +91,7 @@ contract MemAlias {
         set(c ? xs : ys);
     }
 
-    // expect: aliased memory is not modelled
+    // expect: postcondition not satisfied
     /// @custom:ensures result == 0
     function bad_local_alias(uint256[] memory xs) public pure returns (uint256) {
         require(xs.length > 0);
