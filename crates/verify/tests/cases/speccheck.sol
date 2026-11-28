@@ -21,6 +21,12 @@ contract Pool is IPool {
         result = amount + (fee % 100);
     }
 
+    // Anyone may set the fee, so it is no constant of the deployed Pool (no inferred `fee == 0`):
+    // bad_quote is false under plain verification too, not only under --spec-check.
+    function setFee(uint256 f) external {
+        fee = f;
+    }
+
     function ok_half(uint256 amount) external pure returns (uint256 result) {
         result = amount / 2;
     }
