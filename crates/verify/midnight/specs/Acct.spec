@@ -149,3 +149,25 @@
 @custom:ghost acctSnapSVF = ACCT_VF(offer.market, id, seller)
 @custom:ghost acctSnapCFC = marketState[id].continuousFeeCredit
 
+
+# ---------------------------------------------------------------- position fee/loss mirrors
+== contract Midnight
+@custom:ghost mapping(bytes32 => mapping(address => uint256)) acctPF
+@custom:ghost mapping(bytes32 => mapping(address => uint256)) acctLLF
+@custom:ghost mapping(bytes32 => mapping(address => uint256)) acctLA
+@custom:invariant forall bytes32 i, address u :: position[i][u].pendingFee == acctPF[i][u]
+@custom:invariant forall bytes32 i, address u :: position[i][u].lastLossFactor == acctLLF[i][u]
+@custom:invariant forall bytes32 i, address u :: position[i][u].lastAccrual == acctLA[i][u]
+
+== statement Midnight._updatePosition /emit EventsLib.UpdatePosition/
+@custom:ghost acctPF[id][user] = position[id][user].pendingFee
+@custom:ghost acctLLF[id][user] = position[id][user].lastLossFactor
+@custom:ghost acctLA[id][user] = position[id][user].lastAccrual
+
+== statement Midnight.take /address buyerCallback = /
+@custom:ghost acctPF[id][buyer] = position[id][buyer].pendingFee
+@custom:ghost acctPF[id][seller] = position[id][seller].pendingFee
+
+== statement Midnight.withdraw /emit EventsLib.Withdraw/
+@custom:ghost acctPF[id][onBehalf] = position[id][onBehalf].pendingFee
+
