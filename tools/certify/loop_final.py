@@ -97,6 +97,7 @@ sys.path.insert(0, str(HERE))
 
 import export_ns
 import loop_cuts
+import module_axioms
 
 JOIN_MODULE = "Verify.LoopSource.Equiv.EraseLoopFinal"
 JOIN_LEMMA = f"{JOIN_MODULE}.final_of_generated"
@@ -2040,7 +2041,13 @@ def attach(
             rc, out, err = run(
                 [*loop_cuts.LAKE, "build", *mods], cwd=lean_dir, env=lake_env
             )
-            return None if rc == 0 else (out + err).strip()[-300:]
+            if rc != 0:
+                return (out + err).strip()[-300:]
+            # Every declaration of the generated modules built (and those they reach), used or not.
+            return module_axioms.guard(
+                run, loop_cuts.LAKE, lean_dir, lake_env, name,
+                [m for m in mods if m.split(".")[0] == name],
+            )
 
         # The exported spec through the bridge, with the pinned solar-verify; a refusal of the
         # bridge keeps True and is recorded, but a missing or foreign exporter or receipt refuses
