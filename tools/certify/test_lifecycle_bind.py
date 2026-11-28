@@ -317,7 +317,7 @@ class ComposedPinnedApi(unittest.TestCase):
         self.assertEqual(template, set(self.PINNED), sorted(template))
         self.assertEqual(
             (HERE / "solidity-lean.rev").read_text().strip(),
-            "94df2f5935f4b07fcd87e188fff7c8fb02916d60",
+            "f01c9062d08a7ac959a79a20767d32ca1f99b036",
         )
 
     def test_reachable_through_imports(self):
