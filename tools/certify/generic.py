@@ -1022,6 +1022,22 @@ def envelope(
     # still blocks them.
     creation_loops = set() if lifecycle else creation_only_loops(cdef, lin, inline_defs)
     ctor_loops = []
+    # Runtime loops of a closed trip count (tools/certify/loop_unroll.py): when every loop a runtime
+    # entry point may run is one, the generic route unrolls them (Generic.checkL over
+    # Loop.eraseLoopCall, solidity-lean Verify/Generic/Unroll.lean) and the loop route is not taken;
+    # the kernel decides every unrolled tree, so this only routes. Not on the lifecycle tier, and
+    # never for a loop in inlined library or free function code.
+    import loop_unroll
+
+    unroll = {} if lifecycle else loop_unroll.unrolled(lin)
+    unrolled = []
+    runtime_loop_ids = [
+        id(n)
+        for n in [*(m for c in lin for m in walk(c)), *(m for node in inline_defs for m in walk(node))]
+        if n.get("nodeType") in ("ForStatement", "WhileStatement", "DoWhileStatement")
+        and id(n) not in creation_loops
+    ]
+    unroll_all = bool(runtime_loop_ids) and all(i in unroll for i in runtime_loop_ids)
     runtime_nodes, runtime_unresolved = runtime_reach(cdef, lin, inline_defs)
     enums = {}
     for n in walk(ast):
@@ -1066,6 +1082,10 @@ def envelope(
                     "where": line_of(text, n),
                     "function": loop_why.get(id(n), ("", None))[0],
                 }
+            )
+        elif t in ("ForStatement", "WhileStatement", "DoWhileStatement") and unroll_all:
+            unrolled.append(
+                {"where": line_of(text, n), "function": unroll[id(n)][0], "iterations": unroll[id(n)][1]}
             )
         elif t in ("ForStatement", "WhileStatement", "DoWhileStatement"):
             fname, why = loop_why.get(id(n), ("", "a loop outside every function"))
@@ -1296,6 +1316,7 @@ def envelope(
         block("no functions", None, "the contract has no external functions")
     fns = Fns(fns)
     fns.ctor_loops = ctor_loops
+    fns.unrolled = unrolled
     if ctor_node is not None:
         # A constructor with static word parameters: the statement is for every argument list
         # (Verify/Generic/CtorWords.lean), on the compiled tier only, and the runtime bytes must
@@ -1727,6 +1748,9 @@ class Fns(list):
     ctor = None
     # The loops only creation runs (envelope: creation_only_loops), each {"where", "function"}.
     ctor_loops = ()
+    # The runtime loops of a closed trip count the generic route unrolls (envelope, loop_unroll.py),
+    # each {"where", "function", "iterations"}: the source check is Generic.checkL.
+    unrolled = ()
     runtime = None
 
 
@@ -1992,6 +2016,16 @@ def lowering_lean(name, contract, fns, events, core_lit, storage_lit, sym=False)
     fuel_def = CTOR_LOOP_FUEL if loops else "4096"
     ctor_shape = "Generic.ctorShapeOfL" if loops else "Generic.ctorShapeOf"
     runtime = getattr(fns, "runtime", None)
+    # Runtime loops of a closed trip count (envelope: loop_unroll.py) are unrolled by the source
+    # check: Generic.checkL (Verify/Generic/Unroll.lean), Generic.check's statement with the body
+    # erased by Loop.eraseLoopCall.
+    unroll = bool(getattr(fns, "unrolled", ()))
+    check_fn = "Generic.checkL" if unroll else "Generic.check"
+    if unroll and (sym or runtime is not None or ctor is not None):
+        raise Failed(
+            "unrolled loops: the unrolled source check is stated for the fixed caller, with no "
+            "constructor arguments, outside the runtime-only tier"
+        )
     shape_rhs = "(some (coreLit, true))"
     if runtime is not None:
         # The runtime tier: SolidCore's checked core only; no constructor is run or stated.
@@ -2186,9 +2220,10 @@ theorem checkValueSym_stage0 :
         if sym
         else ""
     )
+    unroll_import = "import Verify.Generic.Unroll\n" if unroll else ""
     return f"""import SolidCore.Refinement.Generic.Value
 import SolidCore.Refinement.Generic.Shape
-{ctor_import}{sym_import}{kidx_import}import SolidCore.Refinement.KernelCopies
+{ctor_import}{sym_import}{kidx_import}{unroll_import}import SolidCore.Refinement.KernelCopies
 import SolidCore.Refinement.KernelRfl
 import SolidCore.Refinement.KernelTable
 import {name}.Source
@@ -2239,7 +2274,7 @@ kernel_rfl shape_eq shape? {shape_rhs} using {using}
 set_option maxRecDepth 100000 in
 /-- The kernel's evaluation: the generic check accepts stage0 for every function. -/
 theorem check_stage0 :
-    Generic.check fuel mirFuel coreLit {X}.stage0 fns .all = true := by
+    {check_fn} fuel mirFuel coreLit {X}.stage0 fns .all = true := by
   decide +kernel
 
 set_option maxRecDepth 100000 in
@@ -2256,6 +2291,10 @@ end {ns}
 
 def probe_lean(name, contract, fns):
     X = export_ns.of_run(name, contract)
+    # Runtime loops of a closed trip count: the erasure is the unrolled one (Generic.eraseFnL).
+    erase_fn = "eraseFnL" if getattr(fns, "unrolled", ()) else "eraseFn"
+    # ... and its trees are compared as Generic.checkL compares them (Tree.agreeAC).
+    agree_fn = "agreeAC" if erase_fn == "eraseFnL" else "agree"
     """The probe (never part of a proof): SolidCore's evaluation of the checked contract's core and
     of its constructor's storage, printed for the generated module to state as literals, and per
     function whether SolidCore's erased tree and the symbolic run of the first lowered MIR exist
@@ -2263,13 +2302,13 @@ def probe_lean(name, contract, fns):
     checks = "\n".join(
         f'  IO.println ("PROBE fn {f["sig"]}: " ++ (match core.findFunctionBySelector? {f["sel"]} with\n'
         f'    | none => "no source function"\n'
-        f"    | some fn => match Generic.eraseFn (Generic.envOf core) fuel fn, "
+        f"    | some fn => match Generic.{erase_fn} (Generic.envOf core) fuel fn, "
         f"Generic.symTree {X}.stage0 {f['sel']} {len(f['params'])} mirFuel .all with\n"
         f'      | none, _ => "source tree undefined (erasure)" ++ (match Generic.widthsOfT fn.params fn.paramAbiCleanups with\n'
         f'        | none => ": a parameter is not a word"\n'
         f'        | some _ => if fn.returns.all Generic.wordBinding then "" else ": a result is not a word")\n'
         f'      | _, none => "MIR symbolic run undefined"\n'
-        f'      | some a, some b => if Generic.Tree.agree a b then "agree" else ("trees differ: source " ++ (reprStr a.canon).replace "\\n" " " ++ " MIR " ++ (reprStr b.canon).replace "\\n" " ")))'
+        f'      | some a, some b => if Generic.Tree.{agree_fn} a b then "agree" else ("trees differ: source " ++ (reprStr a.canon).replace "\\n" " " ++ " MIR " ++ (reprStr b.canon).replace "\\n" " ")))'
         for f in fns
     )
     # The same check for every caller (Generic.checkFnSym): the source erased with msg.sender a
@@ -2370,9 +2409,10 @@ def firstNormal : Generic.Br → Option Generic.SymState
   | .leaf _ => none
   | .ite _ t e => (firstNormal t).orElse fun _ => firstNormal e
 """
+    unroll_import = "import Verify.Generic.Unroll\n" if erase_fn == "eraseFnL" else ""
     return f"""import SolidCore.Refinement.Generic.Value
 import SolidCore.Refinement.Generic.StageFrom
-{ctor_import}import {name}.Source
+{ctor_import}{unroll_import}import {name}.Source
 import {name}.gen.{contract}.Stage0
 
 namespace Certified.{name}.Probe
@@ -4507,6 +4547,17 @@ def shape_json(
             "contract": contract,
         },
     }
+    if getattr(fns, "unrolled", ()):
+        # Runtime loops of a closed trip count, unrolled by the source check (Generic.checkL):
+        # shape_gen.py composes Shapes.compiledL, whose conclusion is Shapes.compiled's.
+        shape["generic"]["unroll"] = True
+        shape["spec_modules"].append("Verify.Generic.Unroll")
+        shape["excluded"].append(
+            "loops: every runtime loop runs a number of iterations its own words fix ("
+            + ", ".join(f"{u['function']} at {u['where']}: {u['iterations']}" for u in fns.unrolled)
+            + "); the source check unrolls each (Loop.eraseLoopCall) and the gas bound is the loop "
+            "checker's at the final EVM IR's fixed fuel; loops of any other count stay on the loop route"
+        )
     runtime = getattr(fns, "runtime", None)
     if runtime is not None:
         # The runtime tier (Verify/ShapeGenericRuntime.lean): SolidCore's dispatcher on the runtime
