@@ -19,6 +19,11 @@ theorem storeWord (memory : List Byte) (word : Word) (length : memory.length = 3
 theorem readWordBytes (word : Word) : readBytes (wordBytes word) 0 32 = wordBytes word := by
   simpa only [wordBytes_length] using readBytes_entire (wordBytes word)
 
+theorem loadWord (word : Word) : readWord (wordBytes word) 0 = word := by
+  unfold readWord
+  rw [readWordBytes, ← BitVec.flattenList_eq_flattenListFast]
+  exact flatten_wordBytes word
+
 theorem storeScratch (word : Word) :
     writeBytes (List.replicate 32 0#8) 0 (wordBytes word) = wordBytes word :=
   storeWord _ _ (by decide)

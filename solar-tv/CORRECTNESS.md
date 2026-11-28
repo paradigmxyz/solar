@@ -6225,6 +6225,43 @@ instructions, external calls, and Amsterdam. The proposal is bounded by 8,192
 physical steps and a 30 million gas probe per instruction. Creation is covered
 by the capture-neutrality check.
 
+### Symbolic memory backedge
+
+`check_symbolic_loops.py` captures the Cancun `-Onone` runtime and first
+lowered MIR of `MemoryLoop`. The proposed physical invariant at PC 8 has
+the loop counter on the stack and the accumulator in the active 32-byte
+scratch word. Lean checks the actual dispatcher, first store, loop guard,
+MLOAD and MSTORE, increment, backedge and RETURN. The MIR invariant names
+the matching live SSA values and scratch word after the header phi.
+
+The induction uses the number of iterations remaining. A taken guard
+proves the next counter cannot wrap, and accumulator additions use
+256-bit wrapping arithmetic. The theorem starts at PC zero and the first
+lowered MIR dispatcher. It quantifies over calldata, call value, the
+initial journal and available gas, with physical work fuel at least the
+number of checked instructions. It accounts for memory expansion on the
+first write, charges each later iteration, returns the same bytes as MIR
+when funded and restores the entry journal on exhaustion. A nonzero call
+value follows the checked revert path.
+
+The typed MIR export and pinned opcode catalog supply the definitions.
+The loop certificate checks the proposed counter and scratch placement
+for this layout. Pinned Rust replay matched six direct MIR runs and 18
+bytecode runs at one gas below, at, and seven gas above each threshold.
+The inputs include zero trips, distinct positive trip counts, wrapping
+accumulation and a truncated second calldata word. Replacing the
+accumulator ADD with SUB invalidates the backedge proposal and changes
+the Rust result for three iterations from 21 to 7. Capture preserves
+ABI, creation and runtime output.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_symbolic_loops.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-symbolic-memory-loop
+```
+
 ## Remaining obligations
 
 The empty-runtime branch of `lower-dispatch` now has a kernel-checked proof.

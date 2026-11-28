@@ -107,13 +107,15 @@ class Branch:
 @dataclass
 class Route:
     steps: list[Step]
-    end: Exit | Branch
+    end: Exit | Branch | Frame
 
 
-def trace(image, catalog, start, visited=frozenset()):
+def trace(image, catalog, start, visited=frozenset(), *, cuts=frozenset()):
     steps = []
     at = start
     while True:
+        if steps and at.pc in cuts:
+            return Route(steps, at)
         if at.pc in visited or at.pc >= len(image):
             raise Unsupported("symbolic ABI path has a cycle or leaves the image")
         visited = visited | {at.pc}
@@ -157,21 +159,32 @@ def trace(image, catalog, start, visited=frozenset()):
                 condition = stack.pop(0)
                 zero = Frame(next_pc, tuple(stack), stored)
                 nonzero = replace(zero, pc=target)
-                left = trace(image, catalog, zero, visited)
-                right = trace(image, catalog, nonzero, visited)
+                left = (
+                    Route([], zero)
+                    if zero.pc in cuts
+                    else trace(image, catalog, zero, visited, cuts=cuts)
+                )
+                right = (
+                    Route([], nonzero)
+                    if nonzero.pc in cuts
+                    else trace(image, catalog, nonzero, visited, cuts=cuts)
+                )
                 left.steps.insert(0, Step(at, zero, opcode, cost, schema, condition))
                 right.steps.insert(
                     0, Step(at, nonzero, opcode, cost, schema, condition, True)
                 )
                 return Route(steps, Branch(condition, left, right))
             next_pc = target
-        elif opcode == 0x52:
-            if constant(stack.pop(0)) != 0 or stored is not None:
-                raise Unsupported(
-                    "symbolic ABI store needs a fresh scratch word at zero"
-                )
-            stored = stack.pop(0)
-            cost += 3
+        elif opcode in (0x51, 0x52):
+            if constant(stack.pop(0)) != 0:
+                raise Unsupported("symbolic scratch access needs offset zero")
+            if opcode == 0x51:
+                if stored is None:
+                    raise Unsupported("symbolic scratch load needs an active word")
+                stack.insert(0, stored)
+            else:
+                cost += 3 if stored is None else 0
+                stored = stack.pop(0)
         elif opcode in (0xF3, 0xFD):
             offset, size = map(constant, stack[:2])
             if offset != 0 or size not in (0, 32) or size == 32 and stored is None:
@@ -190,7 +203,7 @@ def trace(image, catalog, start, visited=frozenset()):
         at = next_frame
 
 
-def step_proof(number, step):
+def step_proof(number, step, parameters=""):
     op = step.opcode
     schema = ", ".join(map(str, step.schema))
     facts = [
@@ -220,22 +233,26 @@ def step_proof(number, step):
         facts.append("destination")
     if step.condition:
         facts.append("branch")
-    if op == 0x52:
+    if op in (0x51, 0x52):
         facts += [
             "withMemory",
             "memoryCharge",
             "memoryCost",
             "requiredWords",
             "memoryWords",
+            "wordBytes_length",
+            "expandWord",
+            "loadWord",
             "show expand [] 0 32 = .ok (List.replicate 32 0#8) from rfl",
             "storeWord (List.replicate 32 0#8) _ (by decide)",
+            "storeWord (wordBytes _) _ (wordBytes_length _)",
         ]
     assumption = ""
     if step.condition:
         relation = "≠" if step.taken else "="
         assumption = f" (branch : {step.condition} {relation} 0#256)"
     return f"""theorem step{number}
-    (env : World.Environment) (journal : Journal){assumption} (gas : Nat) :
+    (env : World.Environment) (journal : Journal){parameters}{assumption} (gas : Nat) :
     instruction cfg journal {{({step.before.lean()}) with gas}} =
       if gas < {step.cost} then stepExhausted journal
       else .ok (.next journal {{({step.after.lean()}) with gas := gas-{step.cost}}}) := by
@@ -273,8 +290,11 @@ def leaves(path, stack=(), hypotheses=()):
         yield from leaves(path.end.nonzero, stack, (*hypotheses, (cond, True)))
 
 
-def costs(steps):
-    return "[" + ",".join(f"⟨{step.cost},{step.cost}⟩" for step in steps) + ",⟨0,0⟩]"
+def costs(steps, *, terminal=True):
+    debits = [f"⟨{step.cost},{step.cost}⟩" for step in steps]
+    if terminal:
+        debits.append("⟨0,0⟩")
+    return "[" + ",".join(debits) + "]"
 
 
 def fees(path, steps=()):

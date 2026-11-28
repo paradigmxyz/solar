@@ -98,8 +98,14 @@ def reduceRunStep (expression : Expr) (onError onNext onFinished onUnknown : Nam
   let leading := expression.getAppArgs.extract 0 prefixCount
   let args := expression.getAppArgs.extract prefixCount expression.getAppArgs.size
   unless args.size == 4 do return .continue
-  let some fuel ← getNatValue? args[0]! | return .continue
-  if fuel = 0 then return .done {expr := ← whnf expression}
+  let fuel := args[0]!
+  let literal ← getNatValue? fuel
+  if literal == some 0 then return .done {expr := ← whnf expression}
+  -- A loop certificate supplies a finite prefix above an opaque work budget.
+  let remaining := match literal with
+    | some n => some (toExpr (n - 1))
+    | none => if fuel.isAppOfArity ``Nat.succ 1 then some fuel.appArg! else none
+  let some remaining := remaining | return .continue
   let machine ← whnf args[3]!
   unless machine.isAppOfArity ``Machine.mk 3 do return .continue
   let cursor ← whnf machine.getAppArgs[0]!
@@ -108,7 +114,7 @@ def reduceRunStep (expression : Expr) (onError onNext onFinished onUnknown : Nam
   unless (← getNatValue? (← withTransparency .default (whnf position[0]!))).isSome do return .continue
   unless (← getNatValue? (← withTransparency .default (whnf position[1]!))).isSome do return .continue
   unless (← getNatValue? (← withTransparency .default (whnf position[2]!))).isSome do return .continue
-  let parameters := leading ++ #[toExpr (fuel - 1),args[1]!,args[2]!,args[3]!]
+  let parameters := leading ++ #[remaining,args[1]!,args[2]!,args[3]!]
   -- The contextual proof tactics expose one transition and simplify its
   -- surroundings first. Late shaping uses a separate eager stepper with
   -- locally opaque memory operations and matching range lemmas.
@@ -117,7 +123,7 @@ def reduceRunStep (expression : Expr) (onError onNext onFinished onUnknown : Nam
     return .done {expr := (← inferType equation).appArg!, proof? := some equation}
   -- Meta applications do not insert the transition's default hash argument.
   -- Use the same fully applied transition as the direct interpreter's run.
-  let step ← mkAppM ``transition #[toExpr (fuel - 1),args[1]!,args[2]!,args[3]!,mkConst ``Keccak.hash]
+  let step ← mkAppM ``transition #[remaining,args[1]!,args[2]!,args[3]!,mkConst ``Keccak.hash]
   -- A known constructor needs only definitional equality. This avoids unfolding
   -- instruction/type matches under the transition's unapplied continuations.
   let head ← withTransparency .default (whnf step)
