@@ -282,12 +282,14 @@ def memory_cost(extent):
     return 3 * words + words * words // 512
 
 
-def compile_fixture(solar, directory, source=SOURCE):
+def compile_fixture(
+    solar, directory, source=SOURCE, *, optimization="none", contract_name=None
+):
     args = [
         solar,
         source,
         "-j1",
-        "-Onone",
+        f"-O{optimization}",
         f"--evm-version={FORK}",
         "--emit=abi,bin,bin-runtime",
     ]
@@ -303,7 +305,11 @@ def compile_fixture(solar, directory, source=SOURCE):
         )
     )
     entry_proof.require(plain == traced, "capture changed ABI or bytecode")
-    (contract,) = plain["contracts"].values()
+    (contract,) = (
+        artifact
+        for name, artifact in plain["contracts"].items()
+        if contract_name is None or name.rsplit(":", 1)[-1] == contract_name
+    )
     return contract, plain["version"]
 
 

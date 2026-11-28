@@ -2180,6 +2180,28 @@ They are not certified by this check. Shared declarations, function interfaces
 and table order must still agree; numeric function-pointer dispatchers remain
 unsupported.
 
+### Generated ABI-to-bytecode certificates
+
+For a concrete ABI input, generate a Lean theorem from the first lowered MIR
+dispatcher through the emitted Cancun runtime. The theorem covers every
+starting gas balance. The driver derives physical stack, memory and jump cuts
+from the emitted bytes, checks them in Lean, and independently replays the MIR
+and raw bytecode in Rust.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --project solar-tv python \
+  solar-tv/tools/check_backend_entry.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --source solar-tv/examples/solidity/abi-bytecode/Entry.sol \
+  --contract Entry --optimization gas --calldata 0x \
+  --output target/tv-backend-entry
+```
+
+Repeat `--calldata` to certify additional inputs, including valid and rejected
+calls. The output directory contains the captures, generated Lean modules and
+replay report. [Proof scope](CORRECTNESS.md#generated-abi-to-bytecode-certificates)
+
 ### Fresh heap-floor reservations
 
 `lower-alloc` may replace an initial FMP read with `heap_floor`. Those are not

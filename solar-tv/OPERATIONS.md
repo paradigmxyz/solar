@@ -251,6 +251,16 @@ for admitted forks, limits, observables and gas policies.
 
 ## Remaining work
 
+The generated ABI-to-bytecode certificate joins checked physical execution
+segments at complete stack and memory states. For each supplied ABI input,
+the kernel compares direct first-lowered MIR and emitted bytes through success,
+revert and out-of-gas at every starting gas balance. Concrete spill loads and
+jump destinations appear in the certificate, including jumps taken with
+values recovered from memory. The admitted bytecode fragment has
+gas-independent funded steps. General symbolic placement correspondence and
+metered calls remain open.
+[Generated ABI-to-bytecode proof](CORRECTNESS.md#generated-abi-to-bytecode-certificates)
+
 Acyclic multi-block EVM regions now follow changed successors and shared tails
 through terminal outcomes, with symbolic live-in stacks and memory. Internal
 labels and stack layouts need not correspond. Pure cyclic regions with equal

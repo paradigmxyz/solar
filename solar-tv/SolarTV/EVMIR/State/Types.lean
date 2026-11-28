@@ -24,6 +24,7 @@ structure Frame where
   memory : List Byte := []
   returnData : List Byte := []
   gas : Nat
+  deriving DecidableEq
 
 inductive Stop where
   | success | reverted | exception | outOfGas

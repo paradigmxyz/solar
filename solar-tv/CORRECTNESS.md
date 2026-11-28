@@ -6164,6 +6164,67 @@ and the theorems' axiom reports. Their respective SHA-256 fingerprints are
 `f3600dc27b802c55268447355c8971229090f6adaebe8010120752b59dcdd8bf` and
 `489e9a7e58819f0df5b06ecc7b5fc310573374d17f460c34a8b7134e065ab09a`.
 
+### Generated ABI-to-bytecode certificates
+
+`check_backend_entry.py` builds a certificate for a supplied ABI input from a
+fresh compiler capture. It starts the direct MIR interpreter at the first
+lowered dispatcher and the bytecode interpreter at PC zero with an empty
+physical frame. Execution determines the outcomes, calldata reads, helper PCs,
+jump targets, and spill slots. The driver checks that enabling capture preserves
+the ABI and both creation and runtime bytecode.
+
+The physical execution proposes short instruction segments with complete
+boundary frames. The kernel checks each segment against the emitted bytes and
+joins them at equal stacks, byte memory, PCs, returndata, and journals. The
+generated cuts expose actual jump destinations, stack words, memory extents and
+the words read or written at concrete addresses. The MIR entry starts with
+empty memory or the standard free-memory pointer value of 128 at address 64
+in a 96-byte memory image. The latter requires the bytecode to establish the
+same bootstrap shape with an aligned physical floor at least 128. This admits
+a higher physical floor for backend-private reservation. The checker declines
+other initializations.
+
+The kernel checks equality with the actual MIR result on the funded path.
+`BackendEntry.compose` then proves agreement for every starting execution-gas
+balance and arbitrary extra physical work fuel. It includes exact remaining
+gas, the published bytes, and the journal. OOG below the certified boundary
+restores the input journal and produces empty data. The theorem obtains gas
+charges from the bytecode model and uses the MIR interpreter for the outcome,
+bytes and journal. Runtime compilation, the typed MIR exporter, and the opcode
+catalog still supply the inputs. The kernel checks the proposed boundaries,
+cuts and charges independently of the program that proposed them.
+
+The pinned Cancun run used compiler `0.8.36+commit.f1707e10.solar.0.3.0-dev`
+and its pinned Rust replay binary. Each case has a kernel certificate, a
+direct Rust MIR replay, and raw runtime replays one gas below, at, and 17 gas
+above the required budget. The exact gas thresholds are as follows.
+
+| Emitted contract | ABI inputs | Required frame gas |
+| --- | --- | --- |
+| `Entry` | Empty calldata, short calldata, noncanonical bool, false, true, true with trailing data | 53, 89, 89, 111, 125, 125 |
+| `WideJoin` | Both branches, with first word 0 or 9 and remaining words 1 through 16 | 1,087, 1,075 |
+| `HeapJoin` | Both flags with payload 101 | 449, 453 |
+| `RecursiveSpill` | Depths 0, 1, 2 with remaining words 1 through 16 | 1,265, 1,579, 1,893 |
+
+The `WideJoin` certificates recover the word 454 at spill address 1344
+and the jump to PC 454, with the resumed stack still carrying the helper's
+word. `HeapJoin` checks both physical heap paths with the 128 bootstrap.
+`RecursiveSpill` checks the 1856 physical floor and increasingly long
+executions through the recursive helper, up to 546 instructions at depth 2.
+Rust PC probes check distinct pre-states and first-visit transitions where
+both sides of the cut can be replayed. The run confirms 444 such transitions
+and all 39 gas-boundary replay results. The regression changes the funded
+`Entry` exit from `RETURN` to `REVERT`. The generated checker rejects the
+mismatch, and separate Lean and Rust runs confirm the changed status.
+
+This certificate quantifies gas for each supplied calldata and initial journal.
+Symbolic matching of arbitrary MIR live values with physical stack slots, heap
+objects and recursive continuations remains a separate obligation. The
+physical path checker declines gas-sensitive actions, account and storage
+instructions, external calls, and Amsterdam. The proposal is bounded by 8,192
+physical steps and a 30 million gas probe per instruction. Creation is covered
+by the capture-neutrality check.
+
 ## Remaining obligations
 
 The empty-runtime branch of `lower-dispatch` now has a kernel-checked proof.
@@ -6721,7 +6782,7 @@ token revert and a false result.
 | Whole-function MIR interfaces | Automatic typed products/slices, void/multiple results, acyclic calls and recursive direct-call graphs with checked logical bodies | ABI entry, physical frame and allocation correspondence, recursion that needs different logical actions and broader defined memory domains. |
 | EVM entry stacks and indirect transfers | Fixed or symbolic entry stacks, checked physical-entry bounds, stack-carried jump and conditional targets, and compiler-bound table proofs with entry coverage for resolved jumps | Entry coverage through unresolved computed jumps, independent certification of block placement, and broader physical stack, gas and state correspondence. |
 | Importer correctness | Certificates for acyclic EVM regions and acyclic typed scalar MIR | Extend independently checked imports to calls, memory, state, ABI entries and symbolic checked powers; audit the remaining Rust and opcode boundaries. |
-| Physical code and resource correspondence | Explicit layout assumptions and selected priced execution | Backend layout certificates, complete caller work pricing and gas-sensitive transfers; observable code locations and resource failures must agree. |
+| Physical code and resource correspondence | Generated ABI-to-bytecode certificates for supplied inputs, with all-budget gas results and exact physical cuts. | Symbolic MIR-to-physical placement, general caller work pricing and gas-sensitive transfers. |
 | Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam account, storage and nested call/creation execution with split gas, refunds and EIP-1559 fee and block settlement. | Other envelopes, extended stack opcodes, general two-resource pass validation, and consensus block validation and roots. |
 | Practical evaluation and review | Pinned three-contract sampling plus regression pairs | Wider published corpus, stronger pass coverage, independently reproduced results and external soundness review. |
 
