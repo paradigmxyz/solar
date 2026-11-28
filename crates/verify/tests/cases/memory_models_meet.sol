@@ -1,5 +1,5 @@
 pragma solidity ^0.8.20;
-// Where lane 281's models meet: a memory local that copies a reference (memalias::must_alias)
+// Where the memory models meet: a memory local that copies a reference (memalias::must_alias)
 // with array lengths in struct fields (vc/structlen.rs) and with bytes (vc/bytes.rs). A bytes
 // local that copies a reference is not renamed, so a write through it stays refused.
 contract LanesMeet {
