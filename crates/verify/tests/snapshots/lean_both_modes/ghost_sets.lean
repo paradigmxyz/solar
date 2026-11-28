@@ -12,7 +12,7 @@ open SolidCore.Spec
 /-- What the specs were exported from and are about. -/
 def manifest : Manifest :=
   { source := "tests/snapshots/lean_both_modes/ghost_sets.sol",
-    sourceSha256 := "d45e18b65b06421587d1da70c3358ae1fa732cbfe9226b58d703e84376278f8a",
+    sourceSha256 := "79b2d48313067cee7dfa33eacec0ab144d3b3101492f5d7d89358730b8efe967",
     compiler := "",
     options := [],
     bytecodeSha256 := "" }
@@ -179,6 +179,15 @@ def G : Bundle where
       requires := [],
       ensures := [
         (.bin .eq (.load (.slot 0) (.lit 0) 32 (.uint 256)) (.old (.load (.slot 0) (.lit 0) 32 (.uint 256))))],
+      succeedsIf := [] },
+    { name := "G.iface_call",
+      selector := 0xdb8f718e,
+      params := [.address],
+      rets := [],
+      payable := false,
+      requires := [],
+      ensures := [
+        (.bin .eq (.load (.slot 0) (.lit 0) 32 (.uint 256)) (.old (.load (.slot 0) (.lit 0) 32 (.uint 256))))],
       succeedsIf := [] }] }
 
 /-- Every spec function call resolves and nests within the fuel. -/
@@ -210,7 +219,8 @@ def G_ghostRefused : List (String × String) := [
     ("G.indirect(uint256)", "`indirect` calls `outer`, which calls `inner`, which updates a ghost variable"),
     ("G.calls_out(address)", "`calls_out` makes an external call (which may re-enter code that updates ghost variables)"),
     ("G.halts(address,bool)", "`halts` may self-destruct (a successful halt that skips later ghost updates)"),
-    ("G.helper_rhs(uint256)", "a ghost update calls spec function `dbl`")]
+    ("G.helper_rhs(uint256)", "a ghost update calls spec function `dbl`"),
+    ("G.iface_call(address)", "`iface_call` makes an external call (which may re-enter code that updates ghost variables)")]
 
 /-- Trusted-base items these specs' proofs rely on beyond the verdict
 (`SolidCore.Spec.Assumptions`). -/
