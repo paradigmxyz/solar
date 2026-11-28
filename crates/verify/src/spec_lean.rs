@@ -1601,6 +1601,17 @@ impl<'p, 'a> Cx<'p, 'a> {
                 }
                 callees.extend(r.callees);
             }
+            // The arguments the hierarchy gives base constructors (`is B(..)`), evaluated before
+            // any constructor body runs.
+            for (b, args) in &self.c.base_args {
+                for e in args.exprs() {
+                    let r = reach.scan_expr(self.p, self.c, e);
+                    if let Some(why) = r.other {
+                        return Err((sp, format!("an argument to base `{b}`'s constructor {why}")));
+                    }
+                    callees.extend(r.callees);
+                }
+            }
             for v in self.c.state.iter().filter_map(|v| v.init) {
                 let r = reach.scan_expr(self.p, self.c, v);
                 if let Some(why) = r.other {
@@ -1837,6 +1848,12 @@ impl GhostReach {
         for (n, m) in &c.modifiers {
             add(n, Self::scan_with(p, c, m.body.iter().flat_map(|b| b.stmts.iter()).collect()));
         }
+        // Base constructors run only in the deployment, but a ghost one of them updates makes the
+        // constructor's transition one to state: no name calls them.
+        for (b, item) in &c.base_ctors {
+            let s = Self::scan_with(p, c, item.body.iter().flat_map(|b| b.stmts.iter()).collect());
+            add(&format!("{b}.constructor"), s);
+        }
         let any_writer = nodes.values().any(|s| s.writes);
         let mut why: FxHashMap<String, String> = FxHashMap::default();
         for (n, s) in &nodes {
@@ -2005,13 +2022,29 @@ fn call_kind(p: &Program<'_>, c: &Contract<'_>, callee: &Expr<'_>) -> CallKind {
             if matches!(m, "call" | "delegatecall" | "staticcall" | "transfer" | "send") {
                 return CallKind::External;
             }
-            // `x.f(..)` of a library function `using for` attaches runs that function.
-            if p.contracts.iter().any(|l| {
-                l.kind == ast::ContractKind::Library && l.funcs.iter().any(|f| f.name == m)
-            }) {
-                return CallKind::Internal(m.to_string());
+            // `x.f(..)`: the function the compiler resolves it to, where it has the answer. A
+            // library function (attached by `using for`) runs here; a function of a contract or an
+            // interface is an external call; a call it resolves to no function is a builtin's
+            // (`push`, `pop`) or unknown.
+            if let Some(names) = &p.names {
+                let lib = |item: Span| {
+                    p.contracts.iter().any(|l| {
+                        l.kind == ast::ContractKind::Library
+                            && l.funcs.iter().any(|f| f.span == item)
+                    })
+                };
+                return match names.callee(callee.span) {
+                    Some(r) if lib(r.item) => CallKind::Internal(m.to_string()),
+                    Some(_) => CallKind::External,
+                    None if matches!(m, "push" | "pop") => CallKind::Builtin,
+                    None => CallKind::Unknown,
+                };
             }
-            if matches!(m, "push" | "pop") {
+            // Without the compiler's names the receiver's type is unknown: only `push` and `pop`
+            // of a state array are builtins, and any other call may be an external one.
+            let state_array = matches!(&base.peel_parens().kind, ExprKind::Ident(b)
+                if c.state.iter().any(|s| s.name == b.as_str() && matches!(s.ty, Ty::Arr(..))));
+            if matches!(m, "push" | "pop") && state_array {
                 return CallKind::Builtin;
             }
             CallKind::External
