@@ -2012,3 +2012,8 @@ fn self_calls() {
     let f = "SelfCallCtor.constructor";
     assert_eq!(got.get(f), Some(&"failed"), "{f}\n{}\n{}", run.stdout, run.stderr);
 }
+
+#[test]
+fn ctor_fixed() {
+    check("tests/cases/ctor_fixed.sol")
+}
