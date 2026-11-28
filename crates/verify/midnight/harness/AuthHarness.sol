@@ -2,12 +2,18 @@
 pragma solidity 0.8.34;
 
 import "../src/Midnight.sol";
+import {MulDivLemmas} from "./MulDivLemmas.sol";
 
 /// Wrappers that let specs state properties of Midnight's public view functions and of
 /// _updatePosition. A contract (ensures) on Midnight's own functions would replace their bodies
 /// at every internal call, so the properties are ensures and asserts of these wrappers instead.
 /// AuthHarness inherits Midnight's invariants and ghosts, so it is verified as Midnight plus these
-/// functions.
+/// functions. Midnight.spec's invariants on credit, pending fees and loss factors rest on the
+/// mulDiv lemmas below (each proved in MulDivLemmas.sol), so they are proved here; src/Midnight.sol
+/// alone has the opaque mulDiv contracts only.
+/// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownZeroA MulDivLemmas.axiomMathMulDivUpZeroA MulDivLemmas.axiomMathMulDivDownZeroB MulDivLemmas.axiomMathMulDivUpZeroB
+/// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpArgumentLesserThanDenominatorB
+/// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownIdentity MulDivLemmas.axiomMathMulDivUpResidualBound
 contract AuthHarness is Midnight {
     /// NotCreatedMarket.updatePositionViewIsZeroIfMarketNotCreated
     /// @custom:ensures marketState[id].tickSpacing == 0 ==> c == 0 && p == 0 && f == 0
