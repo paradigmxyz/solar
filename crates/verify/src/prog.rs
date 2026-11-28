@@ -201,6 +201,9 @@ pub(crate) struct Program<'a> {
     pub struct_invs: FxHashMap<String, Vec<Spec<'a>>>,
     /// constants with a literal integer value (to size fixed arrays)
     pub const_sizes: FxHashMap<String, u64>,
+    /// With the compiler's names: the value of each fixed array size expression, by its span,
+    /// folded with its constants resolved to their declarations (see `fold_size`).
+    pub sizes_at: FxHashMap<Span, u64>,
     pub errors: Vec<(Span, String)>,
     /// Ghost code that is not erasable (see `crate::ghost`): a program with any is not verified.
     pub ghost_errors: Vec<crate::ghost::Violation>,
@@ -553,6 +556,10 @@ struct Builder<'s, 'a> {
     /// through another constant: sizes are keyed by bare name, so neither sizes an array.
     const_conflicts: FxHashSet<String>,
     const_derived: FxHashSet<String>,
+    /// Every constant's initializer, by its name's span.
+    const_inits: FxHashMap<Span, &'a ast::Expr<'a>>,
+    /// See `Program::sizes_at`.
+    sizes_at: FxHashMap<Span, u64>,
     /// Fixed array sizes that no constant resolves.
     unknown_sizes: Vec<Span>,
     decl_stmts: FxHashSet<Span>,
@@ -636,7 +643,9 @@ impl<'s, 'a> Builder<'s, 'a> {
             },
             TypeKind::Mapping(m) => Ty::Map(Box::new(self.ty(&m.key)), Box::new(self.ty(&m.value))),
             TypeKind::Array(a) => {
-                let size = a.size.as_deref().and_then(|e| array_size(&self.const_sizes, e));
+                let size = a.size.as_deref().and_then(|e| {
+                    self.sizes_at.get(&e.span).copied().or_else(|| array_size(&self.const_sizes, e))
+                });
                 // A fixed array whose size is not known would read as a dynamic one.
                 if let Some(e) = a.size.as_deref()
                     && size.is_none()
@@ -1038,6 +1047,8 @@ pub(crate) fn build<'s, 'a>(
     units: &[&'a SourceUnit<'a>],
     names: Option<&'s crate::hir::Names>,
 ) -> Program<'a> {
+    // Array sizes resolve through the compiler's names also where types are keyed by name.
+    let size_names = names;
     let mut b = Builder {
         sess,
         arena,
@@ -1068,6 +1079,8 @@ pub(crate) fn build<'s, 'a>(
         scope: vec![],
         const_conflicts: FxHashSet::default(),
         const_derived: FxHashSet::default(),
+        const_inits: FxHashMap::default(),
+        sizes_at: FxHashMap::default(),
         unknown_sizes: vec![],
         decl_stmts: Default::default(),
         contract_names: vec![],
@@ -1157,6 +1170,11 @@ pub(crate) fn build<'s, 'a>(
                 b.struct_docs.push((st.name.as_str().to_string(), &it.docs));
             }
             ItemKind::Variable(v) => {
+                if let (Some(n), Some(init), Some(ast::VarMut::Constant)) =
+                    (v.name, v.initializer.as_deref(), v.mutability)
+                {
+                    b.const_inits.insert(n.span, init);
+                }
                 if let (Some(n), Some(init)) = (v.name, v.initializer.as_deref())
                     && let Some(k) = array_size(&b.const_sizes, init)
                 {
@@ -1357,6 +1375,29 @@ pub(crate) fn build<'s, 'a>(
     }
     // Every fixed-array size in the files, including those in function bodies and expressions,
     // which `vc::ty_of` would otherwise read as dynamic arrays.
+    // With the compiler's names, every size expression folds with its constants resolved to
+    // their declarations: a constant two contracts declare with different values is no longer
+    // ambiguous, and an expression of constants has its value.
+    if let Some(names) = size_names {
+        let mut at = FxHashMap::default();
+        for u in units {
+            crate::walk::all_types(u, &mut |site| {
+                let size = match site {
+                    crate::walk::TypeSite::Type(t) => match &t.kind {
+                        ast::TypeKind::Array(a) => a.size.as_deref(),
+                        _ => None,
+                    },
+                    crate::walk::TypeSite::Size(e) => Some(e),
+                };
+                if let Some(e) = size
+                    && let Some(k) = fold_size(names, &b.const_inits, e, 0)
+                {
+                    at.insert(e.span, k);
+                }
+            });
+        }
+        b.sizes_at = at;
+    }
     for u in units {
         crate::walk::all_types(u, &mut |site| {
             let size = match site {
@@ -1367,6 +1408,7 @@ pub(crate) fn build<'s, 'a>(
                 crate::walk::TypeSite::Size(e) => Some(e),
             };
             if let Some(e) = size
+                && !b.sizes_at.contains_key(&e.span)
                 && array_size(&b.const_sizes, e).is_none()
             {
                 b.unknown_sizes.push(e.span);
@@ -2064,6 +2106,7 @@ pub(crate) fn build<'s, 'a>(
         struct_invs,
         decl_stmts: b.decl_stmts.clone(),
         const_sizes: b.const_sizes.clone(),
+        sizes_at: std::mem::take(&mut b.sizes_at),
         errors: b.errors,
         ghost_errors: vec![],
         refused: refused
@@ -2180,6 +2223,53 @@ fn natspec_mentions(sess: &Session, units: &[&SourceUnit<'_>], n: &str) -> bool 
         }
     }
     false
+}
+
+/// The value of the fixed array size expression `e`, as the compiler's names resolve its
+/// constants (`inits`: each constant's initializer by its name's span): a number literal, a
+/// constant, or `+ - * / % ** << >>` of them, folded exactly (`/` only when it divides, as
+/// Solidity accepts no fractional length). None for anything else, or past u64.
+fn fold_size<'a>(
+    names: &crate::hir::Names,
+    inits: &FxHashMap<Span, &'a ast::Expr<'a>>,
+    e: &'a ast::Expr<'a>,
+    depth: usize,
+) -> Option<u64> {
+    use solar_parse::ast::{BinOpKind as B, ExprKind, LitKind};
+    if depth > 32 {
+        return None;
+    }
+    match &e.kind {
+        ExprKind::Lit(l, None) => match &l.kind {
+            LitKind::Number(n) => u64::try_from(*n).ok(),
+            _ => None,
+        },
+        ExprKind::Tuple(xs) if xs.len() == 1 => match &xs[0] {
+            solar_parse::interface::SpannedOption::Some(x) => fold_size(names, inits, x, depth),
+            _ => None,
+        },
+        ExprKind::Ident(_) => {
+            let d = names.decl_of(e.span)?;
+            fold_size(names, inits, inits.get(&d)?, depth + 1)
+        }
+        ExprKind::Binary(l, op, r) => {
+            let (a, b) = (fold_size(names, inits, l, depth)?, fold_size(names, inits, r, depth)?);
+            match op.kind {
+                B::Add => a.checked_add(b),
+                B::Sub => a.checked_sub(b),
+                B::Mul => a.checked_mul(b),
+                B::Div if b != 0 && a % b == 0 => Some(a / b),
+                B::Rem if b != 0 => Some(a % b),
+                B::Pow => a.checked_pow(u32::try_from(b).ok()?),
+                B::Shl => {
+                    a.checked_mul(1u64.checked_shl(u32::try_from(b).ok()?)?).filter(|_| b < 64)
+                }
+                B::Shr => Some(if b >= 64 { 0 } else { a >> b }),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn array_size(consts: &FxHashMap<String, u64>, e: &ast::Expr<'_>) -> Option<u64> {

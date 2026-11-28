@@ -713,6 +713,16 @@ impl<'gcx> Visit<'gcx> for Uses<'gcx> {
                             self.type_refs.insert(expr.span, d);
                         }
                     }
+                    // An expression the type checker does not check as one, such as a fixed
+                    // array's size: its name resolution, when that is one variable.
+                    None => {
+                        if let hir::ExprKind::Ident(&[hir::Res::Item(hir::ItemId::Variable(v))]) =
+                            expr.kind
+                            && let Some(n) = self.gcx.hir.variable(v).name
+                        {
+                            self.uses.insert(expr.span, n.span);
+                        }
+                    }
                     _ => {}
                 }
             }

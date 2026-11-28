@@ -572,29 +572,39 @@ fn struct_names() {
     }
 }
 
+/// A fixed array sized by a constant two contracts declare with different values: with the
+/// compiler's names it is the constant the size names (Target's), so the constructor's claim of
+/// its length verifies; in name mode the file is refused before any query.
 #[test]
 fn const_unsized() {
-    // Refused before any query, so this needs no z3.
-    let run = run_verifier(&["--json", "tests/cases/const_unsized.sol"]);
+    let file = "tests/cases/const_unsized.sol";
+    let (got, stderr) = name_mode(file);
     let want = "fixed array size is not a known constant";
+    assert!(stderr.contains(want), "missing `{want}`\n{stderr}");
+    assert!(!got.values().any(|s| s == "verified"), "{got:?}");
+    if z3_missing() {
+        return;
+    }
+    let run = run_verifier(&["--json", "--timeout", TIMEOUT, file]);
+    let ok = r#""fn":"Target.constructor","status":"verified""#;
     assert!(
-        run.stderr.contains(want),
-        "missing `{want}`
+        run.stdout.contains(ok),
+        "{}
 {}",
+        run.stdout,
         run.stderr
     );
-    assert!(!run.stdout.contains("\"verified\""), "{}", run.stdout);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
 }
 
+/// The same for a local array, and a size that is an expression of constants.
 #[test]
 fn const_unsized_local() {
-    // Refused before any query, so this needs no z3.
-    let run = run_verifier(&["--json", "tests/cases/const_unsized_local.sol"]);
+    let file = "tests/cases/const_unsized_local.sol";
+    let (got, stderr) = name_mode(file);
     let want = "fixed array size is not a known constant";
-    assert!(run.stderr.contains(want), "missing `{want}`\n{}", run.stderr);
-    assert!(!run.stdout.contains("\"verified\""), "{}", run.stdout);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(stderr.contains(want), "missing `{want}`\n{stderr}");
+    assert!(!got.values().any(|s| s == "verified"), "{got:?}");
+    check(file);
 }
 
 /// Two alike declarations of `Item` are two types: the invariant one states is not the other's.
