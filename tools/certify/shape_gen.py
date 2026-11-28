@@ -663,7 +663,7 @@ def main():
                 continue
             if value:
                 cases.append(
-                    f"    · exact {S}.holdsFn_genericValid hd hchk hval (fun _ => rfl)\n"
+                    f"    · exact {S}.holdsFn_genericValid{L_} hd hchk hval (fun _ => rfl)\n"
                     f"        (by first | exact Or.inl rfl | exact Or.inr (by simp [{S}.valueGuarded, {S}.valueZero, {B}]))\n"
                     f"        (fn := {SC}.fn_{fid}) (by rfl) (by decide) {holds}"
                 )
@@ -956,6 +956,11 @@ theorem nonvacuous :
         *(["Verify.Generic.CtorLoop"] if ctor is not None and ctor.get("loops") else []),
         *(["Verify.ShapeGenericRuntime"] if runtime else []),
         *(["Verify.Generic.Unroll"] if g.get("unroll") is True else []),
+        *(
+            ["Verify.Generic.UnrollSpec"]
+            if g.get("unroll") is True and g.get("spec_connect")
+            else []
+        ),
         "SolidCore.Refinement.Solar.AssembleCheckFast",
         g["lowering"],
         f"{a.name}.Proofs.Stages",
