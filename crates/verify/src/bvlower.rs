@@ -685,6 +685,45 @@ impl Emitter<'_> {
         (is_power_of_two(&modulus) && bits < self.width as u64).then_some(bits)
     }
 
+    /// The low `bits` bits of the Int `term` as a BV-`bits` term. Those of a sum, difference
+    /// or product depend only on its operands' low bits (in two's complement too), so a wrapped
+    /// fixed-width `+`, `-` or `*` is computed at its own width rather than at W.
+    fn low_bits(&self, term: &Sexp, bits: u64, scope: &Scope) -> Lowering<String> {
+        if let Some(value) = numeral(term) {
+            let modulus = pow2(bits);
+            let value = ((value % &modulus) + &modulus) % &modulus;
+            return Ok(format!("(_ bv{value} {bits})"));
+        }
+        if let Some((operator, arguments)) = application(term) {
+            let low = |t: &Sexp| self.low_bits(t, bits, scope);
+            match operator {
+                Operator::Add | Operator::Mul | Operator::Sub if !arguments.is_empty() => {
+                    if operator == Operator::Sub && arguments.len() == 1 {
+                        return Ok(format!("(bvneg {})", low(&arguments[0])?));
+                    }
+                    let op = match operator {
+                        Operator::Add => "bvadd",
+                        Operator::Mul => "bvmul",
+                        _ => "bvsub",
+                    };
+                    let mut result = low(&arguments[0])?;
+                    for a in &arguments[1..] {
+                        result = format!("({op} {result} {})", low(a)?);
+                    }
+                    return Ok(result);
+                }
+                // `u mod 2^j` with j >= bits keeps the low bits of u
+                Operator::Mod
+                    if self.low_bits_modulus(&arguments[1]).is_some_and(|j| j >= bits) =>
+                {
+                    return low(&arguments[0]);
+                }
+                _ => {}
+            }
+        }
+        Ok(format!("((_ extract {} 0) {})", bits - 1, self.emit(term, scope)?))
+    }
+
     fn emit(&self, term: &Sexp, scope: &Scope) -> Lowering<String> {
         let width = self.width;
         if let Some(value) = numeral(term) {
@@ -757,10 +796,9 @@ impl Emitter<'_> {
                 match self.low_bits_modulus(&arguments[1]).unwrap() {
                     0 => zero,
                     bits => format!(
-                        "((_ zero_extend {}) ((_ extract {} 0) {}))",
+                        "((_ zero_extend {}) {})",
                         width as u64 - bits,
-                        bits - 1,
-                        emit(&arguments[0])?
+                        self.low_bits(&arguments[0], bits, scope)?
                     ),
                 }
             }
@@ -968,6 +1006,21 @@ mod tests {
         assert_eq!(dropped, 0);
         assert_eq!(width, 11);
         assert!(lowered.contains("(_ BitVec 11)") && lowered.contains("bvadd"), "{lowered}");
+    }
+
+    #[test]
+    fn wrapped_product_at_its_own_width() {
+        // a uint8 product wrapped as unchecked code wraps it: computed at 8 bits, not at W
+        let query = "(declare-const |x| Int)\n(assert (and (<= 0 |x|) (<= |x| 255)))\n\
+                     (declare-const |y| Int)\n(assert (and (<= 0 |y|) (<= |y| 255)))\n\
+                     (assert (not (= (mod (* |x| |y|) 256) (mod (* |y| |x|) 256))))\n(check-sat)\n";
+        let (lowered, dropped, width) = lower(query).unwrap();
+        assert_eq!(dropped, 0);
+        assert!(width > 8);
+        assert!(
+            lowered.contains("(bvmul ((_ extract 7 0) |x|) ((_ extract 7 0) |y|))"),
+            "{lowered}"
+        );
     }
 
     #[test]
