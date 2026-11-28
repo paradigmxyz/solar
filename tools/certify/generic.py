@@ -5589,7 +5589,7 @@ def loop_promotion_problem(record, reasons, src, ast, a):
         return "a part's selector is not a hex word"
     if len(stated) != len(lf["parts"]):
         return "two parts state the same selector"
-    # A public state variable's getter is an entry point a loop-free part may state (lane 264, E3):
+    # A public state variable's getter is an entry point a loop-free part may state:
     # by its solc selector and its name, never by name alone.
     getters = public_getters(ast, contract)
     entry = {**fns, **{s: g for s, g in getters.items() if s not in fns}}

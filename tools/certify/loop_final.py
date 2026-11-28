@@ -3036,7 +3036,7 @@ theorem part_{f} {binders} :
 # storage covering what that creation leaves, with a valid call meeting a function spec's
 # precondition. spec_connect.py --loops --ctor-args proves the spec part over the constructor's
 # storage (NAME.LoopSpecArgs: Verify/Spec/TreeLoopArgs.lean, TreeArgs.lean); NAME.SpecArgs.Proof
-# rewrites the creation's storage into it (DeployedParts.storeOf_eq_storageOf, lane 264).
+# rewrites the creation's storage into it (DeployedParts.storeOf_eq_storageOf).
 
 
 def spec_args_step(*, run, solar, src, ast, contract, name, lean_dir, lake_env, build, verify,
