@@ -39,3 +39,20 @@ contract Old {
         v = 1;
     }
 }
+
+// A spec function only the constructor's ensures calls is the constructor's, not the bundle's.
+contract Helped {
+    uint256 v;
+
+    function twice(uint256 a) public pure returns (uint256) {
+        return 2 * a;
+    }
+
+    /// @custom:ensures v == twice(a)
+    constructor(uint256 a) {
+        v = 2 * a;
+    }
+
+    /// @custom:ensures v == old(v)
+    function keep() external {}
+}
