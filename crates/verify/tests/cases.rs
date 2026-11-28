@@ -1001,3 +1001,8 @@ fn recursion() {
 fn reveal_range() {
     check("tests/cases/reveal_range.sol")
 }
+
+#[test]
+fn create_quiet() {
+    check("tests/cases/create_quiet.sol")
+}

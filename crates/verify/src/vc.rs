@@ -117,6 +117,8 @@ pub(crate) struct Vc<'p, 'a> {
     lock_modset: std::cell::Cell<bool>,
     /// Calls `loop_targets` found writing a memory reference argument: (callee, argument root).
     mem_call_writes: std::cell::RefCell<Vec<(String, String)>>,
+    /// The (function, parameter) pairs `mem_param_written` is deciding, to stop at cycles.
+    mem_written_stack: std::cell::RefCell<FxHashSet<String>>,
     pub split_wins: usize,
     ranges: FxHashMap<String, crate::interval::Interval>,
     defs: FxHashMap<String, String>,
@@ -129,6 +131,11 @@ pub(crate) struct Vc<'p, 'a> {
     cur_fn: Option<(String, String)>,
     /// The functions whose bodies are being inlined, innermost last: (contract, name).
     unfolding: Vec<(String, String)>,
+    /// Houdini's per-candidate answers (refuted or not) by guard and term, for the function
+    /// being verified.
+    houdini_memo: FxHashMap<String, bool>,
+    /// Where the function being verified starts in the solver transcript.
+    fn_transcript_at: usize,
     rets: Vec<String>,
     aliases: FxHashMap<String, &'a Expr<'a>>,
     storage_param_out: Vec<Val>,
@@ -183,6 +190,10 @@ pub(crate) struct Vc<'p, 'a> {
     failed_goals: Vec<(String, String)>,
     /// `type(C).creationCode` values of this VC: the term and `C`.
     creation_code: FxHashMap<String, String>,
+    /// Bytes terms that are `abi.encodePacked(P, ..)` with `P` a constant initcode prefix
+    /// that runs straight to a halt without calling out (`quiet_initcode`): creating a
+    /// contract from them runs no outside code.
+    quiet_initcode: FxHashSet<String>,
     /// Addresses this VC created with the code of a contract of the program (`new C`, or
     /// `create2` of `type(C).creationCode`), whose constructors run no outside code: each holds
     /// C's code or, where creation failed, none. Forgotten at any call that may run outside code.
@@ -259,6 +270,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             try_call: None,
             lock_modset: std::cell::Cell::new(false),
             mem_call_writes: Default::default(),
+            mem_written_stack: Default::default(),
             ranges: Default::default(),
             defs: Default::default(),
             warnings: vec![],
@@ -266,6 +278,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             zero_checked: FxHashSet::default(),
             cur_fn: None,
             unfolding: vec![],
+            houdini_memo: FxHashMap::default(),
+            fn_transcript_at: 0,
             rets: vec![],
             aliases: Default::default(),
             storage_param_out: vec![],
@@ -292,6 +306,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             cur_func: None,
             failed_goals: vec![],
             creation_code: FxHashMap::default(),
+            quiet_initcode: FxHashSet::default(),
             known_code: vec![],
         }
     }
@@ -328,6 +343,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.keccak_in.clear();
         self.raw_enums.clear();
         self.creation_code.clear();
+        self.quiet_initcode.clear();
         self.known_code.clear();
     }
 
@@ -362,13 +378,14 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         let mut out = false;
+        let quiet = self.quiet_initcode_locals(c, &stmts);
         for s in stmts {
             walk::all_stmts(s, &mut |s| {
                 match &s.kind {
                     StmtKind::Assembly(a) => {
                         let mut w = BTreeSet::new();
                         let mut all = false;
-                        yul::asm_effects(&a.block, &mut w, &mut all, false);
+                        yul::asm_effects(&a.block, &mut w, &mut all, false, &quiet);
                         out |= all;
                     }
                     StmtKind::Try(_) => out = true,
@@ -1524,6 +1541,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.warnings.clear();
         self.zero_checked.clear();
         self.cur_fn = Some((f.contract.clone(), f.name.clone()));
+        self.houdini_memo.clear();
+        self.fn_transcript_at = self.smt.transcript_len();
         self.cur_key = Some(broadcast::key(f));
         self.broadcast_on.clear();
         self.checks = 0;
@@ -1830,8 +1849,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.check_raw_enum(n, f.item.header.span)?;
         }
         if self.guard == "false" || {
+            // satisfiable as a rule, which a solver may not show under quantified assumptions:
+            // a bounded query of z3 alone, whose unknown means no warning
             self.smt.role = Some(Role::Advisory);
-            matches!(self.smt.check(&self.guard.clone(), "false", &[]), Res::Unsat)
+            let ms = self.smt.timeout_ms().min(10_000);
+            matches!(self.smt.check_quick(&self.guard.clone(), "false", ms), Res::Unsat)
         } {
             self.warnings.push("no execution of this function can return normally (contradictory requires/invariants, or it always reverts); its postconditions hold vacuously".into());
         }
@@ -2347,7 +2369,13 @@ impl<'p, 'a> Vc<'p, 'a> {
         walk::all_stmts(body, &mut |s| {
             walk::stmt_exprs(s, &mut |e| visit(e, &mut out, &mut all_state));
             if let StmtKind::Assembly(a) = &s.kind {
-                yul::asm_effects(&a.block, &mut out, &mut all_state, self.lock_modset.get());
+                yul::asm_effects(
+                    &a.block,
+                    &mut out,
+                    &mut all_state,
+                    self.lock_modset.get(),
+                    &FxHashSet::default(),
+                );
                 if out.contains("__raw") {
                     out.extend(self.slot_taken.iter().cloned());
                 }
@@ -2777,6 +2805,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 stmts.extend(b.stmts.iter());
             }
         }
+        let quiet = match self.prog.contract(&f.contract) {
+            Some(owner) => self.quiet_initcode_locals(owner, &stmts),
+            None => FxHashSet::default(),
+        };
         for s in &stmts {
             walk::all_stmts(s, &mut |s| {
                 walk::stmt_exprs(s, &mut |e| {
@@ -2787,7 +2819,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     walk::sub_exprs(g.expr, &mut |x| self.effects(x, &mut out, &mut all, seen));
                 }
                 if let StmtKind::Assembly(a) = &s.kind {
-                    yul::asm_effects(&a.block, &mut out, &mut all, self.lock_modset.get());
+                    yul::asm_effects(&a.block, &mut out, &mut all, self.lock_modset.get(), &quiet);
                     if out.contains("__raw") {
                         out.extend(self.slot_taken.iter().cloned());
                     }
@@ -2838,6 +2870,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     // memory bytes written in place: another name may share them, and their
                     // contents (not tracked) become unknown
                     self.creation_code.clear();
+                    self.quiet_initcode.clear();
                     let t = self.decl("bytes", &Ty::Opaque);
                     return self.assign(base, Self::val(Ty::Opaque, t));
                 }
@@ -3018,6 +3051,97 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.env = saved_env;
         let ty = sv.ty.clone();
         Some(v.map(|v| Var { ty, ..v }))
+    }
+
+    /// The bytes of a constant bytes expression: a string or hex literal, or a constant
+    /// initialized with one (`P`, `L.P`, a file-level constant).
+    fn const_bytes(&self, e: &'a Expr<'a>, depth: usize) -> Option<Vec<u8>> {
+        self.const_bytes_in(self.c, e, depth)
+    }
+
+    fn const_bytes_in(
+        &self,
+        owner: &Contract<'a>,
+        e: &'a Expr<'a>,
+        depth: usize,
+    ) -> Option<Vec<u8>> {
+        if depth > 8 {
+            return None;
+        }
+        let lookup = |c: &Contract<'a>, n: &str| {
+            c.state.iter().find(|s| s.constant && s.name == n).and_then(|s| s.init)
+        };
+        let init = match &e.peel_parens().kind {
+            ExprKind::Lit(l, _) => {
+                return match &l.kind {
+                    LitKind::Str(_, b, _) => Some(b.as_byte_str().to_vec()),
+                    _ => None,
+                };
+            }
+            ExprKind::Ident(i) if !self.env.contains_key(i.as_str()) => {
+                let n = i.as_str();
+                lookup(owner, n).or_else(|| self.prog.contract(FREE).and_then(|c| lookup(c, n)))?
+            }
+            ExprKind::Member(b, m) => match &b.peel_parens().kind {
+                ExprKind::Ident(c) if !self.env.contains_key(c.as_str()) => {
+                    lookup(self.prog.contract(c.as_str())?, m.as_str())?
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.const_bytes_in(owner, init, depth + 1)
+    }
+
+    /// The memory bytes locals of these statements that hold quiet initcode
+    /// (`bytes memory p = abi.encodePacked(P, ..)`, `P` passing `quiet_initcode`) and are
+    /// never assigned again: an assembly `create` of `p` runs no outside code.
+    fn quiet_initcode_locals(
+        &self,
+        owner: &Contract<'a>,
+        stmts: &[&'a Stmt<'a>],
+    ) -> FxHashSet<String> {
+        let mut quiet = FxHashSet::default();
+        let mut assigned: FxHashMap<String, usize> = FxHashMap::default();
+        for s in stmts {
+            walk::all_stmts(s, &mut |s| {
+                if let StmtKind::DeclSingle(v) = &s.kind
+                    && let Some(n) = v.name
+                    && let Some(i) = v.initializer.as_deref()
+                    && let ExprKind::Call(callee, args) = &i.peel_parens().kind
+                    && let ExprKind::Member(b, m) = &callee.peel_parens().kind
+                    && matches!(&b.peel_parens().kind, ExprKind::Ident(a) if a.as_str() == "abi")
+                    && m.as_str() == "encodePacked"
+                    && args
+                        .exprs()
+                        .next()
+                        .and_then(|a| self.const_bytes_in(owner, a, 0))
+                        .is_some_and(|p| quiet_initcode(&p))
+                {
+                    quiet.insert(n.as_str().to_string());
+                }
+                walk::stmt_exprs(s, &mut |e| {
+                    walk::sub_exprs(e, &mut |x| match &x.kind {
+                        ExprKind::Assign(l, _, _) | ExprKind::Delete(l) => {
+                            for r in walk::root(l) {
+                                *assigned.entry(r).or_default() += 1;
+                            }
+                        }
+                        _ => {}
+                    })
+                });
+                if let StmtKind::Assembly(a) = &s.kind {
+                    let mut w = BTreeSet::new();
+                    let mut all = false;
+                    yul::asm_effects(&a.block, &mut w, &mut all, false, &FxHashSet::default());
+                    for r in w {
+                        *assigned.entry(r).or_default() += 1;
+                    }
+                }
+            });
+        }
+        quiet.retain(|n| !assigned.contains_key(n));
+        quiet
     }
 
     /// A contract (or library, interface) named `n`.
@@ -4219,6 +4343,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                             return Ok(out);
                         }
                         let t = self.decl("abi", &Ty::Opaque);
+                        if m == "encodePacked"
+                            && argv
+                                .first()
+                                .and_then(|a| self.const_bytes(a, 0))
+                                .is_some_and(|p| quiet_initcode(&p))
+                        {
+                            self.quiet_initcode.insert(t.clone());
+                        }
                         return Ok(vec![Self::val(Ty::Opaque, t)]);
                     }
                     if let Some(fields) =
@@ -4863,6 +4995,81 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// conservative: a write rooted at `n`, passing it on to a call, any assembly, or copying the
     /// reference into another variable (which may then write it) all count.
     fn mem_param_written(&self, f: &'p Func<'a>, n: &str) -> bool {
+        // a cycle of calls passing the reference on: assume it written
+        let key = format!("{}.{}.{n}", f.contract, f.name);
+        if !self.mem_written_stack.borrow_mut().insert(key.clone()) {
+            return true;
+        }
+        let r = self.mem_param_written_inner(f, n);
+        self.mem_written_stack.borrow_mut().remove(&key);
+        r
+    }
+
+    /// Whether a call through `callee` with `nargs` arguments may return a memory reference
+    /// one of its arguments shares: an internal or library function (or one a pointer may hold)
+    /// that returns a reference type, or a struct constructor. An external call, a type
+    /// conversion and a builtin return none.
+    fn may_return_ref(&self, callee: &'a Expr<'a>, nargs: usize) -> bool {
+        let refty = |f: &Func<'_>| {
+            f.rets.iter().any(|(_, t)| matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque))
+        };
+        let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
+        match &callee.peel_parens().kind {
+            ExprKind::Ident(i) => {
+                let n = i.as_str();
+                if self.prog.struct_fields(n).is_some() {
+                    return true;
+                }
+                let named: Vec<&Func<'a>> = self
+                    .c
+                    .funcs
+                    .iter()
+                    .chain(free)
+                    .filter(|f| f.name == n && f.params.len() == nargs)
+                    .collect();
+                if named.is_empty() {
+                    // a builtin or conversion returns no reference; else a pointer
+                    return !self.names_no_pointer(n);
+                }
+                named.into_iter().any(refty)
+            }
+            ExprKind::Member(base, m) => {
+                let m = m.as_str();
+                if let ExprKind::Ident(b) = &base.peel_parens().kind {
+                    let b = b.as_str();
+                    if b == "abi" {
+                        return false;
+                    }
+                    if b == "super" {
+                        return self
+                            .c
+                            .funcs
+                            .iter()
+                            .chain(self.c.overridden.iter())
+                            .any(|f| f.name == m && refty(f));
+                    }
+                    if let Some(lib) =
+                        self.prog.contract(b).filter(|c| c.kind == ast::ContractKind::Library)
+                    {
+                        return lib
+                            .funcs
+                            .iter()
+                            .any(|f| f.name == m && f.params.len() == nargs && refty(f));
+                    }
+                }
+                let using = self.prog.using_fns(m, nargs);
+                if !using.is_empty() {
+                    return using.into_iter().any(|(_, f)| refty(f));
+                }
+                // `T(addr).f(..)`, `addr.call(..)` and the like: external, ABI-copied
+                false
+            }
+            ExprKind::New(_) | ExprKind::Type(_) => false,
+            _ => true,
+        }
+    }
+
+    fn mem_param_written_inner(&self, f: &'p Func<'a>, n: &str) -> bool {
         let Some(body) = &f.item.body else {
             // an interface's function runs only as an external call, which copies its arguments
             return !self
@@ -4897,15 +5104,21 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| {
+                        // what a callee writes through the parameter `n` is passed as lands in
+                        // `out` (`call_effects`)
                         self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
                         match &x.kind {
                             ExprKind::Call(callee, args) => {
-                                if args.exprs().any(is_n) {
-                                    hit = true;
-                                }
+                                let mut passed = args.exprs().any(is_n);
                                 if let ExprKind::Member(b, _) = &callee.peel_parens().kind
                                     && is_n(b)
                                 {
+                                    passed = true;
+                                }
+                                // passed on to a call that may hand the reference back (a
+                                // struct constructor, a callee returning a reference, a call
+                                // through a pointer); an external call copies its arguments
+                                if passed && self.may_return_ref(callee, args.len()) {
                                     hit = true;
                                 }
                             }
@@ -6366,3 +6579,38 @@ fn bv_view(
 
 /// Modifier lists with the parameter bindings they run under.
 type ModifierSources<'a> = Vec<(&'a [ast::Modifier<'a>], Vec<(String, Ty, Val)>)>;
+
+/// Whether EVM code whose first bytes are `code` (initcode, followed by data), run from its
+/// start, goes straight to a halt (STOP, RETURN, REVERT, INVALID) within those bytes through
+/// stack, arithmetic, environment-reading, memory and code-copying operations only: no jump,
+/// call, creation, log, storage write or self-destruct, so the creation runs no other code and
+/// writes nothing outside the new account. SSTORE2's prefix (`600b380380600b5f395ff3`:
+/// CODECOPY the data, RETURN it) is one.
+pub(crate) fn quiet_initcode(code: &[u8]) -> bool {
+    let mut pc = 0;
+    while pc < code.len() {
+        let op = code[pc];
+        match op {
+            0x00 | 0xf3 | 0xfd | 0xfe => return true,
+            // PUSH1..PUSH32: the immediate must lie within the prefix
+            0x60..=0x7f => {
+                pc += 1 + (op - 0x5f) as usize;
+                continue;
+            }
+            0x01..=0x0b
+            | 0x10..=0x1e
+            | 0x20
+            | 0x30..=0x3a
+            | 0x3d
+            | 0x40..=0x4a
+            | 0x50..=0x53
+            | 0x58..=0x5a
+            | 0x5e
+            | 0x5f
+            | 0x80..=0x9f => {}
+            _ => return false,
+        }
+        pc += 1;
+    }
+    false
+}
