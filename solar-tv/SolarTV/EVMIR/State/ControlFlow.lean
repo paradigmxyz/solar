@@ -35,6 +35,12 @@ def pureInputs : EVM.Op → Nat
 private def pureMotion : EVM.Op → StackMotion
   | .add => .binary Evm.add
   | .sub => .binary Evm.sub
+  | .mul => .binary Evm.mul
+  | .and => .binary Evm.and
+  | .or => .binary Evm.or
+  | .xor => .binary Evm.xor
+  | .shl => .binary Evm.shl
+  | .shr => .binary Evm.shr
   | op => .replace (pureInputs op) 1
 
 private theorem pure_motion (opcode : Nat) (op : EVM.Op) (ctx : EVM.Context)
@@ -82,12 +88,34 @@ def ControlEffect (frame after : Frame) (opcode inputs : Nat)
   else
     stopsControl opcode = false ∧ after.pc = frame.pc + 1
 
+def keepsSpillWords (opcode : Nat) : Bool :=
+  (1 ≤ opcode && opcode ≤ 0x1e) || (0x5f ≤ opcode && opcode ≤ 0x9f) ||
+    [0x30,0x33,0x34,0x35,0x36,0x50,0x56,0x57,0x58,0x5b].contains opcode
+
+/-- The bytecode operations that can transport known word slots. An
+unclassified operation gives no guarantee about their contents. -/
+def SpillEffect (frame after : Frame) (signal : Step) (opcode inputs : Nat) : Prop :=
+  let values := frame.stack.take inputs
+  let offset := (values[0]?.getD 0).toNat
+  if opcode = 0x51 then
+    (∃ world, signal = .next world after) ∧
+      Execution.expand frame.memory offset 32 = .ok after.memory ∧
+      after.stack = Execution.readWord after.memory offset :: frame.stack.drop inputs
+  else if opcode = 0x52 then
+    (∃ world, signal = .next world after) ∧ ∃ grown,
+      Execution.expand frame.memory offset 32 = .ok grown ∧
+        after.memory = Execution.writeBytes grown offset (Execution.wordBytes (values[1]?.getD 0))
+  else if keepsSpillWords opcode then
+    (∃ world, signal = .next world after) ∧ after.memory = frame.memory
+  else True
+
 def InstructionEffect (cfg : Config) (frame after : Frame) (signal : Step)
     (opcode : Nat) (immediate : Nat → Word) (jump : Word → Bool) : Prop :=
   ControlEffect frame after opcode (available cfg opcode).inputs immediate jump ∧
     (∀ stack, signal.resumedStack stack →
       (stackMotion cfg frame.pc opcode immediate).realizes frame.stack stack) ∧
-    after.code = frame.code ∧ after.gas ≤ frame.gas
+    after.code = frame.code ∧ after.gas ≤ frame.gas ∧
+    SpillEffect frame after signal opcode (available cfg opcode).inputs
 
 private def ResumesWith (action : Action) (property : Step → Frame → Prop) : Prop :=
   ∀ signal after, action = .ok signal → signal.continuation = some after → property signal after
@@ -115,7 +143,7 @@ private theorem resumesWith_exhausted (world : Journal) (property : Step → Fra
 
 private theorem resumesWith_memory (world : Journal) (frame : Frame)
     (charge offset count : Nat) (continuation : Frame → Action) (property : Step → Frame → Prop)
-    (holds : ∀ memory, ResumesWith
+    (holds : ∀ memory, Execution.expand frame.memory offset count = .ok memory → ResumesWith
       (continuation {frame with
         memory := memory
         gas := frame.gas - (charge + memoryCharge frame.memory offset count)}) property) :
@@ -123,9 +151,9 @@ private theorem resumesWith_memory (world : Journal) (frame : Frame)
   simp only [withMemory]
   split
   · exact resumesWith_exhausted _ _
-  · cases expand frame.memory offset count with
+  · cases expanded : expand frame.memory offset count with
     | error => simp [ResumesWith, Bind.bind, Except.bind]
-    | ok memory => exact holds memory
+    | ok memory => exact holds memory expanded
 
 private theorem resumesWith_ok (signal : Step) (property : Step → Frame → Prop)
     (holds : ∀ frame, signal.continuation = some frame → property signal frame) :
@@ -193,7 +221,9 @@ theorem instruction_control (cfg : Config) (world : Journal) (frame : Frame)
         cases follows
         have notZero : byte.toNat ≠ 0x5f := by omega
         simp [InstructionEffect, ControlEffect, pushedWord, pushWidth, stackMotion,
-          StackMotion.realizes, Step.resumedStack, notZero, pushRange]
+          StackMotion.realizes, Step.resumedStack, notZero, pushRange, SpillEffect,
+          keepsSpillWords, show byte.toNat ≠ 0x51 by omega, show byte.toNat ≠ 0x52 by omega,
+          show 0x5f ≤ byte.toNat ∧ byte.toNat ≤ 0x9f by omega]
     rw [ite_eq_right pushRange]
     by_cases stackRange : 0x80 ≤ byte.toNat ∧ byte.toNat ≤ 0x9f
     · rw [ite_eq_left stackRange]
@@ -210,7 +240,9 @@ theorem instruction_control (cfg : Config) (world : Journal) (frame : Frame)
           simp [stopsControl]
           omega
         simp [InstructionEffect, ControlEffect, pushedWord, h₁, h₂, h₃, pushRange, stackRange,
-          stackMotion, pure, Step.resumedStack]
+          stackMotion, pure, Step.resumedStack, SpillEffect, keepsSpillWords,
+          show byte.toNat ≠ 0x51 by omega, show byte.toNat ≠ 0x52 by omega,
+          show 0x5f ≤ byte.toNat ∧ byte.toNat ≤ 0x9f by omega]
         split <;> simp_all [StackMotion.realizes]
     rw [ite_eq_right stackRange]
     generalize eq : byte.toNat = opcode at *
@@ -219,7 +251,7 @@ theorem instruction_control (cfg : Config) (world : Journal) (frame : Frame)
       | apply resumesWith_exhausted
       | apply resumesWith_error
       | apply resumesWith_next
-      | apply resumesWith_memory; intro memory
+      | apply resumesWith_memory; intro memory expanded
       | apply resumesWith_bind; intro result
       | apply resumesWith_ok; intro result follows; cases follows
       | change ResumesWith _ _; split <;> try dsimp only
@@ -236,7 +268,8 @@ theorem instruction_control (cfg : Config) (world : Journal) (frame : Frame)
       have notZero : opcode ≠ 0x5f := by omega
       have notJump : ¬(opcode = 0x56 ∨ opcode = 0x57) := by omega
       simp [notZero, pushRange, notJump] <;> omega
-    all_goals simp_all [Step.resumedStack, stackMotion, pushedWord, noResult]
+    all_goals simp_all [Step.resumedStack, stackMotion, pushedWord, noResult,
+      SpillEffect, keepsSpillWords]
     all_goals try omega
     all_goals
       have noPermutation : ¬(0x80 ≤ opcode ∧ opcode ≤ 0x9f) := by omega
@@ -259,7 +292,8 @@ theorem instruction_control (cfg : Config) (world : Journal) (frame : Frame)
         simp [stopsControl]
         omega
       simp [InstructionEffect, ControlEffect, pushedWord, h₁, h₂, h₃, h₄, pure,
-        stackMotion, Step.resumedStack]
+        stackMotion, Step.resumedStack, SpillEffect, keepsSpillWords, small,
+        show byte.toNat ≠ 0x51 by omega, show byte.toNat ≠ 0x52 by omega]
       first
       | exact pure_motion _ _ _ _ _ pure (by assumption)
       | exact ⟨pure_motion _ _ _ _ _ pure (by assumption), by omega⟩

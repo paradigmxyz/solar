@@ -5998,6 +5998,59 @@ compiler, replay, MIR, and bytecode fingerprints. Its SHA-256 is
 All four theorem reports list only `propext`, `Classical.choice`, and
 `Quot.sound`.
 
+### Inferred physical frame layout
+
+The bytecode graph can infer word spills and active memory size together
+with stack words. A known-address MSTORE invalidates every overlapping
+word fact, even when its stored value is unknown. MLOAD recovers a known
+word and accounts for expansion. Unclassified memory effects discard
+the memory facts. At a join the worklist can propose one invariant per
+PC, retaining facts common to every checked incoming edge. Lean checks
+the proposed roots, successor coverage, and each weakening against the
+interpreter, including edges back to an existing point.
+
+The `WideJoin` graph starting at PC zero now infers the return slot and
+active extent at PC 136. At the physical `JUMP` at PC 453 it derives
+the spilled word in the top stack position. This certificate uses the
+same emitted bytes as the earlier MIR correspondence. Its path follows
+decoded control flow and does not require a supplied sequence of byte
+offsets or layout annotations.
+
+On `HeapJoin`, both incoming paths preserve an active 96-byte frame
+with the FMP at 160. The inferred facts establish the MIR heap contract
+for the checked 64-byte allocation. Lean proves that the zeroed MIR
+allocation reserves at 160, bumps the FMP to 224 and clears the
+reserved range. At the emitted FMP write, the graph establishes the
+same base on the stack and the updated FMP in memory. Independent Rust
+replay checks both paths, the physical zeroing and the final ABI result,
+and replays the first lowered MIR with the initial heap produced by
+the actual bytecode initialization.
+
+Exact stack operands can resolve jump targets through addition,
+subtraction, multiplication, bitwise operations and shifts. With
+tracked placement and a complete byte image, an unknown target can
+instead range over all decoded `JUMPDEST`s. The closure theorem then
+checks every possible successful continuation. For a prefix with
+opaque trailing bytes an unknown target remains unsupported. Rust
+replay exercises both targets of a calldata-dependent jump. Lean
+checks both destination facts, rejects the opaque-prefix analysis, and
+checks invalidation by a store that partially overlaps two prior slots.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_frame_layout.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-frame-layout-proof
+```
+
+The `target/tv-frame-layout-proof/report.json` receipt has SHA-256
+`fea78b284c67f5c43c0d7b0b2a0b38625fa9a945e7821b1528aee7d5223eb950`.
+The graph theorems cover the reached cuts from the explicit entry
+facts. Symbolic heap addresses and sizes, unknown write footprints,
+recursive frame placement and a general relation to MIR continuations
+at all indirect targets remain separate obligations.
+
 ## Remaining obligations
 
 The empty-runtime branch of `lower-dispatch` now has a kernel-checked proof.

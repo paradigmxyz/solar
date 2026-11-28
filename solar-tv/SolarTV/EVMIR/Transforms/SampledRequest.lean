@@ -74,7 +74,7 @@ theorem project_sound (cfg : Config) (code : CodeChunks)
       | some beforeDepth =>
         simp only [source, Option.map_some, Option.some.injEq, Prod.mk.injEq] at checked
         obtain ⟨pc, stack, codeEq, gas⟩ := ih depth afterDepth lastPc projected
-        obtain ⟨same, paid⟩ := effect.2.2
+        obtain ⟨same, paid, _⟩ := effect.2.2
         exact ⟨pc.trans checked.1,
           stack.trans (motion.source_sound _ _ _ _ (effect.2.1 _ rfl) (checked.2 ▸ source)),
           codeEq.trans same, Nat.le_trans gas paid⟩

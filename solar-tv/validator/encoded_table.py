@@ -229,7 +229,7 @@ def decoded := producers.map fun (start,entry) => EVM.IndexedGuard.read cfg code
 theorem completeGuards : decoded.all Option.isSome = true := by decide +kernel
 def misses := decoded.filterMap fun guard => guard.map (·.miss.toNat)
 def targets : List Nat := {targets}
-def roots : List Point := (0 :: misses ++ targets).map fun pc => ⟨pc,[]⟩
+def roots : List Point := (0 :: misses ++ targets).map fun pc => ⟨pc,[],none⟩
 def entries : List Nat := {entries}
 def finalImage : Bool := {str(final_image).lower()}
 def seen := (candidates code cfg finalImage cuts roots).getD []

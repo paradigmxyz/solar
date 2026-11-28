@@ -1,4 +1,4 @@
-import SolarTV.EVMIR.State.ControlFlow
+import SolarTV.EVMIR.State.SpillTracking
 import SolarTV.EVMIR.Transforms.IndexedGuard
 
 /-! Prove coverage of an indexed dispatch's range checks from physical entry.
@@ -15,13 +15,113 @@ open EvmRules
 structure Point where
   pc : Nat
   words : State.KnownStack := []
+  slots : Option State.SpillFacts := none
   deriving DecidableEq, BEq, ReflBEq, LawfulBEq
 
 def Point.matches (point : Point) (frame : State.Frame) : Prop :=
-  frame.pc = point.pc ∧ point.words.matches frame.stack
+  frame.pc = point.pc ∧ point.words.matches frame.stack ∧
+    State.spillMatches point.slots frame.memory
+
+def Point.knownSpills (point : Point) : State.KnownSpills :=
+  (point.slots.map State.SpillFacts.words).getD []
+
+def Point.extent (point : Point) : Option Nat :=
+  point.slots >>= State.SpillFacts.extent
+
+/-- A point can forget facts at a join. Every retained fact must occur on
+the incoming edge. List positions are significant only on the stack. -/
+def Point.subsumes (wider edge : Point) : Bool :=
+  (wider.pc == edge.pc) &&
+    (List.range wider.words.length).all (fun i =>
+      match wider.words.word i with
+      | none => true
+      | some word => edge.words.word i == some word) &&
+    wider.knownSpills.all edge.knownSpills.contains &&
+    (match wider.extent with | none => true | some size => edge.extent == some size)
+
+private theorem Point.subsumes_matches {wider edge : Point} {frame : State.Frame}
+    (checked : wider.subsumes edge = true) (matched : edge.matches frame) :
+    wider.matches frame := by
+  simp only [Point.subsumes, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at checked
+  refine ⟨matched.1.trans checked.1.1.1.symm, ?_, ?_⟩
+  · intro i word fact
+    have existsAt : i < wider.words.length := by
+      by_cases fits : i < wider.words.length
+      · exact fits
+      · simp [State.KnownStack.word, List.getElem?_eq_none (Nat.le_of_not_lt fits)] at fact
+    have same := checked.1.1.2 i (List.mem_range.mpr existsAt)
+    rw [fact] at same
+    exact matched.2.1 i word (beq_iff_eq.mp same)
+  · have facts : edge.knownSpills.matches frame.memory := by
+      have known := matched.2.2
+      cases h : edge.slots with
+      | none => simp [Point.knownSpills, h, State.KnownSpills.matches]
+      | some slots =>
+        have actual : slots.matches frame.memory := by simpa [State.spillMatches, h] using known
+        simpa [Point.knownSpills, h] using actual.1
+    have extent : ∀ size, edge.extent = some size → frame.memory.length = size := by
+      have known := matched.2.2
+      cases h : edge.slots with
+      | none => simp [Point.extent, h, Bind.bind, Option.bind]
+      | some slots =>
+        have actual : slots.matches frame.memory := by simpa [State.spillMatches, h] using known
+        simpa [Point.extent, h, Bind.bind, Option.bind] using actual.2
+    cases h : wider.slots with
+    | none => trivial
+    | some slots =>
+      refine ⟨?_, ?_⟩
+      · intro pair member
+        exact facts pair (by simpa using checked.1.2 pair (by simpa [Point.knownSpills, h] using member))
+      · intro size known
+        apply extent size
+        exact beq_iff_eq.mp (by simpa [Point.extent, h, Bind.bind, Option.bind, known] using checked.2)
 
 def isJump (opcode : Nat) : Bool :=
   opcode == 0x56 || opcode == 0x57
+
+private def jumpTargets (code : State.CodeChunks) (finalImage : Bool) (point : Point) :
+    Option (List Nat) :=
+  match point.words.word 0 with
+  | some target =>
+    -- The unchecked suffix may itself contain JUMPDEST.
+    some (if target.toNat ≥ code.size || (code.jumps 0).contains target.toNat
+      then [target.toNat] else [])
+  | none =>
+    -- For a complete image the decoder supplies every possible successful
+    -- target, even when the expression producing the word is unknown.
+    if finalImage && point.slots.isSome then some (code.jumps 0) else none
+
+private theorem jumpTargets_sound (code : State.CodeChunks) (data : List State.Byte)
+    (finalImage : Bool) (point : Point) (targets : List Nat) (actual : Word)
+    (finalSize : finalImage = true → data = [])
+    (known : ∀ word, point.words.word 0 = some word → actual = word)
+    (possible : jumpTargets code finalImage point = some targets)
+    (valid : State.validJump (code.bytes ++ data) actual = true) :
+    actual.toNat ∈ targets := by
+  cases address : point.words.word 0 with
+  | none =>
+    simp only [jumpTargets, address] at possible
+    split at possible
+    · rename_i complete
+      have entire := finalSize (Bool.and_eq_true_iff.mp complete).1
+      subst data
+      simp only [List.append_nil] at valid
+      rw [← State.CodeChunks.jump_eq] at valid
+      cases possible
+      simpa using valid
+    · contradiction
+  | some target =>
+    have value := known target address
+    subst actual
+    have admitted : (decide (target.toNat ≥ code.size) ||
+        (code.jumps 0).contains target.toNat) = true := by
+      by_cases internal : target.toNat < code.size
+      · rw [State.CodeChunks.jump_eq_with_data code data target internal, valid]
+        simp
+      · simp [show target.toNat ≥ code.size by omega]
+    simp only [jumpTargets, address, admitted, ite_true, Option.some.injEq] at possible
+    subst targets
+    exact List.mem_cons_self
 
 /-- Use the proved motion of a live stack, including across a branch. Branch
 conditions and world state are unrestricted. -/
@@ -29,17 +129,16 @@ def successors (code : State.CodeChunks) (cfg : State.Config) (finalImage : Bool
     Option (List Point) := do
   if finalImage && code.size ≤ point.pc then return [] else
   let inst ← RelocatedReturn.decode code point.pc
-  let words := (State.stackMotion cfg point.pc inst.opcode (code.immediate point.pc)).carry point.words
+  let motion := State.spillMotion cfg point.pc inst.opcode (code.immediate point.pc) point.words point.slots
+  let words := motion.1.carry point.words
+  let slots := motion.2
   if State.stopsControl inst.opcode then return []
   else if isJump inst.opcode then
-    let target ← point.words.word 0
-    -- The unchecked suffix may itself contain JUMPDEST, so a destination
-    -- there must survive the projection and cause a failed certificate.
-    let taken := if target.toNat ≥ code.size || (code.jumps 0).contains target.toNat
-      then [Point.mk target.toNat words] else []
-    return if inst.opcode = 0x57 then ⟨inst.next,words⟩ :: taken else taken
+    let targets ← jumpTargets code finalImage point
+    let taken := targets.map fun pc => Point.mk pc words slots
+    return if inst.opcode = 0x57 then ⟨inst.next,words,slots⟩ :: taken else taken
   else
-    return [⟨inst.next,words⟩]
+    return [⟨inst.next,words,slots⟩]
 
 private def explore (code : State.CodeChunks) (cfg : State.Config) (finalImage : Bool)
     (cuts : List Nat) : Nat → List Point → List Point → Option (List Point)
@@ -111,7 +210,7 @@ theorem successor_of_resume (code : State.CodeChunks) (data : List State.Byte)
     (continued : signal.continuation = some planned)
     (advanced : State.advance cfg execute signal = .ok (.inr (cost,afterWorld,after))) :
     ∃ point ∈ edges, point.matches after := by
-  obtain ⟨beforePc, beforeWords⟩ := matched
+  obtain ⟨beforePc, beforeWords, beforeSlots⟩ := matched
   by_cases atEnd : (finalImage && decide (code.size ≤ before.pc)) = true
   · obtain ⟨finish, bound⟩ := by simpa using atEnd
     have done : frame.code.length ≤ frame.pc := by
@@ -135,11 +234,14 @@ theorem successor_of_resume (code : State.CodeChunks) (data : List State.Byte)
     obtain ⟨afterPc, resumed⟩ :=
       State.advance_control cfg execute signal planned after cost afterWorld continued advanced
     rw [← opcode, same, beforePc] at described
-    obtain ⟨effect, stackEffect, _⟩ := described
+    obtain ⟨effect, stackEffect, _, _, spillEffect⟩ := described
     have literals := pushed_with_data code data before.pc inst.opcode (next ▸ inside)
     have motion : (State.stackMotion cfg before.pc inst.opcode (code.immediate before.pc)).realizes
         frame.stack after.stack := by
       simpa only [State.stackMotion, literals, beforePc] using stackEffect after.stack resumed
+    have ⟨motion, placed⟩ := State.spill_motion_sound cfg execute signal frame planned after
+      afterWorld cost before.pc inst.opcode (code.immediate before.pc) before.words before.slots
+      beforeWords beforeSlots motion spillEffect advanced
     have carried := State.StackMotion.carry_matches _ _ _ _ beforeWords motion
     unfold State.ControlEffect at effect
     simp only [beforePc] at effect
@@ -162,7 +264,7 @@ theorem successor_of_resume (code : State.CodeChunks) (data : List State.Byte)
       simp only [pushed, Option.isSome_some, ite_true] at effect
       simp only [harmless, follows, Bool.false_eq_true, ite_false, Option.some.injEq] at known
       subst edges
-      exact ⟨_, List.mem_cons_self, afterPc.trans (effect.trans next.symm), carried⟩
+      exact ⟨_, List.mem_cons_self, afterPc.trans (effect.trans next.symm), carried, placed⟩
     | none =>
       simp only [pushed, Option.isSome_none, ite_false,
         Bool.false_eq_true] at effect
@@ -174,30 +276,30 @@ theorem successor_of_resume (code : State.CodeChunks) (data : List State.Byte)
         have noStop : State.stopsControl inst.opcode = false := by
           rcases jumpCodes with h | h <;> simp [h, State.stopsControl]
         simp only [noStop, Bool.false_eq_true, jump, ite_false, ite_true] at known
-        cases address : before.words.word 0 with
-        | none => simp [address] at known
-        | some target =>
-          simp only [address, Option.some.injEq] at known
+        cases addresses : jumpTargets code finalImage before with
+        | none => simp [addresses] at known
+        | some targets =>
+          simp only [addresses, Option.some.injEq] at known
           subst edges
-          have top := beforeWords 0 target address
-          rw [ite_eq_left jumpCodes, List.getElem?_take_of_lt (jumpInputs _ jump),
-            top] at effect
-          simp only [Option.getD_some] at effect
+          let target := (frame.stack.take (State.available cfg inst.opcode).inputs)[0]?.getD 0
+          have actual (word : Word) (address : before.words.word 0 = some word) :
+              target = word := by
+            simp only [target, List.getElem?_take_of_lt (jumpInputs _ jump),
+              beforeWords 0 word address, Option.getD_some]
+          rw [ite_eq_left jumpCodes] at effect
+          change (State.validJump (code.bytes ++ data) target = true ∧ planned.pc = target.toNat) ∨
+            (inst.opcode = 0x57 ∧ planned.pc = before.pc + 1) at effect
           rcases effect with ⟨valid, taken⟩ | ⟨cond, missed⟩
-          · have admitted : (decide (target.toNat ≥ code.size) ||
-                  (code.jumps 0).contains target.toNat) = true := by
-              by_cases internal : target.toNat < code.size
-              · rw [State.CodeChunks.jump_eq_with_data code data target internal, valid]
-                simp
-              · simp [show target.toNat ≥ code.size by omega]
-            refine ⟨⟨target.toNat,_⟩, ?_, afterPc.trans taken, carried⟩
-            rw [ite_eq_left admitted]
+          · have admitted := jumpTargets_sound code data finalImage before targets target
+              finalSize actual addresses valid
+            refine ⟨⟨target.toNat,_,_⟩, ?_, afterPc.trans taken, carried, placed⟩
             by_cases conditional : inst.opcode = 0x57
             · rw [ite_eq_left conditional]
-              exact List.mem_cons_of_mem _ List.mem_cons_self
+              apply List.mem_cons_of_mem
+              exact List.mem_map_of_mem admitted
             · rw [ite_eq_right conditional]
-              exact List.mem_cons_self
-          · refine ⟨⟨inst.next,_⟩, ?_, ?_, carried⟩
+              exact List.mem_map_of_mem admitted
+          · refine ⟨⟨inst.next,_,_⟩, ?_, ?_, carried, placed⟩
             · rw [ite_eq_left cond]
               exact List.mem_cons_self
             · simpa [next, noWidth] using afterPc.trans missed
@@ -213,18 +315,50 @@ theorem successor_of_resume (code : State.CodeChunks) (data : List State.Byte)
         have notTaken : isJump inst.opcode = false := by simpa using jump
         simp only [effect.1, notTaken, Bool.false_eq_true, ite_false, Option.some.injEq] at known
         subst edges
-        refine ⟨⟨inst.next,_⟩, List.mem_cons_self, ?_, carried⟩
+        refine ⟨⟨inst.next,_,_⟩, List.mem_cons_self, ?_, carried, placed⟩
         simpa [next, noWidth] using afterPc.trans effect.2
 
 def Closed (code : State.CodeChunks) (cfg : State.Config) (finalImage : Bool) (cuts : List Nat) (roots seen : List Point)
     (tables : List Nat) : Bool :=
-  roots.all seen.contains && !(seen.any fun p => tables.contains p.pc) &&
+  roots.all (fun edge => seen.any (·.subsumes edge)) && !(seen.any fun p => tables.contains p.pc) &&
     seen.all fun p => cuts.contains p.pc ||
-      (((successors code cfg finalImage p).map fun next => next.all seen.contains).getD false)
+      (((successors code cfg finalImage p).map fun next =>
+        next.all (fun edge => seen.any (·.subsumes edge))).getD false)
 
 def candidates (code : State.CodeChunks) (cfg : State.Config) (finalImage : Bool) (cuts : List Nat) (roots : List Point) :
     Option (List Point) :=
   explore code cfg finalImage cuts (min 8192 (2*code.size+roots.length)) roots []
+
+private def merge (previous edge : Point) : Point :=
+  let words := (List.range (min previous.words.length edge.words.length)).map fun i =>
+    let word := previous.words.word i
+    if word == edge.words.word i then word else none
+  let slots := do
+    let known ← previous.slots
+    let other ← edge.slots
+    return ⟨known.words.filter other.words.contains,
+      if known.extent == other.extent then known.extent else none⟩
+  ⟨edge.pc,words,slots⟩
+
+private def exploreMerged (code : State.CodeChunks) (cfg : State.Config) (finalImage : Bool)
+    (cuts : List Nat) : Nat → List Point → List Point → Option (List Point)
+  | _, [], seen => some seen
+  | 0, _ :: _, _ => none
+  | fuel+1, edge :: rest, seen => do
+    let previous := seen.find? (·.pc == edge.pc)
+    if (previous.map (·.subsumes edge)).getD false then
+      exploreMerged code cfg finalImage cuts fuel rest seen
+    else
+      let point := (previous.map (merge · edge)).getD edge
+      let next ← if cuts.contains point.pc then some [] else successors code cfg finalImage point
+      exploreMerged code cfg finalImage cuts fuel (next ++ rest)
+        (point :: seen.filter (·.pc != point.pc))
+
+/-- Propose one invariant per physical PC. The kernel still checks every
+edge of the result, including backedges to a previously merged point. -/
+def candidatesMerged (code : State.CodeChunks) (cfg : State.Config) (finalImage : Bool)
+    (cuts : List Nat) (roots : List Point) : Option (List Point) :=
+  exploreMerged code cfg finalImage cuts (min 8192 (4*code.size+roots.length)) roots []
 
 /-- A same-frame bytecode trace before any proved selector producer. Nested
 execution is quantified through the child executor. Only the parent's resumed
@@ -242,9 +376,38 @@ inductive FramePrefix (cfg : State.Config) (image : List State.Byte) (cuts : Lis
       (advanced : State.advance cfg execute signal = .ok (.inr (cost,afterWorld,after))) :
       FramePrefix cfg image cuts roots after
 
-/-- A closed set contains every concrete continuation before a selector
-producer. The theorem makes no assumptions about initial gas, stack values,
-calldata, world state or responses to external calls. -/
+/-- Every concrete continuation has a matching invariant in a checked
+closed graph. Roots may specify which stack and memory facts are live. -/
+theorem reached (code : State.CodeChunks) (cfg : State.Config) (data : List State.Byte)
+    (finalImage : Bool) (cuts : List Nat) (roots seen : List Point) (tables : List Nat)
+    (finalSize : finalImage = true → data = [])
+    (checked : Closed code cfg finalImage cuts roots seen tables = true)
+    (jumpInputs : ∀ opcode, isJump opcode = true → 0 < (State.available cfg opcode).inputs)
+    (frame : State.Frame) (path : FramePrefix cfg (code.bytes ++ data) cuts roots frame) :
+    ∃ point ∈ seen, point.matches frame := by
+  simp only [Closed, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true] at checked
+  induction path with
+  | root frame point found matched =>
+    obtain ⟨wider, present, covers⟩ := List.any_eq_true.mp (checked.1.1 point found)
+    exact ⟨wider, present, Point.subsumes_matches covers matched⟩
+  | step frame planned after path uncut same world afterWorld execute signal cost action
+      continued advanced ih =>
+    obtain ⟨point, found, matched⟩ := ih
+    have openCut : point.pc ∉ cuts := matched.1 ▸ uncut
+    have closed := checked.2 point found
+    simp only [List.contains_eq_mem, openCut, decide_false, Bool.false_or] at closed
+    cases decoded : successors code cfg finalImage point with
+    | none => simp [decoded] at closed
+    | some edges =>
+      simp only [decoded, Option.map_some, Option.getD_some, List.all_eq_true] at closed
+      obtain ⟨next, edge, follows⟩ := successor_of_resume code data cfg execute world
+        afterWorld frame planned after point signal cost edges finalImage finalSize
+        jumpInputs same matched decoded action continued advanced
+      obtain ⟨wider, present, covers⟩ := List.any_eq_true.mp (closed next edge)
+      exact ⟨wider, present, Point.subsumes_matches covers follows⟩
+
+/-- A closed set excludes table entries until a certified selector producer.
+The theorem holds for every frame consistent with the supplied roots. -/
 theorem cannotBypass (code : State.CodeChunks) (cfg : State.Config) (data : List State.Byte)
     (finalImage : Bool) (cuts : List Nat) (roots seen : List Point) (tables : List Nat)
     (finalSize : finalImage = true → data = [])
@@ -252,29 +415,30 @@ theorem cannotBypass (code : State.CodeChunks) (cfg : State.Config) (data : List
     (jumpInputs : ∀ opcode, isJump opcode = true → 0 < (State.available cfg opcode).inputs)
     (frame : State.Frame) (path : FramePrefix cfg (code.bytes ++ data) cuts roots frame) :
     frame.pc ∉ tables := by
-  simp only [Closed, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true] at checked
-  have contained : ∃ point ∈ seen, point.matches frame := by
-    induction path with
-    | root frame point found matched =>
-      exact ⟨point, by simpa using checked.1.1 point found, matched⟩
-    | step frame planned after path uncut same world afterWorld execute signal cost action
-        continued advanced ih =>
-      obtain ⟨point, found, matched⟩ := ih
-      have openCut : point.pc ∉ cuts := matched.1 ▸ uncut
-      have closed := checked.2 point found
-      simp only [List.contains_eq_mem, openCut, decide_false, Bool.false_or] at closed
-      cases decoded : successors code cfg finalImage point with
-      | none => simp [decoded] at closed
-      | some edges =>
-        simp only [decoded, Option.map_some, Option.getD_some, List.all_eq_true] at closed
-        obtain ⟨next, edge, follows⟩ := successor_of_resume code data cfg execute world
-          afterWorld frame planned after point signal cost edges finalImage finalSize
-          jumpInputs same matched decoded
-          action continued advanced
-        exact ⟨next, by simpa using closed next edge, follows⟩
-  obtain ⟨point, found, matched⟩ := contained
+  obtain ⟨point, found, matched⟩ := reached code cfg data finalImage cuts roots seen tables
+    finalSize checked jumpInputs frame path
   intro inTables
-  simp at checked
+  simp [Closed] at checked
   exact checked.1.2 point found (matched.1 ▸ inTables)
+
+theorem Point.liveSlot {point : Point} {frame : State.Frame} {offset : Nat} {word : Word}
+    (matched : point.matches frame) (known : (offset,word) ∈ point.knownSpills) :
+    Execution.readWord frame.memory offset = word ∧ offset + 32 ≤ frame.memory.length := by
+  have slots := matched.2.2
+  cases h : point.slots with
+  | none => simp [Point.knownSpills, h] at known
+  | some facts => exact (show facts.matches frame.memory from by
+      simpa only [h, State.spillMatches] using slots).1 _ (by
+        simpa [Point.knownSpills, h] using known)
+
+theorem Point.liveExtent {point : Point} {frame : State.Frame} {size : Nat}
+    (matched : point.matches frame) (known : point.extent = some size) :
+    frame.memory.length = size := by
+  have slots := matched.2.2
+  cases h : point.slots with
+  | none => simp [Point.extent, h, Bind.bind, Option.bind] at known
+  | some facts => exact (show facts.matches frame.memory from by
+      simpa only [h, State.spillMatches] using slots).2 _ (by
+        simpa [Point.extent, h, Bind.bind, Option.bind] using known)
 
 end SolarTV.EVM.IndexedEntry

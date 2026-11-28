@@ -278,9 +278,14 @@ physical instructions and checks the word stored at each load, including
 the caller's continuation. It relates the first lowered MIR helper result
 to the emitted stack at both resume PCs. `WideJoin` checks both incoming
 paths to an acyclic join and one shared suffix that reloads the live
-return slot. General spill inference across joins, heap placement, and
-arbitrary computed targets remain open.
-[Proof details](CORRECTNESS.md#compiler-emitted-spill-layout-and-internal-return)
+return slot. The physical graph can infer common spill facts and active
+memory size at joins and recover the return address from the emitted
+reload. `HeapJoin` uses these inferred facts to establish the heap
+contract at a checked allocation. For a complete image the graph can
+include all decoded destinations of an unresolved jump. Symbolic
+placement, unknown write footprints and general MIR correspondence
+at indirect targets remain open.
+[Proof details](CORRECTNESS.md#inferred-physical-frame-layout)
 Identical independently exported stateful graphs have a separate structural
 certificate for every execution bound; opcode and physical-layout bindings
 remain trusted. See
