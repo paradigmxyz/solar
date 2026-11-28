@@ -3153,6 +3153,40 @@ pub(super) fn slot_taken(prog: &Program<'_>) -> BTreeSet<String> {
 
 /// Whether an assembly block may remove its contract's code or run other code in its place
 /// (`selfdestruct`, `delegatecall`, `callcode`).
+/// Whether an assembly block calls a builtin named in `names` anywhere, in nested blocks and in
+/// the functions it defines included.
+pub(super) fn asm_calls_any(b: &yul::Block<'_>, names: &[&str]) -> bool {
+    fn ex(e: &yul::Expr<'_>, names: &[&str]) -> bool {
+        match &e.kind {
+            yul::ExprKind::Call(c) => {
+                names.contains(&c.name.as_str()) || c.arguments.iter().any(|a| ex(a, names))
+            }
+            _ => false,
+        }
+    }
+    b.stmts.iter().any(|s| {
+        use yul::StmtKind as K;
+        match &s.kind {
+            K::Block(b) => asm_calls_any(b, names),
+            K::AssignSingle(_, e) | K::AssignMulti(_, e) | K::Expr(e) | K::VarDecl(_, Some(e)) => {
+                ex(e, names)
+            }
+            K::If(c, b) => ex(c, names) || asm_calls_any(b, names),
+            K::Switch(sw) => {
+                ex(&sw.selector, names) || sw.cases.iter().any(|c| asm_calls_any(&c.body, names))
+            }
+            K::For(f) => {
+                asm_calls_any(&f.init, names)
+                    || ex(&f.cond, names)
+                    || asm_calls_any(&f.step, names)
+                    || asm_calls_any(&f.body, names)
+            }
+            K::FunctionDef(f) => asm_calls_any(&f.body, names),
+            _ => false,
+        }
+    })
+}
+
 pub(super) fn asm_destroys(b: &yul::Block<'_>) -> bool {
     fn ex(e: &yul::Expr<'_>) -> bool {
         match &e.kind {

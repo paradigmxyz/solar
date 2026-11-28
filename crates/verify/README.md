@@ -303,6 +303,13 @@ havocs every memory reference of the verified function once it returns, instead 
 when the function (body and modifiers) has no loop or assembly, the call is not under a `_` run, and
 the callee has one memory parameter and returns no memory reference (HIR mode).
 
+Library code runs in its caller's storage context: `tload` and `tstore` in an inlined library
+function act on the calling contract's transient storage, and a library function verified on its
+own starts from an arbitrary transient storage that its external calls (and `transfer`/`send`,
+whose stipend can still reenter and `tstore`) make unknown again. Raw `sload`/`sstore` in a
+library function verified on its own are not supported (its slots could be the caller's declared
+state or its storage parameters).
+
 A library call summarized by its specs (its body not run) whose body may `sstore` leaves all of
 the caller's state unknown, and one that may `tstore`, `transfer` or `send` leaves its transient
 storage and transient state variables (and, for `transfer`/`send`, its ETH balances) unknown:

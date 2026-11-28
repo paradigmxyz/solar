@@ -1773,6 +1773,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             self.env.insert(sv.name.clone(), v);
         }
+        self.init_lib_transient();
         Ok(())
     }
 
@@ -7574,6 +7575,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let fv = s.fresh_var(&sv.name, &sv.ty);
                 s.env.insert(sv.name.clone(), fv);
             }
+            s.havoc_lib_transient();
             Ok(())
         })?;
         let (Some(bal), Some(this)) =
@@ -7775,6 +7777,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         // a call this frame makes: what it returns is unknown unless the caller says (`rd_set`)
         self.rd_note(None);
+        if !self.spec && !is_static {
+            self.havoc_lib_transient();
+        }
         self.call_value = None;
         if !is_static {
             self.bump_code_epoch();
