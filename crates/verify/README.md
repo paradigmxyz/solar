@@ -244,7 +244,9 @@ answer given during inference is trusted, and a query that times out only drops 
 function that still fails is then tried once more with a Horn-clause fallback
 (`src/vc/horn.rs`): each loop is encoded as constrained Horn clauses over Int and Bool (entry,
 one iteration, and the failed obligation), Z3's Spacer engine is asked for the loop's invariant, and
-what it returns becomes one more Houdini candidate, checked like the rest. A
+what it returns becomes one more Houdini candidate, checked like the rest. A struct the loop
+writes adds, for each of its fields (and each array field's length), that it keeps its entry
+value, so a loop that writes one field keeps the others once Houdini proves it. A
 termination measure is picked among the distances the guard's comparisons bound and its
 obligations are checked the same way; a loop without one is verified for partial correctness only.
 
@@ -258,6 +260,10 @@ modifiers, inheritance (across imported files too), libraries and `using for`, f
 functions, internal, interface and low-level calls, internal function pointers, try/catch, tuples,
 `unchecked`, casts, units, `keccak256`, `abi.encode` and typed `abi.decode`, ETH balances of this
 contract, and transient storage.
+
+A dynamic array in a struct field keeps its length with the struct's value, through pushes,
+pops, deletes, copies and construction; where the value written there came from an array whose
+length is not tracked (an element of a mapping or array of arrays), its length is unknown.
 
 Free functions are called as internal library functions. An internal function pointer holds 0 or
 the tag of a function the code names as a value (`f = inc`, `L.f`, a free function); tags are
@@ -351,6 +357,9 @@ are exported but have no meaning on the Lean side yet.
   (see Testing assumptions).
 - Other contracts reach this contract's storage only through its public functions: no
   `delegatecall` into it.
+- A call to a library's `public` or `external` function, a `DELEGATECALL` to the linked
+  library, runs that library's code in the file, as an internal call does: the address linked
+  in holds the library as compiled from this source.
 - No code is ever deployed at the zero address, and code a contract cannot remove itself stays
   (EIP-6780: `selfdestruct` removes code only in the transaction that created it, and then only
   from code that runs it).
