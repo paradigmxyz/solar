@@ -613,16 +613,28 @@ fn struct_shared_inv() {
 
 #[test]
 fn mem_struct_array_field() {
-    // A dry run reports the unsupported assembly without z3, which CI's test job lacks.
+    // The struct's head word is the pointer to `a` (0xa0 when compiled), not a[0]: the spec
+    // `r == x` is false, and the assembly is modelled, so it fails with a counterexample.
+    // A dry run shows the assembly is modelled without z3, which CI's test job lacks.
     let run = run_verifier(&["--dry-run", "tests/cases/mem_struct_array_field.sol"]);
-    let want = "assembly use of memory struct `s` with a non-value field `a`";
-    assert!(
-        run.stderr.contains(want),
-        "missing `{want}`
-{}",
-        run.stderr
-    );
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(!run.stderr.contains("non-value field"), "{}", run.stderr);
+    if z3_missing() {
+        return;
+    }
+    let run =
+        run_verifier(&["--json", "--timeout", TIMEOUT, "tests/cases/mem_struct_array_field.sol"]);
+    let st = statuses(&run.stdout).remove("head").unwrap_or_default();
+    assert_eq!(st, vec!["failed".to_string()], "{}\n{}", run.stdout, run.stderr);
+}
+
+#[test]
+fn asm_struct_ref_field() {
+    check("tests/cases/asm_struct_ref_field.sol")
+}
+
+#[test]
+fn asm_symbolic_copy() {
+    check("tests/cases/asm_symbolic_copy.sol")
 }
 
 #[test]
