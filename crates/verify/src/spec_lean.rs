@@ -304,6 +304,41 @@ impl<'p, 'a> Cx<'p, 'a> {
         self.value(v, e.span)
     }
 
+    /// The literal term a constant's initializer `e` folds to, as solar-verify evaluates it: a
+    /// number literal; keccak256 of bytes the source gives, the real hash (`known_hash`); or
+    /// arithmetic over number literals, folded exactly as solc does (`Vc::lit_fold`), when the
+    /// value is an integer. None for anything else.
+    fn const_lit(e: &Expr<'_>) -> Option<String> {
+        if let Some(v) = Self::lit_u64(e) {
+            return Some(format!(".lit {v}"));
+        }
+        if let ExprKind::Call(c, args) = &e.peel_parens().kind
+            && matches!(&c.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == "keccak256")
+        {
+            let argv: Vec<&Expr<'_>> = args.exprs().collect();
+            return Self::known_hash(&argv).map(|h| format!(".lit {h}"));
+        }
+        let (n, d) = crate::vc::Vc::lit_fold(e)?;
+        if d != num_bigint::BigInt::from(1) {
+            return None;
+        }
+        Some(if n < num_bigint::BigInt::from(0) {
+            format!(".un .neg (.lit {})", -n)
+        } else {
+            format!(".lit {n}")
+        })
+    }
+
+    /// The value of `keccak256(argv)` when its one argument is bytes the source gives (a string
+    /// or hex literal, its `bytes` or `string` conversion, or `abi.encodePacked` of such:
+    /// `Vc::known_bytes`): the real hash, as a word.
+    fn known_hash(argv: &[&Expr<'_>]) -> Option<num_bigint::BigInt> {
+        let [a] = argv else { return None };
+        let bytes = crate::vc::Vc::known_bytes(a)?;
+        let h = alloy_primitives::keccak256(&bytes);
+        Some(num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, h.as_slice()))
+    }
+
     fn lit_u64(e: &Expr<'_>) -> Option<u64> {
         match &e.kind {
             ExprKind::Lit(l, _) => match &l.kind {
@@ -428,8 +463,8 @@ impl<'p, 'a> Cx<'p, 'a> {
                 return Err((sp, format!("model variable `{n}` is not exported")));
             }
             if sv.constant {
-                if let Some(v) = sv.init.and_then(Self::lit_u64) {
-                    return Ok(Val::Term(format!(".lit {v}")));
+                if let Some(t) = sv.init.and_then(Self::const_lit) {
+                    return Ok(Val::Term(t));
                 }
                 return Err((sp, format!("constant `{n}` without a literal value")));
             }
@@ -952,6 +987,13 @@ impl<'p, 'a> Cx<'p, 'a> {
                         t = format!(".{k} {name:?} {ty} {}", paren(&t));
                     }
                     return Ok(Val::Term(t));
+                }
+                // The hash of bytes the source gives is a constant, the real keccak256, as
+                // solar-verify computes it (`Vc::keccak_solidity`): a literal anywhere.
+                if n == "keccak256"
+                    && let Some(h) = Self::known_hash(&argv)
+                {
+                    return Ok(Val::Term(format!(".lit {h}")));
                 }
                 if n == "keccak256" && !self.quants.is_empty() && !self.in_fn {
                     // The binders the hashed bytes encode directly: `abi.encode(..)` whose every

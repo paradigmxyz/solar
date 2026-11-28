@@ -4686,7 +4686,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// rational arithmetic (a numerator and a positive denominator in lowest terms), with `%`,
     /// shifts and bit operations on integers (bit operations in two's complement, `>>`
     /// rounding down). None for anything else, or values too large.
-    fn lit_fold(e: &Expr<'_>) -> Option<(BigInt, BigInt)> {
+    pub(crate) fn lit_fold(e: &Expr<'_>) -> Option<(BigInt, BigInt)> {
         use num_traits::{Signed, ToPrimitive, Zero};
         fn norm(n: BigInt, d: BigInt) -> (BigInt, BigInt) {
             let (mut a, mut b) = (n.abs(), d.abs());

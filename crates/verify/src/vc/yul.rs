@@ -931,7 +931,7 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// The bytes `e` stands for when the source gives them: a string or hex literal, its
     /// conversion to `bytes` or `string`, or `abi.encodePacked` of such literals.
-    fn known_bytes(e: &Expr<'_>) -> Option<Vec<u8>> {
+    pub(crate) fn known_bytes(e: &Expr<'_>) -> Option<Vec<u8>> {
         match &e.peel_parens().kind {
             ExprKind::Lit(lit, _) => match &lit.kind {
                 ast::LitKind::Str(_, b, _) => Some(b.as_byte_str().to_vec()),
