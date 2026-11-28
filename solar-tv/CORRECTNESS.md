@@ -3159,12 +3159,44 @@ The `target/tv-symbolic-abi/morpho/callback/callback-sample.json`
 receipt has SHA-256
 `40d4ba266b407d96ecb0a78ccea95123b0b03d36307480bfde904aa8de9bb779`.
 
-General Morpho success routes, agreement of effects, and ordered
-gas costs from ABI entry through repayment remain checked per input
-and journal. The explicit token and borrower code policy remains a
-premise. The symbolic WETH comparison below derives the shared effects
-and ordered gas costs across all modeled recovery responses on its
-ordinary permit route.
+The paired ABI route now composes from PC zero through the transfer,
+borrower callback, repayment and final STOP in both emitted images.
+The certificate follows the real branches and carries relocated return
+addresses in checked stack slots. The address-mask window has a
+symbolic proof for a canonical asset word on the nonzero-amount route.
+It costs 39 gas before the rewrite and 25 after. Each remaining segment
+has the same charge on both images, including the two return-true token
+calls and the STOP borrower. The composed certificate derives the
+14-gas debit reduction and agreement of the committed effects.
+
+`MorphoFlashPair.refines` quantifies over the asset, amount, payload,
+environment, shared initial journal and every word-sized starting gas
+balance. A successful reference-route check and sufficient interpreter
+work fuel are premises. The reference check uses the actual Cancun
+opcode table and byte images, including the zero-value call operands,
+return-true token code and STOP borrower code. The two frames have
+their own running images. Each image rolls back the root on out-of-gas
+below its admission threshold. Different call policies and other ABI
+routes have separate obligations.
+
+The kernel checked the composed theorem with `propext`,
+`Classical.choice` and `Quot.sound`. Rust replay independently
+confirmed identical committed effects and the 14-gas decrease for
+payloads of 0, 3 and 65 bytes. The checks included the budgets
+immediately below, at and above each image's success threshold.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_flash_abi.py \
+  --world target/tv-integer-cleanup-bytecode-probe/morpho-blue \
+  --compiler "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-symbolic-abi/morpho/flash-route
+```
+
+The `target/tv-symbolic-abi/morpho/flash-route/flash-abi.json` receipt
+has SHA-256
+`ef0e79d6777bb45eb63d74de5eede09387b8882fb68705bc50099b66658ca5ce`.
 
 The shared byte-memory model now admits 4 MiB. Lean proves that the
 maximum memory charge payable from empty memory under the replay

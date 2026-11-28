@@ -18,7 +18,7 @@ structure Image where
 def Image.entry (image : Image) (environment : World.Environment) (probe : Nat) : Frame :=
   ⟨environment,image.code.bytes,0,[],[],[],probe⟩
 
-private theorem expanded {memory : List Byte} {offset count : Nat}
+theorem expanded {memory : List Byte} {offset count : Nat}
     (same : (expand memory offset count).toOption = some memory) :
     expand memory offset count = .ok memory := by
   cases growth : expand memory offset count <;> simp_all [Except.toOption]

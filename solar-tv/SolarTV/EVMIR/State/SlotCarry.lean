@@ -69,7 +69,7 @@ private theorem pure_replace (opcode : Nat) (op : EVM.Op) (decoded : pureOp opco
     rcases s with _ | ⟨a,_ | ⟨b,_ | ⟨c,rest⟩⟩⟩ <;> rfl
 
 private def ordinaryOutputs (opcode : Nat) : Option Nat :=
-  if [0x33,0x34,0x35,0x36,0x3b,0x51,0x5f,0x37,0x50,0x52,0x56,0x57,0x5b].contains opcode
+  if [0x33,0x34,0x35,0x36,0x37,0x3b,0x3d,0x3e,0x50,0x51,0x52,0x56,0x57,0x5b,0x5f].contains opcode
   then some (if noResult opcode then 0 else 1)
   else none
 
@@ -185,16 +185,16 @@ theorem decoded (cfg : Config) (world : Journal) (frame : Frame)
             rw [List.drop_set, ite_eq_right (Nat.not_lt.mpr safe)]
           simp only [sameInputs, sameTail]
           have cases :
-              opcode = 0x33 ∨ opcode = 0x34 ∨ opcode = 0x35 ∨ opcode = 0x36 ∨ opcode = 0x3b ∨
-              opcode = 0x51 ∨ opcode = 0x5f ∨ opcode = 0x37 ∨ opcode = 0x50 ∨ opcode = 0x52 ∨
-              opcode = 0x56 ∨ opcode = 0x57 ∨ opcode = 0x5b := by
+              opcode = 0x33 ∨ opcode = 0x34 ∨ opcode = 0x35 ∨ opcode = 0x36 ∨ opcode = 0x37 ∨
+              opcode = 0x3b ∨ opcode = 0x3d ∨ opcode = 0x3e ∨ opcode = 0x50 ∨ opcode = 0x51 ∨
+              opcode = 0x52 ∨ opcode = 0x56 ∨ opcode = 0x57 ∨ opcode = 0x5b ∨ opcode = 0x5f := by
             have admitted := Option.isSome_of_eq_some checked
             unfold ordinaryOutputs at admitted
             split at admitted
             · rename_i present
               simpa using present
             · contradiction
-          rcases cases with h | h | h | h | h | h | h | h | h | h | h | h | h <;> subst opcode <;>
+          rcases cases with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;> subst opcode <;>
             simp [ordinaryOutputs, noResult] at checked <;> subst output <;>
             simp [mapAction, next, replace, withMemory, Bind.bind, Except.bind]
           all_goals

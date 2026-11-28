@@ -10,7 +10,7 @@ open EvmRules SolarTV.Execution
 def relocate (frame : Frame) (image : List Byte) (pc : Nat) : Frame :=
   {frame with code := image, pc}
 
-private def mapNext (image : List Byte) (pc : Nat) : Action → Action
+def mapNext (image : List Byte) (pc : Nat) : Action → Action
   | .ok (.next world frame) => .ok (.next world (relocate frame image pc))
   | other => other
 
@@ -39,7 +39,7 @@ def fallsThrough (cfg : Config) (opcode : Nat) (frame : Frame) : Bool :=
 
 set_option maxRecDepth 8192 in
 set_option maxHeartbeats 4000000 in
-private theorem decoded (cfg : Config) (world : Journal) (frame : Frame)
+theorem decoded (cfg : Config) (world : Journal) (frame : Frame)
     (oldSize newSize : Nat) (byte : Byte)
     (oldImm newImm : Nat → Word) (oldJump newJump : Word → Bool)
     (image : List Byte) (pc : Nat) (fork : cfg.fork = .cancun)
@@ -155,12 +155,12 @@ private theorem fetched {code : CodeChunks} {pc : Nat} {byte : Byte}
     (found : code.get? pc = some byte) : code.bytes[pc]? = some byte := by
   rwa [← CodeChunks.get_eq]
 
-private theorem inImage {code : CodeChunks} {pc : Nat} {byte : Byte}
+theorem inImage {code : CodeChunks} {pc : Nat} {byte : Byte}
     (found : code.get? pc = some byte) : pc < code.size := by
   rw [← CodeChunks.size_eq]
   exact (List.getElem?_eq_some_iff.mp (fetched found)).1
 
-private theorem stepAt (cfg : Config) (world : Journal) (code : CodeChunks) (start : Frame)
+theorem stepAt (cfg : Config) (world : Journal) (code : CodeChunks) (start : Frame)
     (pc : Nat) (byte : Byte) (found : code.get? pc = some byte) :
     instruction cfg world (relocate start code.bytes pc) =
       instructionWithImage cfg world (relocate start code.bytes pc) code.size byte

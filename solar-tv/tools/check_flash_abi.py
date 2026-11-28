@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+import flash_route_pair
 from check_call_budget_profiles import fixtures
 from check_callback_metering import REVERT_PC, measure, without_borrower
 from check_callback_sample import SAMPLE_PCS, callback_route
@@ -364,12 +365,16 @@ end AbiSnapshot
     checked = entry_proof.success(verdict, f"{side} ABI")
     entry_proof.check_axioms(checked.splitlines(), 5)
     print(f"{side}\n{checked}", flush=True)
-    return {
-        "runtime_sha256": runtime_sha,
-        "proof_sha256": digest((args.output / f"{name}.lean").read_bytes()),
-        "replays": rows,
-        "axioms": checked.splitlines(),
-    }
+    return (
+        {
+            "runtime_sha256": runtime_sha,
+            "proof_sha256": digest((args.output / f"{name}.lean").read_bytes()),
+            "replays": rows,
+            "axioms": checked.splitlines(),
+        },
+        image,
+        work,
+    )
 
 
 def paired_profile(directory):
@@ -412,13 +417,19 @@ def main():
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     semantics = audit.semantics()
-    entry_proof.success(build_model(TIMEOUT, MODULE), MODULE)
+    for model in (
+        MODULE,
+        flash_route_pair.MODULE,
+        "SolarTV.EVMIR.Transforms.AbiRefinement",
+    ):
+        entry_proof.success(build_model(TIMEOUT, model), model)
     manifest = json.loads((args.world / "physical-calls.json").read_text())
     fixture = world.read(args.world / "world.json", str(args.compiler), "exact")
-    runtimes = {
-        side: check(args, side, manifest[side], fixture) for side in ("before", "after")
-    }
-    assert audit.semantics() == semantics
+    runtimes, images, paths = {}, {}, {}
+    for side in ("before", "after"):
+        runtimes[side], images[side], paths[side] = check(
+            args, side, manifest[side], fixture
+        )
     receipt = {
         "semantics": semantics,
         "compiler_sha256": digest(args.compiler.read_bytes()),
@@ -427,7 +438,11 @@ def main():
         "fork": FORK,
         "runtimes": runtimes,
         "paired_profile": paired_profile(args.output),
+        "symbolic_route": flash_route_pair.check(
+            args, fixture, images, paths, runtimes
+        ),
     }
+    assert audit.semantics() == semantics
     (args.output / "flash-abi.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
