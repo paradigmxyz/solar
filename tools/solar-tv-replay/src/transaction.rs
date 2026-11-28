@@ -3,6 +3,7 @@
 use alloy_consensus::{
     Receipt, ReceiptEnvelope, TrieAccount, TxEip1559, TxEip7702, proofs, transaction::Recovered,
 };
+use alloy_eips::eip4895::Withdrawal;
 use alloy_primitives::{Address, B256, Bloom, Bytes, U256, logs_bloom};
 use evm2::{
     BaseEvmTypes, Evm, Precompiles, SpecId, TxResult, Version,
@@ -53,6 +54,10 @@ enum Input {
         header_receipts_root: Option<B256>,
         #[serde(default)]
         header_logs_bloom: Option<Bloom>,
+        #[serde(default)]
+        header_withdrawals_root: Option<B256>,
+        #[serde(default)]
+        withdrawals: Vec<Withdrawal>,
         base_fee: U256,
         #[serde(default)]
         beneficiary: Address,
@@ -197,14 +202,26 @@ pub(super) fn replay() -> Result<Value, String> {
             header_state_root,
             header_receipts_root,
             header_logs_bloom,
+            header_withdrawals_root,
+            withdrawals,
             base_fee,
             beneficiary,
             accounts,
             inspect,
             transactions,
         } => {
-            if transactions.len() > 16 {
-                return Err("Amsterdam block fixture supports at most 16 messages".into());
+            if transactions.len() > 16 || withdrawals.len() > 16 {
+                return Err(
+                    "Amsterdam block fixture supports at most 16 messages and 16 withdrawals"
+                        .into(),
+                );
+            }
+            if withdrawals.iter().any(|withdrawal| withdrawal.amount == 0)
+                || withdrawals
+                    .windows(2)
+                    .any(|pair| pair[0].index.checked_add(1) != Some(pair[1].index))
+            {
+                return Ok(json!({"admitted": false}));
             }
             check_dynamic_fixture(&accounts, &inspect, transactions.iter().map(|row| &row.tx))?;
             let mut evm = transaction_evm(
@@ -249,13 +266,16 @@ pub(super) fn replay() -> Result<Value, String> {
                 ));
             }
             let gas_used = execution.max(state);
+            apply_withdrawals(&mut evm, &withdrawals)?;
+            let withdrawals_root = proofs::calculate_withdrawals_root(&withdrawals);
             let state_root = replay_state_root(&evm);
             let receipts_root = proofs::calculate_receipt_root(&envelopes);
             let bloom = logs_bloom(&logs);
             let header_matches = gas_used == header_gas_used
                 && header_state_root.is_none_or(|expected| expected == state_root)
                 && header_receipts_root.is_none_or(|expected| expected == receipts_root)
-                && header_logs_bloom.is_none_or(|expected| expected == bloom);
+                && header_logs_bloom.is_none_or(|expected| expected == bloom)
+                && header_withdrawals_root.is_none_or(|expected| expected == withdrawals_root);
             Ok(json!({
                 "admitted": true,
                 "execution_gas": execution,
@@ -266,6 +286,7 @@ pub(super) fn replay() -> Result<Value, String> {
                 "state_root": state_root,
                 "receipts_root": receipts_root,
                 "logs_bloom": bloom,
+                "withdrawals_root": withdrawals_root,
                 "receipts": receipts,
                 "accounts": dynamic_accounts(&evm, &inspect)
             }))
@@ -466,6 +487,24 @@ fn replay_state_root(evm: &Evm<'_, BaseEvmTypes>) -> B256 {
             },
         ))
     }))
+}
+
+fn apply_withdrawals(
+    evm: &mut Evm<'_, BaseEvmTypes>,
+    withdrawals: &[Withdrawal],
+) -> Result<(), String> {
+    let accounts = &mut evm.overlay_db_mut().cache.accounts;
+    for withdrawal in withdrawals {
+        let amount = withdrawal.amount_wei();
+        if amount.is_zero() {
+            continue;
+        }
+        let account =
+            accounts.entry(withdrawal.address).or_default().get_or_insert_with(Default::default);
+        account.balance =
+            account.balance.checked_add(amount).ok_or("withdrawal balance exceeds a word")?;
+    }
+    Ok(())
 }
 
 impl Debit {

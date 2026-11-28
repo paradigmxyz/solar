@@ -1,6 +1,6 @@
 import SolarTV.EVMIR.State.Transactions.AmsterdamMessage
 import SolarTV.EVMIR.State.Transactions.BlockGas
-import SolarTV.EVMIR.State.Transactions.TrieRoots
+import SolarTV.EVMIR.State.Transactions.Withdrawals
 
 /-! Amsterdam gas accounting across a sequence of decoded dynamic-fee
 messages. Each transaction starts with the previous committed accounts and
@@ -24,11 +24,12 @@ structure Result where
   accounts : List Account
   gas : BlockGas
   receipts : List Receipt
+  withdrawals : List Withdrawals.Withdrawal
   deriving DecidableEq
 
 private def runFrom (fuel : Nat) (cfg : Config) :
     List Envelope → List Account → BlockGas → List Receipt → Except String (Option Result)
-  | [],accounts,used,receipts => .ok (some ⟨accounts,used,receipts.reverse⟩)
+  | [],accounts,used,receipts => .ok (some ⟨accounts,used,receipts.reverse,[]⟩)
   | tx :: rest,accounts,used,receipts => do
     if ¬ used.CanInclude cfg.block.gasLimit.toNat tx.gasLimit then return none
     let some (outcome,gas) ← AmsterdamMessage.execute fuel cfg accounts tx | return none
@@ -37,10 +38,14 @@ private def runFrom (fuel : Nat) (cfg : Config) :
       tx.createdAddress outcome.stop⟩
     runFrom fuel cfg rest outcome.world.accounts used (receipt :: receipts)
 
-def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (transactions : List Envelope) :
-    Except String (Option Result) := do
+def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (transactions : List Envelope)
+    (withdrawals : List Withdrawals.Withdrawal := []) : Except String (Option Result) := do
   if cfg.fork ≠ .amsterdam then .error "expected an Amsterdam dynamic-fee block"
-  else runFrom fuel cfg transactions accounts {} []
+  else if !Withdrawals.wellFormed withdrawals then return none
+  else
+    let some result ← runFrom fuel cfg transactions accounts {} [] | return none
+    let accounts ← Withdrawals.apply result.accounts withdrawals
+    return some {result with accounts, withdrawals}
 
 def verifyHeader (result : Result) (expectedGasUsed : Nat) : Bool :=
   result.gas.header == expectedGasUsed
@@ -49,6 +54,7 @@ structure Commitments where
   stateRoot : EvmRules.Word
   receiptsRoot : EvmRules.Word
   logsBloom : BitVec 2048
+  withdrawalsRoot : EvmRules.Word
   deriving DecidableEq
 
 def commitments (result : Result) (hash : TrieRoots.Digest := Keccak.hash) :
@@ -58,19 +64,22 @@ def commitments (result : Result) (hash : TrieRoots.Digest := Keccak.hash) :
     TrieRoots.receiptBytes 2 (decide (receipt.stop = .success)) receipt.cumulativeGas receipt.logs hash
   let receiptsRoot ← TrieRoots.orderedRoot encoded hash
   let logsBloom := TrieRoots.logsBloom (result.receipts.flatMap (·.logs)) hash
-  return ⟨stateRoot,receiptsRoot,logsBloom⟩
+  let withdrawalsRoot ← Withdrawals.root result.withdrawals hash
+  return ⟨stateRoot,receiptsRoot,logsBloom,withdrawalsRoot⟩
 
 structure Header where
   gasUsed : Nat
   stateRoot : Option EvmRules.Word
   receiptsRoot : Option EvmRules.Word
   logsBloom : Option (BitVec 2048)
+  withdrawalsRoot : Option EvmRules.Word
 
 def Header.matches (header : Header) (used : Nat) (roots : Commitments) : Prop :=
   used = header.gasUsed ∧
     roots.stateRoot = header.stateRoot.getD roots.stateRoot ∧
     roots.receiptsRoot = header.receiptsRoot.getD roots.receiptsRoot ∧
-    roots.logsBloom = header.logsBloom.getD roots.logsBloom
+    roots.logsBloom = header.logsBloom.getD roots.logsBloom ∧
+    roots.withdrawalsRoot = header.withdrawalsRoot.getD roots.withdrawalsRoot
 
 instance (header : Header) (used : Nat) (roots : Commitments) :
     Decidable (header.matches used roots) := by
@@ -93,6 +102,12 @@ theorem checked_logs_bloom (header : Header) (used : Nat) (roots : Commitments)
     (expected : BitVec 2048)
     (valid : header.matches used roots) (required : header.logsBloom = some expected) :
     roots.logsBloom = expected := by
-  simpa [required] using valid.2.2.2
+  simpa [required] using valid.2.2.2.1
+
+theorem checked_withdrawals_root (header : Header) (used : Nat) (roots : Commitments)
+    (expected : EvmRules.Word)
+    (valid : header.matches used roots) (required : header.withdrawalsRoot = some expected) :
+    roots.withdrawalsRoot = expected := by
+  simpa [required] using valid.2.2.2.2
 
 end SolarTV.EVM.Transaction.AmsterdamBlock

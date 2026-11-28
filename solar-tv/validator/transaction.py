@@ -343,10 +343,25 @@ def amsterdam_block_source(request, observed, solar, executable, timeout, direct
         directory,
     )
     envelopes = "[" + ",".join(map(message_envelope, messages)) + "]"
+    withdrawals = [
+        "⟨"
+        + ",".join(
+            str(natural(row[key]))
+            for key in ("index", "validatorIndex", "address", "amount")
+        )
+        + "⟩"
+        for row in request.get("withdrawals", [])
+    ]
     expected = "none"
     header = natural(request["header_gas_used"])
     header_fields = []
-    for name, width in (("state_root", 32), ("receipts_root", 32), ("logs_bloom", 256)):
+    fields = (
+        ("state_root", 32),
+        ("receipts_root", 32),
+        ("logs_bloom", 256),
+        ("withdrawals_root", 32),
+    )
+    for name, width in fields:
         value = request.get("header_" + name)
         header_fields.append(
             "none" if value is None else f"some {commitment(value, width)}"
@@ -358,14 +373,7 @@ def amsterdam_block_source(request, observed, solar, executable, timeout, direct
             f"{option_address(row.get('created_address'))}⟩"
             for row in observed["receipts"]
         )
-        roots = ",".join(
-            commitment(observed[name], width)
-            for name, width in (
-                ("state_root", 32),
-                ("receipts_root", 32),
-                ("logs_bloom", 256),
-            )
-        )
+        roots = ",".join(commitment(observed[name], width) for name, width in fields)
         expected = (
             f"(some ⟨{observed['execution_gas']},{observed['state_gas']},"
             f"{observed['cumulative_gas']},{observed['header_gas_used']},"
@@ -377,6 +385,7 @@ import Lean.Data.Json
 open SolarTV EvmRules Execution EVM.State EVM.Transaction
 {inputs}
 def transactions : List AmsterdamMessage.Envelope := {envelopes}
+def withdrawals : List Withdrawals.Withdrawal := [{",".join(withdrawals)}]
 def header : AmsterdamBlock.Header := ⟨{header},{header_fields}⟩
 structure ReceiptObservation where
   stop : Stop
@@ -406,7 +415,7 @@ structure BlockObservation where
   commitments : AmsterdamBlock.Commitments
   deriving DecidableEq
 def blockObservation (hash : TrieRoots.Digest) : Except String (Option BlockObservation) := do
-  let some result ← AmsterdamBlock.execute 512 tvWorldConfig startAccounts transactions
+  let some result ← AmsterdamBlock.execute 512 tvWorldConfig startAccounts transactions withdrawals
     | return none
   let roots ← AmsterdamBlock.commitments result hash
   return some ⟨result.gas.execution,result.gas.state,result.gas.receipts,result.gas.header,
@@ -603,9 +612,9 @@ def check(request, solar, timeout):
         ],
         "amsterdam_dynamic_fee_block": [
             "decoded Amsterdam dynamic-fee calls and creations with supplied outer signers",
-            "checks split block admission, complete finite post-state root, typed receipt root, logs bloom and each supplied header field",
+            "checks split block admission, complete finite post-state root, typed receipt root, logs bloom, withdrawals root and each supplied header field",
             "messages use fresh Amsterdam transaction journals and nested two-resource frame accounting",
-            "transaction-only state transition with explicit initial accounts and block fee parameters",
+            "explicit initial accounts and fee parameters with consensus-layer withdrawals supplied as inputs",
         ],
         "nested_reservoir": [
             "the fixture supplies forwarded execution gas, stipend, upfront state charge and the child exit",

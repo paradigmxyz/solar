@@ -4745,6 +4745,7 @@ name = "solar-tv-replay"
 version = "0.3.1"
 dependencies = [
  "alloy-consensus",
+ "alloy-eips",
  "alloy-primitives",
  "evm2",
  "serde",

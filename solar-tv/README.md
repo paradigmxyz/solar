@@ -1229,6 +1229,10 @@ Block observations include the computed `state_root`, `receipts_root` and
 `logs_bloom`. Supply any of `header_state_root`, `header_receipts_root` and
 `header_logs_bloom` to check the corresponding header fields. The model
 uses the complete finite accounts after the specified transaction sequence.
+An optional `withdrawals` list supplies the consensus-layer `index`,
+`validatorIndex`, `address` and Gwei `amount`. The checker applies those
+credits after the transactions and compares `withdrawals_root` with an
+optional `header_withdrawals_root`.
 
 Set the transaction's `to` to null and put the initcode in `input` to check
 creation. The proof compares the derived contract address, conditional

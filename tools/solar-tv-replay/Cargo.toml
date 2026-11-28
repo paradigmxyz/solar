@@ -32,6 +32,7 @@ solar-data-structures.workspace = true
 strum.workspace = true
 evm2.workspace = true
 alloy-consensus = { workspace = true, features = ["serde"] }
+alloy-eips = { workspace = true, features = ["serde"] }
 tempfile.workspace = true
 
 [dev-dependencies]

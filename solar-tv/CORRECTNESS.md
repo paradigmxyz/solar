@@ -2280,18 +2280,26 @@ The proof generator discovers the hash inputs by evaluation and proves
 each Keccak equality in the kernel. A Lean theorem equates lookup of the
 checked hashes with direct Keccak for every input. The final equality
 checks the roots computed from the execution, the replay observations,
-and the supplied header comparison. Neither trace discovery nor Rust's
-root calculation is used as a proof rule.
+and the supplied header comparison.
 
 The full 261-job Lean build completed and all 41 serial transaction tests
 passed. The block receipt is in `target/tv-m4-block-commitments.json`. The
 compiler SHA-256 is `f996616dcf2ebacf05fc5cc439f4814dc38fe953fad90b698754281c59ef139c`.
 The replay SHA-256 is `f73967a658abb963b4d77539fcb03014fca2f0a538a22dd60a13c8e71f23caaf`.
 
-These are transaction-only blocks with supplied initial accounts and
-signers. Full signed transaction commitments, parent/header validation,
-withdrawals, system calls, and Amsterdam access-list commitments remain
-separate obligations.
+### Amsterdam execution-layer withdrawals
+
+The block checker applies supplied withdrawals after all transactions and
+before computing the post-state root. Lean checks each Gwei-to-wei credit
+and commits the ordered withdrawal list by its positions in the block.
+Admission checks positive amounts and consecutive indices within the list.
+The checked header may include the withdrawals root. The Rust trace
+uses Alloy's withdrawal encoding and independently applies balance
+credits to its committed accounts. [EIP-4895](https://eips.ethereum.org/EIPS/eip-4895)
+
+Initial accounts, signers and consensus-layer withdrawal information
+are supplied. Signed transaction commitments, parent/header validation,
+system calls, and Amsterdam access-list commitments remain open.
 
 ### Full corpus after MIR and backend coverage
 

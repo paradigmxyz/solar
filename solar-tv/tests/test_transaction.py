@@ -365,6 +365,62 @@ class TransactionTests(unittest.TestCase):
                 self.assertEqual(result[field], observed[field])
                 request[key] = observed[field]
 
+    def test_amsterdam_withdrawals_credit_post_state_and_commit_order(self):
+        request = json.loads(
+            (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
+        )
+        request["transactions"] = []
+        request["header_gas_used"] = 0
+        new = "0x0000000000000000000000000000000000010004"
+        request["inspect"].append(new)
+        request["withdrawals"] = [
+            {
+                "index": hex(index),
+                "validatorIndex": hex(index + 100),
+                "address": address,
+                "amount": hex(amount),
+            }
+            for index, (address, amount) in enumerate(
+                [(request["inspect"][1], 1), (new, 2), (new, 3)], start=4
+            )
+        ]
+        result = self.check(request)
+        self.assertTrue(result["header_matches"])
+        self.assertEqual(result["header_gas_used"], 0)
+        self.assertEqual(result["receipts"], [])
+        self.assertEqual(int(result["accounts"][1][1], 16), 10**9)
+        self.assertEqual(int(result["accounts"][-1][1], 16), 5 * 10**9)
+        request["header_withdrawals_root"] = result["withdrawals_root"]
+        request["header_state_root"] = result["state_root"]
+        self.assertTrue(self.check(request)["header_matches"])
+        request["withdrawals"].reverse()
+        for index, withdrawal in enumerate(request["withdrawals"], start=4):
+            withdrawal["index"] = hex(index)
+        reordered = self.check(request)
+        self.assertFalse(reordered["header_matches"])
+        self.assertEqual(reordered["state_root"], result["state_root"])
+        self.assertNotEqual(reordered["withdrawals_root"], result["withdrawals_root"])
+        request["withdrawals"][0]["amount"] = "0x0"
+        self.assertFalse(self.check(request)["admitted"])
+        request["withdrawals"][0]["amount"] = "0x1"
+        request["withdrawals"][1]["index"] = "0x7"
+        self.assertFalse(self.check(request)["admitted"])
+
+    def test_amsterdam_withdrawals_cannot_fund_earlier_admission(self):
+        request = json.loads(
+            (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
+        )
+        request["accounts"][1]["balance"] = "0x0"
+        request["withdrawals"] = [
+            {
+                "index": "0x1",
+                "validatorIndex": "0x2",
+                "address": request["transactions"][0]["sender"],
+                "amount": "0x100",
+            }
+        ]
+        self.assertFalse(self.check(request)["admitted"])
+
     def test_amsterdam_block_keeps_fees_and_nonce_after_message_revert(self):
         request = json.loads(
             (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
