@@ -3138,10 +3138,31 @@ rejects its arrival in slot zero. The three successful payloads cost
 6,293 / 6,279, 6,296 / 6,282, and 6,302 / 6,288 gas, respectively.
 For each pair admission equals debit.
 
-Morpho's sample independence is proved for discovered prefixes, with
-success routes, matching effects and gas ordering still checked per
-input and journal. The explicit token and borrower code policy remains
-a premise. The symbolic WETH comparison below derives the shared effects
+The paired callback checker binds the 64 instructions between GAS and
+CALL directly in both byte images. It checks matching opcodes, PUSH
+operands and physical positions. It runs the data operations once from
+a common live state and journal. The model checks each image's
+fallthrough at JUMPI and carries the actual sampled word without
+evaluating it as data. The shared proof covers dynamic calldata copy,
+memory expansion, account access and stack admission. At CALL, the
+STOP borrower returns the forwarded balance. Both images therefore
+reach the same live parent state up to runtime image and continuation
+PC, with the same debit for all incoming gas and enough interpreter
+work fuel. The proof starts at the reached GAS frames.
+
+Rust checks the live stack, memory and returndata at the sample, CALL,
+and resumed parent with three callback payload lengths. It finds
+equal callback debits of 404, 410 and 422, while the request words
+differ between the two images. The altered SWAP loses both the
+sample-position proof and the shared physical-prefix certificate.
+The `target/tv-symbolic-abi/morpho/callback/callback-sample.json`
+receipt has SHA-256
+`40d4ba266b407d96ecb0a78ccea95123b0b03d36307480bfde904aa8de9bb779`.
+
+General Morpho success routes, agreement of effects, and ordered
+gas costs from ABI entry through repayment remain checked per input
+and journal. The explicit token and borrower code policy remains a
+premise. The symbolic WETH comparison below derives the shared effects
 and ordered gas costs for its valid-signature domain.
 
 The shared byte-memory model now admits 4 MiB. Lean proves that the

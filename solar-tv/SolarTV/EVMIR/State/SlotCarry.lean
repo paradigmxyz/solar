@@ -201,6 +201,17 @@ theorem decoded (cfg : Config) (world : Journal) (frame : Frame)
             repeat' first | rfl | split
         · contradiction
 
+/-- Transport a paid physical step at any value of the tracked word. -/
+theorem paid_replaced (cfg : Config) (world updated : Journal) (frame after : Frame)
+    (size : Nat) (byte : Byte) (immediate : Nat → Word) (jump : Word → Bool)
+    (slot output : Nat) (word : Word) (fork : cfg.fork = .cancun)
+    (carried : nextSlot cfg byte.toNat slot = some output)
+    (paid : instructionWithImage cfg world frame size byte immediate jump = .ok (.next updated after)) :
+    instructionWithImage cfg world (replace frame slot word) size byte immediate jump =
+      .ok (.next updated (replace after output word)) := by
+  rw [decoded _ _ _ _ _ _ _ _ _ _ fork carried, paid]
+  rfl
+
 /-- A metered prefix whose path and charge are unchanged for every
 replacement of the distinguished input word. -/
 structure Prefix (cfg : Config) (world : Journal) (frame : Frame) (slot : Nat) where

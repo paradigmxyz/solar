@@ -17,6 +17,7 @@ from validator import audit, entry_proof, heap_entry, world
 from validator.check import build_model
 
 MODULE = "SolarTV.EVMIR.Transforms.SampledRequest"
+PAIR_MODULE = "SolarTV.EVMIR.Transforms.FlashCallbackPair"
 SAMPLE_PCS = {"Before": 6572, "After": 6397}
 STEPS = 64
 
@@ -65,6 +66,76 @@ theorem callback{side} (start sampledWorld endWorld : Journal)
   exact SampledRequest.forwarded_cap _ _ _ gasWord gas
 #print axioms callback{side}
 """
+
+
+def paired_source(call_pcs):
+    before, after = (SAMPLE_PCS[side] for side in ("Before", "After"))
+    old_call, new_call = (call_pcs[side] for side in ("Before", "After"))
+    return f"""
+namespace Paired
+open FallthroughPricing FlashCallbackPair MIR.CallHandoff
+
+def reflected := Tape.bind Before.code After.code {old_call} {new_call} {STEPS} {before + 1} {after + 1}
+theorem binds : reflected.isSome = true := by decide +kernel
+def tape := reflected.get binds
+
+def discover (journal : Journal) (start : Frame) (probe : Nat) :=
+  tape.replay tvWorldConfig rfl journal (probeFrame start probe) 0
+
+theorem returned (journal : Journal) (start : Frame) (probe : Nat)
+    (checked : FallthroughPricing.Prefix tvWorldConfig Before.code After.code journal
+       (probeFrame start probe) {before + 1} {after + 1} {old_call} {new_call} {STEPS} 0)
+    (top : checked.lastSlot = 0) (request : Request) (tail : EVM.Stack)
+    (sampleRoom : start.stack.length < 1024)
+    (shape : checked.last.stack = request.gas :: (request.args ++ tail))
+    (room : tail.length ≤ 1017) (depth : checked.last.environment.depth < 1024)
+    (input : expand checked.last.memory request.offset.toNat request.length.toNat = .ok checked.last.memory)
+    (output : expand checked.last.memory 0 0 = .ok checked.last.memory)
+    (child : (destination request checked.journal).bytes = [0])
+    (ordinary : precompile .cancun (request.destination.setWidth 160) = false) :
+    let world := entered request checked.journal
+    let parent := resumed checked.last tail
+    let cost := 2+(checked.debit+charge tvWorldConfig request checked.journal)
+    SuccessBudget.Path tvWorldConfig journal (relocate start Before.image {before}) world
+       (relocate parent Before.image {old_call + 1}) {STEPS + 3} 0 cost cost ∧
+    SuccessBudget.Path tvWorldConfig journal (relocate start After.image {after}) world
+       (relocate parent After.image {new_call + 1}) {STEPS + 3} 0 cost cost :=
+  throughStop (oldSample := {before}) (newSample := {after}) checked top request tail
+    rfl rfl (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    sampleRoom shape room depth input output child ordinary
+
+#print axioms binds
+#print axioms returned
+end Paired
+"""
+
+
+def replay_paired_callback(images, call_pcs, fixture, replay):
+    """Compare the physical prefix and resumed parent across the emitted images."""
+    cuts = {}
+    for side, image in images.items():
+        pcs = (SAMPLE_PCS[side], call_pcs[side], call_pcs[side] + 1)
+        start, call, resumed = [
+            heap_entry.observe(image, fixture, FORK, replay, 30, pc=pc) for pc in pcs
+        ]
+        assert int(call["stack"][0]) == start["gas"] - 2
+        cuts[side] = (start, call, resumed)
+
+    before, after = (cuts[side] for side in ("Before", "After"))
+    for index in range(3):
+        for field in ("memory", "returndata"):
+            assert before[index][field] == after[index][field]
+        skip = int(index == 1)
+        assert before[index]["stack"][skip:] == after[index]["stack"][skip:]
+    before_debit = before[0]["gas"] - before[2]["gas"]
+    after_debit = after[0]["gas"] - after[2]["gas"]
+    assert before_debit == after_debit
+    return {
+        "debit": before_debit,
+        "sampled_words": [int(cut[1]["stack"][0]) for cut in (before, after)],
+        "copy_bytes": int(before[1]["stack"][4]),
+    }
 
 
 def changed_slot_control(image, fixture, replay, gas_pc, call_pc):
@@ -139,7 +210,12 @@ def check(args):
     configuration = world.configuration(
         str(args.compiler), FORK, fixture, 30, args.replay
     )
-    source = f"import {MODULE}\n" + HEADER + "open SolarTV.EVM\n" + configuration
+    source = (
+        f"import {MODULE}\nimport {PAIR_MODULE}\n"
+        + HEADER
+        + "open SolarTV.EVM\n"
+        + configuration
+    )
     images, call_pcs, slices = {}, {}, {}
     for side, sample_pc in SAMPLE_PCS.items():
         capture = manifest[side.lower()]
@@ -158,6 +234,7 @@ def check(args):
     assert slices["Before"] == slices["After"]
 
     source += profile_source("Callback", BORROWER, call_pcs, False)
+    source += paired_source(call_pcs)
     for side, sample_pc in SAMPLE_PCS.items():
         source += source_for_side(side, sample_pc, call_pcs[side])
     changed, negative = changed_slot_control(
@@ -169,21 +246,27 @@ namespace Changed
 theorem rejects :
     SampledRequest.project tvWorldConfig code {STEPS} 1 0 ≠ some ({len(changed) - 1},0) := by
   decide +kernel
+theorem rejectsPaired :
+    (FallthroughPricing.Tape.bind Before.code code {call_pcs["Before"]} {len(changed) - 1}
+      {STEPS} {SAMPLE_PCS["Before"] + 1} 1).isSome = false := by decide +kernel
 #print axioms rejects
+#print axioms rejectsPaired
 end Changed
 """
     verdict = entry_proof.lean(args.output, "MorphoSampledRequest", source, TIMEOUT)
     (args.output / "lean.log").write_text(verdict.stdout + verdict.stderr)
     checked = entry_proof.success(verdict, "Morpho callback GAS flow")
-    entry_proof.check_axioms(checked.splitlines(), 4)
+    entry_proof.check_axioms(checked.splitlines(), 7)
     print(checked, flush=True)
     routes = {
         side: callback_route(image, SAMPLE_PCS[side], call_pcs[side])
         for side, image in images.items()
     }
     profiles = {}
+    paired = {}
     for label, variant in fixtures(fixture, False):
         profiles[label] = {}
+        paired[label] = replay_paired_callback(images, call_pcs, variant, args.replay)
         for side, pc in call_pcs.items():
             profile = replay_profile(
                 images[side],
@@ -216,6 +299,7 @@ end Changed
         "proof_sha256": digest(source.encode()),
         "axioms": checked.splitlines(),
         "rust": profiles,
+        "paired_replay": paired,
         "changed_slot": negative,
         "forwarded_control": {
             side: forwarded_control(image, fixture, args.replay, call_pcs[side])
@@ -233,6 +317,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     semantics = audit.semantics()
     entry_proof.success(build_model(TIMEOUT, MODULE), MODULE)
+    entry_proof.success(build_model(TIMEOUT, PAIR_MODULE), PAIR_MODULE)
     report = {
         "semantics": semantics,
         "fork": FORK,
