@@ -286,6 +286,14 @@ assigned in assembly must be shown to get one of its variants, and `byte` takes 
 within its object's contents, and the destination, which must name its variable, gets a new value,
 as a write in place gives it. A copy within one object, of a symbolic length, or from or into
 other memory is not supported.
+A memory struct's struct or array field holds a pointer in memory, so assembly reads that word as
+some word (the same within one block), never as the field's contents. A copy into memory
+(`returndatacopy`, `calldatacopy`, `codecopy`, `extcodecopy`, a call's output buffer) at a
+symbolic location or of symbolic length is modelled where the solver shows it stays within the
+scratch words 0x00-0x3f on its path. Where it may not, it may overwrite Solidity's memory, which
+is not modelled from there on: the function is not verified if anything is checked after it, or
+if it has a contract callers rely on (or is a constructor). A function that checks nothing after
+such a copy owes nothing to the memory it wrote.
 
 A memory local initialized from another memory reference of its type (`T memory b = a;`) is run as
 that reference when neither name is ever assigned as a whole and `b` is only the base of member and
