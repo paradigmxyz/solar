@@ -1301,7 +1301,10 @@ def succeeds_block(fid, n, hyp, proof, lits, nests, meets, mod, bundle):
         if not lits:
             # A tree with no branch (a function that only writes, such as one setting a slot to a
             # constant) leaves tree_meets_map' no if-then-else to split; tree_meets_fixed proves it.
-            proof0 = f"  first\n  | (tree_meets_map' [{ds0}] {sep})\n  | (tree_meets_fixed [{ds0}])"
+            proof0 = (
+                f"  first\n  | (tree_meets_map' [{ds0}] {sep})\n  | (tree_meets_fixed [{ds0}])"
+                f"\n  | (tree_meets_fixed_packed [{ds0}])"
+            )
     else:
         proof0 = proof.replace("_spec,", "_spec, SolidCore.Spec.FnSpec.noSucc,", 1)
     comb = (
@@ -2034,6 +2037,13 @@ def main():
             else:
                 hyp = ""
                 proof = f"  {tactic} [{fid}_tree, {fid}_spec, spec, {bundle_ref}]"
+                if args.ghost_fixed:
+                    # Checked products and packed fields: the same steps with packed_close
+                    # (Verify/Spec/PackedFacts.lean) when tree_meets_fixed leaves a case.
+                    proof = (
+                        f"  first\n  | (tree_meets_fixed [{fid}_tree, {fid}_spec, spec, {bundle_ref}])"
+                        f"\n  | (tree_meets_fixed_packed [{fid}_tree, {fid}_spec, spec, {bundle_ref}])"
+                    )
                 use = f"{fid}_meets"
             out += [
                 f"/-- `{name}` as the stage's ABI sees it (only the number of its parameters matters). -/",
