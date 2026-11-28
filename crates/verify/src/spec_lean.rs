@@ -960,6 +960,9 @@ impl<'p, 'a> Cx<'p, 'a> {
                 // else, also inside a spec function's body it unfolds there; the export reads the
                 // function's own declarations. Where a binder in scope shares a name the body (or a
                 // spec function it calls) reads, the two disagree: refused.
+                if self.ghost_rhs {
+                    return Err((sp, format!("a ghost update calls spec function `{n}`")));
+                }
                 if let Some((b, g)) = self.binder_clash(f) {
                     return Err((
                         sp,
@@ -2082,6 +2085,23 @@ fn assigns(f: &Func<'_>, name: &str, names: Option<&Names>) -> bool {
     hit
 }
 
+/// Each spec function as a Lean `SpecFn` record.
+fn spec_fns_text(fns: &[SpecFnOut]) -> Vec<String> {
+    fns.iter()
+        .map(|f| {
+            let ps: Vec<String> = f.params.iter().map(|(n, t)| format!("({}, {t})", q(n))).collect();
+            format!(
+                "{{ name := {},\n      params := [{}],\n      ret := {},\n      body := {},\n      isOpaque := {} }}",
+                q(&f.name),
+                ps.join(", "),
+                f.ret,
+                f.body,
+                f.opaque
+            )
+        })
+        .collect()
+}
+
 /// Lean list items, one per line (`[]` for none).
 fn block(items: &[String]) -> String {
     if items.is_empty() { "[]".into() } else { format!("[\n    {}]", items.join(",\n    ")) }
@@ -2354,23 +2374,17 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             .iter()
             .find(|f| f.item.kind.is_constructor() && f.contract == c.name)
             .filter(|f| !f.requires.is_empty() || !f.ensures.is_empty() || !f.succeeds.is_empty())
-            .map(|f| ctor_spec(&mut cx, program, f));
-        let fuel = fuel(&cx.fns);
-        let fns_txt: Vec<String> = cx
-            .fns
-            .iter()
             .map(|f| {
-                let ps: Vec<String> = f.params.iter().map(|(n, t)| format!("({}, {t})", q(n))).collect();
-                format!(
-                    "{{ name := {},\n      params := [{}],\n      ret := {},\n      body := {},\n      isOpaque := {} }}",
-                    q(&f.name),
-                    ps.join(", "),
-                    f.ret,
-                    f.body,
-                    f.opaque
-                )
-            })
-            .collect();
+                // Its spec functions are its own, never the bundle's: the bundle of the call specs
+                // stays as it is.
+                let saved = std::mem::take(&mut cx.fns);
+                let r = ctor_spec(&mut cx, program, f);
+                let own = std::mem::replace(&mut cx.fns, saved);
+                let own_fuel = fuel(&own);
+                r.map(|t| (t, own, own_fuel))
+            });
+        let fuel = fuel(&cx.fns);
+        let fns_txt = spec_fns_text(&cx.fns);
         let invs: Vec<String> = invs.iter().map(|t| paren(t)).collect();
         let _ = writeln!(
             out,
@@ -2383,10 +2397,13 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             name = c.name,
         );
         match ctor_spec {
-            Some(Ok(t)) => {
+            Some(Ok((t, own, own_fuel))) => {
                 let _ = writeln!(
                     out,
-                    "/-- `{name}`'s constructor spec: its parameters' ABI types, then its requires, ensures and\nsucceeds-if, over the constructor's arguments (`.arg`), the deployment's environment (`.env`)\nand the storage the constructor leaves; nothing reads a pre-state (`old` is refused). -/\ndef {name}_ctor : List Ty × List Term × List Term × List Term :=\n  {t}\n",
+                    "/-- `{name}`'s constructor spec: the spec functions it calls and their fuel, its parameters'\nABI types, then its requires, ensures and succeeds-if, over the constructor's arguments (`.arg`),\nthe deployment's environment (`.env`) and the storage the constructor leaves; nothing reads a\npre-state (`old` is refused). -/\ndef {name}_ctor : List SpecFn × Nat × List Ty × List Term × List Term × List Term :=\n  ([{}], {}, {})\n",
+                    spec_fns_text(&own).join(",\n    "),
+                    own_fuel,
+                    &t[1..t.len() - 1],
                     name = c.name,
                 );
             }
