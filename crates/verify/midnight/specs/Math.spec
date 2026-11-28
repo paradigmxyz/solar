@@ -8,7 +8,7 @@
 @define MATH_MAX 115792089237316195423570985008687907853269984665640564039457584007913129639935
 
 == function UtilsLib.mulDivDown
-@custom:opaque
+@custom:opaque uninterpreted in specs, unfolded by reveal
 @custom:ensures result == mulDivDown(x, y, d)
 @custom:ensures d != 0 && x * y <= MATH_MAX
 @custom:succeeds-if d != 0 && x * y <= MATH_MAX
@@ -17,7 +17,7 @@
 @custom:reveal mulDivDown(x, y, d)
 
 == function UtilsLib.mulDivUp
-@custom:opaque
+@custom:opaque uninterpreted in specs, unfolded by reveal
 @custom:ensures result == mulDivUp(x, y, d)
 @custom:ensures d != 0 && x * y + (d - 1) <= MATH_MAX
 @custom:succeeds-if d != 0 && x * y + (d - 1) <= MATH_MAX
