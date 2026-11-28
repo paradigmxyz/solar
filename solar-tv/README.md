@@ -1128,9 +1128,10 @@ for a positive kernel proof. This does not prove backend lowering correct. The
 root's code bytes are not themselves an output; CODECOPY, self-calls and code introspection still execute
 against the actual before/after image. Child deployed code remains observable.
 
-EVM world mode supports Istanbul through Osaka. Amsterdam additionally admits the
-environment, scalar and memory fragment, including SLOTNUM; account, state, log,
-call and creation operations remain unsupported until two-resource gas is modeled.
+EVM world mode supports Istanbul through Osaka. Its single-budget Amsterdam
+path admits the environment, scalar and memory fragment, including SLOTNUM.
+Use the transaction checker for Amsterdam account, state and nested execution
+with separate execution and reservoir balances.
 History is bounded to 256 entries and blob hashes to 64. Limits are 32 initial
 accounts, 64 storage cells per account,
 4 MiB private memory per frame and 512 evaluator steps/depth by default
@@ -1191,18 +1192,21 @@ snapshot against the pinned `evm2` gas tracker for the supplied charge trace.
 The nested trace supplies the forwarded gas, stipend, upfront state charge,
 and child exit. Lean checks the inherited checkpoint across every transition.
 The replay compares both pools, signed ledgers, refund counters, and depth
-through child success, revert, and halt. Opcode-derived forwarding and charges
-and interpreter integration for nested calls remain open.
+through child success, revert, and halt. The bytecode transaction interpreter
+derives the same boundary inputs from the decoded opcode, warm accounts,
+value, expanded memory and available gas.
 
-The Amsterdam storage fixture executes raw bytecode with supplied execution gas
-and reservoir balances. Lean compares the settled meter, refund, output, and
-persistent state with `evm2`. The regressions exercise cold and warm storage
-pricing, creation and restoration of a zero slot, the execution-gas sentry, and
-spill repayment and journal rollback on revert.
+The `amsterdam_storage` fixture kind executes raw bytecode with supplied
+execution gas and reservoir balances. Lean compares the settled meter, refund,
+output, logs and persistent state with `evm2`. The interpreter covers account
+reads, storage, transient storage, CALL, CALLCODE, DELEGATECALL, STATICCALL,
+CREATE, CREATE2 and SELFDESTRUCT. Nested frames inherit the reservoir,
+execute their resolved bytecode or precompile, and settle the journal, gas
+and returndata together when they return.
 
 The decoded Amsterdam EIP-1559 fixtures supply the outer signers, initial
 accounts and block fee parameters. Lean checks gas and fee settlement for
-messages in the storage bytecode fragment and for top-level precompiles. The
+messages executed by the two-resource interpreter and for top-level precompiles. The
 checker compares admission, execution and state gas, refunds, floor, output,
 logs and selected accounts with the pinned transaction handler. The block
 fixture carries committed accounts and fresh journals between transactions. It

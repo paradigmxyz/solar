@@ -60,8 +60,6 @@ def prepare (cfg : Config) (world : Journal) (tx : Envelope) : Option Prepared :
   let world := tx.accessList.foldl SetCode.access (precompiles.foldl warmAddress warmed)
   return ⟨world,meter,price⟩
 
-def accountStateGas : Nat := 120 * 1530
-
 structure Dispatch where
   world : Journal
   code : ExecutionCode
@@ -70,30 +68,13 @@ structure Dispatch where
 
 /-- EIP-2780 charges a new recipient reservation and delegation target access
 before forwarding the transaction's remaining execution and reservoir pools. -/
-def dispatch (cfg : Config) (tx : Envelope) (prepared : Prepared) : Option Dispatch := do
+def dispatch (tx : Envelope) (prepared : Prepared) : Option Dispatch := do
   let world := prepared.world
-  let bytes := (account world tx.destination).code
-  let reserved := if tx.value ≠ 0 && dead world tx.destination then accountStateGas else 0
+  let reserved := Amsterdam.callReservation world ⟨.call,tx.destination,tx.value,tx.input⟩
   let meter ← prepared.meter.spendState reserved
-  match delegationTarget cfg.fork bytes with
-  | none => return ⟨world,⟨tx.destination,bytes,false⟩,meter,reserved⟩
-  | some target =>
-    let price := if world.warmAddresses.contains target then 100 else 3000
-    let meter ← meter.spendExecution price
-    return ⟨warmAddress world target,⟨target,(account world target).code,true⟩,meter,reserved⟩
-
-def transferValue (world : Journal) (tx : Envelope) : Option Journal := do
-  let world ← transfer world tx.signer tx.destination tx.value
-  if tx.signer = tx.destination || tx.value == 0 then return world
-  let topic : Word := 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef
-  let log : World.Log := ⟨0xfffffffffffffffffffffffffffffffffffffffe,
-    [topic,tx.signer.setWidth 256,tx.destination.setWidth 256],wordBytes tx.value⟩
-  return {world with logs := world.logs ++ [log]}
-
-def exitKind : Stop → Exit
-  | .success => .success
-  | .reverted => .revert
-  | .exception | .outOfGas => .halt
+  let (code,price,world) := Amsterdam.resolveCode world tx.destination
+  let meter ← meter.spendExecution price
+  return ⟨world,code,meter,reserved⟩
 
 /-- At the transaction boundary an exceptional halt burns any execution gas
 made available by releasing the failed frame's upfront account reservation. -/
@@ -113,7 +94,7 @@ theorem revert_discards_child_refund (parent child : FrameMeter) (reserved : Nat
 
 def runMessage (fuel : Nat) (cfg : Config) (tx : Envelope) (price : Nat) (entry : Dispatch) :
     Except String (Result × FrameMeter) := do
-  let some entered := transferValue entry.world tx
+  let some entered := Amsterdam.transferValue entry.world tx.signer tx.destination tx.value
     | .error "validated transaction cannot fund its value transfer"
   let meter : Meter := ⟨entry.meter.execution,entry.meter.reservoir,0,0⟩
   let env : World.Environment := ⟨tx.destination,entry.code.address,tx.signer,tx.signer,tx.value,
@@ -123,15 +104,15 @@ def runMessage (fuel : Nat) (cfg : Config) (tx : Envelope) (price : Nat) (entry 
       let (stop,data,remaining) ← Precompiles.execute .osaka tx.destination tx.input meter.execution
       pure (⟨⟨stop,data,entered,remaining,0⟩,{meter with execution := remaining}⟩ : EVM.State.Amsterdam.Outcome)
     else EVM.State.Amsterdam.run cfg fuel entered ⟨env,entry.code.bytes,0,[],[],[],meter.execution⟩ meter
-  let exit := exitKind outcome.result.stop
+  let exit := Amsterdam.exitKind outcome.result.stop
   let root := mergeRoot ⟨entry.meter,entry.world.refund⟩
     ⟨outcome.meter,outcome.result.world.refund - entry.world.refund⟩ entry.reserved exit
-  let world := if exit = .success then finalize outcome.result.world else entry.world
+  let world := if exit = .success then Amsterdam.finalize outcome.result.world else entry.world
   return ({outcome.result with world, gas := root.meter.execution},root)
 
 def executePrepared (fuel : Nat) (cfg : Config) (tx : Envelope) (prepared : Prepared) :
     Except String (Result × Settlement.Gas) := do
-  let (result,root) ← match dispatch cfg tx prepared with
+  let (result,root) ← match dispatch tx prepared with
     | none => pure (⟨.outOfGas,[],prepared.world,0,0⟩,
         ⟨{prepared.meter with execution := 0},prepared.world.refund⟩)
     | some entry => runMessage fuel cfg tx prepared.price entry

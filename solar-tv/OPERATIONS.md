@@ -111,13 +111,14 @@ EIP-7702 designators resolve once for execution; their target access costs/warmt
 and call contexts are replayed independently. Authorization processing precedes
 the explicit-world entry model. A separate transaction checker handles decoded
 set-code envelopes, signed authorizations and fee settlement through Osaka.
-Amsterdam admits environment/scalar/memory execution and reservoir certificates for
-debits, refills, rollback and child ledger merging. An explicit bytecode entry
-also checks `SLOAD` and `SSTORE` with independent execution and reservoir
-balances. Decoded EIP-1559 call fixtures cover Amsterdam admission, fees and
-gas settlement, and sequences of those calls check the split block limits,
-header gas and cumulative receipts. Account access, nested message and creation
-opcodes still need Amsterdam metering.
+Amsterdam transaction execution separates execution gas and the state reservoir.
+It prices account and storage access, one-level delegation, message calls,
+creation and SELFDESTRUCT. Child frames execute their own code with the
+forwarded budget and inherited reservoir. Success merges their effects and
+signed ledger. Revert and halt restore their checkpoint and differ in the
+execution gas returned to the caller. Decoded EIP-1559 call fixtures cover
+admission, fees and settlement. Sequences of those calls check split block
+limits, header gas and cumulative receipts.
 
 [MIR/State/](SolarTV/MIR/State/) executes typed SSA directly, with scalar memory
 pointers, persistent/transient cells, context, logs, terminal outcomes and cyclic
@@ -313,8 +314,8 @@ the [type-pruning example](README.md#removing-unused-mir-type-declarations).
    explicit initialization and non-vacuity. Establishing that condition at
    every caller remains open. Direct MIR semantics and independent replay do
    not by themselves prove backend decisions correct.
-5. Extend Amsterdam's execution and state gas accounting to account access,
-   nested messages and creation. Expand differential boundary coverage.
+5. Expand differential boundary coverage for Amsterdam and connect the
+   two-resource execution model to general MIR and EVM IR validation.
 
 Unsupported semantics remain explicit. A local proof does not establish
 whole-contract equivalence or an all-input correspondence theorem for the Rust

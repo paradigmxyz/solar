@@ -1,4 +1,4 @@
-"""Check actual Amsterdam storage bytecode with separate execution and state pools."""
+"""Check Amsterdam bytecode with separate execution and state pools."""
 
 import hashlib
 import json
@@ -77,7 +77,7 @@ def check(request, solar, timeout):
         fixture = world.read(fixture_path, solar, "exact")
         if reservoir + fixture["gas"] > 30_000_000 or fixture["symbols"]:
             raise Unsupported(
-                "Amsterdam storage replay requires a concrete world and at most 30000000 total gas"
+                "Amsterdam meter replay requires a concrete world and at most 30000000 total gas"
             )
         program = Program(
             ("world-entry", "evmir"),
@@ -98,7 +98,7 @@ def check(request, solar, timeout):
         )
         before, after = map(json.loads, data["observations"])
         if before != after or len(before) != 7 or len(before[6]) != 4:
-            raise Unsupported("incomplete Amsterdam storage replay")
+            raise Unsupported("incomplete Amsterdam meter replay")
         configuration = world.configuration(
             solar, "amsterdam", fixture, timeout, replay
         )
@@ -106,7 +106,7 @@ def check(request, solar, timeout):
         entry_proof.success(build_model(timeout, MODEL), MODEL)
         output = entry_proof.success(
             entry_proof.lean(directory, "AmsterdamStorage", proof, timeout),
-            "Amsterdam storage replay",
+            "Amsterdam meter replay",
         )
         entry_proof.check_axioms(output.splitlines(), 1)
     return {

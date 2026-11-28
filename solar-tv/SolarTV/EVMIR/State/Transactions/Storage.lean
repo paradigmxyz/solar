@@ -1,20 +1,15 @@
-import SolarTV.EVMIR.State.Interpreter
-import SolarTV.EVMIR.State.Transactions.NestedReservoir
+import SolarTV.EVMIR.State.Transactions.AmsterdamPricing
 
-/-! Amsterdam persistent-storage gas on the bytecode interpreter's frame
-boundary. Charge execution before state gas, after enforcing the SSTORE
-sentry. The two-resource meter is threaded between ordinary bytecode steps.
-A failed frame restores its journal and inherited reservoir.
-
-The state byte tariff and execution prices follow the pinned devnet version.
-Message, creation and account-access opcodes retain their existing unsupported
-status. The starting meter is supplied by the enclosing frame or transaction. -/
+/-! Amsterdam account, storage and message execution. Ordinary instructions
+retain the bytecode semantics of the shared interpreter. Each child owns
+private memory and a fresh signed state ledger, while inheriting the parent's
+reservoir. Gas and journal settlement occur at the same frame boundary. -/
 
 namespace SolarTV.EVM.State.Amsterdam
 open EvmRules SolarTV.Execution
 open SolarTV.EVM.Transaction.Reservoir (Meter FrameMeter Exit)
 
-def slotStateGas : Nat := 64 * 1530
+def slotStateGas : Nat := 64 * stateByteGas
 
 structure StorePrice where
   execution : Nat
@@ -46,19 +41,32 @@ def StorePrice.debit (price : StorePrice) (meter : Meter) : Option Meter := do
 theorem new_cold_slot (value : Word) (changed : value ≠ 0) :
     storePrice false 0 0 value = ⟨12100,97920,0,0⟩ := by
   have nonzero : value ≠ 0#256 := changed
-  simp [storePrice,slotStateGas,Ne.symm nonzero,nonzero]
+  simp [storePrice,slotStateGas,stateByteGas,Ne.symm nonzero,nonzero]
 
 theorem restore_zero_slot (value : Word) (changed : value ≠ 0) :
     storePrice true 0 value 0 = ⟨100,0,97920,10000⟩ := by
   have nonzero : value ≠ 0#256 := changed
-  simp [storePrice,slotStateGas,Ne.symm nonzero,nonzero]
+  simp [storePrice,slotStateGas,stateByteGas,Ne.symm nonzero,nonzero]
 
 theorem cannot_pay_execution_from_reservoir (price : StorePrice) (meter : Meter)
     (short : meter.execution < price.execution) : price.debit meter = none := by
   simp [StorePrice.debit,Meter.spendExecution,short]
 
+inductive Resume where
+  | call (outOffset outSize : Nat) (precompile : Option Address)
+  | create (address : Address)
+
+structure Child where
+  checkpoint : Journal
+  world : Journal
+  parent : Frame
+  frame : Frame
+  gas : Split
+  resume : Resume
+
 inductive Step where
   | next (world : Journal) (frame : Frame) (meter : Meter)
+  | child (entry : Child)
   | done (result : Result) (meter : Meter)
 
 abbrev Action := Except String Step
@@ -66,11 +74,13 @@ abbrev Action := Except String Step
 def fail (world : Journal) (meter : Meter) (stop : Stop) : Action :=
   .ok (.done ⟨stop,[],world,0,0⟩ meter)
 
+private def ready (cfg : Config) (opcode : Nat) (stack : EVM.Stack) : Bool :=
+  let info := available cfg opcode
+  info.available && info.inputs ≤ stack.length && stack.length-info.inputs+info.outputs ≤ 1024
+
 private def storageStep (cfg : Config) (opcode : Nat) (world : Journal) (frame : Frame)
     (meter : Meter) : Action := do
-  let info := available cfg opcode
-  if !info.available || frame.stack.length < info.inputs ||
-      frame.stack.length - info.inputs + info.outputs > 1024 then
+  if !ready cfg opcode frame.stack then
     fail world meter .exception
   else
     let key := frame.stack.headD 0
@@ -102,20 +112,217 @@ private def storageStep (cfg : Config) (opcode : Nat) (world : Journal) (frame :
         return .next updated
           {frame with pc := frame.pc+1, stack := frame.stack.drop 2, gas := paid.execution} paid
 
+private def resize (meter : Meter) (memory : List Byte) (offset count : Nat) :
+    Except String (Option (Meter × List Byte)) := do
+  let some paid := meter.spendExecution (memoryCharge memory offset count) | return none
+  return some (paid, ← expand memory offset count)
+
+private def accountStep (cfg : Config) (opcode : Nat) (world : Journal) (frame : Frame)
+    (meter : Meter) : Action := do
+  if !ready cfg opcode frame.stack then return ← fail world meter .exception
+  let address := (frame.stack.headD 0).setWidth 160
+  if opcode != 0x31 && cfg.unknownCode == some address then
+    throw "MIR root runtime code is unknown"
+  let accessed := warmAddress world address
+  let count := (frame.stack[3]?.getD 0).toNat
+  let copied := if opcode = 0x3c then (available cfg 0x37).dynamic * ((count+31)/32) else 0
+  let some paid := meter.spendExecution (accountPrice world address opcode + copied)
+    | return ← fail world meter .outOfGas
+  let old := account world address
+  if opcode = 0x3c then
+    let destination := (frame.stack[1]?.getD 0).toNat
+    let source := (frame.stack[2]?.getD 0).toNat
+    let some (paid,memory) ← resize paid frame.memory destination count
+      | return ← fail world paid .outOfGas
+    return .next accessed {frame with
+      pc := frame.pc+1
+      stack := frame.stack.drop 4
+      memory := writeBytes memory destination (readBytes old.code source count)
+      gas := paid.execution} paid
+  else
+    let value := if opcode = 0x31 then old.balance
+      else if opcode = 0x3b then BitVec.ofNat 256 old.code.length
+      else if dead world address then 0 else Keccak.hash old.code
+    return .next accessed {frame with
+      pc := frame.pc+1
+      stack := value :: frame.stack.drop 1
+      gas := paid.execution} paid
+
+private def selfdestructStep (cfg : Config) (world : Journal) (frame : Frame) (meter : Meter) : Action := do
+  if !ready cfg 0xff frame.stack || frame.environment.isStatic then return ← fail world meter .exception
+  let owner := frame.environment.address
+  let beneficiary := (frame.stack.headD 0).setWidth 160
+  let topup := (account world owner).balance != 0 && dead world beneficiary
+  let cost := (available cfg 0xff).base + (if world.warmAddresses.contains beneficiary then 0 else coldAccessGas)
+    + if topup then accountWriteGas else 0
+  let some paid := meter.spendExecution cost | return ← fail world meter .outOfGas
+  let some paid := paid.spendState (if topup then accountStateGas else 0)
+    | return ← fail world paid .outOfGas
+  return .done ⟨.success,[],destruct world owner beneficiary,paid.execution,0⟩ paid
+
+private def callStep (cfg : Config) (opcode : Nat) (world : Journal) (frame : Frame)
+    (meter : Meter) : Action := do
+  if !ready cfg opcode frame.stack then return ← fail world meter .exception
+  let kind : Calls.Kind := if opcode = 0xf1 then .call else if opcode = 0xf2 then .callcode
+    else if opcode = 0xf4 then .delegatecall else .staticcall
+  let explicit := kind == .call || kind == .callcode
+  let arg := fun i => frame.stack[i]?.getD 0
+  let value := if explicit then arg 2 else 0
+  if frame.environment.isStatic && kind == .call && value != 0 then return ← fail world meter .exception
+  let first := if explicit then 3 else 2
+  let inputOffset := (arg first).toNat
+  let inputSize := (arg (first+1)).toNat
+  let outOffset := (arg (first+2)).toNat
+  let outSize := (arg (first+3)).toNat
+  let some (paid,memory) ← resize meter frame.memory inputOffset inputSize
+    | return ← fail world meter .outOfGas
+  let some (paid,memory) ← resize paid memory outOffset outSize
+    | return ← fail world paid .outOfGas
+  let destination := (arg 1).setWidth 160
+  let (code,resolution,checkpoint) := resolveCode world destination
+  if cfg.unknownCode == some code.address then throw "MIR root runtime code is unknown"
+  let message : Calls.Message := ⟨kind,destination,value,readBytes memory inputOffset inputSize⟩
+  let some paid := paid.spendExecution (callPrice world message resolution)
+    | return ← fail world paid .outOfGas
+  let some gas := splitGas paid (callReservation world message) (arg 0).toNat
+      (if Calls.hasValue message then callStipend else 0)
+    | return ← fail world paid .outOfGas
+  let parent := {frame with pc := frame.pc+1, stack := frame.stack.drop (first+4), memory}
+  let env := {Calls.childEnvironment parent.environment message with codeAddress := code.address}
+  let entered := if kind == .delegatecall then some checkpoint
+    else transferValue checkpoint env.caller env.address env.value
+  if env.depth > 1024 || entered.isNone then
+    let resumed := gas.finish gas.child .revert
+    return .next checkpoint {parent with stack := 0 :: parent.stack,returnData := [],gas := resumed.execution} resumed
+  else
+    let pre := if code.address == destination && precompile .osaka code.address then some code.address else none
+    return .child ⟨checkpoint,entered.getD checkpoint,parent,
+      {environment := env,code := code.bytes,gas := gas.child.execution},gas,.call outOffset outSize pre⟩
+
+private def createStep (cfg : Config) (opcode : Nat) (world : Journal) (frame : Frame)
+    (meter : Meter) : Action := do
+  if !ready cfg opcode frame.stack || frame.environment.isStatic then return ← fail world meter .exception
+  let arg := fun i => frame.stack[i]?.getD 0
+  let value := arg 0
+  let length := (arg 2).toNat
+  if length > maxInitcodeSize then return ← fail world meter .exception
+  let offset := (arg 1).toNat
+  let some (paid,memory) ← resize meter frame.memory offset length | return ← fail world meter .outOfGas
+  let isCreate2 := opcode == 0xf5
+  let some paid := paid.spendExecution (creationPrice length isCreate2) | return ← fail world paid .outOfGas
+  let creator := account world frame.environment.address
+  let parent := {frame with pc := frame.pc+1, stack := frame.stack.drop (if isCreate2 then 4 else 3),memory}
+  if frame.environment.depth ≥ 1024 || creator.balance.ult value || creator.nonce ≥ 2^64-1 then
+    return .next world {parent with stack := 0 :: parent.stack,returnData := [],gas := paid.execution} paid
+  let input := readBytes memory offset length
+  let address := if isCreate2 then create2Address creator.address (arg 3) input
+    else createAddress creator.address creator.nonce
+  let reserved := if dead world address then accountStateGas else 0
+  let some gas := splitGas paid reserved paid.execution 0 | return ← fail world paid .outOfGas
+  let checkpoint := warmAddress (putAccount world {creator with nonce := creator.nonce+1}) address
+  if collision checkpoint address then
+    let resumed := gas.finish gas.child .halt
+    return .next checkpoint {parent with stack := 0 :: parent.stack,returnData := [],gas := resumed.execution} resumed
+  let fresh := {address,balance := (account checkpoint address).balance,nonce := 1,created := true : Account}
+  let entered := putAccount checkpoint fresh
+  let entered := {entered with original := fresh :: entered.original.filter (·.address != address)}
+  let entered := (transfer entered creator.address address value).getD entered
+  let entered := logTransfer entered creator.address address value
+  let env := {frame.environment with
+    address
+    codeAddress := address
+    caller := creator.address
+    value
+    input := []
+    depth := frame.environment.depth+1}
+  return .child ⟨checkpoint,entered,parent,{environment := env,code := input,gas := gas.child.execution},gas,.create address⟩
+
 def instruction (cfg : Config) (world : Journal) (frame : Frame) (meter : Meter) : Action := do
   let frame := {frame with gas := meter.execution}
   let opcode := (frame.code[frame.pc]?.getD 0).toNat
   if opcode = 0x54 || opcode = 0x55 then storageStep cfg opcode world frame meter
+  else if [0x31,0x3b,0x3c,0x3f].contains opcode then accountStep cfg opcode world frame meter
+  else if [0xf1,0xf2,0xf4,0xfa].contains opcode then callStep cfg opcode world frame meter
+  else if opcode = 0xf0 || opcode = 0xf5 then createStep cfg opcode world frame meter
+  else if opcode = 0xff then selfdestructStep cfg world frame meter
   else
-    match ← SolarTV.EVM.State.instruction cfg world frame with
+    -- These regular opcodes retain the Osaka semantics and execution tariffs.
+    let regular := if [0x47,0x5c,0x5d,0xa0,0xa1,0xa2,0xa3,0xa4].contains opcode then
+      {cfg with fork := .osaka} else cfg
+    match ← SolarTV.EVM.State.instruction regular world frame with
     | .next world frame => return .next world frame {meter with execution := frame.gas}
     | .done result => return .done result {meter with execution := result.gas}
-    | .call .. | .create .. => .error "Amsterdam message and creation gas is outside this fragment"
+    | .call .. | .create .. => .error "Amsterdam message escaped the two-resource boundary"
 
 structure Outcome where
   result : Result
   meter : Meter
   deriving DecidableEq
+
+private def finishCreation (child : Outcome) (address : Address) : Outcome :=
+  if child.result.stop ≠ .success then child
+  else if child.result.data.length > maxCodeSize || child.result.data.headD 0 == 0xef then
+    {child with result := {child.result with stop := .exception,data := []}}
+  else match deposit child.meter child.result.data.length with
+    | none => {child with result := {child.result with stop := .outOfGas,data := []}}
+    | some meter =>
+      let old := account child.result.world address
+      let world := putAccount child.result.world {old with code := child.result.data}
+      ⟨{child.result with world},meter⟩
+
+private def Child.finish (entry : Child) (outcome : Outcome) : Journal × Frame × Meter :=
+  let outcome := match entry.resume with
+    | .call .. => outcome
+    | .create address => finishCreation outcome address
+  let exit := exitKind outcome.result.stop
+  let meter := entry.gas.finish outcome.meter exit
+  let world := if exit = .success then outcome.result.world else entry.checkpoint
+  let (value,data,memory) := match entry.resume with
+    | .call offset size _ =>
+      let data := if exit = .halt then [] else outcome.result.data
+      (if exit = .success then 1 else 0,data,writeBytes entry.parent.memory offset (data.take size))
+    | .create address =>
+      (if exit = .success then address.setWidth 256 else 0,
+        if exit = .revert then outcome.result.data else [],entry.parent.memory)
+  (world,{entry.parent with
+    stack := value :: entry.parent.stack
+    returnData := data
+    memory
+    gas := meter.execution},meter)
+
+private theorem finishCreation_checkpoint (outcome : Outcome) (address : Address) :
+    (finishCreation outcome address).meter.checkpoint = outcome.meter.checkpoint := by
+  unfold finishCreation
+  split
+  · rfl
+  · split
+    · rfl
+    · split
+      · rfl
+      · apply deposit_checkpoint
+        assumption
+
+/-- Resuming a bytecode caller preserves its frame checkpoint after every
+child exit, including a failed code deposit on the creation path. -/
+theorem Child.finish_checkpoint (entry : Child) (outcome : Outcome)
+    (inherited : outcome.meter.checkpoint = entry.gas.parent.reservoir) :
+    (entry.finish outcome).2.2.checkpoint = entry.gas.parent.checkpoint := by
+  cases continuation : entry.resume with
+  | call offset size precompile =>
+    simpa only [Child.finish, continuation] using
+      Amsterdam.finish_checkpoint entry.gas outcome.meter (exitKind outcome.result.stop) inherited
+  | create address =>
+    simpa only [Child.finish, continuation] using
+      Amsterdam.finish_checkpoint entry.gas (finishCreation outcome address).meter
+        (exitKind (finishCreation outcome address).result.stop)
+        ((finishCreation_checkpoint outcome address).trans inherited)
+
+theorem Child.finish_failed (entry : Child) (outcome : Outcome)
+    (failed : outcome.result.stop ≠ .success) : (entry.finish outcome).1 = entry.checkpoint := by
+  cases stop : outcome.result.stop with
+  | success => contradiction
+  | reverted | outOfGas | exception =>
+    cases continuation : entry.resume <;> simp [Child.finish, continuation, finishCreation, stop, exitKind]
 
 def run (cfg : Config) : Nat → Journal → Frame → Meter → Except String Outcome
   | 0, _, _, _ => .error "Amsterdam world instruction evaluation limit"
@@ -125,15 +332,24 @@ def run (cfg : Config) : Nat → Journal → Frame → Meter → Except String O
     | .next world frame meter =>
       let result ← run cfg fuel world frame meter
       return {result with result := {result.result with work := result.result.work+1}}
+    | .child entry =>
+      let child ← match entry.resume with
+        | .call _ _ (some address) => do
+          let (stop,data,remaining) ← Precompiles.execute .osaka address entry.frame.environment.input
+            entry.gas.child.execution
+          pure ⟨⟨stop,data,entry.world,remaining,0⟩,{entry.gas.child with execution := remaining}⟩
+        | _ => run cfg fuel entry.world entry.frame entry.gas.child
+      let (world,frame,meter) := entry.finish child
+      let result ← run cfg (fuel-child.result.work) world frame meter
+      return {result with result := {result.result with work := result.result.work+child.result.work+1}}
+termination_by fuel _ _ _ => fuel
+decreasing_by all_goals omega
 
 def execute (cfg : Config) (fuel : Nat) (world : Journal) (frame : Frame) (meter : Meter) :
     Except String Outcome := do
   if cfg.fork ≠ .amsterdam then .error "Amsterdam transaction meter requires Amsterdam" else
     let ⟨result,final⟩ ← run cfg fuel world frame meter
-    let exit : Exit := match result.stop with
-      | .success => .success
-      | .reverted => .revert
-      | .exception | .outOfGas => .halt
+    let exit := exitKind result.stop
     let gas := ((⟨final,0⟩ : FrameMeter).settle exit).meter
     let result := {result with
       gas := gas.execution

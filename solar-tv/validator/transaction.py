@@ -499,12 +499,12 @@ def check(request, solar, timeout):
         "amsterdam_dynamic_fee": [
             "decoded Amsterdam EIP-1559 message transaction with a supplied outer signer",
             "checks admission, top-level message and state gas, fee settlement, selected accounts and logs",
-            "execution supports the Amsterdam storage fragment and top-level precompiles",
+            "the interpreter derives account, storage and child-frame charges from Amsterdam bytecode",
         ],
         "amsterdam_dynamic_fee_block": [
             "decoded Amsterdam dynamic-fee calls with supplied outer signers",
             "checks split block admission, receipt gas and logs, header gas, and selected accounts",
-            "execution supports the Amsterdam storage fragment and top-level precompiles",
+            "messages use fresh Amsterdam transaction journals and nested two-resource frame accounting",
         ],
         "nested_reservoir": [
             "the fixture supplies forwarded execution gas, stipend, upfront state charge and the child exit",

@@ -689,9 +689,9 @@ The kernel checks the admitted region, structural and scenario obligations
 named in each report. Independent replay confirms the refill snapshots and the
 changed-return regression, including its output and storage difference.
 Compiler parsing, source normalization, opcode mapping and backend placement
-retain their documented trust boundaries. General ABI-to-bytecode composition,
-spilled return addresses, arbitrary state/aliasing, Amsterdam stateful opcode
-and nested-frame pricing, and fee/block settlement remain open.
+retain their documented trust boundaries. At this audit, general
+ABI-to-bytecode composition, spilled return addresses, arbitrary
+state/aliasing, and Amsterdam opcode pricing and settlement remained open.
 
 ### Targeted audit of early CFG and ABI lowering
 
@@ -2075,8 +2075,8 @@ outer signers and persistent accounts. It checks sender nonce and funds,
 chain ID, fees, the execution gas cap and intrinsic and floor gas. Value
 transfer, EIP-7708 logs, new-account state reservations and one-level code
 delegation execute from the transaction checkpoint. The message runs through
-the Amsterdam storage fragment or a top-level precompile using the pinned
-registry's Osaka tariff. A failed message restores its own checkpoint while
+the Amsterdam transaction interpreter or a top-level precompile using the
+pinned registry's Osaka tariff. A failed message restores its own checkpoint while
 retaining the sender nonce increment and settling the paid fees. The kernel
 proves the root halt consumes restored execution gas and a root revert
 discards the child's refund.
@@ -2101,12 +2101,59 @@ The two-transaction fixture's header gas is 97,920 and its cumulative receipt
 gas is 142,130. Boundary tests check both admission limits one gas below their
 threshold and preserve fee balances and nonces across a reverted message.
 
-These certificates bind concrete caller and block fixtures. The message
-runner uses up to 512 steps per transaction, gas limits below 2^32 and up to
-16 messages per block fixture. The outer signer, opcode catalog, and host
-fixture renderer are inputs. Other envelopes, general Amsterdam opcode pricing,
-nested call and creation execution, consensus header validation and state and
-receipt roots are separate obligations.
+### Amsterdam opcode pricing and nested frames
+
+The transaction interpreter derives access and call charges from actual
+bytecode. Account reads charge 100 warm or 3,000 cold execution gas.
+`EXTCODESIZE` and `EXTCODECOPY` pay another 100 for the code read and inspect
+the authority's bytes. Execution resolves a delegation designator once and
+charges the resolved account separately. Warmth established at the caller
+boundary survives a reverted child. Warmth established inside the child
+rolls back with its other journal effects.
+
+Before entering `CALL`, `CALLCODE`, `DELEGATECALL` or `STATICCALL`, the
+interpreter expands input and output memory, charges account and value
+costs, and handles any new-account state reservation. The EIP-150 cap uses
+the execution balance after a reservation can spill. The child receives
+fresh memory, its own signed ledger, the inherited reservoir and the
+forwarded execution gas plus any value stipend. The kernel proves the
+split preserves the parent's rollback checkpoint and establishes the
+child's inherited checkpoint. Success merges the child's spill and
+ledger. Revert returns its unused execution gas including restored spill.
+Halt burns the child's execution budget. Both failures restore the
+child journal and release an upfront reservation that did not commit.
+
+`CREATE` and `CREATE2` charge for input, memory and address derivation,
+reserve the new account, and execute initcode with the same frame rules.
+The creator's nonce increment survives a constructor revert. Deployed
+code costs 1,530 state gas per byte plus execution gas for hashing.
+`SELFDESTRUCT` prices beneficiary access and any account creation. It
+preserves existing accounts under EIP-6780 and applies Amsterdam's
+balance-only finalization to destroyed accounts created in the same
+transaction. Transient storage is cleared at the transaction boundary.
+
+The kernel and the pinned `evm2` interpreter (`9b037449c846515624ff6afde739f2b764851446`)
+agree on the raw frame outputs, accounts, logs, refunds and split gas
+meters. The regressions exercise execution-only forwarding, warm and
+cold account reads, delegation rollback, a child with a negative state
+ledger after a grandchild reverts, reservation spill and out-of-funds
+refund, CREATE and CREATE2 success and revert, and a failed code deposit.
+Child precompile execution and SELFDESTRUCT are checked at their execution
+thresholds and one gas below. The nested EIP-1559 fixture
+compares fee settlement and the block fixture checks transient lifetime
+across nested calls in consecutive transactions.
+
+The full Lean library built successfully. The serial transaction suite
+passed 36 tests and 43 subtests. The split, revert, halt and child-resume
+theorems report only `propext` and `Quot.sound`.
+
+These certificates use concrete caller and block fixtures. The EIP-1559
+checker uses up to 512 steps per transaction, gas limits below 2^32 and up
+to 16 messages per block fixture. The outer signer, opcode schema, and the
+host fixture renderer are inputs. General pass validation with two gas
+resources, other transaction envelopes, extended stack opcodes in the
+byte interpreter, consensus header validation, and state and receipt
+roots are separate obligations.
 
 ### Full corpus after MIR and backend coverage
 
@@ -6675,7 +6722,7 @@ token revert and a false result.
 | EVM entry stacks and indirect transfers | Fixed or symbolic entry stacks, checked physical-entry bounds, stack-carried jump and conditional targets, and compiler-bound table proofs with entry coverage for resolved jumps | Entry coverage through unresolved computed jumps, independent certification of block placement, and broader physical stack, gas and state correspondence. |
 | Importer correctness | Certificates for acyclic EVM regions and acyclic typed scalar MIR | Extend independently checked imports to calls, memory, state, ABI entries and symbolic checked powers; audit the remaining Rust and opcode boundaries. |
 | Physical code and resource correspondence | Explicit layout assumptions and selected priced execution | Backend layout certificates, complete caller work pricing and gas-sensitive transfers; observable code locations and resource failures must agree. |
-| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka, Amsterdam storage and nested gas-meter fixtures, and replayed Amsterdam EIP-1559 calls with fee and split block settlement | Other envelopes, Amsterdam account and message opcode pricing, nested-frame interpreter integration, and consensus block validation. |
+| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam account, storage and nested call/creation execution with split gas, refunds and EIP-1559 fee and block settlement. | Other envelopes, extended stack opcodes, general two-resource pass validation, and consensus block validation and roots. |
 | Practical evaluation and review | Pinned three-contract sampling plus regression pairs | Wider published corpus, stronger pass coverage, independently reproduced results and external soundness review. |
 
 In the initial sample, the largest blockers were unknown EVM entry heights and

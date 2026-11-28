@@ -22,6 +22,27 @@ CLEAR = {
 }
 
 
+def push(value):
+    size = (value.bit_length() + 7) // 8
+    return bytes([0x5F + size]) + value.to_bytes(size, "big")
+
+
+def call(opcode, target, *, requested=0xFFFFFF, value=0, output=0):
+    operands = [output, 0, 0, 0]
+    if opcode in (0xF1, 0xF2):
+        operands.append(value)
+    return b"".join(map(push, [*operands, target, requested])) + bytes([opcode])
+
+
+def account(address, code=b"", *, balance=0):
+    return {
+        "address": address,
+        "nonce": 1,
+        "balance": balance,
+        "code": "0x" + code.hex(),
+    }
+
+
 class TransactionTests(unittest.TestCase):
     def check(self, fixture):
         with tempfile.TemporaryDirectory() as folder:
@@ -435,3 +456,314 @@ class TransactionTests(unittest.TestCase):
                 self.assertEqual(report[:4], ["success", [], 15000 - 4 - cost, 11616])
                 self.assertEqual(report[-1], [15000 - 4 - cost, 100000, 0, 0])
                 self.assertEqual(report[4][0][4], [])
+
+    def check_amsterdam_frame(self, code, *, gas, reservoir=0, accounts=(), warm=()):
+        return self.check(
+            {
+                "kind": "amsterdam_storage",
+                "runtime": "0x" + code.hex(),
+                "reservoir": reservoir,
+                "world": {
+                    "version": 1,
+                    "address": 65536,
+                    "gas": gas,
+                    "accounts": list(accounts),
+                    "warm_addresses": list(warm),
+                },
+            }
+        )
+
+    def test_amsterdam_account_access_tariffs_and_copy(self):
+        address = 65537
+        # BALANCE, EXTCODESIZE and EXTCODEHASH read the authority's own bytes.
+        designator = bytes.fromhex("ef0100") + (65538).to_bytes(20, "big")
+        target = account(address, designator, balance=7)
+        for opcode, execution, data in (
+            (0x31, 3016, (7).to_bytes(32, "big")),
+            (0x3B, 3116, (23).to_bytes(32, "big")),
+            (0x3F, 3016, None),
+            (0x3C, 3122, designator[1:] + bytes(10)),
+        ):
+            for warm in (False, True):
+                with self.subTest(opcode=opcode, warm=warm):
+                    if opcode == 0x3C:
+                        program = (
+                            push(32)
+                            + push(1)
+                            + push(0)
+                            + push(address)
+                            + bytes([opcode])
+                        )
+                    else:
+                        program = (
+                            push(address) + bytes([opcode]) + bytes.fromhex("5f52")
+                        )
+                    program += bytes.fromhex("60205ff3")
+                    result = self.check_amsterdam_frame(
+                        program,
+                        gas=5000,
+                        reservoir=400_000,
+                        accounts=[target],
+                        warm=[address] if warm else [],
+                    )
+                    self.assertEqual(result[0], "success")
+                    self.assertEqual(
+                        result[-1], [5000 - execution + 2900 * warm, 400_000, 0, 0]
+                    )
+                    if data is not None:
+                        self.assertEqual(bytes(result[1]), data)
+        result = self.check_amsterdam_frame(
+            push(address) + bytes.fromhex("3100"),
+            gas=3002,
+            reservoir=400_000,
+            accounts=[target],
+        )
+        self.assertEqual((result[0], result[-1]), ("out-of-gas", [0, 400_000, 0, 0]))
+
+    def test_amsterdam_call_family_caps_only_execution(self):
+        address = 65537
+        child = account(address, bytes.fromhex("5a5f5260205ff3"))
+        for opcode in (0xF1, 0xF2, 0xF4, 0xFA):
+            with self.subTest(opcode=opcode):
+                before = call(opcode, address, output=32)
+                program = before + bytes.fromhex("5060205ff3")
+                result = self.check_amsterdam_frame(
+                    program, gas=12_000, reservoir=200_000, accounts=[child]
+                )
+                # Three nonzero pushes, the zero operands, a cold access and one memory word.
+                setup = 9 + 2 * (4 if opcode in (0xF1, 0xF2) else 3)
+                paid = 12_000 - setup - 3000 - 3
+                forwarded = paid - paid // 64
+                self.assertEqual(result[0], "success")
+                self.assertEqual(int.from_bytes(bytes(result[1]), "big"), forwarded - 2)
+                self.assertEqual(result[-1][1:], [200_000, 0, 0])
+
+    def test_amsterdam_nested_precompile_obeys_its_execution_budget(self):
+        for requested, success in ((18, True), (17, False)):
+            with self.subTest(requested=requested):
+                # Pass one memory word to identity and store the success bit
+                # before its output. One gas below the tariff leaves zeros.
+                program = bytes.fromhex("60075f52")
+                program += b"".join(map(push, [32, 32, 32, 0, 4, requested]))
+                program += bytes.fromhex("fa5f5260405ff3")
+                result = self.check_amsterdam_frame(
+                    program, gas=2000, reservoir=100_000
+                )
+                self.assertEqual(result[0], "success")
+                self.assertEqual(
+                    bytes(result[1]),
+                    int(success).to_bytes(32, "big")
+                    + (7 if success else 0).to_bytes(32, "big"),
+                )
+                self.assertEqual(result[-1][1:], [100_000, 0, 0])
+
+    def test_amsterdam_value_call_reserves_and_refunds_a_new_account(self):
+        destination = 65537
+        program = call(0xF1, destination, requested=0, value=1) + bytes.fromhex(
+            "5f5260205ff3"
+        )
+        for funded in (True, False):
+            with self.subTest(funded=funded):
+                result = self.check_amsterdam_frame(
+                    program,
+                    gas=16_000,
+                    reservoir=183_600,
+                    accounts=[account(65536, balance=int(funded))],
+                )
+                self.assertEqual(result[0], "success")
+                self.assertEqual(result[1][-1], int(funded))
+                self.assertEqual(
+                    result[-1][1:], [0, 183_600, 0] if funded else [183_600, 0, 0]
+                )
+                self.assertEqual(len(result[5]), int(funded))
+
+        # The charge can spill exactly the 1,684 execution gas left after the
+        # instruction's setup and cold value-call charge. One gas below fails.
+        for reservoir, stop in ((181_916, "success"), (181_915, "out-of-gas")):
+            with self.subTest(reservoir=reservoir):
+                result = self.check_amsterdam_frame(
+                    program,
+                    gas=16_000,
+                    reservoir=reservoir,
+                    accounts=[account(65536, balance=1)],
+                )
+                self.assertEqual(result[0], stop)
+                self.assertEqual(
+                    result[-1][1:],
+                    [0, 183_600, 1684] if stop == "success" else [reservoir, 0, 0],
+                )
+
+    def test_amsterdam_nested_delegate_rollback_and_negative_ledger(self):
+        # The parent owns slot zero. The child restores it to its original
+        # zero and the grandchild creates slot one before reverting.
+        grandchild = account(65538, bytes.fromhex("60026001555f5ffd"))
+        child_code = bytes.fromhex("5f5f55") + call(0xF4, 65538) + bytes.fromhex("50")
+        program = (
+            bytes.fromhex("60015f55")
+            + call(0xF4, 65537)
+            + bytes.fromhex("5f5260205ff3")
+        )
+        for tail, successful in (("00", True), ("5f5ffd", False), ("fe", False)):
+            with self.subTest(tail=tail):
+                result = self.check_amsterdam_frame(
+                    program,
+                    gas=190_000,
+                    reservoir=50_000,
+                    accounts=[
+                        account(65537, child_code + bytes.fromhex(tail)),
+                        grandchild,
+                    ],
+                )
+                self.assertEqual(result[0], "success")
+                self.assertEqual(result[1][-1], int(successful))
+                self.assertEqual(result[3], 10_000 if successful else 0)
+                self.assertEqual(
+                    result[-1][1:],
+                    [97_920, 0, 47_920] if successful else [0, 97_920, 47_920],
+                )
+                owner = next(row for row in result[4] if int(row[0]) == 65536)
+                self.assertEqual(owner[4], [] if successful else [["0", "1"]])
+
+    def test_amsterdam_create_and_create2_charge_account_and_code_state_gas(self):
+        for opcode in (0xF0, 0xF5):
+            for init, success in (("5f5f5360015ff3", True), ("5f5ffd", False)):
+                with self.subTest(opcode=opcode, success=success):
+                    initcode = bytes.fromhex(init)
+                    args = [1] if opcode == 0xF5 else []
+                    program = (
+                        push(int.from_bytes(initcode, "big"))
+                        + bytes.fromhex("5f52")
+                        + b"".join(
+                            map(push, [*args, len(initcode), 32 - len(initcode), 0])
+                        )
+                        + bytes([opcode])
+                        + bytes.fromhex("5f5260205ff3")
+                    )
+                    result = self.check_amsterdam_frame(
+                        program, gas=40_000, reservoir=185_130
+                    )
+                    self.assertEqual(result[0], "success")
+                    target = int.from_bytes(bytes(result[1]), "big")
+                    self.assertEqual(target != 0, success)
+                    self.assertEqual(
+                        result[-1][1:], [0, 185_130, 0] if success else [185_130, 0, 0]
+                    )
+                    creator = next(row for row in result[4] if int(row[0]) == 65536)
+                    self.assertEqual(creator[1], "2")
+                    if success:
+                        deployed = next(
+                            row for row in result[4] if int(row[0]) == target
+                        )
+                        self.assertEqual(deployed[3], [0])
+
+    def test_amsterdam_create_deposit_halt_refunds_account_reservation(self):
+        # The constructor returns one byte. Its execution balance cannot
+        # cover the deposit without a reservoir after the upfront charge.
+        program = bytes.fromhex("665f5f5360015ff35f52600760195ff05f5260205ff3")
+        result = self.check_amsterdam_frame(program, gas=13_200, reservoir=183_600)
+        self.assertEqual(result[:2], ["success", [0] * 32])
+        self.assertEqual(result[-1][1:], [183_600, 0, 0])
+        self.assertEqual(
+            [(int(row[0]), int(row[1])) for row in result[4]], [(65536, 2)]
+        )
+
+    def test_amsterdam_transaction_prices_nested_value_transfer(self):
+        request = json.loads((EXAMPLES / "amsterdam-dynamic-fee.json").read_text())
+        recipient = 65540
+        request["inspect"].append(f"0x{recipient:040x}")
+        request["accounts"][0].update(
+            balance="0x07",
+            code="0x"
+            + (
+                call(0xF1, recipient, requested=0, value=2)
+                + bytes.fromhex("5f5260205ff3")
+            ).hex(),
+        )
+        result = self.check(request)
+        self.assertEqual(result["stop"], "success")
+        self.assertEqual(result["state_gas"], 183_600)
+        self.assertEqual(result["gas_used"], result["execution_gas"] + 183_600)
+        self.assertEqual(int(result["accounts"][1][1], 0), 5)
+        self.assertEqual(int(result["accounts"][-1][1], 0), 2)
+        self.assertEqual(len(result["logs"]), 1)
+
+    def test_amsterdam_nested_delegation_keeps_caller_warmth_on_revert(self):
+        authority, implementation, child_read = 65537, 65538, 65539
+        designator = bytes.fromhex("ef0100") + implementation.to_bytes(20, "big")
+
+        def access(address):
+            return push(address) + bytes.fromhex("3150")
+
+        program = call(0xF4, authority, requested=10_000) + bytes.fromhex("50")
+        program += (
+            access(authority) + access(implementation) + access(child_read) + bytes(1)
+        )
+        for tail, spent in (("00", 9336), ("5f5ffd", 12240)):
+            with self.subTest(tail=tail):
+                result = self.check_amsterdam_frame(
+                    program,
+                    gas=40_000,
+                    accounts=[
+                        account(authority, designator),
+                        account(
+                            implementation, access(child_read) + bytes.fromhex(tail)
+                        ),
+                    ],
+                )
+                self.assertEqual(result[0], "success")
+                self.assertEqual(result[2], 40_000 - spent)
+
+    def test_amsterdam_selfdestruct_prices_and_preserves_existing_account(self):
+        target = 65537
+        program = push(target) + bytes.fromhex("ff")
+        owner = account(65536, balance=7)
+        for gas, result in ((17003, "success"), (17002, "out-of-gas")):
+            with self.subTest(gas=gas):
+                observation = self.check_amsterdam_frame(
+                    program, gas=gas, reservoir=183_600, accounts=[owner]
+                )
+                self.assertEqual(observation[0], result)
+                success = result == "success"
+                self.assertEqual(
+                    observation[-1],
+                    [0, 0, 183_600, 0] if success else [0, 183_600, 0, 0],
+                )
+                balances = {int(row[0]): int(row[2]) for row in observation[4]}
+                self.assertEqual(balances[65536], 0 if success else 7)
+                self.assertEqual(balances.get(target), 7 if success else None)
+                self.assertEqual(len(observation[5]), int(success))
+
+    def test_amsterdam_created_selfdestruct_keeps_balance_only(self):
+        # The constructor selfdestructs to itself with a nonzero endowment.
+        program = bytes.fromhex("6130ff5f526002601e6001f05f5260205ff3")
+        result = self.check_amsterdam_frame(
+            program, gas=40_000, reservoir=183_600, accounts=[account(65536, balance=1)]
+        )
+        self.assertEqual(result[0], "success")
+        address = int.from_bytes(bytes(result[1]), "big")
+        self.assertNotEqual(address, 0)
+        created = next(row for row in result[4] if int(row[0]) == address)
+        self.assertEqual(created[1:], ["0", "1", [], []])
+        self.assertEqual(result[-1][1:], [0, 183_600, 0])
+
+    def test_amsterdam_block_resets_transient_storage_after_nested_call(self):
+        request = json.loads(
+            (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
+        )
+        destination = int(request["transactions"][0]["tx"]["to"], 16)
+        implementation = destination + 10
+        root = next(
+            row for row in request["accounts"] if int(row["address"], 16) == destination
+        )
+        root["code"] = (
+            "0x"
+            + (
+                call(0xF4, implementation, output=32) + bytes.fromhex("5060205ff3")
+            ).hex()
+        )
+        library = account(implementation, bytes.fromhex("5f5c5f5260015f5d60205ff3"))
+        library.update(address=f"0x{implementation:040x}", balance="0x0")
+        request["accounts"].append(library)
+        result = self.check(request)
+        self.assertEqual([row["output"] for row in result["receipts"]], [[0] * 32] * 2)
+        self.assertEqual(result["state_gas"], 0)
