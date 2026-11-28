@@ -24,6 +24,7 @@ use solar_parse::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod bytes;
 mod foreign;
 mod horn;
 mod infer;
@@ -2224,6 +2225,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             let rename = crate::memalias::must_alias(self.prog, self.c, f);
             self.mem_rename.extend(rename.iter().map(|(k, v)| (k.clone(), v.clone())));
             self.mem_alias_check(f, &rename)?;
+            self.bytes_share_check(f)?;
             if self.depth == 0 {
                 self.mem_havoc_ok = self.mem_havoc_fn_ok(f);
                 self.mem_havoc = None;
@@ -4125,11 +4127,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let b = self.eval(base)?;
                 let mut i = self.eval_index(idx)?;
                 if b.ty == Ty::Opaque {
-                    // memory bytes written in place: their contents become unknown (no other
-                    // name shares them: see `memalias::check`)
+                    // bytes written in place (see `bytes_store`)
                     self.creation_code.clear();
-                    let t = self.decl("bytes", &Ty::Opaque);
-                    return self.assign(base, Self::val(Ty::Opaque, t));
+                    let nb = self.bytes_store(&b, &i, v, idx.span);
+                    return self.assign(base, nb);
                 }
                 if let Ty::Map(k, _) = &b.ty {
                     i = Self::coerce(k, i);
@@ -4612,12 +4613,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             "bytes index may be out of bounds",
                             idx.span,
                         );
-                        let byte = self.bytes_byte_fn();
-                        let t = format!("({byte} {} {})", b.t, i.t);
-                        if self.bound.is_empty() {
-                            self.smt
-                                .send(&format!("(assert {})\n", Ty::Uint(8).range(&t).unwrap()));
-                        }
+                        let t = self.bytes_at(&b.t, &i.t);
                         Ok(Self::val(Ty::Uint(8), t))
                     }
                     Ty::Bytes(n) => {
@@ -5388,9 +5384,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                     "sha256" | "ripemd160" => {
                         // a staticcall to a precompile, which replaces the return data
                         self.rd_note(None);
-                        let (kind, vals) = self.hash_args(&argv)?;
-                        let t = self.hash_flat(n, &kind, &vals);
+                        let (kind, mut vals) = self.hash_args(&argv)?;
                         let ty = Ty::Uint(256);
+                        // encoded after every argument ran (see `encoded_after_args`)
+                        if kind != "raw"
+                            && argv.len() == 1
+                            && self.encode_writes(argv[0])
+                            && !self.encoded_after_args(&argv, &kind, &mut vals)?
+                        {
+                            let t = self.decl("hash", &ty);
+                            return Ok(vec![Self::val(ty, t)]);
+                        }
+                        let t = self.hash_flat(n, &kind, &vals);
                         if self.bound.is_empty() {
                             self.smt.send(&format!("(assert {})\n", ty.range(&t).unwrap()));
                         }
@@ -6332,6 +6337,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // storage or calldata passed to a memory parameter is copied into new memory:
                 // what the callee writes there never reaches the caller's
                 _ if self.copied_into_memory(args[i]) => {}
+                // a callee that binds its parameter to another object leaves the caller's with
+                // what it wrote before, which its final value does not tell: unknown contents
+                ExprKind::Ident(_) | ExprKind::Member(..) | ExprKind::Index(..)
+                    if self.mem_param_rebound(f, &f.params[i].0) =>
+                {
+                    let ty = f.params[i].1.clone();
+                    let t = self.decl("rebound", &ty);
+                    self.assign(args[i], Self::val(ty, t))?
+                }
                 ExprKind::Ident(_) | ExprKind::Member(..) | ExprKind::Index(..) => {
                     self.assign(args[i], v)?
                 }
