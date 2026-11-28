@@ -1240,6 +1240,11 @@ A legacy envelope can omit `chainId`. The `amsterdam_block` fixture can mix
 these envelopes with `dynamic_fee` rows and checks the corresponding
 receipt types.
 
+Set `envelope` to `blob` to check an EIP-4844 transaction. Supply the versioned
+hashes and maximum blob fee in the decoded transaction. The block fixture
+accepts a `blob_base_fee` and an optional `header_blob_gas_used`. Lean checks
+blob capacity and the sender's separate blob fee.
+
 Set the transaction's `to` to null and put the initcode in `input` to check
 creation. The proof compares the derived contract address, conditional
 account reservation, code deposit, and rollback and fee settlement when

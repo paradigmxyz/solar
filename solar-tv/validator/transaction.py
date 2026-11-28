@@ -183,6 +183,7 @@ def amsterdam_inputs(request, destination, solar, executable, timeout, directory
                 "block": {
                     "gas_limit": request["block_gas_limit"],
                     "base_fee": natural(request["base_fee"]),
+                    "blob_base_fee": natural(request.get("blob_base_fee", 1)),
                     "coinbase": natural(request.get("beneficiary", 0)),
                 },
             }
@@ -217,6 +218,7 @@ def message_envelope(row):
         "legacy": (".legacy", "gasPrice", "gasPrice"),
         "access_list": (".accessList", "gasPrice", "gasPrice"),
         "dynamic_fee": (".dynamicFee", "maxFeePerGas", "maxPriorityFeePerGas"),
+        "blob": (".blob", "maxFeePerGas", "maxPriorityFeePerGas"),
     }[envelope]
     if envelope == "legacy" and tx.get("accessList"):
         raise Unsupported("legacy envelopes cannot carry an access list")
@@ -226,7 +228,9 @@ def message_envelope(row):
     target = optional_number(tx.get("to"))
     chain = optional_number(tx.get("chainId"))
     access = "[]" if envelope == "legacy" else access_list(tx)
-    return f"⟨{natural(row['sender'])},{target},{chain},{args},{bytes_of(tx['input'])},{access},{kind}⟩"
+    blobs = list(map(natural, tx["blobVersionedHashes"])) if envelope == "blob" else []
+    max_blob = natural(tx["maxFeePerBlobGas"]) if envelope == "blob" else 0
+    return f"⟨{natural(row['sender'])},{target},{chain},{args},{bytes_of(tx['input'])},{access},{kind},{blobs},{max_blob}⟩"
 
 
 def optional_number(value):
@@ -371,6 +375,7 @@ def amsterdam_block_source(request, observed, solar, executable, timeout, direct
             "none" if value is None else f"some {commitment(value, width)}"
         )
     header_fields = ",".join(header_fields)
+    header_blob_gas = optional_number(request.get("header_blob_gas_used"))
     if observed["admitted"]:
         receipts = ",".join(
             f"⟨{receipt_values(row)},{row['cumulative_gas']},{replay_logs(row['logs'])},"
@@ -381,7 +386,7 @@ def amsterdam_block_source(request, observed, solar, executable, timeout, direct
         expected = (
             f"(some ⟨{observed['execution_gas']},{observed['state_gas']},"
             f"{observed['cumulative_gas']},{observed['header_gas_used']},"
-            f"{str(observed['header_matches']).lower()},[{receipts}],"
+            f"{observed['blob_gas_used']},{str(observed['header_matches']).lower()},[{receipts}],"
             f"{replay_accounts(observed['accounts'])},⟨{roots}⟩⟩)"
         )
     return f"""import {AMSTERDAM_BLOCK}
@@ -390,7 +395,7 @@ open SolarTV EvmRules Execution EVM.State EVM.Transaction
 {inputs}
 def transactions : List AmsterdamMessage.Envelope := {envelopes}
 def withdrawals : List Withdrawals.Withdrawal := [{",".join(withdrawals)}]
-def header : AmsterdamBlock.Header := ⟨{header},{header_fields}⟩
+def header : AmsterdamBlock.Header := ⟨{header},{header_fields},{header_blob_gas}⟩
 structure ReceiptObservation where
   stop : Stop
   data : List Byte
@@ -415,6 +420,7 @@ structure BlockObservation where
   stateGas : Nat
   cumulativeGas : Nat
   headerGas : Nat
+  blobGas : Nat
   headerMatches : Bool
   receipts : List ReceiptObservation
   accounts : List (Option AccountObservation)
@@ -425,7 +431,8 @@ def blockObservation (hash : TrieRoots.Digest) : Except String (Option BlockObse
     | return none
   let roots ← AmsterdamBlock.commitments result hash
   return some ⟨result.gas.execution,result.gas.state,result.gas.receipts,result.gas.header,
-    decide (header.matches result.gas.header roots),result.receipts.map observeReceipt,
+    result.blobGasUsed,decide (header.matches result.gas.header result.blobGasUsed roots),
+    result.receipts.map observeReceipt,
     selected result.accounts,roots⟩
 def blockExpected : Option BlockObservation := {expected}
 """
@@ -621,7 +628,7 @@ def check(request, solar, timeout):
             "the interpreter derives account, storage and child-frame charges from Amsterdam bytecode",
         ],
         "amsterdam_dynamic_fee_block": [
-            "decoded Amsterdam legacy, access-list and dynamic-fee envelopes with supplied outer signers",
+            "decoded Amsterdam legacy, access-list, dynamic-fee and blob envelopes with supplied outer signers",
             "checks split block admission, complete finite post-state root, typed receipt root, logs bloom, withdrawals root and each supplied header field",
             "messages use fresh Amsterdam transaction journals and nested two-resource frame accounting",
             "explicit initial accounts and fee parameters with consensus-layer withdrawals supplied as inputs",

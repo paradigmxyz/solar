@@ -211,6 +211,68 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual([row["envelope_type"] for row in observed["receipts"]], [0, 1])
         self.assertEqual(observed["cumulative_gas"], 125_025 + 23_333)
 
+    def test_amsterdam_blob_fee_and_versioned_hash_admission(self):
+        request = json.loads((EXAMPLES / "amsterdam-dynamic-fee.json").read_text())
+        request.update(
+            kind="amsterdam_transaction", envelope="blob", blob_base_fee="0x2"
+        )
+        request["accounts"][0]["code"] = "0x5f495f5260205ff3"
+        digest = "0x01" + "ab" * 31
+        tx = request["tx"]
+        tx.update(maxFeePerBlobGas="0x3", blobVersionedHashes=[digest])
+        funded = self.check(request)
+        self.assertTrue(funded["admitted"])
+        self.assertEqual(funded["output"], list(bytes.fromhex(digest[2:])))
+        self.assertEqual(funded["execution_gas"], 15_018)
+        self.assertEqual(
+            int(funded["sender_balance"], 16), 10**12 - 5 * 15_018 - 2 * 2**17
+        )
+        self.assertEqual(int(funded["beneficiary_balance"], 16), 2 * 15_018)
+
+        for fee, hashes in (
+            ("0x1", [digest]),
+            ("0x3", ["0x02" + digest[4:]]),
+            ("0x3", []),
+            ("0x3", [digest] * 7),
+        ):
+            with self.subTest(fee=fee, count=len(hashes)):
+                tx.update(maxFeePerBlobGas=fee, blobVersionedHashes=hashes)
+                self.assertFalse(self.check(request)["admitted"])
+
+    def test_amsterdam_block_accounts_for_blob_capacity(self):
+        request = json.loads(
+            (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
+        )
+        request["kind"] = "amsterdam_block"
+        request["accounts"][0]["code"] = "0x00"
+        sample = request["transactions"][0]
+        digest = "0x01" + "ab" * 31
+        request["transactions"] = [
+            {
+                "sender": sample["sender"],
+                "envelope": "blob",
+                "tx": {
+                    **sample["tx"],
+                    "nonce": hex(nonce),
+                    "gas": hex(75_000),
+                    "maxFeePerBlobGas": "0x1",
+                    "blobVersionedHashes": [digest] * count,
+                },
+            }
+            for nonce, count in enumerate((6, 6, 6, 3))
+        ]
+        request["header_blob_gas_used"] = 21 * 2**17
+        request["header_gas_used"] = 60_000
+        observed = self.check(request)
+        self.assertTrue(observed["header_matches"])
+        self.assertEqual(observed["blob_gas_used"], 21 * 2**17)
+        self.assertEqual(
+            [row["envelope_type"] for row in observed["receipts"]], [3] * 4
+        )
+
+        request["transactions"][-1]["tx"]["blobVersionedHashes"].append(digest)
+        self.assertFalse(self.check(request)["admitted"])
+
     def test_amsterdam_dynamic_fee_rejects_bad_chain_nonce_and_fees(self):
         for field, value in (
             ("chainId", "0x2"),

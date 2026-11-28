@@ -1,10 +1,10 @@
 //! Independent checks of transaction admission and the Amsterdam gas meter.
 
 use alloy_consensus::{
-    Receipt, ReceiptEnvelope, Transaction, TrieAccount, TxEip1559, TxEip2930, TxEip7702, TxLegacy,
-    TxType, proofs, transaction::Recovered,
+    Receipt, ReceiptEnvelope, Transaction, TrieAccount, TxEip1559, TxEip2930, TxEip4844, TxEip7702,
+    TxLegacy, TxType, proofs, transaction::Recovered,
 };
-use alloy_eips::{Typed2718, eip4895::Withdrawal};
+use alloy_eips::{Typed2718, eip4844::DATA_GAS_PER_BLOB, eip4895::Withdrawal};
 use alloy_primitives::{Address, B256, Bloom, Bytes, U256, logs_bloom};
 use evm2::{
     BaseEvmTypes, Evm, Precompiles, SpecId, TxResult, Version,
@@ -41,6 +41,8 @@ enum Input {
         sender: Address,
         block_gas_limit: u64,
         base_fee: U256,
+        #[serde(default = "default_blob_base_fee")]
+        blob_base_fee: U256,
         #[serde(default)]
         beneficiary: Address,
         accounts: Vec<Account>,
@@ -62,8 +64,12 @@ enum Input {
         #[serde(default)]
         header_withdrawals_root: Option<B256>,
         #[serde(default)]
+        header_blob_gas_used: Option<u64>,
+        #[serde(default)]
         withdrawals: Vec<Withdrawal>,
         base_fee: U256,
+        #[serde(default = "default_blob_base_fee")]
+        blob_base_fee: U256,
         #[serde(default)]
         beneficiary: Address,
         accounts: Vec<Account>,
@@ -98,6 +104,7 @@ enum EnvelopeKind {
     AccessList,
     #[default]
     DynamicFee,
+    Blob,
 }
 
 #[derive(Deserialize)]
@@ -147,7 +154,8 @@ pub(super) fn replay() -> Result<Value, String> {
                 return Err("transaction replay fixture exceeds limits".into());
             }
             let spec = super::world::spec(&fork)?;
-            let mut evm = transaction_evm(spec, block_gas_limit, base_fee, beneficiary, accounts);
+            let mut evm =
+                transaction_evm(spec, block_gas_limit, base_fee, U256::ONE, beneficiary, accounts);
             let tx = LazyTxEip7702::from_signed_authorizations(*tx);
             let recovered =
                 tx.authorization_list.iter().map(|auth| auth.authority()).collect::<Vec<_>>();
@@ -194,6 +202,7 @@ pub(super) fn replay() -> Result<Value, String> {
             sender,
             block_gas_limit,
             base_fee,
+            blob_base_fee,
             beneficiary,
             accounts,
             inspect,
@@ -206,6 +215,7 @@ pub(super) fn replay() -> Result<Value, String> {
                 SpecId::AMSTERDAM,
                 block_gas_limit,
                 base_fee,
+                blob_base_fee,
                 beneficiary,
                 accounts,
             );
@@ -221,8 +231,10 @@ pub(super) fn replay() -> Result<Value, String> {
             header_receipts_root,
             header_logs_bloom,
             header_withdrawals_root,
+            header_blob_gas_used,
             withdrawals,
             base_fee,
+            blob_base_fee,
             beneficiary,
             accounts,
             inspect,
@@ -250,22 +262,28 @@ pub(super) fn replay() -> Result<Value, String> {
                 SpecId::AMSTERDAM,
                 block_gas_limit,
                 base_fee,
+                blob_base_fee,
                 beneficiary,
                 accounts,
             );
             let mut execution = 0u64;
             let mut state = 0u64;
             let mut cumulative = 0u64;
+            let mut blob_gas_used = 0u64;
             let mut receipts = Vec::with_capacity(transactions.len());
             let mut envelopes = Vec::with_capacity(transactions.len());
             let mut logs = Vec::new();
             for (sender, tx) in transactions {
                 let limit = tx.gas_limit();
                 let tx_type = TxType::try_from(tx.ty()).map_err(|error| error.to_string())?;
-                // The pinned block runner bounds transaction inclusion separately on both axes.
+                blob_gas_used += tx
+                    .blob_versioned_hashes()
+                    .map_or(0, |hashes| (hashes.len() as u64) * DATA_GAS_PER_BLOB);
+                // Amsterdam checks all three block gas budgets independently.
                 if limit.min(evm.version().tx_gas_limit_cap)
                     > block_gas_limit.saturating_sub(execution)
                     || limit > block_gas_limit.saturating_sub(state)
+                    || blob_gas_used > 21 * DATA_GAS_PER_BLOB
                 {
                     return Ok(json!({"admitted": false}));
                 }
@@ -300,7 +318,8 @@ pub(super) fn replay() -> Result<Value, String> {
                 && header_state_root.is_none_or(|expected| expected == state_root)
                 && header_receipts_root.is_none_or(|expected| expected == receipts_root)
                 && header_logs_bloom.is_none_or(|expected| expected == bloom)
-                && header_withdrawals_root.is_none_or(|expected| expected == withdrawals_root);
+                && header_withdrawals_root.is_none_or(|expected| expected == withdrawals_root)
+                && header_blob_gas_used.is_none_or(|expected| expected == blob_gas_used);
             Ok(json!({
                 "admitted": true,
                 "execution_gas": execution,
@@ -312,6 +331,7 @@ pub(super) fn replay() -> Result<Value, String> {
                 "receipts_root": receipts_root,
                 "logs_bloom": bloom,
                 "withdrawals_root": withdrawals_root,
+                "blob_gas_used": blob_gas_used,
                 "receipts": receipts,
                 "accounts": dynamic_accounts(&evm, &inspect)
             }))
@@ -353,6 +373,9 @@ fn decode_envelope(kind: EnvelopeKind, tx: Value) -> Result<TxEnvelope, String> 
         }
         EnvelopeKind::DynamicFee => {
             serde_json::from_value::<TxEip1559>(tx).map(TxEnvelope::Eip1559)
+        }
+        EnvelopeKind::Blob => {
+            serde_json::from_value::<TxEip4844>(tx).map(|tx| TxEnvelope::Eip4844(tx.into()))
         }
     }
     .map_err(|error| error.to_string())
@@ -397,16 +420,25 @@ fn transact_amsterdam(
             | HandlerError::GasLimitMoreThanBlock { .. }
             | HandlerError::TxGasLimitGreaterThanCap { .. }
             | HandlerError::FeeCapLessThanBaseFee { .. }
+            | HandlerError::BlobFeeCapLessThanBlobBaseFee { .. }
+            | HandlerError::EmptyBlobs
+            | HandlerError::TooManyBlobs { .. }
+            | HandlerError::BlobVersionNotSupported
             | HandlerError::PriorityFeeGreaterThanMaxFee,
         ) => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
 
+fn default_blob_base_fee() -> U256 {
+    U256::ONE
+}
+
 fn transaction_evm(
     spec: SpecId,
     block_gas_limit: u64,
     base_fee: U256,
+    blob_base_fee: U256,
     beneficiary: Address,
     accounts: Vec<Account>,
 ) -> Evm<'static, BaseEvmTypes> {
@@ -431,6 +463,7 @@ fn transaction_evm(
     let block = BlockEnv::<BaseEvmTypes> {
         gas_limit: U256::from(block_gas_limit),
         basefee: base_fee,
+        blob_basefee: blob_base_fee,
         beneficiary,
         ..Default::default()
     };

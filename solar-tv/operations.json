@@ -280,7 +280,8 @@
       "legacy",
       "access_list",
       "dynamic_fee_call",
-      "dynamic_fee_creation"
+      "dynamic_fee_creation",
+      "blob"
     ],
     "block_commitments": ["state_root", "receipts_root", "logs_bloom", "withdrawals_root"]
   },

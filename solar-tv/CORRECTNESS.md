@@ -2307,6 +2307,16 @@ Initial accounts, signers and consensus-layer withdrawal information
 are supplied. Signed transaction commitments, parent/header validation,
 system calls, and Amsterdam access-list commitments remain open.
 
+### Amsterdam blob envelopes
+
+Lean checks the blob fee cap, versioned hashes, sender funds and the
+separate blob fee charged at the supplied block price. The replay checks
+the value returned by BLOBHASH, sender debit and beneficiary tip.
+Block inclusion checks the blob budget alongside execution and state
+gas. A block with 21 blobs passes, including type-3 receipt encoding,
+and a block with 22 blobs fails admission. All three targeted tests
+passed. See `target/tv-m4-blob-focused.log`. [Amsterdam gas specification](https://github.com/ethereum/execution-specs/blob/master/src/ethereum/forks/amsterdam/vm/gas.py)
+
 ### Full corpus after MIR and backend coverage
 
 The serial audit at `01b6201301` used `evaluate --all --timeout 3 --seed 0`.

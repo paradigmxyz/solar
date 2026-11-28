@@ -26,25 +26,28 @@ structure Result where
   gas : BlockGas
   receipts : List Receipt
   withdrawals : List Withdrawals.Withdrawal
+  blobGasUsed : Nat
   deriving DecidableEq
 
 private def runFrom (fuel : Nat) (cfg : Config) :
-    List Envelope → List Account → BlockGas → List Receipt → Except String (Option Result)
-  | [],accounts,used,receipts => .ok (some ⟨accounts,used,receipts.reverse,[]⟩)
-  | tx :: rest,accounts,used,receipts => do
-    if ¬ used.CanInclude cfg.block.gasLimit.toNat tx.gasLimit then return none
+    List Envelope → List Account → BlockGas → List Receipt → Nat → Except String (Option Result)
+  | [],accounts,used,receipts,blobGas => .ok (some ⟨accounts,used,receipts.reverse,[],blobGas⟩)
+  | tx :: rest,accounts,used,receipts,blobGas => do
+    let blobGas := blobGas + tx.blobGas
+    if ¬ used.CanInclude cfg.block.gasLimit.toNat tx.gasLimit || blobGas > 21 * 2^17 then
+      return none
     let some (outcome,gas) ← AmsterdamMessage.execute fuel cfg accounts tx | return none
     let used := used.record gas
     let receipt := ⟨outcome.stop,outcome.data,outcome.world.logs,gas,used.receipts,
       tx.createdAddress outcome.stop,tx.kind.tag⟩
-    runFrom fuel cfg rest outcome.world.accounts used (receipt :: receipts)
+    runFrom fuel cfg rest outcome.world.accounts used (receipt :: receipts) blobGas
 
 def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (transactions : List Envelope)
     (withdrawals : List Withdrawals.Withdrawal := []) : Except String (Option Result) := do
   if cfg.fork ≠ .amsterdam then .error "expected an Amsterdam block"
   else if !Withdrawals.wellFormed withdrawals then return none
   else
-    let some result ← runFrom fuel cfg transactions accounts {} [] | return none
+    let some result ← runFrom fuel cfg transactions accounts {} [] 0 | return none
     let accounts ← Withdrawals.apply result.accounts withdrawals
     return some {result with accounts, withdrawals}
 
@@ -75,41 +78,43 @@ structure Header where
   receiptsRoot : Option EvmRules.Word
   logsBloom : Option (BitVec 2048)
   withdrawalsRoot : Option EvmRules.Word
+  blobGasUsed : Option Nat
 
-def Header.matches (header : Header) (used : Nat) (roots : Commitments) : Prop :=
+def Header.matches (header : Header) (used blobs : Nat) (roots : Commitments) : Prop :=
   used = header.gasUsed ∧
     roots.stateRoot = header.stateRoot.getD roots.stateRoot ∧
     roots.receiptsRoot = header.receiptsRoot.getD roots.receiptsRoot ∧
     roots.logsBloom = header.logsBloom.getD roots.logsBloom ∧
-    roots.withdrawalsRoot = header.withdrawalsRoot.getD roots.withdrawalsRoot
+    roots.withdrawalsRoot = header.withdrawalsRoot.getD roots.withdrawalsRoot ∧
+    blobs = header.blobGasUsed.getD blobs
 
-instance (header : Header) (used : Nat) (roots : Commitments) :
-    Decidable (header.matches used roots) := by
+instance (header : Header) (used blobs : Nat) (roots : Commitments) :
+    Decidable (header.matches used blobs roots) := by
   unfold Header.matches
   infer_instance
 
-theorem checked_state_root (header : Header) (used : Nat) (roots : Commitments)
+theorem checked_state_root (header : Header) (used blobs : Nat) (roots : Commitments)
     (expected : EvmRules.Word)
-    (valid : header.matches used roots) (required : header.stateRoot = some expected) :
+    (valid : header.matches used blobs roots) (required : header.stateRoot = some expected) :
     roots.stateRoot = expected := by
   simpa [required] using valid.2.1
 
-theorem checked_receipts_root (header : Header) (used : Nat) (roots : Commitments)
+theorem checked_receipts_root (header : Header) (used blobs : Nat) (roots : Commitments)
     (expected : EvmRules.Word)
-    (valid : header.matches used roots) (required : header.receiptsRoot = some expected) :
+    (valid : header.matches used blobs roots) (required : header.receiptsRoot = some expected) :
     roots.receiptsRoot = expected := by
   simpa [required] using valid.2.2.1
 
-theorem checked_logs_bloom (header : Header) (used : Nat) (roots : Commitments)
+theorem checked_logs_bloom (header : Header) (used blobs : Nat) (roots : Commitments)
     (expected : BitVec 2048)
-    (valid : header.matches used roots) (required : header.logsBloom = some expected) :
+    (valid : header.matches used blobs roots) (required : header.logsBloom = some expected) :
     roots.logsBloom = expected := by
   simpa [required] using valid.2.2.2.1
 
-theorem checked_withdrawals_root (header : Header) (used : Nat) (roots : Commitments)
+theorem checked_withdrawals_root (header : Header) (used blobs : Nat) (roots : Commitments)
     (expected : EvmRules.Word)
-    (valid : header.matches used roots) (required : header.withdrawalsRoot = some expected) :
+    (valid : header.matches used blobs roots) (required : header.withdrawalsRoot = some expected) :
     roots.withdrawalsRoot = expected := by
-  simpa [required] using valid.2.2.2.2
+  simpa [required] using valid.2.2.2.2.1
 
 end SolarTV.EVM.Transaction.AmsterdamBlock

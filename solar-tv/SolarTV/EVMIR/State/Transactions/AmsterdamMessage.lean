@@ -10,13 +10,14 @@ namespace SolarTV.EVM.Transaction.AmsterdamMessage
 open EvmRules SolarTV.Execution EVM.State Reservoir
 
 inductive EnvelopeKind where
-  | legacy | accessList | dynamicFee
+  | legacy | accessList | dynamicFee | blob
   deriving DecidableEq
 
 def EnvelopeKind.tag : EnvelopeKind → Byte
   | .legacy => 0
   | .accessList => 1
   | .dynamicFee => 2
+  | .blob => 3
 
 structure Envelope where
   signer : Address
@@ -30,6 +31,18 @@ structure Envelope where
   input : List Byte
   accessList : List (Address × List Word)
   kind : EnvelopeKind
+  blobHashes : List Word
+  maxBlobFee : Word
+
+def Envelope.blobGas (tx : Envelope) : Nat :=
+  2^17 * tx.blobHashes.length
+
+def Envelope.validBlobs (tx : Envelope) (baseFee : Word) : Bool :=
+  if tx.kind = .blob then
+    tx.target.isSome && !tx.blobHashes.isEmpty && tx.blobHashes.length ≤ 6 &&
+      baseFee.toNat ≤ tx.maxBlobFee.toNat &&
+      tx.blobHashes.all (fun digest => digest.toNat / 2^248 == 1)
+  else tx.blobHashes.isEmpty
 
 def Envelope.destination (tx : Envelope) : Address :=
   match tx.target with
@@ -68,18 +81,21 @@ def prepare (cfg : Config) (world : Journal) (tx : Envelope) : Option Prepared :
   if tx.chain.getD cfg.block.chainId ≠ cfg.block.chainId ||
       (tx.kind = .legacy && !tx.accessList.isEmpty) ||
       (tx.kind ≠ .legacy && tx.chain.isNone) ||
+      !tx.validBlobs cfg.block.blobBaseFee ||
       tx.priorityFee.toNat > tx.maxFee.toNat ||
       tx.maxFee.toNat < cfg.block.baseFee.toNat || tx.gasLimit > cfg.block.gasLimit.toNat ||
       tx.gasLimit < floorGas tx || floorGas tx > 2^24 ||
       (tx.target.isNone && tx.input.length > Amsterdam.maxInitcodeSize) ||
       sender.nonce ≠ tx.nonce || tx.nonce ≥ 2^64-1 ||
       !SetCode.eligible cfg.fork sender ||
-      sender.balance.toNat < tx.gasLimit * tx.maxFee.toNat + tx.value.toNat then none else
+      sender.balance.toNat <
+        tx.gasLimit * tx.maxFee.toNat + tx.blobGas * tx.maxBlobFee.toNat + tx.value.toNat then none else
   let meter ← begin tx.gasLimit (intrinsic tx)
   let price := min tx.maxFee.toNat (cfg.block.baseFee.toNat + tx.priorityFee.toNat)
   let updated := putAccount world {sender with
     nonce := sender.nonce+1
-    balance := sender.balance - BitVec.ofNat 256 (tx.gasLimit*price)}
+    balance := sender.balance - BitVec.ofNat 256
+      (tx.gasLimit * price + tx.blobGas * cfg.block.blobBaseFee.toNat)}
   let warmed := warmAddress (warmAddress updated tx.signer) cfg.block.beneficiary
   let warmed := tx.target.elim warmed (warmAddress warmed)
   let precompiles := ((List.range 18).map (BitVec.ofNat 160) ++ [256]).filter (precompile cfg.fork)
@@ -125,6 +141,7 @@ theorem revert_discards_child_refund (parent child : FrameMeter) (reserved : Nat
 
 private def runRoot (fuel : Nat) (cfg : Config) (tx : Envelope) (price : Nat) (entry : Dispatch) :
     Except String Amsterdam.Outcome := do
+  let cfg := {cfg with block := {cfg.block with blobs := tx.blobHashes}}
   let address := tx.destination
   let meter : Meter := ⟨entry.meter.execution,entry.meter.reservoir,0,0⟩
   let env : World.Environment := ⟨address,entry.code.address,tx.signer,tx.signer,tx.value,
