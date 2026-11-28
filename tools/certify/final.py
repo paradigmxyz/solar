@@ -1413,7 +1413,11 @@ def loop_expected_mode(a, shape):
         dA = [f"A{i}" for i in range(dep["args"])]
         dhA = [f"hA{i}" for i in range(dep["args"])]
         dws = "[" + ", ".join(dA) + "]"
-        dstore = f"_root_.SolidCore.Refinement.Generic.storageOf _root_.{ns}.ctorWrites {dws}"
+        dbvs = "[" + ", ".join(f"BitVec.ofNat 256 {x}" for x in dA) + "]"
+        dS = "_root_.Verify.Lifecycle.Creation.Sym"
+        # The calls' cover premise is on the storage the actual creation leaves.
+        dstore = f"{dS}.storeOf {dbvs} ({dS}.specStore {dep['frame_fuel']} _root_.{ns}.initCode {dep['args']})"
+        dsrc = f"_root_.SolidCore.Refinement.Generic.storageOf _root_.{ns}.ctorWrites {dws}"
         sem = f"_root_.SolidCore.Refinement.solidCoreFromArgs _root_.SolidCore.Refinement.callerAddress ({fuel}) {dws}"
     claims, terms, recs, sels = [], [], [], []
     nospec_any = False
@@ -1604,9 +1608,14 @@ def loop_expected_mode(a, shape):
             f"_root_.{ns}.code ({S_}.storeOf {bvs} ({S_}.specStore {dep['frame_fuel']} _root_.{ns}.initCode {dep['args']}))"
         )
         quant = " ".join(f"∀ ({x} : Nat), {x} < 2 ^ 256 →" for x in dA)
-        claim = f"{quant}\n    -- the creation\n    ({creation}) ∧\n    {claim}"
+        obs = f"∀ (k : Nat), _root_.SolarTV.slotValue ({dstore}) k = _root_.SolarTV.slotValue ({dsrc}) k"
+        claim = (
+            f"{quant}\n    -- the creation\n    ({creation}) ∧\n"
+            f"    -- the creation's storage is the constructor's, observationally\n    ({obs}) ∧\n    {claim}"
+        )
         terms = [
             f"fun {' '.join(f'{x} {h}' for x, h in zip(dA, dhA))} => ⟨(_root_.Certified.{dep['module']}.creation_at {' '.join(dhA)}), "
+            f"(_root_.Certified.{dep['module']}.creation_obs {' '.join(dhA)}), "
             + ", ".join(terms)
             + "⟩"
         ]
@@ -1736,7 +1745,8 @@ example : _root_.{ns}.Statement := _root_.{ns}.final
                     + (
                         [
                             "the deployed contract: every part over solidCoreFromArgs for every list of "
-                            "uint256 constructor words, on calls covering what the constructor writes",
+                            "uint256 constructor words, on calls covering the storage the creation leaves",
+                            "the creation's storage equals SolidCore's constructor storage, slot by slot",
                             "the creation: solar's init code with the encoded words deploys these bytes",
                         ]
                         if dep is not None
