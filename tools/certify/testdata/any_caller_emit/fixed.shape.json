@@ -10,7 +10,8 @@
     "simplestorage_928cc159.Lowering",
     "Verify.ShapeGeneric",
     "Verify.Spec.TreeMap",
-    "Verify.ShapeSpecExport"
+    "Verify.ShapeSpecExport",
+    "Verify.Spec.GhostStep"
   ],
   "proof_module": "simplestorage_928cc159.Shape",
   "proof": "Certified.simplestorage_928cc159.Shape.published",
@@ -45,7 +46,7 @@
   "allowed_export": true,
   "spec_export": {
     "ctx": "SolidCore.Refinement.Shapes.ctxOfCall",
-    "step": "SolidCore.Refinement.Shapes.idStep"
+    "step": "SolidCore.Refinement.Shapes.exportStep Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage"
   },
   "nonvacuous": "Certified.simplestorage_928cc159.Shape.nonvacuous",
   "statement": "expected",
