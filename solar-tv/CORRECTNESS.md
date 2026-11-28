@@ -2139,7 +2139,8 @@ and a successful value transfer.
 
 ### Amsterdam dynamic-fee calls and block gas
 
-The Amsterdam model starts from decoded EIP-1559 call envelopes with supplied
+The Amsterdam model starts from decoded EIP-1559 call and creation envelopes
+with supplied
 outer signers and persistent accounts. It checks sender nonce and funds,
 chain ID, fees, the execution gas cap and intrinsic and floor gas. Value
 transfer, EIP-7708 logs, new-account state reservations and one-level code
@@ -2169,6 +2170,18 @@ inclusion policy is reproduced over independent `evm2` transaction results.
 The two-transaction fixture's header gas is 97,920 and its cumulative receipt
 gas is 142,130. Boundary tests check both admission limits one gas below their
 threshold and preserve fee balances and nonces across a reverted message.
+
+Top-level creation derives the address from the supplied signer and its
+pre-increment nonce. It includes the initcode intrinsic and floor charges,
+conditionally reserves the account, and uses the same formation and deposit
+model as nested creation. The kernel and pinned Rust agree on the created
+address, deposited code, value transfer, logs and fee settlement.
+The one-byte runtime deploys at 209,265 gas. At 209,264 gas the deposit fails
+and releases the account reservation, while the sender nonce increment and
+fees remain. A reverting constructor rolls back its slot and value transfer.
+A block fixture deploys and then calls the new contract and checks both gas
+counters and cumulative receipt gas. The serial transaction suite passed
+all 40 tests. See `target/tv-m4-creation-tests.log`.
 
 ### Amsterdam opcode pricing and nested frames
 

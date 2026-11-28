@@ -16,6 +16,7 @@ structure Receipt where
   logs : List World.Log
   gas : Gas
   cumulativeGas : Nat
+  createdAddress : Option World.Address
   deriving DecidableEq
 
 structure Result where
@@ -31,7 +32,8 @@ private def runFrom (fuel : Nat) (cfg : Config) :
     if ¬ used.CanInclude cfg.block.gasLimit.toNat tx.gasLimit then return none
     let some (outcome,gas) ← AmsterdamMessage.execute fuel cfg accounts tx | return none
     let used := used.record gas
-    let receipt := ⟨outcome.stop,outcome.data,outcome.world.logs,gas,used.receipts⟩
+    let receipt := ⟨outcome.stop,outcome.data,outcome.world.logs,gas,used.receipts,
+      tx.createdAddress outcome.stop⟩
     runFrom fuel cfg rest outcome.world.accounts used (receipt :: receipts)
 
 def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (transactions : List Envelope) :

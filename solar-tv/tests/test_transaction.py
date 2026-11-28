@@ -10,6 +10,8 @@ from test_cli import CLI, ROOT, SOLAR
 
 EXAMPLES = ROOT / "examples/evmir/transactions"
 CURVE_ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+CREATED = "0xec1d6d2ccb96f0f8260795441d34dae634fd7047"
+DEPLOY_STOP = "0x5f5f5260015ff3"
 
 # The same public fixture signer authorizes clearing at nonce 1 for any chain.
 CLEAR = {
@@ -282,6 +284,64 @@ class TransactionTests(unittest.TestCase):
         self.assertTrue(self.check(request)["header_matches"])
         request["block_gas_limit"] -= 1
         self.assertFalse(self.check(request)["admitted"])
+
+    def test_amsterdam_creation_reserves_and_deposits_at_exact_budget(self):
+        request = json.loads((EXAMPLES / "amsterdam-dynamic-fee.json").read_text())
+        request["inspect"].append(CREATED)
+        request["tx"].update(
+            {
+                "to": None,
+                "input": DEPLOY_STOP,
+                "gas": hex(209_265),
+                "value": "0x11",
+            }
+        )
+        funded = self.check(request)
+        self.assertEqual(funded["created_address"], CREATED)
+        self.assertEqual(funded["state_gas"], 183_600 + 1530)
+        self.assertEqual(funded["gas_used"], 209_265)
+        self.assertEqual(funded["output"], [0])
+        nonce, balance, code, slots = funded["accounts"][-1]
+        self.assertEqual((nonce, int(balance, 0), code, slots), (1, 17, [0], []))
+        self.assertEqual(len(funded["logs"]), 1)
+
+        request["tx"]["gas"] = hex(209_264)
+        short = self.check(request)
+        self.assertEqual(short["stop"], "out-of-gas")
+        self.assertIsNone(short["created_address"])
+        self.assertIsNone(short["accounts"][-1])
+        self.assertEqual(short["state_gas"], 0)
+        self.assertEqual(short["accounts"][0][0], 1)
+        self.assertEqual(int(short["sender_balance"], 0), 10**12 - 5 * 209_264)
+
+        request["tx"]["gas"] = hex(400_000)
+        request["tx"]["input"] = "0x60015f555f5ffd"
+        reverted = self.check(request)
+        self.assertEqual(reverted["stop"], "revert")
+        self.assertIsNone(reverted["accounts"][-1])
+        self.assertEqual(reverted["state_gas"], 0)
+        self.assertEqual(reverted["logs"], [])
+        self.assertEqual(reverted["accounts"][0][0], 1)
+
+    def test_amsterdam_block_calls_a_contract_created_in_the_same_block(self):
+        request = json.loads(
+            (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
+        )
+        request["transactions"][0]["tx"].update(
+            {"to": None, "gas": hex(209_265), "input": DEPLOY_STOP}
+        )
+        request["transactions"][1]["tx"]["to"] = CREATED
+        request["inspect"].append(CREATED)
+        request["header_gas_used"] = 185_130
+        report = self.check(request)
+        self.assertTrue(report["header_matches"])
+        self.assertEqual(report["state_gas"], 185_130)
+        self.assertEqual(report["cumulative_gas"], 209_265 + 15_000)
+        self.assertEqual(
+            [(row["stop"], row["created_address"]) for row in report["receipts"]],
+            [("success", CREATED), ("success", None)],
+        )
+        self.assertEqual(report["accounts"][-1], [1, "0x0", [0], []])
 
     def test_amsterdam_block_keeps_fees_and_nonce_after_message_revert(self):
         request = json.loads(

@@ -276,7 +276,7 @@
   "amsterdam": {
     "bytecode_stack": ["dupn", "swapn", "exchange"],
     "paired_world_layers": ["evmir", "compiled_mir"],
-    "decoded_envelopes": ["dynamic_fee_call"]
+    "decoded_envelopes": ["dynamic_fee_call", "dynamic_fee_creation"]
   },
   "precompiles": {
     "1": "ecrecover",

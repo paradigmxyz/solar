@@ -278,12 +278,11 @@ fn check_dynamic_fixture<'a>(
         || transactions.into_iter().any(|tx| {
             tx.gas_limit >= 1 << 32
                 || tx.input.len() > 4096
-                || !matches!(tx.to, alloy_primitives::TxKind::Call(_))
                 || tx.access_list.len() > 32
                 || tx.access_list.storage_keys_count() > 128
         })
     {
-        return Err("Amsterdam dynamic-fee fixture exceeds the message replay scope".into());
+        return Err("Amsterdam dynamic-fee fixture exceeds the replay scope".into());
     }
     Ok(())
 }
@@ -413,7 +412,7 @@ fn dynamic_receipt(result: &TxResult) -> Value {
     json!({"stop":super::world::stop_name(result.stop),"output":result.output.to_vec(),
         "spent":result.total_gas_spent,"refund":result.refunded,"floor_gas":result.floor_gas,
         "gas_used":result.tx_gas_used(),"execution_gas":result.execution_gas_spent(),
-        "state_gas":result.state_gas_spent(),"logs":logs})
+        "state_gas":result.state_gas_spent(),"logs":logs,"created_address":result.created_address})
 }
 
 impl Debit {

@@ -199,6 +199,13 @@ private def callStep (cfg : Config) (opcode : Nat) (world : Journal) (frame : Fr
     return .child ⟨checkpoint,entered.getD checkpoint,parent,
       {environment := env,code := code.bytes,gas := gas.child.execution},gas,.call outOffset outSize pre⟩
 
+def enterCreation (world : Journal) (creator address : Address) (value : Word) :
+    Option Journal := do
+  let fresh := {address,balance := (account world address).balance,nonce := 1,created := true : Account}
+  let entered := putAccount world fresh
+  let entered := {entered with original := fresh :: entered.original.filter (·.address != address)}
+  transferValue entered creator address value
+
 private def createStep (cfg : Config) (opcode : Nat) (world : Journal) (frame : Frame)
     (meter : Meter) : Action := do
   if !ready cfg opcode frame.stack || frame.environment.isStatic then return ← fail world meter .exception
@@ -223,11 +230,8 @@ private def createStep (cfg : Config) (opcode : Nat) (world : Journal) (frame : 
   if collision checkpoint address then
     let resumed := gas.finish gas.child .halt
     return .next checkpoint {parent with stack := 0 :: parent.stack,returnData := [],gas := resumed.execution} resumed
-  let fresh := {address,balance := (account checkpoint address).balance,nonce := 1,created := true : Account}
-  let entered := putAccount checkpoint fresh
-  let entered := {entered with original := fresh :: entered.original.filter (·.address != address)}
-  let entered := (transfer entered creator.address address value).getD entered
-  let entered := logTransfer entered creator.address address value
+  let some entered := enterCreation checkpoint creator.address address value
+    | return ← fail checkpoint paid .exception
   let env := {frame.environment with
     address
     codeAddress := address
@@ -272,7 +276,7 @@ structure Outcome where
   meter : Meter
   deriving DecidableEq
 
-private def finishCreation (child : Outcome) (address : Address) : Outcome :=
+def finishCreation (child : Outcome) (address : Address) : Outcome :=
   if child.result.stop ≠ .success then child
   else if child.result.data.length > maxCodeSize || child.result.data.headD 0 == 0xef then
     {child with result := {child.result with stop := .exception,data := []}}

@@ -1,7 +1,7 @@
 import SolarTV.EVMIR.State.Transactions.SetCode
 import SolarTV.EVMIR.State.Transactions.Storage
 
-/-! Decoded Amsterdam EIP-1559 message transactions. The outer signer and the
+/-! Decoded Amsterdam EIP-1559 call and creation transactions. The outer signer and the
 initial accounts are fixture inputs. The admitted transaction owns the upfront
 fee purchase and nonce increment. Its message owns value transfer, EIP-7708
 logs, storage, and the refundable reservation for a newly funded account. -/
@@ -11,7 +11,7 @@ open EvmRules SolarTV.Execution EVM.State Reservoir
 
 structure Envelope where
   signer : Address
-  destination : Address
+  target : Option Address
   chain : Word
   nonce : Nat
   gasLimit : Nat
@@ -21,9 +21,19 @@ structure Envelope where
   input : List Byte
   accessList : List (Address × List Word)
 
+def Envelope.destination (tx : Envelope) : Address :=
+  match tx.target with
+  | some address => address
+  | none => createAddress tx.signer tx.nonce
+
+def Envelope.createdAddress (tx : Envelope) (stop : Stop) : Option Address :=
+  if tx.target.isNone && decide (stop = .success) then some tx.destination else none
+
 def baseCost (tx : Envelope) : Nat :=
-  12000 + if tx.destination = tx.signer then 0 else
-    3000 + if tx.value = 0 then 0 else 6000
+  12000 + match tx.target with
+    | none => Amsterdam.creationPrice 0 false
+    | some address =>
+      if address = tx.signer then 0 else 3000 + if tx.value = 0 then 0 else 6000
 
 def slotCount (tx : Envelope) : Nat :=
   (tx.accessList.map (·.2.length)).sum
@@ -31,7 +41,9 @@ def slotCount (tx : Envelope) : Nat :=
 def intrinsic (tx : Envelope) : Nat :=
   baseCost tx + 4 * SetCode.tokens tx.input +
     (2900 + 20 * 64) * tx.accessList.length +
-    (2000 + 32 * 64) * slotCount tx
+    (2000 + 32 * 64) * slotCount tx +
+    (if tx.target.isNone then Amsterdam.creationPrice tx.input.length false -
+      Amsterdam.creationPrice 0 false else 0)
 
 def floorGas (tx : Envelope) : Nat :=
   baseCost tx + 64 * (tx.input.length + 20 * tx.accessList.length + 32 * slotCount tx)
@@ -46,6 +58,7 @@ def prepare (cfg : Config) (world : Journal) (tx : Envelope) : Option Prepared :
   if tx.chain ≠ cfg.block.chainId || tx.priorityFee.toNat > tx.maxFee.toNat ||
       tx.maxFee.toNat < cfg.block.baseFee.toNat || tx.gasLimit > cfg.block.gasLimit.toNat ||
       tx.gasLimit < floorGas tx || floorGas tx > 2^24 ||
+      (tx.target.isNone && tx.input.length > Amsterdam.maxInitcodeSize) ||
       sender.nonce ≠ tx.nonce || tx.nonce ≥ 2^64-1 ||
       !SetCode.eligible cfg.fork sender ||
       sender.balance.toNat < tx.gasLimit * tx.maxFee.toNat + tx.value.toNat then none else
@@ -54,8 +67,8 @@ def prepare (cfg : Config) (world : Journal) (tx : Envelope) : Option Prepared :
   let updated := putAccount world {sender with
     nonce := sender.nonce+1
     balance := sender.balance - BitVec.ofNat 256 (tx.gasLimit*price)}
-  let warmed := warmAddress (warmAddress (warmAddress updated tx.signer) tx.destination)
-    cfg.block.beneficiary
+  let warmed := warmAddress (warmAddress updated tx.signer) cfg.block.beneficiary
+  let warmed := tx.target.elim warmed (warmAddress warmed)
   let precompiles := ((List.range 18).map (BitVec.ofNat 160) ++ [256]).filter (precompile cfg.fork)
   let world := tx.accessList.foldl SetCode.access (precompiles.foldl warmAddress warmed)
   return ⟨world,meter,price⟩
@@ -70,9 +83,14 @@ structure Dispatch where
 before forwarding the transaction's remaining execution and reservoir pools. -/
 def dispatch (tx : Envelope) (prepared : Prepared) : Option Dispatch := do
   let world := prepared.world
-  let reserved := Amsterdam.callReservation world ⟨.call,tx.destination,tx.value,tx.input⟩
+  let address := tx.destination
+  if tx.target.isNone then
+    let reserved := if dead world address then Amsterdam.accountStateGas else 0
+    let meter ← prepared.meter.spendState reserved
+    return ⟨warmAddress world address,⟨address,tx.input,false⟩,meter,reserved⟩
+  let reserved := Amsterdam.callReservation world ⟨.call,address,tx.value,tx.input⟩
   let meter ← prepared.meter.spendState reserved
-  let (code,price,world) := Amsterdam.resolveCode world tx.destination
+  let (code,price,world) := Amsterdam.resolveCode world address
   let meter ← meter.spendExecution price
   return ⟨world,code,meter,reserved⟩
 
@@ -92,18 +110,32 @@ theorem halt_burns_restored_execution (parent child : FrameMeter) (reserved : Na
 theorem revert_discards_child_refund (parent child : FrameMeter) (reserved : Nat) :
     (mergeRoot parent child reserved .revert).refund = parent.refund := rfl
 
+private def runRoot (fuel : Nat) (cfg : Config) (tx : Envelope) (price : Nat) (entry : Dispatch) :
+    Except String Amsterdam.Outcome := do
+  let address := tx.destination
+  let meter : Meter := ⟨entry.meter.execution,entry.meter.reservoir,0,0⟩
+  let env : World.Environment := ⟨address,entry.code.address,tx.signer,tx.signer,tx.value,
+    BitVec.ofNat 256 price,tx.input,false,0⟩
+  if tx.target.isNone then
+    if collision entry.world address then
+      return ⟨⟨.exception,[],entry.world,0,0⟩,meter⟩
+    let some entered := Amsterdam.enterCreation entry.world tx.signer address tx.value
+      | .error "validated transaction cannot fund its constructor"
+    let constructor := {env with input := []}
+    let outcome ← Amsterdam.run cfg fuel entered
+      ⟨constructor,entry.code.bytes,0,[],[],[],meter.execution⟩ meter
+    return Amsterdam.finishCreation outcome address
+  let some entered := Amsterdam.transferValue entry.world tx.signer address tx.value
+    | .error "validated transaction cannot fund its value transfer"
+  if !entry.code.delegated && precompile cfg.fork address then
+    -- The pinned Amsterdam registry uses Osaka's precompile activation and tariffs.
+    let (stop,data,remaining) ← Precompiles.execute .osaka address tx.input meter.execution
+    return ⟨⟨stop,data,entered,remaining,0⟩,{meter with execution := remaining}⟩
+  Amsterdam.run cfg fuel entered ⟨env,entry.code.bytes,0,[],[],[],meter.execution⟩ meter
+
 def runMessage (fuel : Nat) (cfg : Config) (tx : Envelope) (price : Nat) (entry : Dispatch) :
     Except String (Result × FrameMeter) := do
-  let some entered := Amsterdam.transferValue entry.world tx.signer tx.destination tx.value
-    | .error "validated transaction cannot fund its value transfer"
-  let meter : Meter := ⟨entry.meter.execution,entry.meter.reservoir,0,0⟩
-  let env : World.Environment := ⟨tx.destination,entry.code.address,tx.signer,tx.signer,tx.value,
-    BitVec.ofNat 256 price,tx.input,false,0⟩
-  let outcome ← if !entry.code.delegated && precompile cfg.fork tx.destination then do
-      -- The pinned Amsterdam registry uses Osaka's precompile activation and tariffs.
-      let (stop,data,remaining) ← Precompiles.execute .osaka tx.destination tx.input meter.execution
-      pure (⟨⟨stop,data,entered,remaining,0⟩,{meter with execution := remaining}⟩ : EVM.State.Amsterdam.Outcome)
-    else EVM.State.Amsterdam.run cfg fuel entered ⟨env,entry.code.bytes,0,[],[],[],meter.execution⟩ meter
+  let outcome ← runRoot fuel cfg tx price entry
   let exit := Amsterdam.exitKind outcome.result.stop
   let root := mergeRoot ⟨entry.meter,entry.world.refund⟩
     ⟨outcome.meter,outcome.result.world.refund - entry.world.refund⟩ entry.reserved exit

@@ -213,7 +213,6 @@ def selected (accounts : List Account) : List (Option AccountObservation) :=
 def message_envelope(row):
     tx = row["tx"]
     fields = (
-        "to",
         "chainId",
         "nonce",
         "gas",
@@ -222,9 +221,12 @@ def message_envelope(row):
         "value",
     )
     args = ",".join(str(natural(tx[key])) for key in fields)
-    return (
-        f"⟨{natural(row['sender'])},{args},{bytes_of(tx['input'])},{access_list(tx)}⟩"
-    )
+    target = option_address(tx.get("to"))
+    return f"⟨{natural(row['sender'])},{target},{args},{bytes_of(tx['input'])},{access_list(tx)}⟩"
+
+
+def option_address(address):
+    return "none" if address is None else f"some {natural(address)}"
 
 
 def receipt_values(row):
@@ -273,15 +275,22 @@ def replay_logs(rows):
 
 
 def amsterdam_message_source(request, observed, solar, executable, timeout, directory):
+    target = request["tx"].get("to")
     inputs = amsterdam_inputs(
-        request, request["tx"]["to"], solar, executable, timeout, directory
+        request,
+        target if target is not None else request["sender"],
+        solar,
+        executable,
+        timeout,
+        directory,
     )
     expected = "none"
     if observed["admitted"]:
         expected = (
             f"(some ⟨{receipt_values(observed)},"
             f"{natural(observed['sender_balance'])},{natural(observed['beneficiary_balance'])},"
-            f"{replay_accounts(observed['accounts'])},{replay_logs(observed['logs'])}⟩)"
+            f"{replay_accounts(observed['accounts'])},{replay_logs(observed['logs'])},"
+            f"{option_address(observed.get('created_address'))}⟩)"
         )
     return f"""import {AMSTERDAM_MESSAGE}
 open SolarTV EvmRules Execution EVM.State EVM.Transaction.AmsterdamMessage
@@ -300,6 +309,7 @@ structure Observation where
   beneficiaryBalance : Word
   accounts : List (Option AccountObservation)
   logs : List World.Log
+  createdAddress : Option Address
   deriving DecidableEq
 def observation : Except String (Option Observation) := do
   match ← EVM.Transaction.AmsterdamMessage.execute 512 tvWorldConfig startAccounts tx with
@@ -308,7 +318,7 @@ def observation : Except String (Option Observation) := do
       gas.floor,gas.receipt,gas.execution,gas.stateSpent,
       (account result.world tx.signer).balance,
       (account result.world tvWorldConfig.block.beneficiary).balance,
-      selected result.world.accounts,result.world.logs⟩
+      selected result.world.accounts,result.world.logs,tx.createdAddress result.stop⟩
 theorem matches_replay : observation.toOption = some {expected} := by decide +kernel
 #print axioms matches_replay
 """
@@ -316,16 +326,22 @@ theorem matches_replay : observation.toOption = some {expected} := by decide +ke
 
 def amsterdam_block_source(request, observed, solar, executable, timeout, directory):
     messages = request["transactions"]
-    destination = messages[0]["tx"]["to"] if messages else 0
+    destination = messages[0]["tx"].get("to") if messages else 0
     inputs = amsterdam_inputs(
-        request, destination, solar, executable, timeout, directory
+        request,
+        destination if destination is not None else messages[0]["sender"],
+        solar,
+        executable,
+        timeout,
+        directory,
     )
     envelopes = "[" + ",".join(map(message_envelope, messages)) + "]"
     expected = "none"
     header = natural(request["header_gas_used"])
     if observed["admitted"]:
         receipts = ",".join(
-            f"⟨{receipt_values(row)},{row['cumulative_gas']},{replay_logs(row['logs'])}⟩"
+            f"⟨{receipt_values(row)},{row['cumulative_gas']},{replay_logs(row['logs'])},"
+            f"{option_address(row.get('created_address'))}⟩"
             for row in observed["receipts"]
         )
         expected = (
@@ -349,11 +365,12 @@ structure ReceiptObservation where
   stateGas : Nat
   cumulativeGas : Nat
   logs : List World.Log
+  createdAddress : Option Address
   deriving DecidableEq
 def observeReceipt (receipt : AmsterdamBlock.Receipt) : ReceiptObservation :=
   let gas := receipt.gas
   ⟨receipt.stop,receipt.data,gas.spent,gas.refund,gas.floor,gas.receipt,
-    gas.execution,gas.stateSpent,receipt.cumulativeGas,receipt.logs⟩
+    gas.execution,gas.stateSpent,receipt.cumulativeGas,receipt.logs,receipt.createdAddress⟩
 structure Observation where
   executionGas : Nat
   stateGas : Nat
@@ -497,12 +514,12 @@ def check(request, solar, timeout):
             "checks signed authorizations, message outcome, gas settlement, and the selected account observations",
         ],
         "amsterdam_dynamic_fee": [
-            "decoded Amsterdam EIP-1559 message transaction with a supplied outer signer",
+            "decoded Amsterdam EIP-1559 call or creation transaction with a supplied outer signer",
             "checks admission, top-level message and state gas, fee settlement, selected accounts and logs",
             "the interpreter derives account, storage and child-frame charges from Amsterdam bytecode",
         ],
         "amsterdam_dynamic_fee_block": [
-            "decoded Amsterdam dynamic-fee calls with supplied outer signers",
+            "decoded Amsterdam dynamic-fee calls and creations with supplied outer signers",
             "checks split block admission, receipt gas and logs, header gas, and selected accounts",
             "messages use fresh Amsterdam transaction journals and nested two-resource frame accounting",
         ],

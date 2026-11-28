@@ -116,9 +116,9 @@ It prices account and storage access, one-level delegation, message calls,
 creation and SELFDESTRUCT. Child frames execute their own code with the
 forwarded budget and inherited reservoir. Success merges their effects and
 signed ledger. Revert and halt restore their checkpoint and differ in the
-execution gas returned to the caller. Decoded EIP-1559 call fixtures cover
-admission, fees and settlement. Sequences of those calls check split block
-limits, header gas and cumulative receipts.
+execution gas returned to the caller. Decoded EIP-1559 call and creation
+fixtures cover admission, fees and settlement. Sequences of those transactions
+check split block limits, header gas and cumulative receipts.
 
 Amsterdam bytecode execution supports EIP-8024 `DUPN`, `SWAPN` and
 `EXCHANGE`. The decoder checks the encoded depth, stack bounds, execution
