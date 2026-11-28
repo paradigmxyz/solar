@@ -1300,14 +1300,10 @@ def envelope(
         # A constructor with static word parameters: the statement is for every argument list
         # (Verify/Generic/CtorWords.lean), on the compiled tier only, and the runtime bytes must
         # not depend on the arguments.
-        if natspec:
-            block(
-                "constructor parameters",
-                ctor_node,
-                "with a specification: the spec connection (SpecConnect) and the Expected statement run "
-                "the constructor with no arguments; constructor arguments are stated for every word "
-                "on the compiled tier (no specification) only",
-            )
+        # With a specification, spec_connect.py connects each function's spec for every argument list
+        # on which the constructor returns (--ctor-args, Verify/Spec/TreeArgs.lean), and the Expected
+        # statement quantifies the words (final.py's ctor_args with statement expected,
+        # Verify/Generic/ExpectedArgs.lean).
         for v in immutables(ast, contract):
             block(
                 "constructor parameters",
@@ -4465,9 +4461,13 @@ def shape_json(
         # Every argument list: the statement quantifies the words A0, A1, ... each below 2 ^ width,
         # against the source deployed with them (final.py's ctor_args), from any storage covering
         # the slots that deployment writes.
-        if spec_witness is not None or any_gas is not None:
+        # Constructor arguments are stated for the fixed caller only: the caller route any is not
+        # composed with the deployment on the words.
+        any_gas = None
+        if succeeds_witness is not None:
             raise Failed(
-                "constructor parameters: stated on the compiled tier with the fixed caller only"
+                "constructor parameters: the succeeds witness runs the deployment with no arguments; "
+                "the non-vacuity witness must be a function with succeeds-if conditions"
             )
         args = [f"A{i}" for i in range(len(ctor["params"]))]
         storage = f"{ns}.storageOf [{', '.join(args)}]"
@@ -4589,6 +4589,9 @@ def shape_json(
             "ghost_fixed": True,
             "using": [f"{ns}.digest_eq"] if events else [],
         }
+        if ctor is not None:
+            # spec_connect.py --ctor-args (also read off the Lowering module's ctorWidths).
+            shape["generic"]["spec_connect"]["ctor_args"] = True
         shape["excluded"].append(
             "spec: solar-verify's export of the source's NatSpec, with its succeeds-if conditions; events are covered by equivalence"
         )
@@ -4609,7 +4612,7 @@ def shape_json(
                 "statement": "expected",
                 "source_unit": f"Certified.{name}.Src.importedSourceUnit",
                 "source_contract": contract,
-                "storage": f"{ns}.storageLit",
+                "storage": storage,
                 "entries": [
                     {
                         "signature": f["sig"],
