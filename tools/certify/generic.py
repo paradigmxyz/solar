@@ -4462,12 +4462,14 @@ def shape_json(
                 "allowed_export": True,
                 "spec_export": {
                     "ctx": "SolidCore.Refinement.Shapes.ctxOfCall",
-                    "step": "SolidCore.Refinement.Shapes.idStep",
+                    # The export's own ghost step (Verify/Spec/GhostStep.lean): its functions' ghost
+                    # assignments, the identity for an export with none (Shapes.exportStep_eq_id).
+                    "step": f"SolidCore.Refinement.Shapes.exportStep Certified.{name}.gen.{contract}.Spec.{contract}",
                 },
                 "nonvacuous": f"Certified.{name}.Shape.nonvacuous",
             }
         )
-        shape["spec_modules"] += ["Verify.Spec.TreeMap", "Verify.ShapeSpecExport"]
+        shape["spec_modules"] += ["Verify.Spec.TreeMap", "Verify.ShapeSpecExport", "Verify.Spec.GhostStep"]
         shape["generic"]["spec_connect"] = {
             "witness": spec_witness,
             "ghost_fixed": True,
