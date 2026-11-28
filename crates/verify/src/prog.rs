@@ -204,6 +204,9 @@ pub(crate) struct Program<'a> {
     /// With the compiler's names: the value of each fixed array size expression, by its span,
     /// folded with its constants resolved to their declarations (see `fold_size`).
     pub sizes_at: FxHashMap<Span, u64>,
+    /// `sizes_at` is the only answer: with the compiler's names a size it does not hold is
+    /// unknown, never a value looked up by spelling.
+    pub sizes_by_decl: bool,
     pub errors: Vec<(Span, String)>,
     /// Ghost code that is not erasable (see `crate::ghost`): a program with any is not verified.
     pub ghost_errors: Vec<crate::ghost::Violation>,
@@ -560,6 +563,8 @@ struct Builder<'s, 'a> {
     const_inits: FxHashMap<Span, &'a ast::Expr<'a>>,
     /// See `Program::sizes_at`.
     sizes_at: FxHashMap<Span, u64>,
+    /// See `Program::sizes_by_decl`.
+    sizes_by_decl: bool,
     /// Fixed array sizes that no constant resolves.
     unknown_sizes: Vec<Span>,
     decl_stmts: FxHashSet<Span>,
@@ -644,7 +649,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             TypeKind::Mapping(m) => Ty::Map(Box::new(self.ty(&m.key)), Box::new(self.ty(&m.value))),
             TypeKind::Array(a) => {
                 let size = a.size.as_deref().and_then(|e| {
-                    self.sizes_at.get(&e.span).copied().or_else(|| array_size(&self.const_sizes, e))
+                    size_of(self.sizes_by_decl, &self.sizes_at, &self.const_sizes, e)
                 });
                 // A fixed array whose size is not known would read as a dynamic one.
                 if let Some(e) = a.size.as_deref()
@@ -1081,6 +1086,7 @@ pub(crate) fn build<'s, 'a>(
         const_derived: FxHashSet::default(),
         const_inits: FxHashMap::default(),
         sizes_at: FxHashMap::default(),
+        sizes_by_decl: false,
         unknown_sizes: vec![],
         decl_stmts: Default::default(),
         contract_names: vec![],
@@ -1174,6 +1180,11 @@ pub(crate) fn build<'s, 'a>(
                     (v.name, v.initializer.as_deref(), v.mutability)
                 {
                     b.const_inits.insert(n.span, init);
+                    // A constant whose value the spelling map cannot read still has a value: its
+                    // spelling sizes nothing, rather than standing for another declaration's.
+                    if array_size(&b.const_sizes, init).is_none() {
+                        b.const_conflicts.insert(n.as_str().to_string());
+                    }
                 }
                 if let (Some(n), Some(init)) = (v.name, v.initializer.as_deref())
                     && let Some(k) = array_size(&b.const_sizes, init)
@@ -1397,6 +1408,7 @@ pub(crate) fn build<'s, 'a>(
             });
         }
         b.sizes_at = at;
+        b.sizes_by_decl = true;
     }
     for u in units {
         crate::walk::all_types(u, &mut |site| {
@@ -1408,8 +1420,7 @@ pub(crate) fn build<'s, 'a>(
                 crate::walk::TypeSite::Size(e) => Some(e),
             };
             if let Some(e) = size
-                && !b.sizes_at.contains_key(&e.span)
-                && array_size(&b.const_sizes, e).is_none()
+                && size_of(b.sizes_by_decl, &b.sizes_at, &b.const_sizes, e).is_none()
             {
                 b.unknown_sizes.push(e.span);
             }
@@ -2107,6 +2118,7 @@ pub(crate) fn build<'s, 'a>(
         decl_stmts: b.decl_stmts.clone(),
         const_sizes: b.const_sizes.clone(),
         sizes_at: std::mem::take(&mut b.sizes_at),
+        sizes_by_decl: b.sizes_by_decl,
         errors: b.errors,
         ghost_errors: vec![],
         refused: refused
@@ -2270,6 +2282,17 @@ fn fold_size<'a>(
         }
         _ => None,
     }
+}
+
+/// The size of a fixed array whose size expression is `e`: with the compiler's names (`by_decl`)
+/// only what `sizes_at` folded by declaration, else the lookup by spelling (`array_size`).
+pub(crate) fn size_of(
+    by_decl: bool,
+    sizes_at: &FxHashMap<Span, u64>,
+    consts: &FxHashMap<String, u64>,
+    e: &ast::Expr<'_>,
+) -> Option<u64> {
+    if by_decl { sizes_at.get(&e.span).copied() } else { array_size(consts, e) }
 }
 
 pub(crate) fn array_size(consts: &FxHashMap<String, u64>, e: &ast::Expr<'_>) -> Option<u64> {

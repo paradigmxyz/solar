@@ -607,6 +607,24 @@ fn const_unsized_local() {
     check(file);
 }
 
+/// A size the fold by declaration cannot take (`(7 / 2) * 2` is rational on the way) is unknown
+/// in both modes: never the value of another declaration of its spelling (`Other.N`). Refused
+/// before any query, so this needs no z3.
+#[test]
+fn const_unsized_rational() {
+    for file in
+        ["tests/cases/const_unsized_rational.sol", "tests/cases/const_unsized_rational_alone.sol"]
+    {
+        let want = "fixed array size is not a known constant";
+        let run = run_verifier(&["--json", file]);
+        assert!(run.stderr.contains(want), "{file}: missing `{want}`\n{}", run.stderr);
+        assert!(!run.stdout.contains("\"verified\""), "{file}: {}", run.stdout);
+        let (got, stderr) = name_mode(file);
+        assert!(stderr.contains(want), "{file}: missing `{want}`\n{stderr}");
+        assert!(!got.values().any(|s| s == "verified"), "{file}: {got:?}");
+    }
+}
+
 /// Two alike declarations of `Item` are two types: the invariant one states is not the other's.
 #[test]
 fn struct_shared_inv() {

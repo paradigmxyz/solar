@@ -8577,10 +8577,7 @@ pub(crate) fn ty_of<'a>(p: &Program<'a>, scope: &[String], t: &'a ast::Type<'a>)
         K::Array(a) => Ty::Arr(
             Box::new(ty_of(p, scope, &a.element)),
             a.size.as_deref().and_then(|e| {
-                p.sizes_at
-                    .get(&e.span)
-                    .copied()
-                    .or_else(|| crate::prog::array_size(&p.const_sizes, e))
+                crate::prog::size_of(p.sizes_by_decl, &p.sizes_at, &p.const_sizes, e)
             }),
         ),
         K::Function(f) if f.visibility() != Some(ast::Visibility::External) => {
