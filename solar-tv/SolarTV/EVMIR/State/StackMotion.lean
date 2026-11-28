@@ -241,4 +241,29 @@ theorem StackMotion.carry_matches (motion : StackMotion) (words : KnownStack)
   apply moved motion words before after related realized index value
   simpa [StackMotion.carry, KnownStack.word, List.getElem?_take_of_lt bound] using known
 
+def StackMotion.frameHeight (motion : StackMotion) (height : Nat) : Option Nat :=
+  match motion with
+  | .push _ inputs => if inputs ≤ height then some (height - inputs + 1) else none
+  | .dup index => if index.val < height then some (height + 1) else none
+  | .swap index => if index.val + 1 < height then some height else none
+  | .replace inputs outputs => if inputs ≤ height then some (height - inputs + outputs) else none
+  | .binary _ => if 2 ≤ height then some (height - 1) else none
+
+private theorem StackMotion.frame_source (motion : StackMotion) (height next offset : Nat)
+    (checked : motion.frameHeight height = some next) :
+    motion.source (next + offset) = some (height + offset) := by
+  cases motion <;> simp only [StackMotion.frameHeight] at checked
+  all_goals split at checked <;> try contradiction
+  all_goals rename_i inside; cases checked
+  all_goals simp [StackMotion.source, swappedIndex] <;> (repeat' split) <;> omega
+
+theorem StackMotion.frame_suffix (motion : StackMotion) (before after : EVM.Stack)
+    (height next : Nat) (checked : motion.frameHeight height = some next)
+    (realized : motion.realizes before after) :
+    after.drop next = before.drop height := by
+  apply List.ext_getElem?
+  intro offset
+  simpa only [List.getElem?_drop] using motion.source_sound before after (next + offset)
+    (height + offset) realized (motion.frame_source height next offset checked)
+
 end SolarTV.EVM.State

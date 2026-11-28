@@ -6046,10 +6046,76 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
 
 The `target/tv-frame-layout-proof/report.json` receipt has SHA-256
 `fea78b284c67f5c43c0d7b0b2a0b38625fa9a945e7821b1528aee7d5223eb950`.
-The graph theorems cover the reached cuts from the explicit entry
-facts. Symbolic heap addresses and sizes, unknown write footprints,
-recursive frame placement and a general relation to MIR continuations
-at all indirect targets remain separate obligations.
+The graph theorems cover the reached cuts from the explicit entry facts.
+
+### Symbolic allocations and recursive continuations
+
+`SymbolicHeap` checks the emitted allocation window beginning at PC 98.
+The proof quantifies over the live cursor, the requested extent, and the
+incoming byte memory. The window checks the wraparound and uint64 guards
+and reaches the overflow target at PC 189 or the allocated result at PC 131.
+The funded path publishes the new cursor, clears the reserved interval by
+copying past the end of calldata, and retains the old cursor on the stack.
+Each debit includes the modeled memory expansion and copy cost. The
+`lower-alloc` input and first lowered MIR capture supply the typed allocation
+and clear instructions. Lean binds those operations to their captured blocks
+and checks their local effects against the same byte memory. The entry facts
+at the allocation cut supply the operands, live cursor and active memory.
+Successful expansion is within the byte-memory model's 4 MiB limit.
+
+The write-footprint lemma keeps an active spill only if its full 32-byte
+range is disjoint from a proved write window. The destination, length and
+payload can vary within the window. The allocation regression keeps words
+on both sides of a symbolic clear and drops a word the clear may overlap.
+The physical graph still forgets facts when it has no write bound.
+
+`RecursiveSpill` reuses two fixed slots across activations. The emitted
+save at PC 582 reads the caller's live value and return address and
+places them above its protected stack suffix. Lean checks the relative
+stack heights of the compiled base, recursive call and return sequences.
+Induction over well-bracketed executions of those decoded sequences
+preserves the caller's suffix at every depth. The continuation at PC 664
+restores both slots from that suffix for arbitrary child byte memory.
+The checked restore and physical return compose with a metered child
+path. The stack capacity and active-memory assumptions are explicit.
+
+The indirect return at PC 683 binds PC 560 to the ABI caller and PC 664
+to the recursive caller in the first lowered MIR. Lean checks the decoded
+return keys, the two source call sites and their result bindings, and the
+MIR interpreter's typed return transition into each caller's locals.
+The generic coverage checker requires a binding for every possible valid
+target of a checked physical cut. An unknown word in a complete image
+ranges over all its decoded `JUMPDEST`s. The computed-jump regression
+rejects omitting either destination. The proofs take the live MIR-to-stack
+relation at each cut as an explicit obligation. They use the imported MIR
+and Cancun opcode schema, and the kernel checks the proposed paths and
+their layout facts. Other artifacts still need their own cut and route
+relations before these lemmas can certify them.
+
+Independent Rust replay matches first lowered MIR and runtime output for
+four in-range allocation inputs and an overflow that reverts with panic
+`0x41`. For each in-range input, the measured budget reaches PC 131 with
+zero gas left and one gas less exhausts before that cut. Recursive replay
+matches MIR at depths 0, 1, 4 and 12 and matches the full helper PC sequence
+for each depth. Redirecting the outer return to the decoded revert label
+at PC 684 reverts in Rust, and that label has no MIR binding. For both
+Solidity fixtures, capturing leaves ABI, creation and runtime output equal.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+export PYTHONPATH=solar-tv LEAN_NUM_THREADS=1
+uv run --locked --all-packages python solar-tv/tools/check_symbolic_placement.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-item2-symbolic-heap
+uv run --locked --all-packages python solar-tv/tools/check_recursive_placement.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-item2-recursive-check
+```
+
+The two reports include the compiler, replay, bytecode and MIR fingerprints
+and the theorems' axiom reports. Their respective SHA-256 fingerprints are
+`f3600dc27b802c55268447355c8971229090f6adaebe8010120752b59dcdd8bf` and
+`489e9a7e58819f0df5b06ecc7b5fc310573374d17f460c34a8b7134e065ab09a`.
 
 ## Remaining obligations
 

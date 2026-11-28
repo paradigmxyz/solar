@@ -282,9 +282,11 @@ return slot. The physical graph can infer common spill facts and active
 memory size at joins and recover the return address from the emitted
 reload. `HeapJoin` uses these inferred facts to establish the heap
 contract at a checked allocation. For a complete image the graph can
-include all decoded destinations of an unresolved jump. Symbolic
-placement, unknown write footprints and general MIR correspondence
-at indirect targets remain open.
+include all decoded destinations of an unresolved jump. Separate physical
+placement certificates handle symbolic cursors and sizes, preserve live
+words outside proved write footprints, and check recursive stack suffixes.
+Indirect continuation certificates require a complete map of the admitted
+destinations and a checked MIR transition at each mapped edge.
 [Proof details](CORRECTNESS.md#inferred-physical-frame-layout)
 Identical independently exported stateful graphs have a separate structural
 certificate for every execution bound; opcode and physical-layout bindings
