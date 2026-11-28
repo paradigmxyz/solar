@@ -1298,5 +1298,39 @@ class ExpectedStatement(unittest.TestCase):
         self.assertIn("Evm1", r.stderr)
 
 
+class StrayModules(unittest.TestCase):
+    """After check_final, every generated module under Certified/NAME is in the final's closure (its
+    MODULE lines) or one of the loop route's lean --run scripts; certify.py's milestone modules the
+    loop final never imports are removed before the build."""
+
+    def test_strays(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t) / "Certified" / "n_0000abcd"
+            for f in ("Final", "Statement", "Proofs/Stages", "Loops/f/Gen", "Loops/f/WhileProbe",
+                      "Loops/f/WhileEmit", "Loops/f/Obl", "Proofs/Assembly", "Gen"):
+                (d / f"{f}.lean").parent.mkdir(parents=True, exist_ok=True)
+                (d / f"{f}.lean").write_text("")
+            out = "".join(
+                f"MODULE n_0000abcd.{m} /x/{m}.olean replay\n"
+                for m in ("Final", "Statement", "Proofs.Stages", "Loops.f.Obl")
+            ) + "MODULE Init /sys/Init.olean trusted\n"
+            # Proofs.Assembly is unchecked; a Gen.lean outside Loops/FNAME/ is no loop script.
+            self.assertEqual(
+                loop_final.stray_modules(d, "n_0000abcd", out),
+                ["n_0000abcd.Gen", "n_0000abcd.Proofs.Assembly"],
+            )
+            (d / "Proofs/Assembly.lean").unlink()
+            (d / "Gen.lean").unlink()
+            self.assertEqual(loop_final.stray_modules(d, "n_0000abcd", out), [])
+
+    def test_unused_proof_files(self):
+        self.assertEqual(
+            loop_final.UNUSED_PROOF_FILES,
+            ("Proofs.lean", "Proofs/Assembly.lean", "Proofs/Execution.lean"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
