@@ -967,6 +967,9 @@ impl<'p, 'a> Cx<'p, 'a> {
                     })();
                     return Err((sp, keccak_quantified(direct.as_deref())));
                 }
+                if n == "keccak256" {
+                    return Ok(Val::Term(self.keccak_encode(&argv, sp)?));
+                }
                 let c = self.c;
                 let f = c
                     .funcs
@@ -1255,6 +1258,58 @@ impl<'p, 'a> Cx<'p, 'a> {
             },
             _ => return Ok(None),
         }))
+    }
+
+    /// `keccak256(abi.encode(a1, .., an))` of value-typed arguments, as the spec language's
+    /// `.keccak [t1, .., tn]`: Keccak-256 of the concatenated 32-byte words `toWord ti`, which is
+    /// the ABI encoding of each argument (an integer's two's complement word, an address, a bool's
+    /// 0 or 1, a `bytes32`'s word; a number literal as its mobile type's word). Other encodings
+    /// (packed, dynamic or reference arguments, `bytesN` below 32, computed untyped values) are
+    /// refused.
+    fn keccak_encode(&mut self, argv: &[&'a Expr<'a>], sp: Span) -> R<String> {
+        let refuse = |why: &str| Err((sp, format!("keccak256 of {why}: not exported")));
+        let [arg] = argv else { return refuse("other than one argument") };
+        let ExprKind::Call(enc, eargs) = &arg.peel_parens().kind else {
+            return refuse("other than abi.encode(..)");
+        };
+        let ExprKind::Member(b, m) = &enc.kind else { return refuse("other than abi.encode(..)") };
+        if !matches!(&b.kind, ExprKind::Ident(i) if i.as_str() == "abi") {
+            return refuse("other than abi.encode(..)");
+        }
+        if m.as_str() != "encode" {
+            return refuse(&format!("abi.{} (only abi.encode's words are)", m.as_str()));
+        }
+        let mut ts = vec![];
+        for a in eargs.exprs() {
+            let literal = |e: &Expr<'_>| match &e.peel_parens().kind {
+                ExprKind::Lit(l, _) => matches!(l.kind, LitKind::Number(_)),
+                ExprKind::Unary(op, x) if op.kind == UnOpKind::Neg => {
+                    matches!(&x.peel_parens().kind, ExprKind::Lit(l, _) if matches!(l.kind, LitKind::Number(_)))
+                }
+                _ => false,
+            };
+            let ok = match self.bit_operand(a)? {
+                Some(BitOperand::Typed(ty)) => matches!(
+                    ty,
+                    Ty::Uint(_)
+                        | Ty::Int(_)
+                        | Ty::Addr
+                        | Ty::Bool
+                        | Ty::Contract(_)
+                        | Ty::Enum(..)
+                        | Ty::Bytes(256)
+                ),
+                Some(BitOperand::Untyped { .. }) => literal(a),
+                None => false,
+            };
+            if !ok {
+                return refuse(
+                    "an argument that is no one ABI word (a dynamic, reference or short bytesN value, or a computed one)",
+                );
+            }
+            ts.push(paren(&self.term(a)?));
+        }
+        Ok(format!(".keccak [{}]", ts.join(", ")))
     }
 
     /// A name a quantifier binder in scope shares with one that the body of spec function `f`, or
