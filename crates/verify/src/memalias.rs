@@ -24,7 +24,7 @@ use crate::{
 use solar_parse::{
     ast::{self, Expr, ExprKind, Stmt, StmtKind, UnOpKind},
     interface::{
-        Span,
+        Ident, Span,
         data_structures::map::{FxHashMap, FxHashSet},
     },
 };
@@ -430,14 +430,14 @@ impl<'p, 'a> Pass<'p, 'a> {
                 }
             }
         }
-        fn roots(e: &ast::yul::Expr<'_>, out: &mut Vec<String>) {
+        fn roots(e: &ast::yul::Expr<'_>, out: &mut Vec<Ident>) {
             match &e.kind {
-                E::Path(p) => out.push(p.segments()[0].as_str().to_string()),
+                E::Path(p) => out.push(p.segments()[0]),
                 E::Call(c) => c.arguments.iter().for_each(|a| roots(a, out)),
                 E::Lit(_) => {}
             }
         }
-        fn targets(b: &ast::yul::Block<'_>, out: &mut Vec<String>) {
+        fn targets(b: &ast::yul::Block<'_>, out: &mut Vec<Ident>) {
             for s in b.stmts.iter() {
                 match &s.kind {
                     K::Block(b) | K::If(_, b) => targets(b, out),
@@ -446,10 +446,8 @@ impl<'p, 'a> Pass<'p, 'a> {
                     K::For(f) => {
                         [&f.init, &f.step, &f.body].into_iter().for_each(|b| targets(b, out))
                     }
-                    K::AssignSingle(p, _) => out.push(p.segments()[0].as_str().to_string()),
-                    K::AssignMulti(ps, _) => {
-                        out.extend(ps.iter().map(|p| p.segments()[0].as_str().to_string()))
-                    }
+                    K::AssignSingle(p, _) => out.push(p.segments()[0]),
+                    K::AssignMulti(ps, _) => out.extend(ps.iter().map(|p| p.segments()[0])),
                     _ => {}
                 }
             }
@@ -468,6 +466,8 @@ impl<'p, 'a> Pass<'p, 'a> {
             }
         }
         let at = if self.modifier { usize::MAX } else { self.pos };
+        // Each root by its key (see `key`), as the references were recorded.
+        let written: Vec<String> = written.iter().map(|i| self.key_ro(i)).collect();
         for r in written {
             if self.mem.contains_key(&r) {
                 self.writes.push((r, at, self.loops.clone(), span));
@@ -475,6 +475,7 @@ impl<'p, 'a> Pass<'p, 'a> {
         }
         let mut assigned = vec![];
         targets(b, &mut assigned);
+        let assigned: Vec<String> = assigned.iter().map(|i| self.key_ro(i)).collect();
         for r in assigned {
             if self.mem.contains_key(&r) {
                 self.aliased.insert(r.clone());
