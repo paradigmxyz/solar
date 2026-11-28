@@ -6072,6 +6072,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         // a contract this VC created whose code here runs nothing outside
                         let quiet = !st && self.quiet_target(&bv.t, m, target);
+                        if quiet {
+                            // The callee's code runs and may write its own storage, which view
+                            // calls read: their answers may change (see `deterministic_view`).
+                            self.bump_code_epoch();
+                        }
                         let mut out = self.external_call(rets, st || quiet, e.span)?;
                         // A high-level call to an address without code reverts (the callee is
                         // checked for code, or its return data comes back short), and the zero

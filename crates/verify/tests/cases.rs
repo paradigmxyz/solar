@@ -443,6 +443,11 @@ fn created() {
 }
 
 #[test]
+fn created_view() {
+    check("tests/cases/created_view.sol")
+}
+
+#[test]
 fn eth() {
     check("tests/cases/eth.sol")
 }
