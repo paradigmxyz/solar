@@ -78,6 +78,7 @@ import SolarTV.EVMIR.Transforms.SampledCall
 import SolarTV.EVMIR.Transforms.FundedCallWindow
 import SolarTV.EVMIR.Transforms.CallBudgetProfile
 import SolarTV.EVMIR.Transforms.GasObserver
+import SolarTV.MIR.Transforms.PricedEntry
 import SolarTV.EVMIR.Transforms.SampledRequest
 import SolarTV.EVMIR.Transforms.MeteredSample
 import SolarTV.EVMIR.Transforms.FlashRepayment

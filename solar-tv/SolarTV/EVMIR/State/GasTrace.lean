@@ -15,6 +15,22 @@ structure MessageDebit where
   charged : Nat
   supplied : Nat
   returned : Nat
+  deriving DecidableEq
+
+/-- The prepared message and resumed observations bind a gas debit to its
+operands, resolved child code, and result. Private output offsets can differ
+between the physical and logical parent. -/
+structure CallEvent where
+  message : Calls.Message
+  codeAddress : Address
+  code : List Byte
+  delegated : Bool
+  requested : Nat
+  outputSize : Nat
+  prepared : Nat
+  flag : Word
+  data : List Byte
+  deriving DecidableEq
 
 structure Debit where
   pc : Nat
@@ -22,12 +38,16 @@ structure Debit where
   before : Nat
   after : Nat
   message : Option MessageDebit
+  call : Option CallEvent
+  sample : Option Word
+  deriving DecidableEq
 
 def Debit.net (row : Debit) : Int := (row.before : Int) - row.after
 
 inductive Exit where
   | reached (remainingWork : Nat) (world : Journal) (frame : Frame) (work : Nat)
   | halted (result : Result)
+  deriving DecidableEq
 
 def Exit.gas : Exit → Nat
   | .reached _ _ frame _ => frame.gas
@@ -59,6 +79,12 @@ theorem Exit.resume_addWork (cfg : Config) (work : Nat) (exit : Exit) :
 structure Report where
   exit : Exit
   debits : List Debit
+  deriving DecidableEq
+
+def callEvent (signal : Step) (next : Frame) : Option CallEvent := do
+  let .call message _ size requested code _ parent := signal | none
+  return ⟨message, code.address, code.bytes, code.delegated, requested, size, parent.gas,
+    next.stack.headD 0, next.returnData⟩
 
 /-- Recover the gas returned by a child from the priced parent frame and
 the actual continuation. A depth or funds rejection has no forwarded budget. -/
@@ -137,11 +163,13 @@ def toBoundary (cfg : Config) (target : Nat) (fuel : Nat) (world : Journal) (fra
     match ← advance cfg (run work cfg) signal with
     | .inl result =>
       return ⟨.halted {result with work := result.work+1},
-        [⟨frame.pc,op,frame.gas,result.gas,callDebit cfg signal result.gas⟩]⟩
+        [⟨frame.pc,op,frame.gas,result.gas,callDebit cfg signal result.gas,none,none⟩]⟩
     | .inr (spent,world,next) =>
       let rest ← toBoundary cfg target (work-spent) world next
+      let sample := if op == 0x5a then next.stack.head? else none
       return ⟨rest.exit.addWork (spent+1),
-        ⟨frame.pc,op,frame.gas,next.gas,callDebit cfg signal next.gas⟩ :: rest.debits⟩
+        ⟨frame.pc,op,frame.gas,next.gas,callDebit cfg signal next.gas,
+          callEvent signal next,sample⟩ :: rest.debits⟩
 termination_by fuel
 decreasing_by omega
 

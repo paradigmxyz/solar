@@ -1,0 +1,220 @@
+import SolarTV.MIR.Transforms.TransferFromEntry
+import SolarTV.EVMIR.State.GasTrace
+import SolarTV.EVMIR.State.BudgetedPath
+
+/-! Supply direct MIR's otherwise unpriced GAS and message operations from
+an actual emitted execution. The binding checks the reached operation and
+message operands, the independent logical price, and the resumed balance.
+Root GAS and call events are consumed in order. Child execution stays inside
+the ordinary interpreters and does not generate root events. -/
+
+namespace SolarTV.MIR.PricedEntry
+open EvmRules SolarTV.Execution MIR.State
+open MIR.TransferFromEntry (instAt)
+open SolarTV.EVM.State.GasTrace (Debit)
+
+def callOp (opcode : Nat) : Bool := [0xf1,0xf2,0xf4,0xfa].contains opcode
+
+def schedule (rows : List Debit) : List Debit :=
+  rows.filter fun row => row.opcode == 0x5a || callOp row.opcode.toNat
+
+structure Sample where
+  function : Nat
+  block : Nat
+  instruction : Nat
+  pc : Nat
+  gasBefore : Nat
+  deriving DecidableEq
+
+structure Receipt where
+  result : EVM.State.Result
+  samples : List Sample
+  budgets : List Nat
+  returned : List Nat
+  deriving DecidableEq
+
+private def terminal (result : MIR.State.Result) : Except String EVM.State.BudgetedPath.Exit :=
+  match result.completion with
+  | .success data => .ok ⟨.success,data,result.world⟩
+  | .reverted data => .ok ⟨.reverted,data,result.world⟩
+  | .outOfGas => .ok ⟨.outOfGas,[],result.world⟩
+  | .invalid => .ok ⟨.exception,[],result.world⟩
+  | .returned _ => .error "expected a runtime entry completion"
+
+private def messageEvent (cfg : Config) (frame : Frame) (op : MessageOp)
+    (operands : List Operand) (row : Debit) : Except String Unit := do
+  let (opcode,args,mir,requested) ← messageArguments cfg frame op operands
+  unless callOp opcode && row.opcode.toNat == opcode do
+    throw "physical message opcode differs from MIR"
+  let some reached := row.call | return ()
+  let ext ← required cfg.externalConfig "missing MIR external execution configuration"
+  let value := opcode == 0xf1 || opcode == 0xf2
+  let start := if value then 2 else 1
+  let kind := if opcode == 0xf1 then Calls.Kind.call else if opcode == 0xf2 then .callcode
+    else if opcode == 0xf4 then .delegatecall else .staticcall
+  let inputOffset := (args[start]?.getD 0).toNat
+  let inputSize := (args[start+1]?.getD 0).toNat
+  let outputOffset := (args[start+2]?.getD 0).toNat
+  let outputSize := (args[start+3]?.getD 0).toNat
+  let endInput ← expand mir.memory inputOffset inputSize
+  let active ← expand endInput outputOffset outputSize
+  let address := (args[0]?.getD 0).setWidth 160
+  let (code,resolution,_) := EVM.State.executionCode cfg.fork mir.world address
+  let message : Calls.Message :=
+    ⟨kind,address,if value then args[1]?.getD 0 else 0,readBytes active inputOffset inputSize⟩
+  let fee := EVM.State.callBoundaryCharge ext mir.world message opcode resolution
+    (memoryWords mir.memory) (memoryWords active)
+  unless message == reached.message && code.address == reached.codeAddress &&
+      code.bytes == reached.code && code.delegated == reached.delegated &&
+      outputSize == reached.outputSize && row.before ≥ fee &&
+      row.before-fee == reached.prepared &&
+      requested.all (fun word => word.toNat == reached.requested) do
+    throw "physical message request or preparation differs from MIR"
+  if let some priced := row.message then
+    let budget ← callBudget cfg mir ext active message opcode resolution requested
+    unless budget == some (priced.supplied,reached.prepared-priced.charged) do
+      throw "physical forwarded or retained gas differs from MIR"
+
+private def bindStep (cfg : Config) (functions : Functions) (machine : Machine) (events : List Debit) :
+    Except String (Config × List Debit × Option Sample × Option (Debit × Option (Nat × ValueType))) := do
+  match instAt functions machine.cursor with
+  | some ⟨_,_,_,.context .gasSample,_⟩ =>
+    let row ← required events.head? "missing emitted GAS event"
+    unless row.opcode == 0x5a && row.before ≥ 2 && row.after == row.before-2 &&
+        row.sample == some (BitVec.ofNat 256 (row.before-2)) do
+      throw "physical GAS sample did not execute"
+    let cursor := machine.cursor
+    return ({cfg with layout := {cfg.layout with gasBefore := some row.before}},events.drop 1,
+      some ⟨cursor.function,cursor.block,cursor.next,row.pc,row.before⟩,none)
+  | some ⟨destination,ty,_,.external op,operands⟩ =>
+    let row ← required events.head? "missing emitted message event"
+    let budgets := List.replicate machine.frame.messageGas.length 0 ++ [row.before]
+    let priced := {cfg with messageGas := some budgets}
+    messageEvent priced machine.frame op operands row
+    return (priced,events.drop 1,none,some (row,destination.map (·,ty)))
+  | _ => return (cfg,events,none,none)
+
+private def afterCall (frame : Frame) (event : Debit × Option (Nat × ValueType)) :
+    Except String Unit := do
+  let (row,destination) := event
+  let emitted ← required row.call "MIR resumed an unpaid physical message"
+  unless frame.messageGas.getLast? == some row.after && frame.returnData == emitted.data do
+    throw "physical message continuation differs from MIR"
+  if let some (id,ty) := destination then
+    let received ← read frame ⟨.local id,ty⟩
+    unless received == emitted.flag do
+      throw "physical message flag differs from MIR"
+
+private def run (cfg : Config) (functions : Functions) (fuel : Nat) (machine : Machine)
+    (events : List Debit) :
+    Except String (MIR.State.Result × List Sample) := do
+  match fuel with
+  | 0 => .error "MIR priced entry work limit"
+  | remaining+1 =>
+    let (priced,events,sample,call) ← bindStep cfg functions machine events
+    match ← transition remaining priced functions machine with
+    | .finished result =>
+      unless events.isEmpty do throw "unconsumed emitted GAS or messages"
+      if let some (event,_) := call then
+        unless event.call.isNone && (match result.completion with
+            | .outOfGas | .invalid => true
+            | _ => false) do
+          throw "physical message stopped at a different boundary from MIR"
+      return (result,sample.toList)
+    | .next work next =>
+      if work > remaining then .error "MIR priced entry work limit"
+      else
+        if let some event := call then afterCall next.frame event
+        let (result,samples) ← run cfg functions (remaining-work) next events
+        return (result,sample.toList ++ samples)
+termination_by fuel
+decreasing_by omega
+
+def execute (cfg : Config) (functions : Functions) (entry fuel : Nat) (initial : Frame)
+    (rows : List Debit) : Except String (MIR.State.Result × List Sample) := do
+  if cfg.callDepth = 0 then throw "MIR internal call depth limit"
+  let frame ← start functions entry initial.arguments initial
+  let (result,samples) ← run cfg functions fuel ⟨{function := entry},[],frame⟩ (schedule rows)
+  return (← conclude cfg initial (.ok result),samples)
+
+/-- Check a full direct-MIR execution driven by the emitted trace. Charge the
+physical remaining gas since root MIR has no instruction tariff. The logical
+and physical journals, including accumulated child refunds, must agree. -/
+def check (cfg : Config) (functions : Functions) (entry fuel : Nat) (initial : Frame)
+    (physical : EVM.State.GasTrace.Report) : Except String Receipt := do
+  let .halted result := physical.exit | throw "physical execution reached a cut instead of halting"
+  let (logical,samples) ← execute cfg functions entry fuel initial physical.debits
+  let funded := EVM.State.BudgetedPath.settle initial.world result
+  let observed ← terminal logical
+  unless observed = ⟨funded.stop,funded.data,funded.world⟩ do
+    throw "priced MIR and emitted terminal observations differ"
+  let budgets := (schedule physical.debits).filterMap fun row =>
+    if callOp row.opcode.toNat then some row.before else none
+  return ⟨observed.result funded.gas,samples,budgets,logical.messageGas⟩
+
+/-- The priced MIR receipt observes the ordinary emitted interpreter run.
+The trace consumes the same work as the ordinary interpreter. -/
+theorem sound (cfg : Config) (functions : Functions) (entry mirFuel : Nat) (initial : Frame)
+    (evm : EVM.State.Config) (root : EVM.State.Frame) (target evmFuel : Nat)
+    (physical : EVM.State.GasTrace.Report) (receipt : Receipt)
+    (ran : EVM.State.GasTrace.toBoundary evm target evmFuel initial.world root = .ok physical)
+    (accepted : check cfg functions entry mirFuel initial physical = .ok receipt) :
+    (EVM.State.execute evmFuel evm initial.world root).map (fun result => {result with work := 0}) =
+      .ok receipt.result := by
+  have resumed := EVM.State.GasTrace.resume_until evm target evmFuel initial.world root
+  rw [ran] at resumed
+  simp only [Bind.bind, Except.bind] at resumed
+  unfold check at accepted
+  cases exit : physical.exit with
+  | reached => simp [exit, throw] at accepted
+  | halted result =>
+    simp only [exit, EVM.State.GasTrace.Exit.resume] at resumed
+    simp only [exit, Bind.bind, Except.bind] at accepted
+    cases mir : execute cfg functions entry mirFuel initial physical.debits with
+    | error _ => simp [mir] at accepted
+    | ok execution =>
+      obtain ⟨logical,samples⟩ := execution
+      cases observed : terminal logical with
+      | error _ => simp [mir, observed] at accepted
+      | ok observation =>
+        let settled := EVM.State.BudgetedPath.settle initial.world result
+        by_cases identical : observation = ⟨settled.stop,settled.data,settled.world⟩
+        · simp [mir, observed, ← show settled = EVM.State.BudgetedPath.settle initial.world result from rfl,
+            identical, Pure.pure, Except.pure] at accepted
+          subst receipt
+          unfold settled EVM.State.execute EVM.State.BudgetedPath.settle
+          rw [← resumed]
+          simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, Except.map,
+            EVM.State.BudgetedPath.Exit.result]
+          split <;> rfl
+        · simp [mir, observed, ← show settled = EVM.State.BudgetedPath.settle initial.world result from rfl,
+            identical, throw] at accepted
+
+def rootFrame (cfg : Config) (image : List Byte) (gas : Nat) : EVM.State.Frame :=
+  {environment := cfg.environment, code := image, gas}
+
+def checkRoot (cfg : Config) (functions : Functions) (entry mirFuel : Nat) (initial : Frame)
+    (evm : EVM.State.Config) (image : List Byte) (evmFuel gas : Nat) : Except String Receipt := do
+  unless cfg.fork == evm.fork do
+    throw "physical and logical forks differ"
+  let report ← EVM.State.GasTrace.toBoundary evm (image.length+1) evmFuel
+    initial.world (rootFrame cfg image gas)
+  check {cfg with externalConfig := some evm} functions entry mirFuel initial report
+
+theorem root_sound (cfg : Config) (functions : Functions) (entry mirFuel : Nat) (initial : Frame)
+    (evm : EVM.State.Config) (image : List Byte) (evmFuel gas : Nat) (receipt : Receipt)
+    (accepted : checkRoot cfg functions entry mirFuel initial evm image evmFuel gas = .ok receipt) :
+    (EVM.State.execute evmFuel evm initial.world (rootFrame cfg image gas)).map
+        (fun result => {result with work := 0}) = .ok receipt.result := by
+  simp only [checkRoot] at accepted
+  split at accepted
+  · cases ran : EVM.State.GasTrace.toBoundary evm (image.length+1) evmFuel
+      initial.world (rootFrame cfg image gas) with
+    | error _ => simp [ran, Bind.bind, Except.bind] at accepted
+    | ok report =>
+      exact sound {cfg with externalConfig := some evm} functions entry mirFuel initial evm
+        (rootFrame cfg image gas) (image.length+1) evmFuel report receipt ran
+        (by simpa only [ran, Bind.bind, Except.bind] using accepted)
+  · simp [throw, Bind.bind, Except.bind] at accepted
+
+end SolarTV.MIR.PricedEntry
