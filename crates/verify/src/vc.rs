@@ -131,6 +131,11 @@ pub(crate) struct Vc<'p, 'a> {
     cur_fn: Option<(String, String)>,
     /// The functions whose bodies are being inlined, innermost last: (contract, name).
     unfolding: Vec<(String, String)>,
+    /// Houdini's per-candidate answers (refuted or not) by guard and term, for the function
+    /// being verified.
+    houdini_memo: FxHashMap<String, bool>,
+    /// Where the function being verified starts in the solver transcript.
+    fn_transcript_at: usize,
     rets: Vec<String>,
     aliases: FxHashMap<String, &'a Expr<'a>>,
     storage_param_out: Vec<Val>,
@@ -269,6 +274,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             zero_checked: FxHashSet::default(),
             cur_fn: None,
             unfolding: vec![],
+            houdini_memo: FxHashMap::default(),
+            fn_transcript_at: 0,
             rets: vec![],
             aliases: Default::default(),
             storage_param_out: vec![],
@@ -1527,6 +1534,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.warnings.clear();
         self.zero_checked.clear();
         self.cur_fn = Some((f.contract.clone(), f.name.clone()));
+        self.houdini_memo.clear();
+        self.fn_transcript_at = self.smt.transcript_len();
         self.cur_key = Some(broadcast::key(f));
         self.broadcast_on.clear();
         self.checks = 0;
@@ -1833,8 +1842,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.check_raw_enum(n, f.item.header.span)?;
         }
         if self.guard == "false" || {
+            // satisfiable as a rule, which a solver may not show under quantified assumptions:
+            // a bounded query of z3 alone, whose unknown means no warning
             self.smt.role = Some(Role::Advisory);
-            matches!(self.smt.check(&self.guard.clone(), "false", &[]), Res::Unsat)
+            let ms = self.smt.timeout_ms().min(10_000);
+            matches!(self.smt.check_quick(&self.guard.clone(), "false", ms), Res::Unsat)
         } {
             self.warnings.push("no execution of this function can return normally (contradictory requires/invariants, or it always reverts); its postconditions hold vacuously".into());
         }

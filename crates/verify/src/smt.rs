@@ -33,6 +33,8 @@ pub(crate) struct Smt {
     record: Option<Box<Recorder>>,
     /// What the next query is for, for `--emit-lean`; a query without one is a side query.
     pub role: Option<Role>,
+    /// Ask z3 alone, with no race on unknown (`check_quick`).
+    no_race: bool,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -111,6 +113,7 @@ impl Smt {
             error: None,
             record: crate::lean::recorder(),
             role: None,
+            no_race: false,
         }
     }
 
@@ -193,12 +196,24 @@ impl Smt {
     }
 
     pub(crate) fn check_with_timeout(&mut self, guard: &str, goal: &str, ms: u64) -> Res {
+        if self.z3.is_none() {
+            return self.check(guard, goal, &[]);
+        }
         let old = self.timeout_ms;
         self.timeout_ms = ms;
         self.raw(&format!("(set-option :timeout {ms})\n"));
         let r = self.check(guard, goal, &[]);
         self.timeout_ms = old;
         self.raw(&format!("(set-option :timeout {old})\n"));
+        r
+    }
+
+    /// Is goal valid under guard, asked of z3 alone within `ms`: for side queries whose unknown
+    /// costs nothing (inference candidates, the vacuity check), so no other solver races it.
+    pub(crate) fn check_quick(&mut self, guard: &str, goal: &str, ms: u64) -> Res {
+        self.no_race = true;
+        let r = self.check_with_timeout(guard, goal, ms);
+        self.no_race = false;
         r
     }
 
@@ -268,6 +283,9 @@ impl Smt {
             return (Res::Unknown(format!("internal solver error: {e}")), None);
         }
         let Res::Unknown(why) = r else { return (r, Some("z3".into())) };
+        if self.no_race {
+            return (Res::Unknown(why), None);
+        }
         match self.race(guard, goal) {
             Some((true, who)) => {
                 *self.stats.wins.entry(who.clone()).or_default() += 1;
