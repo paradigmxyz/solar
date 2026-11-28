@@ -7,3 +7,4 @@ harness/MulDivRules.sol
 harness/ExactMathRules.sol
 harness/TickToPriceRules.sol
 src/periphery/ecrecover-authorizer/EcrecoverAuthorizer.sol
+harness/TakeAmountsRules.sol

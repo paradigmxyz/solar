@@ -114,6 +114,13 @@ steps are proved lemmas applied with `@custom:use`.
 | TickToPrice | tickToPriceIsOneAtMaxTick | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPrice | tickToPriceUsesPriceRoundingStep | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPrice | tickToPriceAtMostWad | ✔ proved | harness/TickToPriceRules.sol | |
+| TickToPriceIsMonotonic | tickToPriceIsMonotonic | ✔ proved (stronger) | harness/TickToPriceRules.sol | Certora summarizes wExp by a ghost with a monotonicity axiom (and requires wExp(maxInput) == maxOutput); here tickToPrice's code runs with wExp's proved contract, and monotonicity comes from wMono (proved) and divHalfDownAntitone/priceOfWAntitone (rounding half down is monotone) |
+| PriceToTick | priceToTickIsMonotonic | ✘ open | | needs pure-call linking (GAPS.md, math): priceToTick's loop invariant is in src and must name tickToPrice(mid) as the code computed it; Certora also summarizes tickToPrice by a monotone ghost |
+| PriceToTick | priceToTickReturnsATickWithGreaterThanOrEqualPrice | ✘ open | | as above |
+| PriceToTick | priceToTickReturnsLowestMultipleOfSpacing | ✘ open | | as above |
+| PriceToTick | priceToTickRoundTrip | ✘ open | | as above |
+| TakeAmountsLibInvertibility | buyerAssetsReachable | ✘ open (math core proved) | harness/TakeAmountsRules.sol | split: the library's units, the same settlement fee read through the same view call, and take's forward computation replayed; the core lemmas invUpThenDown / invDownThenUp are proved. Blocked on GAPS.md, math: a view call from inlined library code is not tied to the host's identical call, and tickToPrice's two calls meet only through its expanded formula. Certora assumes the fee match (DISPATCHER) and mulDiv axioms |
+| TakeAmountsLibInvertibility | sellerAssetsReachable | ✘ open (math core proved) | harness/TakeAmountsRules.sol | as above |
 | EcrecoverAuthorizer | effects | ✔ proved (changed form) | specs/Math.spec, EcrecoverAuthorizer.setIsAuthorized | nonce[authorizer] == old + 1 and every other nonce unchanged, asserted just before the call to Midnight.setIsAuthorized, where this frame's effects are complete: that call may reenter (Certora links Midnight's code, which does not) |
 | EcrecoverAuthorizer | requiredConditions | ✔ proved (changed form) | specs/Math.spec | ensures block.timestamp <= deadline and authorization.nonce == old(nonce[authorizer]) (so a second call with the same nonce reverts once the nonce moved); the nonce moves to old + 1 by the call to Midnight (see effects) |
 
