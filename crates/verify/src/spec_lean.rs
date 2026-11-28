@@ -31,7 +31,9 @@
 //! `@custom:trusted`) are listed in the module's `trusted`. A contract with ghost variables also
 //! gets `C_ghostSets`: each function's ghost updates, when they are straight-line code at the top
 //! of its body that reads only arguments, the environment, ghosts and literals (see
-//! `Cx::ghost_sets`), and `C_ghostRefused`: every other function with ghost code, with why.
+//! `Cx::ghost_sets`), and `C_ghostRefused`: every other function with ghost code, with why. A
+//! constructor with specs gets `C_ctor` (its parameters' types, requires, ensures and succeeds-if)
+//! or `C_ctorRefused`, with why.
 use crate::{
     hir::{Meaning, Names, TypeKind as DeclKind},
     prog::{Contract, EnumMember, Func, Program, Spec, StateVar},
@@ -1509,6 +1511,72 @@ impl<'p, 'a> Cx<'p, 'a> {
     }
 }
 
+/// The constructor `f`'s spec as Lean text `([params], [requires], [ensures], [succeedsIf])`: as a
+/// function's, over its arguments, the deployment's environment and the storage it leaves. `old`
+/// would read the state before the constructor runs, which no observable shows: refused.
+fn ctor_spec<'p, 'a>(cx: &mut Cx<'p, 'a>, program: &'p Program<'a>, f: &'p Func<'a>) -> R<String> {
+    let sp = f.item.header.span;
+    for s in f.requires.iter().chain(&f.ensures).chain(&f.succeeds) {
+        let mut old = false;
+        walk::sub_exprs(s.expr, &mut |x| {
+            if let ExprKind::Call(c, _) = &x.kind
+                && matches!(&c.kind, ExprKind::Ident(i) if i.as_str() == "old")
+            {
+                old = true;
+            }
+        });
+        if old {
+            return Err((
+                s.span,
+                "`old` in a constructor's spec reads the state before deployment".into(),
+            ));
+        }
+    }
+    let mut params = vec![];
+    for (v, (pn, ty)) in f.item.header.parameters.vars.iter().zip(&f.params) {
+        if matches!(v.ty.kind, TypeKind::Elementary(ElementaryType::Bytes | ElementaryType::String))
+        {
+            if f.requires.iter().chain(&f.ensures).chain(&f.succeeds).any(|s| mentions(s, pn)) {
+                return Err((
+                    v.span,
+                    format!("a spec reads dynamic parameter `{pn}`: not exported"),
+                ));
+            }
+            params.push("(.uint 256)".to_string());
+            continue;
+        }
+        let reference = v.data_location == Some(ast::DataLocation::Memory)
+            && matches!(ty, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque);
+        if reference
+            && assigns(f, pn, program.names.as_ref())
+            && f.ensures.iter().any(|s| mentions(s, pn))
+        {
+            return Err((
+                sp,
+                format!("an ensures reads reference parameter `{pn}`, which the body writes"),
+            ));
+        }
+        params.push(abi_ty(program, v, v.span)?);
+    }
+    cx.f = Some(f);
+    let r = (|| {
+        let requires = specs_of(cx, &f.requires, false)?;
+        // An ensures holds once the constructor returns; it has no return values.
+        let ensures = specs_of(cx, &f.ensures, true)?;
+        let succeeds = specs_of(cx, &f.succeeds, false)?;
+        Ok((requires, ensures, succeeds))
+    })();
+    cx.f = None;
+    let (requires, ensures, succeeds) = r?;
+    Ok(format!(
+        "([{}], {}, {}, {})",
+        params.join(", "),
+        list(&requires),
+        list(&ensures),
+        list(&succeeds)
+    ))
+}
+
 /// The functions and modifiers of `c`'s hierarchy whose bodies update a ghost of `c`, anywhere.
 fn ghost_code_names<'a>(p: &Program<'a>, c: &Contract<'a>) -> FxHashSet<String> {
     let is_ghost = |n: &str| c.state.iter().any(|s| s.ghost_decl.is_some() && s.name == n);
@@ -1941,6 +2009,13 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                 }
             }
         }
+        // The constructor's own specs, or why not.
+        let ctor_spec = c
+            .funcs
+            .iter()
+            .find(|f| f.item.kind.is_constructor() && f.contract == c.name)
+            .filter(|f| !f.requires.is_empty() || !f.ensures.is_empty() || !f.succeeds.is_empty())
+            .map(|f| ctor_spec(&mut cx, program, f));
         let fuel = fuel(&cx.fns);
         let fns_txt: Vec<String> = cx
             .fns
@@ -1968,6 +2043,24 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             specs.join(",\n    "),
             name = c.name,
         );
+        match ctor_spec {
+            Some(Ok(t)) => {
+                let _ = writeln!(
+                    out,
+                    "/-- `{name}`'s constructor spec: its parameters' ABI types, then its requires, ensures and\nsucceeds-if, over the constructor's arguments (`.arg`), the deployment's environment (`.env`)\nand the storage the constructor leaves; nothing reads a pre-state (`old` is refused). -/\ndef {name}_ctor : List Ty × List Term × List Term × List Term :=\n  {t}\n",
+                    name = c.name,
+                );
+            }
+            Some(Err((_, why))) => {
+                let _ = writeln!(
+                    out,
+                    "/-- Why `{name}`'s constructor spec is not exported. -/\ndef {name}_ctorRefused : String := {}\n",
+                    q(&why),
+                    name = c.name,
+                );
+            }
+            None => {}
+        }
         if !ghosts.is_empty() {
             let _ = writeln!(
                 out,
