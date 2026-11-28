@@ -1,12 +1,13 @@
 //! Independent checks of transaction admission and the Amsterdam gas meter.
 
 use alloy_consensus::{
-    EMPTY_OMMER_ROOT_HASH, Header, Receipt, ReceiptEnvelope, Transaction, TrieAccount, TxEip1559,
-    TxEip2930, TxEip4844, TxEip7702, TxLegacy, TxType, proofs, transaction::Recovered,
+    EMPTY_OMMER_ROOT_HASH, EthereumTxEnvelope, Header, Receipt, ReceiptEnvelope, Transaction,
+    TrieAccount, TxEip1559, TxEip2930, TxEip4844, TxEip7702, TxLegacy, TxType, proofs,
+    transaction::{Recovered, SignerRecoverable},
 };
 use alloy_eips::{
-    Typed2718, eip1559::BaseFeeParams, eip4844::DATA_GAS_PER_BLOB, eip4895::Withdrawal,
-    eip7840::BlobParams,
+    Decodable2718, Encodable2718, Typed2718, eip1559::BaseFeeParams, eip4844::DATA_GAS_PER_BLOB,
+    eip4895::Withdrawal, eip7840::BlobParams,
 };
 use alloy_primitives::{Address, B64, B256, Bloom, Bytes, U256, logs_bloom};
 use evm2::{
@@ -76,7 +77,8 @@ enum Input {
         headers: Option<Box<BlockHeaders>>,
         accounts: Vec<Account>,
         inspect: Vec<Address>,
-        transactions: Vec<SignedMessage>,
+        transactions: Option<Vec<DecodedMessage>>,
+        wire_transactions: Option<Vec<Bytes>>,
     },
     AmsterdamHeader {
         parent: Box<Header>,
@@ -112,11 +114,16 @@ struct HeaderCheck {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SignedMessage {
+struct DecodedMessage {
     sender: Address,
     #[serde(default)]
     envelope: EnvelopeKind,
     tx: Value,
+}
+
+struct WireBlock {
+    root: B256,
+    fields: Vec<Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -263,25 +270,49 @@ pub(super) fn replay() -> Result<Value, String> {
             accounts,
             inspect,
             transactions,
+            wire_transactions,
         } => {
-            if transactions.len() > 16 || withdrawals.len() > 16 {
+            if transactions.as_ref().is_some_and(|rows| rows.len() > 16)
+                || wire_transactions.as_ref().is_some_and(|rows| rows.len() > 16)
+                || withdrawals.len() > 16
+            {
                 return Err(
                     "Amsterdam block fixture supports at most 16 messages and 16 withdrawals"
                         .into(),
                 );
             }
+            let (transactions, wire) = match (transactions, wire_transactions) {
+                (Some(rows), None) => {
+                    let decoded = rows
+                        .into_iter()
+                        .map(|row| Ok((Some(row.sender), decode_envelope(row.envelope, row.tx)?)))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    (decoded, None)
+                }
+                (None, Some(raw)) => {
+                    let (decoded, wire) = decode_wire_block(&raw)?;
+                    (decoded, Some(wire))
+                }
+                _ => return Err("supply exactly one transaction list".into()),
+            };
+            let observe = |mut result: Value| {
+                if let Some(wire) = &wire {
+                    result["wire_fields"] = json!(wire.fields);
+                    if result["admitted"] == true {
+                        result["transactions_root"] = json!(wire.root);
+                    }
+                }
+                Ok(result)
+            };
             if withdrawals.iter().any(|withdrawal| withdrawal.amount == 0)
                 || withdrawals
                     .windows(2)
                     .any(|pair| pair[0].index.checked_add(1) != Some(pair[1].index))
             {
-                return Ok(json!({"admitted": false}));
+                return observe(json!({"admitted": false}));
             }
-            let transactions = transactions
-                .into_iter()
-                .map(|row| Ok((row.sender, decode_envelope(row.envelope, row.tx)?)))
-                .collect::<Result<Vec<_>, String>>()?;
             check_amsterdam_fixture(&accounts, &inspect, transactions.iter().map(|row| &row.1))?;
+            let mut header_transactions_root = None;
             let (block_gas_limit, header_gas_used, mut evm) = if let Some(headers) = headers {
                 if block_gas_limit.is_some()
                     || header_gas_used.is_some()
@@ -299,8 +330,9 @@ pub(super) fn replay() -> Result<Value, String> {
                 let BlockHeaders { parent, header } = *headers;
                 let checked = replay_header(&parent, &header)?;
                 if !checked.valid {
-                    return Ok(json!({"admitted": false}));
+                    return observe(json!({"admitted": false}));
                 }
+                header_transactions_root = Some(header.transactions_root);
                 header_state_root = Some(header.state_root);
                 header_receipts_root = Some(header.receipts_root);
                 header_logs_bloom = Some(header.logs_bloom);
@@ -315,7 +347,7 @@ pub(super) fn replay() -> Result<Value, String> {
                     accounts,
                 );
                 if replay_state_root(&evm) != parent.state_root {
-                    return Ok(json!({"admitted": false}));
+                    return observe(json!({"admitted": false}));
                 }
                 evm.set_block(BlockEnv::<BaseEvmTypes> {
                     number: U256::from(header.number),
@@ -353,6 +385,7 @@ pub(super) fn replay() -> Result<Value, String> {
             let mut envelopes = Vec::with_capacity(transactions.len());
             let mut logs = Vec::new();
             for (sender, tx) in transactions {
+                let Some(sender) = sender else { return observe(json!({"admitted": false})) };
                 let limit = tx.gas_limit();
                 let tx_type = TxType::try_from(tx.ty()).map_err(|error| error.to_string())?;
                 blob_gas_used += tx
@@ -364,10 +397,10 @@ pub(super) fn replay() -> Result<Value, String> {
                     || limit > block_gas_limit.saturating_sub(state)
                     || blob_gas_used > 21 * DATA_GAS_PER_BLOB
                 {
-                    return Ok(json!({"admitted": false}));
+                    return observe(json!({"admitted": false}));
                 }
                 let Some(result) = transact_amsterdam(&mut evm, sender, tx)? else {
-                    return Ok(json!({"admitted": false}));
+                    return observe(json!({"admitted": false}));
                 };
                 execution += result.execution_gas_spent();
                 state += result.state_gas_spent();
@@ -393,13 +426,17 @@ pub(super) fn replay() -> Result<Value, String> {
             let state_root = replay_state_root(&evm);
             let receipts_root = proofs::calculate_receipt_root(&envelopes);
             let bloom = logs_bloom(&logs);
+            let transactions_root = wire.as_ref().map(|wire| wire.root);
             let header_matches = gas_used == header_gas_used
                 && header_state_root.is_none_or(|expected| expected == state_root)
                 && header_receipts_root.is_none_or(|expected| expected == receipts_root)
                 && header_logs_bloom.is_none_or(|expected| expected == bloom)
                 && header_withdrawals_root.is_none_or(|expected| expected == withdrawals_root)
-                && header_blob_gas_used.is_none_or(|expected| expected == blob_gas_used);
-            Ok(json!({
+                && header_blob_gas_used.is_none_or(|expected| expected == blob_gas_used)
+                && transactions_root.is_none_or(|root| {
+                    header_transactions_root.is_none_or(|expected| root == expected)
+                });
+            observe(json!({
                 "admitted": true,
                 "execution_gas": execution,
                 "state_gas": state,
@@ -461,6 +498,49 @@ fn decode_envelope(kind: EnvelopeKind, tx: Value) -> Result<TxEnvelope, String> 
             .map(|tx| TxEnvelope::Eip7702(LazyTxEip7702::from_signed_authorizations(tx))),
     }
     .map_err(|error| error.to_string())
+}
+
+fn decode_wire_block(
+    raw: &[Bytes],
+) -> Result<(Vec<(Option<Address>, TxEnvelope)>, WireBlock), String> {
+    let wires = raw
+        .iter()
+        .map(|raw| {
+            let tx = EthereumTxEnvelope::<TxEip4844>::decode_2718_exact(raw)
+                .map_err(|error| error.to_string())?;
+            if tx.encoded_2718() != raw.as_ref() {
+                return Err("noncanonical EIP-2718 envelope".into());
+            }
+            Ok(tx)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let root = proofs::calculate_transaction_root(&wires);
+    let mut fields = Vec::with_capacity(wires.len());
+    let mut decoded = Vec::with_capacity(wires.len());
+    for tx in wires {
+        let (envelope, contents) = match &tx {
+            EthereumTxEnvelope::Legacy(tx) => ("legacy", json!(tx.tx())),
+            EthereumTxEnvelope::Eip2930(tx) => ("access_list", json!(tx.tx())),
+            EthereumTxEnvelope::Eip1559(tx) => ("dynamic_fee", json!(tx.tx())),
+            EthereumTxEnvelope::Eip4844(tx) => ("blob", json!(tx.tx())),
+            EthereumTxEnvelope::Eip7702(tx) => ("set_code", json!(tx.tx())),
+        };
+        let signature = tx.signature();
+        let sender = tx.recover_signer().ok();
+        fields.push(json!({
+            "envelope": envelope, "tx": contents,
+            "parity": signature.v(), "r": signature.r(), "s": signature.s(),
+            "sender": sender,
+        }));
+        let tx = match tx {
+            EthereumTxEnvelope::Eip7702(tx) => {
+                TxEnvelope::Eip7702(LazyTxEip7702::from_signed_authorizations(tx.strip_signature()))
+            }
+            other => other.into(),
+        };
+        decoded.push((sender, tx));
+    }
+    Ok((decoded, WireBlock { root, fields }))
 }
 
 fn check_amsterdam_fixture<'a>(

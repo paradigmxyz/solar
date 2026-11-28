@@ -284,7 +284,8 @@
       "blob",
       "set_code"
     ],
-    "block_commitments": ["state_root", "receipts_root", "logs_bloom", "withdrawals_root"]
+    "signed_wire_envelopes": ["legacy", "access_list", "dynamic_fee", "blob", "set_code"],
+    "block_commitments": ["state_root", "receipts_root", "logs_bloom", "withdrawals_root", "transactions_root"]
   },
   "precompiles": {
     "1": "ecrecover",

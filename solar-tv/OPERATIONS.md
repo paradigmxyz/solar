@@ -131,6 +131,9 @@ against Alloy. It takes a previously validated BPO5 or Amsterdam parent.
 The header-bound block fixture checks the starting accounts against the
 parent state root and derives the block opcode environment and fees from
 the child header. It compares the post-execution commitments with the child.
+Signed wire blocks check canonical encoding and the outer signer for all
+five envelope types. Their ordered transaction trie is checked against
+Alloy and the child header.
 
 Amsterdam bytecode execution supports EIP-8024 `DUPN`, `SWAPN` and
 `EXCHANGE`. The decoder checks the encoded depth, stack bounds, execution

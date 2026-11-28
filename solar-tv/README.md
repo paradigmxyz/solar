@@ -1268,8 +1268,15 @@ For an `amsterdam_block`, supply `headers` with the same `parent` and
 the child header for opcode context and fees, binds the supplied starting
 accounts to the parent state root, and checks the child's gas and
 transaction execution commitments. `BLOCKHASH` has the checked parent
-entry and zero for older history. Transaction, request and block access-list
-commitments are outside this decoded fixture.
+entry and zero for older history.
+
+Supply `wire_transactions` in place of `transactions` to check exact block
+envelope bytes. Lean verifies the encoding of each decoded envelope and
+recovers its signer. The checker includes the ordered `transactions_root`
+and compares it with the child header when supplied. The example
+`examples/evmir/transactions/amsterdam-wire-block.json` contains all five
+types. Use `--timeout 200` for that mixed block certificate. Request and
+block access-list commitments remain open.
 
 ## Check passes during compilation
 

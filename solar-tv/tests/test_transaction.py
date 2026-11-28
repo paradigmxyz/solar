@@ -87,15 +87,15 @@ def amsterdam_headers():
 
 
 class TransactionTests(unittest.TestCase):
-    def check(self, fixture):
+    def check(self, fixture, *, timeout=60):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "tx.json"
             path.write_text(json.dumps(fixture))
             process = subprocess.run(
-                [CLI, "transaction", path, "--solar", SOLAR],
+                [CLI, "transaction", path, "--solar", SOLAR, "--timeout", str(timeout)],
                 text=True,
                 capture_output=True,
-                timeout=120,
+                timeout=2 * timeout + 30,
                 check=False,
             )
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
@@ -579,6 +579,40 @@ class TransactionTests(unittest.TestCase):
         self.assertTrue(self.check(request)["header_matches"])
         request["block_gas_limit"] -= 1
         self.assertFalse(self.check(request)["admitted"])
+
+    def test_amsterdam_signed_block_binds_recovered_senders_and_transaction_trie(self):
+        request = json.loads((EXAMPLES / "amsterdam-wire-block.json").read_text())
+        header = request["headers"]["header"]
+        observed = self.check(request, timeout=200)
+        self.assertTrue(observed["admitted"])
+        self.assertTrue(observed["header_matches"])
+        self.assertEqual(observed["transactions_root"], header["transactionsRoot"])
+        self.assertEqual(observed["header_gas_used"], 91_119)
+        self.assertEqual(observed["accounts"][0][0], 5)
+        self.assertEqual(
+            [row["envelope_type"] for row in observed["receipts"]], list(range(5))
+        )
+        for receipt in observed["receipts"]:
+            self.assertEqual(
+                bytes(receipt["output"]).hex(), "00" * 12 + request["inspect"][0][2:]
+            )
+
+        header["transactionsRoot"] = f"0x{int(header['transactionsRoot'], 16) ^ 1:064x}"
+        mutated = self.check(request, timeout=200)
+        self.assertTrue(mutated["admitted"])
+        self.assertFalse(mutated["header_matches"])
+
+    def test_amsterdam_signed_block_rejects_high_s(self):
+        request = json.loads((EXAMPLES / "amsterdam-wire-block.json").read_text())
+        wire = bytes.fromhex(request["wire_transactions"][0][2:])
+        self.assertEqual(wire[-33], 0xA0)
+        high_s = CURVE_ORDER - int.from_bytes(wire[-32:], "big")
+        request["wire_transactions"] = [
+            "0x" + (wire[:-32] + high_s.to_bytes(32, "big")).hex()
+        ]
+        observation = self.check(request)
+        self.assertFalse(observation["admitted"])
+        self.assertIsNone(observation["wire_fields"][0]["sender"])
 
     def test_amsterdam_creation_reserves_and_deposits_at_exact_budget(self):
         request = json.loads((EXAMPLES / "amsterdam-dynamic-fee.json").read_text())

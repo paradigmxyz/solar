@@ -1,6 +1,7 @@
 import SolarTV.EVMIR.State.Transactions.AmsterdamMessage
 import SolarTV.EVMIR.State.Transactions.AmsterdamHeader
 import SolarTV.EVMIR.State.Transactions.BlockGas
+import SolarTV.EVMIR.State.Transactions.SignedEnvelope
 import SolarTV.EVMIR.State.Transactions.Withdrawals
 
 /-! Amsterdam gas accounting across a sequence of decoded envelopes.

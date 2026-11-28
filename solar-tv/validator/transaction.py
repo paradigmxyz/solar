@@ -217,7 +217,7 @@ def selected (accounts : List Account) : List (Option AccountObservation) :=
 """
 
 
-def message_envelope(row):
+def message_envelope(row, *, signer=None):
     tx = row["tx"]
     envelope = row.get("envelope", "dynamic_fee")
     kind, fee, priority = {
@@ -242,7 +242,8 @@ def message_envelope(row):
         if envelope == "set_code"
         else "[]"
     )
-    return f"⟨{natural(row['sender'])},{target},{chain},{args},{bytes_of(tx['input'])},{access},{kind},{blobs},{max_blob},{auths}⟩"
+    signer = natural(row["sender"]) if signer is None else signer
+    return f"⟨{signer},{target},{chain},{args},{bytes_of(tx['input'])},{access},{kind},{blobs},{max_blob},{auths}⟩"
 
 
 def optional_number(value):
@@ -417,17 +418,46 @@ theorem matches_replay : observation.toOption = some {expected} := by decide +ke
 
 
 def amsterdam_block_source(request, observed, solar, executable, timeout, directory):
-    messages = request["transactions"]
+    wire = request.get("wire_transactions")
+    messages = request["transactions"] if wire is None else observed["wire_fields"]
     destination = messages[0]["tx"].get("to") if messages else 0
     inputs = amsterdam_inputs(
         request,
-        destination if destination is not None else messages[0]["sender"],
+        destination if destination is not None else messages[0].get("sender") or 0,
         solar,
         executable,
         timeout,
         directory,
     )
-    envelopes = "[" + ",".join(map(message_envelope, messages)) + "]"
+    authenticate = ""
+    root = "let transactionsRoot : Option Word := none"
+    root_match = "true"
+    if wire is None:
+        envelopes = "[" + ",".join(map(message_envelope, messages)) + "]"
+        transaction_source = (
+            f"def transactions : List AmsterdamMessage.Envelope := {envelopes}"
+        )
+    else:
+        definitions = "\n".join(
+            f"def wire{i} : SignedEnvelope.Signed := "
+            f"⟨{message_envelope(row, signer=0)},{str(row['parity']).lower()},{natural(row['r'])},{natural(row['s'])}⟩"
+            for i, row in enumerate(messages)
+        )
+        envelopes = ",".join(f"wire{i}" for i in range(len(messages)))
+        transaction_source = f"""{definitions}
+def signedTransactions : List SignedEnvelope.Signed := [{envelopes}]
+def wireTransactions : List (List Byte) := {list(map(bytes_of, wire))}
+def authenticatedTransactions (hash : TrieRoots.Digest) : Option (List AmsterdamMessage.Envelope) :=
+  signedTransactions.mapM (·.authenticate hash)
+theorem wire_bytes_match : signedTransactions.map SignedEnvelope.Signed.encoded = wireTransactions := by
+  decide +kernel
+#print axioms wire_bytes_match"""
+        authenticate = (
+            "let some transactions := authenticatedTransactions hash | return none"
+        )
+        root = "let transactionsRoot := some (← TrieRoots.orderedRoot wireTransactions hash)"
+        if request.get("headers") is not None:
+            root_match = "transactionsRoot == some childHeader.transactionsRoot"
     withdrawals = [
         "⟨"
         + ",".join(
@@ -468,18 +498,19 @@ def header : AmsterdamBlock.Header := .ofExecutionHeader childHeader"""
             for row in observed["receipts"]
         )
         roots = ",".join(commitment(observed[name], width) for name, width in fields)
+        tx_root = optional_number(observed.get("transactions_root"))
         expected = (
             f"(some ⟨{observed['execution_gas']},{observed['state_gas']},"
             f"{observed['cumulative_gas']},{observed['header_gas_used']},"
             f"{observed['blob_gas_used']},{str(observed['header_matches']).lower()},[{receipts}],"
-            f"{replay_accounts(observed['accounts'])},⟨{roots}⟩⟩)"
+            f"{replay_accounts(observed['accounts'])},⟨{roots}⟩,{tx_root}⟩)"
         )
     return f"""import {AMSTERDAM_BLOCK}
 import Lean.Data.Json
 open SolarTV EvmRules Execution EVM.State EVM.Transaction
 {inputs}
 set_option Elab.async false
-def transactions : List AmsterdamMessage.Envelope := {envelopes}
+{transaction_source}
 def withdrawals : List Withdrawals.Withdrawal := [{",".join(withdrawals)}]
 {header_source}
 structure ReceiptObservation where
@@ -511,26 +542,63 @@ structure BlockObservation where
   receipts : List ReceiptObservation
   accounts : List (Option AccountObservation)
   commitments : AmsterdamBlock.Commitments
+  transactionsRoot : Option Word
   deriving DecidableEq
 def blockObservation (hash : TrieRoots.Digest) : Except String (Option BlockObservation) := do
+  {authenticate}
   let some result ← {execute}
     | return none
   let roots ← AmsterdamBlock.commitments result hash
+  {root}
   return some ⟨result.gas.execution,result.gas.state,result.gas.receipts,result.gas.header,
-    result.blobGasUsed,decide (header.matches result.gas.header result.blobGasUsed roots),
+    result.blobGasUsed,decide (header.matches result.gas.header result.blobGasUsed roots) && ({root_match}),
     result.receipts.map observeReceipt,
-    selected result.accounts,roots⟩
+    selected result.accounts,roots,transactionsRoot⟩
 def blockExpected : Option BlockObservation := {expected}
 """
 
 
-def block_certificate(directory, source, observed, timeout, *, with_headers):
-    direct = """theorem matches_replay :
-    (blockObservation Keccak.hash).toOption = some blockExpected := by decide +kernel
+def block_replay_theorem(observed, hash_table=False):
+    digest = "(TrieRoots.lookupHash knownHashes)" if hash_table else "Keccak.hash"
+    rewrites = (
+        "  rewrite [← TrieRoots.lookupHash_eq knownHashes knownHashes_bound]\n"
+        if hash_table
+        else ""
+    )
+    signers = []
+    if "wire_fields" in observed:
+        fields = observed["wire_fields"]
+        for i, row in enumerate(fields):
+            signers.append(
+                f"theorem signer{i} : wire{i}.recoverSigner {digest} = "
+                f"{optional_number(row['sender'])} := by decide +kernel\n"
+            )
+        reductions = "".join(f",signer{i}" for i in range(len(signers)))
+        transactions = "none"
+        if all(row["sender"] is not None for row in fields):
+            decoded = ",".join(
+                f"{{wire{i}.tx with signer := {natural(row['sender'])}}}"
+                for i, row in enumerate(fields)
+            )
+            transactions = f"some [{decoded}]"
+        signers.append(f"""theorem authenticated : authenticatedTransactions {digest} = {transactions} := by
+  simp only [authenticatedTransactions,signedTransactions,List.mapM_cons,List.mapM_nil,
+    SignedEnvelope.Signed.authenticate{reductions}] <;> rfl
+""")
+        rewrites += "  unfold blockObservation\n  rewrite [authenticated]\n"
+    return (
+        "".join(signers)
+        + f"""theorem matches_replay :
+    (blockObservation Keccak.hash).toOption = some blockExpected := by
+{rewrites}  decide +kernel
 #print axioms matches_replay
 """
-    if not observed["admitted"] and not with_headers:
-        return source + direct
+    )
+
+
+def block_certificate(directory, source, observed, timeout, *, trace_rejection):
+    if not observed["admitted"] and not trace_rejection:
+        return source + block_replay_theorem(observed)
     trace = (
         source
         + """def tracedHash (input : List Byte) : Word :=
@@ -551,7 +619,7 @@ def block_certificate(directory, source, observed, timeout, *, with_headers):
             hashes[bytes(values)] = natural(digest)
     if not hashes:
         if not observed["admitted"]:
-            return source + direct
+            return source + block_replay_theorem(observed)
         raise Unsupported("missing block hash trace")
     declarations = []
     rows = []
@@ -570,12 +638,8 @@ def block_certificate(directory, source, observed, timeout, *, with_headers):
         + f"""
 def knownHashes : TrieRoots.HashRows := [{",".join(rows)}]
 theorem knownHashes_bound : TrieRoots.CheckedHashes knownHashes := {checked}
-theorem matches_replay :
-    (blockObservation Keccak.hash).toOption = some blockExpected := by
-  rw [← TrieRoots.lookupHash_eq knownHashes knownHashes_bound]
-  decide +kernel
-#print axioms matches_replay
 """
+        + block_replay_theorem(observed, hash_table=True)
     )
 
 
@@ -704,7 +768,10 @@ def check(request, solar, timeout):
                 source,
                 observed,
                 timeout,
-                with_headers=request.get("headers") is not None,
+                trace_rejection=(
+                    request.get("headers") is not None
+                    or request.get("wire_transactions") is not None
+                ),
             )
         memory = 6144 if module in {AMSTERDAM_BLOCK, AMSTERDAM_HEADER} else 2048
         output = entry_proof.success(
@@ -744,6 +811,16 @@ def check(request, solar, timeout):
         )
         assumptions.append(
             "block hash history before the parent is zero in this fixture"
+        )
+    if (
+        kind == "amsterdam_dynamic_fee_block"
+        and request.get("wire_transactions") is not None
+    ):
+        assumptions[0] = (
+            "kernel-checked EIP-2718 bytes and secp256k1 outer signature recovery from the encoded envelope"
+        )
+        assumptions.append(
+            "checks the ordered transaction trie against Alloy and against the child header when supplied"
         )
     return {
         "version": 1,

@@ -2369,14 +2369,35 @@ environment from the child and uses the checked parent hash for the
 immediately preceding `BLOCKHASH`. Older history entries are zero in this
 fixture. After execution, it checks split block gas, blob gas, all four
 post-execution commitments and the cumulative receipts. Decoded transactions
-still supply their outer signers. The transaction root, requests hash and
-block access-list hash remain separate obligations.
+still supply their outer signers. The wire fixture below checks the
+transaction root. The requests hash and block access-list hash remain
+separate obligations.
 
 The regression returns the number, timestamp, beneficiary, randomness, gas
 limit, base fee, blob fee, slot and two historical hashes from Amsterdam
 bytecode. Lean checks these observations and the header-bound roots against
 Rust. A changed pre-state balance fails admission. See
 `target/tv-m4-bound-block-focused.log`.
+
+### Amsterdam signed block envelopes
+
+The wire fixture supplies the exact block transaction bytes. Alloy
+decodes the five supported EIP-2718 types and exports a field witness.
+Lean reconstructs the canonical bytes and checks that they equal the
+input. The kernel checks each secp256k1 recovery against Alloy and proves
+that these authenticated envelopes are the ones the block executes.
+The ordered trie uses the checked wire bytes as its values and compares
+its root with both Alloy and the child header. Malformed or unsupported
+wire formats fail at the decoder boundary.
+[Typed transaction envelopes](https://eips.ethereum.org/EIPS/eip-2718)
+
+The mixed block checks legacy, access-list, dynamic-fee, blob and set-code
+signatures and receipts. Each receipt returns the recovered `ORIGIN`.
+The sender nonce advances five times and the header gas is 91,119. The
+block's state, receipt, withdrawals and transaction roots match the child
+header. Changing one bit of the transaction root fails the header check.
+A canonical wire envelope carrying a high-`s` signature fails admission.
+The proof report is `target/tv-m4-wire-bound.log`.
 
 ### Full corpus after MIR and backend coverage
 
@@ -7121,7 +7142,7 @@ token revert and a false result.
 | EVM entry stacks and indirect transfers | Fixed or symbolic entry stacks, checked physical-entry bounds, stack-carried jump and conditional targets, and compiler-bound table proofs with entry coverage for resolved jumps | Entry coverage through unresolved computed jumps, independent certification of block placement, and broader physical stack, gas and state correspondence. |
 | Importer correctness | Checked typed source tables for the ABI, call, placement and loop certificates, checked exact scheduled EVM graphs, and checked emitted relocation operands | Additional canonical source forms and opcode semantics outside the admitted proofs. Capture provenance, the independent text decoders and fork price tables remain within the trust boundary. |
 | Physical code and resource correspondence | Generated ABI-to-bytecode certificates for supplied inputs, with all-budget gas results and exact physical cuts. | Symbolic MIR-to-physical placement, general caller work pricing and gas-sensitive transfers. |
-| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam split-gas pairs, EIP-8024 stack operations, nested calls and creation, and decoded EIP-1559 call and creation envelopes. Transaction-only blocks check gas, state and receipt roots and bloom. | Other Amsterdam envelopes, compiler-integrated split-gas pass checks, and full execution-layer block validation. |
+| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam split-gas pairs, EIP-8024 stack operations, nested calls and creation, and all five signed EIP-2718 envelope types. Header-bound blocks check gas, transaction, state, receipt and withdrawals roots and bloom. | Compiler-integrated split-gas pass checks, protocol system calls and execution requests, and block access-list commitments. |
 | Practical evaluation and review | Pinned three-contract sampling plus regression pairs | Wider published corpus, stronger pass coverage, independently reproduced results and external soundness review. |
 
 In the initial sample, the largest blockers were unknown EVM entry heights and
