@@ -5394,10 +5394,16 @@ def loop_promotion_problem(record, reasons, src, ast, a):
         return "a part's selector is not a hex word"
     if len(stated) != len(lf["parts"]):
         return "two parts state the same selector"
-    wrong = [f"{f} (0x{s:08x})" for s, f in stated.items() if fns.get(s) != f]
+    # A public state variable's getter is an entry point a loop-free part may state (lane 264, E3):
+    # by its solc selector and its name, never by name alone.
+    getters = public_getters(ast, contract)
+    entry = {**fns, **{s: g for s, g in getters.items() if s not in fns}}
+    wrong = [f"{f} (0x{s:08x})" for s, f in stated.items() if entry.get(s) != f]
     if wrong:
         return "parts whose selector is not their function's public entry point: " + ", ".join(wrong)
     unstated = [f"{fns[s]} (0x{s:08x})" for s in sorted(fns) if s not in stated]
+    covered = {f"{getters[s]}" for s in getters if s in stated}
+    other = [o for o in other if not any(o.endswith(f".{g} (public getter)") or o == g for g in covered)]
     if other or unstated:
         return "entry points of the runtime the final does not state: " + ", ".join(
             unstated + other
@@ -5434,7 +5440,7 @@ def loop_promotion_problem(record, reasons, src, ast, a):
     if extra:
         return "the export specifies functions no part states: " + ", ".join(extra)
     proved = 0
-    for f in lf["functions"]:
+    for f in lf["parts"]:
         p = lf["parts"].get(f) or {}
         if p.get("spec") == "proved":
             if p.get("nonvacuous") is not True or (p.get("nonvac_witness") or {}).get("well_typed") is not True:
@@ -5499,7 +5505,17 @@ def loop_verdict(record, reasons, src, ast, a, out_of_gas):
         "tier": "bounded",
         "label": "bounded loop tier: for every iteration bound K ≤ Kmax, each loop function's valid calls "
         "(Valid K: its selector, uint256 argument words, no value, any storage, the loop's limit at most K); "
-        "runtime only",
+        + (
+            "the deployed contract (solidCoreFromArgs, every list of uint256 constructor words, calls "
+            "covering what the constructor writes) and its creation"
+            if (record.get("loop_final_deployed") or {}).get("stated")
+            else "runtime only"
+        )
+        + (
+            "; loop-free parts: " + ", ".join(record["loop_final_plain"]["parts"])
+            if (record.get("loop_final_plain") or {}).get("parts")
+            else ""
+        ),
         "theorem": fin["theorem"],
         "statement_module": fin.get("statement_module"),
         "bounds": bounds,
@@ -7140,3 +7156,23 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def public_getters(ast, contract):
+    """{selector: name} of the public state variables of CONTRACT and its bases that solc gives a
+    selector (their getters), from the AST."""
+    defs = {c.get("id"): c for c in ast.get("nodes", []) if c.get("nodeType") == "ContractDefinition"}
+    top = next(c for c in defs.values() if c.get("name") == contract)
+    out = {}
+    for i in top.get("linearizedBaseContracts") or [top["id"]]:
+        for n in (defs.get(i) or {}).get("nodes", []):
+            sel = n.get("functionSelector")
+            if (
+                n.get("nodeType") == "VariableDeclaration"
+                and n.get("stateVariable")
+                and n.get("visibility") == "public"
+                and isinstance(sel, str)
+                and re.fullmatch(r"[0-9a-fA-F]{8}", sel)
+            ):
+                out.setdefault(int(sel, 16), n.get("name"))
+    return out
