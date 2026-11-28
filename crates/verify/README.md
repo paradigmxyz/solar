@@ -216,6 +216,19 @@ target must be proved to be that address, the called function must match by name
 types, and any other external call in between forgets what the created addresses hold. A call
 that writes such a contract's storage changes what view calls of it answer.
 
+A state variable of contract type C whose only write is its initializer `new C(..)` (no code of
+the contract assigns it, and nothing runs other code on its storage: no `delegatecall`,
+`callcode`, `selfdestruct` or inline assembly in it, its bases, or any library or free function)
+holds, in every state after the constructor, an instance of C whose code C cannot remove (see
+`__created`). Outside the constructor and a `try`, without call options, a call on that variable
+of a function of C with value-typed parameters and returns that makes no external call, creation
+or call through a pointer (with its modifiers and every function it calls), or of the getter of
+a public value-typed state variable of C, runs C's code on that instance's own storage, with
+`msg.sender` this contract and no value, and reverts where it does; C's functions must have no
+contracts, and C no invariants, lock or custom storage layout. That storage is any state of C on
+entry, and again after any external call that is not static, at every loop head, and after a call
+replaced by its contract (`src/vc/foreign.rs`).
+
 A high-level call returns only from an address with code (the compiler checks for code, or the
 return data comes back short), so after it the target is not 0; `msg.sender` and `this` are not 0
 either. A contract that creates contracts has the ghost `__created` (`mapping(address => bool)`):

@@ -158,6 +158,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             let v = self.eval_spec(inv.expr)?;
             self.check(&v.t, "loop invariant not satisfied on entry", inv.span, Some(inv));
         }
+        // The head havocs by name what the loop writes: a pinned instance's storage, which a
+        // call in the body may write, is unknown there.
+        self.forget_foreign();
         let (entry_guard, entry_env) = (self.guard.clone(), self.env.clone());
         self.mem_call_writes.borrow_mut().clear();
         // A modifier's `_` in the loop would run the function's body, whose writes to its own

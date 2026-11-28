@@ -448,6 +448,11 @@ fn created_view() {
 }
 
 #[test]
+fn pinned_instance() {
+    check("tests/cases/pinned_instance.sol")
+}
+
+#[test]
 fn eth() {
     check("tests/cases/eth.sol")
 }

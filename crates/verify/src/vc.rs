@@ -24,6 +24,7 @@ use solar_parse::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod foreign;
 mod horn;
 mod infer;
 mod libraw;
@@ -6014,6 +6015,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                         {
                             return Ok(out);
                         }
+                        // `c.f(..)` on an instance this contract pinned at deployment
+                        if let Some(out) =
+                            self.foreign_call(base, &bv, m, &avals, opts.is_some(), e.span)?
+                        {
+                            return Ok(out);
+                        }
                         let (rets, st) = match target {
                             Some(f) => {
                                 (f.rets.iter().map(|(_, t)| t.clone()).collect(), f.is_static())
@@ -6076,6 +6083,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             // The callee's code runs and may write its own storage, which view
                             // calls read: their answers may change (see `deterministic_view`).
                             self.bump_code_epoch();
+                            self.forget_foreign();
                         }
                         let mut out = self.external_call(rets, st || quiet, e.span)?;
                         // A high-level call to an address without code reverts (the callee is
@@ -7781,6 +7789,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.bump_code_epoch();
             // outside code may run: it may change what code the created addresses hold
             self.known_code.clear();
+            self.forget_foreign();
         }
         // In a constructor this contract's address holds no code yet, so the callee cannot run any
         // of it: the call acts as one under a reentrancy lock that leaves no entry point open.
@@ -8160,6 +8169,10 @@ impl<'p, 'a> Vc<'p, 'a> {
     ) -> R<Vec<Val>> {
         if let Some(why) = self.shared_by_name(c) {
             return Err((span, why));
+        }
+        if !self.spec && f.has_contract() {
+            // replaced by its contract: what it does to pinned instances is unknown
+            self.forget_foreign();
         }
         if self.spec && f.opaque && self.reveal.as_deref() != Some(f.name.as_str()) {
             let ret = f
