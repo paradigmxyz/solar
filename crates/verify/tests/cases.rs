@@ -1106,6 +1106,39 @@ fn emit_lean_spec_straight_line() {
     let _ = std::fs::remove_file(&out);
 }
 
+/// A helper that a straight-line spec function calls is exported over its own parameters: a
+/// caller's local of a parameter's name never stands for it, with or without the compiler's names
+/// (`snapshots/lean_straight_line_scope.sol`).
+#[test]
+fn emit_lean_spec_straight_line_scope() {
+    let f = "tests/snapshots/lean_straight_line_scope.sol";
+    let out = std::env::temp_dir()
+        .join(format!("solar-verify-lean-straight-line-scope-{}.lean", std::process::id()));
+    for hir in [true, false] {
+        let _ = std::fs::remove_file(&out);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args([
+            "--emit-lean-spec",
+            out.to_str().unwrap(),
+            "--lean-spec-module",
+            "SolidCore.Spec.Export.lean_straight_line_scope",
+            f,
+        ])
+        .env("NO_COLOR", "1");
+        if !hir {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let o = cmd.output().expect("run solar-verify");
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let lean = std::fs::read_to_string(&out).unwrap();
+        // `id` returns its parameter, and `twice` doubles its own.
+        assert!(lean.contains("body := .var \"x\","), "hir={hir}\n{lean}");
+        assert!(lean.contains("body := .bin .add (.var \"x\") (.var \"x\"),"), "hir={hir}\n{lean}");
+        assert_data_eq!(tidy(&lean), file!["snapshots/lean_straight_line_scope.lean"]);
+    }
+    let _ = std::fs::remove_file(&out);
+}
+
 /// Every construct `--emit-lean-spec` does not translate is an error that names it, and nothing is
 /// written: each file of `snapshots/lean_unsupported` pins the message in its `// expect:` line.
 #[test]
