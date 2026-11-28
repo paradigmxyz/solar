@@ -2140,8 +2140,8 @@ and a successful value transfer.
 ### Amsterdam dynamic-fee calls and block gas
 
 The Amsterdam model starts from decoded EIP-1559 call and creation envelopes
-with supplied
-outer signers and persistent accounts. It checks sender nonce and funds,
+with supplied outer signers and persistent accounts. It checks sender
+nonce and funds,
 chain ID, fees, the execution gas cap and intrinsic and floor gas. Value
 transfer, EIP-7708 logs, new-account state reservations and one-level code
 delegation execute from the transaction checkpoint. The message runs through
@@ -2264,6 +2264,34 @@ environment suite passed 79 tests. The separate inventory and symbolic
 storage checks passed. Logs are in `target/tv-m4-split-build.log`,
 `target/tv-m4-split-tests.log`, `target/tv-m4-operation-inventory.log`
 and `target/tv-m4-split-symbolic.log`.
+
+### Amsterdam transaction-block commitments
+
+For decoded EIP-1559 blocks, Lean computes the state trie from the complete
+finite committed account list. Each account binds its nonce, balance,
+storage trie and bytecode hash. Lean also computes the type-2 receipt trie
+and logs bloom from the executed receipts. Rust reconstructs them
+independently from committed `evm2` accounts and Alloy's trie and receipt
+encoders. The checker tests each supplied header field. A one-bit change in
+the expected state root, receipt root or logs bloom fails that field check.
+[EIP-2718 receipt envelopes](https://eips.ethereum.org/EIPS/eip-2718)
+
+The proof generator discovers the hash inputs by evaluation and proves
+each Keccak equality in the kernel. A Lean theorem equates lookup of the
+checked hashes with direct Keccak for every input. The final equality
+checks the roots computed from the execution, the replay observations,
+and the supplied header comparison. Neither trace discovery nor Rust's
+root calculation is used as a proof rule.
+
+The full 261-job Lean build completed and all 41 serial transaction tests
+passed. The block receipt is in `target/tv-m4-block-commitments.json`. The
+compiler SHA-256 is `f996616dcf2ebacf05fc5cc439f4814dc38fe953fad90b698754281c59ef139c`.
+The replay SHA-256 is `f73967a658abb963b4d77539fcb03014fca2f0a538a22dd60a13c8e71f23caaf`.
+
+These are transaction-only blocks with supplied initial accounts and
+signers. Full signed transaction commitments, parent/header validation,
+withdrawals, system calls, and Amsterdam access-list commitments remain
+separate obligations.
 
 ### Full corpus after MIR and backend coverage
 
@@ -7008,7 +7036,7 @@ token revert and a false result.
 | EVM entry stacks and indirect transfers | Fixed or symbolic entry stacks, checked physical-entry bounds, stack-carried jump and conditional targets, and compiler-bound table proofs with entry coverage for resolved jumps | Entry coverage through unresolved computed jumps, independent certification of block placement, and broader physical stack, gas and state correspondence. |
 | Importer correctness | Checked typed source tables for the ABI, call, placement and loop certificates, checked exact scheduled EVM graphs, and checked emitted relocation operands | Additional canonical source forms and opcode semantics outside the admitted proofs. Capture provenance, the independent text decoders and fork price tables remain within the trust boundary. |
 | Physical code and resource correspondence | Generated ABI-to-bytecode certificates for supplied inputs, with all-budget gas results and exact physical cuts. | Symbolic MIR-to-physical placement, general caller work pricing and gas-sensitive transfers. |
-| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam account, storage and nested call/creation execution with split gas, refunds and EIP-1559 fee and block settlement. | Other envelopes, extended stack opcodes, general two-resource pass validation, and consensus block validation and roots. |
+| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam split-gas pairs, EIP-8024 stack operations, nested calls and creation, and decoded EIP-1559 call and creation envelopes. Transaction-only blocks check gas, state and receipt roots and bloom. | Other Amsterdam envelopes, compiler-integrated split-gas pass checks, and full execution-layer block validation. |
 | Practical evaluation and review | Pinned three-contract sampling plus regression pairs | Wider published corpus, stronger pass coverage, independently reproduced results and external soundness review. |
 
 In the initial sample, the largest blockers were unknown EVM entry heights and

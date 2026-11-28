@@ -229,6 +229,13 @@ def option_address(address):
     return "none" if address is None else f"some {natural(address)}"
 
 
+def commitment(value, width):
+    data = bytes_of(value)
+    if len(data) != width:
+        raise Unsupported("incorrect block commitment width")
+    return "0x" + bytes(data).hex()
+
+
 def receipt_values(row):
     stop = {
         "success": ".success",
@@ -338,22 +345,39 @@ def amsterdam_block_source(request, observed, solar, executable, timeout, direct
     envelopes = "[" + ",".join(map(message_envelope, messages)) + "]"
     expected = "none"
     header = natural(request["header_gas_used"])
+    header_fields = []
+    for name, width in (("state_root", 32), ("receipts_root", 32), ("logs_bloom", 256)):
+        value = request.get("header_" + name)
+        header_fields.append(
+            "none" if value is None else f"some {commitment(value, width)}"
+        )
+    header_fields = ",".join(header_fields)
     if observed["admitted"]:
         receipts = ",".join(
             f"⟨{receipt_values(row)},{row['cumulative_gas']},{replay_logs(row['logs'])},"
             f"{option_address(row.get('created_address'))}⟩"
             for row in observed["receipts"]
         )
+        roots = ",".join(
+            commitment(observed[name], width)
+            for name, width in (
+                ("state_root", 32),
+                ("receipts_root", 32),
+                ("logs_bloom", 256),
+            )
+        )
         expected = (
             f"(some ⟨{observed['execution_gas']},{observed['state_gas']},"
             f"{observed['cumulative_gas']},{observed['header_gas_used']},"
             f"{str(observed['header_matches']).lower()},[{receipts}],"
-            f"{replay_accounts(observed['accounts'])}⟩)"
+            f"{replay_accounts(observed['accounts'])},⟨{roots}⟩⟩)"
         )
     return f"""import {AMSTERDAM_BLOCK}
+import Lean.Data.Json
 open SolarTV EvmRules Execution EVM.State EVM.Transaction
 {inputs}
 def transactions : List AmsterdamMessage.Envelope := {envelopes}
+def header : AmsterdamBlock.Header := ⟨{header},{header_fields}⟩
 structure ReceiptObservation where
   stop : Stop
   data : List Byte
@@ -371,7 +395,7 @@ def observeReceipt (receipt : AmsterdamBlock.Receipt) : ReceiptObservation :=
   let gas := receipt.gas
   ⟨receipt.stop,receipt.data,gas.spent,gas.refund,gas.floor,gas.receipt,
     gas.execution,gas.stateSpent,receipt.cumulativeGas,receipt.logs,receipt.createdAddress⟩
-structure Observation where
+structure BlockObservation where
   executionGas : Nat
   stateGas : Nat
   cumulativeGas : Nat
@@ -379,16 +403,72 @@ structure Observation where
   headerMatches : Bool
   receipts : List ReceiptObservation
   accounts : List (Option AccountObservation)
+  commitments : AmsterdamBlock.Commitments
   deriving DecidableEq
-def observation : Except String (Option Observation) := do
+def blockObservation (hash : TrieRoots.Digest) : Except String (Option BlockObservation) := do
   let some result ← AmsterdamBlock.execute 512 tvWorldConfig startAccounts transactions
     | return none
+  let roots ← AmsterdamBlock.commitments result hash
   return some ⟨result.gas.execution,result.gas.state,result.gas.receipts,result.gas.header,
-    AmsterdamBlock.verifyHeader result {header},result.receipts.map observeReceipt,
-    selected result.accounts⟩
-theorem matches_replay : observation.toOption = some {expected} := by decide +kernel
+    decide (header.matches result.gas.header roots),result.receipts.map observeReceipt,
+    selected result.accounts,roots⟩
+def blockExpected : Option BlockObservation := {expected}
+"""
+
+
+def block_certificate(directory, source, observed, timeout):
+    if not observed["admitted"]:
+        return (
+            source
+            + """theorem matches_replay :
+    (blockObservation Keccak.hash).toOption = some blockExpected := by decide +kernel
 #print axioms matches_replay
 """
+        )
+    trace = (
+        source
+        + """def tracedHash (input : List Byte) : Word :=
+  let digest := Keccak.hash input
+  let data := Lean.toJson (input.map BitVec.toNat, digest.toNat)
+  dbg_trace s!"TV_HASH {data.compress}"
+  digest
+#eval (blockObservation tracedHash).toOption.isSome
+"""
+    )
+    result = entry_proof.lean(directory, "BlockHashes", trace, timeout)
+    entry_proof.success(result, "discover block hashes")
+    hashes = {}
+    for line in (result.stdout + result.stderr).splitlines():
+        _, prefix, data = line.partition("TV_HASH ")
+        if prefix:
+            values, digest = json.loads(data)
+            hashes[bytes(values)] = natural(digest)
+    if not hashes:
+        raise Unsupported("missing block hash trace")
+    declarations = []
+    rows = []
+    checked = "True.intro"
+    for index, (data, digest) in enumerate(hashes.items()):
+        name = f"boundHash{index}"
+        declarations.append(
+            f"theorem {name} : Keccak.hash {list(data)} = {digest} := by decide +kernel"
+        )
+        rows.append(f"({list(data)},{digest})")
+    for index in reversed(range(len(rows))):
+        checked = f"⟨boundHash{index},{checked}⟩"
+    return (
+        source
+        + "\n".join(declarations)
+        + f"""
+def knownHashes : TrieRoots.HashRows := [{",".join(rows)}]
+theorem knownHashes_bound : TrieRoots.CheckedHashes knownHashes := {checked}
+theorem matches_replay :
+    (blockObservation Keccak.hash).toOption = some blockExpected := by
+  rw [← TrieRoots.lookupHash_eq knownHashes knownHashes_bound]
+  decide +kernel
+#print axioms matches_replay
+"""
+    )
 
 
 def charge_source(kind, cost):
@@ -503,8 +583,11 @@ def check(request, solar, timeout):
             module = RESERVOIR
             source = reservoir_source(request, observed)
         entry_proof.success(build_model(timeout, module), module)
+        if module == AMSTERDAM_BLOCK:
+            source = block_certificate(directory, source, observed, timeout)
+        memory = 6144 if module == AMSTERDAM_BLOCK else 2048
         output = entry_proof.success(
-            entry_proof.lean(directory, "Transaction", source, timeout),
+            entry_proof.lean(directory, "Transaction", source, timeout, memory=memory),
             "transaction certificate",
         )
         entry_proof.check_axioms(output.splitlines(), source.count("#print axioms"))
@@ -520,8 +603,9 @@ def check(request, solar, timeout):
         ],
         "amsterdam_dynamic_fee_block": [
             "decoded Amsterdam dynamic-fee calls and creations with supplied outer signers",
-            "checks split block admission, receipt gas and logs, header gas, and selected accounts",
+            "checks split block admission, complete finite post-state root, typed receipt root, logs bloom and each supplied header field",
             "messages use fresh Amsterdam transaction journals and nested two-resource frame accounting",
+            "transaction-only state transition with explicit initial accounts and block fee parameters",
         ],
         "nested_reservoir": [
             "the fixture supplies forwarded execution gas, stipend, upfront state charge and the child exit",

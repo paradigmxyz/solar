@@ -343,6 +343,28 @@ class TransactionTests(unittest.TestCase):
         )
         self.assertEqual(report["accounts"][-1], [1, "0x0", [0], []])
 
+    def test_amsterdam_header_binds_state_receipts_and_bloom(self):
+        request = json.loads(
+            (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
+        )
+        request["transactions"][0]["tx"]["value"] = "0x11"
+        observed = self.check(request)
+        self.assertTrue(observed["header_matches"])
+        self.assertNotEqual(int(observed["logs_bloom"], 16), 0)
+        fields = ("state_root", "receipts_root", "logs_bloom")
+        request.update({"header_" + field: observed[field] for field in fields})
+        self.assertTrue(self.check(request)["header_matches"])
+        for field in fields:
+            with self.subTest(field=field):
+                key = "header_" + field
+                bits = len(observed[field]) - 2
+                request[key] = "0x" + format(int(observed[field], 16) ^ 1, f"0{bits}x")
+                result = self.check(request)
+                self.assertTrue(result["admitted"])
+                self.assertFalse(result["header_matches"])
+                self.assertEqual(result[field], observed[field])
+                request[key] = observed[field]
+
     def test_amsterdam_block_keeps_fees_and_nonce_after_message_revert(self):
         request = json.loads(
             (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()

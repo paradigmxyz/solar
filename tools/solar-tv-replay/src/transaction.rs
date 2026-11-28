@@ -1,7 +1,9 @@
 //! Independent checks of transaction admission and the Amsterdam gas meter.
 
-use alloy_consensus::{TxEip1559, TxEip7702, transaction::Recovered};
-use alloy_primitives::{Address, Bytes, U256};
+use alloy_consensus::{
+    Receipt, ReceiptEnvelope, TrieAccount, TxEip1559, TxEip7702, proofs, transaction::Recovered,
+};
+use alloy_primitives::{Address, B256, Bloom, Bytes, U256, logs_bloom};
 use evm2::{
     BaseEvmTypes, Evm, Precompiles, SpecId, TxResult, Version,
     bytecode::Bytecode,
@@ -45,6 +47,12 @@ enum Input {
     AmsterdamDynamicFeeBlock {
         block_gas_limit: u64,
         header_gas_used: u64,
+        #[serde(default)]
+        header_state_root: Option<B256>,
+        #[serde(default)]
+        header_receipts_root: Option<B256>,
+        #[serde(default)]
+        header_logs_bloom: Option<Bloom>,
         base_fee: U256,
         #[serde(default)]
         beneficiary: Address,
@@ -186,6 +194,9 @@ pub(super) fn replay() -> Result<Value, String> {
         Input::AmsterdamDynamicFeeBlock {
             block_gas_limit,
             header_gas_used,
+            header_state_root,
+            header_receipts_root,
+            header_logs_bloom,
             base_fee,
             beneficiary,
             accounts,
@@ -207,6 +218,8 @@ pub(super) fn replay() -> Result<Value, String> {
             let mut state = 0u64;
             let mut cumulative = 0u64;
             let mut receipts = Vec::with_capacity(transactions.len());
+            let mut envelopes = Vec::with_capacity(transactions.len());
+            let mut logs = Vec::new();
             for row in transactions {
                 let limit = row.tx.gas_limit;
                 // The pinned block runner bounds transaction inclusion separately on both axes.
@@ -225,15 +238,34 @@ pub(super) fn replay() -> Result<Value, String> {
                 let mut receipt = dynamic_receipt(&result);
                 receipt["cumulative_gas"] = json!(cumulative);
                 receipts.push(receipt);
+                logs.extend(result.logs.iter().cloned());
+                envelopes.push(ReceiptEnvelope::Eip1559(
+                    Receipt {
+                        status: result.status.into(),
+                        cumulative_gas_used: cumulative,
+                        logs: result.logs,
+                    }
+                    .with_bloom(),
+                ));
             }
             let gas_used = execution.max(state);
+            let state_root = replay_state_root(&evm);
+            let receipts_root = proofs::calculate_receipt_root(&envelopes);
+            let bloom = logs_bloom(&logs);
+            let header_matches = gas_used == header_gas_used
+                && header_state_root.is_none_or(|expected| expected == state_root)
+                && header_receipts_root.is_none_or(|expected| expected == receipts_root)
+                && header_logs_bloom.is_none_or(|expected| expected == bloom);
             Ok(json!({
                 "admitted": true,
                 "execution_gas": execution,
                 "state_gas": state,
                 "cumulative_gas": cumulative,
                 "header_gas_used": gas_used,
-                "header_matches": gas_used == header_gas_used,
+                "header_matches": header_matches,
+                "state_root": state_root,
+                "receipts_root": receipts_root,
+                "logs_bloom": bloom,
                 "receipts": receipts,
                 "accounts": dynamic_accounts(&evm, &inspect)
             }))
@@ -413,6 +445,27 @@ fn dynamic_receipt(result: &TxResult) -> Value {
         "spent":result.total_gas_spent,"refund":result.refunded,"floor_gas":result.floor_gas,
         "gas_used":result.tx_gas_used(),"execution_gas":result.execution_gas_spent(),
         "state_gas":result.state_gas_spent(),"logs":logs,"created_address":result.created_address})
+}
+
+fn replay_state_root(evm: &Evm<'_, BaseEvmTypes>) -> B256 {
+    let cache = &evm.overlay_db().cache;
+    proofs::state_root_unhashed(cache.accounts.iter().filter_map(|(address, account)| {
+        let account = account.as_ref()?;
+        let slots = cache.storage.get(address).into_iter().flat_map(|storage| {
+            storage.slots.iter().filter_map(|(key, value)| {
+                (!value.is_zero()).then_some((B256::from(key.to_be_bytes()), *value))
+            })
+        });
+        Some((
+            *address,
+            TrieAccount {
+                nonce: account.nonce,
+                balance: account.balance,
+                storage_root: proofs::storage_root_unhashed(slots),
+                code_hash: account.code_hash,
+            },
+        ))
+    }))
 }
 
 impl Debit {

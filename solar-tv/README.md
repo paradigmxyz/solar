@@ -1215,8 +1215,8 @@ CREATE, CREATE2 and SELFDESTRUCT. Nested frames inherit the reservoir,
 execute their resolved bytecode or precompile, and settle the journal, gas
 and returndata together when they return.
 
-The decoded Amsterdam EIP-1559 call and creation fixtures supply the outer signers, initial
-accounts and block fee parameters. Lean checks gas and fee settlement for
+The decoded Amsterdam EIP-1559 call and creation fixtures supply the outer
+signers, initial accounts and block fee parameters. Lean checks gas and fee settlement for
 messages executed by the two-resource interpreter and for top-level precompiles. The
 checker compares admission, execution and state gas, refunds, floor, output,
 logs and selected accounts with the pinned transaction handler. The block
@@ -1224,6 +1224,11 @@ fixture carries committed accounts and fresh journals between transactions. It
 checks both block admission limits and compares header gas and cumulative
 receipt gas with independent replay. The header uses the maximum of the two
 block gas counters.
+
+Block observations include the computed `state_root`, `receipts_root` and
+`logs_bloom`. Supply any of `header_state_root`, `header_receipts_root` and
+`header_logs_bloom` to check the corresponding header fields. The model
+uses the complete finite accounts after the specified transaction sequence.
 
 Set the transaction's `to` to null and put the initcode in `input` to check
 creation. The proof compares the derived contract address, conditional

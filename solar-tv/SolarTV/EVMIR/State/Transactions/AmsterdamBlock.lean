@@ -1,5 +1,6 @@
 import SolarTV.EVMIR.State.Transactions.AmsterdamMessage
 import SolarTV.EVMIR.State.Transactions.BlockGas
+import SolarTV.EVMIR.State.Transactions.TrieRoots
 
 /-! Amsterdam gas accounting across a sequence of decoded dynamic-fee
 messages. Each transaction starts with the previous committed accounts and
@@ -43,5 +44,55 @@ def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (transactions 
 
 def verifyHeader (result : Result) (expectedGasUsed : Nat) : Bool :=
   result.gas.header == expectedGasUsed
+
+structure Commitments where
+  stateRoot : EvmRules.Word
+  receiptsRoot : EvmRules.Word
+  logsBloom : BitVec 2048
+  deriving DecidableEq
+
+def commitments (result : Result) (hash : TrieRoots.Digest := Keccak.hash) :
+    Except String Commitments := do
+  let stateRoot ← TrieRoots.stateRoot result.accounts hash
+  let encoded := result.receipts.map fun receipt =>
+    TrieRoots.receiptBytes 2 (decide (receipt.stop = .success)) receipt.cumulativeGas receipt.logs hash
+  let receiptsRoot ← TrieRoots.orderedRoot encoded hash
+  let logsBloom := TrieRoots.logsBloom (result.receipts.flatMap (·.logs)) hash
+  return ⟨stateRoot,receiptsRoot,logsBloom⟩
+
+structure Header where
+  gasUsed : Nat
+  stateRoot : Option EvmRules.Word
+  receiptsRoot : Option EvmRules.Word
+  logsBloom : Option (BitVec 2048)
+
+def Header.matches (header : Header) (used : Nat) (roots : Commitments) : Prop :=
+  used = header.gasUsed ∧
+    roots.stateRoot = header.stateRoot.getD roots.stateRoot ∧
+    roots.receiptsRoot = header.receiptsRoot.getD roots.receiptsRoot ∧
+    roots.logsBloom = header.logsBloom.getD roots.logsBloom
+
+instance (header : Header) (used : Nat) (roots : Commitments) :
+    Decidable (header.matches used roots) := by
+  unfold Header.matches
+  infer_instance
+
+theorem checked_state_root (header : Header) (used : Nat) (roots : Commitments)
+    (expected : EvmRules.Word)
+    (valid : header.matches used roots) (required : header.stateRoot = some expected) :
+    roots.stateRoot = expected := by
+  simpa [required] using valid.2.1
+
+theorem checked_receipts_root (header : Header) (used : Nat) (roots : Commitments)
+    (expected : EvmRules.Word)
+    (valid : header.matches used roots) (required : header.receiptsRoot = some expected) :
+    roots.receiptsRoot = expected := by
+  simpa [required] using valid.2.2.1
+
+theorem checked_logs_bloom (header : Header) (used : Nat) (roots : Commitments)
+    (expected : BitVec 2048)
+    (valid : header.matches used roots) (required : header.logsBloom = some expected) :
+    roots.logsBloom = expected := by
+  simpa [required] using valid.2.2.2
 
 end SolarTV.EVM.Transaction.AmsterdamBlock

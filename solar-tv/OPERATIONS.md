@@ -120,6 +120,10 @@ execution gas returned to the caller. Decoded EIP-1559 call and creation
 fixtures cover admission, fees and settlement. Sequences of those transactions
 check split block limits, header gas and cumulative receipts.
 
+EIP-1559 block fixtures check the complete finite post-state root, typed
+receipt root, and logs bloom after the transaction sequence. Independent
+Rust trie and receipt encoders supply the comparison.
+
 Amsterdam bytecode execution supports EIP-8024 `DUPN`, `SWAPN` and
 `EXCHANGE`. The decoder checks the encoded depth, stack bounds, execution
 gas and the next PC. A reserved immediate faults if executed. The jump
