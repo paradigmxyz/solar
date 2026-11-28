@@ -679,6 +679,14 @@ impl<'p, 'a> Cx<'p, 'a> {
                 if matches!(op.kind, Shl | Shr) {
                     let k = Self::lit_u64(r)
                         .ok_or((sp, "shift by a computed amount is not exported".to_string()))?;
+                    // solar-verify takes a literal amount only up to u32::MAX: past it, `<<` is
+                    // an uninterpreted function and `>>` reads 2^k as 2^256 (`Vc::arith`).
+                    if u32::try_from(k).is_err() {
+                        return Err((
+                            sp,
+                            format!("shift by {k}, past 2^32: solar-verify does not compute it"),
+                        ));
+                    }
                     // solar-verify writes `x << k` of a signed `x` (an `intN` value, or an
                     // untyped one written negated) as the unbounded `x * 2^k`, and of any other
                     // as that product modulo 2^256, which is the spec language's `.shl`
@@ -699,11 +707,13 @@ impl<'p, 'a> Cx<'p, 'a> {
                     };
                     let t = self.term(l)?;
                     if signed {
-                        return Ok(Val::Term(bin(
-                            "mul",
-                            &t,
-                            &format!(".lit {}", crate::ty::pow2(k as u32)),
-                        )));
+                        // 2^k as a literal for a word's shifts, else as a power (never built).
+                        let p = if k < 256 {
+                            format!(".lit {}", crate::ty::pow2(k as u32))
+                        } else {
+                            bin("pow", ".lit 2", &format!(".lit {k}"))
+                        };
+                        return Ok(Val::Term(bin("mul", &t, &p)));
                     }
                     let f = if op.kind == Shl { "shl" } else { "shr" };
                     return Ok(Val::Term(format!(".{f} {} {k}", paren(&t))));
