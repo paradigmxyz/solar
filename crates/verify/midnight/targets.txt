@@ -9,3 +9,6 @@ harness/TickToPriceRules.sol
 src/periphery/ecrecover-authorizer/EcrecoverAuthorizer.sol
 # auth
 harness/AuthHarness.sol
+# liq
+harness/LiqLemmas.sol
+harness/Liq.sol
