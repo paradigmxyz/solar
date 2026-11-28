@@ -436,7 +436,7 @@ def join_module(
         binder, kt, kapp = "", str(facts["M"]), ""
         fit = "(by decide)"
     # Generic.widthsOf lists each parameter's bound (its largest clean word): 2 ^ 256 - 1 for a uint256.
-    ws = "[" + ", ".join([str(2 ** 256 - 1)] * nargs) + "]"
+    ws = "[" + ", ".join([str(2**256 - 1)] * nargs) + "]"
     return f"""import {JOIN_MODULE}
 {route_import}import {name}.Loops.{fname}.Obl
 import {m["resources"]}
@@ -507,7 +507,7 @@ def spec_join_module(
         binder, kt, kapp = "", str(facts["M"]), ""
         fit = "(by decide)"
     # Generic.widthsOf lists each parameter's bound (its largest clean word): 2 ^ 256 - 1 for a uint256.
-    ws = "[" + ", ".join([str(2 ** 256 - 1)] * nargs) + "]"
+    ws = "[" + ", ".join([str(2**256 - 1)] * nargs) + "]"
     B, allowed, post = spec_terms(name, contract)
     inferred = route == "erasure-inferred"
     if inferred:
@@ -1335,7 +1335,16 @@ def write(
             restrict=multi,
         )
         st = compose_of(stages_text, facts)
-        dparts.append({"fname": fname, "nargs": len(pparams), "facts": facts, "m": m, "route": route, "spec": pspec})
+        dparts.append(
+            {
+                "fname": fname,
+                "nargs": len(pparams),
+                "facts": facts,
+                "m": m,
+                "route": route,
+                "spec": pspec,
+            }
+        )
         files[m["resources"]] = rtext
         files[m["valid"]] = valid_module(name, facts, m["valid"])
         files[m["join"]] = join_module(
@@ -1396,7 +1405,14 @@ def write(
         if expected is None:
             raise Refused("plain", "loop-free parts are the expected statement's")
         pf, psh, pinfo = plain_modules(
-            name, contract, gen_dir, plain, st, dparts[0]["facts"], dparts[0]["m"]["resources"], pp
+            name,
+            contract,
+            gen_dir,
+            plain,
+            st,
+            dparts[0]["facts"],
+            dparts[0]["m"]["resources"],
+            pp,
         )
         files.update(pf)
         shapes.append(psh)
@@ -1406,15 +1422,19 @@ def write(
         files[f"{name}.LoopParts"] = parts_join_module(
             name,
             contract,
-            [modules(name, p["fname"] if multi else None)["join"] for p in parts] + plain_joins,
+            [modules(name, p["fname"] if multi else None)["join"] for p in parts]
+            + plain_joins,
         )
     if deployed is not None:
         if expected is None:
-            raise Refused("deployed", "the deployed statement is the expected statement's")
+            raise Refused(
+                "deployed", "the deployed statement is the expected statement's"
+            )
         bad = [
             d["fname"]
             for d in dparts
-            if d.get("kind") != "plain" and (d["spec"] is not None or d["route"] == "while-inferred")
+            if d.get("kind") != "plain"
+            and (d["spec"] is not None or d["route"] == "while-inferred")
         ]
         if bad:
             raise Refused(
@@ -1545,7 +1565,11 @@ LOOP_SCRIPTS = ("Gen.lean", "WhileProbe.lean", "WhileEmit.lean")
 def stray_modules(d, name, check_out):
     """The generated modules under D (Certified/NAME) that are neither in the final's closure,
     as check_final's MODULE lines list it, nor one of the loop route's scripts."""
-    closure = {l.split()[1] for l in check_out.splitlines() if l.startswith("MODULE ") and len(l.split()) > 1}
+    closure = {
+        l.split()[1]
+        for l in check_out.splitlines()
+        if l.startswith("MODULE ") and len(l.split()) > 1
+    }
     out = []
     for f in sorted(pathlib.Path(d).rglob("*.lean")):
         rel = f.relative_to(d)
@@ -2138,7 +2162,11 @@ def attach(
                 return (out + err).strip()[-300:]
             # Every declaration of the generated modules built (and those they reach), used or not.
             return module_axioms.guard(
-                run, loop_cuts.LAKE, lean_dir, lake_env, name,
+                run,
+                loop_cuts.LAKE,
+                lean_dir,
+                lake_env,
+                name,
                 [m for m in mods if m.split(".")[0] == name],
             )
 
@@ -2172,10 +2200,17 @@ def attach(
         cand = plain_entries(ast, contract, set(fnames))
         if cand:
             try:
-                plains = spec_gate(ast, contract, cand, {q["fname"]: None for q in cand}, inventory)
-                bad = [q["sig"] for q in plains if any(x != "uint256" for x in q["params"])]
+                plains = spec_gate(
+                    ast, contract, cand, {q["fname"]: None for q in cand}, inventory
+                )
+                bad = [
+                    q["sig"] for q in plains if any(x != "uint256" for x in q["params"])
+                ]
                 if bad:
-                    raise Refused("plain", f"parameters other than uint256 words: {', '.join(bad)}")
+                    raise Refused(
+                        "plain",
+                        f"parameters other than uint256 words: {', '.join(bad)}",
+                    )
             except Refused as e:
                 plains, pwhy = [], e.why
                 log(f"loop final: no loop-free parts: {e.why}")
@@ -2249,7 +2284,10 @@ def attach(
             except Refused as e:
                 plains, pwhy = [], e.why
                 log(f"loop final: no loop-free parts: {e.why}")
-        record["loop_final_plain"] = {"parts": [q["fname"] for q in plains], "why": pwhy}
+        record["loop_final_plain"] = {
+            "parts": [q["fname"] for q in plains],
+            "why": pwhy,
+        }
         common["plains"] = plains
         # E6: the statement over the deployed contract, for a constructor with uint256 words and
         # parts with no specification; any step that does not check keeps the runtime-only one.
@@ -2257,17 +2295,30 @@ def attach(
         if generic.constructor_params(ast, contract):
             try:
                 deployed = deployed_inputs(
-                    run, solar, src, ast, contract, name, lean_dir, lake_env, build, parts
+                    run,
+                    solar,
+                    src,
+                    ast,
+                    contract,
+                    name,
+                    lean_dir,
+                    lake_env,
+                    build,
+                    parts,
                 )
                 write(lean_dir / "Certified", name, record, **common, deployed=deployed)
                 why = build([f"{name}.LoopDeployed"])
                 if why:
-                    raise Refused("deployed", f"{name}.LoopDeployed does not check: {why}")
+                    raise Refused(
+                        "deployed", f"{name}.LoopDeployed does not check: {why}"
+                    )
             except Refused as e:
                 deployed, dwhy = None, e.why
                 log(f"loop final: the deployed statement is not stated: {e.why}")
         record["loop_final_deployed"] = {"stated": deployed is not None, "why": dwhy}
-        sh, files = write(lean_dir / "Certified", name, record, **common, deployed=deployed)
+        sh, files = write(
+            lean_dir / "Certified", name, record, **common, deployed=deployed
+        )
         rc, out, err = run(
             [
                 sys.executable,
@@ -2378,7 +2429,9 @@ def attach(
             },
             # Per function, never the aggregate: the spec it states (proved by the bridge, or True
             # only by the checked no-spec determination: translation only), its bound and valid calls.
-            "parts": {p["fname"]: part_record(p, sh, multi, fin) for p in [*parts, *plains]},
+            "parts": {
+                p["fname"]: part_record(p, sh, multi, fin) for p in [*parts, *plains]
+            },
             "no_spec": no_spec,
             "deployed": record.get("loop_final_deployed"),
             "plain": record.get("loop_final_plain"),
@@ -2395,7 +2448,9 @@ def attach(
         # leaves the checked final as it is.
         import generic as _generic
 
-        if _generic.constructor_params(ast, contract) and any(isinstance(p["spec"], dict) for p in parts):
+        if _generic.constructor_params(ast, contract) and any(
+            isinstance(p["spec"], dict) for p in parts
+        ):
             try:
                 record["loop_final"]["spec_args"] = spec_args_step(
                     run=run,
@@ -2415,16 +2470,30 @@ def attach(
                 log(f"loop final: Certified.{name}.SpecArgs.Final.final checked")
                 try:
                     record["loop_final"]["e4"] = e4_step(
-                        run=run, contract=contract, name=name, lean_dir=lean_dir, lake_env=lake_env,
-                        plain=plain, spec_args=record["loop_final"]["spec_args"], log=log,
+                        run=run,
+                        contract=contract,
+                        name=name,
+                        lean_dir=lean_dir,
+                        lake_env=lake_env,
+                        plain=plain,
+                        spec_args=record["loop_final"]["spec_args"],
+                        log=log,
                     )
                     log(f"loop final: Certified.{name}.E4.Final.final checked")
                 except Refused as e:
-                    record["loop_final"]["e4"] = {"refused": {"step": e.step, "why": e.why}}
-                    log(f"loop final: the constructor's spec theorem is not stated: {e.why}")
+                    record["loop_final"]["e4"] = {
+                        "refused": {"step": e.step, "why": e.why}
+                    }
+                    log(
+                        f"loop final: the constructor's spec theorem is not stated: {e.why}"
+                    )
             except Refused as e:
-                record["loop_final"]["spec_args"] = {"refused": {"step": e.step, "why": e.why}}
-                log(f"loop final: the constructor-argument spec theorem is not stated: {e.why}")
+                record["loop_final"]["spec_args"] = {
+                    "refused": {"step": e.step, "why": e.why}
+                }
+                log(
+                    f"loop final: the constructor-argument spec theorem is not stated: {e.why}"
+                )
         return []
     except Refused as e:
         record["loop_final"] = {"refused": {"step": e.step, "why": e.why}}
@@ -2509,8 +2578,12 @@ def parse_ctor_probe(out, nargs):
     (a constructor that returns on every argument list) of uint256 words."""
     line = next((l for l in out.splitlines() if l.startswith("PROBE ctor: ")), None)
     if line is None:
-        raise Refused("deployed", f"the constructor probe printed nothing: {out.strip()[-200:]}")
-    m = re.fullmatch(r"PROBE ctor: \[([0-9, ]*)\] ;; (.+) ;; (\[.*\])", line.strip(), re.S)
+        raise Refused(
+            "deployed", f"the constructor probe printed nothing: {out.strip()[-200:]}"
+        )
+    m = re.fullmatch(
+        r"PROBE ctor: \[([0-9, ]*)\] ;; (.+) ;; (\[.*\])", line.strip(), re.DOTALL
+    )
     if m is None:
         raise Refused("deployed", f"the constructor probe refuses: {line[12:200]}")
     widths = [int(x) for x in m.group(1).split(",") if x.strip()]
@@ -2537,8 +2610,10 @@ def deployed_module(name, contract, ctor, init, parts):
     n = ctor["n"]
     A = [f"A{i}" for i in range(n)]
     hA = [f"hA{i}" for i in range(n)]
-    binders = " ".join(f"{{{a} : Nat}}" for a in A) + " " + " ".join(
-        f"({h} : {a} < 2 ^ 256)" for a, h in zip(A, hA)
+    binders = (
+        " ".join(f"{{{a} : Nat}}" for a in A)
+        + " "
+        + " ".join(f"({h} : {a} < 2 ^ 256)" for a, h in zip(A, hA))
     )
     wlist = "[" + ", ".join(A) + "]"
     alts = " | ".join(["rfl"] * n)
@@ -2564,7 +2639,11 @@ def deployed_module(name, contract, ctor, init, parts):
     thms = []
     for p in parts:
         if p.get("kind") == "plain":
-            thms.append(deployed_plain(name, contract, p, binders, wlist, mem, lconj, hA, ct, G, cstore))
+            thms.append(
+                deployed_plain(
+                    name, contract, p, binders, wlist, mem, lconj, hA, ct, G, cstore
+                )
+            )
             imports += [p["join"], p["res"]]
             continue
         m, f, facts = p["m"], p["fname"], p["facts"]
@@ -2601,18 +2680,18 @@ theorem part_{f} {binders}{kb} :
       SolidCore.Refinement.Shapes.Certified
         (SolidCore.Refinement.solidCoreFromArgs SolidCore.Refinement.callerAddress ({FUEL}) {wlist}) c
         {R}.code (fun call => {V}{kapp} call ∧ {G}.Covers {cstore} call.storage)
-        (fun _ _ => True) (fun _ _ => True) (fun _ => {kt} * {facts['per_iteration_gas']} + {facts['exit_gas']}) := by
-  obtain ⟨c, hc, h⟩ := {J}.join{' hK' if facts['bounded'] else ''}
+        (fun _ _ => True) (fun _ _ => True) (fun _ => {kt} * {facts["per_iteration_gas"]} + {facts["exit_gas"]}) := by
+  obtain ⟨c, hc, h⟩ := {J}.join{" hK" if facts["bounded"] else ""}
   obtain ⟨hdep, -⟩ := {G}.deployed_of_ctorShapeOf_snd shape_ok hc
   obtain ⟨d, hd, hcov⟩ := hdep {wlist} rfl ({mem}) (by
     simp only [{G}.argsClean, ctorWidths, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]
-    exact {lconj}) (returns {' '.join(hA)})
+    exact {lconj}) (returns {" ".join(hA)})
   refine ⟨c, hc, SolidCore.Refinement.Shapes.Certified.fromArgs_of_runtime h (fun _ hv => hv.1) ?_
     ⟨_, ⟨{inh}⟩, {G}.covers_refl _⟩⟩
   rintro call ⟨⟨{pat}⟩, hcv⟩
-  rw [creation_store {' '.join(hA)}] at hcv
+  rw [creation_store {" ".join(hA)}] at hcv
   exact {G}.Loop.runEq_of_erasedOf (by decide) {O}.erasedOf_eq {J}.sigOf_eq hc hd
-    (args := [{', '.join(args)}]) rfl {amem} {aclean} (hcov _ hcv)
+    (args := [{", ".join(args)}]) rfl {amem} {aclean} (hcov _ hcv)
 
 /-- info: 'Certified.{name}.LoopDeployed.part_{f}' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -2646,15 +2725,15 @@ namespace Certified.{name}.LoopDeployed
 open EthLib.Base
 
 /-- The constructor parameters' bounds, as SolidCore's check reads them. -/
-def ctorWidths : List Nat := {json.dumps(ctor['widths'])}
+def ctorWidths : List Nat := {json.dumps(ctor["widths"])}
 
 /-- The constructor body's erasure over the argument words, as the probe printed it. -/
 def ctorTree : {G}.Br :=
-  {ctor['tree']}
+  {ctor["tree"]}
 
 /-- The writes of the constructor's normal leaf, over the argument words. -/
 def ctorWrites : {G}.Writes :=
-  {ctor['writes']}
+  {ctor["writes"]}
 
 /-- What the constructor leaves in storage on the words `ws`. -/
 def storageOf (ws : List Nat) : List (Nat × Nat) := {G}.storageOf ctorWrites ws
@@ -2725,7 +2804,7 @@ theorem creation_store {binders} : {cstore} = storageOf {wlist} := by
 theorem creation_obs {binders} :
     ∀ k, SolarTV.slotValue {cstore} k = SolarTV.slotValue (storageOf {wlist}) k := by
   intro k
-  rw [creation_store {' '.join(hA)}]
+  rw [creation_store {" ".join(hA)}]
 
 {chr(10).join(thms)}
 end Certified.{name}.LoopDeployed
@@ -2733,7 +2812,9 @@ end Certified.{name}.LoopDeployed
     )
 
 
-def deployed_inputs(run, solar, src, ast, contract, name, lean_dir, lake_env, build, parts):
+def deployed_inputs(
+    run, solar, src, ast, contract, name, lean_dir, lake_env, build, parts
+):
     """attach's inputs of the deployed statement: {ctor, init}, or Refused("deployed", why). The
     constructor takes static uint256 words only, no immutable, every part has no specification; the
     constructor's erasure is the probe's (ctor_probe_lean, run in the clone), and the init code is
@@ -2742,33 +2823,48 @@ def deployed_inputs(run, solar, src, ast, contract, name, lean_dir, lake_env, bu
 
     types = generic.constructor_params(ast, contract)
     if any(t != "uint256" for t in types):
-        raise Refused("deployed", f"constructor parameters other than uint256 words: {types}")
+        raise Refused(
+            "deployed", f"constructor parameters other than uint256 words: {types}"
+        )
     if generic.immutables(ast, contract):
-        raise Refused("deployed", "immutables: the runtime bytes depend on the constructor's words")
+        raise Refused(
+            "deployed",
+            "immutables: the runtime bytes depend on the constructor's words",
+        )
     if any(p.get("spec") is not None for p in parts):
-        raise Refused("deployed", "a part states a specification (the deployed tier states none yet)")
+        raise Refused(
+            "deployed",
+            "a part states a specification (the deployed tier states none yet)",
+        )
     why = build([f"{name}.Source"])
     if why:
         raise Refused("deployed", f"the source module does not build: {why}")
     probe = pathlib.Path(lean_dir) / "Certified" / name / "CtorProbe.lean"
     probe.write_text(ctor_probe_lean(name, contract))
-    rc, out, err = run([*loop_cuts.LAKE, "env", "lean", str(probe)], cwd=lean_dir, env=lake_env)
+    rc, out, err = run(
+        [*loop_cuts.LAKE, "env", "lean", str(probe)], cwd=lean_dir, env=lake_env
+    )
     probe.unlink()
     if rc != 0:
-        raise Refused("deployed", f"the constructor probe fails: {(out + err).strip()[-200:]}")
+        raise Refused(
+            "deployed", f"the constructor probe fails: {(out + err).strip()[-200:]}"
+        )
     ctor = parse_ctor_probe(out, len(types))
     ctor["n"] = len(types)
     rc, out, err = run([str(solar), str(src), *generic.OPTIONS, "--emit=bin"])
     if rc != 0:
         raise Refused("deployed", f"solar emits no init code: {err.strip()[-200:]}")
     j = next(
-        (v for k, v in json.loads(out)["contracts"].items() if k.rsplit(":", 1)[1] == contract),
+        (
+            v
+            for k, v in json.loads(out)["contracts"].items()
+            if k.rsplit(":", 1)[1] == contract
+        ),
         None,
     )
     if not j or not j.get("bin"):
         raise Refused("deployed", f"no init code for {contract}")
     return {"ctor": ctor, "init": bytes.fromhex(j["bin"])}
-
 
 
 # --- E3: the parts of the loop-free functions (no specification) -------------------------------
@@ -2839,15 +2935,15 @@ import {res}
 # {contract}.{f}: a loop-free function of a contract with loops
 
 §join§ applies §Shapes.certified_part_runtime§ to the generic source check of selector {sel:#x} on
-this run's stage0 (§checkB§, one kernel evaluation), the backend stage (§{st['ns']}.{st['compose']}§),
+this run's stage0 (§checkB§, one kernel evaluation), the backend stage (§{st["ns"]}.{st["compose"]}§),
 the loop checker on the exact bytes (§{R0}.check_ok§) and the fixed fuel of §{PR}.loops§: no
 specification, so the allowed statuses and the postcondition are §True§.
 -/
 
 namespace Certified.{join}
 
-/-- §{p['sig']}§ and its parameters. -/
-def fn : SolidCore.Refinement.Abi.Fn := ⟨{sel}, [{', '.join(['.uint 256'] * n)}]⟩
+/-- §{p["sig"]}§ and its parameters. -/
+def fn : SolidCore.Refinement.Abi.Fn := ⟨{sel}, [{", ".join([".uint 256"] * n)}]⟩
 
 /-- Whether the generic check accepts stage0 on this selector. -/
 def checkV : Bool :=
@@ -2888,8 +2984,8 @@ theorem join :
     have h := SolidCore.Refinement.Shapes.certified_part_runtime (checked hc) (Valid := {PR}.Valid)
       (fun call hv => by
         obtain ⟨{pat}⟩ := hv
-        exact ⟨σ, fn, List.mem_cons_self, [{', '.join(args)}], rfl, {amem}, rfl⟩)
-      {PR}.inhabited ({st['ns']}.{st['compose']} {ORACLE}) (fun _ => trivial) {R0}.check_ok
+        exact ⟨σ, fn, List.mem_cons_self, [{", ".join(args)}], rfl, {amem}, rfl⟩)
+      {PR}.inhabited ({st["ns"]}.{st["compose"]} {ORACLE}) (fun _ => trivial) {R0}.check_ok
       (fun call hv => {PR}.loops {ORACLE} call hv) (by rw [gas_eq]; decide)
     rw [gas_eq] at h
     exact h
@@ -2937,7 +3033,15 @@ end Certified.{join}
     }
     if p.get("no_spec"):
         shape["no_spec"] = p["no_spec"]["theorem"]
-    info = {"fname": f, "nargs": n, "kind": "plain", "join": join, "res": res, "gas": G, "r0": r0}
+    info = {
+        "fname": f,
+        "nargs": n,
+        "kind": "plain",
+        "join": join,
+        "res": res,
+        "gas": G,
+        "r0": r0,
+    }
     return {res: rtext, join: jtext}, shape, info
 
 
@@ -2946,24 +3050,43 @@ def plain_entries(ast, contract, loop_fnames):
     params, nrets}): external and public functions of the contract and its bases, and public state
     variables' getters (scalars only), by selector. A getter of a mapping or an array, a fallback,
     receive or anything else is left out, so the promotion's selector coverage still refuses it."""
-    defs = {c.get("id"): c for c in ast.get("nodes", []) if c.get("nodeType") == "ContractDefinition"}
+    defs = {
+        c.get("id"): c
+        for c in ast.get("nodes", [])
+        if c.get("nodeType") == "ContractDefinition"
+    }
     top = next(c for c in defs.values() if c.get("name") == contract)
     out, seen = [], set()
     for i in top.get("linearizedBaseContracts") or [top["id"]]:
         c = defs.get(i) or {}
         for nd in c.get("nodes", []):
             sel = nd.get("functionSelector")
-            if not (isinstance(sel, str) and re.fullmatch(r"[0-9a-fA-F]{8}", sel)) or int(sel, 16) in seen:
+            if (
+                not (isinstance(sel, str) and re.fullmatch(r"[0-9a-fA-F]{8}", sel))
+                or int(sel, 16) in seen
+            ):
                 continue
             if nd.get("nodeType") == "FunctionDefinition":
-                if nd.get("kind") != "function" or nd.get("visibility") not in ("public", "external"):
+                if nd.get("kind") != "function" or nd.get("visibility") not in (
+                    "public",
+                    "external",
+                ):
                     continue
                 if nd.get("name") in loop_fnames:
                     continue
-                params = [q["typeDescriptions"]["typeString"] for q in nd["parameters"]["parameters"]]
+                params = [
+                    q["typeDescriptions"]["typeString"]
+                    for q in nd["parameters"]["parameters"]
+                ]
                 rets = (nd.get("returnParameters") or {}).get("parameters") or []
-            elif nd.get("nodeType") == "VariableDeclaration" and nd.get("stateVariable"):
-                if nd.get("visibility") != "public" or (nd.get("typeName") or {}).get("nodeType") != "ElementaryTypeName":
+            elif nd.get("nodeType") == "VariableDeclaration" and nd.get(
+                "stateVariable"
+            ):
+                if (
+                    nd.get("visibility") != "public"
+                    or (nd.get("typeName") or {}).get("nodeType")
+                    != "ElementaryTypeName"
+                ):
                     continue
                 params, rets = [], [nd]
             else:
@@ -2984,7 +3107,12 @@ def plain_entries(ast, contract, loop_fnames):
 def deployed_plain(name, contract, p, binders, wlist, mem, lconj, hA, ct, G, cstore):
     """deployed_module's theorem for a loop-free part P (plain_modules' info): its join over the
     deployed contract, by runEq_of_check on its generic source check."""
-    f, n, PJ, PR = p["fname"], p["nargs"], f"Certified.{p['join']}", f"Certified.{p['res']}"
+    f, n, PJ, PR = (
+        p["fname"],
+        p["nargs"],
+        f"Certified.{p['join']}",
+        f"Certified.{p['res']}",
+    )
     args = [f"a{i}" for i in range(n)]
     hs = [f"h{i}" for i in range(n)]
     if n:
@@ -3005,18 +3133,18 @@ theorem part_{f} {binders} :
       SolidCore.Refinement.Shapes.Certified
         (SolidCore.Refinement.solidCoreFromArgs SolidCore.Refinement.callerAddress ({FUEL}) {wlist}) c
         {code} (fun call => {PR}.Valid call ∧ {G}.Covers {cstore} call.storage)
-        (fun _ _ => True) (fun _ _ => True) (fun _ => 0 * 0 + {p['gas']}) := by
+        (fun _ _ => True) (fun _ _ => True) (fun _ => 0 * 0 + {p["gas"]}) := by
   obtain ⟨c, hc, h⟩ := {PJ}.join
   obtain ⟨hdep, -⟩ := {G}.deployed_of_ctorShapeOf_snd shape_ok hc
   obtain ⟨d, hd, hcov⟩ := hdep {wlist} rfl ({mem}) (by
     simp only [{G}.argsClean, ctorWidths, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]
-    exact {lconj}) (returns {' '.join(hA)})
+    exact {lconj}) (returns {" ".join(hA)})
   refine ⟨c, hc, SolidCore.Refinement.Shapes.Certified.fromArgs_of_runtime h (fun _ hv => hv.1) ?_
     ⟨_, ⟨{inh}⟩, {G}.covers_refl _⟩⟩
   rintro call ⟨⟨{pat}⟩, hcv⟩
-  rw [creation_store {' '.join(hA)}] at hcv
+  rw [creation_store {" ".join(hA)}] at hcv
   exact {G}.Loop.runEq_of_check ({PJ}.checked hc) List.mem_cons_self hd (hcov _ hcv)
-    [{', '.join(args)}] rfl {amem}
+    [{", ".join(args)}] rfl {amem}
 
 /-- info: 'Certified.{name}.LoopDeployed.part_{f}' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -3039,8 +3167,22 @@ theorem part_{f} {binders} :
 # rewrites the creation's storage into it (DeployedParts.storeOf_eq_storageOf).
 
 
-def spec_args_step(*, run, solar, src, ast, contract, name, lean_dir, lake_env, build, verify,
-                   verify_sha, plain, log):
+def spec_args_step(
+    *,
+    run,
+    solar,
+    src,
+    ast,
+    contract,
+    name,
+    lean_dir,
+    lake_env,
+    build,
+    verify,
+    verify_sha,
+    plain,
+    log,
+):
     """Write, build, check (check_final.lean) and replay (replay_closure) NAME.SpecArgs.Final;
     return its record, or raise Refused(step, why)."""
     import hashlib
@@ -3050,9 +3192,14 @@ def spec_args_step(*, run, solar, src, ast, contract, name, lean_dir, lake_env, 
 
     types = generic.constructor_params(ast, contract)
     if any(t != "uint256" for t in types):
-        raise Refused("spec_args", f"constructor parameters other than uint256 words: {types}")
+        raise Refused(
+            "spec_args", f"constructor parameters other than uint256 words: {types}"
+        )
     if generic.immutables(ast, contract):
-        raise Refused("spec_args", "immutables: the runtime bytes depend on the constructor's words")
+        raise Refused(
+            "spec_args",
+            "immutables: the runtime bytes depend on the constructor's words",
+        )
     lean_dir = pathlib.Path(lean_dir)
     d = lean_dir / "Certified" / name
     why = build([f"{name}.Source"])
@@ -3060,10 +3207,14 @@ def spec_args_step(*, run, solar, src, ast, contract, name, lean_dir, lake_env, 
         raise Refused("spec_args", f"the source module does not build: {why}")
     probe = d / "CtorProbe.lean"
     probe.write_text(ctor_probe_lean(name, contract))
-    rc, out, err = run([*loop_cuts.LAKE, "env", "lean", str(probe)], cwd=lean_dir, env=lake_env)
+    rc, out, err = run(
+        [*loop_cuts.LAKE, "env", "lean", str(probe)], cwd=lean_dir, env=lake_env
+    )
     probe.unlink()
     if rc != 0:
-        raise Refused("spec_args", f"the constructor probe fails: {(out + err).strip()[-200:]}")
+        raise Refused(
+            "spec_args", f"the constructor probe fails: {(out + err).strip()[-200:]}"
+        )
     try:
         ctor = parse_ctor_probe(out, len(types))
     except Refused as e:
@@ -3072,7 +3223,11 @@ def spec_args_step(*, run, solar, src, ast, contract, name, lean_dir, lake_env, 
     if rc != 0:
         raise Refused("spec_args", f"solar emits no init code: {err.strip()[-200:]}")
     j = next(
-        (v for k, v in json.loads(out)["contracts"].items() if k.rsplit(":", 1)[1] == contract),
+        (
+            v
+            for k, v in json.loads(out)["contracts"].items()
+            if k.rsplit(":", 1)[1] == contract
+        ),
         None,
     )
     if not j or not j.get("bin"):
@@ -3088,18 +3243,43 @@ def spec_args_step(*, run, solar, src, ast, contract, name, lean_dir, lake_env, 
     out_lean = d / "LoopSpecArgs.lean"
     (d / "LoopSpecArgs.lean.receipt.json").unlink(missing_ok=True)
     cmd = [
-        sys.executable, str(HERE / "spec_connect.py"),
-        "--core-module", f"{name}.LoopCore", "--namespace", f"Certified.{name}.LoopCore",
-        "--spec-module", f"{name}.gen.{contract}.Spec", "--bundle", f"{spec_ns}.{contract}",
-        "--module-name", f"Certified.{name}.LoopSpecArgs", "--out", str(out_lean),
-        "--lean", " ".join([*loop_cuts.LAKE, "env", "lean"]), "--cwd", str(lean_dir),
-        "--loops", "--ctor-args", "--ctor-json", str(cj), "--ghost-fixed",
-        "--solar-verify", str(verify), "--solar-verify-sha256", verify_sha, "--solc", solc[0],
+        sys.executable,
+        str(HERE / "spec_connect.py"),
+        "--core-module",
+        f"{name}.LoopCore",
+        "--namespace",
+        f"Certified.{name}.LoopCore",
+        "--spec-module",
+        f"{name}.gen.{contract}.Spec",
+        "--bundle",
+        f"{spec_ns}.{contract}",
+        "--module-name",
+        f"Certified.{name}.LoopSpecArgs",
+        "--out",
+        str(out_lean),
+        "--lean",
+        " ".join([*loop_cuts.LAKE, "env", "lean"]),
+        "--cwd",
+        str(lean_dir),
+        "--loops",
+        "--ctor-args",
+        "--ctor-json",
+        str(cj),
+        "--ghost-fixed",
+        "--solar-verify",
+        str(verify),
+        "--solar-verify-sha256",
+        verify_sha,
+        "--solc",
+        solc[0],
     ]
     rc, outp, err = run(cmd, env=lake_env)
     (d / "SpecArgs" / "spec_connect.log").write_text((outp + err)[-30000:])
     if rc != 0:
-        raise Refused("spec_args", f"spec_connect.py --loops --ctor-args refuses: {(err or outp).strip()[-400:]}")
+        raise Refused(
+            "spec_args",
+            f"spec_connect.py --loops --ctor-args refuses: {(err or outp).strip()[-400:]}",
+        )
     data = pathlib.Path(src).read_bytes()
     why = receipt_problem(
         d / "LoopSpecArgs.lean.receipt.json",
@@ -3112,17 +3292,32 @@ def spec_args_step(*, run, solar, src, ast, contract, name, lean_dir, lake_env, 
     )
     if why:
         raise Refused("spec_args", f"receipt: {why}")
-    files = spec_args_modules(name, contract, out_lean.read_text(), ctor, init, len(types), plain)
+    files = spec_args_modules(
+        name, contract, out_lean.read_text(), ctor, init, len(types), plain
+    )
     for mod, text in files.items():
         f = module_file(lean_dir / "Certified", mod)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(text)
-    rc, out, err = run([*loop_cuts.LAKE, "build", f"{name}.SpecArgs.Final"], cwd=lean_dir, env=lake_env)
+    rc, out, err = run(
+        [*loop_cuts.LAKE, "build", f"{name}.SpecArgs.Final"], cwd=lean_dir, env=lake_env
+    )
     if rc != 0:
-        raise Refused("spec_args", f"lake cannot build {name}.SpecArgs.Final: {(out + err).strip()[-600:]}")
+        raise Refused(
+            "spec_args",
+            f"lake cannot build {name}.SpecArgs.Final: {(out + err).strip()[-600:]}",
+        )
     nm = f"{name}.SpecArgs"
     rc, out, err = run(
-        [*loop_cuts.LAKE, "env", "lean", "--run", str(HERE / "check_final.lean"), nm, f"{nm}.Proof"],
+        [
+            *loop_cuts.LAKE,
+            "env",
+            "lean",
+            "--run",
+            str(HERE / "check_final.lean"),
+            nm,
+            f"{nm}.Proof",
+        ],
         cwd=lean_dir,
         env=lake_env,
     )
@@ -3132,9 +3327,13 @@ def spec_args_step(*, run, solar, src, ast, contract, name, lean_dir, lake_env, 
     axioms = re.search(r"axioms \[([^\]]*)\]", out)
     replayed = replay_closure(run, lean_dir, nm, lake_env)
     if replayed.get("trusted_count") != 0 or not set(replayed.get("axioms") or []) <= {
-        "propext", "Classical.choice", "Quot.sound"
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
     }:
-        raise Refused("spec_args", f"the closure replay trusts constants or axioms: {replayed}")
+        raise Refused(
+            "spec_args", f"the closure replay trusts constants or axioms: {replayed}"
+        )
     return {
         "theorem": f"Certified.{nm}.Final.final",
         "statement": f"Certified.{nm}.Final.Statement",
@@ -3145,7 +3344,11 @@ def spec_args_step(*, run, solar, src, ast, contract, name, lean_dir, lake_env, 
         "receipt": json.loads((d / "LoopSpecArgs.lean.receipt.json").read_text()),
         "files": [
             {"path": str(p), "sha256": sha(p)}
-            for p in [out_lean, cj, *[module_file(lean_dir / "Certified", m) for m in files]]
+            for p in [
+                out_lean,
+                cj,
+                *[module_file(lean_dir / "Certified", m) for m in files],
+            ]
         ],
     }
 
@@ -3156,28 +3359,45 @@ def spec_args_modules(name, contract, lsa, ctor, init, n, plain):
     constructor's), the constructor's erasure CTOR, the init code INIT, N argument words and this
     run's runtime bytes PLAIN (hex)."""
     if n != 1:
-        raise Refused("spec_args", "the statement covers constructors with one uint256 word")
+        raise Refused(
+            "spec_args", "the statement covers constructors with one uint256 word"
+        )
     ns = f"Certified.{name}.SpecArgs.Final"
     L = f"Certified.{name}.LoopSpecArgs"
     S = "Verify.Lifecycle.Creation.Sym"
     G = "SolidCore.Refinement.Generic"
-    m = re.search(r"^def validArgs \(ws : List Nat\) : SolarTV\.Call → Prop := fun call =>\n  (.+)$", lsa, re.M)
+    m = re.search(
+        r"^def validArgs \(ws : List Nat\) : SolarTV\.Call → Prop := fun call =>\n  (.+)$",
+        lsa,
+        re.MULTILINE,
+    )
     if m is None:
         raise Refused("spec_args", f"{L} states no validArgs")
     body = m.group(1)
-    fns = re.findall(r"^def (fn_\w+) : SolidCore\.Refinement\.Abi\.Fn := (.+)$", lsa, re.M)
-    vbody = body.replace("(storageOf ws)", "(creationStore A0)").replace("TreeLoop.loopScope", "_root_.SolidCore.Spec.TreeLoop.loopScope")
+    fns = re.findall(
+        r"^def (fn_\w+) : SolidCore\.Refinement\.Abi\.Fn := (.+)$", lsa, re.MULTILINE
+    )
+    vbody = body.replace("(storageOf ws)", "(creationStore A0)").replace(
+        "TreeLoop.loopScope", "_root_.SolidCore.Spec.TreeLoop.loopScope"
+    )
     for f, _ in fns:
         vbody = re.sub(rf"\b{f}\b", f"_root_.{ns}.{f}", vbody)
     if "storageOf" in vbody:
-        raise Refused("spec_args", "validArgs reads the constructor's storage elsewhere than its cover")
+        raise Refused(
+            "spec_args",
+            "validArgs reads the constructor's storage elsewhere than its cover",
+        )
     B = f"_root_.Certified.{name}.gen.{contract}.Spec.{contract}"
     ct = f'_root_.SolidCore.Solidity.TypeCheck.CheckedInput.contract _root_.Certified.{name}.Src.importedSourceUnit "{contract}"'
     raw = bytes.fromhex(plain)
-    byte_list = ",".join(("\n   " if i % 16 == 0 and i else "") + " " + hex(b) for i, b in enumerate(raw)).strip()
+    byte_list = ",".join(
+        ("\n   " if i % 16 == 0 and i else "") + " " + hex(b) for i, b in enumerate(raw)
+    ).strip()
     X = f"_root_.SolarTV.Export.{name}.{contract}"
     init_lit = f"_root_.EthLib.Execution.Evm.Logic.NatCode.ofNat {int.from_bytes(init, 'big')} {len(init)}"
-    fn_defs = "\n".join(f"def {f} : _root_.SolidCore.Refinement.Abi.Fn := {v}\n" for f, v in fns)
+    fn_defs = "\n".join(
+        f"def {f} : _root_.SolidCore.Refinement.Abi.Fn := {v}\n" for f, v in fns
+    )
     stmt = f"""import Verify.Shapes
 import Verify.ShapeBundle
 import Verify.ShapeSpecExport
@@ -3350,7 +3570,11 @@ theorem {ns}.final : _root_.{ns}.Statement :=
 
 #print axioms {ns}.final
 """
-    return {f"{name}.SpecArgs.Statement": stmt, f"{name}.SpecArgs.Proof": proof, f"{name}.SpecArgs.Final": final}
+    return {
+        f"{name}.SpecArgs.Statement": stmt,
+        f"{name}.SpecArgs.Proof": proof,
+        f"{name}.SpecArgs.Final": final,
+    }
 
 
 # --- E4: the constructor's exported spec on the exact post-creation storage ---------------------
@@ -3382,14 +3606,26 @@ def e4_step(*, run, contract, name, lean_dir, lake_env, plain, spec_args, log):
         f = module_file(lean_dir / "Certified", mod)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(text)
-    rc, out, err = run([*loop_cuts.LAKE, "build", f"{name}.E4.Final"], cwd=lean_dir, env=lake_env)
+    rc, out, err = run(
+        [*loop_cuts.LAKE, "build", f"{name}.E4.Final"], cwd=lean_dir, env=lake_env
+    )
     (d / "E4").mkdir(exist_ok=True)
     (d / "E4" / "build.log").write_text((out + err)[-30000:])
     if rc != 0:
-        raise Refused("e4", f"lake cannot build {name}.E4.Final: {(out + err).strip()[-600:]}")
+        raise Refused(
+            "e4", f"lake cannot build {name}.E4.Final: {(out + err).strip()[-600:]}"
+        )
     nm = f"{name}.E4"
     rc, out, err = run(
-        [*loop_cuts.LAKE, "env", "lean", "--run", str(HERE / "check_final.lean"), nm, f"{nm}.Proof"],
+        [
+            *loop_cuts.LAKE,
+            "env",
+            "lean",
+            "--run",
+            str(HERE / "check_final.lean"),
+            nm,
+            f"{nm}.Proof",
+        ],
         cwd=lean_dir,
         env=lake_env,
     )
@@ -3399,15 +3635,25 @@ def e4_step(*, run, contract, name, lean_dir, lake_env, plain, spec_args, log):
     axioms = re.search(r"axioms \[([^\]]*)\]", out)
     replayed = replay_closure(run, lean_dir, nm, lake_env)
     if replayed.get("trusted_count") != 0 or not set(replayed.get("axioms") or []) <= {
-        "propext", "Classical.choice", "Quot.sound"
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
     }:
-        raise Refused("e4", f"the closure replay trusts constants or axioms: {replayed}")
+        raise Refused(
+            "e4", f"the closure replay trusts constants or axioms: {replayed}"
+        )
     return {
         "theorem": f"Certified.{nm}.Final.final",
         "statement": f"Certified.{nm}.Final.Statement",
         "axioms": axioms.group(1).split(", ") if axioms else None,
         "replay": replayed,
-        "files": [{"path": str(module_file(lean_dir / "Certified", m)), "sha256": sha(module_file(lean_dir / "Certified", m))} for m in files],
+        "files": [
+            {
+                "path": str(module_file(lean_dir / "Certified", m)),
+                "sha256": sha(module_file(lean_dir / "Certified", m)),
+            }
+            for m in files
+        ],
     }
 
 
@@ -3427,25 +3673,40 @@ def e4_modules(name, contract, lsa, plain):
     B = f"_root_.Certified.{name}.gen.{contract}.Spec.{contract}"
     M = f"_root_.Certified.{name}.gen.{contract}.Spec.manifest"
     exported = _block(lsa, "def exported : Bundle where", "\n/-- ")
-    fns = re.search(r"^namespace FreshSource$(.*?)^end FreshSource$", lsa, re.M | re.S)
+    fns = re.search(
+        r"^namespace FreshSource$(.*?)^end FreshSource$", lsa, re.MULTILINE | re.DOTALL
+    )
     if fns is None:
         raise Refused("e4", f"{L} defines no FreshSource")
     fresh = fns.group(1)
-    sha_m = re.search(r'^def sourceSha256 : String := "([0-9a-f]{64})"', lsa, re.M)
+    sha_m = re.search(
+        r'^def sourceSha256 : String := "([0-9a-f]{64})"', lsa, re.MULTILINE
+    )
     if sha_m is None:
         raise Refused("e4", f"{L} records no source SHA-256")
-    w = re.search(r"let wcall : SolarTV\.Call := ⟨SolidCore\.Refinement\.Abi\.calldata (\d+) \(List\.replicate (\d+) 0\), 0", lsa)
-    wi = re.search(r"have hp : SolidCore\.Spec\.Pre spec \(spec\.spec\.specs\[(\d+)\]", lsa)
-    path = re.search(r"have hv : validArgs ws wcall := (.*)$", lsa, re.M)
+    w = re.search(
+        r"let wcall : SolarTV\.Call := ⟨SolidCore\.Refinement\.Abi\.calldata (\d+) \(List\.replicate (\d+) 0\), 0",
+        lsa,
+    )
+    wi = re.search(
+        r"have hp : SolidCore\.Spec\.Pre spec \(spec\.spec\.specs\[(\d+)\]", lsa
+    )
+    path = re.search(r"have hv : validArgs ws wcall := (.*)$", lsa, re.MULTILINE)
     if not (w and wi and path):
         raise Refused("e4", f"{L} names no argument witness")
     wsel, wn, wk = w.group(1), w.group(2), wi.group(1)
     # The witness's path into validArgs, with the cover the exact creation storage gives.
-    vpath = path.group(1).replace(
-        "SolidCore.Refinement.Shapes.zeros (storageOf ws)", f"{SA}.creationStore A0"
-    ).replace("SolidCore.Refinement.Shapes.covers_zeros _", "hcov")
+    vpath = (
+        path.group(1)
+        .replace(
+            "SolidCore.Refinement.Shapes.zeros (storageOf ws)", f"{SA}.creationStore A0"
+        )
+        .replace("SolidCore.Refinement.Shapes.covers_zeros _", "hcov")
+    )
     raw = bytes.fromhex(plain)
-    byte_list = ",".join(("\n   " if i % 16 == 0 and i else "") + " " + hex(b) for i, b in enumerate(raw)).strip()
+    byte_list = ",".join(
+        ("\n   " if i % 16 == 0 and i else "") + " " + hex(b) for i, b in enumerate(raw)
+    ).strip()
     X = f"_root_.SolarTV.Export.{name}.{contract}"
     ctx0 = "{ sender := 0x2000, value := 0, timestamp := 1, self := 0x1000 }"
     stmt = f"""import Verify.Spec.Ctor
@@ -3592,4 +3853,8 @@ theorem {ns}.final : _root_.{ns}.Statement :=
 
 #print axioms {ns}.final
 """
-    return {f"{name}.E4.Statement": stmt, f"{name}.E4.Proof": proof, f"{name}.E4.Final": final}
+    return {
+        f"{name}.E4.Statement": stmt,
+        f"{name}.E4.Proof": proof,
+        f"{name}.E4.Final": final,
+    }

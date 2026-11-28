@@ -3336,7 +3336,9 @@ class CtorLoopTemplate(unittest.TestCase):
     through Generic.ctorShapeOfL, both at CTOR_LOOP_FUEL; without loops both stay at fuel 4096 with
     eraseStmt and ctorShapeOf."""
 
-    FNS = [{"sig": "get()", "sel": 0x6D4CE63C, "params": []}]
+    FNS: typing.ClassVar[list[dict]] = [
+        {"sig": "get()", "sel": 0x6D4CE63C, "params": []}
+    ]
     # The probe prints each parameter's bound (Generic.widthsOf: the largest clean word, 2 ^ 256 - 1
     # for a uint256), not its width.
     STORAGE = f"ctorArgs [{2**256 - 1}] ;; (SolidCore.Refinement.Generic.Br.leaf x) ;; [] ;; [0]"

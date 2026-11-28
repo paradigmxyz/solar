@@ -1381,7 +1381,7 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
         )
 
     def scope(f):
-        _, _, fid, n, sel, _, _, _, ws = f
+        _, _, fid, _n, sel, _, _, _, ws = f
         if ws is not None:
             return (
                 f"TreeLoop.loopScope {sel} {ws} (storageOf ws)",
@@ -1447,7 +1447,7 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
     return [
         "/-- **The valid calls for the argument words `ws`**: each connected function's calls (no value) from any",
         "storage covering what the constructor leaves on `ws`. -/",
-        f"def validArgs (ws : List Nat) : SolarTV.Call → Prop := fun call =>",
+        "def validArgs (ws : List Nat) : SolarTV.Call → Prop := fun call =>",
         f"  {disj(0)}",
         "",
         "set_option maxRecDepth 100000 in",
@@ -1479,7 +1479,7 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
         f"  have hp : SolidCore.Spec.Pre spec (spec.spec.specs[{wit[0]}]'(by decide)) ({S}.ctxOfCall wcall)",
         f"      ⟨fun _ => 0, SolidCore.Spec.Ghost.zero, 0⟩ wcall (List.replicate {wn} 0) := by",
         f"    spec_pre_zero [spec, {bundle}]",
-        f"  exact ⟨wcall, hv, _, List.getElem_mem _, _, _, hp⟩",
+        "  exact ⟨wcall, hv, _, List.getElem_mem _, _, _, hp⟩",
         "",
         f"/-- info: '{mod}.nonvac_args' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
         "#guard_msgs (whitespace := lax) in",
