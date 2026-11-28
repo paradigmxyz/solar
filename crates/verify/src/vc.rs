@@ -1979,6 +1979,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             )
         {
             if f.item.header.state_mutability() == ast::StateMutability::Payable {
+                // the balance credited is a word, as every balance is
+                let held = format!("(select {} {})", bal.t, this.t);
+                if self.bound.is_empty() {
+                    self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&held).unwrap()));
+                }
                 let nb = format!(
                     "(store {b} {t} (+ (select {b} {t}) {v}))",
                     b = bal.t,
@@ -5944,6 +5949,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         let target =
                             self.external_target(cn, m, argv.len(), callee.span, e.span)?;
+                        // `this.f(..)`: this contract's own code answers
+                        if let Some(f) =
+                            self.self_call_target(base, m, &avals, opts, callee.span, e.span)
+                            && let Some(out) =
+                                self.self_call(f, &avals, value.as_deref(), e.span)?
+                        {
+                            return Ok(out);
+                        }
                         let (rets, st) = match target {
                             Some(f) => {
                                 (f.rets.iter().map(|(_, t)| t.clone()).collect(), f.is_static())
@@ -8768,6 +8781,165 @@ impl<'p, 'a> Vc<'p, 'a> {
         if !self.warnings.contains(&w) {
             self.warnings.push(w);
         }
+    }
+
+    /// The entry point of this contract that `this.m(args)` runs, when the call is modelled by
+    /// running it (see `self_call`): a function of this deployable contract, outside its
+    /// constructor (this address holds no code until it returns), a library or a delegated
+    /// run, with value-typed parameters and returns (their ABI round trip is the identity), no
+    /// call option but `value` (a gas option may starve the callee), not in a `try` (which
+    /// also catches a call the EVM fails at its call depth limit, so the catch is reachable
+    /// whatever the callee does), and unable to call back into the function being proved.
+    /// Among overloads, the one the type checker resolves the callee at `callee` to.
+    fn self_call_target(
+        &self,
+        base: &'a Expr<'a>,
+        m: &str,
+        args: &[Val],
+        opts: Option<&'a ast::NamedArgList<'a>>,
+        callee: Span,
+        span: Span,
+    ) -> Option<&'p Func<'a>> {
+        let ExprKind::Ident(b) = &base.peel_parens().kind else { return None };
+        if b.name != sym::this
+            || !self.env.contains_key("this")
+            || self.spec
+            || self.in_ctor
+            || self.delegate
+            || self.in_library()
+            || !self.bound.is_empty()
+            || self.try_call == Some(span)
+            || self.c.kind != ast::ContractKind::Contract
+            || opts.is_some_and(|o| o.iter().any(|a| a.name.name != sym::value))
+        {
+            return None;
+        }
+        let cands: Vec<&'p Func<'a>> = self
+            .c
+            .funcs
+            .iter()
+            .filter(|f| {
+                f.name == m
+                    && f.is_entry()
+                    && !f.item.kind.is_constructor()
+                    && f.params.len() == args.len()
+            })
+            .collect();
+        // The overload the type checker resolves the callee to (`same_overload`): with the
+        // compiler's names, one function of this contract has its parameter types, or the call
+        // is not run here. Without them, the one the argument values select.
+        let f = if cands.len() <= 1 {
+            cands.first().copied()?
+        } else if self.prog.names.is_some() {
+            match self.same_overload(&cands, callee)?[..] {
+                [f] => f,
+                _ => return None,
+            }
+        } else {
+            pick_in(cands, args)?
+        };
+        let value_ty = |t: &Ty| {
+            matches!(
+                t,
+                Ty::Uint(_)
+                    | Ty::Int(_)
+                    | Ty::Bool
+                    | Ty::Addr
+                    | Ty::Contract(_)
+                    | Ty::Bytes(_)
+                    | Ty::Enum(..)
+            )
+        };
+        if !f.params.iter().chain(&f.rets).all(|(_, t)| value_ty(t)) || self.reaches_current(f) {
+            return None;
+        }
+        Some(f)
+    }
+
+    /// `this.f(args)` sending `value` wei, for the `f` `self_call_target` picked: the call
+    /// runs `f` of this contract, with `msg.sender` this contract and `msg.value` the value,
+    /// as an internal call of `f` runs it (inlined, or through its contract). The call reverts
+    /// where `f` reverts, where `f` is not payable and value is sent, and where this
+    /// contract's balance cannot cover the value; the value comes back to this contract, so
+    /// the balance is unchanged. Like every call it may still fail for gas or at the EVM's
+    /// call depth limit, which a succeeds-if does not count (it assumes enough of both, as it
+    /// does for external calls whose interface promises a succeeds-if). None, with nothing
+    /// run, when `f` has a contract, whose proof assumed the contract invariants on entry,
+    /// and they are not proved here, or when running `f` here is refused (an unsupported
+    /// construct in it): the caller then models the call as any external call.
+    fn self_call(
+        &mut self,
+        f: &'p Func<'a>,
+        args: &[Val],
+        value: Option<&str>,
+        span: Span,
+    ) -> R<Option<Vec<Val>>> {
+        if f.has_contract() && !self.c.invariants.is_empty() {
+            let c = self.c;
+            let mut ts = vec![];
+            for inv in &c.invariants {
+                ts.push(self.eval_state_spec(inv.expr)?.t);
+            }
+            let all = format!("(and true {})", ts.join(" "));
+            let guard = self.guard.clone();
+            self.smt.role = Some(Role::Advisory);
+            if !matches!(self.smt.check(&guard, &all, &[]), Res::Unsat) {
+                return Ok(None);
+            }
+        }
+        // A trial run, whose checks are skipped and whose solver state is popped, tells whether
+        // `f` runs here at all.
+        let snap = self.snapshot();
+        self.smt.send("(push 1)\n");
+        self.trial += 1;
+        let r = self.self_call_run(f, args, value, span);
+        self.trial -= 1;
+        self.smt.send("(pop 1)\n");
+        self.restore(snap);
+        if r.is_err() {
+            return Ok(None);
+        }
+        self.self_call_run(f, args, value, span).map(Some)
+    }
+
+    fn self_call_run(
+        &mut self,
+        f: &'p Func<'a>,
+        args: &[Val],
+        value: Option<&str>,
+        span: Span,
+    ) -> R<Vec<Val>> {
+        let sent = value.unwrap_or("0").to_string();
+        if f.item.header.state_mutability() != ast::StateMutability::Payable {
+            self.reverts_if(&format!("(not (= {sent} 0))"));
+            self.assume(&format!("(= {sent} 0)"));
+        } else if let (Some(bal), Some(this)) =
+            (self.env.get("__balance").cloned(), self.env.get("this").cloned())
+        {
+            let held = format!("(select {} {})", bal.t, this.t);
+            self.smt.send(&format!("(assert {})\n", Ty::Uint(256).range(&held).unwrap()));
+            let enough = format!("(>= {held} {sent})");
+            self.reverts_if(&format!("(not {enough})"));
+            self.assume(&enough);
+        }
+        let keys = ["msg.sender", "msg.value", "msg.sig", "msg.data"];
+        let saved: Vec<Option<Var>> = keys.iter().map(|k| self.env.get(*k).cloned()).collect();
+        let this = self.env["this"].clone();
+        self.env.insert("msg.sender".into(), Var { ty: Ty::Addr, t: this.t, len: None });
+        self.env.insert("msg.value".into(), Self::val(Ty::Uint(256), sent));
+        let sig = self.fresh_var("msg.sig", &Ty::Bytes(32));
+        self.env.insert("msg.sig".into(), sig);
+        let data = self.fresh_var("msg.data", &Ty::Opaque);
+        self.env.insert("msg.data".into(), data);
+        let c = self.c;
+        let r = self.internal_call(c, f, args.to_vec(), span, false);
+        for (k, v) in keys.iter().zip(saved) {
+            match v {
+                Some(v) => self.env.insert(k.to_string(), v),
+                None => self.env.remove(*k),
+            };
+        }
+        r
     }
 }
 
