@@ -2002,3 +2002,37 @@ fn selfdestruct() {
 fn storage_arg_reach() {
     check("tests/cases/storage_arg_reach.sol")
 }
+
+/// The keccak256 refusals of `snapshots/lean_unsupported` hold in name mode
+/// (`SOLAR_VERIFY_NO_HIR`) too, with the same messages.
+#[test]
+fn emit_lean_spec_unsupported_keccak_name_mode() {
+    let mut files: Vec<_> = std::fs::read_dir("tests/snapshots/lean_unsupported")
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("keccak"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty());
+    for f in files {
+        let src = std::fs::read_to_string(&f).unwrap();
+        let expect = src
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("// expect: "))
+            .unwrap_or_else(|| panic!("{}: no expect line", f.display()))
+            .to_string();
+        let out = std::env::temp_dir()
+            .join(format!("solar-verify-lean-unsupported-nohir-{}.lean", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .args(["--emit-lean-spec", out.to_str().unwrap(), f.to_str().unwrap()])
+            .env("NO_COLOR", "1")
+            .env("SOLAR_VERIFY_NO_HIR", "1")
+            .output()
+            .expect("run solar-verify");
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success(), "{}: export succeeded", f.display());
+        assert!(stderr.contains(&expect), "{}: expected {expect:?} in\n{stderr}", f.display());
+        assert!(!out.exists(), "{}: a file was written", f.display());
+    }
+}

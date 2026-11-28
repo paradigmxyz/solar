@@ -213,6 +213,8 @@ struct SpecFnOut {
     ret: String,
     body: String,
     opaque: bool,
+    /// Its value is a keccak256 term, directly or through a spec function it calls.
+    hashes: bool,
 }
 
 struct Cx<'p, 'a> {
@@ -234,6 +236,15 @@ struct Cx<'p, 'a> {
     /// Inside a spec function's body: its parameters are bound names, and the function's own
     /// parameters and returns are out of scope.
     in_fn: bool,
+    /// The term being exported holds positively in an ensures: the whole ensures, an operand of
+    /// its `&&`, or the consequent of its `==>`.
+    hash_pos: bool,
+    /// The term being exported is a whole side of an equation `hash_pos` holds, or a spec
+    /// function's whole value: the one place a keccak256 term is exported (see `keccak_side`).
+    hash_side: bool,
+    /// The spec function body being exported has a keccak256 term (or a call of a spec function
+    /// that has one) as its value.
+    hashed: bool,
     /// Inside a straight-line spec function body: each local (or reassigned parameter) declared
     /// with its name at the span, with the term of its value there, innermost last.
     lets: Vec<(String, Span, String, Ty)>,
@@ -650,6 +661,9 @@ impl<'p, 'a> Cx<'p, 'a> {
 
     fn expr(&mut self, e: &'a Expr<'a>) -> R<Val> {
         let sp = e.span;
+        // Only the nodes below that pass them on keep an equation's side and the polarity.
+        let (hpos, hside) =
+            (std::mem::take(&mut self.hash_pos), std::mem::take(&mut self.hash_side));
         Ok(match &e.kind {
             ExprKind::Lit(l, _) => match &l.kind {
                 LitKind::Number(n) => Val::Term(format!(".lit {n}")),
@@ -657,7 +671,10 @@ impl<'p, 'a> Cx<'p, 'a> {
                 _ => return Err((sp, "literal not exported".into())),
             },
             ExprKind::Ident(i) => self.ident(i.as_str(), sp)?,
-            ExprKind::Tuple(xs) if let [SpannedOption::Some(x)] = &xs[..] => self.expr(x)?,
+            ExprKind::Tuple(xs) if let [SpannedOption::Some(x)] = &xs[..] => {
+                (self.hash_pos, self.hash_side) = (hpos, hside);
+                self.expr(x)?
+            }
             ExprKind::Ternary(c, a, b) => {
                 let (c, a, b) = (self.term(c)?, self.term(a)?, self.term(b)?);
                 Val::Term(format!(".ite {} {} {}", paren(&c), paren(&a), paren(&b)))
@@ -734,7 +751,17 @@ impl<'p, 'a> Cx<'p, 'a> {
                     Or => "or",
                     k => return Err((sp, format!("operator `{}` not exported", k.to_str()))),
                 };
-                let (a, b) = (self.term(l)?, self.term(r)?);
+                // An operand of a positive `&&` holds positively; a side of a positive `==` may be
+                // a keccak256 term.
+                let pass = match op.kind {
+                    And => (hpos, false),
+                    Eq => (false, hpos),
+                    _ => (false, false),
+                };
+                (self.hash_pos, self.hash_side) = pass;
+                let a = self.term(l)?;
+                (self.hash_pos, self.hash_side) = pass;
+                let b = self.term(r)?;
                 let t = bin(name, &a, &b);
                 if matches!(op.kind, BitAnd | BitOr | BitXor) {
                     return Ok(Val::Term(self.signed_bits(l, r, t, sp)?));
@@ -899,7 +926,9 @@ impl<'p, 'a> Cx<'p, 'a> {
                     return Ok(Val::Term(format!(".old {}", paren(&t))));
                 }
                 if n == "__implies" && argv.len() == 2 {
-                    let (a, b) = (self.term(argv[0])?, self.term(argv[1])?);
+                    let a = self.term(argv[0])?;
+                    self.hash_pos = hpos;
+                    let b = self.term(argv[1])?;
                     return Ok(Val::Term(bin("implies", &a, &b)));
                 }
                 if let Some(idx) = n.strip_prefix("__q").and_then(|i| i.parse::<usize>().ok()) {
@@ -968,7 +997,12 @@ impl<'p, 'a> Cx<'p, 'a> {
                     return Err((sp, keccak_quantified(direct.as_deref())));
                 }
                 if n == "keccak256" {
-                    return Ok(Val::Term(self.keccak_encode(&argv, sp)?));
+                    let t = self.keccak_encode(&argv, sp)?;
+                    if !hside {
+                        return Err((sp, keccak_side()));
+                    }
+                    self.hashed = true;
+                    return Ok(Val::Term(t));
                 }
                 let c = self.c;
                 let f = c
@@ -1039,6 +1073,26 @@ impl<'p, 'a> Cx<'p, 'a> {
                     ts.push(paren(&self.term(a)?));
                 }
                 self.spec_fn(f, sp)?;
+                // A spec function whose value is a keccak256 term is held to keccak256's rules at
+                // each call, however often it was exported before: never under a quantifier (also
+                // one its caller binds, around a call in a spec function's body), and only as a
+                // whole side of a positive equation.
+                if self.fns.iter().any(|g| g.name == f.name && g.hashes) {
+                    let why = if !self.quants.is_empty() {
+                        keccak_quantified(None)
+                    } else if !hside {
+                        keccak_side()
+                    } else {
+                        String::new()
+                    };
+                    if !why.is_empty() {
+                        return Err((
+                            sp,
+                            format!("spec function `{n}` is a keccak256 term: {why}"),
+                        ));
+                    }
+                    self.hashed = true;
+                }
                 Val::Term(format!(".call {n:?} [{}]", ts.join(", ")))
             }
             _ => return Err((sp, "expression not exported".into())),
@@ -1424,10 +1478,16 @@ impl<'p, 'a> Cx<'p, 'a> {
         self.bound_tys = f.params.iter().map(|p| p.1.clone()).collect();
         self.in_fn = true;
         self.allow_result = false;
+        let hashed = std::mem::take(&mut self.hashed);
         let b = match f.spec_body {
-            Some(body) => self.term(body),
+            Some(body) => {
+                // The function's value may be a keccak256 term; each call decides where it is.
+                self.hash_side = true;
+                self.term(body)
+            }
             None => self.straight_line(f, sp),
         };
+        let hashes = std::mem::replace(&mut self.hashed, hashed);
         (self.bound, self.in_fn, self.allow_result) = saved;
         self.bound_tys = saved_tys;
         self.lets = lets;
@@ -1435,7 +1495,14 @@ impl<'p, 'a> Cx<'p, 'a> {
         self.at = at;
         self.visiting.pop();
         let body = b?;
-        self.fns.push(SpecFnOut { name: f.name.clone(), params, ret, body, opaque: f.opaque });
+        self.fns.push(SpecFnOut {
+            name: f.name.clone(),
+            params,
+            ret,
+            body,
+            opaque: f.opaque,
+            hashes,
+        });
         Ok(())
     }
 }
@@ -1557,6 +1624,8 @@ impl<'p, 'a> Cx<'p, 'a> {
                 }
             }
         }
+        // The function's value may be a keccak256 term; each call decides where it is.
+        self.hash_side = true;
         self.term(ret)
     }
 }
@@ -2198,6 +2267,16 @@ fn keccak_quantified(tys: Option<&[&Ty]>) -> String {
     )
 }
 
+/// Why a keccak256 term is exported only as a whole side of an equation that an ensures states
+/// positively. solar-verify's trusted keccak model makes keccak256 injective, so a claim that
+/// keccak256 is (or a comparison, a disjunction, a requires or a mapping key that holds only if it
+/// is) can verify there, while in Lean keccak256 is the real function, which cannot be shown to be
+/// injective and has collisions. An equation of keccak256 terms rests only on equal inputs having
+/// equal hashes, which the real function has.
+fn keccak_side() -> String {
+    "keccak256 outside a whole side of an equation an ensures states (the ensures itself, an operand of its `&&` or the consequent of its `==>`): such a claim can rest on solar-verify's trusted keccak model, which makes keccak256 injective, and keccak256 cannot be shown to be; not exported".into()
+}
+
 /// The depth of nested spec function calls, with the functions in the order `spec_fn` exports
 /// them (callees first): each one more than its deepest callee.
 fn fuel(fns: &[SpecFnOut]) -> usize {
@@ -2402,6 +2481,9 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             quants: vec![],
             ghost_rhs: false,
             in_fn: false,
+            hash_pos: false,
+            hash_side: false,
+            hashed: false,
             lets: vec![],
             allow_old: false,
             allow_result: false,
@@ -2689,6 +2771,8 @@ fn specs_of<'p, 'a>(cx: &mut Cx<'p, 'a>, list: &[Spec<'a>], post: bool) -> R<Vec
         .map(|s| {
             cx.scope = cx.p.scope_at(s.span);
             cx.at = s.span;
+            // An ensures holds positively; a requires or succeeds-if is also a hypothesis.
+            cx.hash_pos = post;
             cx.term(s.expr)
         })
         .collect::<R<Vec<_>>>();
