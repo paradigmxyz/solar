@@ -981,3 +981,8 @@ fn memalias_writes() {
 fn clz() {
     check("tests/cases/clz.sol")
 }
+
+#[test]
+fn widen() {
+    check("tests/cases/widen.sol")
+}
