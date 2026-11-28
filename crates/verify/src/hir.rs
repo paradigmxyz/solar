@@ -1,7 +1,7 @@
 //! Name resolution from the compiler's HIR.
 //!
 //! The verifier executes the AST, but which declaration a name stands for is the compiler's
-//! answer, not the verifier's: [`resolve`] runs Solar's semantic analysis (name resolution, type
+//! answer, not the verifier's: [`read`] runs Solar's semantic analysis (name resolution, type
 //! checking, linearization) over the source map the verifier parsed into, so HIR spans and AST
 //! spans are the same positions, and keeps what the verifier asks of it as plain data:
 //!
@@ -27,7 +27,7 @@
 //! locals of one name (a callee's and its caller's, an inner scope's and an outer one's) are two
 //! keys, so a storage pointer of one never answers for the other.
 //!
-//! When the compiler reports an error for the program there is no HIR to read: [`resolve`]
+//! When the compiler reports an error for the program there is no HIR to read: [`read`]
 //! returns `None`, and every name is keyed by itself.
 
 use crate::prog::Program;
