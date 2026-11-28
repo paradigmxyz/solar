@@ -16,6 +16,8 @@ the next header) are tags written without the leading "///".
     == function <Contract>.<name>[(<parameter types>)]
     == statement <Contract>.<name>[(<parameter types>)] /<regex>/
 
+<name> "constructor" names the contract's constructor.
+
 A statement target is the one line of the function's body that the Python
 regex matches; its tags (such as "@custom:ghost x = e") go right before it.
 Lines starting with "#" are comments, and "\" at the end of a line joins it with
@@ -171,7 +173,8 @@ def block_end(ls, start):
 def find_function(ls, start, end, fn, params):
     hits = []
     for i in range(start, end + 1):
-        if re.match(rf"^\s*function\s+{fn}\s*\(", ls[i]):
+        head = r"constructor" if fn == "constructor" else rf"function\s+{fn}"
+        if re.match(rf"^\s*{head}\s*\(", ls[i]):
             if params is not None:
                 sig, j = "", i
                 while ")" not in sig.split("(", 1)[-1] and j <= end:
