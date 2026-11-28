@@ -442,7 +442,7 @@ def main():
             f"    rcases ha with {alts}\n"
             + "".join("  " + l + "\n" for l in lifts.splitlines())
             + f"  have hcl : Generic.argsClean {ns}.ctorWidths [{', '.join(args)}] = true := by\n"
-            f"    simp only [Generic.argsClean, {ns}.ctorWidths, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]\n"
+            f"    simp only [Generic.argsClean, {ns}.ctorWidths, Generic.argOk_max, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]\n"
             f"    exact {ctor_bounds_term(len(args))}\n"
             + (
                 "  have hret := hR\n"
