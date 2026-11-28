@@ -996,3 +996,8 @@ fn arraylit() {
 fn recursion() {
     check("tests/cases/recursion.sol")
 }
+
+#[test]
+fn reveal_range() {
+    check("tests/cases/reveal_range.sol")
+}

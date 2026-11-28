@@ -1341,12 +1341,41 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Member(_, m) => m.as_str().to_string(),
             _ => return Err((sp.span, "unsupported reveal".into())),
         };
+        let owner = match &callee.kind {
+            ExprKind::Member(b, _) => match &b.peel_parens().kind {
+                ExprKind::Ident(c) => Some(c.as_str().to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let opaque: Vec<&Func<'a>> = self
+            .prog
+            .contracts
+            .iter()
+            .filter(|c| owner.as_ref().is_none_or(|o| *o == c.name))
+            .flat_map(|c| c.funcs.iter())
+            .filter(|f| f.opaque && f.name == name)
+            .collect();
+        if !opaque.is_empty() && opaque.iter().all(|f| f.spec_body.is_none()) {
+            return Err((
+                sp.span,
+                format!(
+                    "@custom:reveal of `{name}`, whose body is not a spec body (a single `return e;` outside `unchecked`)"
+                ),
+            ));
+        }
         let a = self.eval_spec(sp.expr)?;
         self.reveal = Some(name);
         let b = self.eval_spec(sp.expr);
         self.reveal = None;
         let b = b?;
-        self.assume(&format!("(= {} {})", a.t, b.t));
+        // The application lies in its return type's range while the body is evaluated over the
+        // integers: they are equal only where the body lies in that range.
+        let eq = format!("(= {} {})", a.t, b.t);
+        match a.ty.range(&b.t) {
+            Some(r) => self.assume(&format!("(=> {r} {eq})")),
+            None => self.assume(&eq),
+        }
         Ok(())
     }
 
