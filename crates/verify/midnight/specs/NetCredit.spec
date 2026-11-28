@@ -5,29 +5,25 @@
 @define ACCT_NC_PRE(id, u) (position[id][u].pendingFee <= position[id][u].credit && position[id][u].lastLossFactor <= marketState[id].lossFactor && position[id][u].lastAccrual <= block.timestamp)
 
 # pendingFeeZeroAfterMaturity, inductive step at every write of pendingFee/lastAccrual (the
-# function's own market: the only market with that id): _updatePosition, take, withdraw.
-== statement Midnight._updatePosition /return \(newCredit, newPendingFee, accruedFee\);/
-@custom:assert old(position[id][user].lastAccrual < market.maturity || position[id][user].pendingFee == 0) ==> (position[id][user].lastAccrual < market.maturity || position[id][user].pendingFee == 0)
-# netCreditUnaffected: _updatePosition (the only position write outside take, withdraw and
-# liquidate) keeps the net credit, under Certora's netCredit preconditions.
-@custom:assert old(ACCT_NC_PRE(id, user)) ==> ACCT_NET(market, id, user) == old(ACCT_NET(market, id, user))
-
+# function's own market: the only market with that id): take, withdraw here, _updatePosition in
+# harness/AcctHarness.sol (acctUpdatePosition), which also proves netCreditUnaffected's step.
 == statement Midnight.take /address buyerCallback = /
-@custom:assert (acctLA[id][buyer] < offer.market.maturity || acctPF[id][buyer] == 0) ==> (position[id][buyer].lastAccrual < offer.market.maturity || position[id][buyer].pendingFee == 0)
-@custom:assert (acctLA[id][seller] < offer.market.maturity || acctPF[id][seller] == 0) ==> (position[id][seller].lastAccrual < offer.market.maturity || position[id][seller].pendingFee == 0)
-# takeNetCreditChangeForBuyerAndSeller (seller side; the buyer side needs
-# continuousFee * timeToMaturity <= WAD, see PORT.md).
+@custom:assert (aLastAcc[id][buyer] < offer.market.maturity || aPending[id][buyer] == 0) ==> (position[id][buyer].lastAccrual < offer.market.maturity || position[id][buyer].pendingFee == 0)
+@custom:assert (aLastAcc[id][seller] < offer.market.maturity || aPending[id][seller] == 0) ==> (position[id][seller].lastAccrual < offer.market.maturity || position[id][seller].pendingFee == 0)
+# takeNetCreditChangeForBuyerAndSeller (the buyer side rests on continuousFee * timeToMaturity
+# <= WAD: Midnight.spec's continuousFeeBounded and maturityBoundedById).
+@custom:assert position[id][buyer].credit - position[id][buyer].pendingFee >= acctSnapBVC - acctSnapBVP
 @custom:assert position[id][seller].credit - position[id][seller].pendingFee <= acctSnapSVC - acctSnapSVP
 
 == statement Midnight.withdraw /emit EventsLib.Withdraw/
-@custom:assert (acctLA[id][onBehalf] < market.maturity || acctPF[id][onBehalf] == 0) ==> (position[id][onBehalf].lastAccrual < market.maturity || position[id][onBehalf].pendingFee == 0)
+@custom:assert (aLastAcc[id][onBehalf] < market.maturity || aPending[id][onBehalf] == 0) ==> (position[id][onBehalf].lastAccrual < market.maturity || position[id][onBehalf].pendingFee == 0)
 # withdrawNetCreditNonIncreasing.
 @custom:assert position[id][onBehalf].credit - position[id][onBehalf].pendingFee <= acctSnapVC - acctSnapVP
 # withdrawDoesNotChangeOtherNetCredit: no other position's view input changes.
-@custom:assert forall bytes32 i, address u :: (i != id || u != onBehalf) ==> position[i][u].credit == acctCredit[i][u] && position[i][u].pendingFee == acctPF[i][u] && position[i][u].lastLossFactor == acctLLF[i][u] && position[i][u].lastAccrual == acctLA[i][u]
-@custom:assert forall bytes32 i :: marketState[i].lossFactor == acctLF[i]
+@custom:assert forall bytes32 i, address u :: (i != id || u != onBehalf) ==> position[i][u].credit == aCredit[i][u] && position[i][u].pendingFee == aPending[i][u] && position[i][u].lastLossFactor == aLastLf[i][u] && position[i][u].lastAccrual == aLastAcc[i][u]
+@custom:assert forall bytes32 i :: marketState[i].lossFactor == aLf[i]
 
 # liquidateWithoutBadDebtDoesNotChangeCredit: liquidate writes no position's view inputs.
 == statement Midnight.liquidate /address payer = callback/
-@custom:assert forall bytes32 i, address u :: position[i][u].credit == acctCredit[i][u] && position[i][u].pendingFee == acctPF[i][u] && position[i][u].lastLossFactor == acctLLF[i][u] && position[i][u].lastAccrual == acctLA[i][u]
-@custom:assert forall bytes32 i :: i != id ==> marketState[i].lossFactor == acctLF[i]
+@custom:assert forall bytes32 i, address u :: position[i][u].credit == aCredit[i][u] && position[i][u].pendingFee == aPending[i][u] && position[i][u].lastLossFactor == aLastLf[i][u] && position[i][u].lastAccrual == aLastAcc[i][u]
+@custom:assert forall bytes32 i :: i != id ==> marketState[i].lossFactor == aLf[i]

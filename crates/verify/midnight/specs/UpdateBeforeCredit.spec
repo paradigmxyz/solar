@@ -4,7 +4,7 @@
 # load or store of credit in take and withdraw (the only functions besides _updatePosition,
 # hasCredit, updatePositionView and the getters that access credit), the position was updated
 # in this frame, or the load reads 0 / the store does not change the value (Certora's hooks
-# ignore exactly these). Stores elsewhere are excluded by the acctCredit mirror (Acct.spec).
+# ignore exactly these). Stores elsewhere are excluded by the aCredit mirror (Acct.spec).
 
 == contract Midnight
 @custom:ghost uint256 acctEpoch

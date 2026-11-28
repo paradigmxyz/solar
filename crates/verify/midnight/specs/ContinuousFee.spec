@@ -9,8 +9,8 @@
 @custom:assert position[id][buyer].pendingFee == acctSnapBVP + ((position[id][buyer].credit - acctSnapBVC) * marketState[id].continuousFee * ACCT_TTM(offer.market)) / 1000000000000000000
 @custom:assert acctSnapSVC == 0 ? position[id][seller].pendingFee == acctSnapSVP : acctSnapSVP == position[id][seller].pendingFee + (acctSnapSVP * (acctSnapSVC - position[id][seller].credit) + acctSnapSVC - 1) / acctSnapSVC
 @custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF + acctSnapSVF
-@custom:assert forall address u :: u != buyer && u != seller ==> position[id][u].credit == acctCredit[id][u] && position[id][u].pendingFee == acctPF[id][u] && position[id][u].lastLossFactor == acctLLF[id][u] && position[id][u].lastAccrual == acctLA[id][u]
-@custom:assert marketState[id].lossFactor == acctLF[id]
+@custom:assert forall address u :: u != buyer && u != seller ==> position[id][u].credit == aCredit[id][u] && position[id][u].pendingFee == aPending[id][u] && position[id][u].lastLossFactor == aLastLf[id][u] && position[id][u].lastAccrual == aLastAcc[id][u]
+@custom:assert marketState[id].lossFactor == aLf[id]
 
 # pendingFeeDecreasesProportionallyOnWithdraw.
 == statement Midnight.withdraw /emit EventsLib.Withdraw/
