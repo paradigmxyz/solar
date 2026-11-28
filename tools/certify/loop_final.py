@@ -2213,6 +2213,32 @@ def attach(
             },
         }
         log(f"loop final {', '.join(fnames)}: Certified.{name}.Final.final checked")
+        # E2 on the loop route: the exported spec of the contract deployed with every constructor
+        # argument list, a separate expected-type theorem (spec_args_step); a refusal is recorded and
+        # leaves the checked final as it is.
+        import generic as _generic
+
+        if _generic.constructor_params(ast, contract) and any(isinstance(p["spec"], dict) for p in parts):
+            try:
+                record["loop_final"]["spec_args"] = spec_args_step(
+                    run=run,
+                    solar=solar,
+                    src=src,
+                    ast=ast,
+                    contract=contract,
+                    name=name,
+                    lean_dir=lean_dir,
+                    lake_env=lake_env,
+                    build=build,
+                    verify=verify,
+                    verify_sha=verify_pin["sha256"],
+                    plain=plain,
+                    log=log,
+                )
+                log(f"loop final: Certified.{name}.SpecArgs.Final.final checked")
+            except Refused as e:
+                record["loop_final"]["spec_args"] = {"refused": {"step": e.step, "why": e.why}}
+                log(f"loop final: the constructor-argument spec theorem is not stated: {e.why}")
         return []
     except Refused as e:
         record["loop_final"] = {"refused": {"step": e.step, "why": e.why}}
@@ -2810,3 +2836,331 @@ theorem part_{f} {binders} :
 #guard_msgs (whitespace := lax) in
 #print axioms part_{f}
 """
+
+
+# --- E2 on the loop route: the exported spec for every constructor argument list ---------------
+#
+# The loop final states each loop function over the runtime code alone (solidCoreRuntime), in the
+# fixed frame. spec_args_step adds a separate theorem, Certified.NAME.SpecArgs.Final.final, whose
+# expected type the driver fixes (NAME.SpecArgs.Statement, which imports no proof module): the run's
+# expected loop statement (Certified.NAME.Final.Statement: source, manifest, stages, fresh bytes),
+# and for every constructor word list A0 … below 2 ^ 256 the creation (solar's init code with the
+# words deploys these runtime bytes) and the whole exported spec (Holds) of the contract SolidCore's
+# constructor leaves on the words (solidCoreFromArgs), on every connected function's calls from
+# storage covering what that creation leaves, with a valid call meeting a function spec's
+# precondition. spec_connect.py --loops --ctor-args proves the spec part over the constructor's
+# storage (NAME.LoopSpecArgs: Verify/Spec/TreeLoopArgs.lean, TreeArgs.lean); NAME.SpecArgs.Proof
+# rewrites the creation's storage into it (DeployedParts.storeOf_eq_storageOf, lane 264).
+
+
+def spec_args_step(*, run, solar, src, ast, contract, name, lean_dir, lake_env, build, verify,
+                   verify_sha, plain, log):
+    """Write, build, check (check_final.lean) and replay (replay_closure) NAME.SpecArgs.Final;
+    return its record, or raise Refused(step, why)."""
+    import hashlib
+
+    import generic
+    import spec_connect as sc
+
+    types = generic.constructor_params(ast, contract)
+    if any(t != "uint256" for t in types):
+        raise Refused("spec_args", f"constructor parameters other than uint256 words: {types}")
+    if generic.immutables(ast, contract):
+        raise Refused("spec_args", "immutables: the runtime bytes depend on the constructor's words")
+    lean_dir = pathlib.Path(lean_dir)
+    d = lean_dir / "Certified" / name
+    why = build([f"{name}.Source"])
+    if why:
+        raise Refused("spec_args", f"the source module does not build: {why}")
+    probe = d / "CtorProbe.lean"
+    probe.write_text(ctor_probe_lean(name, contract))
+    rc, out, err = run([*loop_cuts.LAKE, "env", "lean", str(probe)], cwd=lean_dir, env=lake_env)
+    probe.unlink()
+    if rc != 0:
+        raise Refused("spec_args", f"the constructor probe fails: {(out + err).strip()[-200:]}")
+    try:
+        ctor = parse_ctor_probe(out, len(types))
+    except Refused as e:
+        raise Refused("spec_args", e.why) from None
+    rc, out, err = run([str(solar), str(src), *generic.OPTIONS, "--emit=bin"])
+    if rc != 0:
+        raise Refused("spec_args", f"solar emits no init code: {err.strip()[-200:]}")
+    j = next(
+        (v for k, v in json.loads(out)["contracts"].items() if k.rsplit(":", 1)[1] == contract),
+        None,
+    )
+    if not j or not j.get("bin"):
+        raise Refused("spec_args", f"no init code for {contract}")
+    init = bytes.fromhex(j["bin"])
+    cj = d / "SpecArgs" / "ctor.json"
+    cj.parent.mkdir(parents=True, exist_ok=True)
+    cj.write_text(json.dumps(ctor, indent=1) + "\n")
+    solc = sc.pinned_solc(str(lean_dir))
+    if isinstance(solc, str):
+        raise Refused("spec_args", solc)
+    spec_ns = f"Certified.{name}.gen.{contract}.Spec"
+    out_lean = d / "LoopSpecArgs.lean"
+    (d / "LoopSpecArgs.lean.receipt.json").unlink(missing_ok=True)
+    cmd = [
+        sys.executable, str(HERE / "spec_connect.py"),
+        "--core-module", f"{name}.LoopCore", "--namespace", f"Certified.{name}.LoopCore",
+        "--spec-module", f"{name}.gen.{contract}.Spec", "--bundle", f"{spec_ns}.{contract}",
+        "--module-name", f"Certified.{name}.LoopSpecArgs", "--out", str(out_lean),
+        "--lean", " ".join([*loop_cuts.LAKE, "env", "lean"]), "--cwd", str(lean_dir),
+        "--loops", "--ctor-args", "--ctor-json", str(cj), "--ghost-fixed",
+        "--solar-verify", str(verify), "--solar-verify-sha256", verify_sha, "--solc", solc[0],
+    ]
+    rc, outp, err = run(cmd, env=lake_env)
+    (d / "SpecArgs" / "spec_connect.log").write_text((outp + err)[-30000:])
+    if rc != 0:
+        raise Refused("spec_args", f"spec_connect.py --loops --ctor-args refuses: {(err or outp).strip()[-400:]}")
+    data = pathlib.Path(src).read_bytes()
+    why = receipt_problem(
+        d / "LoopSpecArgs.lean.receipt.json",
+        module=f"Certified.{name}.LoopSpecArgs",
+        contract=contract,
+        source=f"Certified/{name}/{name}.sol",
+        source_sha=hashlib.sha256(data).hexdigest(),
+        exporter_sha=verify_sha,
+        module_file=out_lean,
+    )
+    if why:
+        raise Refused("spec_args", f"receipt: {why}")
+    files = spec_args_modules(name, contract, out_lean.read_text(), ctor, init, len(types), plain)
+    for mod, text in files.items():
+        f = module_file(lean_dir / "Certified", mod)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+    rc, out, err = run([*loop_cuts.LAKE, "build", f"{name}.SpecArgs.Final"], cwd=lean_dir, env=lake_env)
+    if rc != 0:
+        raise Refused("spec_args", f"lake cannot build {name}.SpecArgs.Final: {(out + err).strip()[-600:]}")
+    nm = f"{name}.SpecArgs"
+    rc, out, err = run(
+        [*loop_cuts.LAKE, "env", "lean", "--run", str(HERE / "check_final.lean"), nm, f"{nm}.Proof"],
+        cwd=lean_dir,
+        env=lake_env,
+    )
+    (d / "SpecArgs" / "check_final.out").write_text(out + err)
+    if rc != 0:
+        raise Refused("spec_args", f"check_final refuses: {(out + err).strip()[-300:]}")
+    axioms = re.search(r"axioms \[([^\]]*)\]", out)
+    replayed = replay_closure(run, lean_dir, nm, lake_env)
+    if replayed.get("trusted_count") != 0 or not set(replayed.get("axioms") or []) <= {
+        "propext", "Classical.choice", "Quot.sound"
+    }:
+        raise Refused("spec_args", f"the closure replay trusts constants or axioms: {replayed}")
+    return {
+        "theorem": f"Certified.{nm}.Final.final",
+        "statement": f"Certified.{nm}.Final.Statement",
+        "axioms": axioms.group(1).split(", ") if axioms else None,
+        "replay": replayed,
+        "ctor": ctor,
+        "init_sha256": hashlib.sha256(init).hexdigest(),
+        "receipt": json.loads((d / "LoopSpecArgs.lean.receipt.json").read_text()),
+        "files": [
+            {"path": str(p), "sha256": sha(p)}
+            for p in [out_lean, cj, *[module_file(lean_dir / "Certified", m) for m in files]]
+        ],
+    }
+
+
+def spec_args_modules(name, contract, lsa, ctor, init, n, plain):
+    """NAME.SpecArgs.{Statement, Proof, Final} from LSA (NAME.LoopSpecArgs's text: its fn_F and
+    validArgs, copied into the statement as data with the creation's storage in place of the
+    constructor's), the constructor's erasure CTOR, the init code INIT, N argument words and this
+    run's runtime bytes PLAIN (hex)."""
+    if n != 1:
+        raise Refused("spec_args", "the statement covers constructors with one uint256 word")
+    ns = f"Certified.{name}.SpecArgs.Final"
+    L = f"Certified.{name}.LoopSpecArgs"
+    S = "Verify.Lifecycle.Creation.Sym"
+    G = "SolidCore.Refinement.Generic"
+    m = re.search(r"^def validArgs \(ws : List Nat\) : SolarTV\.Call → Prop := fun call =>\n  (.+)$", lsa, re.M)
+    if m is None:
+        raise Refused("spec_args", f"{L} states no validArgs")
+    body = m.group(1)
+    fns = re.findall(r"^def (fn_\w+) : SolidCore\.Refinement\.Abi\.Fn := (.+)$", lsa, re.M)
+    vbody = body.replace("(storageOf ws)", "(creationStore A0)").replace("TreeLoop.loopScope", "_root_.SolidCore.Spec.TreeLoop.loopScope")
+    for f, _ in fns:
+        vbody = re.sub(rf"\b{f}\b", f"_root_.{ns}.{f}", vbody)
+    if "storageOf" in vbody:
+        raise Refused("spec_args", "validArgs reads the constructor's storage elsewhere than its cover")
+    B = f"_root_.Certified.{name}.gen.{contract}.Spec.{contract}"
+    ct = f'_root_.SolidCore.Solidity.TypeCheck.CheckedInput.contract _root_.Certified.{name}.Src.importedSourceUnit "{contract}"'
+    raw = bytes.fromhex(plain)
+    byte_list = ",".join(("\n   " if i % 16 == 0 and i else "") + " " + hex(b) for i, b in enumerate(raw)).strip()
+    X = f"_root_.SolarTV.Export.{name}.{contract}"
+    init_lit = f"_root_.EthLib.Execution.Evm.Logic.NatCode.ofNat {int.from_bytes(init, 'big')} {len(init)}"
+    fn_defs = "\n".join(f"def {f} : _root_.SolidCore.Refinement.Abi.Fn := {v}\n" for f, v in fns)
+    stmt = f"""import Verify.Shapes
+import Verify.ShapeBundle
+import Verify.ShapeSpecExport
+import Verify.Spec.Contract
+import Verify.Spec.TreeLoopArgs
+import Verify.Lifecycle.Symbolic
+import EthLib.Execution.Proofs.Evm.Logic.NatCode
+import {name}.Statement
+import {name}.gen.{contract}.Spec
+import {name}.gen.{contract}.Bytecode
+import {name}.Source
+
+-- Generated by solar's tools/certify/loop_final.py (spec_args_modules) from this run's source, its
+-- exports, init code and the driver's data; do not edit. This module imports no proof module.
+
+/-!
+# {contract}: the exported spec for every constructor argument list (expected statement)
+
+§Statement§: this run's expected loop statement (§Certified.{name}.Final.Statement§: the fresh source,
+the export's inventory, the compiler, options, MIR and stage digests and the fresh runtime bytes), and
+for every constructor word §A0 < 2 ^ 256§: solar's init code with the encoded word deploys these
+runtime bytes with the storage §creationStore A0§ (the symbolic creation frame), and the whole spec
+solar-verify exported in this run (§{B}§) holds of the contract SolidCore's constructor leaves on
+§[A0]§ (§solidCoreFromArgs callerAddress§), on every connected function's calls (no value, the fixed
+frame) from storage covering §creationStore A0§, with a valid call meeting a function spec's
+precondition. Not stated: other callers or values, the constructor's own ensures and the invariant's
+establishment (E4), resources beyond the loop final's bound (E1).
+-/
+
+namespace {ns}
+
+/-- The runtime bytecode the pinned solar emitted in this run, as hex (for the reader). -/
+def runtimeHex : String :=
+  "{plain}"
+
+/-- The same bytes, as numbers. -/
+def runtimeBytes : List Nat :=
+  [{byte_list}]
+
+/-- The freshly exported bytecode. -/
+def code : ByteArray := ⟨({X}.bytecode.map UInt8.ofNat).toArray⟩
+
+/-- The steps of the symbolic creation frame. -/
+def frameFuel : Nat := {CTOR_FRAME_FUEL}
+
+/-- solar's init code for §{contract}§, as this run compiled it. -/
+def init : ByteArray := {init_lit}
+
+/-- The storage solar's init code leaves on the encoded word §A0§. -/
+def creationStore (A0 : Nat) : List (Nat × Nat) :=
+  _root_.{S}.storeOf [BitVec.ofNat 256 A0] (_root_.{S}.specStore frameFuel init 1)
+
+{fn_defs}
+/-- The valid calls for the word §A0§: each connected function's calls from storage covering
+§creationStore A0§. -/
+def valid (A0 : Nat) : _root_.SolarTV.Call → Prop := fun call =>
+  {vbody}
+
+/-- **The published statement** (expected). -/
+def Statement : Prop :=
+  _root_.{ns}.code.data.toList.map (·.toNat) = _root_.{ns}.runtimeBytes ∧
+    _root_.Certified.{name}.Final.Statement ∧
+    ∀ (A0 : Nat), A0 < 2 ^ 256 →
+      _root_.SolidCore.Refinement.Deploys (_root_.Verify.Lifecycle.initArgs _root_.{ns}.init [A0]) _root_.{ns}.code (_root_.{ns}.creationStore A0) ∧
+      ∃ c, {ct} = .ok c ∧
+        _root_.SolidCore.Spec.Holds (_root_.SolidCore.Refinement.solidCoreFromArgs _root_.SolidCore.Refinement.callerAddress ({FUEL}) [A0]) c
+          (_root_.{ns}.valid A0) {B} _root_.SolidCore.Refinement.Shapes.ctxOfCall _root_.SolidCore.Refinement.Shapes.idStep ∧
+        ∃ call, _root_.{ns}.valid A0 call ∧ ∃ fs ∈ {B}.spec.specs, ∃ (args : List Int) (pre : _root_.SolidCore.Spec.State),
+          _root_.SolidCore.Spec.Pre {B} fs (_root_.SolidCore.Refinement.Shapes.ctxOfCall call) pre call args
+
+set_option maxRecDepth 100000 in
+theorem bound : _root_.{ns}.code.data.toList.map (·.toNat) = _root_.{ns}.runtimeBytes :=
+  @of_decide_eq_true _ (instDecidableEqList _ _) (by decide +kernel)
+
+end {ns}
+""".replace("§", chr(96))
+    P = f"Certified.{name}.SpecArgs.Proof"
+    proof = f"""import {name}.SpecArgs.Statement
+import {name}.LoopSpecArgs
+import Verify.LoopSource.Equiv.DeployedParts
+import SolidCore.Refinement.KernelRfl
+
+-- Generated by solar's tools/certify/loop_final.py (spec_args_modules); do not edit. Untrusted
+-- composition: the kernel re-derives every claim.
+
+/-!
+# {contract}: the proof of the constructor-argument spec statement
+
+§creation_at§: the symbolic creation frame on this run's init code (one kernel evaluation for every
+word). §creation_store§: the creation's storage is SolidCore's constructor storage on the same word
+(§Sym.storesAgree§, kernel-checked, and §Sym.storeOf_eq_storageOf§). §claim§: §{L}.holds_args§ and
+§{L}.nonvac_args§ over the constructor's storage, rewritten to the creation's.
+-/
+
+namespace {P}
+
+open EthLib.Base
+
+set_option maxRecDepth 100000 in
+theorem allB_eq : _root_.{S}.allArgsCheck {ns}.frameFuel {ns}.init 1 = true := by decide +kernel
+
+set_option maxRecDepth 100000 in
+theorem pre_nil : _root_.{S}.specPre {ns}.frameFuel {ns}.init 1 = [] := by decide +kernel
+
+set_option maxRecDepth 100000 in
+theorem code_consts : _root_.{S}.consts (_root_.{S}.specCode {ns}.frameFuel {ns}.init 1) = some {ns}.code.data.toList := by
+  decide +kernel
+
+/-- **The creation for every word.** -/
+theorem creation_at {{A0 : Nat}} (hA0 : A0 < 2 ^ 256) :
+    SolidCore.Refinement.Deploys (Verify.Lifecycle.initArgs {ns}.init [A0]) {ns}.code ({ns}.creationStore A0) := by
+  have h := _root_.{S}.deploys_allArgs allB_eq [BitVec.ofNat 256 A0] rfl (by rw [pre_nil]; intro e he; cases he)
+  rw [_root_.{S}.codeOf_of_consts code_consts,
+    _root_.{S}.ba_ext (a := _root_.{S}.ba {ns}.code.data.toList) (b := {ns}.code) (_root_.{S}.ba_data _)] at h
+  simpa only [{ns}.creationStore, List.map_cons, List.map_nil, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hA0] using h
+
+-- The kernel's evaluation: the creation's storage specification and the constructor's writes agree.
+def agreeV : Bool := _root_.{S}.storesAgree (_root_.{S}.specStore {ns}.frameFuel {ns}.init 1) {L}.ctorWrites
+
+kernel_rfl agree_eq agreeV true
+
+/-- **The creation's storage is the constructor's**, as lists. -/
+theorem creation_store {{A0 : Nat}} (hA0 : A0 < 2 ^ 256) : {ns}.creationStore A0 = {L}.storageOf [A0] := by
+  have h := _root_.{S}.storeOf_eq_storageOf agree_eq [BitVec.ofNat 256 A0]
+  simpa only [{ns}.creationStore, List.map_cons, List.map_nil, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hA0, {L}.storageOf] using h
+
+theorem valid_eq {{A0 : Nat}} (hA0 : A0 < 2 ^ 256) : {ns}.valid A0 = {L}.validArgs [A0] := by
+  unfold {ns}.valid
+  rw [creation_store hA0]
+  rfl
+
+set_option maxRecDepth 100000 in
+/-- **What the statement asks of every word.** -/
+theorem claim (A0 : Nat) (hA0 : A0 < 2 ^ 256) :
+    SolidCore.Refinement.Deploys (Verify.Lifecycle.initArgs {ns}.init [A0]) {ns}.code ({ns}.creationStore A0) ∧
+      ∃ c, {ct} = .ok c ∧
+        SolidCore.Spec.Holds (SolidCore.Refinement.solidCoreFromArgs SolidCore.Refinement.callerAddress ({FUEL}) [A0]) c
+          ({ns}.valid A0) {B} SolidCore.Refinement.Shapes.ctxOfCall SolidCore.Refinement.Shapes.idStep ∧
+        ∃ call, {ns}.valid A0 call ∧ ∃ fs ∈ {B}.spec.specs, ∃ (args : List Int) (pre : SolidCore.Spec.State),
+          SolidCore.Spec.Pre {B} fs (SolidCore.Refinement.Shapes.ctxOfCall call) pre call args := by
+  refine ⟨creation_at hA0, ?_⟩
+  obtain ⟨c, hc⟩ := {L}.checks
+  have hl : [A0].length = {L}.ctorWidths.length := rfl
+  have ha : ∀ a ∈ [A0], a < 2 ^ 256 := fun a h => by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at h; rw [h]; exact hA0
+  have hcl : {G}.argsClean {L}.ctorWidths [A0] = true := by
+    simp only [{G}.argsClean, {L}.ctorWidths, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]
+    omega
+  have h := {L}.holds_args hc [A0] hl ha hcl ({L}.returns [A0] hl ha hcl)
+  obtain ⟨call, hv, hpre⟩ := {L}.nonvac_args [A0]
+  rw [valid_eq hA0]
+  exact ⟨c, hc, h, call, hv, hpre⟩
+
+/-- info: '{P}.claim' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms claim
+
+end {P}
+""".replace("§", chr(96))
+    final = f"""import {name}.SpecArgs.Statement
+import {name}.SpecArgs.Proof
+import {name}.Final
+
+-- Generated by solar's tools/certify/loop_final.py (spec_args_modules); do not edit. The statement is
+-- {ns}.Statement of {name}.SpecArgs.Statement, which does not import the proof module.
+
+theorem {ns}.final : _root_.{ns}.Statement :=
+  ⟨_root_.{ns}.bound, _root_.Certified.{name}.Final.final, fun A0 hA0 => _root_.{P}.claim A0 hA0⟩
+
+#print axioms {ns}.final
+"""
+    return {f"{name}.SpecArgs.Statement": stmt, f"{name}.SpecArgs.Proof": proof, f"{name}.SpecArgs.Final": final}
