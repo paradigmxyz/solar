@@ -30,6 +30,12 @@ steps are proved lemmas applied with `@custom:use`.
   - Use: `import {MulDivLemmas} from "./MulDivLemmas.sol";` in a harness, then
     `@custom:broadcast-use MulDivLemmas.MulDivAxioms` (or single lemmas, or `MulDivLemmas.MulDivDef`)
     on the contract or function. A broadcast lemma is proved in every run that uses it.
+- Other Certora specs state ghost mulDiv axioms inline; each is one of the lemmas above:
+  CollateralBitmap, NetCredit, OnlyAuthorizedCanChangeUpdatedValues, Reverts, SplitPreservesAccounting
+  (ZeroA/ZeroB, Identity, ArgumentLesserThanDenominator*, ResidualBound), LiquidationBoundedByLIF and
+  LiquidationProfitability (RoundsDown, TightBound, RoundsUp, UpTightBound, UpUpperBound: `U * d < a * b + d`),
+  SplitDoesNotPunishMakerOrFavorTaker (AddDownDown + AddDownDownTight, AddUpUp + AddUpUpTight),
+  ContinuousFeeReverts (no overflow for a, b < 2^128: UtilsLib's exact contract).
 - `TickLib.wExp(x)` has an exact contract: requires `|x| <= 1e20` (tickToPrice passes `|x| <= 1.69e19`),
   ensures the result is Certora's formula (`expR * 2^q`, or `1e36 / wExp(-x)` for x < 0; macros
   `MATH_W` etc. in specs/Math.spec) and `result <= 2^206`. tickToPrice is inlined as before.
@@ -127,7 +133,7 @@ steps are proved lemmas applied with `@custom:use`.
 Non-vacuity: for every file, deliberately wrong variants (reversed or strict inequalities, off-by-one
 constants, a dropped fit requirement, a strict deadline, nonce + 2) were run and none was proved:
 counterexamples for MulDivLemmas (5), MulDivRules (5), ExactMathRules (4), TickToPrice maxOutput and
-negative-range strict; unknown (not proved) for tickToPriceAtMostWad strict, expRCore strict, wMono
+negative-range strict, tickToPriceIsMonotonic strict; unknown (not proved) for tickToPriceAtMostWad strict, expRCore strict, wMono
 reversed and the three EcrecoverAuthorizer variants.
 
 Timings (this machine, --jobs 1, --timeout 60000, wall): UtilsLib.mulDivDown/Up 0.1 s; MulDivLemmas
