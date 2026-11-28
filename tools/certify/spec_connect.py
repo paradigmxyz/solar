@@ -1413,14 +1413,14 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
     path = (lambda body: "".join(["Or.inr (" for _ in range(wj)]) + (f"Or.inl ({body})" if wj < len(fs) - 1 else f"({body})") + ")" * wj)
     if wws is not None:
         vbody = (
-            f"⟨{S}.zeros (storageOf ws), List.replicate {wn} 0, by simp, "
-            "fun a ha => by rw [(List.mem_replicate.mp ha).2]; decide, by decide, "
+            f"⟨{S}.zeros (storageOf ws), List.replicate {wn} 0, (by simp), "
+            "(fun a ha => by rw [(List.mem_replicate.mp ha).2]; decide), (by decide), "
             f"{S}.covers_zeros _, rfl⟩"
         )
     else:
         vbody = (
             f"⟨{S}.zeros (storageOf ws), {S}.covers_zeros _, fn_{wfid}, List.mem_singleton_self _, "
-            f"List.replicate {wn} 0, List.length_replicate, fun a ha => by rw [(List.mem_replicate.mp ha).2]; decide, rfl⟩"
+            f"List.replicate {wn} 0, List.length_replicate, (fun a ha => by rw [(List.mem_replicate.mp ha).2]; decide), rfl⟩"
         )
     return [
         "/-- **The valid calls for the argument words `ws`**: each connected function's calls (no value) from any",
@@ -1452,10 +1452,12 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
         "theorem nonvac_args (ws : List Nat) :",
         "    ∃ call, validArgs ws call ∧ ∃ fs ∈ spec.spec.specs, ∃ (args : List Int) (pre : SolidCore.Spec.State),",
         f"      SolidCore.Spec.Pre spec fs ({S}.ctxOfCall call) pre call args := by",
-        f"  refine ⟨{{ calldata := SolidCore.Refinement.Abi.calldata {wsel} (List.replicate {wn} 0), callvalue := 0,",
-        f"    storage := {S}.zeros (storageOf ws) }}, {path(vbody)}, _, List.getElem_mem (by decide : {wit[0]} < spec.spec.specs.length),",
-        "    List.replicate " + str(wn) + " 0, ⟨fun _ => 0, SolidCore.Spec.Ghost.zero, 0⟩, ?_⟩",
-        f"  spec_pre_zero [spec, {bundle}]",
+        f"  let wcall : SolarTV.Call := ⟨SolidCore.Refinement.Abi.calldata {wsel} (List.replicate {wn} 0), 0, {S}.zeros (storageOf ws)⟩",
+        f"  have hv : validArgs ws wcall := {path(vbody)}",
+        f"  have hp : SolidCore.Spec.Pre spec (spec.spec.specs[{wit[0]}]'(by decide)) ({S}.ctxOfCall wcall)",
+        f"      ⟨fun _ => 0, SolidCore.Spec.Ghost.zero, 0⟩ wcall (List.replicate {wn} 0) := by",
+        f"    spec_pre_zero [spec, {bundle}]",
+        f"  exact ⟨wcall, hv, _, List.getElem_mem _, _, _, hp⟩",
         "",
         f"/-- info: '{mod}.nonvac_args' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
         "#guard_msgs (whitespace := lax) in",
