@@ -94,3 +94,14 @@ Open: see the end of this section.
   4. The loop invariants that tie isHealthy's and liquidate's loops to the sum are statement specs in
      src/Midnight.sol but the sum lives in a harness library, so src/Midnight.sol alone stops
      resolving; spec-only libraries visible to every file would fix this.
+- Pure-call linking: a code call `TickLib.tickToPrice(mid)` returns a term unrelated to the spec
+  application `TickLib.tickToPrice(mid)` (an uninterpreted function). PriceToTick needs it: the
+  binary search's invariant (`high == 6744 || tickToPrice(high) >= price`,
+  `low == 0 || tickToPrice(low - 1) < price`) lives in src and can name only src functions; a
+  harness lemma over `TickLib.tickToPrice` (monotone, proved from tickToPriceOf) would then finish
+  all four rules.
+- A view call made from inlined library code is not tied to the same call made by the host
+  (deterministic_view returns early in_library()), though the library runs in the host's context.
+  Repro: `library LV { function g(address a, bytes32 id, uint256 x) internal view returns (uint256) { return IV(a).f(id, x) + 1; } }`,
+  `contract C { function t(address a, bytes32 id, uint256 x) internal view { uint256 u = LV.g(a, id, x); uint256 v = IV(a).f(id, x); /// @custom:assert u == v + 1 } }` fails.
+  Blocks TakeAmountsLibInvertibility (TakeAmountsLib reads midnight.settlementFee this way).

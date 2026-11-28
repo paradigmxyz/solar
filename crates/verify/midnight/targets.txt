@@ -16,3 +16,4 @@ harness/AcctHarness.sol
 # liq
 harness/LiqLemmas.sol
 harness/Liq.sol
+harness/TakeAmountsRules.sol

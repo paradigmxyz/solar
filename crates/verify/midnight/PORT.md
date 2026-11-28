@@ -72,6 +72,12 @@ steps are proved lemmas applied with `@custom:use`.
   - Use: `import {MulDivLemmas} from "./MulDivLemmas.sol";` in a harness, then
     `@custom:broadcast-use MulDivLemmas.MulDivAxioms` (or single lemmas, or `MulDivLemmas.MulDivDef`)
     on the contract or function. A broadcast lemma is proved in every run that uses it.
+- Other Certora specs state ghost mulDiv axioms inline; each is one of the lemmas above:
+  CollateralBitmap, NetCredit, OnlyAuthorizedCanChangeUpdatedValues, Reverts, SplitPreservesAccounting
+  (ZeroA/ZeroB, Identity, ArgumentLesserThanDenominator*, ResidualBound), LiquidationBoundedByLIF and
+  LiquidationProfitability (RoundsDown, TightBound, RoundsUp, UpTightBound, UpUpperBound: `U * d < a * b + d`),
+  SplitDoesNotPunishMakerOrFavorTaker (AddDownDown + AddDownDownTight, AddUpUp + AddUpUpTight),
+  ContinuousFeeReverts (no overflow for a, b < 2^128: UtilsLib's exact contract).
 - `TickLib.wExp(x)` has an exact contract: requires `|x| <= 1e20` (tickToPrice passes `|x| <= 1.69e19`),
   ensures the result is Certora's formula (`expR * 2^q`, or `1e36 / wExp(-x)` for x < 0; macros
   `MATH_W` etc. in specs/Math.spec) and `result <= 2^206`. tickToPrice is inlined as before.
@@ -156,13 +162,20 @@ steps are proved lemmas applied with `@custom:use`.
 | TickToPrice | tickToPriceIsOneAtMaxTick | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPrice | tickToPriceUsesPriceRoundingStep | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPrice | tickToPriceAtMostWad | ✔ proved | harness/TickToPriceRules.sol | |
+| TickToPriceIsMonotonic | tickToPriceIsMonotonic | ✔ proved (stronger) | harness/TickToPriceRules.sol | Certora summarizes wExp by a ghost with a monotonicity axiom (and requires wExp(maxInput) == maxOutput); here tickToPrice's code runs with wExp's proved contract, and monotonicity comes from wMono (proved) and divHalfDownAntitone/priceOfWAntitone (rounding half down is monotone) |
+| PriceToTick | priceToTickIsMonotonic | ✘ open | | needs pure-call linking (GAPS.md, math): priceToTick's loop invariant is in src and must name tickToPrice(mid) as the code computed it; Certora also summarizes tickToPrice by a monotone ghost |
+| PriceToTick | priceToTickReturnsATickWithGreaterThanOrEqualPrice | ✘ open | | as above |
+| PriceToTick | priceToTickReturnsLowestMultipleOfSpacing | ✘ open | | as above |
+| PriceToTick | priceToTickRoundTrip | ✘ open | | as above |
+| TakeAmountsLibInvertibility | buyerAssetsReachable | ✘ open (math core proved) | harness/TakeAmountsRules.sol | split: the library's units, the same settlement fee read through the same view call, and take's forward computation replayed; the core lemmas invUpThenDown / invDownThenUp are proved. Blocked on GAPS.md, math: a view call from inlined library code is not tied to the host's identical call, and tickToPrice's two calls meet only through its expanded formula. Certora assumes the fee match (DISPATCHER) and mulDiv axioms |
+| TakeAmountsLibInvertibility | sellerAssetsReachable | ✘ open (math core proved) | harness/TakeAmountsRules.sol | as above |
 | EcrecoverAuthorizer | effects | ✔ proved (changed form) | specs/Math.spec, EcrecoverAuthorizer.setIsAuthorized | nonce[authorizer] == old + 1 and every other nonce unchanged, asserted just before the call to Midnight.setIsAuthorized, where this frame's effects are complete: that call may reenter (Certora links Midnight's code, which does not) |
 | EcrecoverAuthorizer | requiredConditions | ✔ proved (changed form) | specs/Math.spec | ensures block.timestamp <= deadline and authorization.nonce == old(nonce[authorizer]) (so a second call with the same nonce reverts once the nonce moved); the nonce moves to old + 1 by the call to Midnight (see effects) |
 
 Non-vacuity: for every file, deliberately wrong variants (reversed or strict inequalities, off-by-one
 constants, a dropped fit requirement, a strict deadline, nonce + 2) were run and none was proved:
 counterexamples for MulDivLemmas (5), MulDivRules (5), ExactMathRules (4), TickToPrice maxOutput and
-negative-range strict; unknown (not proved) for tickToPriceAtMostWad strict, expRCore strict, wMono
+negative-range strict, tickToPriceIsMonotonic strict; unknown (not proved) for tickToPriceAtMostWad strict, expRCore strict, wMono
 reversed and the three EcrecoverAuthorizer variants.
 
 Timings (this machine, --jobs 1, --timeout 60000, wall): UtilsLib.mulDivDown/Up 0.1 s; MulDivLemmas
