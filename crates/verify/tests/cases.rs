@@ -986,3 +986,8 @@ fn clz() {
 fn widen() {
     check("tests/cases/widen.sol")
 }
+
+#[test]
+fn arraylit() {
+    check("tests/cases/arraylit.sol")
+}

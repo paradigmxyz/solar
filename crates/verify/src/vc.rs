@@ -3309,6 +3309,46 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.assign(x, z)?;
                 Ok(Self::val(Ty::Bool, "true"))
             }
+            ExprKind::Array(xs) => {
+                // an inline array literal: a fresh memory T[n], T the elements' common type (a
+                // literal's smallest type), as solc types it
+                let mut vals = vec![];
+                for x in xs.iter() {
+                    vals.push(self.eval(x)?);
+                }
+                let mobile = |v: &Val| -> Ty {
+                    if v.ty != Ty::Lit {
+                        return v.ty.clone();
+                    }
+                    let k: Option<BigInt> = v.t.parse().ok().or_else(|| {
+                        v.t.strip_prefix("(- ")?
+                            .strip_suffix(')')?
+                            .parse::<BigInt>()
+                            .ok()
+                            .map(|k| -k)
+                    });
+                    match k {
+                        Some(k) if k < BigInt::from(0) => {
+                            let bits = (-k - 1u32).bits() + 1;
+                            Ty::Int((bits.div_ceil(8) * 8).max(8) as u16)
+                        }
+                        Some(k) => Ty::Uint((k.bits().div_ceil(8) * 8).max(8) as u16),
+                        None => Ty::Uint(256),
+                    }
+                };
+                let Some(first) = vals.first() else {
+                    return Err((e.span, "empty array literal".into()));
+                };
+                let el = vals.iter().fold(mobile(first), |t, v| Self::common_ty(&t, &mobile(v)));
+                let n = vals.len();
+                let ty = Ty::Arr(Box::new(el.clone()), Some(n as u64));
+                let mut t = ty.zero();
+                for (i, v) in vals.into_iter().enumerate() {
+                    let v = Self::coerce(&el, v);
+                    t = format!("(store {t} {i} {})", v.t);
+                }
+                Ok(Var { ty, t, len: Some(n.to_string()) })
+            }
             _ => Err((e.span, "unsupported expression".into())),
         }
     }
