@@ -675,7 +675,32 @@ impl<'p, 'a> Cx<'p, 'a> {
                 if matches!(op.kind, Shl | Shr) {
                     let k = Self::lit_u64(r)
                         .ok_or((sp, "shift by a computed amount is not exported".to_string()))?;
+                    // solar-verify writes `x << k` of a signed `x` (an `intN` value, or an
+                    // untyped one written negated) as the unbounded `x * 2^k`, and of any other
+                    // as that product modulo 2^256, which is the spec language's `.shl`
+                    // (`Vc::arith`). `>>` is floor division by 2^k either way.
+                    let signed = if op.kind == Shl {
+                        match self.bit_operand(l)? {
+                            Some(BitOperand::Typed(ty)) => matches!(ty, Ty::Int(_)),
+                            Some(BitOperand::Untyped { neg }) => neg,
+                            None => {
+                                return Err((
+                                    sp,
+                                    "shift of an operand whose type the export cannot tell (its sign decides how solar-verify reads it)".into(),
+                                ));
+                            }
+                        }
+                    } else {
+                        false
+                    };
                     let t = self.term(l)?;
+                    if signed {
+                        return Ok(Val::Term(bin(
+                            "mul",
+                            &t,
+                            &format!(".lit {}", crate::ty::pow2(k as u32)),
+                        )));
+                    }
                     let f = if op.kind == Shl { "shl" } else { "shr" };
                     return Ok(Val::Term(format!(".{f} {} {k}", paren(&t))));
                 }
@@ -1128,7 +1153,10 @@ impl<'p, 'a> Cx<'p, 'a> {
                 Eq | Ne | Lt | Le | Gt | Ge | And | Or => BitOperand::Typed(Ty::Bool),
                 // `(- x y)`, and `(- x (* y q))` for `%`
                 Sub | Rem => BitOperand::Untyped { neg: true },
-                Add | Mul | Div | BitAnd | BitOr | BitXor => BitOperand::Untyped { neg: false },
+                // `(* x 2^k)`, `(mod ..)` and `(div ..)` for the shifts
+                Add | Mul | Div | BitAnd | BitOr | BitXor | Shl | Shr => {
+                    BitOperand::Untyped { neg: false }
+                }
                 _ => return Ok(None),
             },
             ExprKind::Ident(i) if i.as_str() == "this" && !self.shadowed("this", e.span)? => {
