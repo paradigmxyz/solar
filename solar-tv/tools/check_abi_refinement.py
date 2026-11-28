@@ -117,11 +117,11 @@ def observed (gas : Nat) : Option (Lean.Json × Lean.Json) :=
 """
 
 
-def body(index, fixture, budgets, entry, profile=False):
+def body(index, fixture, budgets, entry, profile=None):
     profile_source = ""
     if profile:
         profile_source = f"""
-def profile := checkSuccess .{entry} old new env original candidate {PROBE} {SCAN_FUEL}
+def profile := {profile} .{entry} old new env original candidate {PROBE} {SCAN_FUEL}
 #eval IO.println (Lean.toJson (profile.map fun pair =>
   [pair.old.minimum,pair.old.debit,pair.new.minimum,pair.new.debit])).compress
 """
@@ -133,12 +133,12 @@ def profile := checkSuccess .{entry} old new env original candidate {PROBE} {SCA
     )
 
 
-def success_budget(observe, side, state, spent):
-    """Find the root admission bound, including a cheaper final store's sentry."""
+def terminal_budget(observe, side, state, spent, terminal):
+    """Find the first budget reproducing the funded terminal observation."""
     low, high = spent, state["gas"]
     while low < high:
         mid = (low + high) // 2
-        if observe(side, {**state, "gas": mid})[0] == "success":
+        if observe(side, {**state, "gas": mid})[:2] == terminal[:2]:
             high = mid
         else:
             low = mid + 1
@@ -444,13 +444,17 @@ def run_case(args, contract, entry, guard):
     for name, state in cases(fixture, entry == "permit", observe):
         high = [observe(side, state) for side in range(2)]
         cuts = [state["gas"] - report[2] for report in high]
-        profile = None
         admission = cuts
-        if all(report[0] == "success" for report in high):
-            admission = [success_budget(observe, i, state, cuts[i]) for i in range(2)]
+        if high[0][0] in ("success", "revert") and high[0][:2] == high[1][:2]:
+            profile_check = "checkSuccess" if high[0][0] == "success" else "checkRevert"
+            admission = [
+                terminal_budget(observe, i, state, cuts[i], high[i]) for i in range(2)
+            ]
             profile = [
                 value for pair in zip(admission, cuts, strict=True) for value in pair
             ]
+        else:
+            profile_check, profile = None, None
         budgets = sorted(
             {0, state["gas"], *(cut + n for cut in admission for n in (-1, 0, 1))}
         )
@@ -458,13 +462,18 @@ def run_case(args, contract, entry, guard):
             [observe(side, {**state, "gas": gas}) for side in range(2)]
             for gas in budgets
         ]
-        source += body(len(rows), state, budgets, entry, profile is not None)
+        source += body(len(rows), state, budgets, entry, profile_check)
         row = {"name": name, "budgets": budgets, "observations": replays}
         expected.append(replays)
         if profile is not None:
-            row["success_profile"] = profile
+            key = (
+                "success_profile"
+                if profile_check == "checkSuccess"
+                else "revert_profile"
+            )
+            row[key] = profile
             expected.append(profile)
-            if entry == "permit":
+            if entry == "permit" and profile_check == "checkSuccess":
                 index = len(rows)
                 summary, cuts = permit_summary(
                     args, images, manifest, state, high, profile, index
@@ -492,7 +501,7 @@ def run_case(args, contract, entry, guard):
             ],
         }
         assert all(observe(side, changed)[0] == "success" for side in range(2))
-        source += body(len(rows), changed, [fixture["gas"]], entry, profile=True)
+        source += body(len(rows), changed, [fixture["gas"]], entry, "checkSuccess")
         rows.append(
             {
                 "name": "outside-policy-borrower",
@@ -502,7 +511,7 @@ def run_case(args, contract, entry, guard):
         )
         expected.extend(([None], None))
 
-    axioms = ["Pair.refinement", "SuccessfulPair.refinement"]
+    axioms = ["Pair.refinement", "SuccessfulPair.refinement", "RevertedPair.refinement"]
     if entry == "permit":
         axioms += [
             "EVM.PermitRefinement.prices",
@@ -525,7 +534,10 @@ def run_case(args, contract, entry, guard):
     lines = entry_proof.success(result, contract).splitlines()
     observations, checked_axioms = lines[: -len(axioms)], lines[-len(axioms) :]
     entry_proof.check_axioms(checked_axioms, len(axioms))
-    assert list(map(json.loads, observations)) == expected
+    checked = list(map(json.loads, observations))
+    entry_proof.require(
+        checked == expected, "ABI routes differ from pinned Rust replay"
+    )
     print(
         f"{contract} checked {sum(len(row['budgets']) for row in rows)} replay pairs",
         flush=True,

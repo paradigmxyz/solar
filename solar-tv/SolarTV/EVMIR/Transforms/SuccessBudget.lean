@@ -165,7 +165,8 @@ theorem revertRefines {cfg₁ cfg₂ w₁ w₂ f₁ f₂ j₁ j₂ z₁ z₂ n�
 
 end Path
 
-structure Exit (cfg : Config) (world : Journal) (frame : Frame) where
+structure Exit (cfg : Config) (world : Journal) (frame : Frame)
+    (stop : Stop := .success) (data : List Byte := []) where
   lastWorld : Journal
   last : Frame
   work : Nat
@@ -174,13 +175,13 @@ structure Exit (cfg : Config) (world : Journal) (frame : Frame) where
   debit : Nat
   path : Path cfg world frame lastWorld last work spare minimum debit
   halt : ∀ gas, instruction cfg lastWorld {last with gas} =
-    .ok (.done ⟨.success,[],lastWorld,gas,0⟩)
+    .ok (.done ⟨stop,data,lastWorld,gas,0⟩)
 
 namespace Exit
 
-def prepend {cfg w f j z work spare minimum debit}
-    (path : Path cfg w f j z work spare minimum debit) (tail : Exit cfg j z) :
-    Exit cfg w f where
+def prepend {cfg w f j z work spare minimum debit stop data}
+    (path : Path cfg w f j z work spare minimum debit) (tail : Exit cfg j z stop data) :
+    Exit cfg w f stop data where
   lastWorld := tail.lastWorld
   last := tail.last
   work := work+tail.work
@@ -190,13 +191,15 @@ def prepend {cfg w f j z work spare minimum debit}
   path := path.append tail.path
   halt := tail.halt
 
-def closed {cfg world frame} (exit : Exit cfg world frame) (gas : Nat) (word : gas < 2^256) :
+def closed {cfg world frame stop data} (exit : Exit cfg world frame stop data)
+    (gas : Nat) (word : gas < 2^256) :
     Closed cfg world frame gas :=
-  exit.path.close .success [] exit.halt gas word
+  exit.path.close stop data exit.halt gas word
 
-theorem work_closed {cfg world frame} (exit : Exit cfg world frame) (gas : Nat) (word : gas < 2^256) :
+theorem work_closed {cfg world frame stop data} (exit : Exit cfg world frame stop data)
+    (gas : Nat) (word : gas < 2^256) :
     (exit.closed gas word).work = 1+exit.work+exit.spare :=
-  exit.path.work_close .success [] exit.halt gas word
+  exit.path.work_close stop data exit.halt gas word
 
 /-- Compare successful-route schedules at every EVM-word balance.
 The exact exit agreement includes storage, logs and signed refunds. -/
