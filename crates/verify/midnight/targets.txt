@@ -1,0 +1,2 @@
+# Files run.sh verifies, relative to the spec tree.
+src/Midnight.sol
