@@ -126,7 +126,7 @@ open SolidCore.Refinement SolidCore.Refinement.Generic SolidCore.Solidity
     IO.println s!"SPEC_CONNECT deployed {{repr dep}}"
     for fs in ({bundle}).spec.specs do
       let r := (c.core.findFunctionBySelector? fs.selector).map fun f =>
-        (f.params.length, eraseFn (envOf c.core) {ns}.fuel f)
+        (f.params.length, {erase} (envOf c.core) {ns}.fuel f)
       match r with
       | none => IO.println s!"SPEC_CONNECT fn {{fs.name}} none"
       | some (n, none) => IO.println s!"SPEC_CONNECT fn {{fs.name}} {{n}} noerase"
@@ -1372,15 +1372,27 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
     S = "SolidCore.Refinement.Shapes"
     fs = sorted(fns, key=lambda f: f[0])
     if [f[0] for f in fs] != list(range(len(fs))) or not fs:
-        sys.exit("spec_connect: refused (unproved): --ctor-args states the whole spec, and a function spec is not connected")
+        sys.exit(
+            "spec_connect: refused (unproved): --ctor-args states the whole spec, and a function spec is not connected"
+        )
     if any(f[6][0] or f[6][1] for f in fs):
-        sys.exit("spec_connect: refused (unproved): --loops --ctor-args states no spec that reads mappings yet")
+        sys.exit(
+            "spec_connect: refused (unproved): --loops --ctor-args states no spec that reads mappings yet"
+        )
 
     def scope(f):
         _, _, fid, n, sel, _, _, _, ws = f
         if ws is not None:
-            return f"TreeLoop.loopScope {sel} {ws} (storageOf ws)", f"(TreeLoop.selectorOf_loopScope (sel := {sel}) (by decide))", sel
-        return f"SolidCore.Verify.VC.stageScope fn_{fid} (storageOf ws)", f"(TreeLoop.selectorOf_stageScope (fn := fn_{fid}) (by decide))", sel
+            return (
+                f"TreeLoop.loopScope {sel} {ws} (storageOf ws)",
+                f"(TreeLoop.selectorOf_loopScope (sel := {sel}) (by decide))",
+                sel,
+            )
+        return (
+            f"SolidCore.Verify.VC.stageScope fn_{fid} (storageOf ws)",
+            f"(TreeLoop.selectorOf_stageScope (fn := fn_{fid}) (by decide))",
+            sel,
+        )
 
     scs = [scope(f) for f in fs]
 
@@ -1396,7 +1408,11 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
         return f"({fid}_holds_args hc {S}.idStep ws hl ha hcl hret{' (fun _ _ _ => rfl)' if fixed else ''})"
 
     def term(j, k):
-        part = own(fs[j]) if k == j else f"(TreeLoop.holdsFn_of_sel_ne {scs[k][1]} (by decide))"
+        part = (
+            own(fs[j])
+            if k == j
+            else f"(TreeLoop.holdsFn_of_sel_ne {scs[k][1]} (by decide))"
+        )
         if k == len(scs) - 1:
             return part
         return f"(TreeLoop.HoldsFn.or (V₁ := {scs[k][0]}) (V₂ := fun call => {disj(k + 1)})\n        {part}\n        {term(j, k + 1)})"
@@ -1412,7 +1428,11 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
     wit = next((f for f in fs if f[8] is not None), fs[0])
     wj = fs.index(wit)
     _, _, wfid, wn, wsel, _, _, _, wws = wit
-    path = (lambda body: "".join(["Or.inr (" for _ in range(wj)]) + (f"Or.inl ({body})" if wj < len(fs) - 1 else f"({body})") + ")" * wj)
+    path = lambda body: (
+        "".join(["Or.inr (" for _ in range(wj)])
+        + (f"Or.inl ({body})" if wj < len(fs) - 1 else f"({body})")
+        + ")" * wj
+    )
     if wws is not None:
         vbody = (
             f"⟨{S}.zeros (storageOf ws), List.replicate {wn} 0, (by simp), "
@@ -1771,7 +1791,10 @@ def main():
         core_path = module_path(args.cwd, args.core_module)
         if core_path is not None:
             core_text = pathlib.Path(core_path).read_text()
-            if "\ndef ctorWidths : List Nat :=" in core_text and "\ntheorem deployed_of " in core_text:
+            if (
+                "\ndef ctorWidths : List Nat :=" in core_text
+                and "\ntheorem deployed_of " in core_text
+            ):
                 args.ctor_args = True
     whiles = while_specs(args.whiles)
     if whiles and not args.loops:
@@ -1782,7 +1805,9 @@ def main():
             "--any-caller, --tree-only or --while"
         )
     if args.loops and args.ctor_args and args.ctor_json is None:
-        sys.exit("spec_connect: refused: --loops --ctor-args needs --ctor-json (the constructor's erasure)")
+        sys.exit(
+            "spec_connect: refused: --loops --ctor-args needs --ctor-json (the constructor's erasure)"
+        )
     if args.ctor_json is not None and not (args.loops and args.ctor_args):
         sys.exit("spec_connect: refused: --ctor-json is for --loops --ctor-args")
     ctor = None
@@ -1793,7 +1818,9 @@ def main():
             and isinstance(ctor.get("widths"), list)
             and isinstance(ctor.get("tree"), str)
             and isinstance(ctor.get("writes"), str)
-            and ctor["tree"].lstrip("(").startswith("SolidCore.Refinement.Generic.Br.leaf")
+            and ctor["tree"]
+            .lstrip("(")
+            .startswith("SolidCore.Refinement.Generic.Br.leaf")
         ):
             sys.exit(
                 "spec_connect: refused: --ctor-json must be {widths, tree, writes} of a constructor whose "
@@ -1812,7 +1839,17 @@ def main():
         for name, (_, wns) in whiles.items()
     )
 
+    # Runtime loops of a closed trip count (the run imports Verify.Generic.UnrollSpec): the generic
+    # stage erases every function with its loops unrolled (Generic.eraseFnL, the Lowering module's
+    # Generic.checkL), and each spec is connected through that tree (holdsFn_of_tree_inL).
+    unroll = "Verify.Generic.UnrollSpec" in args.imports
+    if unroll and (args.loops or args.any_caller or whiles):
+        sys.exit(
+            "spec_connect: unrolled loops are connected for the fixed caller, without --loops or --while"
+        )
+    erase = "eraseFnL" if unroll else "eraseFn"
     probe = PROBE.format(
+        erase=erase,
         core=args.core_module,
         spec=args.spec_module,
         ns=args.namespace,
@@ -1823,9 +1860,8 @@ def main():
         )
         + ("import Verify.LoopSource.Proof.EraseLoop\n" if args.loops else "")
         + ("import Verify.LoopSource.Invariant.Final\n" if whiles else "")
-        + "".join(
-            f"import {m}\n" for m in dict.fromkeys(m for m, _ in whiles.values())
-        ),
+        + "".join(f"import {m}\n" for m in dict.fromkeys(m for m, _ in whiles.values()))
+        + ("import Verify.Generic.UnrollSpec\n" if unroll else ""),
     )
     with tempfile.NamedTemporaryFile(
         "w", suffix=".lean", dir=args.cwd, delete=False
@@ -2039,7 +2075,10 @@ def main():
     # not check, the module is written again without it and the proofs decide.
     cex = (
         search_cex(args, fns, deployed)
-        if args.ghost_fixed and not args.tree_only and source_def is None and not args.ctor_args
+        if args.ghost_fixed
+        and not args.tree_only
+        and source_def is None
+        and not args.ctor_args
         else {}
     )
     for attempt in [cex, {}] if cex else [{}]:
@@ -2291,7 +2330,7 @@ def main():
                 f"/-- How SolidCore dispatches and the stage erases `{name}`. -/",
                 f"def {fid}_erase? : Option (Nat × Option Tree) :=",
                 f"  match {ns}.contract? with",
-                f"  | .ok c => (c.core.findFunctionBySelector? {sel}).map fun f => (f.params.length, eraseFn (envOf c.core) {ns}.fuel f)",
+                f"  | .ok c => (c.core.findFunctionBySelector? {sel}).map fun f => (f.params.length, {erase} (envOf c.core) {ns}.fuel f)",
                 "  | .error _ => none",
                 "",
                 f"kernel_rfl {fid}_erase_eq {fid}_erase? (some ({n}, some {fid}_tree)) using {usings}",
@@ -2334,39 +2373,50 @@ def main():
                     "",
                 ]
             ) + (
-                ctor_args_block(fid, name, hyp, use, use_hyp, holds, hstep, args, ns, ctor is not None)
+                ctor_args_block(
+                    fid,
+                    name,
+                    hyp,
+                    use,
+                    use_hyp,
+                    holds,
+                    hstep,
+                    args,
+                    ns,
+                    ctor is not None,
+                )
                 if args.ctor_args
                 else [
-                f"/-- **`{name}`'s spec holds of SolidCore's checked contract in every world `W`** on the",
-                "stage's calls of it (the function calls out nowhere, so its tree is its run in any world). -/",
-                f"theorem {fid}_holds_in (W : SolidCore.Refinement.World){hyp} {{c : SolidCore.Solidity.TypeCheck.CheckedContract}}",
-                f"    (hc : {ns}.contract? = .ok c) (step : GhostStep){hstep_t} :",
-                f"    HoldsFn (solidCoreIn W {ns}.fuel) c (SolidCore.Verify.VC.stageScope fn_{fid} deployed) spec ctxOf step {fid}_spec := by",
-                "  obtain ⟨dd, hdd⟩ := deploy_ok hc",
-                f"  have hmap := {fid}_erase_eq",
-                f"  simp only [{fid}_erase?, hc, Option.map_eq_some_iff, Prod.mk.injEq] at hmap",
-                "  obtain ⟨f, hf, hlen, hT⟩ := hmap",
-                f"  exact {holds}_in W (fn := fn_{fid}) (ctx := ctx) hdd (by decide) hf (by simpa [fn_{fid}] using hlen) hT",
-                f"    (fun call h => by simp [ctxOf, ctx, h]){hstep} (by simpa [fn_{fid}] using {use})",
-                "",
-                # _holds_in is a published theorem of its own (every world W), so its axioms are
-                # guarded on their own, not only through _holds (review 189).
-                f"/-- info: '{args.module_name}.{fid}_holds_in' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
-                "#guard_msgs (whitespace := lax) in",
-                f"#print axioms {fid}_holds_in",
-                "",
-                f"/-- **`{name}`'s spec holds of SolidCore's checked contract** on the stage's calls of it: the",
-                "closed world's case of `_holds_in`. -/",
-                f"theorem {fid}_holds{hyp} {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : {ns}.contract? = .ok c)",
-                f"    (step : GhostStep){hstep_t} :",
-                f"    HoldsFn (solidCore {ns}.fuel) c (SolidCore.Verify.VC.stageScope fn_{fid} deployed) spec ctxOf step {fid}_spec := by",
-                "  dsimp only [solidCore]; rw [← Source.runIn_closed]",
-                f"  exact {fid}_holds_in World.closed{use_hyp} hc step{hstep}",
-                "",
-                f"/-- info: '{args.module_name}.{fid}_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
-                "#guard_msgs (whitespace := lax) in",
-                f"#print axioms {fid}_holds",
-                "",
+                    f"/-- **`{name}`'s spec holds of SolidCore's checked contract in every world `W`** on the",
+                    "stage's calls of it (the function calls out nowhere, so its tree is its run in any world). -/",
+                    f"theorem {fid}_holds_in (W : SolidCore.Refinement.World){hyp} {{c : SolidCore.Solidity.TypeCheck.CheckedContract}}",
+                    f"    (hc : {ns}.contract? = .ok c) (step : GhostStep){hstep_t} :",
+                    f"    HoldsFn (solidCoreIn W {ns}.fuel) c (SolidCore.Verify.VC.stageScope fn_{fid} deployed) spec ctxOf step {fid}_spec := by",
+                    "  obtain ⟨dd, hdd⟩ := deploy_ok hc",
+                    f"  have hmap := {fid}_erase_eq",
+                    f"  simp only [{fid}_erase?, hc, Option.map_eq_some_iff, Prod.mk.injEq] at hmap",
+                    "  obtain ⟨f, hf, hlen, hT⟩ := hmap",
+                    f"  exact {holds}_in{'L' if unroll else ''} W (fn := fn_{fid}) (ctx := ctx) hdd (by decide) hf (by simpa [fn_{fid}] using hlen) hT",
+                    f"    (fun call h => by simp [ctxOf, ctx, h]){hstep} (by simpa [fn_{fid}] using {use})",
+                    "",
+                    # _holds_in is a published theorem of its own (every world W), so its axioms are
+                    # guarded on their own, not only through _holds (review 189).
+                    f"/-- info: '{args.module_name}.{fid}_holds_in' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
+                    "#guard_msgs (whitespace := lax) in",
+                    f"#print axioms {fid}_holds_in",
+                    "",
+                    f"/-- **`{name}`'s spec holds of SolidCore's checked contract** on the stage's calls of it: the",
+                    "closed world's case of `_holds_in`. -/",
+                    f"theorem {fid}_holds{hyp} {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : {ns}.contract? = .ok c)",
+                    f"    (step : GhostStep){hstep_t} :",
+                    f"    HoldsFn (solidCore {ns}.fuel) c (SolidCore.Verify.VC.stageScope fn_{fid} deployed) spec ctxOf step {fid}_spec := by",
+                    "  dsimp only [solidCore]; rw [← Source.runIn_closed]",
+                    f"  exact {fid}_holds_in World.closed{use_hyp} hc step{hstep}",
+                    "",
+                    f"/-- info: '{args.module_name}.{fid}_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
+                    "#guard_msgs (whitespace := lax) in",
+                    f"#print axioms {fid}_holds",
+                    "",
                 ]
             )
             if args.any_caller:
@@ -2378,7 +2428,9 @@ def main():
                     )
                 ]
         if ctor is not None:
-            out += aggregate_block(fns, ns, args.module_name, bundle_ref, args.ghost_fixed)
+            out += aggregate_block(
+                fns, ns, args.module_name, bundle_ref, args.ghost_fixed
+            )
         out += [f"end {args.module_name}", ""]
         args.out.write_text("\n".join(out).replace("`", chr(96)))
         if attempt:
@@ -2404,7 +2456,9 @@ def main():
                 f"{args.module_name}.{fid}_{'tree' if args.tree_only else 'loop_spec'}"
             )
             continue
-        print(f"{args.module_name}.{fid}_{'tree' if args.tree_only else 'holds_args' if args.ctor_args else 'holds'}")
+        print(
+            f"{args.module_name}.{fid}_{'tree' if args.tree_only else 'holds_args' if args.ctor_args else 'holds'}"
+        )
         if args.any_caller:
             print(
                 f"{args.module_name}.{fid}_{'tree_from' if args.tree_only else 'holds_from'}"

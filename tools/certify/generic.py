@@ -4645,6 +4645,11 @@ def shape_json(
         if ctor is not None:
             # spec_connect.py --ctor-args (also read off the Lowering module's ctorWidths).
             shape["generic"]["spec_connect"]["ctor_args"] = True
+        if getattr(fns, "unrolled", ()):
+            # Unrolled loops: spec_connect.py connects each spec through the unrolled tree
+            # (Generic.eraseFnL, Verify/Generic/UnrollSpec.lean), which this import selects.
+            shape["generic"]["spec_connect"]["imports"] = ["Verify.Generic.UnrollSpec"]
+            shape["spec_modules"].append("Verify.Generic.UnrollSpec")
         shape["excluded"].append(
             "spec: solar-verify's export of the source's NatSpec, with its succeeds-if conditions; events are covered by equivalence"
         )
