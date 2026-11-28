@@ -114,7 +114,7 @@ class Generated(unittest.TestCase):
         self.assertIn(
             "(SolarTV.Milestone.X.n_mir_to_evmir SolidCore.Refinement.Shapes.oracle)", j
         )
-        self.assertIn("kernel_rfl sig_eq sigV (some ([256], true))", j)
+        self.assertIn(f"kernel_rfl sig_eq sigV (some ([{2 ** 256 - 1}], true))", j)
         self.assertIn("rintro call ⟨σ, a0, h0, -, rfl⟩", j)
         self.assertIn(loop_final.JOIN_LEMMA, j)
         for bad in ("sorry", "native_decide", "axiom "):

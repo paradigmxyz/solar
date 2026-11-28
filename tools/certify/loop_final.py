@@ -427,7 +427,8 @@ def join_module(
     else:
         binder, kt, kapp = "", str(facts["M"]), ""
         fit = "(by decide)"
-    ws = "[" + ", ".join(["256"] * nargs) + "]"
+    # Generic.widthsOf lists each parameter's bound (its largest clean word): 2 ^ 256 - 1 for a uint256.
+    ws = "[" + ", ".join([str(2 ** 256 - 1)] * nargs) + "]"
     return f"""import {JOIN_MODULE}
 {route_import}import {name}.Loops.{fname}.Obl
 import {m['resources']}
@@ -497,7 +498,8 @@ def spec_join_module(
     else:
         binder, kt, kapp = "", str(facts["M"]), ""
         fit = "(by decide)"
-    ws = "[" + ", ".join(["256"] * nargs) + "]"
+    # Generic.widthsOf lists each parameter's bound (its largest clean word): 2 ^ 256 - 1 for a uint256.
+    ws = "[" + ", ".join([str(2 ** 256 - 1)] * nargs) + "]"
     B, allowed, post = spec_terms(name, contract)
     inferred = route == "erasure-inferred"
     if inferred:
