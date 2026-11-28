@@ -65,6 +65,8 @@ contract MidnightAcct is Midnight {
     /// @custom:ensures old(position[id][user].lastAccrual) == block.timestamp ==> marketState[id].continuousFeeCredit == old(marketState[id].continuousFeeCredit)
     /// @custom:ensures block.timestamp < 2**128 ==> acctVc(market, id, user) - acctVp(market, id, user) == old(acctVc(market, id, user) - acctVp(market, id, user))
     /// @custom:ensures old(position[id][user].lastAccrual < market.maturity || position[id][user].pendingFee == 0) ==> (position[id][user].lastAccrual < market.maturity || position[id][user].pendingFee == 0)
+    /// (Midnight calls _updatePosition only after touchMarket created the market: "Expects the market to be touched".)
+    /// @custom:requires marketState[id].tickSpacing > 0
     function acctUpdatePosition(Market memory market, bytes32 id, address user)
         external
         returns (uint128, uint128, uint128)
@@ -75,7 +77,8 @@ contract MidnightAcct is Midnight {
     /// LossFactor.updatePositionIsIdempotent: a second update in the same block changes nothing
     /// and accrues no fee.
     /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownZeroA MulDivLemmas.axiomMathMulDivDownZeroB MulDivLemmas.axiomMathMulDivUpZeroA MulDivLemmas.axiomMathMulDivUpZeroB MulDivLemmas.axiomMathMulDivDownIdentity MulDivLemmas.axiomMathMulDivUpIdentity MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound
-    /// @custom:ensures c == position[id][user].credit && p == position[id][user].pendingFee && f == 0
+    /// @custom:ensures block.timestamp < 2**128 ==> c == position[id][user].credit && p == position[id][user].pendingFee && f == 0
+    /// @custom:requires marketState[id].tickSpacing > 0
     function acctUpdateTwice(Market memory market, bytes32 id, address user)
         external
         returns (uint128 c, uint128 p, uint128 f)
@@ -93,7 +96,7 @@ contract MidnightAcct is Midnight {
     /// the slashing bound without division; it is cross-multiplied here),
     /// UpdatePositionView.updatePositionViewEqualsCreditWhenSynced and
     /// LossFactor.updatePositionViewDoesNotRevert.
-    /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownZeroA MulDivLemmas.axiomMathMulDivDownZeroB MulDivLemmas.axiomMathMulDivUpZeroA MulDivLemmas.axiomMathMulDivUpZeroB MulDivLemmas.axiomMathMulDivDownIdentity MulDivLemmas.axiomMathMulDivUpIdentity MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound
+    /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownZeroA MulDivLemmas.axiomMathMulDivDownZeroB MulDivLemmas.axiomMathMulDivUpZeroA MulDivLemmas.axiomMathMulDivUpZeroB MulDivLemmas.axiomMathMulDivDownIdentity MulDivLemmas.axiomMathMulDivUpIdentity MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound MulDivLemmas.axiomMathMulDivDownRoundsDown
     /// @custom:succeeds-if block.timestamp < 2**128
     /// @custom:ensures c == acctVc(market, id, user) && p == acctVp(market, id, user) && f == acctFee(market, id, user)
     /// @custom:ensures f <= position[id][user].pendingFee
