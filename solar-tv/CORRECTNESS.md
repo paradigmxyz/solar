@@ -6262,6 +6262,42 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
   --output target/tv-symbolic-memory-loop
 ```
 
+### Symbolic storage backedge
+
+`check_symbolic_storage_loop.py` checks the emitted Cancun `StorageLoop`
+and first lowered MIR. The counter shares the same induction as the
+memory loop. The storage relation carries the current and original
+journals through each SLOAD and SSTORE. Lean checks the cold or warm
+price, the write's signed refund, and the separate 2,301-gas SSTORE
+admission threshold. Every paid backedge passes the updated journal
+to the next iteration. The final SLOAD reads that journal and emits one
+word through memory and RETURN.
+
+The lowered MIR theorem carries the same storage, access warmth and
+other journal fields with its original refund held fixed. The backend
+theorem assigns the metered EVM refund to the successful MIR observation.
+It quantifies over calldata, call value, initial journal and execution gas
+for a non-static root with sufficient interpreter work. It checks the
+nonpayable revert and restores the original journal when gas is short,
+including when earlier iterations already wrote storage.
+
+Pinned Rust matched five direct MIR executions and 15 runtime runs.
+They include cold and warm accesses, slot creation, clearing, a dirty
+slot and a warm no-op. The no-op charges 416 gas and requires 2,459.
+On the dirty-slot run, the independent PC probe observes the first
+SSTORE completing at the same budget that later exhausts and restores
+the starting slot. Changing the SSTORE operand from slot 7 to 8 is
+rejected by the invariant and preserves the old slot 7 value in Rust.
+Capture reproduces the ABI and both bytecode artifacts.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_symbolic_storage_loop.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-symbolic-storage-loop
+```
+
 ## Remaining obligations
 
 The empty-runtime branch of `lower-dispatch` now has a kernel-checked proof.

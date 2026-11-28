@@ -110,7 +110,7 @@ class Route:
     end: Exit | Branch | Frame
 
 
-def trace(image, catalog, start, visited=frozenset(), *, cuts=frozenset()):
+def trace(image, catalog, start, visited=frozenset(), *, cuts=frozenset(), slot=None):
     steps = []
     at = start
     while True:
@@ -162,12 +162,12 @@ def trace(image, catalog, start, visited=frozenset(), *, cuts=frozenset()):
                 left = (
                     Route([], zero)
                     if zero.pc in cuts
-                    else trace(image, catalog, zero, visited, cuts=cuts)
+                    else trace(image, catalog, zero, visited, cuts=cuts, slot=slot)
                 )
                 right = (
                     Route([], nonzero)
                     if nonzero.pc in cuts
-                    else trace(image, catalog, nonzero, visited, cuts=cuts)
+                    else trace(image, catalog, nonzero, visited, cuts=cuts, slot=slot)
                 )
                 left.steps.insert(0, Step(at, zero, opcode, cost, schema, condition))
                 right.steps.insert(
@@ -185,6 +185,14 @@ def trace(image, catalog, start, visited=frozenset(), *, cuts=frozenset()):
             else:
                 cost += 3 if stored is None else 0
                 stored = stack.pop(0)
+        elif opcode in (0x54, 0x55) and slot is not None:
+            entry_proof.require(
+                constant(stack.pop(0)) == slot, "different storage slot"
+            )
+            if opcode == 0x54:
+                stack.insert(0, "seen")
+            else:
+                stack.pop(0)
         elif opcode in (0xF3, 0xFD):
             offset, size = map(constant, stack[:2])
             if offset != 0 or size not in (0, 32) or size == 32 and stored is None:

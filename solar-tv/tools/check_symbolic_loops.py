@@ -189,6 +189,25 @@ theorem runtime (env : World.Environment) (journal : Journal) (fuel gas : Nat) :
     return source + mir_proof()
 
 
+def mir_simplifier(extra):
+    return f"""macro "simp_loop" : tactic =>
+  `(tactic| simp [mirCfg, mirHead, mirFrame, scalar, count, nextIndex,
+    ↓MIR.State.reduceShapedRun, ↓MIR.State.reduceFunction,
+    ↓MIR.State.reduceFits, ↓MIR.State.reduceOpcode,
+    MIR.State.transition, MIR.State.enter, MIR.State.ValueType.same, MIR.State.ValueType.width,
+    List.mapM, List.mapM.loop, List.foldl, List.filter_cons, List.getElem?_cons, List.find?_cons,
+    MIR.State.instruction, MIR.State.operation, MIR.State.memoryOperation,
+    MIR.State.assign, MIR.State.assignValue, MIR.State.required,
+    MIR.State.value, MIR.State.effect, MIR.State.read, MIR.State.readValue, MIR.State.advance,
+    MIR.State.branch, MIR.State.put, MIR.State.Scalar.ofWord, MIR.State.Scalar.word,
+    MIR.State.wordBits, MIR.State.widenBits, MIR.State.Value.word,
+    MIR.State.next, MIR.State.stop, MIR.State.finish, MIR.compare, Evm.add, BitVec.add_comm,
+    Except.bind, Bind.bind, Pure.pure, Except.pure, Nat.succ_sub_one, -Nat.succ_eq_add_one,
+    expandWord, loadWord, wordBytes_length, readWordBytes, {extra},
+    storeWord (wordBytes _) _ (wordBytes_length _), *])
+"""
+
+
 def mir_proof():
     return f"""
 def mirFrame (journal : Journal) : MIR.State.Frame :=
@@ -207,21 +226,7 @@ def mirHead (env : World.Environment) (journal : Journal) (index acc : Word)
       memory := wordBytes acc
       locals := (8,scalar index) :: (stale ++ [(3,scalar (delta env)),(1,scalar (count env))]) }}⟩
 
-macro "simp_loop" : tactic =>
-  `(tactic| simp [mirCfg, mirHead, mirFrame, scalar, count, delta, nextIndex, nextAcc,
-    ↓MIR.State.reduceShapedRun, ↓MIR.State.reduceFunction,
-    ↓MIR.State.reduceFits, ↓MIR.State.reduceOpcode,
-    MIR.State.transition, MIR.State.enter, MIR.State.ValueType.same, MIR.State.ValueType.width,
-    List.mapM, List.mapM.loop, List.foldl, List.filter_cons, List.getElem?_cons, List.find?_cons,
-    MIR.State.instruction, MIR.State.operation, MIR.State.memoryOperation,
-    MIR.State.assign, MIR.State.assignValue, MIR.State.required,
-    MIR.State.value, MIR.State.effect, MIR.State.read, MIR.State.readValue, MIR.State.advance,
-    MIR.State.branch, MIR.State.put, MIR.State.Scalar.ofWord, MIR.State.Scalar.word,
-    MIR.State.wordBits, MIR.State.widenBits, MIR.State.Value.word,
-    MIR.State.next, MIR.State.stop, MIR.State.finish, MIR.compare, Evm.add, BitVec.add_comm,
-    Except.bind, Bind.bind, Pure.pure, Except.pure, Nat.succ_sub_one, -Nat.succ_eq_add_one,
-    expandWord, loadWord, wordBytes_length, readWordBytes,
-    storeWord (wordBytes _) _ (wordBytes_length _), *])
+{mir_simplifier("delta, nextAcc")}
 
 theorem mirBody (env : World.Environment) (journal : Journal) (index acc : Word)
     (previous : Option Word) (fuel : Nat) (active : index.toNat < (count env).toNat) :
