@@ -971,3 +971,33 @@ fn storageptr() {
 fn infer_newton() {
     check("tests/cases/infer_newton.sol");
 }
+
+#[test]
+fn memalias_writes() {
+    check("tests/cases/memalias_writes.sol")
+}
+
+#[test]
+fn clz() {
+    check("tests/cases/clz.sol")
+}
+
+#[test]
+fn widen() {
+    check("tests/cases/widen.sol")
+}
+
+#[test]
+fn arraylit() {
+    check("tests/cases/arraylit.sol")
+}
+
+#[test]
+fn recursion() {
+    check("tests/cases/recursion.sol")
+}
+
+#[test]
+fn reveal_range() {
+    check("tests/cases/reveal_range.sol")
+}
