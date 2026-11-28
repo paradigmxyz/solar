@@ -488,13 +488,29 @@ def _reaches(succ, start, targets):
     return False
 
 
+def _reverts_only(blocks, succ, start):
+    """Whether every run from START ends in a revert: every block it reaches that has no successor
+    ends with `.revert` or `.invalid` (a checked operation's panic, a failed require)."""
+    seen, work = set(), [start]
+    while work:
+        n = work.pop()
+        if n in seen:
+            continue
+        seen.add(n)
+        nxt = [s for s in succ.get(n, []) if s in blocks]
+        if not nxt and not blocks[n][2].lstrip().startswith((".revert", ".invalid")):
+            return False
+        work += nxt
+    return True
+
+
 def loop_visits(func):
     """The most loop-header visits one run of FUNC makes, from its entry with unknown parameters:
     a walk that evaluates the words its branches read, follows both ways of a branch it cannot
     decide outside every cycle, and inside a cycle only when at most one way can come back to a
-    cycle (the others leave every loop for good: a checked operation's panic, a require's revert),
-    so each iteration still runs as the words the code fixes say; any other branch inside a cycle
-    it cannot decide is refused."""
+    cycle and every other way ends in a revert (a checked operation's panic, a failed require), so
+    each iteration that goes on runs as the words the code fixes say; any other branch inside a
+    cycle it cannot decide is refused."""
     blocks = func["blocks"]
     if not blocks:
         return 0
@@ -545,7 +561,10 @@ def loop_visits(func):
                 if c is not None:
                     pred, b = b, int(m[2]) if c != 0 else int(m[3])
                     continue
-            if b in cyclic and sum(_reaches(succ, s, cyclic) for s in nxt) > 1:
+            if b in cyclic and not (
+                sum(_reaches(succ, s, cyclic) for s in nxt) <= 1
+                and all(_reaches(succ, s, cyclic) or _reverts_only(blocks, succ, s) for s in nxt)
+            ):
                 raise cutpoints.Unsupported(
                     f"@{func['name']}: bb{b} branches on a word the code does not fix, inside a loop"
                 )
