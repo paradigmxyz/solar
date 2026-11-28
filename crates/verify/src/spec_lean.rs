@@ -804,20 +804,6 @@ impl<'p, 'a> Cx<'p, 'a> {
                 // solar-verify right-pads the narrower of two `bytesN` operands of a comparison
                 // to the wider width (`Vc::widen_pair`); the spec language compares their values
                 // as they are, each its own width.
-                if matches!(op.kind, Eq | Ne | Lt | Le | Gt | Ge)
-                    && let Ok(Some(BitOperand::Typed(Ty::Bytes(a)))) = self.bit_operand(l)
-                    && let Ok(Some(BitOperand::Typed(Ty::Bytes(b)))) = self.bit_operand(r)
-                    && a != b
-                {
-                    return Err((
-                        sp,
-                        format!(
-                            "comparison of `bytes{}` with `bytes{}`: solar-verify right-pads the narrower one, which the spec language does not",
-                            a / 8,
-                            b / 8
-                        ),
-                    ));
-                }
                 // An operand of a positive `&&` holds positively; a side of a positive `==` may be
                 // a keccak256 term.
                 let pass = match op.kind {
@@ -826,9 +812,45 @@ impl<'p, 'a> Cx<'p, 'a> {
                     _ => (false, false),
                 };
                 (self.hash_pos, self.hash_side) = pass;
-                let a = self.term(l)?;
+                let va = self.expr(l)?;
+                let pa = Self::place_ty(&va);
+                let a = self.value(va, l.span)?;
                 (self.hash_pos, self.hash_side) = pass;
-                let b = self.term(r)?;
+                let vb = self.expr(r)?;
+                let pb = Self::place_ty(&vb);
+                let b = self.value(vb, r.span)?;
+                // An operand whose type the export cannot tell may be a `bytesN` of another
+                // width: refused unless the other operand is no `bytesN`.
+                if matches!(op.kind, Eq | Ne | Lt | Le | Gt | Ge) {
+                    let ta = self.cmp_ty(l).or(pa.map(BitOperand::Typed));
+                    let tb = self.cmp_ty(r).or(pb.map(BitOperand::Typed));
+                    let bytes = |t: &Option<BitOperand>| match t {
+                        Some(BitOperand::Typed(Ty::Bytes(w))) => Some(Some(*w)),
+                        Some(_) => None,
+                        None => Some(None),
+                    };
+                    let why = match (bytes(&ta), bytes(&tb)) {
+                        (Some(Some(a)), Some(Some(b))) if a != b => {
+                            Some(format!("comparison of `bytes{}` with `bytes{}`", a / 8, b / 8))
+                        }
+                        (Some(Some(w)), Some(None)) | (Some(None), Some(Some(w))) => Some(format!(
+                            "comparison of `bytes{}` with a value whose type the export cannot tell",
+                            w / 8
+                        )),
+                        (Some(None), Some(None)) => Some(
+                            "comparison of two values whose types the export cannot tell".into(),
+                        ),
+                        _ => None,
+                    };
+                    if let Some(why) = why {
+                        return Err((
+                            sp,
+                            format!(
+                                "{why}: solar-verify right-pads the narrower of two `bytesN` operands, which the spec language does not"
+                            ),
+                        ));
+                    }
+                }
                 let t = bin(name, &a, &b);
                 if matches!(op.kind, BitAnd | BitOr | BitXor) {
                     return Ok(Val::Term(self.signed_bits(l, r, t, sp)?));
@@ -1263,6 +1285,61 @@ impl<'p, 'a> Cx<'p, 'a> {
             }
             _ => x,
         })
+    }
+
+    /// The declared type of a comparison operand, as solar-verify reads it to right-pad the
+    /// narrower of two `bytesN` (`Vc::widen_pair`): a ternary's when both branches have one
+    /// (`Vc::eval`'s spec ternary keeps it), `old(x)`'s that of `x`, a hash's `uint256`
+    /// (`Vc::keccak_solidity`), a length's `uint256`, a state variable's also inside a spec
+    /// function's body (a constant there is a literal), else `bit_operand`'s (an untyped literal
+    /// or arithmetic is never widened). None when the export cannot tell.
+    fn cmp_ty(&mut self, e: &'a Expr<'a>) -> Option<BitOperand> {
+        let e = e.peel_parens();
+        match &e.kind {
+            ExprKind::Ternary(_, a, b) => {
+                return match (self.cmp_ty(a), self.cmp_ty(b)) {
+                    (Some(BitOperand::Typed(x)), Some(BitOperand::Typed(y))) if x == y => {
+                        Some(BitOperand::Typed(x))
+                    }
+                    (Some(BitOperand::Untyped { .. }), Some(BitOperand::Untyped { .. })) => {
+                        Some(BitOperand::Untyped { neg: false })
+                    }
+                    _ => None,
+                };
+            }
+            ExprKind::Call(c, args) if let ExprKind::Ident(f) = &c.peel_parens().kind => {
+                let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+                match (f.as_str(), &argv[..]) {
+                    ("keccak256", _) => return Some(BitOperand::Typed(Ty::Uint(256))),
+                    ("old", [x]) => return self.cmp_ty(x),
+                    _ => {}
+                }
+            }
+            ExprKind::Member(_, m) if m.as_str() == "length" => {
+                return Some(BitOperand::Typed(Ty::Uint(256)));
+            }
+            ExprKind::Ident(i)
+                if self.in_fn
+                    && !self.bound.iter().any(|b| b == i.as_str())
+                    && !self.lets.iter().any(|(m, ..)| m == i.as_str()) =>
+            {
+                return self
+                    .state_var(i.as_str(), e.span)
+                    .ok()
+                    .flatten()
+                    .map(|sv| BitOperand::Typed(sv.ty.clone()));
+            }
+            _ => {}
+        }
+        self.bit_operand(e).ok().flatten()
+    }
+
+    /// The type of a place or ghost value, which `value` reads.
+    fn place_ty(v: &Val) -> Option<Ty> {
+        match v {
+            Val::Place { ty, .. } | Val::Ghost { ty, .. } => Some(ty.clone()),
+            Val::Term(_) => None,
+        }
     }
 
     /// What solar-verify's spec evaluation knows of an operand of a bit operator: its declared
@@ -2891,10 +2968,13 @@ fn struct_inv<'p, 'a>(
         };
         fld.push((n.clone(), cx.value(v, sp)?));
     }
-    // Bind the field names as variables, then replace each by the field's stored value.
+    // Bind the field names as variables of the fields' types, then replace each by the field's
+    // stored value.
     cx.bound.extend(fld.iter().map(|f| f.0.clone()));
+    cx.bound_tys.extend(tys.iter().cloned());
     let r = cx.term(s.expr);
     cx.bound.truncate(cx.bound.len() - fld.len());
+    cx.bound_tys.truncate(cx.bound_tys.len() - fld.len());
     let mut t = r?;
     for (n, v) in &fld {
         t = t.replace(&format!(".var {n:?}"), &paren(v));
