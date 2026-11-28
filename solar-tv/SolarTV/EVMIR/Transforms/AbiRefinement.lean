@@ -127,6 +127,51 @@ private def borrower (image : Image) (world : Journal) (frame : Frame)
     else none
   | _ => none
 
+private structure RevertingSite (image : Image) (world : Journal) (frame : Frame) where
+  request : Request
+  resumed : Frame
+  sameCode : resumed.code = frame.code
+  original : SlotCarry.replace frame 0 request.gas = frame
+  segment : ∀ sample gas, gas ≤ sample.toNat →
+    Segment image.cfg world (SlotCarry.replace frame 0 sample) (entered request world)
+      resumed gas 4 (charge image.cfg request world+4)
+
+private def revertingBorrower (image : Image) (world : Journal) (frame : Frame)
+    (boundImage : frame.code = image.code.bytes) (caller : Address) :
+    Option (RevertingSite image world frame) :=
+  match stack : frame.stack with
+  | requestGas :: target :: value :: off :: len :: out :: size :: tail =>
+    let request : Request := ⟨requestGas,target,off,len⟩
+    if checked : value = 0 ∧ out = 0 ∧ size = 0 ∧ target.setWidth 160 = caller ∧
+        available image.cfg 0xf1 = ⟨true,2600,0,7,1⟩ ∧
+        available image.cfg 0x5f = ⟨true,2,0,0,1⟩ ∧
+        available image.cfg 0xfd = ⟨true,0,0,2,0⟩ ∧ available image.cfg 0x15 = ⟨true,3,0,1,1⟩ ∧
+        image.code.get? frame.pc = some 0xf1 ∧ image.code.get? (frame.pc+1) = some 0x15 ∧
+        tail.length ≤ 1017 ∧ frame.environment.depth < 1024 ∧
+        (expand frame.memory off.toNat len.toNat).toOption = some frame.memory ∧
+        (expand frame.memory 0 0).toOption = some frame.memory ∧
+        (destination request world).bytes = CallRefinement.emptyRevertCode ∧
+        precompile image.cfg.fork (target.setWidth 160) = false then
+      have ⟨value,out,size,_target,schema,zero,revertOp,test,opcode,nextOp,room,depth,
+        input,output,child,ordinary⟩ := checked
+      have shape : frame.stack = request.gas :: (request.args ++ tail) := by
+        simpa [request, Request.args, value, out, size] using stack
+      some {
+        request
+        resumed := {frame with pc := frame.pc+1, stack := 0 :: tail, returnData := []}
+        sameCode := rfl
+        original := by cases frame; simp_all [SlotCarry.replace, request]
+        segment := fun sample gas covers => by
+          have carried : (SlotCarry.replace frame 0 sample).stack = sample :: (request.args ++ tail) := by
+            simp only [SlotCarry.replace, shape, List.set_cons_zero]
+          exact Segment.revertingBorrower image.cfg world (SlotCarry.replace frame 0 sample)
+            {request with gas := sample} tail gas covers image.cancun image.known schema zero revertOp
+            test (fetched boundImage opcode) (fetched boundImage nextOp) carried room depth
+            (expanded input) (expanded output) child ordinary
+      }
+    else none
+  | _ => none
+
 inductive Event where
   | recover | store | token (asset : Address) | sample | borrower (caller : Address)
 
@@ -199,6 +244,11 @@ def follow (image : Image) (probe scanFuel : Nat) (world : Journal) (frame : Fra
                 follow image probe scanFuel current sampled liveImage (balance-2) (by omega) more
           else none
         | .borrower caller :: more => do
+          if let some site := revertingBorrower image current live liveImage caller then
+            if covers : balance ≤ site.request.gas.toNat then
+              return ← Closed.resume (site.original ▸ site.segment site.request.gas balance covers) fun _ =>
+                follow image probe scanFuel (entered site.request current) site.resumed
+                  (site.sameCode.trans liveImage) (balance-(charge image.cfg site.request current+4)) (by omega) more
           let site ← borrower image current live liveImage caller
           Closed.resume (site.original ▸ site.segment site.request.gas balance balanceWord) fun _ =>
             follow image probe scanFuel (entered site.request current) site.resumed
@@ -366,6 +416,25 @@ private def fundedExit (stop : Stop) (image : Image) (probe scanFuel : Nat) (wor
               (fetched liveImage checked.1) checked.2.1 checked.2.2 then
             return reverting.symm ▸ found
         if top : route.lastSlot = 0 then
+          if let some site := revertingBorrower image route.journal route.last callImage caller then
+            let ⟨data,tail⟩ ← fundedExit stop image probe scanFuel (entered site.request route.journal)
+              site.resumed (site.sameCode.trans callImage) more
+            let debit := 2 + (route.debit + (charge image.cfg site.request route.journal+4))
+            return ⟨data,tail.prepend (SuccessBudget.Path.exactDebit
+              (work := (4+route.work)+1) (debit := debit) fun gas word => by
+              let sample := BitVec.ofNat 256 (gas-2)
+              have carriesGas : gas-2-route.debit ≤ sample.toNat := by
+                simp [sample, Nat.mod_eq_of_lt (by omega : gas-2 < 2^256)]
+              have carried := route.checked sample
+              rw [top] at carried
+              let head := Segment.sample image.cfg current live gas probe
+                (fetched liveImage checked.1) checked.2.1 checked.2.2
+              have continued := (Segment.metered (gas := gas-2) carried).append
+                (site.segment sample (gas-2-route.debit) carriesGas)
+              have sampledFrame : SlotCarry.replace sampled 0 sample =
+                  {MessageBoundary.afterGas {live with gas} with gas := probe} := by
+                simp [sampled, SlotCarry.replace, sample, MessageBoundary.afterGas]
+              exact head.append (sampledFrame ▸ continued))⟩
           let site ← borrower image route.journal route.last callImage caller
           let ⟨data,tail⟩ ← fundedExit stop image probe scanFuel (entered site.request route.journal)
             site.resumed (site.sameCode.trans callImage) more

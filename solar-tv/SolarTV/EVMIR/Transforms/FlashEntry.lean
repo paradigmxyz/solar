@@ -73,6 +73,109 @@ theorem borrower (cfg : Config) (world : Journal) (frame : Frame)
   exact ⟨fun enough fuel => paid.run fuel gas enough word,
     fun short fuel => ⟨_,unpaid (fuel+1) gas short,rfl,rfl,rfl⟩⟩
 
+/-- The retained GAS word covers the remaining caller balance. A funded
+empty-reverting child uses four gas and the caller resumes with a zero
+success flag. An underfunded child leaves the caller unable to pay ISZERO. -/
+theorem revertingBorrower (cfg : Config) (world : Journal) (frame : Frame)
+    (request : Request) (tail : Stack) (gas : Nat)
+    (requested : gas ≤ request.gas.toNat) (fork : cfg.fork = .cancun)
+    (known : cfg.unknownCode = none) (callSchema : available cfg 0xf1 = ⟨true,2600,0,7,1⟩)
+    (zero : available cfg 0x5f = ⟨true,2,0,0,1⟩)
+    (revertOp : available cfg 0xfd = ⟨true,0,0,2,0⟩)
+    (test : available cfg 0x15 = ⟨true,3,0,1,1⟩)
+    (opcode : frame.code[frame.pc]? = some 0xf1) (nextOp : frame.code[frame.pc+1]? = some 0x15)
+    (shape : frame.stack = request.gas :: (request.args ++ tail))
+    (room : tail.length ≤ 1017) (depth : frame.environment.depth < 1024)
+    (input : expand frame.memory request.offset.toNat request.length.toNat = .ok frame.memory)
+    (output : expand frame.memory 0 0 = .ok frame.memory)
+    (code : (destination request world).bytes = CallRefinement.emptyRevertCode)
+    (ordinary : precompile cfg.fork (request.destination.setWidth 160) = false) :
+    Segment cfg world frame (entered request world)
+      {frame with pc := frame.pc+1, stack := 0 :: tail, returnData := []}
+      gas 4 (charge cfg request world+4) := by
+  let fee := charge cfg request world
+  let message := request.message frame.memory
+  let target := destination request world
+  let checkpoint := entered request world
+  let parent := {frame with pc := frame.pc+1, stack := tail, gas := gas-fee}
+  let signal := Step.call message 0 0 request.gas.toNat target checkpoint parent
+  let resumed := {frame with pc := frame.pc+1, stack := 0 :: tail, returnData := []}
+  have actual : instruction cfg world {frame with gas} =
+      if gas < fee then stepExhausted world else .ok signal := by
+    have step := prepare cfg {frame with gas} world request tail frame.code.length
+      (pushValue frame.code frame.pc) (validJump frame.code) fork known callSchema
+      (List.getElem?_eq_some_iff.mp opcode).1 shape room input output
+    change instructionWithImage cfg world {frame with gas} frame.code.length
+      (frame.code[frame.pc]?.getD 0) (pushValue frame.code frame.pc) (validJump frame.code) = _
+    rw [opcode]
+    exact step
+  have admitted : (decide (parent.environment.depth ≥ 1024) ||
+      ((message.kind == .call || message.kind == .callcode) &&
+       (account checkpoint parent.environment.address).balance.ult message.value)) = false := by
+    simp [parent, message, Request.message, Nat.not_le_of_gt depth, BitVec.ult]
+  have codeEq : target = ⟨request.destination.setWidth 160,CallRefinement.emptyRevertCode,false⟩ := by
+    exact congrArg (fun bytes => (⟨request.destination.setWidth 160,bytes,false⟩ : ExecutionCode)) code
+  have warm : warmAddress checkpoint message.destination = checkpoint :=
+    MIR.CallDebit.warmTwice world _
+  have empty : writeBytes frame.memory 0 [] = frame.memory :=
+    writeBytes_existing _ _ _ (readBytes_zero _ _)
+  constructor
+  · intro enough fuel
+    have feePaid : ¬ gas < fee := by dsimp [fee] at *; omega
+    have supplied : 4 ≤ min request.gas.toNat (parent.gas-parent.gas/64) := by
+      simp only [parent]
+      dsimp [fee] at *
+      omega
+    let reply : MessageOutcome := ⟨0,[],checkpoint,0,3⟩
+    have advanceCall := CallRefinement.stable_zero_value_call cfg (run (fuel+3) cfg)
+      message 0 0 request.gas.toNat target checkpoint parent reply 4 fork rfl admitted supplied
+      (fun quantity paid => by
+        rw [warm, codeEq]
+        exact CallPolicy.revertingBorrowerPaid cfg checkpoint frame.environment
+          (request.destination.setWidth 160) (request.payload frame.memory) fuel quantity
+          known depth ordinary zero revertOp paid)
+    rw [show fuel+4 = (fuel+3)+1 by omega,
+      GasTrace.run_signal (fuel+3) (by simpa only [feePaid, ite_false] using actual), advanceCall]
+    simp only [reply, parent, List.take_zero, empty, Bind.bind, Except.bind,
+      Nat.sub_sub]
+    change (do
+      let result ← run fuel cfg checkpoint {resumed with gas := gas-(fee+4)}
+      return {result with work := result.work+4}) =
+      (run fuel cfg checkpoint {resumed with gas := gas-(fee+4)}).map _
+    cases run fuel cfg checkpoint {resumed with gas := gas-(fee+4)} <;> rfl
+  · intro short fuel
+    by_cases insufficient : gas < fee
+    · rw [show fuel+4 = (fuel+3)+1 by omega,
+        run_done (fuel+3) (by simpa only [insufficient, ite_true, stepExhausted] using actual)]
+      exact ⟨_,rfl,rfl,rfl,rfl⟩
+    have low : gas-fee < 4 := by dsimp [fee] at *; omega
+    have forward : Calls.forwardGas cfg.fork parent.gas request.gas.toNat (Calls.hasValue message) =
+        some ⟨gas-fee,gas-fee⟩ := by
+      have cap : (gas-fee)/64 = 0 := by omega
+      have bounded : gas-fee ≤ request.gas.toNat := by omega
+      simp [Calls.forwardGas, fork, Fork.atLeast, Fork.ordinal, message, Request.message, parent,
+        Calls.hasValue, cap, Nat.min_eq_right bounded]
+    obtain ⟨spent, work, child⟩ := CallPolicy.revertingBorrowerUnpaid cfg checkpoint frame.environment
+      (request.destination.setWidth 160) (request.payload frame.memory) fuel (gas-fee)
+      known depth ordinary zero revertOp low
+    have currentChild : executeCall (run (fuel+3) cfg) cfg checkpoint parent.environment message target
+        (gas-fee) = .ok ⟨0,[],checkpoint,0,spent⟩ := by
+      rw [codeEq]
+      exact child
+    have advanced : advance cfg (run (fuel+3) cfg) signal =
+        .ok (.inr (spent,checkpoint,{resumed with gas := 0})) := by
+      simp [signal, advance, admitted, forward, warm, currentChild, parent, resumed, empty,
+        Bind.bind, Except.bind, Pure.pure, Except.pure]
+    have fits : ¬ 1024 < tail.length+1 := by omega
+    have exhausted : instruction cfg checkpoint {resumed with gas := 0} = stepExhausted checkpoint := by
+      simp [resumed, instruction, instructionWithImage, nextOp, test,
+        Nat.not_le_of_gt (List.getElem?_eq_some_iff.mp nextOp).1, pureOp, fits]
+    rw [show fuel+4 = (fuel+3)+1 by omega,
+      GasTrace.run_signal (fuel+3) (by simpa only [insufficient, ite_false] using actual), advanced]
+    simp only [Bind.bind, Except.bind]
+    rw [show fuel+3-spent = (fuel+3-spent-1)+1 by omega, run_done _ exhausted]
+    exact ⟨_,rfl,rfl,rfl,rfl⟩
+
 theorem sample (cfg : Config) (world : Journal) (frame : Frame) (gas probe : Nat)
     (opcode : frame.code[frame.pc]? = some 0x5a)
     (schema : available cfg 0x5a = ⟨true,2,0,0,1⟩) (space : frame.stack.length < 1024) :

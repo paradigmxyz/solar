@@ -58,6 +58,18 @@ def cases(fixture, permit, observe):
                     ],
                 },
             )
+            yield (
+                name + "-callback-revert",
+                {
+                    **variant,
+                    "accounts": [
+                        {**account, "code": [0x5F, 0x5F, 0xFD]}
+                        if int(account["address"]) == BORROWER[1]
+                        else account
+                        for account in variant["accounts"]
+                    ],
+                },
+            )
         elif name == "signed-permit":
             result = observe(0, variant)
             root = variant["address"]
@@ -143,6 +155,32 @@ def terminal_budget(observe, side, state, spent, terminal):
         else:
             low = mid + 1
     return low
+
+
+def callback_revert_cuts(images, manifest, state, replay):
+    cuts = []
+    for side, image in zip(("before", "after"), images, strict=True):
+        pc = manifest[side]["calls"][1]["pc"]
+        live = heap_entry.observe(image, state, FORK, replay, 30, pc=pc)
+        _, _, value, offset, size, _, output = map(int, live["stack"][:7])
+        entry_proof.require(
+            value == output == 0 and offset + size <= len(live["memory"]),
+            "the warm callback should only charge the account access fee",
+        )
+        base = state["gas"] - live["gas"] + 100
+        for supplied in (0, 3, 4, 5):
+            gas = base + supplied
+            reached = heap_entry.observe(
+                image, {**state, "gas": gas}, FORK, replay, 30, pc=pc + 1
+            )
+            entry_proof.require(
+                int(reached["stack"][0]) == 0
+                and reached["returndata"] == []
+                and reached["gas"] == max(0, supplied - 4),
+                "reverting callback flag, return data or gas differs",
+            )
+            cuts.append({"side": side, "entry": gas, "supplied": supplied, "pc": pc})
+    return cuts
 
 
 def extent_check(args, output, header, fixture, observe):
@@ -455,15 +493,20 @@ def run_case(args, contract, entry, guard):
             ]
         else:
             profile_check, profile = None, None
-        budgets = sorted(
-            {0, state["gas"], *(cut + n for cut in admission for n in (-1, 0, 1))}
-        )
+        budgets = {0, state["gas"], *(cut + n for cut in admission for n in (-1, 0, 1))}
+        callback_cuts = []
+        if name.endswith("-callback-revert"):
+            callback_cuts = callback_revert_cuts(images, manifest, state, args.replay)
+            budgets.update(cut["entry"] for cut in callback_cuts)
+        budgets = sorted(budgets)
         replays = [
             [observe(side, {**state, "gas": gas}) for side in range(2)]
             for gas in budgets
         ]
         source += body(len(rows), state, budgets, entry, profile_check)
         row = {"name": name, "budgets": budgets, "observations": replays}
+        if callback_cuts:
+            row["callback_gas_cuts"] = callback_cuts
         expected.append(replays)
         if profile is not None:
             key = (

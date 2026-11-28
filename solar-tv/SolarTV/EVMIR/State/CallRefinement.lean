@@ -186,4 +186,48 @@ theorem stopRun (cfg : Config) (world : Journal) (env : World.Environment)
     simp [instruction,instructionWithImage,stop,pureOp]
   exact run_done fuel halt
 
+def emptyRevertCode : List Byte := [0x5f,0x5f,0xfd]
+
+private theorem emptyRevertTrace (cfg : Config) (world : Journal) (env : World.Environment)
+    (zero : available cfg 0x5f = ⟨true,2,0,0,1⟩)
+    (revertOp : available cfg 0xfd = ⟨true,0,0,2,0⟩) :
+    ∃ ready, MeteredPrefix cfg world ⟨env,emptyRevertCode,0,[],[],[],0⟩ world ready 2 4 ∧
+      ∀ gas, instruction cfg world {ready with gas} = .ok (.done ⟨.reverted,[],world,gas,0⟩) := by
+  let start : Frame := ⟨env,emptyRevertCode,0,[],[],[],0⟩
+  let first := {start with pc := 1, stack := [0]}
+  let ready := {start with pc := 2, stack := [0,0]}
+  have push₁ (gas : Nat) : instruction cfg world {start with gas} =
+      if gas < 2 then stepExhausted world else .ok (.next world {first with gas := gas-2}) := by
+    simp [instruction, instructionWithImage, start, first, emptyRevertCode, zero, pureOp, next]
+  have push₂ (gas : Nat) : instruction cfg world {first with gas} =
+      if gas < 2 then stepExhausted world else .ok (.next world {ready with gas := gas-2}) := by
+    simp [instruction, instructionWithImage, start, first, ready, emptyRevertCode, zero, pureOp, next]
+  have halt (gas : Nat) : instruction cfg world {ready with gas} =
+      .ok (.done ⟨.reverted,[],world,gas,0⟩) := by
+    simp [instruction, instructionWithImage, start, ready, emptyRevertCode, revertOp, pureOp,
+      withMemory, memoryCharge, memoryCost, expand, requiredWords, memoryWords, readBytes_zero,
+      Bind.bind, Except.bind]
+  exact ⟨ready, .step push₁ (.step push₂ (.done _ _)), halt⟩
+
+/-- An empty reverting child consumes four gas when funded, and exhausts
+before the revert otherwise. Its caller observes the same zero flag. -/
+theorem emptyRevertRun (cfg : Config) (world : Journal) (env : World.Environment)
+    (fuel gas : Nat)
+    (zero : available cfg 0x5f = ⟨true,2,0,0,1⟩)
+    (revertOp : available cfg 0xfd = ⟨true,0,0,2,0⟩) (paid : 4 ≤ gas) :
+    run (fuel+3) cfg world ⟨env,emptyRevertCode,0,[],[],[],gas⟩ =
+      .ok ⟨.reverted,[],world,gas-4,3⟩ := by
+  obtain ⟨_,path,halt⟩ := emptyRevertTrace cfg world env zero revertOp
+  exact path.paid_halt (fun n => ⟨.reverted,[],world,n,0⟩) halt fuel gas paid
+
+theorem emptyRevertUnpaid (cfg : Config) (world : Journal) (env : World.Environment)
+    (fuel gas : Nat)
+    (zero : available cfg 0x5f = ⟨true,2,0,0,1⟩)
+    (revertOp : available cfg 0xfd = ⟨true,0,0,2,0⟩) (short : gas < 4) :
+    ∃ result, run (fuel+3) cfg world ⟨env,emptyRevertCode,0,[],[],[],gas⟩ = .ok result ∧
+      result.stop = .outOfGas ∧ result.work ≤ 2 := by
+  obtain ⟨_,path,_⟩ := emptyRevertTrace cfg world env zero revertOp
+  exact (path.unpaid (fuel+1) gas short).imp (fun _ ⟨reached,stopped,_,_,work⟩ =>
+    ⟨by simpa [Nat.add_assoc] using reached,stopped,work⟩)
+
 end SolarTV.EVM.State.CallRefinement

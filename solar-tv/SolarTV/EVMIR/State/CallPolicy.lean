@@ -167,6 +167,42 @@ def borrower (cfg : Config) (checkpoint : Journal) (parent : World.Environment)
     rfl
   unpaid _ short := by omega
 
+theorem revertingBorrowerPaid (cfg : Config) (checkpoint : Journal) (parent : World.Environment)
+    (destination : Address) (input : List Byte) (fuel supplied : Nat)
+    (known : cfg.unknownCode = none) (depth : parent.depth < 1024)
+    (ordinary : precompile cfg.fork destination = false)
+    (zero : available cfg 0x5f = ⟨true,2,0,0,1⟩)
+    (revertOp : available cfg 0xfd = ⟨true,0,0,2,0⟩) (paid : 4 ≤ supplied) :
+    executeCall (run (fuel+3) cfg) cfg checkpoint parent ⟨.call,destination,0,input⟩
+      ⟨destination,CallRefinement.emptyRevertCode,false⟩ supplied =
+      .ok ⟨0,[],checkpoint,supplied-4,3⟩ := by
+  simp [executeCall, known, Nat.not_le_of_gt depth, ordinary, BitVec.ult,
+    transfer, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  have executed := CallRefinement.emptyRevertRun cfg checkpoint
+    {(Calls.childEnvironment parent ⟨.call,destination,0,input⟩) with codeAddress := destination}
+    fuel supplied zero revertOp paid
+  erw [executed]
+  rfl
+
+theorem revertingBorrowerUnpaid (cfg : Config) (checkpoint : Journal) (parent : World.Environment)
+    (destination : Address) (input : List Byte) (fuel supplied : Nat)
+    (known : cfg.unknownCode = none) (depth : parent.depth < 1024)
+    (ordinary : precompile cfg.fork destination = false)
+    (zero : available cfg 0x5f = ⟨true,2,0,0,1⟩)
+    (revertOp : available cfg 0xfd = ⟨true,0,0,2,0⟩) (short : supplied < 4) :
+    ∃ work, work ≤ 2 ∧
+      executeCall (run (fuel+3) cfg) cfg checkpoint parent ⟨.call,destination,0,input⟩
+        ⟨destination,CallRefinement.emptyRevertCode,false⟩ supplied =
+        .ok ⟨0,[],checkpoint,0,work⟩ := by
+  obtain ⟨result, executed, failed, work⟩ := CallRefinement.emptyRevertUnpaid cfg checkpoint
+    {(Calls.childEnvironment parent ⟨.call,destination,0,input⟩) with codeAddress := destination}
+    fuel supplied zero revertOp short
+  refine ⟨result.work, work, ?_⟩
+  simp [executeCall, known, Nat.not_le_of_gt depth, ordinary, BitVec.ult,
+    transfer, Bind.bind, Except.bind, Pure.pure, Except.pure]
+  erw [executed]
+  simp [failed]
+
 /-- A reply indexed by the actual child budget. Input, value, code, caller
 context and checkpoint are fixed by the message boundary. Effects and unused
 gas may depend on the budget. The certificate checks the actual child
