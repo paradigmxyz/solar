@@ -222,6 +222,8 @@ struct Cx<'p, 'a> {
     bound: Vec<String>,
     /// The type of each of `bound`'s names, in order.
     bound_tys: Vec<Ty>,
+    /// The quantifier binders in scope with their types, outermost first.
+    quants: Vec<(String, Ty)>,
     /// Inside a spec function's body: its parameters are bound names, and the function's own
     /// parameters and returns are out of scope.
     in_fn: bool,
@@ -864,17 +866,37 @@ impl<'p, 'a> Cx<'p, 'a> {
                             parse_ty_text(tytxt).ok_or((sp, format!("binder type `{tytxt}`")))?;
                         tys.push((name.clone(), lean_ty(&ty, sp)?));
                         self.bound.push(name.clone());
-                        self.bound_tys.push(ty);
+                        self.bound_tys.push(ty.clone());
+                        self.quants.push((name.clone(), ty));
                     }
                     let body = self.term(argv[0]);
                     self.bound.truncate(self.bound.len() - tys.len());
                     self.bound_tys.truncate(self.bound_tys.len() - tys.len());
+                    self.quants.truncate(self.quants.len() - tys.len());
                     let mut t = body?;
                     let k = if q.forall { "all" } else { "ex" };
                     for (name, ty) in tys.iter().rev() {
                         t = format!(".{k} {name:?} {ty} {}", paren(&t));
                     }
                     return Ok(Val::Term(t));
+                }
+                if n == "keccak256" && !self.quants.is_empty() && !self.in_fn {
+                    // The binders the hashed bytes read.
+                    let mut read: Vec<&Ty> = vec![];
+                    let mut seen: Vec<&str> = vec![];
+                    for a in &argv {
+                        walk::sub_exprs(a, &mut |x| {
+                            if let ExprKind::Ident(i) = &x.kind
+                                && let Some((b, ty)) =
+                                    self.quants.iter().rev().find(|(b, _)| b == i.as_str())
+                                && !seen.contains(&b.as_str())
+                            {
+                                seen.push(b.as_str());
+                                read.push(ty);
+                            }
+                        });
+                    }
+                    return Err((sp, keccak_quantified(&read)));
                 }
                 let c = self.c;
                 let f = c
@@ -1266,6 +1288,31 @@ impl<'p, 'a> Cx<'p, 'a> {
     }
 }
 
+/// Why keccak256 under a quantifier is refused, its hashed bytes reading binders of types `tys`.
+/// Such a spec states a property of keccak256 for every value of the binders, such as that equal
+/// hashes have equal inputs: in Lean keccak256 is the real function, which cannot be shown to have
+/// it, and over more inputs than its 2^256 outputs it has collisions, so injectivity is false.
+/// solar-verify holds such a spec only under its trusted keccak model.
+fn keccak_quantified(tys: &[&Ty]) -> String {
+    let bits = |t: &&Ty| match t {
+        Ty::Uint(n) | Ty::Int(n) | Ty::Bytes(n) => Some(u64::from(*n)),
+        Ty::Addr | Ty::Contract(_) => Some(160),
+        Ty::Bool => Some(1),
+        _ => None,
+    };
+    let total: Option<u64> = tys.iter().map(bits).sum();
+    let domain = match total {
+        Some(b) if b > 256 => format!(
+            " The hashed bytes range over 2^{b} values of the binders, more than keccak256's 2^256 outputs: collisions exist, so injectivity over them is false."
+        ),
+        Some(b) => format!(" The hashed bytes range over 2^{b} values of the binders."),
+        None => String::new(),
+    };
+    format!(
+        "keccak256 under a quantifier states a property of keccak256 over every value of the binders (such as injectivity), which keccak256 cannot be shown to have.{domain} solar-verify holds it only under its trusted keccak model; not exported"
+    )
+}
+
 /// The depth of nested spec function calls, with the functions in the order `spec_fn` exports
 /// them (callees first): each one more than its deepest callee.
 fn fuel(fns: &[SpecFnOut]) -> usize {
@@ -1445,6 +1492,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             f: None,
             bound: vec![],
             bound_tys: vec![],
+            quants: vec![],
             in_fn: false,
             lets: vec![],
             allow_old: false,
