@@ -14,14 +14,18 @@ the next header) are tags written without the leading "///".
 
     == contract <Contract>
     == function <Contract>.<name>[(<parameter types>)]
-    == statement <Contract>.<name>[(<parameter types>)] /<regex>/
+    == statement <Contract>.<name>[(<parameter types>)] /<regex>/[#<n>]
+
+<name> "constructor" names the contract's constructor.
 
 A statement target is the one line of the function's body that the Python
-regex matches; its tags (such as "@custom:ghost x = e") go right before it.
-Lines starting with "#" are comments, and "\" at the end of a line joins it with
-the next one. "@define NAME body" and "@define NAME(x, y) body" declare
-shorthands, expanded textually (repeatedly) before the tags are written; "\n" in
-a body starts a new tag.
+regex matches (with "#n", the n-th of the lines it matches, counting from 1); its
+tags (such as "@custom:ghost x = e") go right before it. A tag may be bare
+("@custom:opaque"). Lines starting with "#" are comments, and "\" at the end of
+a line joins it with the next one. "@define NAME body" and "@define NAME(x, y)
+body" declare shorthands, expanded textually (repeatedly) before the tags are
+written, with every parameter bound at once (an argument naming another
+parameter is not substituted again); "\n" in a body starts a new tag.
 """
 
 import argparse
@@ -36,7 +40,8 @@ def die(msg):
 
 
 HEADER = re.compile(
-    r"==\s+(contract|function|statement)\s+(\w+)(?:\.(\w+)(\([^)]*\))?)?(?:\s+/(.*)/)?\s*$"
+    r"==\s+(contract|function|statement)\s+(\w+)(?:\.(\w+)(\([^)]*\))?)?"
+    r"(?:\s+/(.*)/(?:#(\d+))?)?\s*$"
 )
 
 
@@ -68,6 +73,8 @@ def parse(path):
                 (kind == "contract" and not m.group(3) and not m.group(5))
                 or (kind == "function" and m.group(3) and not m.group(5))
                 or (kind == "statement" and m.group(3) and m.group(5))
+            ) and (
+                not m.group(6) or int(m.group(6)) >= 1
             )
             if not ok:
                 die(f"{path}:{n}: bad header {s!r}")
@@ -77,6 +84,7 @@ def parse(path):
                 "fn": m.group(3),
                 "params": m.group(4),
                 "regex": m.group(5),
+                "nth": int(m.group(6)) if m.group(6) else None,
                 "tags": [],
                 "line": n,
             }
@@ -115,9 +123,11 @@ def expand_once(text, name, params, body):
         args, end = split_args(text[m.end() :])
         if len(args) != len(params):
             die(f"{name} takes {len(params)} arguments, got {len(args)}")
-        sub = body
-        for p, a in zip(params, args, strict=True):
-            sub = re.sub(rf"\b{p}\b", lambda _m, a=a: a, sub)
+        # all parameters at once, so an argument that names another parameter is not
+        # substituted again
+        binding = dict(zip(params, args, strict=True))
+        alternatives = "|".join(re.escape(p) for p in params)
+        sub = re.sub(rf"\b({alternatives})\b", lambda pm: binding[pm.group(1)], body)
         out += text[pos : m.start()] + f"({sub})"
         pos = m.end() + end + 1
     return out + text[pos:]
@@ -171,7 +181,8 @@ def block_end(ls, start):
 def find_function(ls, start, end, fn, params):
     hits = []
     for i in range(start, end + 1):
-        if re.match(rf"^\s*function\s+{fn}\s*\(", ls[i]):
+        head = r"constructor" if fn == "constructor" else rf"function\s+{fn}"
+        if re.match(rf"^\s*{head}\s*\(", ls[i]):
             if params is not None:
                 sig, j = "", i
                 while ")" not in sig.split("(", 1)[-1] and j <= end:
@@ -274,7 +285,7 @@ def main():
         f, ci = find_contract(files, renames.get(b["contract"], b["contract"]))
         ls = files[f]
         tags = [t for tag in b["tags"] for t in expand(tag, macros).split("\n")]
-        bad = [t for t in tags if not re.match(r"@custom:[a-z-]+\s", t)]
+        bad = [t for t in tags if not re.match(r"@custom:[a-z-]+(\s|$)", t)]
         if bad:
             die(f"spec line {b['line']}: not a @custom tag after expansion: {bad[0]!r}")
         name = f"{b['contract']}.{b['fn']}{b['params'] or ''}"
@@ -289,11 +300,16 @@ def main():
                 body = range(at, block_end(ls, at) + 1)
                 rx = re.compile(b["regex"])
                 lines = [i for i in body if i != at and rx.search(ls[i])]
-                if len(lines) != 1:
+                nth = b["nth"]
+                if nth is None and len(lines) != 1:
                     die(
                         f"statement /{b['regex']}/ in {name}: {len(lines)} matching lines"
                     )
-                at, doc = lines[0], False
+                if nth is not None and len(lines) < nth:
+                    die(
+                        f"statement /{b['regex']}/#{nth} in {name}: {len(lines)} matching lines"
+                    )
+                at, doc = lines[(nth or 1) - 1], False
         edits.setdefault(f, []).append((at, tags, doc))
     for f, es in edits.items():
         ls = files[f]

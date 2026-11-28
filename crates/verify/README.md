@@ -155,7 +155,8 @@ library L {
     function f(uint256 x) internal pure returns (uint256) { return x + 1; }
 
     /// @custom:broadcast
-    /// @custom:ensures f(x) > x
+    /// @custom:requires x < 2 ** 255
+    /// @custom:ensures f(x) == x + 1
     function f_grows(uint256 x) internal pure {
         /// @custom:reveal f(x)
         return;
@@ -164,6 +165,7 @@ library L {
 
 /// @custom:broadcast-use L.f_grows
 contract C {
+    /// @custom:requires a < 2 ** 254
     /// @custom:ensures L.f(L.f(a)) > a + 1
     function twice(uint256 a) public pure {}
 }
@@ -173,7 +175,9 @@ contract C {
   own like any function; its axiom, `forall` parameters in their ranges, requires `==>` ensures, is
   assumed only where `@custom:broadcast-use` names it or a group containing it, and only once its
   proof succeeded. A lemma that fails, is `@custom:trusted` or has no body is never assumed, and its
-  users are told so.
+  users are told so. A revealed body equals the opaque application only where the body lies in
+  the return type's range (`f(2^256 - 1)` above is a uint256, never 2^256), so a lemma about an
+  opaque function needs the requires that keep its body in range.
 - The solver instantiates the axiom at the terms its triggers match: the `@custom:trigger` terms,
   else the innermost applications of uninterpreted functions (opaque spec functions, and pure
   functions with more than a `return`) in its ensures that mention every parameter. A trigger must

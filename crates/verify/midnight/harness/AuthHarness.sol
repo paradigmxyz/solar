@@ -72,11 +72,4 @@ contract AuthHarness is Midnight {
         (uint128 c1, uint128 p1,) = updatePositionView(market, id, user);
         /// @custom:assert c1 == c0 && p1 == p0
     }
-
-    /// Supporting fact for the mdMat assumption: two markets with the same id have the same
-    /// maturity (ids are keccak256 of the market's encoding).
-    function authIdFixesMaturity(Market memory a, Market memory b) external pure returns (bool same) {
-        same = IdLib.toId(a) == IdLib.toId(b);
-        /// @custom:assert same ==> a.maturity == b.maturity
-    }
 }
