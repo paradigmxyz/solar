@@ -435,14 +435,21 @@ _PURE = {
 def _step_inst(inst, env):
     """Evaluate one MIR instruction on the known words: a pure word operation on known operands
     binds its result, every other definition forgets its destination."""
-    m = re.fullmatch(r"\.pure (\d+) \.(\w+) \[(.*)\]", inst.strip(), re.S)
+    m = re.fullmatch(r"\.pure (\d+) \.(\w+) \[(.*)\]", inst.strip(), re.DOTALL)
     if m and m[2] in _PURE:
-        args = [_operand(a, env) for a in cutpoints.split_top(m[3])] if m[3].strip() else []
+        args = (
+            [_operand(a, env) for a in cutpoints.split_top(m[3])]
+            if m[3].strip()
+            else []
+        )
         f = _PURE[m[2]]
         if all(a is not None for a in args) and len(args) == f.__code__.co_argcount:
             env[int(m[1])] = f(*args)
             return
-    m = re.fullmatch(r"\.ne (\d+) (\(.*?\)|\.\w+ [0-9a-fx]+) (\(.*?\)|\.\w+ [0-9a-fx]+)", inst.strip())
+    m = re.fullmatch(
+        r"\.ne (\d+) (\(.*?\)|\.\w+ [0-9a-fx]+) (\(.*?\)|\.\w+ [0-9a-fx]+)",
+        inst.strip(),
+    )
     if m:
         a, b = _operand(m[2], env), _operand(m[3], env)
         if a is not None and b is not None:
@@ -527,7 +534,9 @@ def loop_visits(func):
             steps += 1
             length += 1
             if steps > STEP_CAP or length > STEP_CAP:
-                raise cutpoints.Unsupported(f"@{func['name']}: the loop walk exceeds {STEP_CAP} steps")
+                raise cutpoints.Unsupported(
+                    f"@{func['name']}: the loop walk exceeds {STEP_CAP} steps"
+                )
             phis, insts, term = blocks[b]
             env = dict(env)
             new = {}
@@ -563,7 +572,10 @@ def loop_visits(func):
                     continue
             if b in cyclic and not (
                 sum(_reaches(succ, s, cyclic) for s in nxt) <= 1
-                and all(_reaches(succ, s, cyclic) or _reverts_only(blocks, succ, s) for s in nxt)
+                and all(
+                    _reaches(succ, s, cyclic) or _reverts_only(blocks, succ, s)
+                    for s in nxt
+                )
             ):
                 raise cutpoints.Unsupported(
                     f"@{func['name']}: bb{b} branches on a word the code does not fix, inside a loop"
@@ -611,7 +623,11 @@ def write_fixed_fuel(args, stages, ns, opens, scope):
     name = f"{last['def']}_ends"
     out.write_text(
         header(
-            ["W1Proofs.Tactic", "W1Proofs.Axioms", f"{args.gen_module}.{last['module']}"],
+            [
+                "W1Proofs.Tactic",
+                "W1Proofs.Axioms",
+                f"{args.gen_module}.{last['module']}",
+            ],
             f"The final EVM IR ends on every call within {n} blocks: its block count times the "
             "square of one more than its call sites, times one more than "
             f"{K}, a bound on its loops' iterations (certify.py's loop_bound, from the first "
@@ -622,9 +638,7 @@ def write_fixed_fuel(args, stages, ns, opens, scope):
         + f"set_option maxHeartbeats {hb} in\n"
         f"theorem {name} (o : Oracle) (call : Call) :\n"
         f"    ({run_fn(last)} o {last['def']} call {n}).isSome = true := by\n"
-        "  sym_exec\n\n"
-        + axioms_within(ns, name)
-        + f"\nend {ns}\n"
+        "  sym_exec\n\n" + axioms_within(ns, name) + f"\nend {ns}\n"
     )
     return n
 

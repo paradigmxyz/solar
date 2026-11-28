@@ -667,8 +667,18 @@ class BuildLogs(unittest.TestCase):
                 )
                 for c in (
                     ["lake", "-R", "-KleanMemory=12000", "build", f"{NAME}.{m}"],
-                    ["lake", "-R", "-KleanMemory=12000", "env", "lean", "--run",
-                     str(module_axioms.CHECK), "--axioms", NAME, f"{NAME}.{m}"],
+                    [
+                        "lake",
+                        "-R",
+                        "-KleanMemory=12000",
+                        "env",
+                        "lean",
+                        "--run",
+                        str(module_axioms.CHECK),
+                        "--axioms",
+                        NAME,
+                        f"{NAME}.{m}",
+                    ],
                 )
             ],
         )

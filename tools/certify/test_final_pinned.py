@@ -330,10 +330,18 @@ class RuntimeTierGate(unittest.TestCase):
             "block without the semantics": self.shape(source_sem=None),
             "block with another semantics": self.shape(source_sem="M.Sem.runtime"),
             "non-core style": self.shape(generic={"runtime": True, "style": "checked"}),
-            "a specification": self.shape(kind="certified", allowed="fun _ _ => True", post="M.Spec.post"),
-            "storage": self.shape(generic={"runtime": True, "style": "core", "storage": "M.s"}),
-            "another caller": self.shape(generic={"runtime": True, "style": "core", "caller": "any"}),
-            "constructor arguments": self.shape(ctor_args=[{"var": "A0", "lt": "2 ^ 256"}]),
+            "a specification": self.shape(
+                kind="certified", allowed="fun _ _ => True", post="M.Spec.post"
+            ),
+            "storage": self.shape(
+                generic={"runtime": True, "style": "core", "storage": "M.s"}
+            ),
+            "another caller": self.shape(
+                generic={"runtime": True, "style": "core", "caller": "any"}
+            ),
+            "constructor arguments": self.shape(
+                ctor_args=[{"var": "A0", "lt": "2 ^ 256"}]
+            ),
         }
         for label, s in cases.items():
             with self.subTest(label):

@@ -24,12 +24,17 @@ CHECK = HERE / "check_final.lean"
 def find_lean():
     cands = [
         os.environ.get("CERTIFY_TEST_LEAN"),
-        str(pathlib.Path.home() / ".elan/toolchains/leanprover--lean4---v4.35.0/bin/lean"),
+        str(
+            pathlib.Path.home()
+            / ".elan/toolchains/leanprover--lean4---v4.35.0/bin/lean"
+        ),
         shutil.which("lean"),
     ]
     for c in cands:
         if c and pathlib.Path(c).is_file():
-            r = subprocess.run([c, "--version"], capture_output=True, text=True, check=False)
+            r = subprocess.run(
+                [c, "--version"], capture_output=True, text=True, check=False
+            )
             if r.returncode == 0 and "4.35.0" in r.stdout:
                 return c
     return None
@@ -75,14 +80,23 @@ class ModuleAxioms(unittest.TestCase):
             (d / "n" / f"{m}.lean").write_text(text)
             r = subprocess.run(
                 [LEAN, "-o", str(out / "n" / f"{m}.olean"), str(d / "n" / f"{m}.lean")],
-                cwd=d, env=env, capture_output=True, text=True, check=False,
+                cwd=d,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return d, env
 
     def check(self, d, env, *args):
         r = subprocess.run(
-            [LEAN, "--run", str(CHECK), *args], cwd=d, env=env, capture_output=True, text=True, check=False
+            [LEAN, "--run", str(CHECK), *args],
+            cwd=d,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
         )
         return r.returncode, r.stdout, r.stderr
 
@@ -111,7 +125,7 @@ class ModuleAxioms(unittest.TestCase):
 
     def test_declared_axiom_refused(self):
         d, env = self.build(AUX_AXIOM)
-        rc, out, err = self.check(d, env, "--axioms", "n", "n.Final")
+        rc, _out, err = self.check(d, env, "--axioms", "n", "n.Final")
         self.assertEqual(rc, 1)
         self.assertIn("n_aux_trust (module n.Helper) depends on [n_aux_trust]", err)
 
@@ -125,9 +139,12 @@ class ModuleAxioms(unittest.TestCase):
 
     def test_driver_guard(self):
         """module_axioms.guard, as the driver calls it after a build."""
+
         def run(cmd, cwd=None, env=None):
             cmd = [LEAN if c == "lean" else c for c in cmd]
-            r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False)
+            r = subprocess.run(
+                cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False
+            )
             return r.returncode, r.stdout, r.stderr
 
         d, env = self.build(AUX_CLEAN)
@@ -159,7 +176,9 @@ class ProbeGuard(unittest.TestCase):
         subprocess.run(g + ["commit", "-q", "-m", "base"], check=True)
         work = t / "work"
         (work / "probe" / "gen" / "C").mkdir(parents=True)
-        (work / "probe" / "gen" / "C" / "Stage0.lean").write_text("def stage0Fixture : Nat := 1\n")
+        (work / "probe" / "gen" / "C" / "Stage0.lean").write_text(
+            "def stage0Fixture : Nat := 1\n"
+        )
         out = t / "out"
         path = f"{pathlib.Path(LEAN).parent}:{os.environ.get('PATH', '')}"
         lenv = dict(os.environ, LEAN_PATH=str(out), PATH=path)
@@ -170,31 +189,49 @@ class ProbeGuard(unittest.TestCase):
             calls.append(cmd)
             if cmd[: len(generic.LAKE)] != generic.LAKE:
                 return _plain(cmd, cwd)
-            rest = cmd[len(generic.LAKE):]
+            rest = cmd[len(generic.LAKE) :]
             if rest[0] == "build":
                 d = pathlib.Path(cwd) / "Certified"
                 for m in ("n_0000abcd.gen.C.Stage0", "n_0000abcd.Source"):
                     src = d / (m.replace(".", "/") + ".lean")
                     o = out / (m.replace(".", "/") + ".olean")
                     o.parent.mkdir(parents=True, exist_ok=True)
-                    r = subprocess.run([LEAN, "-o", str(o), str(src)], cwd=d, env=lenv, capture_output=True, text=True, check=False)
+                    r = subprocess.run(
+                        [LEAN, "-o", str(o), str(src)],
+                        cwd=d,
+                        env=lenv,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
                     if r.returncode != 0:
                         return r.returncode, r.stdout, "error: " + r.stdout + r.stderr
                 return 0, "", ""
             if rest[:3] == ["env", "lean", "--run"]:
-                r = subprocess.run([LEAN, *rest[2:]], cwd=cwd, env=lenv, capture_output=True, text=True, check=False)
+                r = subprocess.run(
+                    [LEAN, *rest[2:]],
+                    cwd=cwd,
+                    env=lenv,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
                 return r.returncode, r.stdout, r.stderr
             if rest[:2] == ["env", "lean"]:
                 return 0, "PROBE typecheck: ok\n", ""
             return 1, "", f"unexpected {cmd}"
 
         def _plain(cmd, cwd):
-            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
+            r = subprocess.run(
+                cmd, cwd=cwd, capture_output=True, text=True, check=False
+            )
             return r.returncode, r.stdout, r.stderr
 
         with unittest.mock.patch.object(generic, "run", run):
             try:
-                res = generic.run_probe(base, work, "n_0000abcd", "C", [], source_text, None)
+                res = generic.run_probe(
+                    base, work, "n_0000abcd", "C", [], source_text, None
+                )
                 err = None
             except generic.Failed as f:
                 res, err = None, str(f)
@@ -207,9 +244,14 @@ class ProbeGuard(unittest.TestCase):
             "theorem source_ok : 1 = 1 := rfl\ntheorem unused_probe_fixture : False := by sorry\n"
         )
         self.assertIsNotNone(err)
-        self.assertIn("unused_probe_fixture (module n_0000abcd.Source) depends on [sorryAx]", err)
+        self.assertIn(
+            "unused_probe_fixture (module n_0000abcd.Source) depends on [sorryAx]", err
+        )
         self.assertFalse(probed)
-        self.assertEqual(guarded[0][-3:], ["n_0000abcd", "n_0000abcd.Source", "n_0000abcd.gen.C.Stage0"])
+        self.assertEqual(
+            guarded[0][-3:],
+            ["n_0000abcd", "n_0000abcd.Source", "n_0000abcd.gen.C.Stage0"],
+        )
 
     def test_clean_source_reaches_the_probe(self):
         _, err, probed, guarded = self.go("theorem source_ok : 1 = 1 := rfl\n")

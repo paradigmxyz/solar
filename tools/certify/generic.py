@@ -676,7 +676,10 @@ def callable_reach(lin, extra, roots):
                     pass  # a base constructor specifier: every base constructor is a root
                 else:
                     unresolved = True  # an unknown modifier
-            elif t in ("BinaryOperation", "UnaryOperation") and m.get("function") is not None:
+            elif (
+                t in ("BinaryOperation", "UnaryOperation")
+                and m.get("function") is not None
+            ):
                 # A user-defined operator: the call of the function it is bound to.
                 ref = m.get("function")
                 k = ref if ref in defs else None
@@ -1033,7 +1036,10 @@ def envelope(
     unrolled = []
     runtime_loop_ids = [
         id(n)
-        for n in [*(m for c in lin for m in walk(c)), *(m for node in inline_defs for m in walk(node))]
+        for n in [
+            *(m for c in lin for m in walk(c)),
+            *(m for node in inline_defs for m in walk(node)),
+        ]
         if n.get("nodeType") in ("ForStatement", "WhileStatement", "DoWhileStatement")
         and id(n) not in creation_loops
     ]
@@ -1053,7 +1059,8 @@ def envelope(
             block(
                 "inline assembly",
                 n,
-                "assembly blocks have no SolidCore source semantics here" + yul_detail(n),
+                "assembly blocks have no SolidCore source semantics here"
+                + yul_detail(n),
             )
         elif t == "TryStatement":
             block("external call", n, "try/catch makes an external call")
@@ -1085,7 +1092,11 @@ def envelope(
             )
         elif t in ("ForStatement", "WhileStatement", "DoWhileStatement") and unroll_all:
             unrolled.append(
-                {"where": line_of(text, n), "function": unroll[id(n)][0], "iterations": unroll[id(n)][1]}
+                {
+                    "where": line_of(text, n),
+                    "function": unroll[id(n)][0],
+                    "iterations": unroll[id(n)][1],
+                }
             )
         elif t in ("ForStatement", "WhileStatement", "DoWhileStatement"):
             fname, why = loop_why.get(id(n), ("", "a loop outside every function"))
@@ -1342,7 +1353,8 @@ def envelope(
             v
             for c in lin
             for v in c.get("nodes", [])
-            if v.get("nodeType") == "VariableDeclaration" and v.get("mutability") == "immutable"
+            if v.get("nodeType") == "VariableDeclaration"
+            and v.get("mutability") == "immutable"
         ]
     ):
         # The runtime-only tier (no specification requested): every reason is about code creation
@@ -2536,7 +2548,12 @@ def run_probe(lean_dir, work, name, contract, fns, source_text, cache):
     if rc == 0:
         # The generated Source and Stage0 the probe runs on: every declaration, used or not.
         why = module_axioms.guard(
-            run, LAKE, pl, env, name, [f"{name}.Source", f"{name}.gen.{contract}.Stage0"]
+            run,
+            LAKE,
+            pl,
+            env,
+            name,
+            [f"{name}.Source", f"{name}.gen.{contract}.Stage0"],
         )
         if why is not None:
             rc, err = 1, err + "\nerror: " + why
@@ -2746,9 +2763,11 @@ def decide_route(res, fns, reasons, witness, probe_dir, contract):
             "0x2000",
             None,
             [],
-            "caller route: the fixed caller 0x2000 (runtime-only tier: the constructor is neither run "
-            "nor certified; SolidCore's runtime dispatcher, Generic.Loop.solidCoreRuntime, runs calls "
-            "from it, from any storage; deployment outside the statement)",
+            (
+                "caller route: the fixed caller 0x2000 (runtime-only tier: the constructor is neither run "
+                "nor certified; SolidCore's runtime dispatcher, Generic.Loop.solidCoreRuntime, runs calls "
+                "from it, from any storage; deployment outside the statement)"
+            ),
         )
     if caller != "any":
         return (
@@ -4554,7 +4573,10 @@ def shape_json(
         shape["spec_modules"].append("Verify.Generic.Unroll")
         shape["excluded"].append(
             "loops: every runtime loop runs a number of iterations its own words fix ("
-            + ", ".join(f"{u['function']} at {u['where']}: {u['iterations']}" for u in fns.unrolled)
+            + ", ".join(
+                f"{u['function']} at {u['where']}: {u['iterations']}"
+                for u in fns.unrolled
+            )
             + "); the source check unrolls each (Loop.eraseLoopCall) and the gas bound is the loop "
             "checker's at the final EVM IR's fixed fuel; loops of any other count stay on the loop route"
         )
@@ -4564,7 +4586,9 @@ def shape_json(
         # code alone (Generic.Loop.solidCoreRuntime), every call of a function of the ABI from any
         # storage, at any value; the constructor is not run and the deployment is outside it.
         if ctor is not None or spec_witness is not None or any_gas is not None:
-            raise Failed("runtime tier: stated on the compiled tier with the fixed caller only")
+            raise Failed(
+                "runtime tier: stated on the compiled tier with the fixed caller only"
+            )
         shape["valid"] = f"SolidCore.Refinement.Shapes.runtimeValid ({ns}.fns)"
         shape["source_sem"] = "SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
         shape["spec_modules"].append("Verify.ShapeGenericRuntime")
@@ -4636,7 +4660,11 @@ def shape_json(
                 "nonvacuous": f"Certified.{name}.Shape.nonvacuous",
             }
         )
-        shape["spec_modules"] += ["Verify.Spec.TreeMap", "Verify.ShapeSpecExport", "Verify.Spec.GhostStep"]
+        shape["spec_modules"] += [
+            "Verify.Spec.TreeMap",
+            "Verify.ShapeSpecExport",
+            "Verify.Spec.GhostStep",
+        ]
         shape["generic"]["spec_connect"] = {
             "witness": spec_witness,
             "ghost_fixed": True,
@@ -5601,7 +5629,11 @@ def loop_promotion_problem(record, reasons, src, ast, a):
         )
     unstated = [f"{fns[s]} (0x{s:08x})" for s in sorted(fns) if s not in stated]
     covered = {f"{getters[s]}" for s in getters if s in stated}
-    other = [o for o in other if not any(o.endswith(f".{g} (public getter)") or o == g for g in covered)]
+    other = [
+        o
+        for o in other
+        if not any(o.endswith(f".{g} (public getter)") or o == g for g in covered)
+    ]
     if other or unstated:
         return "entry points of the runtime the final does not state: " + ", ".join(
             unstated + other
@@ -7386,11 +7418,14 @@ def main():
         finish("REJECTED", 1, f"REJECTED: driver: {type(e).__name__}: {e}")
 
 
-
 def public_getters(ast, contract):
     """{selector: name} of the public state variables of CONTRACT and its bases that solc gives a
     selector (their getters), from the AST."""
-    defs = {c.get("id"): c for c in ast.get("nodes", []) if c.get("nodeType") == "ContractDefinition"}
+    defs = {
+        c.get("id"): c
+        for c in ast.get("nodes", [])
+        if c.get("nodeType") == "ContractDefinition"
+    }
     top = next(c for c in defs.values() if c.get("name") == contract)
     out = {}
     for i in top.get("linearizedBaseContracts") or [top["id"]]:
@@ -7409,4 +7444,3 @@ def public_getters(ast, contract):
 
 if __name__ == "__main__":
     main()
-

@@ -69,8 +69,16 @@ class Fake:
         if cmd[:6] == [*lc.LAKE, "env", "lean", "--run"] and "--axioms" in cmd:
             # The module-wide axiom guard (check_final.lean --axioms) after a build.
             if "axioms" in self.fail:
-                return 1, "", "check_final: module axioms: x (module m) depends on [sorryAx]\n"
-            return 0, "MODULE-AXIOMS 1 declarations in 1 modules of n: within propext, Classical.choice and Quot.sound\n", ""
+                return (
+                    1,
+                    "",
+                    "check_final: module axioms: x (module m) depends on [sorryAx]\n",
+                )
+            return (
+                0,
+                "MODULE-AXIOMS 1 declarations in 1 modules of n: within propext, Classical.choice and Quot.sound\n",
+                "",
+            )
         if cmd[:6] == [*lc.LAKE, "env", "lean", "--run"]:
             if "gen" in self.fail:
                 return 2, "", "no measure"
@@ -133,7 +141,7 @@ class Hook(unittest.TestCase):
         """The obligations build, but a declaration of a generated module depends on sorryAx: the
         module-wide guard refuses them, used by the final or not."""
         f = Fake(self.tmp, fail={"axioms"})
-        heads, cuts, blocked = self.go(f)
+        _heads, _cuts, blocked = self.go(f)
         self.assertEqual(blocked["bump"]["step"], "obligations")
         self.assertIn("module axioms", blocked["bump"]["why"])
         self.assertIn("sorryAx", blocked["bump"]["why"])

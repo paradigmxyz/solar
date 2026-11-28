@@ -248,6 +248,7 @@ def run_block(blocks, turned, rets, b, h, ty, dyn=False, bail=None, kn=None):
 
 def kswap(known, i):
     """`AssembleLoop.kSwap`: what SWAP i leaves known."""
+
     def kat(j):
         return known[j] if j < len(known) else None
 
@@ -258,6 +259,7 @@ def kswap(known, i):
 
 def kop(op, known):
     """`AssembleLoop.kOp`: the word a stack operation leaves known on top (ADD of two known words)."""
+
     def kat(j):
         return known[j] if j < len(known) else None
 
@@ -312,7 +314,10 @@ def _run_block(blocks, turned, rets, b, h, ty, dyn, bail, kn):
             known = [kat(known, j)] + known
             h, ty = h + 1, [ty_at(ty, j)] + ty
         elif tag == "swap":
-            known, ty = (kswap(known, i[1]) if kn is not None else []), ty_swap(ty, i[1])
+            known, ty = (
+                (kswap(known, i[1]) if kn is not None else []),
+                ty_swap(ty, i[1]),
+            )
         elif tag == "stack" and i[1] == "pop":
             h, known, ty = h - 1, [], ty[1:]
         elif tag == "stack":
@@ -554,7 +559,11 @@ def infer_known(program_text, code, bail=None):
         for i in instrs:
             if i[0] == "pushLabel" and i[1] not in rets:
                 rets.append(i[1])
-    env = any(i[0] == "effect" and i[1] in ("caller", "keccak256") for bl in blocks for i in bl)
+    env = any(
+        i[0] == "effect" and i[1] in ("caller", "keccak256")
+        for bl in blocks
+        for i in bl
+    )
     reads = any(i[0] == "env" for bl in blocks for i in bl)
     entry = [None] * n
     entry[0] = (0, 0, [], [])
@@ -596,7 +605,9 @@ def infer_known(program_text, code, bail=None):
     knowns = [e[3] for e in entry]
     costs, top = [], 0
     for b in range(n):
-        _, items, t = run_block(blocks, turned, rets, b, needs[b], types[b], bail=bail, kn=knowns[b])
+        _, items, t = run_block(
+            blocks, turned, rets, b, needs[b], types[b], bail=bail, kn=knowns[b]
+        )
         costs.append((1 if b in labelled else 0) + items)
         top = max(top, t)
     return {
@@ -632,10 +643,15 @@ def infer_route(program_text, code):
 
 def lean_known(c):
     """The constants each block is entered with, as a Lean `List AssembleLoop.Known` literal."""
+
     def word(v):
         return "none" if v is None else f"some {v}"
 
-    return "[" + ", ".join("[" + ", ".join(word(v) for v in k) + "]" for k in c["knowns"]) + "]"
+    return (
+        "["
+        + ", ".join("[" + ", ".join(word(v) for v in k) + "]" for k in c["knowns"])
+        + "]"
+    )
 
 
 def ty_le(known, want):

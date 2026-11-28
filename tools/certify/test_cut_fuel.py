@@ -12,21 +12,31 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import certify  # noqa: E402
-import cutpoints  # noqa: E402
-import shape_gen  # noqa: E402
+import certify
+import cutpoints
+import shape_gen
 
 
 def module(*funcs):
     """A first lowered MIR module in the exporter's text form, one function per FUNCS entry
     (name, [(phis, insts, term)])."""
-    out = ["def stage0 : MIR.Lowered.Module :=", "  { entry := 0,", "    functions := ["]
+    out = [
+        "def stage0 : MIR.Lowered.Module :=",
+        "  { entry := 0,",
+        "    functions := [",
+    ]
     fs = []
     for name, blocks in funcs:
         bs = []
         for i, (phis, insts, term) in enumerate(blocks):
-            bs.append(f"      -- bb{i}\n      ⟨{phis},\n        [{', '.join(insts)}],\n        {term}⟩")
-        fs.append(f"    -- @{name}\n    {{ params := [],\n      blocks := [\n" + ",\n".join(bs) + "] }")
+            bs.append(
+                f"      -- bb{i}\n      ⟨{phis},\n        [{', '.join(insts)}],\n        {term}⟩"
+            )
+        fs.append(
+            f"    -- @{name}\n    {{ params := [],\n      blocks := [\n"
+            + ",\n".join(bs)
+            + "] }"
+        )
     return "\n".join(out) + "\n" + ",\n".join(fs) + "] }\n"
 
 
@@ -34,9 +44,19 @@ def counted(n, init=".const 0"):
     """for (i = INIT; i != N; i++) { mload }"""
     return [
         ("[]", [".heapFloor 85 128"], ".jump 1"),
-        (f"[(46, [(0, {init}), (2, .value 48)])]", [f".pure 47 .eq [.value 46, .const {n}]"],
-         ".branch (.value 47) 3 2"),
-        ("[]", [".effect (some 52) .mload [.value 85]", ".pure 48 .add [.value 46, .const 1]"], ".jump 1"),
+        (
+            f"[(46, [(0, {init}), (2, .value 48)])]",
+            [f".pure 47 .eq [.value 46, .const {n}]"],
+            ".branch (.value 47) 3 2",
+        ),
+        (
+            "[]",
+            [
+                ".effect (some 52) .mload [.value 85]",
+                ".pure 48 .add [.value 46, .const 1]",
+            ],
+            ".jump 1",
+        ),
         ("[]", [], ".ret (.const 0) (.const 32)"),
     ]
 
@@ -46,19 +66,28 @@ class LoopBound(unittest.TestCase):
         # The encoding of a uint256[1]: a phi of 0 from the entry and 1 from the body.
         blocks = [
             ("[]", [".heapFloor 85 128"], ".jump 1"),
-            ("[(46, [(0, .const 0), (2, .const 1)])]", [".pure 47 .eq [.value 46, .const 0]"],
-             ".branch (.value 47) 2 3"),
+            (
+                "[(46, [(0, .const 0), (2, .const 1)])]",
+                [".pure 47 .eq [.value 46, .const 0]"],
+                ".branch (.value 47) 2 3",
+            ),
             ("[]", [".effect (some 52) .mload [.value 85]"], ".jump 1"),
             ("[]", [], ".ret (.const 0) (.const 32)"),
         ]
         self.assertEqual(certify.loop_bound(module(("f", blocks))), 2)
 
     def test_counted_loops_sum(self):
-        self.assertEqual(certify.loop_bound(module(("f", counted(3)), ("g", counted(5)))), 4 + 6)
+        self.assertEqual(
+            certify.loop_bound(module(("f", counted(3)), ("g", counted(5)))), 4 + 6
+        )
 
     def test_no_loop(self):
         blocks = [
-            ("[]", [".effect (some 1) .calldataload [.const 4]"], ".branch (.value 1) 1 2"),
+            (
+                "[]",
+                [".effect (some 1) .calldataload [.const 4]"],
+                ".branch (.value 1) 1 2",
+            ),
             ("[]", [], ".stop"),
             ("[]", [], ".ret (.const 0) (.const 32)"),
         ]
@@ -67,10 +96,17 @@ class LoopBound(unittest.TestCase):
     def test_undecided_branch_outside_the_loop_forks(self):
         # f: on a nonzero calldata word a counted loop of 2 (3 header visits), else stop.
         blocks = [
-            ("[]", [".effect (some 1) .calldataload [.const 4]"], ".branch (.value 1) 1 5"),
+            (
+                "[]",
+                [".effect (some 1) .calldataload [.const 4]"],
+                ".branch (.value 1) 1 5",
+            ),
             ("[]", [".heapFloor 85 128"], ".jump 2"),
-            ("[(46, [(1, .const 0), (3, .value 48)])]", [".pure 47 .eq [.value 46, .const 2]"],
-             ".branch (.value 47) 4 3"),
+            (
+                "[(46, [(1, .const 0), (3, .value 48)])]",
+                [".pure 47 .eq [.value 46, .const 2]"],
+                ".branch (.value 47) 4 3",
+            ),
             ("[]", [".pure 48 .add [.value 46, .const 1]"], ".jump 2"),
             ("[]", [], ".ret (.const 0) (.const 32)"),
             ("[]", [], ".stop"),
@@ -89,12 +125,25 @@ class LoopBound(unittest.TestCase):
         # cannot be decided, and its panic leaves the loop for good: 4 header visits.
         blocks = [
             ("[]", [".effect (some 1) .sload [.const 0]"], ".jump 1"),
-            ("[(3, [(0, .value 1), (5, .value 11)]), (4, [(0, .const 0), (5, .value 9)])]",
-             [".pure 6 .eq [.value 4, .const 3]"], ".branch (.value 6) 2 3"),
+            (
+                "[(3, [(0, .value 1), (5, .value 11)]), (4, [(0, .const 0), (5, .value 9)])]",
+                [".pure 6 .eq [.value 4, .const 3]"],
+                ".branch (.value 6) 2 3",
+            ),
             ("[]", [".effect none .sstore [.const 0, .value 3]"], ".stop"),
-            ("[]", [".pure 11 .add [.value 3, .value 4]", ".pure 12 .lt [.value 11, .value 3]"],
-             ".branch (.value 12) 4 5"),
-            ("[]", [".effect none .mstore [.const 0, .const 0x4e487b71]"], ".revert (.const 28) (.const 36)"),
+            (
+                "[]",
+                [
+                    ".pure 11 .add [.value 3, .value 4]",
+                    ".pure 12 .lt [.value 11, .value 3]",
+                ],
+                ".branch (.value 12) 4 5",
+            ),
+            (
+                "[]",
+                [".effect none .mstore [.const 0, .const 0x4e487b71]"],
+                ".revert (.const 28) (.const 36)",
+            ),
             ("[]", [".pure 9 .add [.value 4, .const 1]"], ".jump 1"),
         ]
         self.assertEqual(certify.loop_bound(module(("f", blocks))), 4)
@@ -104,11 +153,20 @@ class LoopBound(unittest.TestCase):
         # cannot tell the iterations apart from an early exit and refuses.
         blocks = [
             ("[]", [".effect (some 1) .sload [.const 0]"], ".jump 1"),
-            ("[(3, [(0, .value 1), (5, .value 11)]), (4, [(0, .const 0), (5, .value 9)])]",
-             [".pure 6 .eq [.value 4, .const 3]"], ".branch (.value 6) 2 3"),
+            (
+                "[(3, [(0, .value 1), (5, .value 11)]), (4, [(0, .const 0), (5, .value 9)])]",
+                [".pure 6 .eq [.value 4, .const 3]"],
+                ".branch (.value 6) 2 3",
+            ),
             ("[]", [".effect none .sstore [.const 0, .value 3]"], ".stop"),
-            ("[]", [".pure 11 .add [.value 3, .value 4]", ".pure 12 .lt [.value 11, .value 3]"],
-             ".branch (.value 12) 4 5"),
+            (
+                "[]",
+                [
+                    ".pure 11 .add [.value 3, .value 4]",
+                    ".pure 12 .lt [.value 11, .value 3]",
+                ],
+                ".branch (.value 12) 4 5",
+            ),
             ("[]", [], ".stop"),
             ("[]", [".pure 9 .add [.value 4, .const 1]"], ".jump 1"),
         ]
@@ -122,7 +180,9 @@ class LoopBound(unittest.TestCase):
         self.assertIn("iterations", str(e.exception))
 
     def test_calls_multiply(self):
-        text = module(("f", counted(1))).replace(".heapFloor 85 128", ".call (some 7) 1 []")
+        text = module(("f", counted(1))).replace(
+            ".heapFloor 85 128", ".call (some 7) 1 []"
+        )
         self.assertEqual(certify.loop_bound(text), 2 * 2)
 
 

@@ -34,7 +34,11 @@ def _walk(node):
 
 def _number(e):
     """The value of a plain number literal, or None."""
-    if not isinstance(e, dict) or e.get("nodeType") != "Literal" or e.get("kind") != "number":
+    if (
+        not isinstance(e, dict)
+        or e.get("nodeType") != "Literal"
+        or e.get("kind") != "number"
+    ):
         return None
     if e.get("subdenomination"):
         return None
@@ -67,7 +71,11 @@ def _is_uint256_local(decl):
 
 
 def _ident(e):
-    return e.get("referencedDeclaration") if isinstance(e, dict) and e.get("nodeType") == "Identifier" else None
+    return (
+        e.get("referencedDeclaration")
+        if isinstance(e, dict) and e.get("nodeType") == "Identifier"
+        else None
+    )
 
 
 _CMP = {
@@ -85,7 +93,10 @@ def _counter_init(loop, holder):
     declaration of one uint256 local (a literal, or none: 0), or an assignment of a literal to a
     uint256 local the holder declares with no initial value or a literal."""
     init = loop.get("initializationExpression")
-    if isinstance(init, dict) and init.get("nodeType") == "VariableDeclarationStatement":
+    if (
+        isinstance(init, dict)
+        and init.get("nodeType") == "VariableDeclarationStatement"
+    ):
         ds = init.get("declarations") or []
         if len(ds) != 1 or not _is_uint256_local(ds[0]):
             return None
@@ -98,7 +109,13 @@ def _counter_init(loop, holder):
             return None
         cid = _ident(a.get("leftHandSide"))
         n = _number(a.get("rightHandSide"))
-        decls = {d["id"]: d for d in _walk(holder) if isinstance(d, dict) and d.get("nodeType") == "VariableDeclaration" and "id" in d}
+        decls = {
+            d["id"]: d
+            for d in _walk(holder)
+            if isinstance(d, dict)
+            and d.get("nodeType") == "VariableDeclaration"
+            and "id" in d
+        }
         if cid is None or n is None or not _is_uint256_local(decls.get(cid)):
             return None
         return cid, n
@@ -108,7 +125,11 @@ def _counter_init(loop, holder):
 def _step(loop, cid):
     """The counter's step as a function of words, or None."""
     e = loop.get("loopExpression")
-    e = e.get("expression") if isinstance(e, dict) and e.get("nodeType") == "ExpressionStatement" else None
+    e = (
+        e.get("expression")
+        if isinstance(e, dict) and e.get("nodeType") == "ExpressionStatement"
+        else None
+    )
     if not isinstance(e, dict):
         return None
     if e.get("nodeType") == "UnaryOperation" and _ident(e.get("subExpression")) == cid:
@@ -133,7 +154,11 @@ def _assigns(body, cid):
         t = n.get("nodeType")
         if t == "Assignment" and _ident(n.get("leftHandSide")) == cid:
             return True
-        if t == "UnaryOperation" and n.get("operator") in ("++", "--", "delete") and _ident(n.get("subExpression")) == cid:
+        if (
+            t == "UnaryOperation"
+            and n.get("operator") in ("++", "--", "delete")
+            and _ident(n.get("subExpression")) == cid
+        ):
             return True
     return False
 
@@ -152,7 +177,11 @@ def trip_count(loop, holder, env):
         return None
     cid, v = ci
     cond = loop.get("condition")
-    if not isinstance(cond, dict) or cond.get("nodeType") != "BinaryOperation" or cond.get("operator") not in _CMP:
+    if (
+        not isinstance(cond, dict)
+        or cond.get("nodeType") != "BinaryOperation"
+        or cond.get("operator") not in _CMP
+    ):
         return None
     op = cond["operator"]
     if _ident(cond.get("leftExpression")) == cid:
@@ -209,8 +238,13 @@ def unrolled(lin):
             envs = _modifier_envs(holder, lin) if t == "ModifierDefinition" else [{}]
             if envs is None:
                 continue
-            for loop in (n for n in _walk(holder.get("body")) if n.get("nodeType") in LOOPS):
+            for loop in (
+                n for n in _walk(holder.get("body")) if n.get("nodeType") in LOOPS
+            ):
                 counts = [trip_count(loop, holder, env) for env in envs] or [None]
                 if all(k is not None for k in counts):
-                    out[id(loop)] = (holder.get("name") or holder.get("kind") or "", max(counts))
+                    out[id(loop)] = (
+                        holder.get("name") or holder.get("kind") or "",
+                        max(counts),
+                    )
     return out

@@ -115,7 +115,7 @@ class Generated(unittest.TestCase):
         self.assertIn(
             "(SolarTV.Milestone.X.n_mir_to_evmir SolidCore.Refinement.Shapes.oracle)", j
         )
-        self.assertIn(f"kernel_rfl sig_eq sigV (some ([{2 ** 256 - 1}], true))", j)
+        self.assertIn(f"kernel_rfl sig_eq sigV (some ([{2**256 - 1}], true))", j)
         self.assertIn("rintro call ⟨σ, a0, h0, -, rfl⟩", j)
         self.assertIn(loop_final.JOIN_LEMMA, j)
         for bad in ("sorry", "native_decide", "axiom "):
@@ -1308,14 +1308,26 @@ class StrayModules(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as t:
             d = pathlib.Path(t) / "Certified" / "n_0000abcd"
-            for f in ("Final", "Statement", "Proofs/Stages", "Loops/f/Gen", "Loops/f/WhileProbe",
-                      "Loops/f/WhileEmit", "Loops/f/Obl", "Proofs/Assembly", "Gen"):
+            for f in (
+                "Final",
+                "Statement",
+                "Proofs/Stages",
+                "Loops/f/Gen",
+                "Loops/f/WhileProbe",
+                "Loops/f/WhileEmit",
+                "Loops/f/Obl",
+                "Proofs/Assembly",
+                "Gen",
+            ):
                 (d / f"{f}.lean").parent.mkdir(parents=True, exist_ok=True)
                 (d / f"{f}.lean").write_text("")
-            out = "".join(
-                f"MODULE n_0000abcd.{m} /x/{m}.olean replay\n"
-                for m in ("Final", "Statement", "Proofs.Stages", "Loops.f.Obl")
-            ) + "MODULE Init /sys/Init.olean trusted\n"
+            out = (
+                "".join(
+                    f"MODULE n_0000abcd.{m} /x/{m}.olean replay\n"
+                    for m in ("Final", "Statement", "Proofs.Stages", "Loops.f.Obl")
+                )
+                + "MODULE Init /sys/Init.olean trusted\n"
+            )
             # Proofs.Assembly is unchecked; a Gen.lean outside Loops/FNAME/ is no loop script.
             self.assertEqual(
                 loop_final.stray_modules(d, "n_0000abcd", out),
