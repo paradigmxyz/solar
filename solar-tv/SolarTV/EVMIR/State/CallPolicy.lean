@@ -167,4 +167,100 @@ def borrower (cfg : Config) (checkpoint : Journal) (parent : World.Environment)
     rfl
   unpaid _ short := by omega
 
+/-- A reply indexed by the actual child budget. Input, value, code, caller
+context and checkpoint are fixed by the message boundary. Effects and unused
+gas may depend on the budget. The certificate checks the actual child
+interpreter and retains its work for resuming the parent. -/
+structure Budgeted (execute : ChildExecutor) (cfg : Config) (checkpoint : Journal)
+    (parent : World.Environment) (message : Calls.Message) (code : ExecutionCode) where
+  reply : Nat → MessageOutcome
+  checked : ∀ supplied,
+    executeCall execute cfg checkpoint parent message code supplied = .ok (reply supplied)
+
+/-- Read the certified outcome, keeping the interpreter's actual work. -/
+def Budgeted.ofRuns {execute : ChildExecutor} {cfg : Config} {checkpoint : Journal}
+    {parent : World.Environment} {message : Calls.Message} {code : ExecutionCode}
+    (runs : ∀ supplied, ∃ result, executeCall execute cfg checkpoint parent message code supplied =
+      .ok result) : Budgeted execute cfg checkpoint parent message code where
+  reply supplied := (executeCall execute cfg checkpoint parent message code supplied).toOption.getD
+    ⟨0, [], checkpoint, 0, 0⟩
+  checked supplied := by
+    obtain ⟨result, ran⟩ := runs supplied
+    simp [ran, Except.toOption]
+
+def Stable.toBudgeted {execute : ChildExecutor} {cfg : Config} {checkpoint : Journal}
+    {parent : World.Environment} {message : Calls.Message} {code : ExecutionCode}
+    (policy : Stable execute cfg checkpoint parent message code) :
+    Budgeted execute cfg checkpoint parent message code :=
+  Budgeted.ofRuns fun supplied => by
+    by_cases short : supplied < policy.debit
+    · obtain ⟨_, ran⟩ := policy.unpaid supplied short
+      exact ⟨_, ran⟩
+    · obtain ⟨_, ran⟩ := policy.paid supplied (Nat.le_of_not_gt short)
+      exact ⟨_, ran⟩
+
+def resumedFrame (parent : Frame) (offset size : Nat) (budget : Calls.Budget)
+    (reply : MessageOutcome) : Frame :=
+  {parent with
+    stack := reply.value :: parent.stack
+    memory := writeBytes parent.memory offset (reply.data.take size)
+    returnData := reply.data
+    gas := parent.gas - budget.charged + reply.gas}
+
+/-- The request is capped only after the caller's boundary charges. Value
+calls can supply a stipend in addition to the charged amount. A rejected
+call restores the unused stipend as specified by the interpreter. -/
+def budgetedBoundary (cfg : Config) (message : Calls.Message) (offset size requested : Nat)
+    (world : Journal) (parent : Frame) (reply : Nat → MessageOutcome) :
+    Result ⊕ (Nat × Journal × Frame) :=
+  let checkpoint := warmAddress world message.destination
+  if parent.environment.depth ≥ 1024 ||
+      ((message.kind == .call || message.kind == .callcode) &&
+        (account world parent.environment.address).balance.ult message.value) then
+    .inr (0, checkpoint, {parent with
+      stack := 0 :: parent.stack
+      returnData := []
+      gas := parent.gas + if Calls.hasValue message then 2300 else 0})
+  else
+    match Calls.forwardGas cfg.fork parent.gas requested (Calls.hasValue message) with
+    | none => .inl ⟨.outOfGas, [], checkpoint, 0, 0⟩
+    | some budget =>
+      let result := reply budget.supplied
+      .inr (result.work, result.world, resumedFrame parent offset size budget result)
+
+theorem advance_budgeted (cfg : Config) (execute : ChildExecutor) (message : Calls.Message)
+    (offset size requested : Nat) (code : ExecutionCode) (world : Journal) (parent : Frame)
+    (policy : Budgeted execute cfg (warmAddress world message.destination)
+      parent.environment message code) :
+    advance cfg execute (.call message offset size requested code world parent) =
+      .ok (budgetedBoundary cfg message offset size requested world parent policy.reply) := by
+  simp only [advance, budgetedBoundary]
+  split
+  · rfl
+  · cases Calls.forwardGas cfg.fork parent.gas requested (Calls.hasValue message) <;>
+      simp [policy.checked, resumedFrame, Bind.bind, Except.bind, Pure.pure, Except.pure]
+
+/-- A local witness can relate just the two reached budgets. In particular a
+child that reads GAS need only agree on the returned flag, bytes and journal
+at these budgets. The caller must separately bound its remaining gas. -/
+structure RelatedReplies (before after : MessageOutcome) : Prop where
+  value : before.value = after.value
+  data : before.data = after.data
+  world : before.world = after.world
+
+theorem resumedFrame_related {old new : Frame} {offset size : Nat}
+    {oldBudget newBudget : Calls.Budget} {before after : MessageOutcome}
+    (related : RelatedReplies before after)
+    (mapped : old = {new with code := old.code, pc := old.pc, gas := old.gas})
+    (remaining : old.gas - oldBudget.charged + before.gas ≤
+      new.gas - newBudget.charged + after.gas) :
+    let left := resumedFrame old offset size oldBudget before
+    let right := resumedFrame new offset size newBudget after
+    before.world = after.world ∧
+      left = {right with code := left.code, pc := left.pc, gas := left.gas} ∧
+      left.gas ≤ right.gas := by
+  refine ⟨related.world, ?_, remaining⟩
+  rw [mapped]
+  simp [resumedFrame, related.value, related.data]
+
 end SolarTV.EVM.State.CallPolicy

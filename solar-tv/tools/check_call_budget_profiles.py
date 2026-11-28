@@ -118,6 +118,12 @@ def expected (cut : PhysicalCut kind) (gas : Nat) :=
         proof = """theorem profile (cut : PhysicalCut kind) (gas : Nat) :
     observed cut gas = .ok (result cut gas) :=
   sampled_exact place policy cut gas
+
+theorem budgetedProfile (cut : PhysicalCut kind) (gas : Nat) :
+    observed cut gas = .ok (if gas < 2 then CallPolicy.exhausted journal
+      else budgetedOutcome place ⟨cut.image,cut.pc+1,cut.messageOpcode⟩
+        (BitVec.ofNat 256 (gas-2)) (gas-2) (policy).toBudgeted.reply) :=
+  sampled_budgeted place (policy).toBudgeted cut gas
 """
         args = "(oldGas newGas : Nat)"
         cut_args = ("oldGas", "newGas")
@@ -135,6 +141,11 @@ def expected (cut : PhysicalCall kind) (requested : Word) (gas : Nat) :=
         proof = """theorem profile (cut : PhysicalCall kind) (requested : Word) (gas : Nat) :
     observed cut requested gas = .ok (result cut requested gas) :=
   call_exact place policy cut requested gas
+
+theorem budgetedProfile (cut : PhysicalCall kind) (requested : Word) (gas : Nat) :
+    observed cut requested gas =
+      .ok (budgetedOutcome place cut requested gas (policy).toBudgeted.reply) :=
+  call_budgeted place (policy).toBudgeted cut requested gas
 """
         args = "(oldRequest newRequest : Word) (oldGas newGas : Nat)"
         cut_args = ("oldRequest oldGas", "newRequest newGas")
@@ -208,6 +219,7 @@ theorem refinement {args} (more : oldGas ≤ newGas){assumptions} :
 end
 end {name}
 #print axioms {name}.refinement
+#print axioms {name}.budgetedProfile
 """
 
 
@@ -424,7 +436,7 @@ def check(args, case, permit):
     checked = entry_proof.success(
         entry_proof.lean(args.output, case, source, TIMEOUT), case
     )
-    entry_proof.check_axioms(checked.splitlines(), 1 + len(sites) + len(sample_pcs))
+    entry_proof.check_axioms(checked.splitlines(), 1 + 2 * len(sites) + len(sample_pcs))
     print(f"{case}\n{checked}", flush=True)
     profiles = {}
     for label, variant in fixtures(fixture, permit):
