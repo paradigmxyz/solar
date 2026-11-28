@@ -474,10 +474,27 @@ def _cyclic_blocks(succ):
     return on
 
 
+def _reaches(succ, start, targets):
+    """Whether a path of the control flow graph leads from START to a block of TARGETS."""
+    seen, work = set(), [start]
+    while work:
+        n = work.pop()
+        if n in targets:
+            return True
+        if n in seen:
+            continue
+        seen.add(n)
+        work += succ.get(n, [])
+    return False
+
+
 def loop_visits(func):
     """The most loop-header visits one run of FUNC makes, from its entry with unknown parameters:
     a walk that evaluates the words its branches read, follows both ways of a branch it cannot
-    decide outside every cycle, and refuses a branch inside a cycle it cannot decide."""
+    decide outside every cycle, and inside a cycle only when at most one way can come back to a
+    cycle (the others leave every loop for good: a checked operation's panic, a require's revert),
+    so each iteration still runs as the words the code fixes say; any other branch inside a cycle
+    it cannot decide is refused."""
     blocks = func["blocks"]
     if not blocks:
         return 0
@@ -528,7 +545,7 @@ def loop_visits(func):
                 if c is not None:
                     pred, b = b, int(m[2]) if c != 0 else int(m[3])
                     continue
-            if b in cyclic:
+            if b in cyclic and sum(_reaches(succ, s, cyclic) for s in nxt) > 1:
                 raise cutpoints.Unsupported(
                     f"@{func['name']}: bb{b} branches on a word the code does not fix, inside a loop"
                 )
