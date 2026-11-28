@@ -45,10 +45,7 @@ use solar_parse::{
         self, BinOpKind, ElementaryType, Expr, ExprKind, IndexKind, ItemKind, LitKind, SourceUnit,
         Stmt, StmtKind, TypeKind, UnOpKind,
     },
-    interface::{
-        Span, SpannedOption,
-        data_structures::map::{FxHashMap, FxHashSet},
-    },
+    interface::{Span, SpannedOption, data_structures::map::FxHashMap},
 };
 use std::fmt::Write;
 
@@ -1302,14 +1299,17 @@ impl<'p, 'a> Cx<'p, 'a> {
 
 impl<'p, 'a> Cx<'p, 'a> {
     /// The ghost updates of `f` (an entry point or a constructor), each `(g, keys, e)` as Lean
-    /// text, in program order; or why `f`'s ghost code is not exported. Exported only when every
-    /// update to a ghost of the contract that `f` runs is straight-line code: a ghost tag on a
-    /// statement at the top of `f`'s body, before any `return`, in a body without inline assembly,
-    /// whose modifiers each run it exactly once and run no ghost code, and that calls no function
-    /// or modifier with ghost code (`ghost_names`). Each right side reads only the arguments (of
-    /// parameters the body never assigns: solar-verify reads their current values), the
-    /// environment, literals and ghosts, as solar-verify evaluates it: unbounded, in spec mode.
-    fn ghost_sets(&mut self, f: &'p Func<'a>, ghost_names: &FxHashSet<String>) -> R<Vec<String>> {
+    /// text, in program order; or why `f`'s ghost transition is not exported. Exported only when
+    /// it is complete: every ghost update a successful call of `f` runs is a ghost tag on a
+    /// statement at the top of `f`'s body, before any `return`; `f`'s modifiers each run the body
+    /// exactly once; and nothing `f` runs (its body, its modifiers and their arguments, the
+    /// functions they call, transitively, and for a constructor its base constructors and state
+    /// initializers) updates a ghost elsewhere, makes an external call (which may re-enter code
+    /// that does), self-destructs, runs inline assembly or calls through a pointer (see
+    /// `GhostReach`). Each right side reads only the arguments (of parameters neither the body nor
+    /// a modifier argument assigns: solar-verify reads their current values), the environment,
+    /// literals and ghosts, as solar-verify evaluates it: unbounded, in spec mode.
+    fn ghost_sets(&mut self, f: &'p Func<'a>, reach: &GhostReach) -> R<Vec<String>> {
         let sp = f.item.header.span;
         let Some(body) = &f.item.body else { return Ok(vec![]) };
         let ghost_of = |e: &'a Expr<'a>| -> bool {
@@ -1348,20 +1348,34 @@ impl<'p, 'a> Cx<'p, 'a> {
                 format!("a ghost update of `{}` is inside a block, branch or loop", f.name),
             ));
         }
-        // What runs with the body: its modifiers, and every call it or they make.
-        let mut stmts: Vec<&'a Stmt<'a>> = body.stmts.iter().collect();
-        let mut exprs: Vec<&'a Expr<'a>> = vec![];
+        let fname = &f.name;
+        if !reach.any_writer {
+            return Ok(vec![]);
+        }
+        // What runs with the body: its own code, its modifiers' and their arguments.
+        let own = reach.scan(self.p, self.c, body.stmts.iter().collect());
+        if let Some(why) = own.other {
+            return Err((sp, format!("`{fname}` {why}")));
+        }
+        let mut callees = own.callees;
         for m in f.item.header.modifiers.iter() {
             let mn = m.name.last().as_str();
-            exprs.extend(m.arguments.exprs());
-            let Some(md) = self.c.modifiers.get(mn) else {
-                if self.p.contract(mn).is_some() {
-                    continue;
+            for a in m.arguments.exprs() {
+                let r = reach.scan_expr(self.p, self.c, a);
+                if let Some(why) = r.other {
+                    return Err((sp, format!("a modifier argument of `{fname}` {why}")));
                 }
-                return Err((sp, format!("modifier `{mn}` of `{}` is not found", f.name)));
+                callees.extend(r.callees);
+            }
+            if self.p.contract(mn).is_some() && !self.c.modifiers.contains_key(mn) {
+                // a base constructor's arguments: its body is the base constructor's (below)
+                continue;
+            }
+            let Some(md) = self.c.modifiers.get(mn) else {
+                return Err((sp, format!("modifier `{mn}` of `{fname}` is not found")));
             };
-            if ghost_names.contains(mn) {
-                return Err((sp, format!("modifier `{mn}` runs ghost code")));
+            if let Some(why) = reach.why(mn) {
+                return Err((sp, format!("modifier `{mn}` {why}")));
             }
             let Some(mb) = &md.body else { continue };
             if !top.is_empty() {
@@ -1378,54 +1392,71 @@ impl<'p, 'a> Cx<'p, 'a> {
                 if bad || placeholders != 1 || !at_top {
                     return Err((
                         sp,
-                        format!("modifier `{mn}` may run the body of `{}` other than once", f.name),
+                        format!("modifier `{mn}` may run the body of `{fname}` other than once"),
                     ));
                 }
             }
-            stmts.extend(mb.stmts.iter());
         }
-        let mut calls = None;
+        // A constructor also runs its bases' constructors and the state initializers.
+        if f.item.kind.is_constructor() {
+            for (b, item) in &self.c.base_ctors {
+                let mut stmts: Vec<&'a Stmt<'a>> =
+                    item.body.iter().flat_map(|b| b.stmts.iter()).collect();
+                let mut exprs: Vec<&'a Expr<'a>> = vec![];
+                for m in item.header.modifiers.iter() {
+                    exprs.extend(m.arguments.exprs());
+                    if let Some(md) = self.c.modifiers.get(m.name.last().as_str()) {
+                        stmts.extend(md.body.iter().flat_map(|b| b.stmts.iter()));
+                    }
+                }
+                let mut r = reach.scan(self.p, self.c, stmts);
+                for e in exprs {
+                    let x = reach.scan_expr(self.p, self.c, e);
+                    r.other = r.other.or(x.other);
+                    r.callees.extend(x.callees);
+                }
+                if r.writes {
+                    return Err((
+                        sp,
+                        format!("the constructor of base `{b}` updates a ghost variable"),
+                    ));
+                }
+                if let Some(why) = r.other {
+                    return Err((sp, format!("the constructor of base `{b}` {why}")));
+                }
+                callees.extend(r.callees);
+            }
+            for v in self.c.state.iter().filter_map(|v| v.init) {
+                let r = reach.scan_expr(self.p, self.c, v);
+                if let Some(why) = r.other {
+                    return Err((sp, format!("a state variable's initializer {why}")));
+                }
+                callees.extend(r.callees);
+            }
+        }
+        for g in &callees {
+            if let Some(why) = reach.why(g) {
+                return Err((sp, format!("`{fname}` calls `{g}`, which {why}")));
+            }
+        }
         let mut early_return = false;
-        let mut asm = false;
-        for st in &stmts {
+        for st in body.stmts.iter() {
             walk::all_stmts(st, &mut |x| {
-                match x.kind {
-                    StmtKind::Return(_) if last.is_some_and(|l| x.span.lo() < l.lo()) => {
-                        early_return = true
-                    }
-                    StmtKind::Assembly(..) => asm = true,
-                    _ => {}
-                }
-                walk::stmt_exprs(x, &mut |e| exprs.push(e));
-            });
-        }
-        for e in exprs {
-            walk::sub_exprs(e, &mut |x| {
-                if let ExprKind::Call(callee, _) = &x.kind {
-                    let n = match &callee.peel_parens().kind {
-                        ExprKind::Ident(i) => Some(i.as_str()),
-                        ExprKind::Member(_, m) => Some(m.as_str()),
-                        _ => None,
-                    };
-                    if let Some(n) = n
-                        && ghost_names.contains(n)
-                    {
-                        calls.get_or_insert_with(|| n.to_string());
-                    }
+                if matches!(x.kind, StmtKind::Return(_))
+                    && last.is_some_and(|l| x.span.lo() < l.lo())
+                {
+                    early_return = true;
                 }
             });
         }
-        if let Some(g) = calls {
-            return Err((sp, format!("`{}` calls `{g}`, which runs ghost code", f.name)));
+        if top.is_empty() {
+            return Ok(vec![]);
         }
         if top.is_empty() {
             return Ok(vec![]);
         }
         if early_return {
-            return Err((sp, format!("`{}` may return before a ghost update", f.name)));
-        }
-        if asm {
-            return Err((sp, format!("`{}` has inline assembly and ghost updates", f.name)));
+            return Err((sp, format!("`{fname}` may return before a ghost update")));
         }
         let saved = (self.f, self.allow_old, self.allow_result, self.ghost_rhs);
         self.f = Some(f);
@@ -1467,9 +1498,11 @@ impl<'p, 'a> Cx<'p, 'a> {
                     let n = i.as_str();
                     if locals.iter().any(|m| m == n) {
                         hit.get_or_insert_with(|| format!("a ghost update reads local `{n}`"));
-                    } else if f.params.iter().any(|(p, _)| p == n) && assigns(f, n, self.names) {
+                    } else if f.params.iter().any(|(p, _)| p == n)
+                        && (assigns(f, n, self.names) || modifier_args_assign(f, n))
+                    {
                         hit.get_or_insert_with(|| {
-                            format!("a ghost update reads parameter `{n}`, which the body assigns")
+                            format!("a ghost update reads parameter `{n}`, which the body or a modifier argument assigns")
                         });
                     }
                 }
@@ -1577,12 +1610,104 @@ fn ctor_spec<'p, 'a>(cx: &mut Cx<'p, 'a>, program: &'p Program<'a>, f: &'p Func<
     ))
 }
 
-/// The functions and modifiers of `c`'s hierarchy whose bodies update a ghost of `c`, anywhere.
-fn ghost_code_names<'a>(p: &Program<'a>, c: &Contract<'a>) -> FxHashSet<String> {
-    let is_ghost = |n: &str| c.state.iter().any(|s| s.ghost_decl.is_some() && s.name == n);
-    let updates = |body: &'a ast::Block<'a>| {
-        let mut hit = false;
-        for st in body.stmts.iter() {
+/// What a piece of code does that bears on a ghost transition (see `GhostReach::scan`).
+#[derive(Default)]
+struct GhostScan {
+    /// It updates a ghost of the contract.
+    writes: bool,
+    /// Something else that keeps the transition from being stated, as "makes an external call".
+    other: Option<String>,
+    /// The functions and modifiers it calls, by name.
+    callees: Vec<String>,
+}
+
+/// For every function, modifier and library function a contract's calls may reach, by name (one
+/// entry for all of a name's declarations, which over-approximates): why running it keeps a ghost
+/// transition from being stated, if it does. That is when it updates a ghost variable, makes an
+/// external call or creates a contract (code it runs may re-enter code that does), self-destructs
+/// (a successful halt), runs inline assembly, calls through a pointer, or calls, transitively,
+/// a function or modifier that does any of these.
+struct GhostReach {
+    why: FxHashMap<String, String>,
+    /// Some function or modifier updates a ghost variable: without one, every transition leaves
+    /// the ghost state as it was.
+    any_writer: bool,
+}
+
+impl GhostReach {
+    fn new<'a>(p: &Program<'a>, c: &Contract<'a>) -> Self {
+        let mut nodes: FxHashMap<String, GhostScan> = FxHashMap::default();
+        let mut add = |name: &str, s: GhostScan| {
+            let e = nodes.entry(name.to_string()).or_default();
+            e.writes |= s.writes;
+            if e.other.is_none() {
+                e.other = s.other;
+            }
+            e.callees.extend(s.callees);
+        };
+        let lib = p.contracts.iter().filter(|l| l.kind == ast::ContractKind::Library);
+        for f in c.funcs.iter().chain(&c.overridden).chain(lib.flat_map(|l| l.funcs.iter())) {
+            let mut s =
+                Self::scan_with(p, c, f.item.body.iter().flat_map(|b| b.stmts.iter()).collect());
+            for m in f.item.header.modifiers.iter() {
+                s.callees.push(m.name.last().as_str().to_string());
+                for a in m.arguments.exprs() {
+                    let x = Self::scan_expr_with(p, c, a);
+                    s.other = s.other.or(x.other);
+                    s.callees.extend(x.callees);
+                }
+            }
+            add(&f.name, s);
+        }
+        for (n, m) in &c.modifiers {
+            add(n, Self::scan_with(p, c, m.body.iter().flat_map(|b| b.stmts.iter()).collect()));
+        }
+        let any_writer = nodes.values().any(|s| s.writes);
+        let mut why: FxHashMap<String, String> = FxHashMap::default();
+        for (n, s) in &nodes {
+            if s.writes {
+                why.insert(n.clone(), "updates a ghost variable".into());
+            } else if let Some(o) = &s.other {
+                why.insert(n.clone(), o.clone());
+            }
+        }
+        loop {
+            let mut grew = false;
+            for (n, s) in &nodes {
+                if why.contains_key(n) {
+                    continue;
+                }
+                if let Some(g) = s.callees.iter().find(|g| why.contains_key(*g)) {
+                    let w = format!("calls `{g}`, which {}", why[g]);
+                    why.insert(n.clone(), w);
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        Self { why, any_writer }
+    }
+
+    fn why(&self, name: &str) -> Option<&String> {
+        self.why.get(name)
+    }
+
+    fn scan<'a>(&self, p: &Program<'a>, c: &Contract<'a>, stmts: Vec<&'a Stmt<'a>>) -> GhostScan {
+        Self::scan_with(p, c, stmts)
+    }
+
+    fn scan_expr<'a>(&self, p: &Program<'a>, c: &Contract<'a>, e: &'a Expr<'a>) -> GhostScan {
+        Self::scan_expr_with(p, c, e)
+    }
+
+    /// What `stmts` (and every statement in them) do, not counting what their callees do.
+    fn scan_with<'a>(p: &Program<'a>, c: &Contract<'a>, stmts: Vec<&'a Stmt<'a>>) -> GhostScan {
+        let is_ghost = |n: &str| c.state.iter().any(|s| s.ghost_decl.is_some() && s.name == n);
+        let mut out = GhostScan::default();
+        let mut exprs = vec![];
+        for st in stmts {
             walk::all_stmts(st, &mut |x| {
                 if let Some(v) = p.stmt_specs.get(&x.span) {
                     for (t, s) in v {
@@ -1590,31 +1715,167 @@ fn ghost_code_names<'a>(p: &Program<'a>, c: &Contract<'a>) -> FxHashSet<String> 
                             && t == "ghost"
                             && walk::root_idents(l).iter().any(|r| is_ghost(r.as_str()))
                         {
-                            hit = true;
+                            out.writes = true;
                         }
                     }
                 }
+                if matches!(x.kind, StmtKind::Assembly(..)) && out.other.is_none() {
+                    out.other = Some("runs inline assembly (which may call out or halt)".into());
+                }
+                walk::stmt_exprs(x, &mut |e| exprs.push(e));
             });
         }
-        hit
+        for e in exprs {
+            let x = Self::scan_expr_with(p, c, e);
+            out.other = out.other.or(x.other);
+            out.callees.extend(x.callees);
+        }
+        out
+    }
+
+    /// What evaluating `e` does, not counting what its callees do.
+    fn scan_expr_with<'a>(p: &Program<'a>, c: &Contract<'a>, e: &'a Expr<'a>) -> GhostScan {
+        let mut out = GhostScan::default();
+        walk::sub_exprs(e, &mut |x| {
+            let why = match &x.kind {
+                ExprKind::New(_) => Some("creates a contract (whose code may re-enter)".to_string()),
+                ExprKind::Call(callee, _) => match call_kind(p, c, callee) {
+                    CallKind::Internal(n) => {
+                        out.callees.push(n);
+                        None
+                    }
+                    CallKind::Builtin => None,
+                    CallKind::External => {
+                        Some("makes an external call (which may re-enter code that updates ghost variables)".into())
+                    }
+                    CallKind::SelfDestruct => {
+                        Some("may self-destruct (a successful halt that skips later ghost updates)".into())
+                    }
+                    CallKind::Unknown => Some("calls through a function pointer or a computed callee".into()),
+                },
+                _ => None,
+            };
+            if out.other.is_none() {
+                out.other = why;
+            }
+        });
+        out
+    }
+}
+
+/// What a call's callee runs, as far as a ghost transition is concerned.
+enum CallKind {
+    /// A function or modifier of the program, by name.
+    Internal(String),
+    /// A builtin, a conversion or a constructor of a value: no code of the program.
+    Builtin,
+    External,
+    SelfDestruct,
+    Unknown,
+}
+
+fn call_kind(p: &Program<'_>, c: &Contract<'_>, callee: &Expr<'_>) -> CallKind {
+    let mut callee = callee.peel_parens();
+    if let ExprKind::CallOptions(inner, _) = &callee.kind {
+        callee = inner.peel_parens();
+    }
+    let is_fn = |n: &str| {
+        c.funcs.iter().chain(&c.overridden).any(|f| f.name == n)
+            || p.contracts.iter().any(|l| {
+                l.kind == ast::ContractKind::Library && l.funcs.iter().any(|f| f.name == n)
+            })
     };
-    let mut out = FxHashSet::default();
-    for f in c.funcs.iter().chain(&c.overridden) {
-        if f.item.body.as_ref().is_some_and(updates) {
-            out.insert(f.name.clone());
+    let is_type = |n: &str| {
+        p.contract(n).is_some()
+            || p.struct_fields(n).is_some()
+            || p.enums.contains_key(n)
+            || p.udvts.contains_key(n)
+            || p.enum_decls.iter().any(|d| d.name == n)
+            || p.structs.iter().any(|(k, _)| k == n || k.rsplit('.').next() == Some(n))
+    };
+    match &callee.kind {
+        ExprKind::Type(_) | ExprKind::TypeCall(_) => CallKind::Builtin,
+        ExprKind::New(_) => CallKind::External,
+        ExprKind::Ident(i) => match i.as_str() {
+            "selfdestruct" | "suicide" => CallKind::SelfDestruct,
+            "require" | "assert" | "revert" | "keccak256" | "sha256" | "ripemd160"
+            | "ecrecover" | "addmod" | "mulmod" | "blockhash" | "blobhash" | "gasleft"
+            | "payable" | "type" => CallKind::Builtin,
+            n if is_fn(n) => CallKind::Internal(n.to_string()),
+            n if is_type(n) => CallKind::Builtin,
+            _ => CallKind::Unknown,
+        },
+        ExprKind::Member(base, m) => {
+            let m = m.as_str();
+            if let ExprKind::Ident(b) = &base.peel_parens().kind {
+                let b = b.as_str();
+                if b == "super" {
+                    return CallKind::Internal(m.to_string());
+                }
+                if matches!(b, "abi" | "bytes" | "string") {
+                    return CallKind::Builtin;
+                }
+                if let Some(d) = p.contract(b) {
+                    // `L.f` or a base's `B.f`; `I.f` of an interface names no code
+                    return if d.kind.is_interface() {
+                        CallKind::Builtin
+                    } else {
+                        CallKind::Internal(m.to_string())
+                    };
+                }
+                if p.udvts.contains_key(b) && matches!(m, "wrap" | "unwrap") {
+                    return CallKind::Builtin;
+                }
+            }
+            if matches!(m, "call" | "delegatecall" | "staticcall" | "transfer" | "send") {
+                return CallKind::External;
+            }
+            // `x.f(..)` of a library function `using for` attaches runs that function.
+            if p.contracts.iter().any(|l| {
+                l.kind == ast::ContractKind::Library && l.funcs.iter().any(|f| f.name == m)
+            }) {
+                return CallKind::Internal(m.to_string());
+            }
+            if matches!(m, "push" | "pop") {
+                return CallKind::Builtin;
+            }
+            CallKind::External
+        }
+        _ => CallKind::Unknown,
+    }
+}
+
+/// Whether an argument of one of `f`'s modifiers assigns its parameter `name` (before the body
+/// runs).
+fn modifier_args_assign(f: &Func<'_>, name: &str) -> bool {
+    let mut hit = false;
+    for m in f.item.header.modifiers.iter() {
+        for a in m.arguments.exprs() {
+            walk::sub_exprs(a, &mut |x| {
+                let target = match &x.kind {
+                    ExprKind::Assign(t, ..) | ExprKind::Delete(t) => Some(t),
+                    ExprKind::Unary(op, t)
+                        if matches!(
+                            op.kind,
+                            UnOpKind::PreInc
+                                | UnOpKind::PreDec
+                                | UnOpKind::PostInc
+                                | UnOpKind::PostDec
+                        ) =>
+                    {
+                        Some(t)
+                    }
+                    _ => None,
+                };
+                if let Some(t) = target
+                    && walk::root_idents(t).iter().any(|i| i.as_str() == name)
+                {
+                    hit = true;
+                }
+            });
         }
     }
-    for (n, m) in &c.modifiers {
-        if m.body.as_ref().is_some_and(updates) {
-            out.insert(n.clone());
-        }
-    }
-    for (_, item) in &c.base_ctors {
-        if item.body.as_ref().is_some_and(updates) {
-            out.insert("constructor".into());
-        }
-    }
-    out
+    hit
 }
 
 /// Why keccak256 under a quantifier is refused, its hashed bytes reading binders of types `tys`.
@@ -1888,7 +2149,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         }
         // Function specs, for every external entry point.
         let mut specs = vec![];
-        let mut spec_fns: Vec<&Func<'_>> = vec![];
+        let mut spec_fns: Vec<(&Func<'_>, u32, String)> = vec![];
         for f in c
             .funcs
             .iter()
@@ -1978,7 +2239,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                 .collect::<Option<Vec<_>>>()
                 .ok_or((sp, "parameter type without an ABI name".to_string()))?;
             let sel = selector(&format!("{}({})", f.name, sig.join(",")));
-            spec_fns.push(f);
+            spec_fns.push((f, sel, format!("{}.{}({})", c.name, f.name, sig.join(","))));
             let payable = f.item.header.state_mutability() == ast::StateMutability::Payable;
             specs.push(format!(
                 "{{ name := {},\n      selector := 0x{sel:08x},\n      params := [{}],\n      rets := [{}],\n      payable := {payable},\n      requires := {},\n      ensures := {},\n      succeedsIf := {} }}",
@@ -1995,17 +2256,29 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         // Each exported function's ghost updates (and the constructor's), or why not.
         let mut ghost_out = vec![];
         let mut ghost_refused = vec![];
+        let mut ctor_ghost = None;
         if !ghosts.is_empty() {
-            let ghost_names = ghost_code_names(program, c);
-            let ctor =
-                c.funcs.iter().find(|f| f.item.kind.is_constructor() && f.item.body.is_some());
-            for f in spec_fns.iter().copied().chain(ctor) {
-                let fname = q(&format!("{}.{}", c.name, f.name));
-                match cx.ghost_sets(f, &ghost_names) {
-                    Ok(sets) => {
-                        ghost_out.push(format!("({fname}, [{}])", sets.join(",\n        ")))
-                    }
-                    Err((_, why)) => ghost_refused.push(format!("({fname}, {})", q(&why))),
+            let reach = GhostReach::new(program, c);
+            for (f, sel, sig) in &spec_fns {
+                match cx.ghost_sets(f, &reach) {
+                    Ok(sets) => ghost_out.push(format!(
+                        "({}, 0x{sel:08x}, [{}])",
+                        q(&format!("{}.{}", c.name, f.name)),
+                        sets.join(",\n        ")
+                    )),
+                    Err((_, why)) => ghost_refused.push(format!("({}, {})", q(sig), q(&why))),
+                }
+            }
+            if let Some(f) =
+                c.funcs.iter().find(|f| f.item.kind.is_constructor() && f.item.body.is_some())
+            {
+                match cx.ghost_sets(f, &reach) {
+                    Ok(sets) => ctor_ghost = Some(sets),
+                    Err((_, why)) => ghost_refused.push(format!(
+                        "({}, {})",
+                        q(&format!("{}.constructor", c.name)),
+                        q(&why)
+                    )),
                 }
             }
         }
@@ -2064,11 +2337,19 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         if !ghosts.is_empty() {
             let _ = writeln!(
                 out,
-                "/-- The ghost updates of `{name}`'s functions, in program order: `(g, keys, e)` sets ghost `g`\nat `keys` to `e`, which reads the call's arguments (`.arg`), its environment (`.env`), literals\nand the ghost state the previous sets left (`.ghost`; the pre-state's before the first), and no\nstorage. A function listed with none runs no ghost code. -/\ndef {name}_ghostSets : List (String × List (String × List Term × Term)) := {}\n\n/-- The functions whose ghost code is not exported, with why: their ghost step is not stated. -/\ndef {name}_ghostRefused : List (String × String) := {}\n",
+                "/-- The complete ghost transition of each of `{name}`'s exported functions, by name and\nselector: its ghost updates in program order, `(g, keys, e)` setting ghost `g` at `keys` to `e`,\nwhich reads the call's arguments (`.arg`), its environment (`.env`), literals and the ghost\nstate the previous sets left (`.ghost`; the pre-state's before the first), and no storage. A\nfunction listed with none leaves the ghost state as it was. -/\ndef {name}_ghostSets : List (String × Nat × List (String × List Term × Term)) := {}\n\n/-- The functions (by signature) whose ghost transition is not stated, with why. -/\ndef {name}_ghostRefused : List (String × String) := {}\n",
                 block(&ghost_out),
                 block(&ghost_refused),
                 name = c.name,
             );
+            if let Some(sets) = &ctor_ghost {
+                let _ = writeln!(
+                    out,
+                    "/-- The constructor's ghost transition, from `Ghost.zero`, as `{name}_ghostSets`'s. -/\ndef {name}_ctorGhostSets : List (String × List Term × Term) := {}\n",
+                    block(sets),
+                    name = c.name,
+                );
+            }
         }
     }
     let mut assumes: Vec<String> = program
