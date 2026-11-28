@@ -963,6 +963,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         cands.extend(self.absint_candidates(s));
         cands.extend(self.horn_candidates(s.span));
+        cands.extend(self.struct_frames(targets, entry));
         cands.truncate(MAX_CANDIDATES);
         cands
     }
