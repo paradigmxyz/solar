@@ -24,3 +24,34 @@
 
 == statement UtilsLib.mulDivUp /return \(x \* y \+ \(d - 1\)\) \/ d;/
 @custom:reveal mulDivUp(x, y, d)
+
+# ---------------------------------------------------------------- math: TickLib
+# wExp's exact contract. On [-100e18, 100e18] (tickToPrice calls it on
+# [-1.69e19, 1.69e19]) no unchecked operation wraps, q < 256 and expR * 2^q < 2^256,
+# so the result is the formula below in exact arithmetic (division rounds towards
+# zero, as Solidity's does).
+@define MATH_LN2 693147180559945309
+@define MATH_OFF 322611214989459870
+@define MATH_Q(x) ((x + MATH_OFF) / MATH_LN2)
+@define MATH_R(x) (x - MATH_Q(x) * MATH_LN2)
+@define MATH_S(x) (MATH_R(x) * MATH_R(x) / 2000000000000000000)
+@define MATH_T(x) (MATH_S(x) * MATH_R(x) / 3000000000000000000)
+@define MATH_EXPR(x) (1000000000000000000 + MATH_R(x) + MATH_S(x) + MATH_T(x))
+@define MATH_WPOS(x) (uint256(MATH_EXPR(x)) * 2 ** uint256(MATH_Q(x)))
+@define MATH_W(x) (x >= 0 ? MATH_WPOS(x) : 1000000000000000000000000000000000000 / MATH_WPOS(-x))
+
+== function TickLib.wExp
+@custom:requires -100000000000000000000 <= x && x <= 100000000000000000000
+@custom:ensures result == MATH_W(x)
+
+# ---------------------------------------------------------------- math: EcrecoverAuthorizer
+# Certora's EcrecoverAuthorizer.spec. The external call to Midnight may reenter, so
+# the effect on nonces is asserted where this frame's effects are complete: just
+# before that call (see PORT.md).
+== function EcrecoverAuthorizer.setIsAuthorized
+@custom:ensures block.timestamp <= authorization.deadline
+@custom:ensures authorization.nonce == old(nonce[authorization.authorizer])
+
+== statement EcrecoverAuthorizer.setIsAuthorized /^\s*IMidnight\(MIDNIGHT\)\s*$/
+@custom:assert nonce[authorization.authorizer] == old(nonce[authorization.authorizer]) + 1
+@custom:assert forall address a :: a != authorization.authorizer ==> nonce[a] == old(nonce[a])
