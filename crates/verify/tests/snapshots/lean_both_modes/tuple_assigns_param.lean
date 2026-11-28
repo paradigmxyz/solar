@@ -1,18 +1,18 @@
 import Verify.Spec.Contract
 
 /-!
-Specs of `tests/snapshots/lean_hir_scope/param_shadowed_local.sol`, exported by solar-verify 0.3.0 with `--emit-lean-spec`.
+Specs of `tests/snapshots/lean_both_modes/tuple_assigns_param.sol`, exported by solar-verify 0.3.0 with `--emit-lean-spec`.
 Generated: do not edit.
 -/
 
-namespace SolidCore.Spec.Export.param_shadowed_local
+namespace SolidCore.Spec.Export.tuple_assigns_param
 
 open SolidCore.Spec
 
 /-- What the specs were exported from and are about. -/
 def manifest : Manifest :=
-  { source := "tests/snapshots/lean_hir_scope/param_shadowed_local.sol",
-    sourceSha256 := "441d291887f858a9d9d984aba1782f797f4ffa1e8d4f205e29f80038d58bccbc",
+  { source := "tests/snapshots/lean_both_modes/tuple_assigns_param.sol",
+    sourceSha256 := "ade662cf55a4ed8a42f0efa4f5d4d1b1851db0cb442313d823f15be224903553",
     compiler := "",
     options := [],
     bytecodeSha256 := "" }
@@ -45,4 +45,4 @@ theorem C_wf : C.WF = true := by decide +kernel
 (`SolidCore.Spec.Assumptions`). -/
 def trusted : List String := []
 
-end SolidCore.Spec.Export.param_shadowed_local
+end SolidCore.Spec.Export.tuple_assigns_param
