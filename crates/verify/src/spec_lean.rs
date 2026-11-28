@@ -890,22 +890,47 @@ impl<'p, 'a> Cx<'p, 'a> {
                     return Ok(Val::Term(t));
                 }
                 if n == "keccak256" && !self.quants.is_empty() && !self.in_fn {
-                    // The binders the hashed bytes read.
-                    let mut read: Vec<&Ty> = vec![];
-                    let mut seen: Vec<&str> = vec![];
-                    for a in &argv {
-                        walk::sub_exprs(a, &mut |x| {
-                            if let ExprKind::Ident(i) = &x.kind
-                                && let Some((b, ty)) =
-                                    self.quants.iter().rev().find(|(b, _)| b == i.as_str())
-                                && !seen.contains(&b.as_str())
-                            {
-                                seen.push(b.as_str());
-                                read.push(ty);
+                    // The binders the hashed bytes encode directly: `abi.encode(..)` whose every
+                    // argument that reads a binder is that binder itself, each once. Distinct
+                    // values of those binders are then distinct inputs, so their domain counts.
+                    // Anything else (a masked or computed argument, encodePacked) is not counted.
+                    let direct = (|| -> Option<Vec<&Ty>> {
+                        let [arg] = &argv[..] else { return None };
+                        let ExprKind::Call(enc, eargs) = &arg.peel_parens().kind else {
+                            return None;
+                        };
+                        let ExprKind::Member(b, m) = &enc.kind else { return None };
+                        if !matches!(&b.kind, ExprKind::Ident(i) if i.as_str() == "abi")
+                            || m.as_str() != "encode"
+                        {
+                            return None;
+                        }
+                        let mut read: Vec<&Ty> = vec![];
+                        let mut seen: Vec<&str> = vec![];
+                        for a in eargs.exprs() {
+                            let mut mentions = false;
+                            walk::sub_exprs(a, &mut |x| {
+                                if let ExprKind::Ident(i) = &x.kind
+                                    && self.quants.iter().any(|(b, _)| b == i.as_str())
+                                {
+                                    mentions = true;
+                                }
+                            });
+                            if !mentions {
+                                continue;
                             }
-                        });
-                    }
-                    return Err((sp, keccak_quantified(&read)));
+                            let ExprKind::Ident(i) = &a.peel_parens().kind else { return None };
+                            let (b, ty) =
+                                self.quants.iter().rev().find(|(b, _)| b == i.as_str())?;
+                            if seen.contains(&b.as_str()) {
+                                return None;
+                            }
+                            seen.push(b.as_str());
+                            read.push(ty);
+                        }
+                        (!read.is_empty()).then_some(read)
+                    })();
+                    return Err((sp, keccak_quantified(direct.as_deref())));
                 }
                 let c = self.c;
                 let f = c
@@ -1947,19 +1972,21 @@ fn modifier_args_assign(f: &Func<'_>, name: &str) -> bool {
     hit
 }
 
-/// Why keccak256 under a quantifier is refused, its hashed bytes reading binders of types `tys`.
+/// Why keccak256 under a quantifier is refused, its hashed bytes encoding binders of types `tys`
+/// directly (None when they are not a direct encoding of distinct binders, which leaves their
+/// number of distinct values unknown).
 /// Such a spec states a property of keccak256 for every value of the binders, such as that equal
 /// hashes have equal inputs: in Lean keccak256 is the real function, which cannot be shown to have
 /// it, and over more inputs than its 2^256 outputs it has collisions, so injectivity is false.
 /// solar-verify holds such a spec only under its trusted keccak model.
-fn keccak_quantified(tys: &[&Ty]) -> String {
+fn keccak_quantified(tys: Option<&[&Ty]>) -> String {
     let bits = |t: &&Ty| match t {
         Ty::Uint(n) | Ty::Int(n) | Ty::Bytes(n) => Some(u64::from(*n)),
         Ty::Addr | Ty::Contract(_) => Some(160),
         Ty::Bool => Some(1),
         _ => None,
     };
-    let total: Option<u64> = tys.iter().map(bits).sum();
+    let total: Option<u64> = tys.and_then(|tys| tys.iter().map(bits).sum());
     let domain = match total {
         Some(b) if b > 256 => format!(
             " The hashed bytes range over 2^{b} values of the binders, more than keccak256's 2^256 outputs: collisions exist, so injectivity over them is false."
