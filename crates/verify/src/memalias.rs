@@ -347,6 +347,12 @@ impl<'p, 'a> Pass<'p, 'a> {
             },
             _ => {}
         }
+        // `new T(n)` allocates whatever its length argument reads (`new bytes(b.length)`)
+        if let ExprKind::Call(callee, _) = &e.peel_parens().kind
+            && matches!(callee.peel_parens().kind, ExprKind::New(_))
+        {
+            return true;
+        }
         let mut inner_ref = false;
         crate::walk::sub_exprs(e, &mut |x| inner_ref |= self.ref_root(x).is_some());
         if inner_ref {
@@ -651,7 +657,9 @@ pub(crate) fn must_alias<'p, 'a>(
         }
         let k = dkey(v)?;
         let t = ty_of(prog, &c.lin, &v.ty);
-        if !is_ref(&t) {
+        // structs and arrays only: bytes and strings, which `is_ref` also tracks, keep their
+        // own names (`Vc::bytes_share_check`)
+        if !matches!(t, Ty::Struct(_) | Ty::Arr(..)) {
             return None;
         }
         mem.insert(k.clone(), t);
