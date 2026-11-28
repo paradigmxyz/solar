@@ -84,6 +84,38 @@ class LoopBound(unittest.TestCase):
             certify.loop_bound(module(("f", blocks)))
         self.assertIn("inside a loop", str(e.exception))
 
+    def test_checked_add_in_the_body_forks_to_its_panic(self):
+        # for (i = 0; i != 3; i++) s += i, s from storage: the overflow branch on s inside the loop
+        # cannot be decided, and its panic leaves the loop for good: 4 header visits.
+        blocks = [
+            ("[]", [".effect (some 1) .sload [.const 0]"], ".jump 1"),
+            ("[(3, [(0, .value 1), (5, .value 11)]), (4, [(0, .const 0), (5, .value 9)])]",
+             [".pure 6 .eq [.value 4, .const 3]"], ".branch (.value 6) 2 3"),
+            ("[]", [".effect none .sstore [.const 0, .value 3]"], ".stop"),
+            ("[]", [".pure 11 .add [.value 3, .value 4]", ".pure 12 .lt [.value 11, .value 3]"],
+             ".branch (.value 12) 4 5"),
+            ("[]", [".effect none .mstore [.const 0, .const 0x4e487b71]"], ".revert (.const 28) (.const 36)"),
+            ("[]", [".pure 9 .add [.value 4, .const 1]"], ".jump 1"),
+        ]
+        self.assertEqual(certify.loop_bound(module(("f", blocks))), 4)
+
+    def test_undecided_branch_to_a_normal_end_inside_the_loop_is_refused(self):
+        # The same loop with the overflow branch's target a stop: it is not a revert, so the walk
+        # cannot tell the iterations apart from an early exit and refuses.
+        blocks = [
+            ("[]", [".effect (some 1) .sload [.const 0]"], ".jump 1"),
+            ("[(3, [(0, .value 1), (5, .value 11)]), (4, [(0, .const 0), (5, .value 9)])]",
+             [".pure 6 .eq [.value 4, .const 3]"], ".branch (.value 6) 2 3"),
+            ("[]", [".effect none .sstore [.const 0, .value 3]"], ".stop"),
+            ("[]", [".pure 11 .add [.value 3, .value 4]", ".pure 12 .lt [.value 11, .value 3]"],
+             ".branch (.value 12) 4 5"),
+            ("[]", [], ".stop"),
+            ("[]", [".pure 9 .add [.value 4, .const 1]"], ".jump 1"),
+        ]
+        with self.assertRaises(cutpoints.Unsupported) as e:
+            certify.loop_bound(module(("f", blocks)))
+        self.assertIn("inside a loop", str(e.exception))
+
     def test_too_many_iterations_are_refused(self):
         with self.assertRaises(cutpoints.Unsupported) as e:
             certify.loop_bound(module(("f", counted(certify.VISIT_CAP + 5))))
