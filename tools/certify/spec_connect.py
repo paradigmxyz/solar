@@ -1242,29 +1242,32 @@ def from_block(
     return out
 
 
-def ctor_args_block(fid, name, hyp, use, use_hyp, holds, hstep, args, ns):
+def ctor_args_block(fid, name, hyp, use, use_hyp, holds, hstep, args, ns, local=False):
     """With --ctor-args: F's spec of the contract deployed with every argument list on which the
     constructor returns (Verify/Spec/TreeArgs.lean), from the core module's deployment for every
     argument list (deployed_of, generic.py's lowering for a constructor with word parameters), in place
     of _holds_in and _holds."""
     fixed = holds.endswith("_fixed")
+    # With --loops --ctor-args the constructor's section is this module's own (ctor_section).
+    P = "" if local else f"{ns}."
+    dep = "(deployed_of hc).1" if local else f"({ns}.deployed_of hc).2.1"
     hstep_t = (
-        f"\n    (hstep : ∀ call, SolidCore.Verify.VC.stageScope fn_{fid} ({ns}.storageOf ws) call → ∀ g, step call g = g)"
+        f"\n    (hstep : ∀ call, SolidCore.Verify.VC.stageScope fn_{fid} ({P}storageOf ws) call → ∀ g, step call g = g)"
         if fixed
         else ""
     )
     return [
         f"/-- **`{name}`'s spec holds of the contract deployed with every argument list** of the",
         "constructor's parameters (each word below `2 ^ 256` and clean for its width) on which the constructor",
-        f"returns, on the stage's calls of it from any storage covering what the constructor leaves (`{ns}.storageOf ws`). -/",
+        f"returns, on the stage's calls of it from any storage covering what the constructor leaves (`{P}storageOf ws`). -/",
         f"theorem {fid}_holds_args{hyp} {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : {ns}.contract? = .ok c)",
-        f"    (step : GhostStep) (ws : List Nat) (hl : ws.length = {ns}.ctorWidths.length)",
+        f"    (step : GhostStep) (ws : List Nat) (hl : ws.length = {P}ctorWidths.length)",
         "    (ha : ∀ a ∈ ws, a < 2 ^ 256)",
-        f"    (hcl : SolidCore.Refinement.Generic.argsClean {ns}.ctorWidths ws = true)",
+        f"    (hcl : SolidCore.Refinement.Generic.argsClean {P}ctorWidths ws = true)",
         f"    (hret : SolidCore.Refinement.Generic.CtorReturns {ns}.fuel {ns}.contract? ws){hstep_t} :",
         f"    HoldsFn (solidCoreFromArgs callerAddress {ns}.fuel ws) c",
-        f"      (SolidCore.Verify.VC.stageScope fn_{fid} ({ns}.storageOf ws)) spec ctxOf step {fid}_spec := by",
-        f"  obtain ⟨d, hd, hcov⟩ := ({ns}.deployed_of hc).2.1 ws hl ha hcl hret",
+        f"      (SolidCore.Verify.VC.stageScope fn_{fid} ({P}storageOf ws)) spec ctxOf step {fid}_spec := by",
+        f"  obtain ⟨d, hd, hcov⟩ := {dep} ws hl ha hcl hret",
         f"  have hmap := {fid}_erase_eq",
         f"  simp only [{fid}_erase?, hc, Option.map_eq_some_iff, Prod.mk.injEq] at hmap",
         "  obtain ⟨f, hf, hlen, hT⟩ := hmap",
@@ -1274,6 +1277,189 @@ def ctor_args_block(fid, name, hyp, use, use_hyp, holds, hstep, args, ns):
         f"/-- info: '{args.module_name}.{fid}_holds_args' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
         "#guard_msgs (whitespace := lax) in",
         f"#print axioms {fid}_holds_args",
+        "",
+    ]
+
+
+def ctor_section(ns, usings, ctor):
+    """--loops --ctor-args: the constructor's erasure (loop_final.py's probe, CTOR) stated of the core
+    module's contract by the kernel (`shape_eq`: `Generic.ctorShapeOf` at the core module's fuel), the
+    deployment for every argument list (`deployed_of`, `DeployedParts.deployed_of_ctorShapeOf_snd`) and
+    the constructor's return on every argument list of clean words (one normal leaf)."""
+    G = "SolidCore.Refinement.Generic"
+    return [
+        "/-- The constructor parameters' bounds (the largest clean word of each), as SolidCore's check reads them. -/",
+        f"def ctorWidths : List Nat := {json.dumps(ctor['widths'])}",
+        "",
+        "/-- The constructor body's erasure over the argument words, as loop_final.py's probe printed it. -/",
+        f"def ctorTree : {G}.Br :=",
+        f"  {ctor['tree']}",
+        "",
+        "/-- The writes of the constructor's normal leaf, over the argument words. -/",
+        f"def ctorWrites : {G}.Writes :=",
+        f"  {ctor['writes']}",
+        "",
+        "/-- What the constructor leaves in storage on the argument words `ws`. -/",
+        f"def storageOf (ws : List Nat) : List (Nat × Nat) := {G}.storageOf ctorWrites ws",
+        "",
+        "/-- Whether the core module's constructor erases, at its fuel, to `ctorTree` with `ctorWrites`. -/",
+        f"def shapeV : Option Bool := ({G}.ctorShapeOf {ns}.fuel {ns}.contract? ctorWidths ctorTree ctorWrites).map Prod.snd",
+        "",
+        f"kernel_rfl shape_eq shapeV (some true) using {usings}",
+        "",
+        "/-- **The deployment for every argument list** on which the constructor returns, and its return",
+        "wherever its erasure's leaf is normal. -/",
+        f"theorem deployed_of {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : {ns}.contract? = .ok c) :",
+        "    (∀ ws, ws.length = ctorWidths.length → (∀ a ∈ ws, a < 2 ^ 256) →",
+        f"        {G}.argsClean ctorWidths ws = true → {G}.CtorReturns {ns}.fuel {ns}.contract? ws →",
+        f"        ∃ d, {G}.Loop.LoadDeployed {ns}.fuel c ws d ∧",
+        f"          ∀ σ, {G}.Covers (storageOf ws) σ → {G}.Loop.CoversLoad d σ) ∧",
+        "      (∀ ws, ws.length = ctorWidths.length → (∀ a ∈ ws, a < 2 ^ 256) →",
+        f"        {G}.argsClean ctorWidths ws = true → {G}.normalAt ctorTree ws = true →",
+        f"        {G}.CtorReturns {ns}.fuel {ns}.contract? ws) :=",
+        f"  {G}.deployed_of_ctorShapeOf_snd shape_eq hc",
+        "",
+        "/-- The core module's contract checks. -/",
+        f"theorem checks : ∃ c, {ns}.contract? = .ok c := by",
+        "  have h := shape_eq",
+        "  unfold shapeV at h",
+        "  revert h",
+        f"  cases {ns}.contract? with",
+        f"  | error e => intro h; simp [{G}.ctorShapeOf] at h",
+        "  | ok c => intro _; exact ⟨c, rfl⟩",
+        "",
+        "/-- **The constructor returns on every argument list of clean words** (its erasure is one normal leaf). -/",
+        "theorem returns (ws : List Nat) (hl : ws.length = ctorWidths.length) (ha : ∀ a ∈ ws, a < 2 ^ 256)",
+        f"    (hcl : {G}.argsClean ctorWidths ws = true) : {G}.CtorReturns {ns}.fuel {ns}.contract? ws := by",
+        "  obtain ⟨c, hc⟩ := checks",
+        "  exact (deployed_of hc).2 ws hl ha hcl rfl",
+        "",
+    ]
+
+
+def loop_args_block(fid, name, sel, ws, ns, mod):
+    """--loops --ctor-args: a loop function's spec of the contract deployed with every argument list,
+    from its `_loop_spec` (Verify/Spec/TreeLoopArgs.lean)."""
+    G = "SolidCore.Refinement.Generic"
+    S = "SolidCore.Refinement.Shapes"
+    return [
+        f"/-- **`{name}`'s spec holds of the contract deployed with every argument list** on which the",
+        "constructor returns, on its calls (no value) from any storage covering what the constructor leaves:",
+        "the deployed run is the runtime code's, which runs to the loop erasure's tree. -/",
+        f"theorem {fid}_holds_args {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : {ns}.contract? = .ok c)",
+        "    (ws : List Nat) (hl : ws.length = ctorWidths.length) (ha : ∀ a ∈ ws, a < 2 ^ 256)",
+        f"    (hcl : {G}.argsClean ctorWidths ws = true) (hret : {G}.CtorReturns {ns}.fuel {ns}.contract? ws) :",
+        f"    HoldsFn (solidCoreFromArgs callerAddress {ns}.fuel ws) c (TreeLoop.loopScope {sel} {ws} (storageOf ws))",
+        f"      spec {S}.ctxOfCall {S}.idStep {fid}_spec := by",
+        "  obtain ⟨d, hd, hcov⟩ := (deployed_of hc).1 ws hl ha hcl hret",
+        f"  exact TreeLoop.holdsFn_of_loopSpec_args ({fid}_loop_spec hc) (by decide) hd hcov (List.getElem_mem _)",
+        "",
+        f"/-- info: '{mod}.{fid}_holds_args' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
+        "#guard_msgs (whitespace := lax) in",
+        f"#print axioms {fid}_holds_args",
+        "",
+    ]
+
+
+def aggregate_block(fns, ns, mod, bundle, fixed):
+    """--loops --ctor-args: `validArgs ws` (every connected function's calls from storage covering what
+    the constructor leaves on `ws`), `holds_args` (the whole exported spec of the deployed contract on
+    them, for every argument list on which the constructor returns) and `nonvac_args` (a valid call
+    meeting a function spec's precondition). Every function spec of the bundle must be connected."""
+    G = "SolidCore.Refinement.Generic"
+    S = "SolidCore.Refinement.Shapes"
+    fs = sorted(fns, key=lambda f: f[0])
+    if [f[0] for f in fs] != list(range(len(fs))) or not fs:
+        sys.exit("spec_connect: refused (unproved): --ctor-args states the whole spec, and a function spec is not connected")
+    if any(f[6][0] or f[6][1] for f in fs):
+        sys.exit("spec_connect: refused (unproved): --loops --ctor-args states no spec that reads mappings yet")
+
+    def scope(f):
+        _, _, fid, n, sel, _, _, _, ws = f
+        if ws is not None:
+            return f"TreeLoop.loopScope {sel} {ws} (storageOf ws)", f"(TreeLoop.selectorOf_loopScope (sel := {sel}) (by decide))", sel
+        return f"SolidCore.Verify.VC.stageScope fn_{fid} (storageOf ws)", f"(TreeLoop.selectorOf_stageScope (fn := fn_{fid}) (by decide))", sel
+
+    scs = [scope(f) for f in fs]
+
+    def disj(k):
+        if k == len(scs) - 1:
+            return f"{scs[k][0]} call"
+        return f"{scs[k][0]} call ∨ ({disj(k + 1)})"
+
+    def own(f):
+        fid, ws = f[2], f[8]
+        if ws is not None:
+            return f"({fid}_holds_args hc ws hl ha hcl hret)"
+        return f"({fid}_holds_args hc {S}.idStep ws hl ha hcl hret{' (fun _ _ _ => rfl)' if fixed else ''})"
+
+    def term(j, k):
+        part = own(fs[j]) if k == j else f"(TreeLoop.holdsFn_of_sel_ne {scs[k][1]} (by decide))"
+        if k == len(scs) - 1:
+            return part
+        return f"(TreeLoop.HoldsFn.or (V₁ := {scs[k][0]}) (V₂ := fun call => {disj(k + 1)})\n        {part}\n        {term(j, k + 1)})"
+
+    cases = []
+    for j, f in enumerate(fs):
+        cases.append(
+            f"  · change HoldsFn (solidCoreFromArgs callerAddress {ns}.fuel ws) c (fun call => {disj(0)})\n"
+            f"      spec {S}.ctxOfCall {S}.idStep {f[2]}_spec\n"
+            f"    exact {term(j, 0)}"
+        )
+    cases.append(f"  · simp [spec, {bundle}] at hi")
+    wit = next((f for f in fs if f[8] is not None), fs[0])
+    wj = fs.index(wit)
+    _, _, wfid, wn, wsel, _, _, _, wws = wit
+    path = (lambda body: "".join(["Or.inr (" for _ in range(wj)]) + (f"Or.inl ({body})" if wj < len(fs) - 1 else f"({body})") + ")" * wj)
+    if wws is not None:
+        vbody = (
+            f"⟨{S}.zeros (storageOf ws), List.replicate {wn} 0, by simp, "
+            "fun a ha => by rw [(List.mem_replicate.mp ha).2]; decide, by decide, "
+            f"{S}.covers_zeros _, rfl⟩"
+        )
+    else:
+        vbody = (
+            f"⟨{S}.zeros (storageOf ws), {S}.covers_zeros _, fn_{wfid}, List.mem_singleton_self _, "
+            f"List.replicate {wn} 0, List.length_replicate, fun a ha => by rw [(List.mem_replicate.mp ha).2]; decide, rfl⟩"
+        )
+    return [
+        "/-- **The valid calls for the argument words `ws`**: each connected function's calls (no value) from any",
+        "storage covering what the constructor leaves on `ws`. -/",
+        f"def validArgs (ws : List Nat) : SolarTV.Call → Prop := fun call =>",
+        f"  {disj(0)}",
+        "",
+        "set_option maxRecDepth 100000 in",
+        "/-- **The whole exported spec holds of the contract deployed with every argument list** on which",
+        "the constructor returns, on `validArgs ws`: each function spec on its own function's calls, and",
+        "vacuously on another selector's. -/",
+        f"theorem holds_args {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : {ns}.contract? = .ok c)",
+        "    (ws : List Nat) (hl : ws.length = ctorWidths.length) (ha : ∀ a ∈ ws, a < 2 ^ 256)",
+        f"    (hcl : {G}.argsClean ctorWidths ws = true) (hret : {G}.CtorReturns {ns}.fuel {ns}.contract? ws) :",
+        f"    SolidCore.Spec.Holds (solidCoreFromArgs callerAddress {ns}.fuel ws) c (validArgs ws) spec",
+        f"      {S}.ctxOfCall {S}.idStep := by",
+        f"  refine {S}.holds_of_getElem ?_",
+        "  intro i hi",
+        f"  rcases i with {' | '.join(['_'] * len(fs))} | i",
+        *cases,
+        "",
+        f"/-- info: '{mod}.holds_args' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
+        "#guard_msgs (whitespace := lax) in",
+        "#print axioms holds_args",
+        "",
+        f"/-- **Non-vacuity of the premises**: for every argument list, `{wit[1]}` on zero words with no value,",
+        "from what the constructor leaves written with 0, is a valid call meeting its function spec's",
+        "precondition (in the fixed frame). -/",
+        "theorem nonvac_args (ws : List Nat) :",
+        "    ∃ call, validArgs ws call ∧ ∃ fs ∈ spec.spec.specs, ∃ (args : List Int) (pre : SolidCore.Spec.State),",
+        f"      SolidCore.Spec.Pre spec fs ({S}.ctxOfCall call) pre call args := by",
+        f"  refine ⟨{{ calldata := SolidCore.Refinement.Abi.calldata {wsel} (List.replicate {wn} 0), callvalue := 0,",
+        f"    storage := {S}.zeros (storageOf ws) }}, {path(vbody)}, _, List.getElem_mem (i := {wit[0]}) (by decide),",
+        "    List.replicate " + str(wn) + " 0, ⟨fun _ => 0, SolidCore.Spec.Ghost.zero, 0⟩, ?_⟩",
+        f"  spec_pre_zero [spec, {bundle}]",
+        "",
+        f"/-- info: '{mod}.nonvac_args' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
+        "#guard_msgs (whitespace := lax) in",
+        "#print axioms nonvac_args",
         "",
     ]
 
@@ -1528,6 +1714,14 @@ def main():
         "constructor with word parameters), in place of the deployment with no arguments",
     )
     ap.add_argument(
+        "--ctor-json",
+        type=pathlib.Path,
+        default=None,
+        help="with --loops --ctor-args: a JSON file {widths, tree, writes}, the constructor's erasure as "
+        "loop_final.py's constructor probe printed it (one normal leaf); the module states it of the core "
+        "module's contract by kernel_rfl and connects every function's spec for every argument list",
+    )
+    ap.add_argument(
         "--loops",
         action="store_true",
         help="connect functions the generic stage does not erase through the loop erasure "
@@ -1578,11 +1772,29 @@ def main():
     whiles = while_specs(args.whiles)
     if whiles and not args.loops:
         sys.exit("spec_connect: --while needs --loops")
-    if args.ctor_args and (args.loops or args.any_caller or args.tree_only):
+    if args.ctor_args and (args.any_caller or args.tree_only or whiles):
         sys.exit(
-            "spec_connect: refused: --ctor-args states the generic stage's functions for the fixed caller "
-            "only, not with --loops, --any-caller or --tree-only"
+            "spec_connect: refused: --ctor-args states the spec for the fixed caller only, not with "
+            "--any-caller, --tree-only or --while"
         )
+    if args.loops and args.ctor_args and args.ctor_json is None:
+        sys.exit("spec_connect: refused: --loops --ctor-args needs --ctor-json (the constructor's erasure)")
+    if args.ctor_json is not None and not (args.loops and args.ctor_args):
+        sys.exit("spec_connect: refused: --ctor-json is for --loops --ctor-args")
+    ctor = None
+    if args.ctor_json is not None:
+        ctor = json.loads(args.ctor_json.read_text())
+        if not (
+            isinstance(ctor, dict)
+            and isinstance(ctor.get("widths"), list)
+            and isinstance(ctor.get("tree"), str)
+            and isinstance(ctor.get("writes"), str)
+            and ctor["tree"].lstrip("(").startswith("SolidCore.Refinement.Generic.Br.leaf")
+        ):
+            sys.exit(
+                "spec_connect: refused: --ctor-json must be {widths, tree, writes} of a constructor whose "
+                "erasure is one normal leaf"
+            )
 
     sym = (
         PROBE_SYM.format(ns=args.namespace, bundle=args.bundle)
@@ -1841,6 +2053,15 @@ def main():
             "import Verify.Spec.TreeSucceeds",
             "import Verify.Spec.TreeSucceedsTry",
             *(["import Verify.Spec.TreeArgs"] if args.ctor_args else []),
+            *(
+                [
+                    "import Verify.Spec.TreeLoopArgs",
+                    "import Verify.LoopSource.Equiv.DeployedParts",
+                    "import Verify.ShapeSpecExportTac",
+                ]
+                if ctor is not None
+                else []
+            ),
             *(["import Verify.Spec.TreeLoopCheck"] if any(x[8] for x in fns) else []),
             *(["import Verify.LoopSource.Invariant.Final"] if while_fids else []),
             *[
@@ -1980,6 +2201,8 @@ def main():
                 "  exact Wide.deployedAt_of h",
                 "",
             ]
+        if ctor is not None:
+            out += ctor_section(ns, usings, ctor)
         meets = "TreeMeetsFixed" if args.ghost_fixed else "TreeMeets"
         tactic = "tree_meets_fixed" if args.ghost_fixed else "tree_meets"
         holds = "holdsFn_of_tree_fixed" if args.ghost_fixed else "holdsFn_of_tree"
@@ -2019,6 +2242,8 @@ def main():
                     args.ghost_fixed,
                     args.tree_only,
                 )
+                if ctor is not None:
+                    out += loop_args_block(fid, name, sel, ws, ns, args.module_name)
                 continue
             mod = args.module_name
             lits, nests = slots
@@ -2103,7 +2328,7 @@ def main():
                     "",
                 ]
             ) + (
-                ctor_args_block(fid, name, hyp, use, use_hyp, holds, hstep, args, ns)
+                ctor_args_block(fid, name, hyp, use, use_hyp, holds, hstep, args, ns, ctor is not None)
                 if args.ctor_args
                 else [
                 f"/-- **`{name}`'s spec holds of SolidCore's checked contract in every world `W`** on the",
@@ -2146,6 +2371,8 @@ def main():
                         fid, name, n, nsi, ns, mod, bundle_ref, ws, usings
                     )
                 ]
+        if ctor is not None:
+            out += aggregate_block(fns, ns, args.module_name, bundle_ref, args.ghost_fixed)
         out += [f"end {args.module_name}", ""]
         args.out.write_text("\n".join(out).replace("`", chr(96)))
         if attempt:
