@@ -1936,6 +1936,11 @@ fn memory_must_alias() {
 }
 
 #[test]
+fn memory_havoc_call() {
+    check("tests/cases/memory_havoc_call.sol")
+}
+
+#[test]
 fn gap_asm_scratch() {
     check("tests/cases/gap_asm_scratch.sol")
 }

@@ -290,6 +290,10 @@ other memory is not supported.
 A memory local initialized from another memory reference of its type (`T memory b = a;`) is run as
 that reference when neither name is ever assigned as a whole and `b` is only the base of member and
 index accesses: a write through either name is seen through both (HIR mode).
+A call whose callee writes a memory argument that may share its memory with another reference
+havocs every memory reference of the verified function once it returns, instead of being refused,
+when the function (body and modifiers) has no loop or assembly, the call is not under a `_` run, and
+the callee has one memory parameter and returns no memory reference (HIR mode).
 
 Not supported: Yul `for` loops, memory at symbolic offsets, writes through a memory struct or array
 that may share its memory with another reference (one assigned from, passed as or stored into
