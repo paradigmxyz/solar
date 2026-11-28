@@ -1762,6 +1762,11 @@ fn sound_transfer_transient() {
 }
 
 #[test]
+fn lib_summary_writes() {
+    check("tests/cases/lib_summary_writes.sol")
+}
+
+#[test]
 fn sound_try_decode() {
     check("tests/cases/sound_try_decode.sol")
 }
