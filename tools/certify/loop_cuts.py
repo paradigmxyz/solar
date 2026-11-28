@@ -55,6 +55,7 @@ import sys
 import tempfile
 
 import export_ns
+import module_axioms
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -487,6 +488,10 @@ def obligations(
             f"lake cannot build {obl}: {tail(out + err)}",
             kept(f"{name}.Loops.{fname}.Obl", out + err),
         )
+    # Every declaration of the obligations and the generated modules they reach, used or not.
+    why = module_axioms.guard(run, LAKE, lean_dir, lake_env, name, [obl])
+    if why is not None:
+        raise Stop("obligations", f"{obl}: {why}")
     return files, measure, route
 
 
