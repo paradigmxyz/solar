@@ -13,7 +13,15 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import audit, code_relocations, correspondence, native, regions, stack_layout
+from . import (
+    audit,
+    code_relocations,
+    correspondence,
+    native,
+    regions,
+    source_evm,
+    stack_layout,
+)
 from .common import Program, Unsupported, literal
 
 INTERACTION_OPS = frozenset({"gas", "extcodesize", "call", "staticcall"})
@@ -227,12 +235,19 @@ def check(paths, solar, replay, version, timeout, entry, *, interactions=False):
         except Unsupported:
             return cfg_flow.check(texts, models, entry, catalog, version, timeout)
     expressions = [render(model, catalog, version, entry) for model in models]
+    before_source, after_source = (
+        source_evm.source_graph(Path(path).read_text(), entry) for path in paths
+    )
     code = (
         PRELUDE
         + f"""
 def before : EVM.SourceGraph.Program := {expressions[0]}
 def after : EVM.SourceGraph.Program := {expressions[1]}
-theorem same : before = after := by rfl
+def beforeSource : EVM.SourceGraph.Program := {before_source}
+def afterSource : EVM.SourceGraph.Program := {after_source}
+theorem beforeBound : before = beforeSource := rfl
+theorem afterBound : after = afterSource := rfl
+theorem same : before = after := by rw [beforeBound, afterBound]; rfl
 theorem contextual {{State Observation : Type}}
  (handlers : EVM.SourceGraph.Handlers State Observation) (fuel : Nat) (state : State) :
  Correspondence.evalGraph (EVM.SourceGraph.graph before handlers) fuel before.entry state =
@@ -285,7 +300,8 @@ theorem contextual {{State Observation : Type}}
                     ).hexdigest(),
                     "nodes": len(model["nodes"]),
                     "entry": model["entry"],
-                    "boundary": "trusted Rust parser/CFG normalizer and source-data constructor binding; arbitrary shared node handlers; no opcode implementation, physical gas or backend layout certificate",
+                    "source_binding": "kernel equality with canonical scheduled EVM text",
+                    "boundary": "trusted compiler text display, independent source decoder and shared node handlers; opcode semantics and physical layout outside the structural proof",
                 },
             )
         )

@@ -75,6 +75,7 @@ class SourceIdentityTests(unittest.TestCase):
         evidence = record["import_correspondence"]
         self.assertEqual(evidence[0]["graph_sha256"], evidence[1]["graph_sha256"])
         self.assertEqual(evidence[0]["kind"], "independent-source-graph-identity")
+        self.assertIn("kernel equality", evidence[0]["source_binding"])
         self.assertNotIn("sufficient gas", record["assumptions"])
 
     def test_changed_store_is_rejected_and_has_an_independent_witness(self):
@@ -113,6 +114,23 @@ class SourceIdentityTests(unittest.TestCase):
                 for line in record["assumptions"]
             )
         )
+
+    def test_common_corruption_of_a_stateful_cycle_is_rejected(self):
+        text = "@module Cycle\nbb0 [stack=0]:\n push 0\n sload\n pop\n jump bb0\n"
+        path = self.tmp / "cycle.evmir"
+        path.write_text(text)
+        export = correspondence.export
+
+        def corrupt(*args, **kwargs):
+            model = export(*args, **kwargs)
+            model["nodes"][1]["node"]["operation"] = "mload"
+            return model
+
+        with (
+            patch.object(correspondence, "export", side_effect=corrupt),
+            self.assertRaisesRegex(Unsupported, "source-identity proof did not close"),
+        ):
+            source_identity.check([path, path], SOLAR, self.replay, "cancun", 30, "bb0")
 
     def test_malformed_graph_data_and_code_observers_are_rejected(self):
         model = correspondence.export(
