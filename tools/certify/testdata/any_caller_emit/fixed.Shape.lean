@@ -1,4 +1,5 @@
 import Verify.ShapeGeneric
+import Verify.Spec.GhostStep
 import SolidCore.Refinement.Solar.AssembleCheckFast
 import simplestorage_928cc159.Lowering
 import simplestorage_928cc159.Proofs.Stages
@@ -79,21 +80,21 @@ theorem contract_ok : ∃ c, Certified.simplestorage_928cc159.Lowering.contract?
 
 /-- **What the published statement asks of this module.** -/
 theorem published : ∃ c, Certified.simplestorage_928cc159.Lowering.contract? = .ok c ∧
-      SolidCore.Refinement.Shapes.Certified (solidCore Certified.simplestorage_928cc159.Lowering.fuel) c code (SolidCore.Refinement.Shapes.genericValid (Certified.simplestorage_928cc159.Lowering.fns) (Certified.simplestorage_928cc159.Lowering.storageLit)) (SolidCore.Refinement.Shapes.bundleAllowed Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall) (SolidCore.Refinement.Shapes.bundlePost Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall SolidCore.Refinement.Shapes.idStep) (fun _ => 1944803) := by
+      SolidCore.Refinement.Shapes.Certified (solidCore Certified.simplestorage_928cc159.Lowering.fuel) c code (SolidCore.Refinement.Shapes.genericValid (Certified.simplestorage_928cc159.Lowering.fns) (Certified.simplestorage_928cc159.Lowering.storageLit)) (SolidCore.Refinement.Shapes.bundleAllowed Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall) (SolidCore.Refinement.Shapes.bundlePost Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall (SolidCore.Refinement.Shapes.exportStep Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage)) (fun _ => 1944803) := by
   obtain ⟨c, hc⟩ := contract_ok
   obtain ⟨hk, d, hd⟩ := Certified.simplestorage_928cc159.Lowering.deployed_of hc
   have hchk := hk ▸ Certified.simplestorage_928cc159.Lowering.check_stage0
   have hval := hk ▸ Certified.simplestorage_928cc159.Lowering.checkValue_stage0
-  have hholds : SolidCore.Spec.Holds (solidCore Certified.simplestorage_928cc159.Lowering.fuel) c (SolidCore.Refinement.Shapes.genericValid (Certified.simplestorage_928cc159.Lowering.fns) (Certified.simplestorage_928cc159.Lowering.storageLit)) Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall SolidCore.Refinement.Shapes.idStep := by
+  have hholds : SolidCore.Spec.Holds (solidCore Certified.simplestorage_928cc159.Lowering.fuel) c (SolidCore.Refinement.Shapes.genericValid (Certified.simplestorage_928cc159.Lowering.fns) (Certified.simplestorage_928cc159.Lowering.storageLit)) Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall (SolidCore.Refinement.Shapes.exportStep Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage) := by
     refine SolidCore.Refinement.Shapes.holds_of_getElem ?_
     intro i hi
     rcases i with _ | _ | i
     · exact SolidCore.Refinement.Shapes.holdsFn_genericValid hd hchk hval (fun _ => rfl)
         (by first | exact Or.inl rfl | exact Or.inr (by simp [SolidCore.Refinement.Shapes.valueGuarded, SolidCore.Refinement.Shapes.valueZero, Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage]))
-        (fn := simplestorage_928cc159.SpecConnect.fn_set) (by rfl) (by decide) (simplestorage_928cc159.SpecConnect.set_holds hc SolidCore.Refinement.Shapes.idStep (fun _ _ _ => rfl))
+        (fn := simplestorage_928cc159.SpecConnect.fn_set) (by rfl) (by decide) (simplestorage_928cc159.SpecConnect.set_holds hc (SolidCore.Refinement.Shapes.exportStep Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage) (fun call _ g => SolidCore.Spec.Bundle.ghostStep_eq_of Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall (by decide) call g))
     · exact SolidCore.Refinement.Shapes.holdsFn_genericValid hd hchk hval (fun _ => rfl)
         (by first | exact Or.inl rfl | exact Or.inr (by simp [SolidCore.Refinement.Shapes.valueGuarded, SolidCore.Refinement.Shapes.valueZero, Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage]))
-        (fn := simplestorage_928cc159.SpecConnect.fn_get) (by rfl) (by decide) (simplestorage_928cc159.SpecConnect.get_holds hc SolidCore.Refinement.Shapes.idStep (fun _ _ _ => rfl))
+        (fn := simplestorage_928cc159.SpecConnect.fn_get) (by rfl) (by decide) (simplestorage_928cc159.SpecConnect.get_holds hc (SolidCore.Refinement.Shapes.exportStep Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage) (fun call _ g => SolidCore.Spec.Bundle.ghostStep_eq_of Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall (by decide) call g))
     · simp [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage] at hi <;> omega
   exact ⟨c, hc, ((SolidCore.Refinement.Shapes.compiled hd hchk hval (SolidCore.Refinement.Shapes.genericValid_inhabited _ _ _)
       (SolarTV.Milestone.Simplestorage928cc159.simplestorage_928cc159_mir_to_evmir SolidCore.Refinement.Shapes.oracle) (fun _ _ => trivial) ends check_ok
@@ -134,11 +135,11 @@ theorem pre_sat_get :
 meets its precondition and its succeeds-if conditions, so the spec requires it to succeed: the same call
 reverting is rejected by the exported postcondition and by the exported allowed statuses. -/
 theorem nonvacuous :
-    (∃ (call : SolarTV.Call) (obs : SolarTV.Observable), (SolidCore.Refinement.Shapes.genericValid (Certified.simplestorage_928cc159.Lowering.fns) (Certified.simplestorage_928cc159.Lowering.storageLit)) call ∧ ¬ (SolidCore.Refinement.Shapes.bundlePost Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall SolidCore.Refinement.Shapes.idStep) call obs) ∧
+    (∃ (call : SolarTV.Call) (obs : SolarTV.Observable), (SolidCore.Refinement.Shapes.genericValid (Certified.simplestorage_928cc159.Lowering.fns) (Certified.simplestorage_928cc159.Lowering.storageLit)) call ∧ ¬ (SolidCore.Refinement.Shapes.bundlePost Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall (SolidCore.Refinement.Shapes.exportStep Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage)) call obs) ∧
       (∃ (call : SolarTV.Call) (obs : SolarTV.Observable), (SolidCore.Refinement.Shapes.genericValid (Certified.simplestorage_928cc159.Lowering.fns) (Certified.simplestorage_928cc159.Lowering.storageLit)) call ∧ obs.success = false ∧
         ¬ (SolidCore.Refinement.Shapes.bundleAllowed Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall) call obs) := by
   refine SolidCore.Refinement.Shapes.nonvacuous_of_succeeds (SolidCore.Refinement.Shapes.valid_of_find (SolidCore.Refinement.Shapes.covers_zeros _) (by decide))
-    (List.getElem_mem _) pre_sat_set (by simp [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage]) ?_
+    (List.getElem_mem _) (pre_sat_set) (by simp [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage]) ?_
   spec_sat [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage]
 
 /-- info: 'Certified.simplestorage_928cc159.Shape.nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
