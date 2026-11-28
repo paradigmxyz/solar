@@ -52,3 +52,15 @@ Open: see the end of this section.
   them at liquidate's entry (as Certora's summaries do).
 - **Advisory "no execution can return" check burns the full --timeout** with quantified invariants:
   OfferTree.isEmpty takes 61s at --timeout 60000 and 1.2s at --timeout 1000, same verdict.
+## math
+
+- Unchecked int256 negation `-x` is encoded as `(- (mod (+ (- x) 2^255) 2^256) 2^255)` even where
+  the requires bound x: wrapr takes its interval from the type, not from path facts. A recursive call
+  `wExp(-x)` then instantiates the callee's contract at the mod term, and an ensures over `-x`
+  was unknown at 60 s. Workaround: specs/Math.spec writes `int256(0 - x)` (the same wrap form);
+  proves in 1.5 s. Repro: a library fn with `requires -1e20 <= x && x <= 1e20`,
+  `ensures x < 0 ==> result == 1e36 / F(-x)`, body `unchecked { if (x < 0) return 1e36 / g(-x); return g(x); }`,
+  g with contract `result == F(x)`, F TickLib.wExp's formula.
+- A call argument written `x + 1` and the spec `x + 1` of a lemma did not meet (w1 == wOf(x + 1)
+  unknown at 60 s); binding `int256 x1 = x + 1;` first proves in 2 s (TickToPriceRules).
+- apply_specs.py needs text after a tag, so `@custom:opaque` is written with a note after it.
