@@ -28,6 +28,83 @@ Closed (each with a test under crates/verify/tests/cases):
 - create2 of abi.encodePacked(SSTORE2_PREFIX, data) is no external call (create_quiet.sol).
 
 Open: see the end of this section.
+## calls
+
+- **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
+  Certora's ExternalCalls/Reentrancy/ReentrancyView count CALL/STATICCALL/DELEGATECALL and SLOAD/SSTORE
+  per frame with opcode hooks (callees unresolved). A contract ghost counter `callsTo[t]` is lost at the
+  next external call (vc.rs external_call havocs every state variable, ghosts included), so take's "loan
+  token called exactly twice" cannot be stated. Asked: frame-local ghosts (not havocked by external calls,
+  arbitrary at entry), or built-in per-frame counters `__calls[a]`, `__staticcalls[a]`,
+  `__delegatecalls[a]` and a store-after-call flag, the hook equivalents.
+- **A library loop invariant cannot name the host contract's storage.** HashLib.isLeaf's loop needs
+  `!node(leafHash) ==> !node(currentHash)` over OfferTree's `tree` for membershipSoundness; when the
+  library is inlined into OfferTree the spec still resolves names in the library ("unknown identifier
+  tree"). Repro: harness/OfferTreeMembership.sol with alt/OfferTree.spec.
+- **HashLib.hashMarket is not modelled**: "write through memory reference collateralParamsHashes, which may
+  share its memory with another reference" (HashLib.sol:156: a fresh `new bytes32[](n)` written in a loop,
+  then hashed by assembly keccak256 over the array's memory). Blocks HashLib.hashOffer, OfferTree.newLeaf
+  and hashOffer.
+- **Created market facts at later calls.** CreatedMarkets.spec proves each collateral entry well formed where
+  touchMarket creates the market. A later call names the market by value; that it equals the created one
+  follows from id injectivity, but a Market (dynamic array inside) cannot be quantified over and its
+  abi.encode is not injective in the model, so liquidate cannot use those facts. NoDivisionByZero assumes
+  them at liquidate's entry (as Certora's summaries do).
+- **Advisory "no execution can return" check burns the full --timeout** with quantified invariants:
+  OfferTree.isEmpty takes 61s at --timeout 60000 and 1.2s at --timeout 1000, same verdict.
+## math
+
+- Unchecked int256 negation `-x` is encoded as `(- (mod (+ (- x) 2^255) 2^256) 2^255)` even where
+  the requires bound x: wrapr takes its interval from the type, not from path facts. A recursive call
+  `wExp(-x)` then instantiates the callee's contract at the mod term, and an ensures over `-x`
+  was unknown at 60 s. Workaround: specs/Math.spec writes `int256(0 - x)` (the same wrap form);
+  proves in 1.5 s. Repro: a library fn with `requires -1e20 <= x && x <= 1e20`,
+  `ensures x < 0 ==> result == 1e36 / F(-x)`, body `unchecked { if (x < 0) return 1e36 / g(-x); return g(x); }`,
+  g with contract `result == F(x)`, F TickLib.wExp's formula.
+- A call argument written `x + 1` and the spec `x + 1` of a lemma did not meet (w1 == wOf(x + 1)
+  unknown at 60 s); binding `int256 x1 = x + 1;` first proves in 2 s (TickToPriceRules).
+- apply_specs.py needs text after a tag, so `@custom:opaque` is written with a note after it.
+## Health and liquidation (area: liq)
+
+- **Two-state properties across external calls (liquidationLockNeutral, liquidationLockedPreserved,
+  liquidationLockClearedAtBoundary, notLiquidationLocked).** An external call havocs all state, ghosts
+  and transient storage included, then assumes the one-state invariants, so "the lock of (id, user)
+  after the call equals its value before" cannot be carried across take's callbacks: take sets the
+  seller's lock, calls out, and restores it only when it was clear. Certora proves it by induction
+  (assume every external call preserves the lock, prove every method does). Needed: a contract tag
+  such as `@custom:call-stable R` (R two-state, a preorder such as `old(e) == e`): every public
+  function proves R(entry, exit), and each non-static external call assumes R(before, after).
+  `@custom:lock-stable` does this only under a reentrancy guard, which Midnight does not have.
+- **Spec-level sums over the collateral bitmap (Healthiness, RealizableBadDebt,
+  RealizableBadDebtLiquidate, MaxRepaidHealthy, PostDropRealizableBadDebt, and isHealthy in
+  Liquidate).** Health and realizable bad debt are sums over the set bits of a borrower's bitmap.
+  An opaque recursive pure spec function over (uint256[128] collateral, bitmap) revealed one step
+  per iteration works (repro: an opaque `sum(uint256[8] c, uint256 n)` with a loop invariant
+  `t == S.sum(coll, n)` verifies). Blockers:
+  1. Opaque recursion is not checked to be well-founded: `function bad(uint256 n) ... { return
+     S.bad(n) + 1; }` marked `@custom:opaque`, revealed once, proves `1 == 2` (only the
+     "no execution can return normally" warning flags it).
+  2. An opaque recursive pure function with a fixed-array parameter and `@custom:ensures true`
+     overflows the stack; without the ensures its own row reports "recursive call needs
+     requires/ensures".
+  3. The loop step needs `bm & ~(1 << i) == bm - 2 ** i` for the top bit i (UtilsLib.clearBit at
+     UtilsLib.msb): unknown after 60 s inside isHealthy-shaped loops and unfinished after 15 min as a
+     standalone ensures (Int/bitvector mix: `bv2nat (bvand ...)`). The msb half is fine: with clz
+     modelled exactly, `msb(bm) == msbOf(bm)` for a 128-case ternary msbOf proves at once.
+  4. The loop invariants that tie isHealthy's and liquidate's loops to the sum are statement specs in
+     src/Midnight.sol but the sum lives in a harness library, so src/Midnight.sol alone stops
+     resolving; spec-only libraries visible to every file would fix this.
+- Pure-call linking: a code call `TickLib.tickToPrice(mid)` returns a term unrelated to the spec
+  application `TickLib.tickToPrice(mid)` (an uninterpreted function). PriceToTick needs it: the
+  binary search's invariant (`high == 6744 || tickToPrice(high) >= price`,
+  `low == 0 || tickToPrice(low - 1) < price`) lives in src and can name only src functions; a
+  harness lemma over `TickLib.tickToPrice` (monotone, proved from tickToPriceOf) would then finish
+  all four rules.
+- A view call made from inlined library code is not tied to the same call made by the host
+  (deterministic_view returns early in_library()), though the library runs in the host's context.
+  Repro: `library LV { function g(address a, bytes32 id, uint256 x) internal view returns (uint256) { return IV(a).f(id, x) + 1; } }`,
+  `contract C { function t(address a, bytes32 id, uint256 x) internal view { uint256 u = LV.g(a, id, x); uint256 v = IV(a).f(id, x); /// @custom:assert u == v + 1 } }` fails.
+  Blocks TakeAmountsLibInvertibility (TakeAmountsLib reads midnight.settlementFee this way).
 
 ## auth (roles, authorization, market invariants; branch verify-midnight-auth)
 

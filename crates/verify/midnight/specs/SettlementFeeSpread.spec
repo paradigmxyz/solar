@@ -1,0 +1,18 @@
+# ======================================================================== acct: SettlementFeeSpread
+# certora/specs/SettlementFeeSpread.spec, asserted in take right after the assets are computed
+# (offerPrice is TickLib.tickToPrice(offer.tick), _settlementFee is settlementFee(id, ttm)).
+@define ACCT_WAD 1000000000000000000
+
+# makerFavorableRounding.
+== statement Midnight.take /uint256 newConsumed;/
+@custom:assert offer.buy ==> buyerAssets * ACCT_WAD <= units * offerPrice
+@custom:assert !offer.buy ==> sellerAssets * ACCT_WAD >= units * offerPrice
+# settlementFeeSpreadBounds / settlementFeeSpreadBoundsNotCreatedMarket: the fee is the one
+# take reads after touchMarket (on a new market, the loan token's defaults copied there).
+@custom:assert buyerAssets - sellerAssets >= (units * _settlementFee) / ACCT_WAD
+@custom:assert buyerAssets - sellerAssets <= (units * _settlementFee + ACCT_WAD - 1) / ACCT_WAD
+
+# settlementFee does not revert on a created market (the "assert !lastReverted" of
+# settlementFeeSpreadBounds).
+== function Midnight.settlementFee
+@custom:succeeds-if marketState[id].tickSpacing > 0

@@ -46,6 +46,7 @@
 @custom:requires -100000000000000000000 <= x && x <= 100000000000000000000
 @custom:ensures x >= 0 ==> result == MATH_WPOS(x) && result >= 500000000000000000
 @custom:ensures x < 0 ==> result == 1000000000000000000000000000000000000 / MATH_WPOS(int256(0 - x))
+@custom:ensures result <= 2 ** 206
 
 # Bounds that show no unchecked operation of the x >= 0 branch wraps.
 == statement TickLib.wExp /int256 r = x - q \* ln2;/

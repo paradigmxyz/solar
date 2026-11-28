@@ -1,0 +1,155 @@
+# Reverts (certora/specs/Reverts.spec, confs/Reverts.conf), run by
+#   MIDNIGHT_OUT=... run-alt.sh Reverts -- --only CallsMidnight.<fn>
+# Certora routes oracles, gates, callbacks and transfers through CVL summaries
+# with ghost knobs. Here the knobs are the opaque CallsKnobs functions and the
+# summaries are statement assumptions at the call sites and interface ensures:
+# a path through a reverting call ends there, as the EVM ends it. Certora's
+# callbacks are pure (no state change); here they reenter anything (state is
+# havocked after each non-view external call), so post-callback claims are
+# made where the state they speak of is last written (see PORT.md).
+#targets harness/CallsMidnight.sol
+
+@define REV_BIT(b, k) ((b / 2**k) % 2 == 1)
+# Every activated collateral of bitmap b has a market entry whose oracle is not o.
+@define REV_ALL_NOT(b, m, o) forall uint256 k :: k < 128 && REV_BIT(b, k) ==> k < m.collateralParams.length && m.collateralParams[k].oracle != o
+
+# ---------------------------------------------------------------- oracles
+
+== statement Midnight.isHealthy /maxDebt \+= _position.collateral\[i\]/
+# price() of the reverting oracle reverts; the zero oracles return 0.
+@custom:assume collateralParam.oracle != CallsKnobs.revertingOracle()
+@custom:assume collateralParam.oracle == CallsKnobs.zeroOracle() || CallsKnobs.allOraclesZero() ==> price == 0
+
+== statement Midnight.liquidate /if \(i == collateralIndex\) liquidatedCollatPrice = price;/
+@custom:assume _collateralParam.oracle != CallsKnobs.revertingOracle()
+@custom:assume _collateralParam.oracle == CallsKnobs.zeroOracle() || CallsKnobs.allOraclesZero() ==> price == 0
+
+== statement Midnight.supplyCollateral /uint128 newCollateralBitmap = /
+@custom:assume market.collateralParams[collateralIndex].oracle != CallsKnobs.revertingOracle()
+
+== statement Midnight.isHealthy /while \(_collateralBitmap != 0\)/
+@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_collateralBitmap, k) ==> REV_BIT(_position.collateralBitmap, k)
+@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_position.collateralBitmap, k) && !REV_BIT(_collateralBitmap, k) ==> k < market.collateralParams.length && market.collateralParams[k].oracle != CallsKnobs.revertingOracle()
+@custom:invariant CallsKnobs.allOraclesZero() ==> maxDebt == 0
+
+== function Midnight.isHealthy
+# oracleRevertCausesIsHealthyRevert: with debt, isHealthy returns only if no
+# activated collateral uses the reverting oracle.
+@custom:ensures position[id][borrower].debt > 0 ==> REV_ALL_NOT(position[id][borrower].collateralBitmap, market, CallsKnobs.revertingOracle())
+# oracleZeroCausesIsHealthyReturnFalse (Certora also assumes bitmap != 0).
+@custom:ensures CallsKnobs.allOraclesZero() && position[id][borrower].debt > 0 ==> !result
+
+== statement Midnight.liquidate /while \(_collateralBitmap != 0\)/
+@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_collateralBitmap, k) ==> REV_BIT(_position.collateralBitmap, k)
+@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_position.collateralBitmap, k) && !REV_BIT(_collateralBitmap, k) ==> k < market.collateralParams.length && market.collateralParams[k].oracle != CallsKnobs.revertingOracle()
+@custom:invariant collateralIndex < market.collateralParams.length && market.collateralParams[collateralIndex].oracle == CallsKnobs.zeroOracle() ==> liquidatedCollatPrice == 0
+@custom:invariant collateralIndex >= market.collateralParams.length ==> liquidatedCollatPrice == 0
+
+== statement Midnight.liquidate /if \(badDebt > 0\) \{/
+# oracleRevertCausesLiquidateRevert: past the price loop (and the
+# liquidatability check), no activated collateral uses the reverting oracle.
+@custom:assert REV_ALL_NOT(_position.collateralBitmap, market, CallsKnobs.revertingOracle())
+
+== function Midnight.liquidate
+# oracleZeroCausesLiquidateWithRepaidRevert: with repaid units as input, a
+# zero price of the liquidated collateral's oracle reverts.
+@custom:ensures old(seizedAssets) == 0 && old(repaidUnits) > 0 ==> collateralIndex < market.collateralParams.length && market.collateralParams[collateralIndex].oracle != CallsKnobs.zeroOracle()
+# liquidatorGateBlocksLiquidation
+@custom:ensures !(CallsKnobs.liquidatorGateBlocks() && market.liquidatorGate != address(0))
+# transferFromRevertPropagation, transferRevertPropagation (liquidate)
+@custom:ensures !CallsKnobs.transferFromReverts() && !CallsKnobs.transferReverts()
+# callbackRevertOrBadReturnCausesLiquidateRevert
+@custom:ensures callback != address(0) ==> !CallsKnobs.callbackBad()
+
+== statement Midnight.supplyCollateral /_position.collateral\[collateralIndex\] = UtilsLib.toUint128\(oldCollateral \+ assets\);/
+# oracleRevertCausesCollatActivationRevert
+@custom:assert oldCollateral == 0 && assets > 0 ==> market.collateralParams[collateralIndex].oracle != CallsKnobs.revertingOracle()
+
+== function Midnight.supplyCollateral
+# transferFromRevertPropagation (supplyCollateral, for any assets)
+@custom:ensures !CallsKnobs.transferFromReverts()
+
+== statement Midnight.withdrawCollateral /emit EventsLib.WithdrawCollateral\(/
+# oracleRevertCausesWithdrawCollateralRevert: with debt, past the health check
+# no activated collateral uses the reverting oracle (the bitmap now is the old
+# one with at most collateralIndex cleared).
+@custom:assert _position.debt > 0 ==> REV_ALL_NOT(_position.collateralBitmap, market, CallsKnobs.revertingOracle())
+@custom:assert forall uint256 k :: k < 128 && k != collateralIndex && REV_BIT(old(position[id][onBehalf].collateralBitmap), k) ==> REV_BIT(_position.collateralBitmap, k)
+# oracleZeroPreventsWithdrawCollateralWhenBorrowerHasDebt
+@custom:assert CallsKnobs.allOraclesZero() ==> _position.debt == 0
+
+== function Midnight.withdrawCollateral
+# transferRevertPropagation (withdrawCollateral)
+@custom:ensures !CallsKnobs.transferReverts()
+
+# ---------------------------------------------------------------- take
+
+== statement Midnight.take /bool wasLocked = UtilsLib.tExchange\(/
+# enterGateBlocksCreditIncrease, enterGateBlocksDebtIncrease: when the enter
+# gate refuses, no position of the market gained credit (debt) in this frame,
+# checked after take's last position write and before its callbacks.
+@custom:assert CallsKnobs.creditGateBlocks() && offer.market.enterGate != address(0) ==> forall address u :: position[id][u].credit <= old(position[id][u].credit)
+@custom:assert CallsKnobs.debtGateBlocks() && offer.market.enterGate != address(0) ==> forall address u :: position[id][u].debt <= old(position[id][u].debt)
+
+== statement Midnight.take /return \(buyerAssets, sellerAssets\);/
+# oracleRevertPreventsTakeWhenSellerHasDebt, oracleZeroPreventsTakeWhenSellerHasDebt
+# (Certora: seller not liquidation-locked before take; here: wasLocked false).
+@custom:assert !wasLocked && position[id][seller].debt > 0 ==> REV_ALL_NOT(position[id][seller].collateralBitmap, offer.market, CallsKnobs.revertingOracle())
+@custom:assert !wasLocked && CallsKnobs.allOraclesZero() ==> position[id][seller].debt == 0
+
+== function Midnight.take
+# transferFromRevertPropagation (take)
+@custom:ensures !CallsKnobs.transferFromReverts()
+# callbackRevertOrBadReturnCausesTakeRevert: the ratifier is always called, so
+# no take returns when callbacks answer badly (Certora also assumes a nonzero
+# callback or ratifier).
+@custom:ensures !CallsKnobs.callbackBad()
+
+# ---------------------------------------------------------------- transfers and callbacks
+
+== statement SafeTransferLib.safeTransferFrom /token.call\(abi.encodeCall\(IERC20.transferFrom/
+@custom:assume !CallsKnobs.transferFromReverts()
+
+== statement SafeTransferLib.safeTransfer /token.call\(abi.encodeCall\(IERC20.transfer,/
+@custom:assume !CallsKnobs.transferReverts()
+
+== function IEnterGate.canIncreaseCredit
+@custom:ensures CallsKnobs.creditGateBlocks() ==> !result
+== function IEnterGate.canIncreaseDebt
+@custom:ensures CallsKnobs.debtGateBlocks() ==> !result
+== function ILiquidatorGate.canLiquidate
+@custom:ensures CallsKnobs.liquidatorGateBlocks() ==> !result
+
+== function IBuyCallback.onBuy
+@custom:ensures CallsKnobs.callbackBad() ==> result != CALLBACK_SUCCESS
+== function ISellCallback.onSell
+@custom:ensures CallsKnobs.callbackBad() ==> result != CALLBACK_SUCCESS
+== function IRepayCallback.onRepay
+@custom:ensures CallsKnobs.callbackBad() ==> result != CALLBACK_SUCCESS
+== function ILiquidateCallback.onLiquidate
+@custom:ensures CallsKnobs.callbackBad() ==> result != CALLBACK_SUCCESS
+== function IFlashLoanCallback.onFlashLoan
+@custom:ensures CallsKnobs.callbackBad() ==> result != CALLBACK_SUCCESS
+== function IRatifier.isRatified
+@custom:ensures CallsKnobs.callbackBad() ==> result != CALLBACK_SUCCESS
+
+== function Midnight.repay
+# transferFromRevertPropagation (repay)
+@custom:ensures !CallsKnobs.transferFromReverts()
+# callbackRevertOrBadReturnCausesRepayRevert
+@custom:ensures callback != address(0) ==> !CallsKnobs.callbackBad()
+
+== function Midnight.withdraw
+@custom:ensures !CallsKnobs.transferReverts()
+== function Midnight.claimSettlementFee
+@custom:ensures !CallsKnobs.transferReverts()
+== function Midnight.claimContinuousFee
+@custom:ensures !CallsKnobs.transferReverts()
+
+== function Midnight.flashLoan
+# transferRevertPropagationFlashLoan, transferFromRevertPropagationFlashLoan
+@custom:ensures tokens.length > 0 ==> !CallsKnobs.transferReverts()
+@custom:ensures tokens.length > 0 ==> !CallsKnobs.transferFromReverts()
+# callbackRevertOrBadReturnCausesFlashLoanRevert (for any tokens length:
+# the callback is always called)
+@custom:ensures !CallsKnobs.callbackBad()

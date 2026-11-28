@@ -1011,3 +1011,28 @@ fn create_quiet() {
 fn shl_spec() {
     check("tests/cases/shl_spec.sol")
 }
+
+/// apply_specs.py (the spec files of crates/verify/uniswap-v2 and midnight): bare tags, the
+/// n-th matching statement, macro parameters bound at once. Skipped without python3.
+#[test]
+fn apply_specs_features() {
+    let out = std::env::temp_dir().join(format!("solar-verify-apply-specs-{}", std::process::id()));
+    let Ok(run) = Command::new("python3")
+        .args(["uniswap-v2/apply_specs.py", "--src", "tests/apply_specs/src", "--out"])
+        .arg(&out)
+        .args(["--spec", "tests/apply_specs/features.spec"])
+        .output()
+    else {
+        eprintln!("skipped: python3 not found");
+        return;
+    };
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let got = std::fs::read_to_string(out.join("A.sol")).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
+    assert_data_eq!(got, file!["apply_specs/A.expected.sol"]);
+}
+
+#[test]
+fn struct_len() {
+    check("tests/cases/struct_len.sol")
+}
