@@ -1275,8 +1275,15 @@ envelope bytes. Lean verifies the encoding of each decoded envelope and
 recovers its signer. The checker includes the ordered `transactions_root`
 and compares it with the child header when supplied. The example
 `examples/evmir/transactions/amsterdam-wire-block.json` contains all five
-types. Use `--timeout 200` for that mixed block certificate. Request and
-block access-list commitments remain open.
+types. Use `--timeout 200` for that mixed block certificate.
+
+Set `system_calls` to `true` on a header-bound `amsterdam_block` to include
+protocol system calls and check the child's `requestsHash`. Supply the
+system contracts through the initial accounts. The checker executes the
+beacon and history calls, extracts deposit logs and runs the four request
+contracts after withdrawals. The post-state root includes their writes.
+See `examples/evmir/transactions/amsterdam-system-block.json` for a
+fixture. Block access-list commitments remain open.
 
 ## Check passes during compilation
 

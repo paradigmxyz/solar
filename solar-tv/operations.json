@@ -285,7 +285,8 @@
       "set_code"
     ],
     "signed_wire_envelopes": ["legacy", "access_list", "dynamic_fee", "blob", "set_code"],
-    "block_commitments": ["state_root", "receipts_root", "logs_bloom", "withdrawals_root", "transactions_root"]
+    "system_calls": ["beacon_root", "parent_hash", "withdrawal", "consolidation", "builder_deposit", "builder_exit"],
+    "block_commitments": ["state_root", "receipts_root", "logs_bloom", "withdrawals_root", "transactions_root", "requests_hash"]
   },
   "precompiles": {
     "1": "ecrecover",

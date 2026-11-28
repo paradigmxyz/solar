@@ -614,6 +614,33 @@ class TransactionTests(unittest.TestCase):
         self.assertFalse(observation["admitted"])
         self.assertIsNone(observation["wire_fields"][0]["sender"])
 
+    def test_amsterdam_system_calls_check_requests_and_post_state(self):
+        request = json.loads((EXAMPLES / "amsterdam-system-block.json").read_text())
+        header = request["headers"]["header"]
+        observed = self.check(request, timeout=160)
+        self.assertTrue(observed["admitted"])
+        self.assertTrue(observed["header_matches"])
+        self.assertEqual(observed["requests_hash"], header["requestsHash"])
+        self.assertEqual(observed["header_gas_used"], 51_864)
+        self.assertEqual(len(observed["receipts"]), 1)
+        self.assertEqual(observed["accounts"][0][3], [["0x0", "0x4321"]])
+        self.assertEqual(observed["accounts"][1][3], [["0x0", header["parentHash"]]])
+        self.assertEqual(int(observed["accounts"][2][1], 16), 2 * 10**9)
+        self.assertEqual(observed["accounts"][2][3], [["0x1", "0x3"]])
+
+        header["requestsHash"] = f"0x{int(header['requestsHash'], 16) ^ 1:064x}"
+        mutated = self.check(request, timeout=160)
+        self.assertTrue(mutated["admitted"])
+        self.assertFalse(mutated["header_matches"])
+
+    def test_amsterdam_system_calls_reject_a_malformed_deposit_event(self):
+        request = json.loads((EXAMPLES / "amsterdam-system-block.json").read_text())
+        message = request["transactions"][0]["tx"]
+        payload = bytes.fromhex(message["input"][2:])
+        self.assertEqual(int.from_bytes(payload[:32], "big"), 160)
+        message["input"] = "0x" + (bytes(32) + payload[32:]).hex()
+        self.assertEqual(self.check(request, timeout=100), {"admitted": False})
+
     def test_amsterdam_creation_reserves_and_deposits_at_exact_budget(self):
         request = json.loads((EXAMPLES / "amsterdam-dynamic-fee.json").read_text())
         request["inspect"].append(CREATED)

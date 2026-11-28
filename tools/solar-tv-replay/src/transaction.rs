@@ -70,6 +70,8 @@ enum Input {
         #[serde(default)]
         header_blob_gas_used: Option<u64>,
         #[serde(default)]
+        system_calls: bool,
+        #[serde(default)]
         withdrawals: Vec<Withdrawal>,
         base_fee: Option<U256>,
         blob_base_fee: Option<U256>,
@@ -262,6 +264,7 @@ pub(super) fn replay() -> Result<Value, String> {
             mut header_logs_bloom,
             mut header_withdrawals_root,
             mut header_blob_gas_used,
+            system_calls,
             withdrawals,
             base_fee,
             blob_base_fee,
@@ -272,6 +275,9 @@ pub(super) fn replay() -> Result<Value, String> {
             transactions,
             wire_transactions,
         } => {
+            if system_calls && headers.is_none() {
+                return Err("Amsterdam system calls require block headers".into());
+            }
             if transactions.as_ref().is_some_and(|rows| rows.len() > 16)
                 || wire_transactions.as_ref().is_some_and(|rows| rows.len() > 16)
                 || withdrawals.len() > 16
@@ -313,6 +319,7 @@ pub(super) fn replay() -> Result<Value, String> {
             }
             check_amsterdam_fixture(&accounts, &inspect, transactions.iter().map(|row| &row.1))?;
             let mut header_transactions_root = None;
+            let mut header_requests_hash = None;
             let (block_gas_limit, header_gas_used, mut evm) = if let Some(headers) = headers {
                 if block_gas_limit.is_some()
                     || header_gas_used.is_some()
@@ -362,6 +369,15 @@ pub(super) fn replay() -> Result<Value, String> {
                         let hash = if distance == 0 { checked.parent_hash } else { B256::ZERO };
                         database.insert_block_hash(&U256::from(number), &hash);
                     }
+                }
+                if system_calls {
+                    let beacon = header.parent_beacon_block_root.ok_or("missing beacon root")?;
+                    super::amsterdam_system::before_transactions(
+                        &mut evm,
+                        beacon,
+                        checked.parent_hash,
+                    )?;
+                    header_requests_hash = header.requests_hash;
                 }
                 (header.gas_limit, header.gas_used, evm)
             } else {
@@ -422,6 +438,15 @@ pub(super) fn replay() -> Result<Value, String> {
             }
             let gas_used = execution.max(state);
             apply_withdrawals(&mut evm, &withdrawals)?;
+            let requests_hash = if system_calls {
+                let Some(hash) = super::amsterdam_system::after_withdrawals(&mut evm, &logs)?
+                else {
+                    return observe(json!({"admitted": false}));
+                };
+                Some(hash)
+            } else {
+                None
+            };
             let withdrawals_root = proofs::calculate_withdrawals_root(&withdrawals);
             let state_root = replay_state_root(&evm);
             let receipts_root = proofs::calculate_receipt_root(&envelopes);
@@ -435,8 +460,9 @@ pub(super) fn replay() -> Result<Value, String> {
                 && header_blob_gas_used.is_none_or(|expected| expected == blob_gas_used)
                 && transactions_root.is_none_or(|root| {
                     header_transactions_root.is_none_or(|expected| root == expected)
-                });
-            observe(json!({
+                })
+                && header_requests_hash.is_none_or(|expected| requests_hash == Some(expected));
+            let mut observation = json!({
                 "admitted": true,
                 "execution_gas": execution,
                 "state_gas": state,
@@ -450,7 +476,11 @@ pub(super) fn replay() -> Result<Value, String> {
                 "blob_gas_used": blob_gas_used,
                 "receipts": receipts,
                 "accounts": dynamic_accounts(&evm, &inspect)
-            }))
+            });
+            if let Some(hash) = requests_hash {
+                observation["requests_hash"] = json!(hash);
+            }
+            observe(observation)
         }
         Input::AmsterdamHeader { parent, header } => Ok(json!(replay_header(&parent, &header)?)),
         Input::NestedReservoir { limit, intrinsic, actions } => nested(limit, intrinsic, actions),

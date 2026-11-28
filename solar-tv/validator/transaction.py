@@ -491,6 +491,10 @@ theorem wire_bytes_match : signedTransactions.map SignedEnvelope.Signed.encoded 
 def childHeader : AmsterdamHeader.Header := {header_value(headers["header"])}
 def header : AmsterdamBlock.Header := .ofExecutionHeader childHeader"""
         execute = "AmsterdamBlock.executeFromHeader 512 tvWorldConfig parentHeader childHeader startAccounts transactions withdrawals hash"
+    requests_match = "true"
+    if request.get("system_calls", False):
+        execute += " (systemCalls := true)"
+        requests_match = "result.requestsHash == some childHeader.requestsHash"
     if observed["admitted"]:
         receipts = ",".join(
             f"⟨{receipt_values(row)},{row['cumulative_gas']},{replay_logs(row['logs'])},"
@@ -499,11 +503,12 @@ def header : AmsterdamBlock.Header := .ofExecutionHeader childHeader"""
         )
         roots = ",".join(commitment(observed[name], width) for name, width in fields)
         tx_root = optional_number(observed.get("transactions_root"))
+        requests_hash = optional_number(observed.get("requests_hash"))
         expected = (
             f"(some ⟨{observed['execution_gas']},{observed['state_gas']},"
             f"{observed['cumulative_gas']},{observed['header_gas_used']},"
             f"{observed['blob_gas_used']},{str(observed['header_matches']).lower()},[{receipts}],"
-            f"{replay_accounts(observed['accounts'])},⟨{roots}⟩,{tx_root}⟩)"
+            f"{replay_accounts(observed['accounts'])},⟨{roots}⟩,{tx_root},{requests_hash}⟩)"
         )
     return f"""import {AMSTERDAM_BLOCK}
 import Lean.Data.Json
@@ -543,6 +548,7 @@ structure BlockObservation where
   accounts : List (Option AccountObservation)
   commitments : AmsterdamBlock.Commitments
   transactionsRoot : Option Word
+  requestsHash : Option Word
   deriving DecidableEq
 def blockObservation (hash : TrieRoots.Digest) : Except String (Option BlockObservation) := do
   {authenticate}
@@ -551,9 +557,10 @@ def blockObservation (hash : TrieRoots.Digest) : Except String (Option BlockObse
   let roots ← AmsterdamBlock.commitments result hash
   {root}
   return some ⟨result.gas.execution,result.gas.state,result.gas.receipts,result.gas.header,
-    result.blobGasUsed,decide (header.matches result.gas.header result.blobGasUsed roots) && ({root_match}),
+    result.blobGasUsed,decide (header.matches result.gas.header result.blobGasUsed roots) &&
+      ({root_match}) && ({requests_match}),
     result.receipts.map observeReceipt,
-    selected result.accounts,roots,transactionsRoot⟩
+    selected result.accounts,roots,transactionsRoot,result.requestsHash⟩
 def blockExpected : Option BlockObservation := {expected}
 """
 
@@ -821,6 +828,10 @@ def check(request, solar, timeout):
         )
         assumptions.append(
             "checks the ordered transaction trie against Alloy and against the child header when supplied"
+        )
+    if kind == "amsterdam_dynamic_fee_block" and request.get("system_calls", False):
+        assumptions.append(
+            "runs the beacon and history pre-calls, extracts deposit logs, executes the four request contracts and checks the requests hash"
         )
     return {
         "version": 1,

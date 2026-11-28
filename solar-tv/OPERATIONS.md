@@ -134,6 +134,9 @@ the child header. It compares the post-execution commitments with the child.
 Signed wire blocks check canonical encoding and the outer signer for all
 five envelope types. Their ordered transaction trie is checked against
 Alloy and the child header.
+Header-bound system fixtures cover the beacon and history calls, receipt
+deposit events, and the four post-withdrawal request contracts. The
+requests hash and system state writes enter the checked commitment.
 
 Amsterdam bytecode execution supports EIP-8024 `DUPN`, `SWAPN` and
 `EXCHANGE`. The decoder checks the encoded depth, stack bounds, execution

@@ -2379,8 +2379,8 @@ immediately preceding `BLOCKHASH`. Older history entries are zero in this
 fixture. After execution, it checks split block gas, blob gas, all four
 post-execution commitments and the cumulative receipts. Decoded transactions
 still supply their outer signers. The wire fixture below checks the
-transaction root. The requests hash and block access-list hash remain
-separate obligations.
+transaction root. The system fixture checks the requests hash. The block
+access-list hash remains a separate obligation.
 
 The regression returns the number, timestamp, beneficiary, randomness, gas
 limit, base fee, blob fee, slot and two historical hashes from Amsterdam
@@ -2407,6 +2407,28 @@ block's state, receipt, withdrawals and transaction roots match the child
 header. Changing one bit of the transaction root fails the header check.
 A canonical wire envelope carrying a high-`s` signature fails admission.
 The proof report is `target/tv-m4-wire-bound.log`.
+
+### Amsterdam system calls and execution requests
+
+For header-bound fixtures with `system_calls`, Lean runs the beacon-root
+and parent-hash calls before the user transactions. After withdrawals,
+it extracts the ABI-framed deposit logs and runs the withdrawal,
+consolidation, builder deposit and builder exit request contracts. The
+requests hash commits the nonempty outputs in type order. System calls
+use a separate execution budget and state reservoir. They do not add
+fees or receipts to the user transaction sequence. The post-state root
+includes the committed system writes. Pinned `evm2` executes the system
+messages and Alloy independently computes the requests hash.
+[Amsterdam block execution](https://github.com/ethereum/execution-specs/blob/master/src/ethereum/forks/amsterdam/fork.py), [EIP-7685](https://eips.ethereum.org/EIPS/eip-7685)
+
+The fixture binds the beacon and history slot writes, detects the
+withdrawal credit in the post-execution request, and commits one deposit
+event and a builder request. It rejects a changed requests hash and a
+malformed deposit payload. The supplied system bytecode is part of the
+parent state commitment. The proof uses the execution-spec base-fee
+context. The pinned system-call API uses zero for `GASPRICE`, and the
+supplied system code does not observe it. See
+`target/tv-m4-system-certificate.log` and `target/tv-m4-system-tests.log`.
 
 ### Full corpus after MIR and backend coverage
 
@@ -7151,7 +7173,7 @@ token revert and a false result.
 | EVM entry stacks and indirect transfers | Fixed or symbolic entry stacks, checked physical-entry bounds, stack-carried jump and conditional targets, and compiler-bound table proofs with entry coverage for resolved jumps | Entry coverage through unresolved computed jumps, independent certification of block placement, and broader physical stack, gas and state correspondence. |
 | Importer correctness | Checked typed source tables for the ABI, call, placement and loop certificates, checked exact scheduled EVM graphs, and checked emitted relocation operands | Additional canonical source forms and opcode semantics outside the admitted proofs. Capture provenance, the independent text decoders and fork price tables remain within the trust boundary. |
 | Physical code and resource correspondence | Generated ABI-to-bytecode certificates for supplied inputs, with all-budget gas results and exact physical cuts. | Symbolic MIR-to-physical placement, general caller work pricing and gas-sensitive transfers. |
-| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam split-gas pairs in the explicit-world CLI and compiler hooks, EIP-8024 stack operations, nested calls and creation, and all five signed EIP-2718 envelope types. Header-bound blocks check gas, transaction, state, receipt and withdrawals roots and bloom. | Protocol system calls and execution requests, and block access-list commitments. |
+| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam split-gas pairs in the explicit-world CLI and compiler hooks, EIP-8024 stack operations, nested calls and creation, and all five signed EIP-2718 envelope types. Header-bound blocks check gas, transaction, state, receipt and withdrawals roots, bloom, and protocol execution requests. | Derive and commit the block access list across execution, including rolled-back frames. |
 | Practical evaluation and review | Pinned three-contract sampling plus regression pairs | Wider published corpus, stronger pass coverage, independently reproduced results and external soundness review. |
 
 In the initial sample, the largest blockers were unknown EVM entry heights and

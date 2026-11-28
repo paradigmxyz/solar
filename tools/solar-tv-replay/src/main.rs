@@ -17,6 +17,7 @@ use std::{
 };
 use strum::IntoEnumIterator;
 
+mod amsterdam_system;
 mod evm_model;
 mod mir_model;
 mod precompile;

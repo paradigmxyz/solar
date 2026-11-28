@@ -1,5 +1,6 @@
 import SolarTV.EVMIR.State.Transactions.AmsterdamMessage
 import SolarTV.EVMIR.State.Transactions.AmsterdamHeader
+import SolarTV.EVMIR.State.Transactions.AmsterdamSystem
 import SolarTV.EVMIR.State.Transactions.BlockGas
 import SolarTV.EVMIR.State.Transactions.SignedEnvelope
 import SolarTV.EVMIR.State.Transactions.Withdrawals
@@ -29,11 +30,12 @@ structure Result where
   receipts : List Receipt
   withdrawals : List Withdrawals.Withdrawal
   blobGasUsed : Nat
+  requestsHash : Option EvmRules.Word
   deriving DecidableEq
 
 private def runFrom (fuel : Nat) (cfg : Config) :
     List Envelope → List Account → BlockGas → List Receipt → Nat → Except String (Option Result)
-  | [],accounts,used,receipts,blobGas => .ok (some ⟨accounts,used,receipts.reverse,[],blobGas⟩)
+  | [],accounts,used,receipts,blobGas => .ok (some ⟨accounts,used,receipts.reverse,[],blobGas,none⟩)
   | tx :: rest,accounts,used,receipts,blobGas => do
     let blobGas := blobGas + tx.blobGas
     if ¬ used.CanInclude cfg.block.gasLimit.toNat tx.gasLimit || blobGas > 21 * 2^17 then
@@ -45,13 +47,21 @@ private def runFrom (fuel : Nat) (cfg : Config) :
     runFrom fuel cfg rest outcome.world.accounts used (receipt :: receipts) blobGas
 
 def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (transactions : List Envelope)
-    (withdrawals : List Withdrawals.Withdrawal := []) : Except String (Option Result) := do
+    (withdrawals : List Withdrawals.Withdrawal := [])
+    (systemInputs : Option (EvmRules.Word × EvmRules.Word) := none) :
+    Except String (Option Result) := do
   if cfg.fork ≠ .amsterdam then .error "expected an Amsterdam block"
   else if !Withdrawals.wellFormed withdrawals then return none
   else
+    let accounts ← match systemInputs with
+      | none => pure accounts
+      | some (beacon,parent) => AmsterdamSystem.beforeTransactions cfg 4096 accounts beacon parent
     let some result ← runFrom fuel cfg transactions accounts {} [] 0 | return none
     let accounts ← Withdrawals.apply result.accounts withdrawals
-    return some {result with accounts, withdrawals}
+    if systemInputs.isNone then return some {result with accounts, withdrawals}
+    let logs := result.receipts.flatMap (·.logs)
+    let some (accounts,digest) ← AmsterdamSystem.afterWithdrawals cfg 4096 accounts logs | return none
+    return some {result with accounts, withdrawals, requestsHash := some digest}
 
 def verifyHeader (result : Result) (expectedGasUsed : Nat) : Bool :=
   result.gas.header == expectedGasUsed
@@ -127,7 +137,8 @@ def Header.ofExecutionHeader (header : AmsterdamHeader.Header) : Header :=
 environment. The history outside the checked parent is the fixture's history. -/
 def executeFromHeader (fuel : Nat) (cfg : Config) (parent child : AmsterdamHeader.Header)
     (accounts : List Account) (transactions : List Envelope)
-    (withdrawals : List Withdrawals.Withdrawal) (hash : TrieRoots.Digest := Keccak.hash) :
+    (withdrawals : List Withdrawals.Withdrawal) (hash : TrieRoots.Digest := Keccak.hash)
+    (systemCalls : Bool := false) :
     Except String (Option Result) := do
   if !(← AmsterdamHeader.check 256 parent child hash) then return none
   if (← TrieRoots.stateRoot accounts hash) != parent.stateRoot then return none
@@ -144,6 +155,7 @@ def executeFromHeader (fuel : Nat) (cfg : Config) (parent child : AmsterdamHeade
     blobBaseFee := BitVec.ofNat 256 blobFee
     slot := BitVec.ofNat 64 ((child.amsterdam.map Prod.snd).getD 0)
     hashes := (BitVec.ofNat 256 parent.number,child.parentHash) :: cfg.block.hashes }
-  execute fuel {cfg with block} accounts transactions withdrawals
+  let inputs := if systemCalls then some (child.parentBeaconRoot,child.parentHash) else none
+  execute fuel {cfg with block} accounts transactions withdrawals inputs
 
 end SolarTV.EVM.Transaction.AmsterdamBlock
