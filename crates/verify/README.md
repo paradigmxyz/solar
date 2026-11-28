@@ -213,7 +213,8 @@ or none where the creation failed: when that code (the constructors and state in
 called function with its modifiers and every function it calls) makes no external call, creation
 or call through a pointer, neither the creation nor the call can reenter, so neither havocs. The
 target must be proved to be that address, the called function must match by name and parameter
-types, and any other external call in between forgets what the created addresses hold.
+types, and any other external call in between forgets what the created addresses hold. A call
+that writes such a contract's storage changes what view calls of it answer.
 
 A high-level call returns only from an address with code (the compiler checks for code, or the
 return data comes back short), so after it the target is not 0; `msg.sender` and `this` are not 0
