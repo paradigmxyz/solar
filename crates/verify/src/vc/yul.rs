@@ -1014,7 +1014,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             let t = num(&BigInt::from_bytes_be(num_bigint::Sign::Plus, h.as_slice()));
             return Ok(Var { ty, t, len: None });
         }
-        let (kind, vals) = self.hash_args(argv)?;
+        let (kind, mut vals) = self.hash_args(argv)?;
         // abi.encode of static values goes through the keccak that assembly shares. Its words
         // are read from each value when it is evaluated, while the compiled code encodes memory
         // only after every argument ran: an argument that writes anything (`abi.encode(a, a[0] =
@@ -1046,13 +1046,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                 return Ok(Var { ty, t, len: None });
             }
         }
-        // A reference argument (bytes, string, an array or struct) is hashed by the value it had
-        // when evaluated, but encoded from memory after every argument ran: when a later one may
-        // write, the hash is of nothing known.
+        // A reference argument (bytes, string, an array or struct) is encoded from memory after
+        // every argument ran: when a later one may write, it is hashed by the value it has then
+        // (`encoded_after_args`), or else the hash is of nothing known.
         if kind != "raw"
             && argv.len() == 1
             && vals.iter().any(|v| matches!(v.ty, Ty::Opaque | Ty::Arr(..) | Ty::Struct(_)))
             && self.encode_writes(argv[0])
+            && !self.encoded_after_args(argv, &kind, &mut vals)?
         {
             let t = self.decl("keccak", &ty);
             return Ok(Var { ty, t, len: None });
