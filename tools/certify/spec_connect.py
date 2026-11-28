@@ -25,6 +25,16 @@ erased tree and the exported spec, for a proof written over them by hand (such a
 succeeds-if conditions, or one whose hash premise is scoped to the slots a call touches), and it
 refuses no function the generic stage erases.
 
+With --ctor-args, for a constructor with word parameters, the core module is generic.py's lowering
+for it, which defines `ctorWidths`, `storageOf ws` and `deployed_of` (the deployment for every argument
+list, from the kernel-evaluated constructor shape). The module then states, in place of `deploy_eq`,
+`F_holds_in` and `F_holds`, `F_holds_args`: for every argument list `ws` of the parameters' count, each
+word below `2 ^ 256` and clean for its width, on which the constructor returns (`CtorReturns`), F's
+spec holds of `solidCoreFromArgs callerAddress fuel ws` on the stage's calls of F from any storage
+covering `storageOf ws` (`holdsFn_of_tree_args`, Verify/Spec/TreeArgs.lean). `F_meets` is unchanged:
+the tree's spec holds from any storage. --ctor-args is refused with --loops, --any-caller and
+--tree-only.
+
 With --loops, a function the generic stage does not erase but the loop erasure does
 (`eraseLoopStmt`, one counted loop, then `brTree`; Verify/LoopSource/Proof/EraseLoop.lean) is
 connected through the loop route instead of `holdsFn_of_tree`. For such a function F it writes
@@ -1232,6 +1242,42 @@ def from_block(
     return out
 
 
+def ctor_args_block(fid, name, hyp, use, use_hyp, holds, hstep, args, ns):
+    """With --ctor-args: F's spec of the contract deployed with every argument list on which the
+    constructor returns (Verify/Spec/TreeArgs.lean), from the core module's deployment for every
+    argument list (deployed_of, generic.py's lowering for a constructor with word parameters), in place
+    of _holds_in and _holds."""
+    fixed = holds.endswith("_fixed")
+    hstep_t = (
+        f"\n    (hstep : ∀ call, SolidCore.Verify.VC.stageScope fn_{fid} ({ns}.storageOf ws) call → ∀ g, step call g = g)"
+        if fixed
+        else ""
+    )
+    return [
+        f"/-- **`{name}`'s spec holds of the contract deployed with every argument list** of the",
+        "constructor's parameters (each word below `2 ^ 256` and clean for its width) on which the constructor",
+        f"returns, on the stage's calls of it from any storage covering what the constructor leaves (`{ns}.storageOf ws`). -/",
+        f"theorem {fid}_holds_args{hyp} {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : {ns}.contract? = .ok c)",
+        f"    (step : GhostStep) (ws : List Nat) (hl : ws.length = {ns}.ctorWidths.length)",
+        "    (ha : ∀ a ∈ ws, a < 2 ^ 256)",
+        f"    (hcl : SolidCore.Refinement.Generic.argsClean {ns}.ctorWidths ws = true)",
+        f"    (hret : SolidCore.Refinement.Generic.CtorReturns {ns}.fuel {ns}.contract? ws){hstep_t} :",
+        f"    HoldsFn (solidCoreFromArgs callerAddress {ns}.fuel ws) c",
+        f"      (SolidCore.Verify.VC.stageScope fn_{fid} ({ns}.storageOf ws)) spec ctxOf step {fid}_spec := by",
+        f"  obtain ⟨d, hd, hcov⟩ := ({ns}.deployed_of hc).2.1 ws hl ha hcl hret",
+        f"  have hmap := {fid}_erase_eq",
+        f"  simp only [{fid}_erase?, hc, Option.map_eq_some_iff, Prod.mk.injEq] at hmap",
+        "  obtain ⟨f, hf, hlen, hT⟩ := hmap",
+        f"  exact {holds}_args hd hcov (fn := fn_{fid}) (ctx := ctx) (by decide) hf (by simpa [fn_{fid}] using hlen) hT",
+        f"    (fun call h => by simp [ctxOf, ctx, h]){hstep} (by simpa [fn_{fid}] using {use})",
+        "",
+        f"/-- info: '{args.module_name}.{fid}_holds_args' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
+        "#guard_msgs (whitespace := lax) in",
+        f"#print axioms {fid}_holds_args",
+        "",
+    ]
+
+
 def succeeds_block(fid, n, hyp, proof, lits, nests, meets, mod, bundle):
     """A function with succeeds-if conditions: the spec without them (the same tactic, with the
     conditions removed by FnSpec.noSucc), the conditions apart (TreeSucceeds), and both put
@@ -1471,6 +1517,14 @@ def main():
         "Verify/Spec/TreeFrom.lean), with the ghost state unchanged by its calls as a premise",
     )
     ap.add_argument(
+        "--ctor-args",
+        action="store_true",
+        help="the constructor takes word arguments: state each function's spec of the contract deployed "
+        "with every argument list on which the constructor returns (_holds_args, Verify/Spec/TreeArgs.lean), "
+        "from the core module's ctorWidths, storageOf and deployed_of (generic.py's lowering for a "
+        "constructor with word parameters), in place of the deployment with no arguments",
+    )
+    ap.add_argument(
         "--loops",
         action="store_true",
         help="connect functions the generic stage does not erase through the loop erasure "
@@ -1513,6 +1567,11 @@ def main():
     whiles = while_specs(args.whiles)
     if whiles and not args.loops:
         sys.exit("spec_connect: --while needs --loops")
+    if args.ctor_args and (args.loops or args.any_caller or args.tree_only):
+        sys.exit(
+            "spec_connect: refused: --ctor-args states the generic stage's functions for the fixed caller "
+            "only, not with --loops, --any-caller or --tree-only"
+        )
 
     sym = (
         PROBE_SYM.format(ns=args.namespace, bundle=args.bundle)
@@ -1571,13 +1630,15 @@ def main():
         names = (lean_string(bname), lean_string(cname))
         lines = lines[1:]
     m = re.fullmatch(r"deployed some (.*)", lines[0], re.DOTALL)
-    if not m and not args.loops:
+    if not m and not args.loops and not args.ctor_args:
         sys.exit(
             f"spec_connect: the constructor does not deploy without logs: {lines[0]}"
         )
     # With --loops a constructor that does not deploy refuses only the generic stage's functions:
     # the loop route is runtime-only.
-    deployed = m.group(1) if m else None
+    # With --ctor-args the deployment is the core module's, for every argument list: the probe's
+    # no-argument deployment is not used.
+    deployed = m.group(1) if m and not args.ctor_args else None
 
     spec_path = pathlib.Path(args.cwd) / (args.spec_module.replace(".", "/") + ".lean")
     if args.loops:
@@ -1703,7 +1764,7 @@ def main():
                 (k, name, ident(name), int(parts[2]), sel, tree, ([], []), 0, ws)
             )
             continue
-        if deployed is None:
+        if deployed is None and not args.ctor_args:
             refused.append(
                 f"{name}: the constructor does not deploy without logs, which _holds needs: {lines[0]}"
             )
@@ -1745,7 +1806,7 @@ def main():
     # not check, the module is written again without it and the proofs decide.
     cex = (
         search_cex(args, fns, deployed)
-        if args.ghost_fixed and not args.tree_only and source_def is None
+        if args.ghost_fixed and not args.tree_only and source_def is None and not args.ctor_args
         else {}
     )
     for attempt in [cex, {}] if cex else [{}]:
@@ -1768,6 +1829,7 @@ def main():
             "import Verify.Spec.TreeIn",
             "import Verify.Spec.TreeSucceeds",
             "import Verify.Spec.TreeSucceedsTry",
+            *(["import Verify.Spec.TreeArgs"] if args.ctor_args else []),
             *(["import Verify.Spec.TreeLoopCheck"] if any(x[8] for x in fns) else []),
             *(["import Verify.LoopSource.Invariant.Final"] if while_fids else []),
             *[
@@ -1789,7 +1851,7 @@ def main():
             "/-!",
             f"# {args.bundle}, of SolidCore's checked contract, from the erased trees",
             "",
-            "For each function of the exported spec: the generic source stage's tree (`_erase_eq`, `deploy_eq`),",
+            "For each function of the exported spec: the generic source stage's tree (`_erase_eq`, and `deploy_eq` or the core module's `deployed_of`),",
             "the spec of the tree (`_meets`) and the spec of SolidCore's contract on the stage's calls",
             "(`_holds`, `SolidCore.Spec.holdsFn_of_tree`). See tools/certify/spec_connect.py.",
             *(
@@ -2022,7 +2084,10 @@ def main():
                     proof,
                     "",
                 ]
-            ) + [
+            ) + (
+                ctor_args_block(fid, name, hyp, use, use_hyp, holds, hstep, args, ns)
+                if args.ctor_args
+                else [
                 f"/-- **`{name}`'s spec holds of SolidCore's checked contract in every world `W`** on the",
                 "stage's calls of it (the function calls out nowhere, so its tree is its run in any world). -/",
                 f"theorem {fid}_holds_in (W : SolidCore.Refinement.World){hyp} {{c : SolidCore.Solidity.TypeCheck.CheckedContract}}",
@@ -2053,7 +2118,8 @@ def main():
                 "#guard_msgs (whitespace := lax) in",
                 f"#print axioms {fid}_holds",
                 "",
-            ]
+                ]
+            )
             if args.any_caller:
                 _, ws, ftree = syms[name]
                 out += [
@@ -2087,7 +2153,7 @@ def main():
                 f"{args.module_name}.{fid}_{'tree' if args.tree_only else 'loop_spec'}"
             )
             continue
-        print(f"{args.module_name}.{fid}_{'tree' if args.tree_only else 'holds'}")
+        print(f"{args.module_name}.{fid}_{'tree' if args.tree_only else 'holds_args' if args.ctor_args else 'holds'}")
         if args.any_caller:
             print(
                 f"{args.module_name}.{fid}_{'tree_from' if args.tree_only else 'holds_from'}"
