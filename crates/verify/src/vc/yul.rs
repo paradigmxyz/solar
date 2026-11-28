@@ -810,7 +810,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.declare_fun(&f, flat.len(), "Int");
         self.ret_bound(&f, &Ty::Uint(256));
         if !(kind == "encodePacked" && tags.iter().any(|t| t == "dyn")) {
-            self.injective(&f, flat.len());
+            self.injective(&f, &flat);
         }
         if flat.is_empty() { f } else { format!("({f} {})", flat.join(" ")) }
     }

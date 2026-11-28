@@ -728,25 +728,59 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.smt.send(&format!("(declare-fun {name} ({args}) {ret})\n"));
         }
     }
-    /// Collision resistance of a hash, as injectivity per arity (the usual verifier assumption).
-    fn injective(&mut self, f: &str, arity: usize) {
-        if arity == 0 || !self.declared_funs.insert(format!("{f}/{arity}/inj")) {
+    /// Collision resistance of a hash, as injectivity per arity (the usual verifier assumption):
+    /// an inverse per argument. A term free of quantifier binders gets ground facts
+    /// `(= (f_inv_i app) arg_i)`, which give injectivity among every term of the query without a
+    /// quantifier (one stops the solver from building models, so every satisfiable side query
+    /// ran to its timeout). A term that mentions binders, whose instances the solver makes,
+    /// keeps the quantified axiom.
+    fn injective(&mut self, f: &str, args: &[String]) {
+        let arity = args.len();
+        if arity == 0 {
+            return;
+        }
+        let inv = |i: usize| format!("{f}_inv{arity}_{i}");
+        if self.declared_funs.insert(format!("{f}/{arity}/inv")) {
+            let mut s = String::new();
+            for i in 0..arity {
+                s.push_str(&format!(
+                    "(declare-fun {} (Int) Int)
+",
+                    inv(i)
+                ));
+            }
+            self.smt.send(&s);
+        }
+        let app = format!("({f} {})", args.join(" "));
+        // binder symbols are `|name!k|`
+        let closed = self.bound.is_empty() || !app.contains('!');
+        if closed {
+            if self.declared_funs.insert(format!("{app}/inj")) {
+                let mut s = String::new();
+                for (i, a) in args.iter().enumerate() {
+                    s.push_str(&format!(
+                        "(assert (= ({} {app}) {a}))
+",
+                        inv(i)
+                    ));
+                }
+                self.smt.send(&s);
+            }
+            return;
+        }
+        if !self.declared_funs.insert(format!("{f}/{arity}/inj")) {
             return;
         }
         let xs: Vec<String> = (0..arity).map(|i| format!("x{i}")).collect();
         let binders: Vec<String> = xs.iter().map(|x| format!("({x} Int)")).collect();
-        let app = format!("({f} {})", xs.join(" "));
+        let papp = format!("({f} {})", xs.join(" "));
         let mut s = String::new();
         for (i, x) in xs.iter().enumerate() {
-            let inv = format!("{f}_inv{arity}_{i}");
             s.push_str(&format!(
-                "(declare-fun {inv} (Int) Int)
-"
-            ));
-            s.push_str(&format!(
-                "(assert (forall ({}) (! (= ({inv} {app}) {x}) :pattern ({app}))))
+                "(assert (forall ({}) (! (= ({} {papp}) {x}) :pattern ({papp}))))
 ",
-                binders.join(" ")
+                binders.join(" "),
+                inv(i)
             ));
         }
         self.smt.send(&s);
