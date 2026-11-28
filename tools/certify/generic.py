@@ -837,7 +837,7 @@ def yul_detail(node):
 YUL_FRAGMENT_BUILTINS = {
     "add", "sub", "mul", "div", "mod", "lt", "gt", "eq", "iszero", "and", "or", "xor", "not",
     "shl", "shr", "byte", "sload", "sstore", "mload", "mstore", "keccak256", "calldataload",
-    "caller",
+    "caller", "sdiv", "smod", "slt", "sgt", "sar", "signextend",
 }
 YUL_FRAGMENT_STATEMENTS = {
     "YulBlock", "YulVariableDeclaration", "YulAssignment", "YulExpressionStatement", "YulIf",
@@ -846,14 +846,17 @@ YUL_FRAGMENT_STATEMENTS = {
 }
 
 
-YUL_WORD_TYPES = {"t_uint256", "t_address", "t_address_payable", "t_bool"}
+# The full-word types whose stack word is the value (TypeCheck.yulWordTy). A narrower value's word
+# may carry dirty bits that solc's code generators treat differently (legacy solc 0.8.35 exposes
+# address(uint160(x))'s high bits of x to assembly, via-IR cleans them), so it is refused.
+YUL_WORD_TYPES = {"t_uint256", "t_int256", "t_bytes32"}
 
 
 def yul_reference_problem(ref, decl, assigned):
     """Why the Solidity reference REF (to the declaration DECL, ASSIGNED when the block assigns it)
-    is outside the Yul fragment, or None: a uint256, address or bool local read as its word (only
-    a uint256 local assigned), a uint256 constant, or x.slot of a state variable or storage
-    pointer, as TypeCheck.checkYulRef admits."""
+    is outside the Yul fragment, or None: a uint256, int256 or bytes32 local read or assigned as
+    its word, a uint256 constant, or x.slot of a state variable or storage pointer, as
+    TypeCheck.checkYulRef admits."""
     if decl is None:
         return "a reference to something other than a variable"
     name = decl.get("name")
@@ -872,9 +875,7 @@ def yul_reference_problem(ref, decl, assigned):
     if decl.get("stateVariable"):
         return f"state variable {name} read as a value"
     if tid not in YUL_WORD_TYPES or decl.get("storageLocation") not in (None, "default"):
-        return f"Solidity name {name} of type {tstr}"
-    if assigned and tid != "t_uint256":
-        return f"an assignment to {name} of type {tstr}"
+        return f"Solidity name {name} of type {tstr}, not a full word"
     return None
 
 

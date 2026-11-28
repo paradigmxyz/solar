@@ -5047,12 +5047,17 @@ class YulFragmentEnvelope(unittest.TestCase):
         }
         ident = lambda name, src: {"nodeType": "YulIdentifier", "name": name, "src": src}
         assign = lambda t, v: {"nodeType": "YulAssignment", "variableNames": [t], "value": v}
+        decls[5] = {"name": "i", "typeDescriptions": {"typeIdentifier": "t_int256", "typeString": "int256"}}
+        decls[6] = {"name": "h", "typeDescriptions": {"typeIdentifier": "t_bytes32", "typeString": "bytes32"}}
         n = self.block([assign(ident("x", "1:1:0"), ident("s", "2:1:0"))])
         n["externalReferences"] = [{"declaration": 2, "src": "1:1:0"}, {"declaration": 1, "src": "2:1:0"}]
-        self.assertEqual(generic.yul_fragment_problem(n, decls), "Solidity name s of type bytes4")
-        n = self.block([assign(ident("a", "1:1:0"), self.lit(1))])
-        n["externalReferences"] = [{"declaration": 3, "src": "1:1:0"}]
-        self.assertEqual(generic.yul_fragment_problem(n, decls), "an assignment to a of type address")
+        self.assertEqual(generic.yul_fragment_problem(n, decls), "Solidity name s of type bytes4, not a full word")
+        n = self.block([assign(ident("x", "1:1:0"), ident("a", "2:1:0"))])
+        n["externalReferences"] = [{"declaration": 2, "src": "1:1:0"}, {"declaration": 3, "src": "2:1:0"}]
+        self.assertEqual(generic.yul_fragment_problem(n, decls), "Solidity name a of type address, not a full word")
+        n = self.block([assign(ident("i", "1:1:0"), self.call("signextend", self.lit(0), ident("h", "2:1:0")))])
+        n["externalReferences"] = [{"declaration": 5, "src": "1:1:0"}, {"declaration": 6, "src": "2:1:0"}]
+        self.assertIsNone(generic.yul_fragment_problem(n, decls))
         slot = ident("m.slot", "3:6:0")
         n = self.block([self.stmt(self.call("sstore", slot, self.lit(1)))])
         n["externalReferences"] = [{"declaration": 4, "src": "3:6:0", "suffix": "slot"}]
