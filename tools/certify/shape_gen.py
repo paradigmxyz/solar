@@ -341,8 +341,11 @@ def main():
     outside = asm_cert.outside(last_text)
     if outside:
         fail(f"the final EVM IR is outside the loop checker's fragment: {outside}")
-    inferred = asm_cert.infer(last_text, code)
+    # `checkL` when it bounds every memory access; `checkK` (constants known across blocks) only when
+    # `checkL` cannot bound some access and `checkK` bounds them all (asm_cert.infer_route).
+    route, inferred = asm_cert.infer_route(last_text, code)
     cert, maxs = asm_cert.lean_cert(inferred)
+    known = route == "K"
     N = stages["fuel"]
     bmax = max(inferred["costs"]) if inferred["costs"] else 0
     words = inferred["top"] // 32
@@ -386,6 +389,12 @@ def main():
             "specification"
         )
     any_route = any_caller_route(a.name, shape, g, root, gen, contract, stages, value)
+    if known and (runtime or g.get("ctor") is not None):
+        fail(
+            "the checker with constants known across blocks (checkK) has the compiled and compiled0 "
+            "compositions only: no constructor arguments, no runtime-only tier"
+        )
+    CK = "K" if known else ""
     if runtime:
         # The runtime-only tier (Verify/ShapeGenericRuntime.lean): no constructor, any storage.
         if (
@@ -483,7 +492,7 @@ def main():
         fail("generic.style must be core or checked")
     nonvac = ""
     comp = (
-        f"{S}.compiled{'' if value else '0'} hd hchk {'hval ' if value else ''}"
+        f"{S}.compiled{'' if value else '0'}{CK} hd hchk {'hval ' if value else ''}"
         f"({S}.genericValid{'' if value else '0'}_inhabited _ _ _)\n"
         f"      ({M}.{stages['compose']} {S}.oracle) (fun _ _ => trivial) ends check_ok\n"
         f"      (Nat.lt_of_le_of_lt gas_le (by decide))"
@@ -814,7 +823,9 @@ theorem nonvacuous :
         + "; ".join(f"{what} (byte {i})" for _, what, i, _ in mutants)
         + ". -/\ntheorem rejects : ["
         + ", ".join(f"({i}, {b})" for _, _, i, b in mutants)
-        + f"].all fun (i, b) => !{L}.checkL {last} (mutant i b) cert maxs := by\n  decide +kernel\n\n"
+        + (f"].all fun (i, b) => !{L}.checkK {last} (mutant i b) cert maxs kn := by\n  decide +kernel\n\n"
+           if known else
+           f"].all fun (i, b) => !{L}.checkL {last} (mutant i b) cert maxs := by\n  decide +kernel\n\n")
         if mutants
         else ""
     )
@@ -854,8 +865,26 @@ theorem nonvacuous :
             f"    Generic.CtorReturns {sns}.fuel {sns}.contract? [{w}] :=\n"
             f"  ⟨claim, {ns}.ctorReturns_witness⟩\n"
         )
+    if known:
+        check_text = (
+            "\n/-- The constants each block is entered with (tools/certify/asm_cert.py): checkL cannot bound\n"
+            "every memory access of this final EVM IR, the checker with constants known across blocks can. -/\n"
+            f"def kn : List {L}.Known := {asm_cert.lean_known(inferred)}\n\n"
+            "set_option maxRecDepth 100000 in\n"
+            "/-- The checker of code with loops and constants known across blocks accepts the exact bytecode\n"
+            "for the final EVM IR: one kernel evaluation. -/\n"
+            f"theorem check_ok : {L}.checkK {last} code cert maxs kn = true := by\n  decide +kernel\n"
+        )
+    else:
+        check_text = (
+            "\nset_option maxRecDepth 100000 in\n"
+            "/-- The checker of code with loops accepts the exact bytecode for the final EVM IR: one kernel\n"
+            "evaluation of its fast form (the walk on the code's suffixes, which implies the labels' check). -/\n"
+            f"theorem check_ok : {L}.checkL {last} code cert maxs = true :=\n  {L}.checkL_of_checkLS (by decide +kernel)\n"
+        )
     mods = [
         "Verify.ShapeGeneric",
+        *(["Verify.ShapeKnown"] if known else []),
         *(["Verify.Generic.CtorWords"] if ctor is not None else []),
         *(["Verify.Generic.CtorLoop"] if ctor is not None and ctor.get("loops") else []),
         *(["Verify.ShapeGenericRuntime"] if runtime else []),
@@ -875,7 +904,7 @@ theorem nonvacuous :
 /-!
 # {contract}: the proof of the published statement
 
-`published` applies `{S}.compiled{"" if value else "0"}` to the source check of `{ns}`, solar-tv's backend
+`published` applies `{S}.compiled{"" if value else "0"}{CK}` to the source check of `{ns}`, solar-tv's backend
 stages to `{stages["last"]}` (`{M}.{stages["compose"]}`), the final EVM IR's run within {N} blocks on every
 call (the last stage's fuel) and the loop checker on the exact bytecode, with the certificate
 tools/certify/asm_cert.py inferred. The gas bound is `gasBoundL cert {N}` = 22100 · ({N} · {bmax}) + {mem}
@@ -895,13 +924,7 @@ def cert : {A}.Cert :=
 
 /-- The highest stack each block is entered with. -/
 def maxs : List Nat := {maxs}
-
-set_option maxRecDepth 100000 in
-/-- The checker of code with loops accepts the exact bytecode for the final EVM IR: one kernel
-evaluation of its fast form (the walk on the code's suffixes, which implies the labels' check). -/
-theorem check_ok : {L}.checkL {last} code cert maxs = true :=
-  {L}.checkL_of_checkLS (by decide +kernel)
-
+{check_text}
 /-- The final EVM IR ends within {N} blocks on every call, under the bytecode's oracle. -/
 theorem ends (call : Call) : (EVM.Program.run {S}.oracle {last} call {N}).isSome = true :=
   {ends_term(stages, X, S + ".oracle", "    ")}
