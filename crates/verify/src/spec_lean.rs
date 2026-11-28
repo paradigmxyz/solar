@@ -834,22 +834,22 @@ impl<'p, 'a> Cx<'p, 'a> {
             ExprKind::Call(callee, args) => {
                 if let ExprKind::Type(t) = &callee.kind {
                     // A conversion of a literal that fits the target type, such as
-                    // `address(0)`, is the literal's value; any other conversion is refused.
+                    // `address(0)`, is the literal's value; any other is `conversion`'s.
                     let bits = match &t.kind {
                         TypeKind::Elementary(ElementaryType::Address(_)) => 160,
                         TypeKind::Elementary(ElementaryType::UInt(n)) => u32::from(n.bits()),
+                        TypeKind::Elementary(ElementaryType::Int(_)) => 0,
                         _ => return Err((sp, "conversion not exported".into())),
                     };
                     let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
-                    return match argv[..] {
-                        [a] => match Self::lit_u64(a) {
-                            Some(v) if bits >= 64 || v < (1u64 << bits) => {
-                                Ok(Val::Term(format!(".lit {v}")))
-                            }
-                            _ => Err((sp, "conversion of a non-literal not exported".into())),
-                        },
-                        _ => Err((sp, "conversion not exported".into())),
-                    };
+                    let [a] = argv[..] else { return Err((sp, "conversion not exported".into())) };
+                    if bits > 0
+                        && let Some(v) = Self::lit_u64(a)
+                        && (bits >= 64 || v < (1u64 << bits))
+                    {
+                        return Ok(Val::Term(format!(".lit {v}")));
+                    }
+                    return Ok(Val::Term(self.conversion(t, a, sp)?));
                 }
                 let ExprKind::Ident(fname) = &callee.kind else {
                     return Err((sp, "call not exported".into()));
@@ -1049,6 +1049,56 @@ impl<'p, 'a> Cx<'p, 'a> {
         ))
     }
 
+    /// The term of the conversion `T(a)` to an integer or address type `T`, as solar-verify
+    /// evaluates it in a spec (`Vc::cast`): the value itself where `T` holds every value of
+    /// `a`'s type (a widening: `uintN` from `uintM`, M <= N; `intN` from `intM`, M <= N, or from
+    /// `uintM`, M < N; an address; or from a type other than an integer, such as an address or an
+    /// enum), else the value wrapped into `T`'s range: modulo `2^N`, and for `intN` read as two's
+    /// complement. solar-verify wraps with SMT's Euclidean `mod`; the spec language's `.mod` is
+    /// `Int.tmod`, so `x mod m` is written `(x tmod m + m) tmod m`, which equals it for `m > 0`.
+    /// A conversion from or to `bytesN` or `bool`, or of an operand whose type the export cannot
+    /// tell, is refused.
+    fn conversion(&mut self, t: &ast::Type<'_>, a: &'a Expr<'a>, sp: Span) -> R<String> {
+        let target = match &t.kind {
+            TypeKind::Elementary(ElementaryType::UInt(n)) => Ty::Uint(n.bits()),
+            TypeKind::Elementary(ElementaryType::Int(n)) => Ty::Int(n.bits()),
+            TypeKind::Elementary(ElementaryType::Address(_)) => Ty::Addr,
+            _ => return Err((sp, "conversion not exported".into())),
+        };
+        let Some(source) = self.bit_operand(a)? else {
+            return Err((sp, "conversion of an operand whose type the export cannot tell".into()));
+        };
+        if matches!(source, BitOperand::Typed(Ty::Bytes(_) | Ty::Bool | Ty::Opaque)) {
+            return Err((sp, "conversion from that type not exported".into()));
+        }
+        let x = self.term(a)?;
+        let keep = match (&target, &source) {
+            (Ty::Addr, _) => true,
+            (Ty::Uint(n), BitOperand::Typed(Ty::Uint(m))) => n >= m,
+            (Ty::Int(n), BitOperand::Typed(Ty::Int(m))) => n >= m,
+            (Ty::Int(n), BitOperand::Typed(Ty::Uint(m))) => n > m,
+            (_, BitOperand::Typed(Ty::Uint(_) | Ty::Int(_))) | (_, BitOperand::Untyped { .. }) => {
+                false
+            }
+            // an address, an enum, a contract: kept as solar-verify keeps it
+            _ => true,
+        };
+        if keep {
+            return Ok(x);
+        }
+        let lit = |v: num_bigint::BigInt| format!(".lit {v}");
+        let emod = |t: &str, m: &str| bin("mod", &bin("add", &bin("mod", t, m), m), m);
+        Ok(match target {
+            Ty::Uint(n) => emod(&x, &lit(crate::ty::pow2(u32::from(n)))),
+            Ty::Int(n) => {
+                let half = lit(crate::ty::pow2(u32::from(n) - 1));
+                let m = lit(crate::ty::pow2(u32::from(n)));
+                bin("sub", &emod(&bin("add", &x, &half), &m), &half)
+            }
+            _ => x,
+        })
+    }
+
     /// What solar-verify's spec evaluation knows of an operand of a bit operator: its declared
     /// type, or for an untyped value whether its term is written negated (see `signed_bits`).
     /// None when the export cannot tell.
@@ -1081,6 +1131,9 @@ impl<'p, 'a> Cx<'p, 'a> {
                 Add | Mul | Div | BitAnd | BitOr | BitXor => BitOperand::Untyped { neg: false },
                 _ => return Ok(None),
             },
+            ExprKind::Ident(i) if i.as_str() == "this" && !self.shadowed("this", e.span)? => {
+                BitOperand::Typed(Ty::Addr)
+            }
             ExprKind::Ident(i) => {
                 let n = i.as_str();
                 if let Some(k) = self.bound.iter().rposition(|b| b == n) {
@@ -1114,6 +1167,19 @@ impl<'p, 'a> Cx<'p, 'a> {
             ExprKind::Call(callee, args) => {
                 let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
                 match &callee.kind {
+                    // A conversion has its target type (`Vc::cast`).
+                    ExprKind::Type(t) => match &t.kind {
+                        TypeKind::Elementary(ElementaryType::UInt(n)) => {
+                            BitOperand::Typed(Ty::Uint(n.bits()))
+                        }
+                        TypeKind::Elementary(ElementaryType::Int(n)) => {
+                            BitOperand::Typed(Ty::Int(n.bits()))
+                        }
+                        TypeKind::Elementary(ElementaryType::Address(_)) => {
+                            BitOperand::Typed(Ty::Addr)
+                        }
+                        _ => return Ok(None),
+                    },
                     ExprKind::Ident(f) if f.as_str() == "old" && argv.len() == 1 => {
                         return self.bit_operand(argv[0]);
                     }
@@ -1133,6 +1199,17 @@ impl<'p, 'a> Cx<'p, 'a> {
                     }
                     _ => return Ok(None),
                 }
+            }
+            // The globals the export reads, of the types solar-verify gives them.
+            ExprKind::Member(b, m)
+                if let ExprKind::Ident(b) = &b.peel_parens().kind
+                    && !self.shadowed(b.as_str(), e.span)?
+                    && matches!(
+                        (b.as_str(), m.as_str()),
+                        ("msg", "sender") | ("msg", "value") | ("block", "timestamp")
+                    ) =>
+            {
+                BitOperand::Typed(if m.as_str() == "sender" { Ty::Addr } else { Ty::Uint(256) })
             }
             ExprKind::Index(..) | ExprKind::Member(..) => match self.expr(e)? {
                 Val::Place { ty, .. } | Val::Ghost { ty, .. } => BitOperand::Typed(ty),
