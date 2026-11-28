@@ -1006,3 +1006,8 @@ fn reveal_range() {
 fn create_quiet() {
     check("tests/cases/create_quiet.sol")
 }
+
+#[test]
+fn shl_spec() {
+    check("tests/cases/shl_spec.sol")
+}

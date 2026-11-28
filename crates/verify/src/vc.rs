@@ -3690,6 +3690,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         } else {
             Self::common_ty(&a.ty, &b.ty)
         };
+        // the type code would compute in, which a spec's << still wraps at
+        let code_ty = if ty == Ty::Lit { Ty::Uint(256) } else { ty.clone() };
         let ty = if self.spec { Ty::Lit } else { ty };
         // exponent / shift amount small enough for the pow2 table even in (unbounded) spec math
         let small = |scale: u64| {
@@ -3773,40 +3775,30 @@ impl<'p, 'a> Vc<'p, 'a> {
                     Some(k) => {
                         let p = num(&pow2(k));
                         if op == Shl {
-                            let (lo, hi) = ty.bounds().unwrap_or((BigInt::from(0), pow2(256) - 1));
+                            let (lo, hi) =
+                                code_ty.bounds().unwrap_or((BigInt::from(0), pow2(256) - 1));
                             return Ok(Self::val(
                                 ty.clone(),
-                                self.wrapr(&ty, &format!("(* {x} {p})"), &lo, &hi),
+                                self.wrapr(&code_ty, &format!("(* {x} {p})"), &lo, &hi),
                             ));
                         }
                         return Ok(Self::val(ty, format!("(div {x} {p})")));
                     }
-                    // >> is floor(x / 2^y) in specs too (exact, no wrap to worry about); << wraps,
-                    // so specs keep it exact only for small shift amounts
-                    None if !self.spec || small(1) || op != Shl => {
-                        // exact: x << y = x * 2^y (wrapped), x >> y = floor(x / 2^y); 2^y for
-                        // y >= 256 reads 2^256, which gives 0 (or -1 for negative x) as the EVM
-                        // does
+                    // exact: x << y = x * 2^y wrapped as code wraps it (at the operand's width,
+                    // 256 bits for a spec's integer), x >> y = floor(x / 2^y); 2^y for y >= 256
+                    // reads 2^256, which gives 0 (or -1 for negative x) as the EVM does
+                    None => {
                         self.ensure_pow2();
                         let p = format!("(|pow2| {y})");
                         if op == Shl {
-                            let (lo, hi) = ty.bounds().unwrap_or((BigInt::from(0), pow2(256) - 1));
+                            let (lo, hi) =
+                                code_ty.bounds().unwrap_or((BigInt::from(0), pow2(256) - 1));
                             return Ok(Self::val(
                                 ty.clone(),
-                                self.wrapr(&ty, &format!("(* {x} {p})"), &lo, &hi),
+                                self.wrapr(&code_ty, &format!("(* {x} {p})"), &lo, &hi),
                             ));
                         }
                         return Ok(Self::val(ty, format!("(div {x} {p})")));
-                    }
-                    None => {
-                        let f = format!("sv_{}", if op == Shl { "shl" } else { "shr" });
-                        self.declare_fun(&f, 2, "Int");
-                        self.ret_bound(&f, &ty);
-                        let t = format!("({f} {x} {y})");
-                        if let Some(r) = ty.range(&t) {
-                            self.smt.send(&format!("(assert {r})\n"));
-                        }
-                        return Ok(Self::val(ty, t));
                     }
                 }
             }
