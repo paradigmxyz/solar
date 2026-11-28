@@ -1036,3 +1036,8 @@ fn apply_specs_features() {
 fn struct_len() {
     check("tests/cases/struct_len.sol")
 }
+
+#[test]
+fn pure_link() {
+    check("tests/cases/pure_link.sol")
+}

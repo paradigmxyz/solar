@@ -6211,6 +6211,14 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut rets = result?;
         self.ret_alias = self.ret_alias_out.take();
         self.storage_param_out = rets.split_off(f.rets.len());
+        // A deterministic pure function's result is its spec-level application: specs and loop
+        // invariants that name f(args) see what this call returned (on the paths it returned).
+        if !self.spec
+            && rets.len() == 1
+            && let Some(uf) = self.pure_app(c, f, &args)
+        {
+            self.assume(&format!("(= {} {uf})", rets[0].t));
+        }
         for (k, v) in callee_env {
             if let Some(n) = k.strip_prefix("@host.").filter(|_| !caller_lib) {
                 if self.env.contains_key(n) {
@@ -6223,6 +6231,189 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         Ok(rets)
+    }
+
+    /// The spec-level application `|fn.C.f(T..)|(args)` of a deterministic pure function with
+    /// scalar parameters and one scalar result (what specs see of a pure function without a
+    /// single `return`), declared on first use.
+    fn pure_app(&mut self, c: &'p Contract<'a>, f: &'p Func<'a>, args: &[Val]) -> Option<String> {
+        let scalar = |t: &Ty| t.sort() == "Int" || t.sort() == "Bool";
+        if f.spec_body.is_some()
+            || f.opaque
+            || f.rets.len() != 1
+            || !scalar(&f.rets[0].1)
+            || !f.params.iter().all(|p| scalar(&p.1))
+            || args.len() != f.params.len()
+            || !self.deterministic(f, &mut FxHashSet::default())
+        {
+            return None;
+        }
+        let ret = f.rets[0].1.clone();
+        let sig: Vec<String> = f.params.iter().map(|p| p.1.name()).collect();
+        let fname = format!("|fn.{}.{}({})|", c.name, f.name, sig.join(","));
+        if self.declared_funs.insert(format!("{fname}/{}", args.len())) {
+            let a: Vec<String> = f.params.iter().map(|p| p.1.sort()).collect();
+            self.smt.send(&format!(
+                "(declare-fun {fname} ({}) {})
+",
+                a.join(" "),
+                ret.sort()
+            ));
+            self.ret_bound(&fname, &ret);
+        }
+        Some(if args.is_empty() {
+            fname
+        } else {
+            let ts: Vec<String> = f
+                .params
+                .iter()
+                .zip(args)
+                .map(|((_, ty), a)| Self::coerce(ty, a.clone()).t)
+                .collect();
+            format!("({fname} {})", ts.join(" "))
+        })
+    }
+
+    /// Whether `f` computes a function of its arguments alone: pure, no modifier, no external
+    /// call, creation or call through a pointer, no environment read (`msg`, `block`, `tx`,
+    /// `this`, `gasleft`), assembly of arithmetic only, and the same of every function it calls.
+    fn deterministic(&self, f: &'p Func<'a>, seen: &mut FxHashSet<String>) -> bool {
+        if !seen.insert(format!("{}.{}/{}", f.contract, f.name, f.params.len())) {
+            return true;
+        }
+        let Some(body) = &f.item.body else { return false };
+        if !matches!(f.item.header.state_mutability(), ast::StateMutability::Pure)
+            || !f.item.header.modifiers.is_empty()
+        {
+            return false;
+        }
+        const ARITH: &[&str] = &[
+            "add",
+            "sub",
+            "mul",
+            "div",
+            "sdiv",
+            "mod",
+            "smod",
+            "exp",
+            "not",
+            "lt",
+            "gt",
+            "slt",
+            "sgt",
+            "eq",
+            "iszero",
+            "and",
+            "or",
+            "xor",
+            "byte",
+            "shl",
+            "shr",
+            "sar",
+            "addmod",
+            "mulmod",
+            "signextend",
+            "clz",
+        ];
+        fn asm_arith(b: &ast::yul::Block<'_>, ok: &mut bool) {
+            fn ex(e: &ast::yul::Expr<'_>, ok: &mut bool) {
+                if let ast::yul::ExprKind::Call(c) = &e.kind {
+                    *ok &= ARITH.contains(&c.name.as_str());
+                    for a in c.arguments.iter() {
+                        ex(a, ok);
+                    }
+                }
+            }
+            for s in b.stmts.iter() {
+                use ast::yul::StmtKind as K;
+                match &s.kind {
+                    K::Block(b) => asm_arith(b, ok),
+                    K::AssignSingle(_, e) | K::AssignMulti(_, e) | K::Expr(e) => ex(e, ok),
+                    K::VarDecl(_, Some(e)) => ex(e, ok),
+                    K::VarDecl(_, None) => {}
+                    K::If(c, b) => {
+                        ex(c, ok);
+                        asm_arith(b, ok);
+                    }
+                    K::Switch(sw) => {
+                        ex(&sw.selector, ok);
+                        for c in sw.cases.iter() {
+                            asm_arith(&c.body, ok);
+                        }
+                    }
+                    _ => *ok = false,
+                }
+            }
+        }
+        let mut ok = true;
+        let mut callees: Vec<&'p Func<'a>> = vec![];
+        let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
+        let owner = self.prog.contract(&f.contract);
+        for s in body.stmts.iter() {
+            walk::all_stmts(s, &mut |s| {
+                match &s.kind {
+                    StmtKind::Assembly(a) => asm_arith(&a.block, &mut ok),
+                    StmtKind::Try(_) | StmtKind::Emit(..) => ok = false,
+                    _ => {}
+                }
+                walk::stmt_exprs(s, &mut |e| {
+                    walk::sub_exprs(e, &mut |x| match &x.kind {
+                        ExprKind::Ident(i)
+                            if matches!(
+                                i.as_str(),
+                                "msg" | "block" | "tx" | "this" | "gasleft"
+                            ) =>
+                        {
+                            ok = false
+                        }
+                        ExprKind::New(_) => ok = false,
+                        ExprKind::Call(callee, args) => {
+                            let n = args.len();
+                            match &callee.peel_parens().kind {
+                                ExprKind::Ident(i) => {
+                                    let named: Vec<&'p Func<'a>> = owner
+                                        .map(|c| &c.funcs[..])
+                                        .unwrap_or(&[])
+                                        .iter()
+                                        .chain(free)
+                                        .filter(|g| g.name == i.as_str() && g.params.len() == n)
+                                        .collect();
+                                    if named.is_empty() && !self.names_no_pointer(i.as_str()) {
+                                        ok = false;
+                                    }
+                                    callees.extend(named);
+                                }
+                                ExprKind::Member(b, m) => {
+                                    let lib = match &b.peel_parens().kind {
+                                        ExprKind::Ident(l) => self
+                                            .prog
+                                            .contract(l.as_str())
+                                            .filter(|c| c.kind == ast::ContractKind::Library),
+                                        _ => None,
+                                    };
+                                    let abi = matches!(&b.peel_parens().kind, ExprKind::Ident(l) if l.as_str() == "abi");
+                                    if let Some(lib) = lib {
+                                        callees.extend(lib.funcs.iter().filter(|g| {
+                                            g.name == m.as_str() && g.params.len() == n
+                                        }));
+                                    } else if !abi {
+                                        let using = self.prog.using_fns(m.as_str(), n);
+                                        if using.is_empty() {
+                                            ok = false;
+                                        }
+                                        callees.extend(using.into_iter().map(|(_, g)| g));
+                                    }
+                                }
+                                ExprKind::Type(_) | ExprKind::New(_) => {}
+                                _ => ok = false,
+                            }
+                        }
+                        _ => {}
+                    })
+                });
+            });
+        }
+        ok && callees.into_iter().all(|g| self.deterministic(g, seen))
     }
 
     /// The length of untracked bytes t: a function of the value, as .length reads it.
