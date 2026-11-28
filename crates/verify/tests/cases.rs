@@ -1139,6 +1139,46 @@ fn emit_lean_spec_straight_line_scope() {
     let _ = std::fs::remove_file(&out);
 }
 
+/// Exports that read the same with and without the compiler's names: each file of
+/// `snapshots/lean_both_modes` exports, in HIR mode and in name mode (`SOLAR_VERIFY_NO_HIR`), as
+/// its `.lean` snapshot pins.
+#[test]
+fn emit_lean_spec_both_modes() {
+    let mut files: Vec<_> = std::fs::read_dir("tests/snapshots/lean_both_modes")
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sol"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty());
+    for f in files {
+        let stem = f.file_stem().unwrap().to_str().unwrap().to_string();
+        let out = std::env::temp_dir()
+            .join(format!("solar-verify-lean-both-{stem}-{}.lean", std::process::id()));
+        for hir in [true, false] {
+            let _ = std::fs::remove_file(&out);
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+            cmd.args([
+                "--emit-lean-spec",
+                out.to_str().unwrap(),
+                "--lean-spec-module",
+                &format!("SolidCore.Spec.Export.{stem}"),
+                f.to_str().unwrap(),
+            ])
+            .env("NO_COLOR", "1");
+            if !hir {
+                cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+            }
+            let o = cmd.output().expect("run solar-verify");
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success(), "{} (hir={hir}): {stderr}", f.display());
+            let lean = std::fs::read_to_string(&out).unwrap();
+            assert_data_eq!(tidy(&lean), snapbox::Data::read_from(&f.with_extension("lean"), None));
+        }
+        let _ = std::fs::remove_file(&out);
+    }
+}
+
 /// Every construct `--emit-lean-spec` does not translate is an error that names it, and nothing is
 /// written: each file of `snapshots/lean_unsupported` pins the message in its `// expect:` line.
 #[test]
