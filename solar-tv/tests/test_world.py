@@ -1,6 +1,7 @@
 """Entry proofs with real storage, nested calls, constructors and native replay."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -291,6 +292,73 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(old[6][1:], [0, 97_920, 0])
         self.assertEqual(old[6], new[6])
         self.assertNotEqual(old[4], new[4])
+
+    def test_amsterdam_compiler_pass_hooks_use_the_supplied_world(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            world = folder / "world.json"
+            world.write_text(
+                json.dumps({"version": 1, "gas": 30_000, "reservoir": 97_920})
+            )
+            evmir = (ROOT / "examples/evmir/peephole/before.evmir").read_text()
+            mir = """@module World
+@phase lowered
+fn @entry() [entry] {
+bb0:
+  v0 = add 7, 9
+  sstore 0, 7
+  stop
+}
+"""
+            for layer, pipeline, rewrite, source in (
+                ("mir", "mir", "dce", mir),
+                (
+                    "evmir",
+                    "evm-ir",
+                    "peephole",
+                    evmir.replace("bb0:\n", "bb0:\n  push 7\n  push 0\n  sstore\n"),
+                ),
+            ):
+                with self.subTest(layer=layer):
+                    path = folder / f"before.{layer}"
+                    path.write_text(source)
+                    audit = folder / layer
+                    command = [
+                        SOLAR,
+                        path,
+                        "-Ogas",
+                        "--evm-version=amsterdam",
+                        f"-Z{pipeline}-pipeline={rewrite}",
+                    ]
+                    plain = subprocess.run(
+                        command, text=True, capture_output=True, timeout=120, check=True
+                    )
+                    checked = subprocess.run(
+                        [*command, f"-Zsolar-tv={audit}"],
+                        env={
+                            **os.environ,
+                            "SOLAR": SOLAR,
+                            "SOLAR_TV": CLI,
+                            "SOLAR_TV_GAS": "refine",
+                            "SOLAR_TV_WORLD": str(world),
+                        },
+                        text=True,
+                        capture_output=True,
+                        timeout=120,
+                        check=False,
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stderr)
+                    self.assertEqual(checked.stdout, plain.stdout)
+                    (record_path,) = (audit / "audits").glob("*.json")
+                    record = json.loads(record_path.read_text())
+                    self.assertEqual(record["status"], "verified")
+                    self.assertEqual(record["gas_policy"], "refine")
+                    self.assertFalse(record["whole_pass"])
+                    self.assertEqual(
+                        record["world"]["fixture"]["amsterdam_reservoir"], 97_920
+                    )
+                    self.assertEqual(record["world"]["native_samples"], 1)
+                    self.assertEqual(len(record["world"]["backend_images"]), 2)
 
     def test_amsterdam_effects_quantify_symbolic_storage(self):
         self.pair(

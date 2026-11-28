@@ -31,6 +31,11 @@ impl<'a> EvmSnapshot<'a> {
         if self.snapshot.before == after {
             return Ok(());
         }
+        if let Some(outcome) = self.snapshot.check_world(gcx, "evmir", pass, module.name(), &after)
+        {
+            outcome?;
+            return Ok(());
+        }
         let prefix = |text: &str| {
             text.lines().take_while(|line| !line.starts_with("bb")).collect::<Vec<_>>().join("\n")
         };

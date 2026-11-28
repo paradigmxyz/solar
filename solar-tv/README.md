@@ -1293,8 +1293,15 @@ SOLAR_TV_GAS=refine target/debug/solar solar-tv/examples/evmir/gas/before.evmir 
 ```
 
 `SOLAR_TV_GAS=exact|refine` enables gas auditing at EVM IR pass boundaries. The
-compiler forwards its actual EVM target version. MIR boundaries keep their
-gas-independent checks; the environment never assigns gas prices to MIR.
+compiler forwards its actual EVM target version. MIR boundaries use the
+gas-independent checks by default.
+
+Set `SOLAR_TV_WORLD` to a version-1 world fixture to check both physical
+entries for each changed pass pair. For Amsterdam, `gas` supplies the
+execution budget and `reservoir` supplies the state-gas budget. Include
+`reservoir` for MIR to select compiled entry execution. The reports bind
+the fixture and image fingerprints, state the backend lowering assumption,
+and cover the supplied worlds under the selected gas policy.
 
 The host flag also applies to compilation from Solidity:
 

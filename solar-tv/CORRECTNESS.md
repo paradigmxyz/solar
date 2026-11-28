@@ -2274,6 +2274,15 @@ storage checks passed. Logs are in `target/tv-m4-split-build.log`,
 `target/tv-m4-split-tests.log`, `target/tv-m4-operation-inventory.log`
 and `target/tv-m4-split-symbolic.log`.
 
+The compiler's opt-in `SOLAR_TV_WORLD` hook uses this checker for changed
+MIR and EVM IR pairs. It passes through the actual fork and gas policy,
+and retains the fixture fingerprint, explicit execution and state budgets,
+and the two checked image fingerprints. The MIR route assumes compiler
+lowering and requires assemblable entry images. Both compiler-pass
+regressions verify with independent native replay and produce the same
+compiler output as the corresponding ordinary run. See
+`target/tv-m4-hook-focused.log`.
+
 ### Amsterdam transaction-block commitments
 
 For decoded legacy, EIP-2930 and EIP-1559 blocks, Lean computes the state trie from the complete
@@ -7142,7 +7151,7 @@ token revert and a false result.
 | EVM entry stacks and indirect transfers | Fixed or symbolic entry stacks, checked physical-entry bounds, stack-carried jump and conditional targets, and compiler-bound table proofs with entry coverage for resolved jumps | Entry coverage through unresolved computed jumps, independent certification of block placement, and broader physical stack, gas and state correspondence. |
 | Importer correctness | Checked typed source tables for the ABI, call, placement and loop certificates, checked exact scheduled EVM graphs, and checked emitted relocation operands | Additional canonical source forms and opcode semantics outside the admitted proofs. Capture provenance, the independent text decoders and fork price tables remain within the trust boundary. |
 | Physical code and resource correspondence | Generated ABI-to-bytecode certificates for supplied inputs, with all-budget gas results and exact physical cuts. | Symbolic MIR-to-physical placement, general caller work pricing and gas-sensitive transfers. |
-| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam split-gas pairs, EIP-8024 stack operations, nested calls and creation, and all five signed EIP-2718 envelope types. Header-bound blocks check gas, transaction, state, receipt and withdrawals roots and bloom. | Compiler-integrated split-gas pass checks, protocol system calls and execution requests, and block access-list commitments. |
+| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam split-gas pairs in the explicit-world CLI and compiler hooks, EIP-8024 stack operations, nested calls and creation, and all five signed EIP-2718 envelope types. Header-bound blocks check gas, transaction, state, receipt and withdrawals roots and bloom. | Protocol system calls and execution requests, and block access-list commitments. |
 | Practical evaluation and review | Pinned three-contract sampling plus regression pairs | Wider published corpus, stronger pass coverage, independently reproduced results and external soundness review. |
 
 In the initial sample, the largest blockers were unknown EVM entry heights and

@@ -25,6 +25,10 @@ impl<'a> MirSnapshot<'a> {
         if self.snapshot.before == after {
             return Ok(());
         }
+        if let Some(outcome) = self.snapshot.check_world(gcx, "mir", pass, module.name, &after) {
+            outcome?;
+            return Ok(());
+        }
         if !gcx.sess.opts.unstable.solar_tv_capture
             && self.before.dispatch_entry().is_none()
             && module.dispatch_entry().is_some()

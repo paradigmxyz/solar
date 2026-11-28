@@ -37,6 +37,11 @@ struct Region {
     height: Option<usize>,
 }
 
+enum Projection<'a> {
+    Region(Option<&'a Region>, Option<&'a str>),
+    World(&'a Path),
+}
+
 impl<'a> Snapshot<'a> {
     fn capture(gcx: Gcx<'a>, cached: bool, text: impl Display) -> Option<Self> {
         let directory = gcx.sess.opts.unstable.solar_tv.as_deref()?;
@@ -52,19 +57,60 @@ impl<'a> Snapshot<'a> {
         text: impl Display,
         (region, rejection): (Option<&Region>, Option<&str>),
     ) -> Result<bool> {
+        self.check_pair(gcx, layer, pass, module, text, Projection::Region(region, rejection))
+    }
+
+    fn check_world(
+        &self,
+        gcx: Gcx<'_>,
+        layer: &str,
+        pass: &str,
+        module: impl Display,
+        text: impl Display,
+    ) -> Option<Result<bool>> {
+        if gcx.sess.opts.unstable.solar_tv_capture {
+            return None;
+        }
+        let fixture = env::var_os("SOLAR_TV_WORLD")?;
+        Some(self.check_pair(
+            gcx,
+            layer,
+            pass,
+            module,
+            text,
+            Projection::World(Path::new(&fixture)),
+        ))
+    }
+
+    fn check_pair(
+        &self,
+        gcx: Gcx<'_>,
+        layer: &str,
+        pass: &str,
+        module: impl Display,
+        text: impl Display,
+        projection: Projection<'_>,
+    ) -> Result<bool> {
         let after = text.to_string();
         if self.before == after {
             return Ok(false);
         }
+        let (region, rejection, world) = match projection {
+            Projection::Region(region, rejection) => (region, rejection, None),
+            Projection::World(fixture) => (None, None, Some(fixture)),
+        };
         let entry = region.is_some_and(|r| r.kind == "entry");
         let schedule = region.is_some_and(|r| r.kind == "stack-schedule");
         let rooted_inline = layer == "mir"
             && pass == "inline"
             && region.is_none()
             && rejection == Some("function was removed or its identity changed");
-        let gas_policy = (layer == "evmir").then(|| env::var_os("SOLAR_TV_GAS")).flatten();
+        let gas_policy =
+            (layer == "evmir" || world.is_some()).then(|| env::var_os("SOLAR_TV_GAS")).flatten();
         let mut context = format!("solar-tv: {layer} pass `{pass}` on `{module}`");
-        if entry {
+        if world.is_some() {
+            context.push_str(" under the supplied world");
+        } else if entry {
             context.push_str(" at physical entry");
         } else if let Some(region) = region {
             context.push_str(&format!(" {} `{}`", region.kind, region.name));
@@ -150,7 +196,9 @@ impl<'a> Snapshot<'a> {
                     command.arg(layer).arg(before_path).arg(after_path).arg("--solar").arg(solar);
                     command.arg("--report").arg(pair.path().join("result.json"));
                     command.arg("--evm-version").arg(gcx.sess.opts.evm_version.to_string());
-                    if entry {
+                    if let Some(fixture) = world {
+                        command.arg("--world").arg(std::path::absolute(fixture)?);
+                    } else if entry {
                         command.arg("--entry-trace");
                         if matches!(
                             pass,
@@ -179,7 +227,7 @@ impl<'a> Snapshot<'a> {
                         }
                     }
                     if gas_policy.is_none() {
-                        // MIR has no physical stack schedule, so keep its gas-independent audit.
+                        // Preserve the gas-independent mode for unpriced checks.
                         command.env_remove("SOLAR_TV_GAS");
                     }
                     command.output()

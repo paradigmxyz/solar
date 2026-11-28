@@ -146,6 +146,8 @@ split gas. A MIR entry with an explicit reservoir compiles through its
 backend and checks both emitted images under the same policy. The reports
 identify the compiler lowering assumption, budgets, and image fingerprints.
 Direct typed MIR continues to leave abstract instructions unpriced.
+The compiler hooks use the same paired checker when `SOLAR_TV_WORLD`
+selects an explicit fixture.
 
 [MIR/State/](SolarTV/MIR/State/) executes typed SSA directly, with scalar memory
 pointers, persistent/transient cells, context, logs, terminal outcomes and cyclic
