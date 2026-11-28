@@ -67,6 +67,8 @@ def propose(directory, source, gas):
       [row.function,row.block,row.instruction,row.pc,row.gasBefore])),
     ("budgets", toJson result.budgets),
     ("returned", toJson result.returned),
+    ("effects", toJson ((trace.debits.filter fun (row : GasTrace.Debit) => row.state.isSome).map fun (row : GasTrace.Debit) =>
+      [row.pc,row.opcode.toNat,row.before,row.after])),
     ("calls", Json.arr (messages.map (fun (row : GasTrace.Debit) =>
       Json.mkObj [
         ("pc", toJson row.pc),
@@ -101,7 +103,18 @@ theorem emitted :
     return checked_module(directory, f"Verify{gas}", source + proof, 1, timeout=TIMEOUT)
 
 
-def replay(mir, model, image, fixture, gas, witness, executable):
+def replay_terminal(image, fixture, gas, witness, executable):
+    physical = heap_entry.observe(
+        image, {**fixture, "gas": gas}, FORK, executable, TIMEOUT
+    )
+    entry_proof.require(
+        physical[:4] == [witness[key] for key in ("status", "data", "gas", "refund")],
+        "Rust EVM terminal gas or data differs",
+    )
+    return physical
+
+
+def replay_root(mir, model, image, fixture, gas, witness, executable):
     declarations = {fn["id"]: fn["return_buffer"] for fn in model["functions"]}
     samples = [
         {
@@ -139,13 +152,7 @@ def replay(mir, model, image, fixture, gas, witness, executable):
     )
     before, after = map(json.loads, replayed["observations"])
     entry_proof.require(before == after, "Rust direct MIR replay is unstable")
-    physical = heap_entry.observe(
-        image, {**fixture, "gas": gas}, FORK, executable, TIMEOUT
-    )
-    entry_proof.require(
-        physical[:4] == [witness[key] for key in ("status", "data", "gas", "refund")],
-        "Rust EVM terminal gas or data differs",
-    )
+    physical = replay_terminal(image, fixture, gas, witness, executable)
     entry_proof.require(
         [
             before["outcome"],
@@ -157,6 +164,11 @@ def replay(mir, model, image, fixture, gas, witness, executable):
         and before["message_gas"] == witness["returned"],
         "Rust MIR and emitted observations differ",
     )
+    return {"mir": before, "evm": physical}, samples
+
+
+def replay(mir, model, image, fixture, gas, witness, executable):
+    root, samples = replay_root(mir, model, image, fixture, gas, witness, executable)
     (call,) = witness["calls"]
     funded = call["preparation"] is not None
     physical_fixture = {**fixture, "gas": gas}
@@ -197,7 +209,7 @@ def replay(mir, model, image, fixture, gas, witness, executable):
                 and call["unused"] == forwarded - 14,
                 "independent EIP-150 forwarding or returned child gas differs",
             )
-    return {"mir": before, "evm": physical, "call": before_call, "resumed": after_call}
+    return {**root, "call": before_call, "resumed": after_call}
 
 
 def mutation(output, solar, executable, model, catalog, fixture, good):

@@ -1,5 +1,6 @@
 import SolarTV.EVMIR.State.MeteredPrefix
 import SolarTV.State.MemoryLaws
+import SolarTV.EVMIR.State.StorageAccess
 
 /-! Exact EVM gas accounting up to an optional instruction boundary. A CALL
 runs its child before resuming the caller, so the prefix includes unused
@@ -32,6 +33,11 @@ structure CallEvent where
   data : List Byte
   deriving DecidableEq
 
+inductive StateEvent where
+  | storage (access : StorageAccess) (result : Option Word) (refund : Int)
+  | log (emitted : Option World.Log)
+  deriving DecidableEq
+
 structure Debit where
   pc : Nat
   opcode : Byte
@@ -40,6 +46,8 @@ structure Debit where
   message : Option MessageDebit
   call : Option CallEvent
   sample : Option Word
+  state : Option StateEvent
+  stopped : Option Stop
   deriving DecidableEq
 
 def Debit.net (row : Debit) : Int := (row.before : Int) - row.after
@@ -85,6 +93,16 @@ def callEvent (signal : Step) (next : Frame) : Option CallEvent := do
   let .call message _ size requested code _ parent := signal | none
   return ⟨message, code.address, code.bytes, code.delegated, requested, size, parent.gas,
     next.stack.headD 0, next.returnData⟩
+
+private def stateEvent (op : Byte) (world : Journal) (frame : Frame)
+    (next : Option (Journal × Frame)) : Option StateEvent :=
+  if let some access := StorageAccess.decode op.toNat frame.environment.address frame.stack then
+    let output := if access.written.isNone then next.bind (fun pair => pair.2.stack.head?) else none
+    let refund := (next.map (fun pair => pair.1.refund-world.refund)).getD 0
+    some (.storage access output refund)
+  else if 0xa0 ≤ op.toNat && op.toNat ≤ 0xa4 then
+    some (.log (next.bind (fun pair => pair.1.logs.getLast?)))
+  else none
 
 /-- Recover the gas returned by a child from the priced parent frame and
 the actual continuation. A depth or funds rejection has no forwarded budget. -/
@@ -163,13 +181,14 @@ def toBoundary (cfg : Config) (target : Nat) (fuel : Nat) (world : Journal) (fra
     match ← advance cfg (run work cfg) signal with
     | .inl result =>
       return ⟨.halted {result with work := result.work+1},
-        [⟨frame.pc,op,frame.gas,result.gas,callDebit cfg signal result.gas,none,none⟩]⟩
-    | .inr (spent,world,next) =>
-      let rest ← toBoundary cfg target (work-spent) world next
+        [⟨frame.pc,op,frame.gas,result.gas,callDebit cfg signal result.gas,none,none,
+          stateEvent op world frame none,some result.stop⟩]⟩
+    | .inr (spent,nextWorld,next) =>
+      let rest ← toBoundary cfg target (work-spent) nextWorld next
       let sample := if op == 0x5a then next.stack.head? else none
       return ⟨rest.exit.addWork (spent+1),
         ⟨frame.pc,op,frame.gas,next.gas,callDebit cfg signal next.gas,
-          callEvent signal next,sample⟩ :: rest.debits⟩
+          callEvent signal next,sample,stateEvent op world frame (some (nextWorld,next)),none⟩ :: rest.debits⟩
 termination_by fuel
 decreasing_by omega
 

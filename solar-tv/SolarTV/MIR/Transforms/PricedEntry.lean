@@ -1,6 +1,7 @@
 import SolarTV.MIR.Transforms.TransferFromEntry
 import SolarTV.EVMIR.State.GasTrace
 import SolarTV.EVMIR.State.BudgetedPath
+import SolarTV.MIR.Transforms.JournalEffects
 
 /-! Supply direct MIR's otherwise unpriced GAS and message operations from
 an actual emitted execution. The binding checks the reached operation and
@@ -16,7 +17,7 @@ open SolarTV.EVM.State.GasTrace (Debit)
 def callOp (opcode : Nat) : Bool := [0xf1,0xf2,0xf4,0xfa].contains opcode
 
 def schedule (rows : List Debit) : List Debit :=
-  rows.filter fun row => row.opcode == 0x5a || callOp row.opcode.toNat
+  rows.filter fun row => row.opcode == 0x5a || callOp row.opcode.toNat || row.state.isSome
 
 structure Sample where
   function : Nat
@@ -75,8 +76,65 @@ private def messageEvent (cfg : Config) (frame : Frame) (op : MessageOp)
     unless budget == some (priced.supplied,reached.prepared-priced.charged) do
       throw "physical forwarded or retained gas differs from MIR"
 
+private inductive Post where
+  | call (row : Debit) (destination : Option (Nat × ValueType))
+  | storage (expected : Journal) (refund : Int)
+  | log (emitted : World.Log)
+  | halt (completion : Completion)
+
+private def paidEffect (row : Debit) (price : Nat) (halt : Option EVM.State.Stop) :
+    Except String (Option Post) := do
+  unless row.stopped == halt do
+    throw "physical state effect halted at a different price or permission"
+  match halt with
+  | some .outOfGas => return some (.halt .outOfGas)
+  | some .exception => return some (.halt .invalid)
+  | some _ => throw "unexpected state effect halt"
+  | none =>
+    unless row.after == row.before-price do
+      throw "physical state effect has a different debit"
+    return none
+
+private def bindStorage (cfg : Config) (frame : Frame) (transient write : Bool)
+    (operands : List Operand) (row : Debit) : Except String Post := do
+  let args ← operands.mapM (read frame)
+  let (key,written) ← match write,args with
+    | false,[key] => pure (key,none)
+    | true,[key,word] => pure (key,some word)
+    | _,_ => throw "invalid MIR storage operands"
+  let logical : EVM.State.StorageAccess := ⟨cfg.environment.address,key,transient,written⟩
+  let some (.storage physical loaded refund) := row.state | throw "missing emitted storage event"
+  unless logical == physical && logical.opcode == row.opcode.toNat do
+    throw "physical storage access differs from MIR"
+  let price := logical.price cfg.fork frame.world
+  if let some halted ← paidEffect row price.gas
+      (logical.stop cfg.fork frame.world cfg.environment.isStatic row.before) then
+    return halted
+  unless refund == price.refund && loaded == logical.output frame.world do
+    throw "physical storage value or refund differs from MIR"
+  return .storage (logical.write frame.world) price.refund
+
+private def bindLog (cfg : Config) (frame : Frame) (topics : Nat)
+    (operands : List Operand) (row : Debit) : Except String Post := do
+  let offset :: count :: values ← operands.mapM (read frame) | throw "invalid MIR log operands"
+  let some (.log emitted) := row.state | throw "missing emitted log event"
+  unless topics == values.length && row.opcode.toNat == 0xa0 + topics do
+    throw "physical log arity differs from MIR"
+  let ext ← required cfg.externalConfig "missing physical opcode prices"
+  let info := EVM.State.available ext row.opcode.toNat
+  let price := info.base + info.dynamic * count.toNat +
+    EVM.State.memoryCharge frame.memory offset.toNat count.toNat
+  let halt := if cfg.environment.isStatic then some EVM.State.Stop.exception
+    else if row.before < price then some .outOfGas else none
+  if let some stopped ← paidEffect row price halt then return stopped
+  let memory ← expand frame.memory offset.toNat count.toNat
+  let expected : World.Log := ⟨cfg.environment.address,values,readBytes memory offset.toNat count.toNat⟩
+  unless emitted == some expected do
+    throw "physical log data or topics differ from MIR"
+  return .log expected
+
 private def bindStep (cfg : Config) (functions : Functions) (machine : Machine) (events : List Debit) :
-    Except String (Config × List Debit × Option Sample × Option (Debit × Option (Nat × ValueType))) := do
+    Except String (Config × List Debit × Option Sample × Option Post) := do
   match instAt functions machine.cursor with
   | some ⟨_,_,_,.context .gasSample,_⟩ =>
     let row ← required events.head? "missing emitted GAS event"
@@ -91,7 +149,13 @@ private def bindStep (cfg : Config) (functions : Functions) (machine : Machine) 
     let budgets := List.replicate machine.frame.messageGas.length 0 ++ [row.before]
     let priced := {cfg with messageGas := some budgets}
     messageEvent priced machine.frame op operands row
-    return (priced,events.drop 1,none,some (row,destination.map (·,ty)))
+    return (priced,events.drop 1,none,some (.call row (destination.map (·,ty))))
+  | some ⟨_,_,_,.storage transient write,operands⟩ =>
+    let row ← required events.head? "missing emitted storage event"
+    return (cfg,events.drop 1,none,some (← bindStorage cfg machine.frame transient write operands row))
+  | some ⟨_,_,_,.log count,operands⟩ =>
+    let row ← required events.head? "missing emitted log event"
+    return (cfg,events.drop 1,none,some (← bindLog cfg machine.frame count operands row))
   | _ => return (cfg,events,none,none)
 
 private def afterCall (frame : Frame) (event : Debit × Option (Nat × ValueType)) :
@@ -105,27 +169,48 @@ private def afterCall (frame : Frame) (event : Debit × Option (Nat × ValueType
     unless received == emitted.flag do
       throw "physical message flag differs from MIR"
 
+private def applyPost (frame : Frame) (post : Post) : Except String Frame := do
+  match post with
+  | .call row destination =>
+    afterCall frame (row,destination)
+    return frame
+  | .storage expected refund =>
+    unless frame.world == expected do throw "direct MIR storage update differs from its checked effect"
+    return {frame with world := {frame.world with refund := frame.world.refund+refund}}
+  | .log emitted =>
+    unless frame.world.logs.getLast? == some emitted do throw "direct MIR did not emit the checked log"
+    return frame
+  | .halt _ => throw "direct MIR resumed a halted effect"
+
 private def run (cfg : Config) (functions : Functions) (fuel : Nat) (machine : Machine)
     (events : List Debit) :
     Except String (MIR.State.Result × List Sample) := do
   match fuel with
   | 0 => .error "MIR priced entry work limit"
   | remaining+1 =>
-    let (priced,events,sample,call) ← bindStep cfg functions machine events
-    match ← transition remaining priced functions machine with
+    let (priced,events,sample,post) ← bindStep cfg functions machine events
+    let step ← match post with
+      | some (.halt completion) => pure (.finished (finish completion machine.frame))
+      | _ => transition remaining priced functions machine
+    match step with
     | .finished result =>
       unless events.isEmpty do throw "unconsumed emitted GAS or messages"
-      if let some (event,_) := call then
+      match post with
+      | some (.call event _) =>
         unless event.call.isNone && (match result.completion with
             | .outOfGas | .invalid => true
             | _ => false) do
           throw "physical message stopped at a different boundary from MIR"
+      | some (.storage ..) | some (.log ..) => throw "MIR halted before a paid state effect"
+      | _ => pure ()
       return (result,sample.toList)
     | .next work next =>
       if work > remaining then .error "MIR priced entry work limit"
       else
-        if let some event := call then afterCall next.frame event
-        let (result,samples) ← run cfg functions (remaining-work) next events
+        let frame ← match post with
+          | none => pure next.frame
+          | some action => applyPost next.frame action
+        let (result,samples) ← run cfg functions (remaining-work) {next with frame} events
         return (result,sample.toList ++ samples)
 termination_by fuel
 decreasing_by omega
