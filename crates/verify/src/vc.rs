@@ -332,6 +332,10 @@ pub(crate) struct Vc<'p, 'a> {
     /// A name the compiler did not resolve while a storage pointer of that name is bound (see
     /// `key_at`): the function is not verified.
     unresolved: std::cell::RefCell<Option<(Span, String)>>,
+    /// Where assembly may have written memory outside the model in this run (a copy of symbolic
+    /// extent, see `yul::y_clobber_symbolic`), and the refusal that it reached an obligation.
+    mem_escape: Option<Span>,
+    mem_escape_err: Option<(Span, String)>,
     /// The state variables (and, with `true`, the array lengths) whose value the constructor
     /// being verified leaves is asked for (see `infer_ctor_fixed`).
     pub(crate) ctor_probe: Vec<(String, bool)>,
@@ -465,6 +469,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             known_code: vec![],
             quant_facts: vec![],
             unresolved: Default::default(),
+            mem_escape: None,
+            mem_escape_err: None,
             ctor_probe: vec![],
             ctor_fixed: vec![],
         }
@@ -961,6 +967,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         if self.trial > 0 {
             return;
         }
+        self.mem_escape_hit();
         self.checks += 1;
         let role = Role::Obligation {
             kind: kind.into(),
@@ -1042,6 +1049,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
     fn check_inv(&mut self, t: &str, kind: &str, span: Span, inv: &'p Spec<'a>) {
         if self.inv_entry.contains(t) {
+            self.mem_escape_hit();
             self.checks += 1;
             let role = Role::Obligation {
                 kind: kind.into(),
@@ -1059,6 +1067,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// so: the runtime check can become a proof.
     fn runtime_check(&mut self, sp: &Spec<'a>) -> R<()> {
         let v = self.eval_spec(sp.expr)?;
+        self.mem_escape_hit();
         self.checks += 1;
         if self.guard != "false" && v.t != "true" {
             let guard = self.guard.clone();
@@ -1651,6 +1660,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         if let Some(e) = self.unresolved.take() {
             r = r.and(Err(e));
         }
+        let escaped = self.mem_escape_exit(f);
+        r = r.and(escaped);
         FnReport {
             name: format!("{}.{}", self.c.name, f.name),
             checks: self.checks,
@@ -1672,6 +1683,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.fails.clear();
         self.warnings.clear();
         self.zero_checked.clear();
+        self.mem_escape_err = None;
         self.cur_fn = Some((f.contract.clone(), f.name.clone()));
         self.cur_key = Some(broadcast::key(f));
         self.broadcast_on.clear();
@@ -1686,6 +1698,7 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     fn init_env(&mut self, ctor: bool) -> R<()> {
         self.halt_ok = false;
+        self.mem_escape = None;
         self.inv_entry.clear();
         self.revert_sites.clear();
         self.env.clear();
@@ -4880,6 +4893,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             && h <= hi
         {
             // in range by construction: no overflow obligation, no solver query
+            self.mem_escape_hit();
             self.checks += 1;
             let guard = self.guard.clone();
             let range = format!("(and (<= {} {}) (<= {} {}))", num(&lo), v.t, v.t, num(&hi));
@@ -7388,6 +7402,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.fails.clear();
         self.checks = 1;
         self.broadcast_on.clear();
+        self.mem_escape_err = None;
         let r = (|| -> R<()> {
             let lemmas = broadcast::active(self.prog, self.c, f)?;
             self.broadcast(lemmas, true)?;
@@ -7449,6 +7464,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             Ok(())
         })();
+        let r = r.and(self.mem_escape_exit(f));
         self.smt.send(
             "(pop 1)
 ",

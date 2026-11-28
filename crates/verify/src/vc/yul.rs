@@ -207,6 +207,9 @@ fn mkey_off(k: &str) -> Option<u64> {
 
 const MEM_KEY: &str = "__ym";
 
+/// What a copy of symbolic extent that may leave the scratch space does (see y_clobber_symbolic).
+const MEM_ESCAPE: &str = "assembly copies data into memory at a symbolic location or of symbolic length, which may overwrite Solidity memory";
+
 /// A memory byte as the block bound it.
 enum Byte {
     /// byte `from` of word `id`
@@ -1300,10 +1303,61 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.mem_forget(o, FREE_BASE + FREE_LEN);
                 Ok(())
             }
-            _ => unsupported(
-                span,
-                "assembly copies data into memory at a symbolic location or of symbolic length",
-            ),
+            _ => self.y_clobber_symbolic(span, off, len),
+        }
+    }
+
+    /// A copy into memory whose location or length is symbolic. Where the solver shows it stays
+    /// in the scratch words on this path (nothing written, or [off, off + len) within 0x00-0x3f)
+    /// it clobbers those bytes only. Otherwise it may overwrite Solidity's memory (the free
+    /// memory pointer, the zero slot, objects the executor models as values), which is not
+    /// modelled: memory has escaped the model (`Vc::mem_escape`) for the rest of the run, and
+    /// the function is not verified if anything is checked after this point or callers rely on
+    /// its contract (`mem_escape_hit`, `mem_escape_exit`). A run that checks nothing after it
+    /// owes nothing to the memory it wrote.
+    fn y_clobber_symbolic(&mut self, span: Span, off: &str, len: &str) -> R<()> {
+        self.mem_forget(0, 0x40);
+        if self.guard == "false" || self.mem_escape.is_some() {
+            return Ok(());
+        }
+        let inside = format!("(or (= {len} 0) (<= (+ {off} {len}) 64))");
+        let guard = self.guard.clone();
+        if !matches!(self.smt.check(&guard, &inside, &[]), crate::smt::Res::Unsat) {
+            self.mem_escape = Some(span);
+        }
+        Ok(())
+    }
+
+    /// An obligation is about to be checked (or settled): if memory escaped the model earlier in
+    /// this run, its verdict would rest on memory the executor no longer knows, so the function
+    /// is not verified (see y_clobber_symbolic).
+    pub(super) fn mem_escape_hit(&mut self) {
+        if let Some(sp) = self.mem_escape
+            && self.mem_escape_err.is_none()
+        {
+            self.mem_escape_err = Some((
+                sp,
+                format!("{MEM_ESCAPE}: not supported where anything is checked after it"),
+            ));
+        }
+    }
+
+    /// The end of a run of `f`: callers rely on the contract of a function that has one, and on
+    /// what a constructor leaves, so memory that escaped the model may not reach its exit.
+    /// Returns the run's deferred refusal, if any.
+    pub(super) fn mem_escape_exit(&mut self, f: &'p Func<'a>) -> R<()> {
+        if let Some(sp) = self.mem_escape
+            && (f.has_contract() || f.item.kind.is_constructor())
+            && self.mem_escape_err.is_none()
+        {
+            self.mem_escape_err = Some((
+                sp,
+                format!("{MEM_ESCAPE}: not supported in a function whose contract callers rely on"),
+            ));
+        }
+        match self.mem_escape_err.take() {
+            Some(e) => Err(e),
+            None => Ok(()),
         }
     }
 
@@ -1792,10 +1846,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let fields = self.prog.struct_fields(sn).cloned().unwrap_or_default();
                 let base = REGION_BASE + (cx.regions.len() as u64) * 0x10000;
                 for (i, (f, fty)) in fields.iter().enumerate() {
-                    // A struct or array field is a pointer in memory, whatever its ABI words.
+                    // A struct or array field is a pointer in memory, whatever its ABI words:
+                    // where Solidity allocated the field's own object (see y_ref_field_word).
+                    if matches!(fty, Ty::Struct(_) | Ty::Arr(..)) {
+                        let w = self.y_ref_field_word(span)?;
+                        self.mem_write(cx, span, base + 32 * i as u64, w, 0, true)?;
+                        continue;
+                    }
                     let mut ws = vec![];
-                    if matches!(fty, Ty::Struct(_) | Ty::Arr(..))
-                        || !self.abi_words(fty, &format!("(|{sn}.{f}| {})", v.t), &mut ws)
+                    if !self.abi_words(fty, &format!("(|{sn}.{f}| {})", v.t), &mut ws)
                         || ws.len() != 1
                     {
                         return unsupported(
@@ -1848,6 +1907,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                 ),
             ),
         }
+    }
+
+    /// The head word of a memory struct's struct or array field: a pointer to the field's own
+    /// object, which Solidity allocated where this block does not know (an empty dynamic array
+    /// points at the zero slot 0x60), never the field's contents. Any word: reading it again in
+    /// the block gives the same word, and nothing ties it to the field's value.
+    fn y_ref_field_word(&mut self, span: Span) -> R<String> {
+        self.y_fresh(span, "fieldptr")
     }
 
     /// Reads identifier `n` of key `k` (see `Vc::key`).
@@ -2678,18 +2745,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                     return unsupported(span, "assembly `call` inside a spec evaluation");
                 }
                 // an external call: outside code may reenter (see external_call); value leaves
-                // this contract on success; the output buffer becomes unknown, or, while the
-                // frame's latest call is recorded, what the call returned
+                // this contract on success; the output buffer becomes unknown once it returns, or,
+                // while the frame's latest call is recorded, what the call returned
                 let out = self.y_rd_out(&a[5], &a[6]);
-                if out.is_none() {
-                    self.y_clobber(cx, span, &a[5], &a[6])?;
-                }
                 let ok = self.decl("call_ok", &Ty::Bool);
                 if self.y_konst(&a[2]).is_none_or(|v| !v.is_zero()) {
                     let v = a[2].clone();
                     self.send_value(&v, Some(&ok));
                 }
                 self.external_call(vec![], false, span)?;
+                if out.is_none() {
+                    self.y_clobber(cx, span, &a[5], &a[6])?;
+                }
                 self.y_rd_record(&ok, out, false);
                 one(Self::y_flagt(&ok))
             }
