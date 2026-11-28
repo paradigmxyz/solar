@@ -1708,8 +1708,8 @@ fn struct_array_len() {
 }
 
 #[test]
-fn lanes_meet_281() {
-    check("tests/cases/lanes_meet_281.sol")
+fn memory_models_meet() {
+    check("tests/cases/memory_models_meet.sol")
 }
 
 #[test]
