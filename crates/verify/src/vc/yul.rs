@@ -183,6 +183,10 @@ struct Yc<'a> {
     /// the free memory pointer read at the start of the block (`mload(0x40)`), if any: memory at
     /// `fmp + k` is free (memory-safe assembly may use it) and modelled at FREE_BASE + k
     fmp: Option<String>,
+    /// The block wrote or clobbered the free memory pointer's word (0x40-0x5f): once its bytes
+    /// are unbound again (forgotten, or dropped where branches disagree) a read there is any
+    /// word, never the free memory pointer `fmp` stands for.
+    fmp_lost: bool,
     /// Solidity memory/calldata pointers (bytes, strings, arrays) read in this block
     ptrs: FxHashMap<String, String>,
 }
@@ -1123,6 +1127,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         internal: bool,
     ) -> R<()> {
         let n = 32 - from as u64;
+        if !internal && off < 0x60 && off + n > 0x40 {
+            cx.fmp_lost = true;
+        }
         if !internal && !Self::y_scratch(off, n) {
             if cx.regions.iter().any(|(_, b, l, _)| off < b + l && off + n > *b) {
                 return unsupported(span, "assembly writes into a Solidity memory variable");
@@ -1291,6 +1298,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                         "assembly copies data into memory outside the scratch space or free memory",
                     );
                 }
+                if o < 0x60 && o + n > 0x40 {
+                    cx.fmp_lost = true;
+                }
                 self.mem_forget(o, o + n);
                 if o >= FREE_BASE {
                     self.mem_forget(SCRATCH_END, REGION_BASE);
@@ -1303,7 +1313,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.mem_forget(o, FREE_BASE + FREE_LEN);
                 Ok(())
             }
-            _ => self.y_clobber_symbolic(span, off, len),
+            _ => self.y_clobber_symbolic(cx, span, off, len),
         }
     }
 
@@ -1315,15 +1325,20 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// the function is not verified if anything is checked after this point or callers rely on
     /// its contract (`mem_escape_hit`, `mem_escape_exit`). A run that checks nothing after it
     /// owes nothing to the memory it wrote.
-    fn y_clobber_symbolic(&mut self, span: Span, off: &str, len: &str) -> R<()> {
+    fn y_clobber_symbolic(&mut self, cx: &mut Yc<'a>, span: Span, off: &str, len: &str) -> R<()> {
         self.mem_forget(0, 0x40);
-        if self.guard == "false" || self.mem_escape.is_some() {
+        if self.guard == "false" {
+            return Ok(());
+        }
+        if self.mem_escape.is_some() {
+            cx.fmp_lost = true;
             return Ok(());
         }
         let inside = format!("(or (= {len} 0) (<= (+ {off} {len}) 64))");
         let guard = self.guard.clone();
         if !matches!(self.smt.check(&guard, &inside, &[]), crate::smt::Res::Unsat) {
             self.mem_escape = Some(span);
+            cx.fmp_lost = true;
         }
         Ok(())
     }
@@ -2670,6 +2685,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 };
                 if off == 0x40
                     && cx.fmp.is_none()
+                    && !cx.fmp_lost
                     && !(0x40..0x60).any(|i| self.env.contains_key(&mkey(i)))
                 {
                     // the free memory pointer: below 2^32 (memory that large costs more gas than
@@ -2961,6 +2977,7 @@ impl<'a> Yc<'a> {
             xors: FxHashMap::default(),
             depth: 0,
             fmp: None,
+            fmp_lost: false,
             ptrs: FxHashMap::default(),
         }
     }
