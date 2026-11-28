@@ -1672,6 +1672,11 @@ fn encode_struct_field() {
 }
 
 #[test]
+fn struct_array_len() {
+    check("tests/cases/struct_array_len.sol")
+}
+
+#[test]
 fn sound_scopes() {
     check("tests/cases/sound_scopes.sol")
 }

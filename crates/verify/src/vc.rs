@@ -29,6 +29,7 @@ mod infer;
 mod libraw;
 mod loop_head;
 mod sample;
+mod structlen;
 mod yul;
 
 pub(crate) use sample::{Concrete, Sample};
@@ -358,8 +359,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 .structs
                 .iter()
                 .map(|(n, fs)| {
-                    let fields: Vec<String> =
-                        fs.iter().map(|(f, t)| format!("(|{n}.{f}| {})", t.sort())).collect();
+                    let fields = structlen::ctor_fields(n, fs);
                     format!("((|mk.{n}| {}))", fields.join(" "))
                 })
                 .collect();
@@ -384,6 +384,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         t.zero()
                     ));
                 }
+                pre.push_str(&structlen::zero_lens(n, fs));
             }
             smt.send(&pre);
         }
@@ -1183,10 +1184,8 @@ impl<'p, 'a> Vc<'p, 'a> {
 "
                 ));
             }
-            self.env.insert(
-                f.clone(),
-                Var { ty: ty.clone(), t: ft, len: ty.fixed_len().map(|n| n.to_string()) },
-            );
+            let fv = self.field_var(sn, f, ty, t);
+            self.env.insert(f.clone(), fv);
         }
         let mut parts = vec![];
         let mut err = None;
@@ -4171,17 +4170,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if !fields.iter().any(|(f, _)| f == m.as_str()) {
                     return Err((l.span, format!("struct `{sn}` has no field `{m}`")));
                 }
-                let args: Vec<String> = fields
-                    .iter()
-                    .map(|(f, _)| {
-                        if f == m.as_str() { v.t.clone() } else { format!("(|{sn}.{f}| {})", b.t) }
-                    })
-                    .collect();
-                let nb = Var {
-                    ty: b.ty.clone(),
-                    t: format!("(|mk.{sn}| {})", args.join(" ")),
-                    len: None,
-                };
+                let mut vals = vec![];
+                for (f, fty) in &fields {
+                    vals.push(if f == m.as_str() {
+                        v.clone()
+                    } else {
+                        self.field_var(sn, f, fty, &b.t)
+                    });
+                }
+                let t = self.struct_term(sn, &fields, &vals);
+                let nb = Var { ty: b.ty.clone(), t, len: None };
                 self.assign(base, nb)
             }
             ExprKind::Tuple(_) => {
@@ -4345,12 +4343,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                         .iter()
                         .find(|na| na.name.as_str() == f)
                         .ok_or((span, format!("missing field `{f}`")))?;
-                    vals.push(self.eval(a.value)?.t);
+                    vals.push(self.eval(a.value)?);
                 }
             }
             ast::CallArgsKind::Unnamed(_) => {
                 for a in args.exprs() {
-                    vals.push(self.eval(a)?.t);
+                    vals.push(self.eval(a)?);
                 }
             }
         }
@@ -4360,7 +4358,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         if vals.is_empty() {
             return Ok(Self::val(Ty::Struct(n.into()), format!("|S.{n}.zero|")));
         }
-        let v = Self::val(Ty::Struct(n.into()), format!("(|mk.{n}| {})", vals.join(" ")));
+        let t = self.struct_term(n, fields, &vals);
+        let v = Self::val(Ty::Struct(n.into()), t);
         if !self.spec
             && let Some(i) = self.struct_inv(n, &v.t)?
         {
@@ -5204,20 +5203,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                     .and_then(|fs| fs.iter().find(|(f, _)| f == m))
                     .map(|(_, t)| t.clone())
                     .ok_or((e.span, format!("struct `{sn}` has no field `{m}`")))?;
-                let t = format!("(|{sn}.{m}| {})", b.t);
+                let fv = self.field_var(sn, m, &fty, &b.t);
                 if self.bound.is_empty()
-                    && let Some(r) = fty.range(&t)
+                    && let Some(r) = fty.range(&fv.t)
                 {
                     self.smt.send(&format!(
                         "(assert {r})
 "
                     ));
                 }
-                return Ok(Var {
-                    len: if let Ty::Arr(_, Some(n)) = fty { Some(n.to_string()) } else { None },
-                    ty: fty,
-                    t,
-                });
+                return Ok(fv);
             }
             return Err((e.span, format!("unsupported member access `.{m}` on {}", b.ty.name())));
         }
@@ -5753,13 +5748,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                                         self.prog.struct_fields(sn).cloned().unwrap_or_default();
                                     let mut ts = vec![];
                                     for (f, fty) in &fields {
-                                        ts.push(self.fresh_var(f, fty).t);
+                                        ts.push(self.fresh_var(f, fty));
                                     }
-                                    let t = if ts.is_empty() {
-                                        format!("|S.{sn}.zero|")
-                                    } else {
-                                        format!("(|mk.{sn}| {})", ts.join(" "))
-                                    };
+                                    let t = self.struct_term(sn, &fields, &ts);
                                     out.push(Self::val(ty, t));
                                 } else if let (
                                     Some(src),
