@@ -38,6 +38,10 @@ contract Stable {
 contract Unstable {
     bool public frozen;
     bool locked;
+    // An entry point takes the lock: a lock nothing takes never holds, and keeps any lock-stable
+    // vacuously.
+    modifier lock() { require(!locked); locked = true; _; locked = false; }
+    function ok_take() external lock {}
     function bad_freeze() external { frozen = true; }
 }
 /// @custom:reentrancy-guard locked

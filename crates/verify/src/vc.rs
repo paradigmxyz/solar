@@ -318,6 +318,12 @@ pub(crate) struct Vc<'p, 'a> {
     /// A name the compiler did not resolve while a storage pointer of that name is bound (see
     /// `key_at`): the function is not verified.
     unresolved: std::cell::RefCell<Option<(Span, String)>>,
+    /// The state variables (and, with `true`, the array lengths) whose value the constructor
+    /// being verified leaves is asked for (see `infer_ctor_fixed`).
+    pub(crate) ctor_probe: Vec<(String, bool)>,
+    /// Of those, each one constant on every normal exit of the constructor: the variable and
+    /// the invariant that says so.
+    pub(crate) ctor_fixed: Vec<(String, String)>,
 }
 
 fn is_atom(t: &str) -> bool {
@@ -441,6 +447,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             known_code: vec![],
             quant_facts: vec![],
             unresolved: Default::default(),
+            ctor_probe: vec![],
+            ctor_fixed: vec![],
         }
     }
 
@@ -2069,6 +2077,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         self.rd_spec = RdSpec::Off;
         self.env = exit_env;
+        if ctor && !self.ctor_probe.is_empty() {
+            self.probe_ctor_fixed();
+        }
         if f.is_entry() {
             for inv in &c.invariants {
                 let v = self.eval_state_spec(inv.expr)?;
@@ -8941,6 +8952,111 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         r
     }
+
+    /// The state variables of this contract that no entry point but the constructor can write
+    /// (see `infer_ctor_fixed`): integers and booleans, and dynamic storage arrays by their
+    /// length (`true`). None when the writes of some entry point are not known.
+    pub(crate) fn ctor_fixed_candidates(&self) -> Vec<(String, bool)> {
+        let c = self.c;
+        let mut written = BTreeSet::new();
+        for f in c.funcs.iter().filter(|f| f.is_entry() && !f.item.kind.is_constructor()) {
+            match self.modset(f, &mut FxHashSet::default()) {
+                Some(m) => written.extend(m),
+                None => return vec![],
+            }
+        }
+        c.state
+            .iter()
+            .filter(|s| {
+                !s.constant
+                    && !s.immutable
+                    && !s.ghost
+                    && !s.transient
+                    && !s.name.starts_with("__")
+                    && !written.contains(&s.name)
+            })
+            .filter_map(|s| match &s.ty {
+                Ty::Uint(_) | Ty::Int(_) | Ty::Bool => Some((s.name.clone(), false)),
+                Ty::Arr(_, None) => Some((s.name.clone(), true)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// At the normal exit of the constructor being verified: each variable of `ctor_probe` whose
+    /// value (or length) is one constant on every path, with the invariant that says so.
+    fn probe_ctor_fixed(&mut self) {
+        let guard = self.guard.clone();
+        for (n, len) in std::mem::take(&mut self.ctor_probe) {
+            let Some(v) = self.env.get(&n).cloned() else { continue };
+            let t = match (len, &v.len) {
+                (false, _) => v.t.clone(),
+                (true, Some(l)) => l.clone(),
+                (true, None) => continue,
+            };
+            // one value it takes, then whether it takes no other
+            self.smt.role = Some(Role::Advisory);
+            let Res::Sat(vals) = self.smt.check(&guard, "false", &[(n.clone(), t.clone())]) else {
+                continue;
+            };
+            let Some((_, c)) = vals.into_iter().next() else { continue };
+            let term = match (len, &v.ty) {
+                (false, Ty::Bool) if c == "true" || c == "false" => c.clone(),
+                _ => match c.parse::<BigInt>() {
+                    Ok(k) => num(&k),
+                    Err(_) => continue,
+                },
+            };
+            self.smt.role = Some(Role::Advisory);
+            if !matches!(self.smt.check(&guard, &format!("(= {t} {term})"), &[]), Res::Unsat) {
+                continue;
+            }
+            let text = if len { format!("{n}.length == {c}") } else { format!("{n} == {c}") };
+            self.ctor_fixed.push((n, text));
+        }
+    }
+}
+
+/// Contract invariants the verifier infers, for each contract (by index) with the span of the
+/// variable each is about: a state variable that no entry point but the constructor can write
+/// keeps, once deployed, the value the constructor left it (other contracts reach this
+/// contract's storage only through its entry points, see the trusted base), so where that is one
+/// constant on every normal exit of the constructor, `x == c` (or `x.length == c`) holds in
+/// every state a transaction starts from. Nothing the solver answered here is trusted: each
+/// invariant is then an ordinary contract invariant, established by the constructor and
+/// preserved by every entry point through the obligations every invariant has.
+pub(crate) fn infer_ctor_fixed(
+    prog: &Program<'_>,
+    opts: &Opts,
+    proved: &FxHashMap<FnKey, bool>,
+    mk: &mut dyn FnMut() -> Smt,
+) -> Vec<(usize, Vec<(String, Span)>)> {
+    let mut out = vec![];
+    for (ci, c) in prog.contracts.iter().enumerate() {
+        if c.kind != ast::ContractKind::Contract || c.imported {
+            continue;
+        }
+        let Some(ctor) = c.funcs.iter().find(|f| f.name == "constructor") else { continue };
+        let mut v = Vc::new(prog, c, mk(), opts);
+        v.proved = proved.clone();
+        let cands = v.ctor_fixed_candidates();
+        if cands.is_empty() {
+            continue;
+        }
+        v.ctor_probe = cands;
+        let rep = v.verify_fn(ctor);
+        if rep.unsupported.is_some() {
+            continue;
+        }
+        let found: Vec<(String, Span)> = std::mem::take(&mut v.ctor_fixed)
+            .into_iter()
+            .filter_map(|(n, text)| c.state.iter().find(|s| s.name == n).map(|s| (text, s.span)))
+            .collect();
+        if !found.is_empty() {
+            out.push((ci, found));
+        }
+    }
+    out
 }
 
 fn wrap(_ty: &Ty, t: &str, lo: &BigInt, hi: &BigInt) -> String {

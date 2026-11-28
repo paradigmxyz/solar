@@ -85,7 +85,7 @@ NatSpec tag names are lowercase letters and `-`.
 | function | `@custom:trigger e1, e2` | on a broadcast lemma: terms whose instances make the solver apply it, as one multi-pattern; each tag adds a pattern |
 | function | `@custom:broadcast-use L G` | this function's proof assumes broadcast lemmas `L` and the lemmas of group `G` (`C.L` names another contract's) |
 | function | `@custom:check P` | a claim enforced at runtime by `--instrument` and then assumed; callers are never blamed for it |
-| contract | `@custom:invariant e` | assumed on entry to public and external functions, checked at each exit, after the constructor, and before every external call |
+| contract | `@custom:invariant e` | assumed on entry to public and external functions, checked at each exit, after the constructor, and before every external call. Some are inferred: an integer or boolean state variable, or a dynamic storage array's length, that no entry point but the constructor can write and that the constructor leaves at one constant on every normal exit gets `x == c` (or `x.length == c`), checked like the rest (`--show-inferred` prints them) |
 | contract | `@custom:group G L1 G2` | a named group of broadcast lemmas and groups; groups nest, and a group that contains itself is an error |
 | contract | `@custom:broadcast-use L G` | as on a function, for every function of the contract except broadcast lemmas |
 | contract | `@custom:ghost T name` | ghost state variable, zero at deployment |

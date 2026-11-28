@@ -505,6 +505,18 @@ fn run() {
                 }
             };
             let proved = broadcast::prove_all(&program, &opts, cli.dry_run, &mut mk);
+            if opts.infer && !cli.dry_run {
+                let mut mk_probe = || smt::Smt::new(cli.timeout, false).expect("could not start z3 (set SOLAR_VERIFY_Z3)");
+                for (ci, found) in vc::infer_ctor_fixed(&program, &opts, &proved, &mut mk_probe) {
+                    for (text, span) in found {
+                        let Some(sp) = prog::parse_inferred(&sess, &arena, &mut program, &text, span) else { continue };
+                        if cli.show_inferred && !child {
+                            println!("  inferred contract invariant of {}: {text} (the constructor leaves it so, and no entry point writes it)", program.contracts[ci].name);
+                        }
+                        program.contracts[ci].invariants.push(sp);
+                    }
+                }
+            }
             for c in &program.contracts {
                 if c.kind.is_interface() || c.imported {
                     continue;

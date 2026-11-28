@@ -2354,3 +2354,34 @@ fn refuse_ambiguous(
     }
     (refused, fns)
 }
+
+/// Parses `text`, a contract invariant the verifier inferred (see `vc::infer_ctor_fixed`), as
+/// if `@custom:invariant text` were written at `span`. None when it does not parse as one
+/// expression.
+pub(crate) fn parse_inferred<'a>(
+    sess: &Session,
+    arena: &'a ast::Arena,
+    program: &mut Program<'a>,
+    text: &str,
+    span: Span,
+) -> Option<Spec<'a>> {
+    let n = SPECS.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut p = Parser::from_source_code(
+        sess,
+        arena,
+        FileName::Custom(format!("spec#{n}")),
+        text.to_string(),
+    )
+    .ok()?;
+    match p.parse_expr() {
+        Ok(e) if p.token.kind == solar_parse::token::TokenKind::Eof => {
+            program.spec_sites.push((e.span, span));
+            Some(Spec { expr: e, text: text.to_string(), span })
+        }
+        Ok(_) => None,
+        Err(d) => {
+            d.emit();
+            None
+        }
+    }
+}
