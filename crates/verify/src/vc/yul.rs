@@ -25,7 +25,11 @@ use num_bigint::BigInt;
 use num_traits::{One, Signed, Zero};
 use solar_parse::{
     ast::{self, Expr, ExprKind, LitKind, StmtKind, yul},
-    interface::{Span, data_structures::map::FxHashMap, sym},
+    interface::{
+        Span,
+        data_structures::map::{FxHashMap, FxHashSet},
+        sym,
+    },
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1715,6 +1719,11 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// The contract whose `type(C).creationCode` a `create`/`create2` deploys, when its code
     /// arguments are `add(p, 32)` and `mload(p)` of a Solidity variable `p` holding that value.
     fn y_creation_code(&self, cx: &Yc<'a>, c: &'a yul::ExprCall<'a>) -> Option<String> {
+        self.creation_code.get(&self.y_creation_term(cx, c)?).cloned()
+    }
+
+    /// The bytes term of `p` when a create's code is `add(p, 32)` and `mload(p)` long.
+    fn y_creation_term(&self, cx: &Yc<'a>, c: &'a yul::ExprCall<'a>) -> Option<String> {
         let k = c.arguments.len();
         let (off, len) = (&c.arguments[k - 3], &c.arguments[k - 2]);
         let path = |e: &yul::Expr<'_>| match &e.kind {
@@ -1738,8 +1747,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         if path(&ml.arguments[0]).as_deref() != Some(p.as_str()) || Self::is_local(cx, &p) {
             return None;
         }
-        let v = self.env.get(&p)?;
-        self.creation_code.get(&v.t).cloned()
+        Some(self.env.get(&p)?.t.clone())
     }
 
     fn y_call(&mut self, cx: &mut Yc<'a>, span: Span, c: &'a yul::ExprCall<'a>) -> R<Vec<String>> {
@@ -2259,8 +2267,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                     self.send_value(&v, Some(&ok));
                 }
                 let known = self.y_creation_code(cx, c);
+                // initcode that copies out its data and returns it (SSTORE2) runs no other code
+                let quiet_data = known.is_none()
+                    && self
+                        .y_creation_term(cx, c)
+                        .is_some_and(|t| self.quiet_initcode.contains(&t));
                 match &known {
                     Some(cn) if self.deploys_quietly(cn) => self.bump_code_epoch(),
+                    None if quiet_data => self.bump_code_epoch(),
                     _ => {
                         self.external_call(vec![], false, span)?;
                     }
@@ -2440,13 +2454,49 @@ fn reverts<'a>(e: &'a Expr<'a>) -> bool {
 
 /// Write effects of an assembly block: Solidity variables it assigns, `__raw` when it may
 /// sstore; `all` when it may call out (call, delegatecall, create...).
+/// `quiet`: memory bytes locals holding initcode that runs no outside code
+/// (`Vc::quiet_initcode_locals`): a `create` of `add(p, 0x20)` with `p` among them only
+/// deploys.
 pub(super) fn asm_effects(
     b: &yul::Block<'_>,
     out: &mut BTreeSet<String>,
     all: &mut bool,
     lock: bool,
+    quiet: &FxHashSet<String>,
 ) {
-    fn ex(e: &yul::Expr<'_>, out: &mut BTreeSet<String>, all: &mut bool, lock: bool) {
+    fn quiet_code(c: &yul::ExprCall<'_>, quiet: &FxHashSet<String>) -> bool {
+        let k = c.arguments.len();
+        if k < 3 {
+            return false;
+        }
+        let yul::ExprKind::Call(add) = &c.arguments[k - 3].kind else { return false };
+        let yul::ExprKind::Call(ml) = &c.arguments[k - 2].kind else { return false };
+        let name = |e: &yul::Expr<'_>| match &e.kind {
+            yul::ExprKind::Path(p) if p.segments().len() == 1 => {
+                Some(p.segments()[0].as_str().to_string())
+            }
+            _ => None,
+        };
+        let lit32 = |e: &yul::Expr<'_>| matches!(&e.kind, yul::ExprKind::Lit(l) if matches!(&l.kind, LitKind::Number(n) if *n == 32u64));
+        if add.name.as_str() != "add" || ml.name.as_str() != "mload" || add.arguments.len() != 2 {
+            return false;
+        }
+        let p = match (name(&add.arguments[0]), name(&add.arguments[1])) {
+            (Some(p), None) if lit32(&add.arguments[1]) => p,
+            (None, Some(p)) if lit32(&add.arguments[0]) => p,
+            _ => return false,
+        };
+        ml.arguments.len() == 1
+            && name(&ml.arguments[0]).as_deref() == Some(p.as_str())
+            && quiet.contains(&p)
+    }
+    fn ex(
+        e: &yul::Expr<'_>,
+        out: &mut BTreeSet<String>,
+        all: &mut bool,
+        lock: bool,
+        quiet: &FxHashSet<String>,
+    ) {
         if let yul::ExprKind::Call(c) = &e.kind {
             match c.name.as_str() {
                 "sstore" => {
@@ -2454,7 +2504,9 @@ pub(super) fn asm_effects(
                 }
                 "create" | "create2" => {
                     out.insert("__created".into());
-                    if !lock {
+                    if quiet_code(c, quiet) {
+                        out.insert("__code_epoch".into());
+                    } else if !lock {
                         *all = true
                     }
                 }
@@ -2468,43 +2520,43 @@ pub(super) fn asm_effects(
                 _ => {}
             }
             for a in c.arguments.iter() {
-                ex(a, out, all, lock);
+                ex(a, out, all, lock, quiet);
             }
         }
     }
     for s in b.stmts.iter() {
         use yul::StmtKind as K;
         match &s.kind {
-            K::Block(b) => asm_effects(b, out, all, lock),
+            K::Block(b) => asm_effects(b, out, all, lock, quiet),
             K::AssignSingle(p, e) => {
                 out.insert(p.segments()[0].as_str().to_string());
-                ex(e, out, all, lock);
+                ex(e, out, all, lock, quiet);
             }
             K::AssignMulti(ps, e) => {
                 for p in ps.iter() {
                     out.insert(p.segments()[0].as_str().to_string());
                 }
-                ex(e, out, all, lock);
+                ex(e, out, all, lock, quiet);
             }
-            K::Expr(e) => ex(e, out, all, lock),
-            K::VarDecl(_, Some(e)) => ex(e, out, all, lock),
+            K::Expr(e) => ex(e, out, all, lock, quiet),
+            K::VarDecl(_, Some(e)) => ex(e, out, all, lock, quiet),
             K::If(c, b) => {
-                ex(c, out, all, lock);
-                asm_effects(b, out, all, lock);
+                ex(c, out, all, lock, quiet);
+                asm_effects(b, out, all, lock, quiet);
             }
             K::Switch(sw) => {
-                ex(&sw.selector, out, all, lock);
+                ex(&sw.selector, out, all, lock, quiet);
                 for c in sw.cases.iter() {
-                    asm_effects(&c.body, out, all, lock);
+                    asm_effects(&c.body, out, all, lock, quiet);
                 }
             }
             K::For(f) => {
-                asm_effects(&f.init, out, all, lock);
-                ex(&f.cond, out, all, lock);
-                asm_effects(&f.step, out, all, lock);
-                asm_effects(&f.body, out, all, lock);
+                asm_effects(&f.init, out, all, lock, quiet);
+                ex(&f.cond, out, all, lock, quiet);
+                asm_effects(&f.step, out, all, lock, quiet);
+                asm_effects(&f.body, out, all, lock, quiet);
             }
-            K::FunctionDef(f) => asm_effects(&f.body, out, all, lock),
+            K::FunctionDef(f) => asm_effects(&f.body, out, all, lock, quiet),
             _ => {}
         }
     }
