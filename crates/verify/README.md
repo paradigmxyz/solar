@@ -111,6 +111,14 @@ A `bytesN` value is the number its bytes spell, first byte most significant (`by
 0x1234). Converting between widths keeps the bytes in place, as Solidity does: `bytes32(b1)` pads
 with zero bytes on the right and `bytes1(b32)` keeps the first byte.
 
+A `bytes` or `string` value stands for its contents: its length and each byte are functions of
+it, so reading `b[i]` twice gives one byte, and `b[i] = v` (which panics unless `i` is below the
+length) gives a value of the same length with `v` at `i`; the other bytes of the written value are
+not known. A hash of `abi.encode`, `encodePacked` or `encodeWithSelector` reads a memory argument
+when the encoding runs, after every argument: a bytes or string local that no later argument
+reassigns is hashed by its value then, and anything else that a later argument may write hashes to
+an unknown value.
+
 Spec expressions are Solidity expressions over **mathematical integers** (no overflow in specs),
 plus:
 
@@ -337,7 +345,8 @@ those writes act in the caller's storage context, at slots never checked against
 
 Not supported: Yul `for` loops, memory at symbolic offsets, writes through a memory struct or array
 that may share its memory with another reference (one assigned from, passed as or stored into
-another reference: the executor models memory values as copies), `.slot` and `.offset` of anything else,
+another reference: the executor models memory values as copies), bytes or strings stored into a
+struct, array or tuple when either side is then written in place or passed to an internal call, `.slot` and `.offset` of anything else,
 `do`/`while` loops, imports that rename or namespace, storage pointers chosen by conditionals,
 storage pointers indexed through another storage pointer, calls whose storage arguments share a
 root or whose callee (other than a library function) names an argument's root (storage
