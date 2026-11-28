@@ -638,6 +638,11 @@ fn asm_symbolic_copy() {
 }
 
 #[test]
+fn sound_asm_fmp_clobber() {
+    check("tests/cases/sound_asm_fmp_clobber.sol")
+}
+
+#[test]
 fn vox() {
     check("tests/cases/vox.sol")
 }
