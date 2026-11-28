@@ -309,4 +309,80 @@ contract TickToPriceRules {
         uint256 p = TickLib.tickToPrice(tick);
         /// @custom:assert p <= 10 ** 18
     }
+
+    // ------------------------------------------------------------ TickToPriceIsMonotonic.spec
+
+    /// tickToPrice's argument to wExp, written as its unchecked code computes it.
+    function argOf(uint256 tick) internal pure returns (int256) {
+        return int256(4987541511039073 * int256(3372 - int256(tick)));
+    }
+
+    /// tickToPrice as a function of wExp's result w (w <= 2^206, so nothing wraps).
+    function priceOfW(uint256 w) internal pure returns (uint256) {
+        return ((1000000000000000000000000000000000000 + (1000000000000000000 + w - 1) / 2)
+                / (1000000000000000000 + w) + (100000000000 - 1) / 2) / 100000000000 * 100000000000;
+    }
+
+    /// Rounding half down of n / d is non-increasing in d.
+    /// @custom:requires 1 <= d1 && d1 <= d2 && n <= 2 ** 200 && d2 <= 2 ** 210
+    /// @custom:ensures (n + (d2 - 1) / 2) / d2 <= (n + (d1 - 1) / 2) / d1
+    function divHalfDownAntitone(uint256 n, uint256 d1, uint256 d2) internal pure {
+        /// @custom:assert ((n + (d2 - 1) / 2) / d2) * d2 <= n + (d2 - 1) / 2
+        /// @custom:assert (d2 - 1) / 2 - (d1 - 1) / 2 <= d2 - d1
+        /// @custom:assert ((n + (d2 - 1) / 2) / d2) * d1 == ((n + (d2 - 1) / 2) / d2) * d2 - ((n + (d2 - 1) / 2) / d2) * (d2 - d1)
+        /// @custom:assert ((n + (d2 - 1) / 2) / d2) >= 1 ==> ((n + (d2 - 1) / 2) / d2) * (d2 - d1) >= d2 - d1
+        /// @custom:assert ((n + (d2 - 1) / 2) / d2) * d1 <= n + (d1 - 1) / 2
+        n;
+    }
+
+    /// @custom:requires w2 <= w1 && w1 <= 2 ** 206
+    /// @custom:ensures priceOfW(w1) <= priceOfW(w2)
+    function priceOfWAntitone(uint256 w1, uint256 w2) internal pure {
+        /// @custom:use divHalfDownAntitone(1000000000000000000000000000000000000, 1000000000000000000 + w2, 1000000000000000000 + w1)
+        w1;
+    }
+
+    /// @custom:requires tick <= 6744
+    /// @custom:ensures argOf(tick) == 4987541511039073 * (3372 - tick)
+    function argOfValue(uint256 tick) internal pure {}
+
+    /// TickLib.tickToPrice, with its value in terms of wOf.
+    /// @custom:ensures tick <= 6744 && result == priceOfW(wOf(argOf(tick)))
+    /// @custom:ensures wOf(argOf(tick)) <= 2 ** 206
+    function tickToPriceOf(uint256 tick) internal pure returns (uint256) {
+        uint256 p = TickLib.tickToPrice(tick);
+        /// @custom:use argOfValue(tick)
+        /// @custom:use wLink(argOf(tick))
+        /// @custom:use wBound(argOf(tick))
+        return p;
+    }
+
+    function tickToPriceIsMonotonic(uint256 tick1, uint256 tick2) internal pure {
+        uint256 p1 = tickToPriceOf(tick1);
+        uint256 p2 = tickToPriceOf(tick2);
+        if (tick1 < tick2) {
+            /// @custom:use argOfValue(tick1)
+            /// @custom:use argOfValue(tick2)
+            /// @custom:use wMono(argOf(tick2), argOf(tick1))
+            /// @custom:use priceOfWAntitone(wOf(argOf(tick1)), wOf(argOf(tick2)))
+            /// @custom:assert p1 <= p2
+            tick1;
+        }
+    }
+
+    /// @custom:requires -M <= x && x <= M
+    /// @custom:ensures wOf(x) <= 2 ** 206
+    function wBound(int256 x) internal pure {
+        /// @custom:reveal wOf(x)
+        x;
+        if (x >= 0) {
+            /// @custom:use wPosRange(x)
+            /// @custom:reveal wPos(x)
+            x;
+        } else {
+            /// @custom:use wPosRange(-x)
+            /// @custom:reveal wPos(-x)
+            x;
+        }
+    }
 }
