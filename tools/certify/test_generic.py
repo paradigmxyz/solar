@@ -5004,5 +5004,65 @@ class InlineAssemblyRefusal(unittest.TestCase):
         self.assertTrue(generic.yul_detail(n))
 
 
+class YulFragmentEnvelope(unittest.TestCase):
+    """The envelope admits an inline assembly block of the Yul fragment SolidCore runs, and refuses
+    any other with what it uses beyond the fragment."""
+
+    block = InlineAssemblyRefusal.block
+    call = staticmethod(InlineAssemblyRefusal.call)
+
+    def stmt(self, e):
+        return {"nodeType": "YulExpressionStatement", "expression": e}
+
+    def lit(self, v):
+        return {"nodeType": "YulLiteral", "kind": "number", "value": str(v)}
+
+    def test_admits_raw_storage_and_scratch_hashing(self):
+        n = self.block([
+            self.stmt(self.call("mstore", self.lit(0), self.call("caller"))),
+            self.stmt(self.call("sstore", self.call("keccak256", self.lit(0), self.lit(64)), self.lit(7))),
+            {"nodeType": "YulIf", "condition": self.call("iszero", self.lit(1)),
+             "body": {"nodeType": "YulBlock", "statements": []}},
+        ], refs=["5:6:0"])
+        self.assertIsNone(generic.yul_fragment_problem(n))
+
+    def test_refuses_builtins_and_statements_outside(self):
+        f = {"nodeType": "YulFunctionDefinition", "name": "f", "body": {"nodeType": "YulBlock",
+             "statements": [{"nodeType": "YulLeave"}]}}
+        n = self.block([f, self.stmt(self.call("create2", self.lit(0), self.lit(0), self.lit(0), self.lit(0)))])
+        self.assertEqual(generic.yul_fragment_problem(n), "function; leave; builtin create2")
+
+    def test_refuses_offset_references(self):
+        n = self.block([], refs=["5:6:0"])
+        n["externalReferences"][0]["suffix"] = "offset"
+        self.assertEqual(generic.yul_fragment_problem(n), ".offset")
+
+    def test_refuses_typed_references(self):
+        decls = {
+            1: {"name": "s", "typeDescriptions": {"typeIdentifier": "t_bytes4", "typeString": "bytes4"}},
+            2: {"name": "x", "typeDescriptions": {"typeIdentifier": "t_uint256", "typeString": "uint256"}},
+            3: {"name": "a", "typeDescriptions": {"typeIdentifier": "t_address", "typeString": "address"}},
+            4: {"name": "m", "stateVariable": True,
+                "typeDescriptions": {"typeIdentifier": "t_mapping", "typeString": "mapping"}},
+        }
+        ident = lambda name, src: {"nodeType": "YulIdentifier", "name": name, "src": src}
+        assign = lambda t, v: {"nodeType": "YulAssignment", "variableNames": [t], "value": v}
+        n = self.block([assign(ident("x", "1:1:0"), ident("s", "2:1:0"))])
+        n["externalReferences"] = [{"declaration": 2, "src": "1:1:0"}, {"declaration": 1, "src": "2:1:0"}]
+        self.assertEqual(generic.yul_fragment_problem(n, decls), "Solidity name s of type bytes4")
+        n = self.block([assign(ident("a", "1:1:0"), self.lit(1))])
+        n["externalReferences"] = [{"declaration": 3, "src": "1:1:0"}]
+        self.assertEqual(generic.yul_fragment_problem(n, decls), "an assignment to a of type address")
+        slot = ident("m.slot", "3:6:0")
+        n = self.block([self.stmt(self.call("sstore", slot, self.lit(1)))])
+        n["externalReferences"] = [{"declaration": 4, "src": "3:6:0", "suffix": "slot"}]
+        self.assertIsNone(generic.yul_fragment_problem(n, decls))
+
+    def test_refuses_string_literals(self):
+        lit = {"nodeType": "YulLiteral", "kind": "string", "value": "ab"}
+        n = self.block([self.stmt(self.call("sstore", self.lit(0), lit))])
+        self.assertEqual(generic.yul_fragment_problem(n), "string literal")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

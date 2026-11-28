@@ -830,6 +830,107 @@ def yul_detail(node):
     return f" (Yul: {'; '.join(parts)})" if parts else ""
 
 
+# The Yul fragment SolidCore runs (SolidCore/Solidity/Yul.lean, solidity-lean's frontend
+# yul_fragment): let, assignment, if, switch, for with break and continue, nested blocks, these
+# builtins, and Solidity names as words or as x.slot. The Lean frontend and TypeCheck.checkYul
+# check the rest (reference types, scratch memory) and refuse with their own message.
+YUL_FRAGMENT_BUILTINS = {
+    "add", "sub", "mul", "div", "mod", "lt", "gt", "eq", "iszero", "and", "or", "xor", "not",
+    "shl", "shr", "byte", "sload", "sstore", "mload", "mstore", "keccak256", "calldataload",
+    "caller",
+}
+YUL_FRAGMENT_STATEMENTS = {
+    "YulBlock", "YulVariableDeclaration", "YulAssignment", "YulExpressionStatement", "YulIf",
+    "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue", "YulFunctionCall",
+    "YulIdentifier", "YulLiteral", "YulTypedName",
+}
+
+
+YUL_WORD_TYPES = {"t_uint256", "t_address", "t_address_payable", "t_bool"}
+
+
+def yul_reference_problem(ref, decl, assigned):
+    """Why the Solidity reference REF (to the declaration DECL, ASSIGNED when the block assigns it)
+    is outside the Yul fragment, or None: a uint256, address or bool local read as its word (only
+    a uint256 local assigned), a uint256 constant, or x.slot of a state variable or storage
+    pointer, as TypeCheck.checkYulRef admits."""
+    if decl is None:
+        return "a reference to something other than a variable"
+    name = decl.get("name")
+    tid = (decl.get("typeDescriptions") or {}).get("typeIdentifier", "")
+    tstr = (decl.get("typeDescriptions") or {}).get("typeString", tid)
+    if ref.get("isSlot") or ref.get("suffix") == "slot":
+        if decl.get("stateVariable"):
+            if decl.get("constant") or decl.get("mutability") == "immutable":
+                return f"{name}.slot of a constant or immutable"
+            return None
+        if decl.get("storageLocation") == "storage":
+            return None
+        return f"{name}.slot of a local that is not a storage pointer"
+    if decl.get("constant"):
+        return None if tid == "t_uint256" and not assigned else f"constant {name} of type {tstr}"
+    if decl.get("stateVariable"):
+        return f"state variable {name} read as a value"
+    if tid not in YUL_WORD_TYPES or decl.get("storageLocation") not in (None, "default"):
+        return f"Solidity name {name} of type {tstr}"
+    if assigned and tid != "t_uint256":
+        return f"an assignment to {name} of type {tstr}"
+    return None
+
+
+def yul_fragment_problem(node, decls=None):
+    """Why the inline assembly block NODE is outside the Yul fragment, or None when it is inside:
+    the builtins, statements, literals and Solidity references (DECLS: declarations by id) it uses
+    beyond the fragment."""
+    if node.get("flags"):
+        return "assembly flags " + ", ".join(map(str, node["flags"]))
+    yul = node.get("AST") or {}
+    problems = []
+
+    def add(p):
+        if p not in problems:
+            problems.append(p)
+
+    for y in walk(yul):
+        if not isinstance(y, dict) or "nodeType" not in y:
+            continue
+        k = y["nodeType"]
+        if k not in YUL_FRAGMENT_STATEMENTS:
+            add(YUL_CONTROL.get(k, k))
+        elif k == "YulFunctionCall":
+            f = (y.get("functionName") or {}).get("name")
+            if f not in YUL_FRAGMENT_BUILTINS:
+                add(f"builtin {f}")
+        elif k == "YulLiteral" and y.get("kind") not in ("number", "bool"):
+            add(f"{y.get('kind')} literal")
+        elif k == "YulVariableDeclaration" and len(y.get("variables") or []) != 1:
+            add("let of several variables")
+        elif k == "YulAssignment" and len(y.get("variableNames") or []) != 1:
+            add("assignment of several variables")
+    for r in node.get("externalReferences") or []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("isOffset") or r.get("suffix") == "offset":
+            add(".offset")
+        elif r.get("suffix") not in (None, "", "slot"):
+            add("." + str(r.get("suffix")))
+        if r.get("valueSize", 1) != 1:
+            add("a Solidity reference of several stack slots")
+    if decls is not None:
+        assigned = {
+            t.get("src")
+            for y in walk(yul)
+            if isinstance(y, dict) and y.get("nodeType") == "YulAssignment"
+            for t in y.get("variableNames") or []
+        }
+        for r in node.get("externalReferences") or []:
+            if not isinstance(r, dict):
+                continue
+            p = yul_reference_problem(r, decls.get(r.get("declaration")), r.get("src") in assigned)
+            if p is not None:
+                add(p)
+    return "; ".join(problems) or None
+
 def envelope(
     text,
     ast,
@@ -971,6 +1072,9 @@ def envelope(
     creation_loops = set() if lifecycle else creation_only_loops(cdef, lin, inline_defs)
     ctor_loops = []
     runtime_nodes, runtime_unresolved = runtime_reach(cdef, lin, inline_defs)
+    var_decls = {
+        n["id"]: n for n in walk(ast) if n.get("nodeType") == "VariableDeclaration" and "id" in n
+    }
     enums = {}
     for n in walk(ast):
         if n.get("nodeType") == "EnumDefinition":
@@ -979,11 +1083,13 @@ def envelope(
     for n in [*(m for c in lin for m in walk(c)), *(m for node in inline_defs for m in walk(node))]:
         t = n.get("nodeType")
         if t == "InlineAssembly":
-            block(
-                "inline assembly",
-                n,
-                "assembly blocks have no SolidCore source semantics here" + yul_detail(n),
-            )
+            problem = yul_fragment_problem(n, var_decls)
+            if problem is not None:
+                block(
+                    "inline assembly",
+                    n,
+                    "outside the Yul fragment SolidCore runs: " + problem + yul_detail(n),
+                )
         elif t == "TryStatement":
             block("external call", n, "try/catch makes an external call")
         elif t == "NewExpression":
