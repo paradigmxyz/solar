@@ -171,6 +171,14 @@ enum Val {
     Ghost { name: String, keys: Vec<String>, ty: Ty },
 }
 
+/// An operand of a bit operator, as solar-verify's spec evaluation sees it (see `Cx::signed_bits`).
+enum BitOperand {
+    /// A value of a declared type.
+    Typed(Ty),
+    /// An untyped value (a literal, or arithmetic): `neg` when its term is written negated.
+    Untyped { neg: bool },
+}
+
 /// A parameter or return value of the function whose spec is exported, by position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Local {
@@ -210,12 +218,14 @@ struct Cx<'p, 'a> {
     f: Option<&'p Func<'a>>,
     /// Names bound by quantifiers and spec function parameters.
     bound: Vec<String>,
+    /// The type of each of `bound`'s names, in order.
+    bound_tys: Vec<Ty>,
     /// Inside a spec function's body: its parameters are bound names, and the function's own
     /// parameters and returns are out of scope.
     in_fn: bool,
     /// Inside a straight-line spec function body: each local (or reassigned parameter) declared
     /// with its name at the span, with the term of its value there, innermost last.
-    lets: Vec<(String, Span, String)>,
+    lets: Vec<(String, Span, String, Ty)>,
     allow_old: bool,
     allow_result: bool,
     fns: Vec<SpecFnOut>,
@@ -337,7 +347,7 @@ impl<'p, 'a> Cx<'p, 'a> {
 
     fn ident(&mut self, n: &str, sp: Span) -> R<Val> {
         if self.in_fn
-            && let Some((_, d, t)) = self.lets.iter().rev().find(|(m, _, _)| m == n)
+            && let Some((_, d, t, _)) = self.lets.iter().rev().find(|(m, ..)| m == n)
         {
             // The local the compiler resolves the name to, where it has an answer.
             if let Some(names) = self.names
@@ -677,7 +687,11 @@ impl<'p, 'a> Cx<'p, 'a> {
                     k => return Err((sp, format!("operator `{}` not exported", k.to_str()))),
                 };
                 let (a, b) = (self.term(l)?, self.term(r)?);
-                Val::Term(bin(name, &a, &b))
+                let t = bin(name, &a, &b);
+                if matches!(op.kind, BitAnd | BitOr | BitXor) {
+                    return Ok(Val::Term(self.signed_bits(l, r, t, sp)?));
+                }
+                Val::Term(t)
             }
             ExprKind::Member(base, m) => {
                 let m = m.as_str();
@@ -848,9 +862,11 @@ impl<'p, 'a> Cx<'p, 'a> {
                             parse_ty_text(tytxt).ok_or((sp, format!("binder type `{tytxt}`")))?;
                         tys.push((name.clone(), lean_ty(&ty, sp)?));
                         self.bound.push(name.clone());
+                        self.bound_tys.push(ty);
                     }
                     let body = self.term(argv[0]);
                     self.bound.truncate(self.bound.len() - tys.len());
+                    self.bound_tys.truncate(self.bound_tys.len() - tys.len());
                     let mut t = body?;
                     let k = if q.forall { "all" } else { "ex" };
                     for (name, ty) in tys.iter().rev() {
@@ -918,6 +934,141 @@ impl<'p, 'a> Cx<'p, 'a> {
         })
     }
 
+    /// The term of `l op r` for a bit operator, whose 256-bit word `t` the spec language computes
+    /// (`BinOp.band` and the rest work on the operands' two's complement words): as solar-verify
+    /// reads it in a spec (`Vc::arith`). When an operand is signed (of an `intN` type, or an
+    /// untyped value whose term solar-verify writes negated, such as `-1` or `a - b`), it reads
+    /// the result's low `n` bits as a signed `n`-bit value, `n` the width that holds both typed
+    /// operands (`intN`: `N`; `uintN`: `N + 1`), else 256; otherwise the word itself. An operand
+    /// whose sign solar-verify decides by a term the export does not know is refused.
+    fn signed_bits(&mut self, l: &'a Expr<'a>, r: &'a Expr<'a>, t: String, sp: Span) -> R<String> {
+        let (Some(a), Some(b)) = (self.bit_operand(l)?, self.bit_operand(r)?) else {
+            return Err((
+                sp,
+                "bit operator on an operand whose type the export cannot tell (its sign decides how the result is read)".into(),
+            ));
+        };
+        let neg = |o: &BitOperand| match o {
+            BitOperand::Typed(ty) => matches!(ty, Ty::Int(_)),
+            BitOperand::Untyped { neg } => *neg,
+        };
+        if !neg(&a) && !neg(&b) {
+            return Ok(t);
+        }
+        let width = |o: &BitOperand| match o {
+            BitOperand::Typed(Ty::Int(n)) => Some(u32::from(*n)),
+            BitOperand::Typed(Ty::Uint(n)) => Some(u32::from(*n) + 1),
+            _ => None,
+        };
+        let n = match (width(&a), width(&b)) {
+            (Some(x), Some(y)) => x.max(y).min(256),
+            _ => 256,
+        };
+        let lit = |v: num_bigint::BigInt| format!(".lit {v}");
+        let low = if n == 256 { t } else { bin("mod", &t, &lit(crate::ty::pow2(n))) };
+        let half = lit(crate::ty::pow2(n - 1));
+        let full = lit(crate::ty::pow2(n));
+        Ok(format!(
+            ".ite {} {} {}",
+            paren(&bin("ge", &low, &half)),
+            paren(&bin("sub", &low, &full)),
+            paren(&low)
+        ))
+    }
+
+    /// What solar-verify's spec evaluation knows of an operand of a bit operator: its declared
+    /// type, or for an untyped value whether its term is written negated (see `signed_bits`).
+    /// None when the export cannot tell.
+    fn bit_operand(&mut self, e: &'a Expr<'a>) -> R<Option<BitOperand>> {
+        use BinOpKind::*;
+        let e = e.peel_parens();
+        Ok(Some(match &e.kind {
+            ExprKind::Tuple(xs) if let [SpannedOption::Some(x)] = &xs[..] => {
+                return self.bit_operand(x);
+            }
+            ExprKind::Lit(l, _) => match &l.kind {
+                LitKind::Number(_) => BitOperand::Untyped { neg: false },
+                LitKind::Bool(_) => BitOperand::Typed(Ty::Bool),
+                _ => return Ok(None),
+            },
+            ExprKind::Unary(op, x) => match op.kind {
+                UnOpKind::Not => BitOperand::Typed(Ty::Bool),
+                // `(- x)`, of `x`'s type
+                UnOpKind::Neg => match self.bit_operand(x)? {
+                    Some(BitOperand::Typed(ty)) => BitOperand::Typed(ty),
+                    Some(BitOperand::Untyped { .. }) => BitOperand::Untyped { neg: true },
+                    None => return Ok(None),
+                },
+                _ => return Ok(None),
+            },
+            ExprKind::Binary(_, op, _) => match op.kind {
+                Eq | Ne | Lt | Le | Gt | Ge | And | Or => BitOperand::Typed(Ty::Bool),
+                // `(- x y)`, and `(- x (* y q))` for `%`
+                Sub | Rem => BitOperand::Untyped { neg: true },
+                Add | Mul | Div | BitAnd | BitOr | BitXor => BitOperand::Untyped { neg: false },
+                _ => return Ok(None),
+            },
+            ExprKind::Ident(i) => {
+                let n = i.as_str();
+                if let Some(k) = self.bound.iter().rposition(|b| b == n) {
+                    return Ok(self.bound_tys.get(k).cloned().map(BitOperand::Typed));
+                }
+                if self.in_fn {
+                    if let Some((.., ty)) = self.lets.iter().rev().find(|(m, ..)| m == n) {
+                        return Ok(Some(BitOperand::Typed(ty.clone())));
+                    }
+                    return Ok(None);
+                }
+                if let Some(f) = self.f {
+                    match self.local_of(f, n, e.span)? {
+                        Some(Local::Arg(i)) => {
+                            return Ok(Some(BitOperand::Typed(f.params[i].1.clone())));
+                        }
+                        Some(Local::Ret(i)) => {
+                            return Ok(Some(BitOperand::Typed(f.rets[i].1.clone())));
+                        }
+                        None => {}
+                    }
+                    if n == "result" && f.rets.len() == 1 {
+                        return Ok(Some(BitOperand::Typed(f.rets[0].1.clone())));
+                    }
+                }
+                match self.state_var(n, e.span)? {
+                    Some(sv) => BitOperand::Typed(sv.ty.clone()),
+                    None => return Ok(None),
+                }
+            }
+            ExprKind::Call(callee, args) => {
+                let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+                match &callee.kind {
+                    ExprKind::Ident(f) if f.as_str() == "old" && argv.len() == 1 => {
+                        return self.bit_operand(argv[0]);
+                    }
+                    // A spec function's value has its return type.
+                    ExprKind::Ident(f) => {
+                        let g = self
+                            .c
+                            .funcs
+                            .iter()
+                            .find(|g| g.name == f.as_str() && g.params.len() == argv.len());
+                        match g.and_then(|g| g.rets.first()) {
+                            Some((_, ty)) if !f.as_str().starts_with("__") => {
+                                BitOperand::Typed(ty.clone())
+                            }
+                            _ => return Ok(None),
+                        }
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            ExprKind::Index(..) | ExprKind::Member(..) => match self.expr(e)? {
+                Val::Place { ty, .. } | Val::Ghost { ty, .. } => BitOperand::Typed(ty),
+                Val::Term(_) => return Ok(None),
+            },
+            _ => return Ok(None),
+        }))
+    }
+
     /// The function (its item's span) the compiler resolves the call of `n` with `arity`
     /// arguments, whose callee is `callee`, to: in a spec function's body (code) the type
     /// checker's callee, in a spec the one function of that name and arity visible where the spec
@@ -964,6 +1115,7 @@ impl<'p, 'a> Cx<'p, 'a> {
         let ret = lean_ty(ret, sp)?;
         self.visiting.push(f.name.clone());
         let saved = (std::mem::take(&mut self.bound), self.in_fn, self.allow_result);
+        let saved_tys = std::mem::take(&mut self.bound_tys);
         // The callee's body sees its own parameters only: a caller's straight-line locals
         // (`lets`) are out of scope there, whichever body path exports it, and come back when
         // it returns.
@@ -972,6 +1124,7 @@ impl<'p, 'a> Cx<'p, 'a> {
         let scope = std::mem::replace(&mut self.scope, self.p.scope_at(f.item.header.span));
         let at = std::mem::replace(&mut self.at, f.item.header.span);
         self.bound = f.params.iter().map(|p| p.0.clone()).collect();
+        self.bound_tys = f.params.iter().map(|p| p.1.clone()).collect();
         self.in_fn = true;
         self.allow_result = false;
         let b = match f.spec_body {
@@ -979,6 +1132,7 @@ impl<'p, 'a> Cx<'p, 'a> {
             None => self.straight_line(f, sp),
         };
         (self.bound, self.in_fn, self.allow_result) = saved;
+        self.bound_tys = saved_tys;
         self.lets = lets;
         self.scope = scope;
         self.at = at;
@@ -1027,20 +1181,18 @@ impl<'p, 'a> Cx<'p, 'a> {
                     let (Some(n), Some(init)) = (v.name, v.initializer.as_deref()) else {
                         return Err(refuse(st.span, "a local without an initial value"));
                     };
-                    let value = matches!(
-                        v.ty.kind,
-                        TypeKind::Elementary(
-                            ElementaryType::UInt(_)
-                                | ElementaryType::Int(_)
-                                | ElementaryType::Bool
-                                | ElementaryType::Address(_)
-                        )
-                    );
-                    if !value || v.data_location.is_some() {
+                    let ty = match &v.ty.kind {
+                        TypeKind::Elementary(ElementaryType::UInt(b)) => Some(Ty::Uint(b.bits())),
+                        TypeKind::Elementary(ElementaryType::Int(b)) => Some(Ty::Int(b.bits())),
+                        TypeKind::Elementary(ElementaryType::Bool) => Some(Ty::Bool),
+                        TypeKind::Elementary(ElementaryType::Address(_)) => Some(Ty::Addr),
+                        _ => None,
+                    };
+                    let (Some(ty), None) = (ty, v.data_location) else {
                         return Err(refuse(st.span, "a local not of a value type"));
-                    }
+                    };
                     let t = self.term(init)?;
-                    self.lets.push((n.as_str().to_string(), n.span, t));
+                    self.lets.push((n.as_str().to_string(), n.span, t, ty));
                 }
                 StmtKind::Expr(e) => {
                     let ExprKind::Assign(lhs, op, rhs) = &e.kind else {
@@ -1057,11 +1209,14 @@ impl<'p, 'a> Cx<'p, 'a> {
                     };
                     let n = x.as_str();
                     // The variable assigned: a local of the body, else a parameter.
-                    let decl = match self.lets.iter().rev().find(|(m, _, _)| m == n) {
-                        Some((_, d, _)) => *d,
+                    let (decl, ty) = match self.lets.iter().rev().find(|(m, ..)| m == n) {
+                        Some((_, d, _, ty)) => (*d, ty.clone()),
                         None => params
                             .iter()
-                            .find_map(|p| p.name.filter(|i| i.as_str() == n).map(|i| i.span))
+                            .zip(&f.params)
+                            .find_map(|(p, (_, ty))| {
+                                p.name.filter(|i| i.as_str() == n).map(|i| (i.span, ty.clone()))
+                            })
                             .ok_or(refuse(
                                 lhs.span,
                                 "an assignment to other than a local or parameter",
@@ -1095,7 +1250,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                             bin(name, &cur, &rv)
                         }
                     };
-                    self.lets.push((n.to_string(), decl, t));
+                    self.lets.push((n.to_string(), decl, t, ty));
                 }
                 _ => {
                     return Err(refuse(
@@ -1287,6 +1442,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             bytes_keys: &bytes_keys,
             f: None,
             bound: vec![],
+            bound_tys: vec![],
             in_fn: false,
             lets: vec![],
             allow_old: false,
