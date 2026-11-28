@@ -68,12 +68,17 @@ def difference(before: str, after: str) -> str:
     if before.startswith('["') and after.startswith('["'):
         try:
             a, b = json.loads(before), json.loads(after)
-            if len(a) == len(b) == 6 and a[0] in {
-                "success",
-                "revert",
-                "exception",
-                "out-of-gas",
-            }:
+            if (
+                len(a) == len(b)
+                and len(a) in {6, 7}
+                and a[0]
+                in {
+                    "success",
+                    "revert",
+                    "exception",
+                    "out-of-gas",
+                }
+            ):
                 if a[0] != b[0]:
                     return f"Execution changed from {a[0]} to {b[0]}"
                 if a[1] != b[1]:
@@ -103,6 +108,8 @@ def difference(before: str, after: str) -> str:
                     return f"Remaining gas changed from {a[2]} to {b[2]}"
                 if a[3] != b[3]:
                     return f"Gas refund changed from {a[3]} to {b[3]}"
+                if len(a) == 7 and a[6] != b[6]:
+                    return f"Amsterdam meter changed from {a[6]} to {b[6]}"
         except (ValueError, TypeError, KeyError) as _:
             pass
     if before.startswith("out-of-gas") or after.startswith("out-of-gas"):

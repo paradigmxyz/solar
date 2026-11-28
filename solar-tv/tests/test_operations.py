@@ -393,6 +393,12 @@ class OperationTests(unittest.TestCase):
             self.assertEqual(inventory["mir"][name], "partial_family")
         for name in ("keccak256", "mload", "mstore", "mstore8", "msize", "mcopy"):
             self.assertEqual(inventory["evmir"][name], "world_entry")
+        amsterdam_stack = inventory["amsterdam"]["bytecode_stack"]
+        self.assertEqual(set(amsterdam_stack), {"dupn", "swapn", "exchange"})
+        for name in amsterdam_stack:
+            row = next(op for op in catalog["evmir"] if op["name"] == name)
+            self.assertTrue(row["forks"]["amsterdam"]["available"])
+            self.assertFalse(row["forks"]["osaka"]["available"])
         self.assertNotIn("missing", inventory["mir"].values())
         active = {
             str(address)

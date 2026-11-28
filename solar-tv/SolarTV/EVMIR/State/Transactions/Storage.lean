@@ -237,6 +237,18 @@ private def createStep (cfg : Config) (opcode : Nat) (world : Journal) (frame : 
     depth := frame.environment.depth+1}
   return .child ⟨checkpoint,entered,parent,{environment := env,code := input,gas := gas.child.execution},gas,.create address⟩
 
+private def extendedStackStep (cfg : Config) (opcode : Nat) (world : Journal) (frame : Frame)
+    (meter : Meter) : Action := do
+  let info := available cfg opcode
+  if !info.available || !cfg.fork.atLeast .amsterdam then return ← fail world meter .exception
+  let some paid := meter.spendExecution info.base | return ← fail world meter .outOfGas
+  let some op := extendedStackOp opcode (frame.code[frame.pc+1]?.getD 0)
+    | return ← fail world paid .exception
+  match EVM.stepChecked (.ofEnvironment frame.environment frame.returnData) op frame.stack with
+  | .error _ => return ← fail world paid .exception
+  | .ok stack =>
+    return .next world {frame with pc := frame.pc+2, gas := paid.execution, stack} paid
+
 def instruction (cfg : Config) (world : Journal) (frame : Frame) (meter : Meter) : Action := do
   let frame := {frame with gas := meter.execution}
   let opcode := (frame.code[frame.pc]?.getD 0).toNat
@@ -245,6 +257,7 @@ def instruction (cfg : Config) (world : Journal) (frame : Frame) (meter : Meter)
   else if [0xf1,0xf2,0xf4,0xfa].contains opcode then callStep cfg opcode world frame meter
   else if opcode = 0xf0 || opcode = 0xf5 then createStep cfg opcode world frame meter
   else if opcode = 0xff then selfdestructStep cfg world frame meter
+  else if isExtendedStack opcode then extendedStackStep cfg opcode world frame meter
   else
     -- These regular opcodes retain the Osaka semantics and execution tariffs.
     let regular := if [0x47,0x5c,0x5d,0xa0,0xa1,0xa2,0xa3,0xa4].contains opcode then

@@ -120,6 +120,18 @@ execution gas returned to the caller. Decoded EIP-1559 call fixtures cover
 admission, fees and settlement. Sequences of those calls check split block
 limits, header gas and cumulative receipts.
 
+Amsterdam bytecode execution supports EIP-8024 `DUPN`, `SWAPN` and
+`EXCHANGE`. The decoder checks the encoded depth, stack bounds, execution
+gas and the next PC. A reserved immediate faults if executed. The jump
+table keeps its existing rules, including a valid `JUMPDEST` after one of
+these opcodes with a reserved immediate. [EIP-8024](https://eips.ethereum.org/EIPS/eip-8024)
+
+Explicit-world Amsterdam checks run both assembled EVM IR entries with
+split gas. A MIR entry with an explicit reservoir compiles through its
+backend and checks both emitted images under the same policy. The reports
+identify the compiler lowering assumption, budgets, and image fingerprints.
+Direct typed MIR continues to leave abstract instructions unpriced.
+
 [MIR/State/](SolarTV/MIR/State/) executes typed SSA directly, with scalar memory
 pointers, persistent/transient cells, context, logs, terminal outcomes and cyclic
 CFGs. Phi inputs are read simultaneously. It shares byte memory, accounts and

@@ -2216,13 +2216,41 @@ The full Lean library built successfully. The serial transaction suite
 passed 36 tests and 43 subtests. The split, revert, halt and child-resume
 theorems report only `propext` and `Quot.sound`.
 
-These certificates use concrete caller and block fixtures. The EIP-1559
+These transaction certificates use concrete caller and block fixtures. The EIP-1559
 checker uses up to 512 steps per transaction, gas limits below 2^32 and up
 to 16 messages per block fixture. The outer signer, opcode schema, and the
-host fixture renderer are inputs. General pass validation with two gas
-resources, other transaction envelopes, extended stack opcodes in the
-byte interpreter, consensus header validation, and state and receipt
-roots are separate obligations.
+host fixture renderer are inputs. Other transaction envelopes, consensus
+header validation, and state and receipt roots are separate obligations.
+
+### Amsterdam split-gas pair validation
+
+The explicit-world checker assembles both EVM IR inputs and executes both
+images through the Amsterdam evaluator. The world supplies initial
+execution gas, reservoir, accounts, calldata and block context. For a MIR
+entry the presence of `reservoir` selects compiled entry execution. Its
+certificate applies to the emitted images under the compiler lowering
+assumption. Direct typed MIR execution without a reservoir remains unpriced.
+
+Lean checks persistent effects, completion, and output under the chosen
+policy. Exact mode also checks the refund and all four meter fields.
+Refinement protects funded behavior and refunds, both remaining pools, and
+their net state charge and spill. Failed model computations cannot prove
+either mode. Each tested image is replayed in the pinned Rust evaluator
+with the same split budgets, and its full observation is checked.
+
+The EIP-8024 decoder handles the immediate and stack bounds for `DUPN`,
+`SWAPN` and `EXCHANGE`. It charges execution gas before the stack action
+and advances PC by two on success. Reserved encodings fault on execution.
+The existing jump table preserves targets following a reserved encoding.
+Pinned replay checks the successful actions, one-gas-short cases, invalid
+immediates, underflow, and jump destinations in and outside PUSH payloads.
+[EIP-8024](https://eips.ethereum.org/EIPS/eip-8024)
+
+The full 260-job Lean build completed. The serial transaction, world and
+environment suite passed 79 tests. The separate inventory and symbolic
+storage checks passed. Logs are in `target/tv-m4-split-build.log`,
+`target/tv-m4-split-tests.log`, `target/tv-m4-operation-inventory.log`
+and `target/tv-m4-split-symbolic.log`.
 
 ### Full corpus after MIR and backend coverage
 

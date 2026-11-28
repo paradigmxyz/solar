@@ -60,11 +60,7 @@ instance (a b : Config) (policy : Policy) (before after : Run) :
 private def wordJson (value : Word) : Lean.Json := .str (toString value.toNat)
 private def byteJson (value : Byte) : Lean.Json := Lean.toJson value.toNat
 
-def describe (cfg : Config) (policy : Policy) (result : Run) : String :=
-  match result with
-  | .error reason => "unsupported: " ++ reason
-  | .ok result =>
-    let result := observe cfg policy result
+def Observation.jsonFields (result : Observation) : Array Lean.Json :=
     let accounts := result.accounts.map fun a => Lean.Json.arr #[
       .str (toString a.address.toNat), .str (toString a.nonce), wordJson a.balance,
       .arr (a.code.map byteJson).toArray,
@@ -75,7 +71,12 @@ def describe (cfg : Config) (policy : Policy) (result : Run) : String :=
     let stop := match result.stop with
       | .success => "success" | .reverted => "revert"
       | .exception => "exception" | .outOfGas => "out-of-gas"
-    (Lean.Json.arr #[.str stop, .arr (result.data.map byteJson).toArray,
-      Lean.toJson result.gas, Lean.toJson result.refund, .arr accounts.toArray, .arr logs.toArray]).compress
+    #[.str stop, .arr (result.data.map byteJson).toArray,
+      Lean.toJson result.gas, Lean.toJson result.refund, .arr accounts.toArray, .arr logs.toArray]
+
+def describe (cfg : Config) (policy : Policy) (result : Run) : String :=
+  match result with
+  | .error reason => "unsupported: " ++ reason
+  | .ok result => (Lean.Json.arr (observe cfg policy result).jsonFields).compress
 
 end SolarTV.EVM.State

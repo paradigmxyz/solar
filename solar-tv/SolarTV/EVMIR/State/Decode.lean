@@ -22,6 +22,28 @@ def pureOp : Nat → Option EVM.Op
 def pushWidth (opcode : Nat) : Nat :=
   if 0x60 ≤ opcode ∧ opcode ≤ 0x7f then opcode - 0x5f else 0
 
+def isExtendedStack (opcode : Nat) : Bool :=
+  0xe6 ≤ opcode && opcode ≤ 0xe8
+
+/-- EIP-8024 stack depths are one-based for DUPN and denote the distance below
+the top for SWAPN. EXCHANGE uses two distances below the top. -/
+def extendedStackOp (opcode : Nat) (immediate : Byte) : Option EVM.Op :=
+  let byte := immediate.toNat
+  if opcode = 0xe8 then
+    if 81 < byte && byte < 128 then none else
+      let k := (immediate ^^^ 143).toNat
+      let q := k / 16
+      let r := k % 16
+      let (first, second) := if q < r then (q + 1, r + 1) else (r + 1, 29 - q)
+      some (.exchange (Fin.ofNat 32 first) (Fin.ofNat 32 second))
+  else if 90 < byte && byte < 128 then none else
+    let index := Fin.ofNat 256 ((immediate + 145).toNat - 1)
+    if opcode = 0xe6 then some (.dup index)
+    else if opcode = 0xe7 then some (.swap index)
+    else none
+
+-- EIP-8024 leaves the jump table unchanged. Its allowed immediates cannot
+-- be JUMPDEST or PUSH1 through PUSH32.
 def scanJumps : Nat → Nat → List Byte → List Nat
   | fuel+1, pc, byte :: rest =>
     let byte := byte.toNat

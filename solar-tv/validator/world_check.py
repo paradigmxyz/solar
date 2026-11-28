@@ -42,6 +42,12 @@ MIR_UNFOLD = (
     "Execution.ordered, Execution.orderedInsert, Except.bind, Except.map, Except.pure, "
     "Bind.bind, Pure.pure, Functor.map, List.mapM.loop, List.mapM, List.foldl, List.getElem?_cons, List.find?_cons"
 )
+AMSTERDAM_UNFOLD = (
+    UNFOLD + ", EVM.State.Amsterdam.equivalent, EVM.State.Amsterdam.execute, "
+    "EVM.State.Amsterdam.run, EVM.State.Amsterdam.instruction, EVM.State.Amsterdam.exitKind, "
+    "EVM.State.Amsterdam.finalize, EVM.State.isExtendedStack, "
+    "EVM.Transaction.Reservoir.FrameMeter.settle"
+)
 
 
 def check(
@@ -72,6 +78,7 @@ def check(
         raise Unsupported(build.stderr or build.stdout)
     policy = "effects" if a.gas is None else a.gas
     direct_mir = a.world.get("direct_mir", False)
+    split_gas = "amsterdam_reservoir" in a.world
     declarations = (
         PRELUDE
         + "set_option maxRecDepth 16384\nset_option maxHeartbeats 2000000\n"
@@ -92,19 +99,21 @@ def check(
                 f"MIR.State.equivalent (MIR.State.withinReplayMemory ({left})) "
                 f"(MIR.State.withinReplayMemory ({right}))"
             )
+        if split_gas:
+            return f"EVM.State.Amsterdam.equivalent tvWorldConfig .{policy} ({left}) ({right})"
         return f"EVM.State.equivalent tvWorldConfig tvWorldConfig .{policy} ({left}) ({right})"
 
     def describe(term):
-        return (
-            f"MIR.State.describe (MIR.State.withinReplayMemory ({term}))"
-            if direct_mir
-            else f"EVM.State.describe tvWorldConfig .{policy} ({term})"
-        )
+        if direct_mir:
+            return f"MIR.State.describe (MIR.State.withinReplayMemory ({term}))"
+        if split_gas:
+            return f"EVM.State.Amsterdam.describe tvWorldConfig ({term})"
+        return f"EVM.State.describe tvWorldConfig .{policy} ({term})"
 
     statement = f"theorem pair_correct {binders} : {relation('before ' + arguments, 'after ' + arguments)} := by\n"
     # Closed executions use kernel evaluation directly. Trying definitional
     # equality first duplicates hash evaluation and is much slower for creation.
-    unfold = MIR_UNFOLD if direct_mir else UNFOLD
+    unfold = MIR_UNFOLD if direct_mir else AMSTERDAM_UNFOLD if split_gas else UNFOLD
     if not a.inputs:
         proof = "  decide +kernel\n"
     elif direct_mir and len(a.inputs) <= 4 and all(width == 1 for width in widths):
@@ -251,13 +260,28 @@ def check(
                 raise Inconclusive(
                     "invalid Lean world observations\n" + observations.stdout
                 ) from None
-            independent = native.replay(
-                a, b, values, executable=replay_executable, timeout=timeout
-            )
             try:
-                native_outputs = [
-                    json.loads(line) for line in independent["observations"]
-                ]
+                if split_gas:
+                    from .amsterdam_storage import replay_frame
+
+                    native_outputs = [
+                        replay_frame(
+                            program,
+                            program.world["image"],
+                            program.world["amsterdam_reservoir"],
+                            values,
+                            replay_executable,
+                            timeout,
+                        )
+                        for program in (a, b)
+                    ]
+                else:
+                    independent = native.replay(
+                        a, b, values, executable=replay_executable, timeout=timeout
+                    )
+                    native_outputs = [
+                        json.loads(line) for line in independent["observations"]
+                    ]
             except ValueError:
                 raise Inconclusive("invalid native world observations") from None
             if outputs != native_outputs:

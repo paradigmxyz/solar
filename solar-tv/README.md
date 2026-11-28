@@ -1128,10 +1128,21 @@ for a positive kernel proof. This does not prove backend lowering correct. The
 root's code bytes are not themselves an output; CODECOPY, self-calls and code introspection still execute
 against the actual before/after image. Child deployed code remains observable.
 
-EVM world mode supports Istanbul through Osaka. Its single-budget Amsterdam
-path admits the environment, scalar and memory fragment, including SLOTNUM.
-Use the transaction checker for Amsterdam account, state and nested execution
-with separate execution and reservoir balances.
+EVM world mode supports Istanbul through Amsterdam. For Amsterdam, `gas`
+supplies the frame's execution gas and `reservoir` supplies its state gas
+pool. The reservoir defaults to zero for EVM IR. Both pools together have
+a limit of 30 million gas. Execution, including `GAS`, uses only the
+execution pool for ordinary instruction debits. State charges can spill
+from the reservoir into execution gas.
+
+Set `reservoir` explicitly to check a compiled MIR entry with this meter.
+The checker runs the emitted before and after images and records the
+compiler backend lowering assumption. Direct MIR checks continue to use
+unpriced typed SSA if the fixture omits `reservoir`. Amsterdam
+`--gas=exact` compares the complete settled meter and refund.
+`--gas=refine` preserves funded effects and refunds and requires both
+remaining pools to be at least as large, with no larger net state gas or
+spill. Pinned Rust independently executes each emitted image.
 History is bounded to 256 entries and blob hashes to 64. Limits are 32 initial
 accounts, 64 storage cells per account,
 4 MiB private memory per frame and 512 evaluator steps/depth by default

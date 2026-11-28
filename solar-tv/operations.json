@@ -273,6 +273,11 @@
     "invalid": "checked_fragment",
     "selfdestruct": "world_entry"
   },
+  "amsterdam": {
+    "bytecode_stack": ["dupn", "swapn", "exchange"],
+    "paired_world_layers": ["evmir", "compiled_mir"],
+    "decoded_envelopes": ["dynamic_fee_call"]
+  },
   "precompiles": {
     "1": "ecrecover",
     "2": "sha256",

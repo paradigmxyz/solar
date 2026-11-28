@@ -109,6 +109,20 @@ def record(
                 assumptions.append(
                     "conditional unpriced path correspondence for shared calldata and live state following the checked guards; the encoded return address is consumed only by its physical return"
                 )
+        elif "amsterdam_reservoir" in fixture:
+            assumptions.extend(
+                [
+                    "compiled full entry; trusted compiler backend lowering",
+                    "only listed symbolic storage cells and entry stack words are quantified",
+                    f"execution budget {fixture['gas']} and state reservoir {fixture['amsterdam_reservoir']}; zero root value and fresh private memory",
+                    "both pools and the signed state ledger are settled at bytecode frame boundaries",
+                    "persistent effects only"
+                    if policy is None
+                    else "exact effects, refund and settled meter"
+                    if policy == "exact"
+                    else "same effects and refund, no smaller pools or higher state charge or spill, unless the original exhausts gas",
+                ]
+            )
         elif fixture.get("direct_mir"):
             assumptions.extend(
                 [
@@ -1708,6 +1722,7 @@ def record(
                         if key
                         not in {
                             "configuration",
+                            "image",
                             "image_sha256",
                             "compiler",
                             "path",

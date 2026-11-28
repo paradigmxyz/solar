@@ -110,7 +110,7 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         if status in {0, 1}:
             self.assertIn("world", record)
-            if layer == "mir":
+            if layer == "mir" and "reservoir" not in (fixture or {}):
                 self.assertIn(
                     "direct typed MIR SSA execution; no backend lowering or implicit frame/FMP setup",
                     record["assumptions"],
@@ -233,16 +233,76 @@ class WorldTests(unittest.TestCase):
             status=1,
         )
 
-    def test_unsupported_state_cannot_prove_identity(self):
-        # Amsterdam's state-gas rules must not be treated as ordinary execution.
-        result, record = self.pair(
-            "push 0\npush 0\nsstore\nstop",
-            "push 0\npush 0\nsstore\nstop",
+    def test_amsterdam_entry_uses_both_gas_pools(self):
+        store = "push 7\npush 0\nsstore\nstop"
+        unchanged, record = self.pair(
+            store,
+            store,
             version="amsterdam",
-            status=2,
+            fixture={"gas": 12105, "reservoir": 97920},
+            mode="exact",
         )
-        self.assertIn("Amsterdam state/account/call gas is not modeled", result.stderr)
-        self.assertEqual(record["status"], "unsupported")
+        self.assertIn("verified", unchanged.stdout)
+        self.assertEqual(record["world"]["native_samples"], 1)
+        _, record = self.pair(
+            store,
+            "stop",
+            version="amsterdam",
+            fixture={"gas": 12105, "reservoir": 97920},
+            mode="exact",
+            status=1,
+        )
+        old, new = record["witness"]["observations"]
+        self.assertEqual(old[6], [0, 0, 97920, 0])
+        self.assertEqual(new[6], [12105, 97920, 0, 0])
+
+    def test_amsterdam_refinement_preserves_funded_execution(self):
+        store = "push 7\npush 0\nsstore\nstop"
+        more_expensive = "push 0\npop\n" + store
+        self.pair(
+            more_expensive,
+            store,
+            version="amsterdam",
+            fixture={"gas": 12109, "reservoir": 97920},
+            mode="refine",
+        )
+        _, record = self.pair(
+            store,
+            more_expensive,
+            version="amsterdam",
+            fixture={"gas": 12105, "reservoir": 97920},
+            mode="refine",
+            status=1,
+        )
+        old, new = record["witness"]["observations"]
+        self.assertEqual((old[0], new[0]), ("success", "out-of-gas"))
+
+    def test_amsterdam_mir_compiles_both_entries_with_split_gas(self):
+        arguments = {
+            "layer": "mir",
+            "version": "amsterdam",
+            "fixture": {"gas": 30_000, "reservoir": 97_920},
+            "mode": "exact",
+        }
+        before = "sstore 0, 7\nstop"
+        self.pair(before, before, **arguments)
+        _, record = self.pair(before, "sstore 0, 8\nstop", status=1, **arguments)
+        old, new = record["witness"]["observations"]
+        self.assertEqual(old[6][1:], [0, 97_920, 0])
+        self.assertEqual(old[6], new[6])
+        self.assertNotEqual(old[4], new[4])
+
+    def test_amsterdam_effects_quantify_symbolic_storage(self):
+        self.pair(
+            "stop",
+            "push 0\npop\nstop",
+            version="amsterdam",
+            fixture={
+                "gas": 50,
+                "reservoir": 100,
+                "accounts": [{"address": ADDRESS, "storage": {"0": "$seed"}}],
+            },
+        )
 
     def test_create_deploys_and_calls_the_new_contract(self):
         init = deploy(bytecode("push 7\npush 0\nsstore\nstop"))

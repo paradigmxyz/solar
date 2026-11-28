@@ -3,6 +3,7 @@
 import hashlib
 import json
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from . import audit, entry_proof, native, world
@@ -62,6 +63,29 @@ theorem matches_replay :
 """
 
 
+def replay_frame(program, image, reservoir, values, executable, timeout):
+    # Raw replay receives the particular runtime for this side of the pair.
+    runtime = replace(
+        program,
+        interface=("world-entry", "evmir"),
+        world=world.with_runtime({**program.world, "gas_policy": "exact"}, image),
+        gas="exact",
+    )
+    data = native.replay(
+        runtime,
+        runtime,
+        values,
+        executable=executable,
+        timeout=timeout,
+        raw_runtime=True,
+        amsterdam_reservoir=reservoir,
+    )
+    before, after = map(json.loads, data["observations"])
+    if before != after or len(before) != 7 or len(before[6]) != 4:
+        raise Unsupported("incomplete Amsterdam meter replay")
+    return before
+
+
 def check(request, solar, timeout):
     from .check import build_model
 
@@ -84,21 +108,10 @@ def check(request, solar, timeout):
             [],
             "",
             "",
-            world=world.with_runtime(fixture, image),
+            world=fixture,
             evm_version="amsterdam",
         )
-        data = native.replay(
-            program,
-            program,
-            [],
-            executable=replay,
-            timeout=timeout,
-            raw_runtime=True,
-            amsterdam_reservoir=reservoir,
-        )
-        before, after = map(json.loads, data["observations"])
-        if before != after or len(before) != 7 or len(before[6]) != 4:
-            raise Unsupported("incomplete Amsterdam meter replay")
+        before = replay_frame(program, image, reservoir, [], replay, timeout)
         configuration = world.configuration(
             solar, "amsterdam", fixture, timeout, replay
         )

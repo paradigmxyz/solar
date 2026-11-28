@@ -473,6 +473,38 @@ class TransactionTests(unittest.TestCase):
             }
         )
 
+    def test_amsterdam_extended_stack_operations_use_execution_gas(self):
+        publish = bytes.fromhex("5f5260205ff3")
+        for opcode, immediate, depth, trailing in (
+            (0xE6, 0x80, 17, b""),
+            (0xE7, 0x80, 18, b""),
+            (0xE8, 0x8E, 3, b"\x50"),
+        ):
+            with self.subTest(opcode=opcode):
+                stack = b"".join(push(value) for value in range(1, depth + 1))
+                code = stack + bytes([opcode, immediate]) + trailing + publish
+                threshold = depth * 3 + 3 + 2 * len(trailing) + 13
+                result = self.check_amsterdam_frame(code, gas=threshold, reservoir=91)
+                self.assertEqual(result[:4], ["success", [0] * 31 + [1], 0, 0])
+                self.assertEqual(result[-1], [0, 91, 0, 0])
+                short = self.check_amsterdam_frame(
+                    stack + bytes([opcode, immediate]),
+                    gas=depth * 3 + 2,
+                    reservoir=91,
+                )
+                self.assertEqual(short[:4], ["out-of-gas", [], 0, 0])
+                self.assertEqual(short[-1], [0, 91, 0, 0])
+
+    def test_amsterdam_extended_stack_failures_and_jump_boundaries(self):
+        for code in ("e65b", "e780", "5fe88e", "600556e6605b00"):
+            with self.subTest(code=code):
+                result = self.check_amsterdam_frame(bytes.fromhex(code), gas=100)
+                self.assertEqual(result[:4], ["exception", [], 0, 0])
+        actual_destination = self.check_amsterdam_frame(
+            bytes.fromhex("600456e65b00"), gas=12
+        )
+        self.assertEqual(actual_destination[:4], ["success", [], 0, 0])
+
     def test_amsterdam_account_access_tariffs_and_copy(self):
         address = 65537
         # BALANCE, EXTCODESIZE and EXTCODEHASH read the authority's own bytes.
