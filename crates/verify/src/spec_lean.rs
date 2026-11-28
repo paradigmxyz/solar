@@ -21,8 +21,10 @@
 //! solar-verify's `uintN` model of `bytesN` does not show), arrays of structs, `@custom:check`
 //! (enforced only by `--instrument`, which changes the bytecode), spec functions whose body is
 //! neither a single return nor straight-line code (see `Cx::straight_line`), and ensures that read
-//! a parameter the body assigns (the spec would read the final local value, which no observable
-//! shows).
+//! a reference parameter the body writes (a memory struct or array, whose final contents no
+//! observable shows). An ensures that reads a value parameter the body reassigns reads the
+//! argument as the caller passed it, as solar-verify's postconditions do (`Vc::spec_exit_env`):
+//! it is exported as `.arg`.
 //!
 //! Loop invariants, ghost updates, asserts, assumes and lemma uses are statement-level proof
 //! steps: they are not part of a function's external spec and are not exported; the trusted ones
@@ -1553,13 +1555,23 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                     rets.push(abi_ty(program, v, v.span)?);
                 }
             }
-            for (pn, _) in &f.params {
-                if assigns(f, pn, program.names.as_ref())
+            // solar-verify's postconditions read a value parameter as the caller passed it, so an
+            // ensures reads the argument (`.arg`) even where the body reassigns the parameter. A
+            // reference parameter the body may write (as `Vc::writes_back` says) holds its final
+            // contents there, which no observable shows.
+            for (v, (pn, ty)) in f.item.header.parameters.vars.iter().zip(&f.params) {
+                let reference = v.data_location == Some(ast::DataLocation::Storage)
+                    || v.data_location == Some(ast::DataLocation::Memory)
+                        && matches!(ty, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque);
+                if reference
+                    && assigns(f, pn, program.names.as_ref())
                     && f.ensures.iter().any(|s| mentions(s, pn))
                 {
                     return Err((
                         sp,
-                        format!("an ensures reads parameter `{pn}`, which the body assigns"),
+                        format!(
+                            "an ensures reads reference parameter `{pn}`, which the body writes"
+                        ),
                     ));
                 }
             }
