@@ -153,4 +153,20 @@ contract G {
         /// @custom:ghost total = dbl(a)
         other = 9;
     }
+
+    // An interface call, though an unrelated library has a function of the name.
+    /// @custom:ensures stored == old(stored)
+    function iface_call(ITouch t) external {
+        t.touch();
+        /// @custom:ghost total = 1
+        other = 10;
+    }
+}
+
+interface ITouch {
+    function touch() external;
+}
+
+library Unattached {
+    function touch(uint256) internal pure {}
 }
