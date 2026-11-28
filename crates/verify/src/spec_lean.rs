@@ -960,6 +960,10 @@ impl<'p, 'a> Cx<'p, 'a> {
         let ret = lean_ty(ret, sp)?;
         self.visiting.push(f.name.clone());
         let saved = (std::mem::take(&mut self.bound), self.in_fn, self.allow_result);
+        // The callee's body sees its own parameters only: a caller's straight-line locals
+        // (`lets`) are out of scope there, whichever body path exports it, and come back when
+        // it returns.
+        let lets = std::mem::take(&mut self.lets);
         // The body is written where the spec function is declared.
         let scope = std::mem::replace(&mut self.scope, self.p.scope_at(f.item.header.span));
         let at = std::mem::replace(&mut self.at, f.item.header.span);
@@ -971,6 +975,7 @@ impl<'p, 'a> Cx<'p, 'a> {
             None => self.straight_line(f, sp),
         };
         (self.bound, self.in_fn, self.allow_result) = saved;
+        self.lets = lets;
         self.scope = scope;
         self.at = at;
         self.visiting.pop();
