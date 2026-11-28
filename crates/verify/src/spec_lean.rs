@@ -960,6 +960,18 @@ impl<'p, 'a> Cx<'p, 'a> {
                         ));
                     }
                 }
+                // solar-verify resolves a name to a quantifier binder in scope before anything
+                // else, also inside a spec function's body it unfolds there; the export reads the
+                // function's own declarations. Where a binder in scope shares a name the body (or a
+                // spec function it calls) reads, the two disagree: refused.
+                if let Some((b, g)) = self.binder_clash(f) {
+                    return Err((
+                        sp,
+                        format!(
+                            "spec function `{g}` reads `{b}`, which a quantifier binder in scope also names (solar-verify would read the binder there)"
+                        ),
+                    ));
+                }
                 let mut ts = vec![];
                 for a in &argv {
                     ts.push(paren(&self.term(a)?));
@@ -1104,6 +1116,60 @@ impl<'p, 'a> Cx<'p, 'a> {
             },
             _ => return Ok(None),
         }))
+    }
+
+    /// A name a quantifier binder in scope shares with one that the body of spec function `f`, or
+    /// of a spec function it calls, reads, with the function that reads it.
+    fn binder_clash(&self, f: &'p Func<'a>) -> Option<(String, String)> {
+        if self.quants.is_empty() {
+            return None;
+        }
+        let mut todo = vec![f];
+        let mut seen: Vec<&str> = vec![];
+        while let Some(g) = todo.pop() {
+            if seen.contains(&g.name.as_str()) {
+                continue;
+            }
+            seen.push(&g.name);
+            let mut names: Vec<(String, usize)> = vec![];
+            let mut exprs: Vec<&'a Expr<'a>> = vec![];
+            for st in g.item.body.iter().flat_map(|b| b.stmts.iter()) {
+                walk::all_stmts(st, &mut |x| {
+                    if let StmtKind::DeclSingle(v) = &x.kind
+                        && let Some(n) = v.name
+                    {
+                        names.push((n.as_str().to_string(), 0));
+                    }
+                    walk::stmt_exprs(x, &mut |e| exprs.push(e));
+                });
+            }
+            for e in exprs {
+                walk::sub_exprs(e, &mut |x| match &x.kind {
+                    ExprKind::Ident(i) => names.push((i.as_str().to_string(), 0)),
+                    ExprKind::Call(c, args) => {
+                        if let ExprKind::Ident(i) = &c.peel_parens().kind {
+                            names.push((i.as_str().to_string(), args.len() + 1));
+                        }
+                    }
+                    _ => {}
+                });
+            }
+            for (n, _) in &g.params {
+                names.push((n.clone(), 0));
+            }
+            for (n, k) in &names {
+                if *k == 0 && self.quants.iter().any(|(b, _)| b == n) {
+                    return Some((n.clone(), g.name.clone()));
+                }
+                if *k > 0
+                    && let Some(h) =
+                        self.c.funcs.iter().find(|h| h.name == *n && h.params.len() == k - 1)
+                {
+                    todo.push(h);
+                }
+            }
+        }
+        None
     }
 
     /// The function (its item's span) the compiler resolves the call of `n` with `arity`
