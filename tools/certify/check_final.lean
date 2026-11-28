@@ -10,6 +10,9 @@ proof module reaches it. It fails (exit 1) unless:
   imports do not reach the proof module (nor NAME.Final);
 * the axioms final depends on are among propext, Classical.choice and Quot.sound, and not none of
   them, and the statement is not True (its value is printed as a STATEMENT line);
+* every declaration of every module under NAME's root in final's closure (the run's generated
+  modules: statement, proofs, stages, joins, obligations), used by final or not, depends only on
+  those three axioms (a MODULE-AXIOMS line), so no unused lemma rests on sorryAx or a declared axiom;
 * given HEX, the runtime bytecode this run's solar emitted (lowercase hex), the fresh-byte gate:
   Certified.NAME.Final.runtimeBytes is a definition of module NAME.Statement whose value is a list
   literal of exactly HEX's bytes, the statement is a conjunction whose first conjunct is an equality
@@ -18,6 +21,10 @@ proof module reaches it. It fails (exit 1) unless:
   module's own, built from `runtimeBytes` or read back by the first conjunct, and every certified
   shape the claim applies (Shapes.Certified, Functional, Compiled, OpenFunctional, Generic.Expected)
   takes `code` (Expected: `runtimeBytes`) as its bytecode, so the claim is about those bytes.
+  lake env lean --run tools/certify/check_final.lean --axioms ROOT MODULE...
+runs only that module-wide guard, on every declaration of every module under ROOT that the named
+(built) modules, each under ROOT, reach; the driver runs it after each build of generated modules,
+including those the final does not import.
 It prints "MODULE M PATH replay|trusted IMPORTS" for every module of final's closure, marking for
 replay each outside the toolchain and the upstream git-pinned lake packages (Mathlib and its
 dependencies); the driver replays
@@ -33,6 +40,67 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 def fail (msg : String) : IO UInt32 := do
   IO.eprintln s!"check_final: {msg}"
   return 1
+
+/-- The axioms constant `c` depends on, transitively, computed from the declarations' own types and
+values in ENV (not from the axiom tables an olean records), memoized across constants. A constant
+being visited reads as having none, which only cuts the cycles between an inductive type and its
+constructors. -/
+partial def axiomsOf (env : Environment) (c : Name) : StateM (NameMap NameSet) NameSet := do
+  if let some s := (← get).find? c then return s
+  modify (·.insert c {})
+  let (own, deps) : NameSet × Array Name := match env.find? c with
+    | some (.axiomInfo v) => (NameSet.empty.insert c, v.type.getUsedConstants)
+    | some (.defnInfo v) => ({}, v.type.getUsedConstants ++ v.value.getUsedConstants)
+    | some (.thmInfo v) => ({}, v.type.getUsedConstants ++ v.value.getUsedConstants)
+    | some (.opaqueInfo v) => ({}, v.type.getUsedConstants ++ v.value.getUsedConstants)
+    | some (.ctorInfo v) => ({}, v.type.getUsedConstants)
+    | some (.recInfo v) => ({}, v.type.getUsedConstants)
+    | some (.inductInfo v) => ({}, v.type.getUsedConstants ++ v.ctors.toArray)
+    | some (.quotInfo _) | none => ({}, #[])
+  let mut acc := own
+  for d in deps do
+    for a in (← axiomsOf env d) do
+      acc := acc.insert a
+  modify (·.insert c acc)
+  return acc
+
+/-- The module-wide axiom guard: every declaration of every module of ENV that SEL selects (its
+own constants, auxiliary ones included, used or not) depends only on propext, Classical.choice and
+Quot.sound. Returns the numbers of modules and declarations checked and the offenders, each as
+(declaration, module, its axioms outside those three). A `sorry` anywhere in a selected module
+(an unused lemma included) is an offender through `sorryAx`, and so is an `axiom` it declares. -/
+def moduleAxioms (env : Environment) (sel : Name → Bool) :
+    Nat × Nat × Array (Name × Name × List Name) := Id.run do
+  let mut cache : NameMap NameSet := {}
+  let mut mods := 0
+  let mut decls := 0
+  let mut bad := #[]
+  for m in env.header.moduleNames, d in env.header.moduleData do
+    unless sel m do continue
+    mods := mods + 1
+    for ci in d.constants do
+      decls := decls + 1
+      let (axs, cache') := (axiomsOf env ci.name).run cache
+      cache := cache'
+      let extra := axs.toList.filter (fun a => !allowedAxioms.contains a)
+      unless extra.isEmpty do
+        bad := bad.push (ci.name, m, extra)
+  return (mods, decls, bad)
+
+/-- Runs the module-wide guard on the modules SEL selects; prints its line and returns whether it
+passed. -/
+def guardModules (env : Environment) (sel : Name → Bool) (what : String) : IO Bool := do
+  let (mods, decls, bad) := moduleAxioms env sel
+  if mods == 0 then
+    IO.eprintln s!"check_final: module axioms: no module of {what} in the environment"
+    return false
+  unless bad.isEmpty do
+    for (c, m, axs) in bad.toList.take 20 do
+      IO.eprintln s!"check_final: module axioms: {c} (module {m}) depends on {axs}"
+    IO.eprintln s!"check_final: module axioms: {bad.size} declaration(s) of {what} depend on axioms beyond propext, Classical.choice and Quot.sound"
+    return false
+  IO.println s!"MODULE-AXIOMS {decls} declarations in {mods} modules of {what}: within propext, Classical.choice and Quot.sound"
+  return true
 
 /-- The closure of a module, one line per module, imports first:
 "MODULE NAME PATH replay|trusted IMPORTS...". Trusted without replay: the toolchain's own library and
@@ -187,10 +255,17 @@ def main (args : List String) : IO UInt32 := do
   if let ["--closure", m] := args then
     printClosure (← importModules #[{ module := m.toName }] {} (loadExts := false))
     return 0
+  if let "--axioms" :: root :: mods@(_ :: _) := args then
+    let root := root.toName
+    let names := mods.map String.toName
+    if let some m := names.find? (·.getRoot != root) then
+      return ← fail s!"--axioms: {m} is not a module under {root}"
+    let env ← importModules (names.map ({ module := · })).toArray {} (loadExts := false)
+    return if ← guardModules env (·.getRoot == root) s!"{root}" then 0 else 1
   let (name, proofMod, hex?) ← match args with
     | [n, p] => pure (n, p, none)
     | [n, p, h] => pure (n, p, some h)
-    | _ => return ← fail "usage: check_final NAME PROOF_MODULE [HEX] | check_final --closure MODULE"
+    | _ => return ← fail "usage: check_final NAME PROOF_MODULE [HEX] | check_final --closure MODULE | check_final --axioms ROOT MODULE..."
   let stmtMod := (name ++ ".Statement").toName
   let finalMod := (name ++ ".Final").toName
   let proofMod := proofMod.toName
@@ -234,6 +309,13 @@ def main (args : List String) : IO UInt32 := do
     return ← fail s!"{stmt} is True"
   if axs.isEmpty then
     return ← fail s!"{finalThm} depends on no axiom at all: a published statement's proof uses propext, Classical.choice or Quot.sound"
+  -- Every declaration of every module this run generated that the final reaches (the modules
+  -- under NAME's root: the statement, the proofs, the stages, the joins and their obligations),
+  -- not only the final's own closure: a declaration nothing uses still may not rest on sorryAx or
+  -- an axiom the module declares.
+  let root := finalMod.getRoot
+  unless ← guardModules env (·.getRoot == root) s!"{root}" do
+    return ← fail s!"a module under {root} has a declaration that depends on axioms beyond propext, Classical.choice and Quot.sound"
   if let some hex := hex? then
     if let some why := freshByteGate senv ns stmtMod sval hex then
       return ← fail s!"fresh-byte gate: {why}"

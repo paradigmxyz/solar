@@ -71,6 +71,7 @@ import asm_cert
 import export_ns
 import keccak
 import lakefile_inputs
+import module_axioms
 
 SOLC_VERSION = "0.8.35"
 ENVIRONMENT = "one frame, caller 0x2000, contract at 0x1000, the block and transaction of Target.message (fixed, not quantified)"
@@ -2712,6 +2713,10 @@ def run_lifecycle_probe(
         cwd=pl,
         env=env,
     )
+    if rc == 0:
+        why = module_axioms.guard(run, LAKE, pl, env, name, [f"{name}.Source"])
+        if why is not None:
+            rc, err = 1, err + "\nerror: " + why
     if rc != 0:
         ln, _ = keep_log(f"{name}.LifeProbe", out + err)
         raise Failed(
@@ -4213,7 +4218,13 @@ def lifecycle_build(lean_dir, name, source_text, mod, text, cache):
     rc, out, err = run([*LAKE, "build", f"{name}.{mod}"], cwd=lean_dir, env=env)
     if rc != 0:
         keep_log(f"{name}.{mod}", out + err)
-    return rc == 0, out + err
+        return False, out + err
+    # Every declaration of the module and the run's modules it reaches, used or not.
+    why = module_axioms.guard(run, LAKE, lean_dir, env, name, [f"{name}.{mod}"])
+    if why is not None:
+        keep_log(f"{name}.{mod}.axioms", why)
+        return False, out + err + "\n" + why
+    return True, out + err
 
 
 # The lean memory cap (MB) of the generated certification library's builds: its Source, the
