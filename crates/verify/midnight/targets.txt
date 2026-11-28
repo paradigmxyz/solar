@@ -11,3 +11,5 @@ src/periphery/ecrecover-authorizer/EcrecoverAuthorizer.sol
 harness/AuthHarness.sol
 # calls
 harness/OfferTree.sol
+# acct
+harness/AcctHarness.sol
