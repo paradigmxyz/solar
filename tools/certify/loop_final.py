@@ -3360,7 +3360,7 @@ set_option maxRecDepth 100000 in
 theorem ctor_meets_at (A0 : Nat) (hA0 : A0 < 2 ^ 256) :
     CtorMeets {Bq} {ns}.ctx0 [A0] ({SA}.creationStore A0) := by
   rw [{SP}.creation_store hA0]
-  ctor_meets [{Bq}, {ns}.ctx0, {L}.storageOf, {L}.ctorWrites] hA0
+  ctor_meets [{Bq}, {ns}.ctx0, {L}.storageOf, {L}.ctorWrites] hA0 [(A0 : Int)]
 
 set_option maxRecDepth 100000 in
 /-- A valid call from the exact creation storage meeting a function spec's precondition there. -/
