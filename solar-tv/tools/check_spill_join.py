@@ -5,7 +5,7 @@ import json
 from itertools import batched
 from pathlib import Path
 
-from check_abi_bytecode import ROOT, TIMEOUT, digest
+from check_abi_bytecode import ROOT, TIMEOUT, digest, replay_mir
 from check_spill_layout import (
     ARGS,
     BINDERS,
@@ -330,7 +330,164 @@ end JoinMIR
 """
 
 
-def replay_paths(image, text, solar, replay, directory, entry, incoming, shared):
+def backend_source(image, catalog, model, entry, shared):
+    # The resume PC and its stack/memory are outputs of the checked return,
+    # so each following store must respect that actual active memory extent.
+    opcodes = {row["opcode"]: row for row in catalog["evmir"]}
+    trace = Trace(
+        image,
+        opcodes,
+        CONTINUATION,
+        ["(SpillJoin.result (SpillJoin.chosen args))", "tag"],
+        extent=shared.extent,
+        guard=("", ""),
+    )
+    while (
+        0 <= trace.pc < len(image)
+        and image[trace.pc] != 0xF3
+        and len(trace.steps) < len(image)
+    ):
+        trace.step()
+    entry_proof.require(
+        0 <= trace.pc < len(image)
+        and image[trace.pc] == 0xF3
+        and trace.stack[:2] == ["0", "32"]
+        and len(trace.stores) == 1
+        and trace.stores[0].address == 0,
+        "spill continuation did not publish one scratch word",
+    )
+    result = trace.stores[0].value
+    declarations = "\n\n".join(source for _, _, _, source in trace.steps)
+    next_steps = "\n".join(
+        f"  apply Checked.next (by decide) (step{pc} {ARGS})"
+        for pc, _, _, _ in trace.steps
+    )
+    costs = ",".join([*(f"⟨{n},{n}⟩" for _, n, _, _ in trace.steps), "⟨0,0⟩"])
+    total_steps = f"{len(entry.steps)} + (SpillJoin.stepsToJoin (abiWord env) + {len(shared.steps)})"
+    total_gas = f"{entry.gas} + (SpillJoin.gasToJoin (abiWord env) + {shared.gas})"
+    source = f"""import SpillJoinMIR
+import SolarTV.EVMIR.State.SymbolicEntry
+{HEADER}
+namespace SpillBackend
+open BudgetedPath SymbolicEntry
+set_option maxHeartbeats 16000000
+
+def memory0 (args : Nat → Word) (ret : Word) : List Byte :=
+  Shared.memory{len(shared.stores)} (SpillJoin.chosen args) ret
+@[simp] theorem length0 (args : Nat → Word) (ret : Word) :
+    (memory0 args ret).length = {shared.extent} := Shared.length{len(shared.stores)} _ _
+
+{declarations}
+
+def tailFees : List Debit := [{costs}]
+def published (args : Nat → Word) : List Byte := wordBytes {result}
+
+theorem tailPath {BINDERS} (atContinuation : ret.toNat = {CONTINUATION}) :
+    Checked cfg journal (SpillJoin.resumed {ARGS}) tailFees
+      ⟨.success,published args,journal⟩ := by
+  rw [SpillJoin.resumed, atContinuation]
+  change Checked cfg journal (frame{CONTINUATION} {ARGS}) tailFees _
+  unfold tailFees
+{next_steps}
+  have grow : expand {trace.memory} 0 32 = .ok {trace.memory} := by
+    simp [expand, requiredWords, memoryWords, memoryLimit]
+  have output : readBytes {trace.memory} 0 32 = published args := by
+    simp only [memory1, put, published]
+    have active : 0 + (wordBytes {result}).length ≤ (pad (memory0 args ret) {trace.extent}).length := by
+      simp [pad, wordBytes_length]
+    simpa only [wordBytes_length] using
+      readBytes_writeBytes_same (pad (memory0 args ret) {trace.extent}) (wordBytes {result}) 0 active
+  refine Checked.halt (by decide) ?_
+  intro balance
+  refine (code.instruction_eq cfg journal {{({trace.frame()} : Frame) with gas := balance}}).trans ?_
+  have opcode : code.get? {trace.pc} = some 243 := rfl
+  have schema : available cfg 243 = ⟨true,0,0,2,0⟩ := by decide +kernel
+  simp [instructionWithImage, imageSize, opcode, schema, fork,
+    pureOp, Exit.result, withMemory, memoryCharge, memoryCost, requiredWords, memoryWords,
+    grow, output, Bind.bind, Except.bind, Pure.pure, Except.pure] <;> rfl
+
+def mirFrame (journal : Journal) : MIR.State.Frame :=
+  {{world := journal, memory := [], arguments := []}}
+def runMir (env : World.Environment) (journal : Journal) : MIR.State.Run :=
+  MIR.State.execute 160 (JoinMIR.config env) JoinMIR.functions {model["dispatch_entry"]}
+    (mirFrame journal)
+
+{mir_observation(entry.assumptions, model["dispatch_entry"], "Zero", "=")}
+{mir_observation(entry.assumptions, model["dispatch_entry"], "Nonzero", "≠")}
+
+theorem observation (env : World.Environment) (journal : Journal) {entry.assumptions} :
+    BackendEntry.observeMir (runMir env journal) =
+      some ⟨.success,published (abiWord env),finalize journal⟩ := by
+  by_cases arm : readWord env.input 4 = 0#256
+  · exact observationZero env journal noValue enough selected arm
+  · exact observationNonzero env journal noValue enough selected arm
+
+theorem backend (env : World.Environment) (journal : Journal) {entry.assumptions}
+    (fuel gas : Nat) :
+    (EVM.State.execute (fuel + (({total_steps}) + tailFees.length)) cfg journal
+      ⟨env,image,0,[],[],[],gas⟩).map (fun r => {{r with work := 0}}) =
+        BackendEntry.metered journal (⟨{total_gas},{total_gas}⟩ :: tailFees)
+          (runMir env journal) gas := by
+  refine BackendEntry.composeAfterPrefix
+    (SpillJoin.abiThroughReturn env journal noValue enough selected) (tailPath {ABI_ARGS} rfl)
+    (runMir env journal) ?_ fuel gas
+  exact observation env journal noValue enough selected
+
+#print axioms backend
+end SpillBackend
+"""
+    return source, trace.gas
+
+
+def mir_observation(guards, entry_id, suffix, relation):
+    return f"""theorem observation{suffix} (env : World.Environment) (journal : Journal) {guards}
+    (arm : readWord env.input 4 {relation} 0#256) :
+    BackendEntry.observeMir (runMir env journal) =
+      some ⟨.success,published (abiWord env),finalize journal⟩ := by
+  change BackendEntry.observeMir
+    (MIR.State.conclude (JoinMIR.config env) (mirFrame journal)
+      (MIR.State.run 160 (JoinMIR.config env) JoinMIR.functions
+        ⟨{{function := {entry_id}}}, [], mirFrame journal⟩)) = _
+  have chosenSelector : readWord env.input 0 >>> (224 : Nat) = {SELECTOR}#256 := selected
+  have zeroMemory : expand [] 0 32 = .ok (wordBytes 0#256) := rfl
+  have storedWord (word : Word) :
+      writeBytes (wordBytes 0#256) 0 (wordBytes word) = wordBytes word :=
+    storeWord _ _ (wordBytes_length _)
+  conv =>
+    lhs
+    arg 1
+    arg 3
+    simp [↓MIR.State.reduceShapedRun, MIR.State.advance, MIR.State.branch, MIR.State.put,
+      MIR.State.Scalar.ofWord, MIR.State.Scalar.word, MIR.State.wordBits, MIR.State.widenBits,
+      MIR.compare, Word.shift, MIR.State.ValueType.width, MIR.State.ValueType.same,
+      List.filter_cons, List.getElem?_cons, List.find?_cons, ↓MIR.State.reduceFits,
+      ↓MIR.State.reduceFlatten, noValue, enough, chosenSelector, arm, mirFrame, JoinMIR.config]
+    simp [↓MIR.State.reduceShapedRun, ↓MIR.State.reduceFunction, ↓MIR.State.reduceFits,
+      MIR.State.transition, MIR.State.required, MIR.State.readValue, MIR.State.callSignature,
+      MIR.State.typedWords, MIR.State.start, MIR.State.enter, MIR.State.ValueType.same,
+      MIR.State.next, MIR.State.advance, MIR.State.branch, MIR.State.put, MIR.compare,
+      MIR.State.Scalar.ofWord, MIR.State.Scalar.word, MIR.State.wordBits, MIR.State.widenBits,
+      MIR.State.ValueType.width, List.mapM, List.mapM.loop, List.foldl, List.filter_cons,
+      List.getElem?_cons, List.find?_cons, Except.bind, Bind.bind, Except.pure, Pure.pure, arm]
+    simp [↓MIR.State.reduceShapedRun, ↓MIR.State.reduceFunction, ↓MIR.State.reduceOpcode,
+      ↓MIR.State.reduceFits, MIR.State.transition, MIR.State.instruction, MIR.State.operation,
+      MIR.State.memoryOperation, MIR.State.read, MIR.State.readValue, MIR.State.Value.word,
+      MIR.State.required, MIR.State.assign, MIR.State.effect, MIR.State.next, MIR.State.advance,
+      MIR.State.stop, MIR.State.finish, MIR.State.Scalar.ofWord, MIR.State.Scalar.word,
+      MIR.State.wordBits, MIR.State.widenBits, MIR.State.ValueType.width,
+      List.mapM, List.mapM.loop, List.getElem?_cons, List.find?_cons,
+      Except.bind, Bind.bind, Except.pure, Pure.pure,
+      zeroMemory, storedWord, expandWord, readWordBytes, wordBytes_length]
+  simp [MIR.State.conclude, BackendEntry.observeMir, Except.toOption, Except.bind, Bind.bind,
+    Pure.pure, Except.pure, Evm.add, Evm.mul, Evm.xor, published, SpillJoin.result,
+    SpillJoin.argsAtJoin, SpillJoin.chosen, SpillJoin.joinValue, abiWord,
+    BitVec.add_comm, BitVec.mul_comm, BitVec.xor_comm, arm]
+"""
+
+
+def replay_paths(
+    image, text, solar, replay, directory, entry, incoming, shared, tail_gas
+):
     path = directory / "world.json"
     path.write_text('{"version":1}')
     program = Program(
@@ -367,9 +524,7 @@ def replay_paths(image, text, solar, replay, directory, entry, incoming, shared)
         data = SELECTOR.to_bytes(4, "big") + b"".join(
             word.to_bytes(32, "big") for word in words
         )
-        path.write_text(
-            json.dumps({"version": 1, "calldata": "0x" + data.hex(), "gas": 100_000})
-        )
+        path.write_text(json.dumps({"version": 1, "calldata": "0x" + data.hex()}))
         fixture = world.read(path, solar, "exact")
 
         def at(pc=None, gas=fixture["gas"], state=fixture):
@@ -397,12 +552,31 @@ def replay_paths(image, text, solar, replay, directory, entry, incoming, shared)
                 f"Rust lost the live return slot on the {name.lower()} predecessor",
             )
         result = at()
+        output = list((helper + 1).to_bytes(32, "big"))
         entry_proof.require(
-            result[:2] == ["success", list((helper + 1).to_bytes(32, "big"))]
+            result[:2] == ["success", output]
             and at(CONTINUATION, cost)["gas"] == 0
             and at(gas=cost - 1)[:3] == ["out-of-gas", [], 0],
             f"Rust disagrees on the {name.lower()} exit or its gas boundary",
         )
+        root = replay_mir(text, world.read(path, solar, None, kind="mir"), replay)
+        entry_proof.require(
+            [root["outcome"], root["data"]] == ["success", output],
+            f"Rust MIR disagrees on the {name.lower()} ABI entry",
+        )
+        threshold = cost + tail_gas
+        exits = {gas: at(gas=gas) for gas in (threshold - 1, threshold, threshold + 7)}
+        for gas, raw in exits.items():
+            expected_exit = (
+                ["out-of-gas", [], 0]
+                if gas < threshold
+                else ["success", output, gas - threshold]
+            )
+            entry_proof.require(
+                raw
+                == [*expected_exit, 0, [a[:5] for a in root["accounts"]], root["logs"]],
+                f"Rust disagrees on the {name.lower()} terminal observation at gas {gas}",
+            )
         reports[name.lower()] = {
             "gas_to_join": cost_to_join,
             "gas_to_resume": cost,
@@ -412,6 +586,9 @@ def replay_paths(image, text, solar, replay, directory, entry, incoming, shared)
             "resumed": resumed,
             "mir": mir,
             "result": result,
+            "mir_entry": root,
+            "required_to_exit": threshold,
+            "terminal_replays": exits,
         }
     return reports
 
@@ -430,7 +607,7 @@ def main():
     text = captured_mir(args.output, "WideJoin")
     catalog = native.catalog(args.replay, TIMEOUT)
     opcodes = {row["opcode"]: row for row in catalog["evmir"]}
-    for module in (MODULE, "SolarTV.MIR.State.Normalize"):
+    for module in (MODULE, "SolarTV.EVMIR.State.SymbolicEntry"):
         entry_proof.success(build_model(TIMEOUT, module), module)
     checked_module(args.output, "SpillJoinImage", image_source(image, catalog))
     entry, incoming = predecessors(image, opcodes, args.output)
@@ -439,6 +616,7 @@ def main():
         args.output, "SpillJoinCertificate", join_source(entry, incoming, shared), 3
     )
     model = type_prune.export(text, args.replay, TIMEOUT)
+    backend, tail_gas = backend_source(image, catalog, model, entry, shared)
     axioms += checked_module(
         args.output,
         "SpillJoinMIR",
@@ -447,8 +625,24 @@ def main():
         timeout=240,
         memory=4096,
     )
+    axioms += checked_module(
+        args.output,
+        "SpillJoinBackend",
+        backend,
+        1,
+        timeout=360,
+        memory=6144,
+    )
     replays = replay_paths(
-        image, text, str(args.solar), args.replay, args.output, entry, incoming, shared
+        image,
+        text,
+        str(args.solar),
+        args.replay,
+        args.output,
+        entry,
+        incoming,
+        shared,
+        tail_gas,
     )
     assert audit.semantics() == semantics
     receipt = {

@@ -38,6 +38,25 @@ theorem compose {cfg : Config} {world : Journal} {frame : Frame} {debits : List 
   · simp [expected, short, settle]
   · cases h : exit.stop <;> simp [funded, expected, short, settle, Exit.result, h]
 
+/-- Compose a continuation's MIR observation with a checked physical prefix
+and tail. The prefix contributes one exact charge to the gas schedule, while
+the work bound includes every instruction in both certificates. -/
+theorem composeAfterPrefix {cfg : Config} {world middle : Journal} {frame cut : Frame}
+    {count price : Nat} {debits : List Debit} {exit : Exit}
+    (head : MeteredPrefix cfg world frame middle cut count price)
+    (tail : Checked cfg middle cut debits exit)
+    (mir : MIR.State.Run) (agrees : observeMir mir = some (funded world exit))
+    (fuel gas : Nat) :
+    (State.execute (fuel + (count + debits.length)) cfg world {frame with gas := gas}).map
+      (fun result => {result with work := 0}) =
+      metered world (⟨price,price⟩ :: debits) mir gas := by
+  rw [tail.executeAfterPrefix head fuel gas]
+  have cost : charged (⟨price,price⟩ :: debits) = price + charged debits := rfl
+  simp only [metered, agrees, expected, required_exact, cost]
+  by_cases short : gas < price + required debits
+  · simp [short]
+  · cases h : exit.stop <;> simp [funded, short, settle, Exit.result, h]
+
 /-- The logical Solidity heap starts at 0x80. A physical prologue can
 reserve private space by publishing a higher aligned pointer. It must
 establish the zeroed bootstrap image with only that reserved pointer changed. -/

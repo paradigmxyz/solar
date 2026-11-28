@@ -6031,6 +6031,23 @@ capture enabled reproduces the ABI and creation and runtime bytecode.
 | Zero | 394 | 1,070 |
 | Nonzero | 382 | 1,058 |
 
+`SpillBackend.backend` extends the same symbolic paths through the emitted
+caller continuation and final ABI return. Lean checks the resumed stack,
+active memory length, and scratch write at byte offset zero. The direct
+MIR proof starts at the first lowered dispatcher and follows both helper
+branches through their callers to the published word. It preserves the
+entire entry journal up to normal success finalization. The assumptions
+are zero call value, the `0xd28fd5c4` selector and a calldata size word of
+at least 548. The 17 argument words, journal and starting gas are symbolic.
+
+`BackendEntry.composeAfterPrefix` joins the spill certificate and checked
+terminal path. The final suffix spends 17 gas from either return cut.
+The theorem restores the starting journal on OOG, and a gas balance of
+1,087 or 1,075 respectively funds the two complete paths. The generator
+records the first lowered MIR and emitted runtime fingerprints. Pinned
+Rust confirms both direct MIR entries and all six runtime runs one gas
+below, at, and seven gas above the thresholds.
+
 ```sh
 pin=target/tv-pinned-corpus.wa91PI
 PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
@@ -6224,6 +6241,31 @@ physical path checker declines gas-sensitive actions, account and storage
 instructions, external calls, and Amsterdam. The proposal is bounded by 8,192
 physical steps and a 30 million gas probe per instruction. Creation is covered
 by the capture-neutrality check.
+
+### Symbolic ABI paths and lowered pass chains
+
+`check_symbolic_abi.py` checks five paths for `Entry` and six for
+`Routes` with symbolic calldata, call value, starting journal and
+available gas. Lean checks the emitted selector and value guards, short
+heads, noncanonical bool and address words, stack operations, scratch
+memory and terminal observations against the typed lowered MIR.
+
+The generator links adjacent lowered MIR captures by identical text,
+imports each stage independently and verifies its terminal observation.
+It composes the bytecode theorem through `place-reads` and `dce` for
+both contracts and also through `spell-width-tests` and
+`evm-inst-schedule` for `Routes`. Rust confirms 15 direct executions
+at each end of the MIR chains and 47 runtime runs. Changing the echo
+RETURN to REVERT fails the MIR observation proof and changes the
+independently replayed exit.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_symbolic_abi.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-symbolic-abi
+```
 
 ### Symbolic memory backedge
 

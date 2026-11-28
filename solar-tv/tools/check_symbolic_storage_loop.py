@@ -567,7 +567,8 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True)
-    entry_proof.success(build_model(TIMEOUT, MODULE), MODULE)
+    for module in (MODULE, "SolarTV.EVMIR.State.StorageAccess"):
+        entry_proof.success(build_model(TIMEOUT, module), module)
     catalog = native.catalog(args.replay, TIMEOUT)
     fixture = FIXTURES / "StorageLoop.sol"
     artifact, compiler = compile_fixture(args.solar, args.output, fixture)

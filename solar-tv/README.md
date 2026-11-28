@@ -2202,6 +2202,25 @@ Repeat `--calldata` to certify additional inputs, including valid and rejected
 calls. The output directory contains the captures, generated Lean modules and
 replay report. [Proof scope](CORRECTNESS.md#generated-abi-to-bytecode-certificates)
 
+### Symbolic ABI-to-bytecode certificates
+
+`check_symbolic_abi.py` generates proofs for the emitted `Entry` and
+`Routes` dispatchers. The checked paths cover selector routing, short
+heads, word canonicality and the value guard. The theorem ranges over
+calldata, call value, the initial journal and gas. Adjacent lowered MIR
+pass captures compose through the same runtime observation. [ABI and pass certificates](CORRECTNESS.md#symbolic-abi-paths-and-lowered-pass-chains)
+
+`check_symbolic_loops.py` and `check_symbolic_storage_loop.py` use
+induction for actual memory and storage backedges. They check both the
+physical loop and the lowered MIR phi and branch relation. The storage
+certificate accounts for the SSTORE sentry and refund separately from
+the MIR effects. [Memory loop](CORRECTNESS.md#symbolic-memory-backedge) · [Storage loop](CORRECTNESS.md#symbolic-storage-backedge)
+
+`check_spill_join.py` checks the shared spilled return and final ABI
+publication for both admitted `WideJoin` paths. The theorem composes
+the exact prefix charge, the resumed stack and memory, and the terminal
+observation of the first lowered MIR. [Spill continuation](CORRECTNESS.md#spilled-return-across-a-control-flow-join)
+
 ### Fresh heap-floor reservations
 
 `lower-alloc` may replace an initial FMP read with `heap_floor`. Those are not
