@@ -1,6 +1,7 @@
 import SolarTV.MIR.Transforms.TransferFromEntry
 import SolarTV.EVMIR.State.GasTrace
 import SolarTV.EVMIR.State.BudgetedPath
+import SolarTV.EVMIR.State.Reentry
 import SolarTV.MIR.Transforms.JournalEffects
 
 /-! Supply direct MIR's otherwise unpriced GAS and message operations from
@@ -301,5 +302,75 @@ theorem root_sound (cfg : Config) (functions : Functions) (entry mirFuel : Nat) 
         (rootFrame cfg image gas) (image.length+1) evmFuel report receipt ran
         (by simpa only [ran, Bind.bind, Except.bind] using accepted)
   · simp [throw, Bind.bind, Except.bind] at accepted
+
+/-- Read the ABI-entry state from the freshly entered child frame and check
+the whole direct MIR execution. The raw reply must also agree before the
+owning message frame applies its checkpoint and refunds. -/
+def checkChild (evm : EVM.State.Config) (functions : Functions) (entry mirFuel fuel : Nat)
+    (world : Journal) (frame : EVM.State.Frame) :
+    Except String (EVM.State.Result × Receipt) := do
+  unless frame.pc == 0 && frame.stack.isEmpty && frame.memory.isEmpty &&
+      frame.returnData.isEmpty do
+    throw "expected an untouched child entry frame"
+  let trace ← EVM.State.GasTrace.toBoundary evm (frame.code.length+1) fuel world frame
+  let .halted actual := trace.exit | throw "expected a terminal child trace"
+  let cfg : Config :=
+    {fork := evm.fork, context := evm.block, environment := frame.environment,
+      available := (List.range 256).filter (fun op => (EVM.State.available evm op).available),
+      externalConfig := some evm, entry := true}
+  let initial : Frame := {world, memory := [], arguments := []}
+  let receipt ← check cfg functions entry mirFuel initial trace
+  let proposed := {receipt.result with work := actual.work}
+  unless proposed = actual do
+    throw "child reply needs raw effects before message settlement"
+  return (proposed,receipt)
+
+theorem child_sound (evm : EVM.State.Config) (functions : Functions)
+    (entry mirFuel fuel : Nat) (world : Journal) (frame : EVM.State.Frame)
+    (result : EVM.State.Result) (receipt : Receipt)
+    (accepted : checkChild evm functions entry mirFuel fuel world frame = .ok (result,receipt)) :
+    EVM.State.run fuel evm world frame = .ok result := by
+  have resumed := EVM.State.GasTrace.resume_until evm (frame.code.length+1) fuel world frame
+  unfold checkChild at accepted
+  split at accepted
+  · cases ran : EVM.State.GasTrace.toBoundary evm (frame.code.length+1) fuel world frame with
+    | error => simp [ran, Bind.bind, Except.bind] at accepted
+    | ok trace =>
+      simp only [ran, Bind.bind, Except.bind] at accepted resumed
+      split at accepted
+      · rename_i actual terminal
+        simp only [terminal, EVM.State.GasTrace.Exit.resume] at resumed
+        split at accepted
+        · contradiction
+        · split at accepted
+          · simp_all [Pure.pure, Except.pure]
+          · simp [throw] at accepted
+      · simp [throw] at accepted
+  · simp [throw, Bind.bind, Except.bind] at accepted
+
+/-- Choose a writing or reading entry using the actual nested frame. A
+declined entry is evaluated by the ordinary recursive interpreter. -/
+def childRoute (evm : EVM.State.Config) (address : Address) (image selector : List Byte)
+    (functions : Functions) (entry mirFuel : Nat) : EVM.State.Reentry.Route :=
+  fun fuel _ world frame =>
+    if frame.pc == 0 && frame.environment.depth > 0 && frame.environment.address == address &&
+        frame.environment.input.take 4 == selector && frame.code == image then
+      (checkChild evm functions entry mirFuel fuel world frame).toOption.map fun pair => .ok pair.1
+    else none
+
+theorem childRoute_sound (evm : EVM.State.Config) (address : Address) (image selector : List Byte)
+    (functions : Functions) (entry mirFuel : Nat) :
+    EVM.State.Reentry.Sound evm (childRoute evm address image selector functions entry mirFuel) := by
+  intro fuel _ _ world frame result routed
+  unfold childRoute at routed
+  split at routed
+  · cases checked : checkChild evm functions entry mirFuel (fuel+1) world frame with
+    | error => simp [checked, Except.toOption] at routed
+    | ok reply =>
+      obtain ⟨physical,receipt⟩ := reply
+      simp [checked, Except.toOption] at routed
+      subst result
+      exact (child_sound evm functions entry mirFuel (fuel+1) world frame physical receipt checked).symm
+  · contradiction
 
 end SolarTV.MIR.PricedEntry
