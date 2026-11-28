@@ -303,6 +303,11 @@ havocs every memory reference of the verified function once it returns, instead 
 when the function (body and modifiers) has no loop or assembly, the call is not under a `_` run, and
 the callee has one memory parameter and returns no memory reference (HIR mode).
 
+A library call summarized by its specs (its body not run) whose body may `sstore` leaves all of
+the caller's state unknown, and one that may `tstore`, `transfer` or `send` leaves its transient
+storage and transient state variables (and, for `transfer`/`send`, its ETH balances) unknown:
+those writes act in the caller's storage context, at slots never checked against its layout.
+
 Not supported: Yul `for` loops, memory at symbolic offsets, writes through a memory struct or array
 that may share its memory with another reference (one assigned from, passed as or stored into
 another reference: the executor models memory values as copies), `.slot` and `.offset` of anything else,

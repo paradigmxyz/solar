@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod horn;
 mod infer;
+mod libraw;
 mod loop_head;
 mod sample;
 mod yul;
@@ -8362,6 +8363,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                             self.assume(&v.t);
                         }
                     }
+                }
+                if library && !f.trusted {
+                    self.havoc_lib_summary_writes(f);
                 }
                 if library && !f.trusted && self.modset(f, &mut FxHashSet::default()).is_none() {
                     // a library function that may call out: everything of the caller may change
