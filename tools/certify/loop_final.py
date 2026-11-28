@@ -3175,6 +3175,7 @@ import Verify.ShapeSpecExport
 import Verify.Spec.Contract
 import Verify.Spec.TreeLoopArgs
 import Verify.Lifecycle.Symbolic
+import SolidCore.Refinement.Generic.StageFrom
 import EthLib.Execution.Proofs.Evm.Logic.NatCode
 import {name}.Statement
 import {name}.gen.{contract}.Spec

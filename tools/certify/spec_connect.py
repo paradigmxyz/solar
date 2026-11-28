@@ -1408,7 +1408,7 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
             f"      spec {S}.ctxOfCall {S}.idStep {f[2]}_spec\n"
             f"    exact {term(j, 0)}"
         )
-    cases.append(f"  · simp [spec, {bundle}] at hi")
+    cases.append(f"  · simp [spec, {bundle}] at hi <;> omega")
     wit = next((f for f in fs if f[8] is not None), fs[0])
     wj = fs.index(wit)
     _, _, wfid, wn, wsel, _, _, _, wws = wit
@@ -1455,7 +1455,7 @@ def aggregate_block(fns, ns, mod, bundle, fixed):
         "    ∃ call, validArgs ws call ∧ ∃ fs ∈ spec.spec.specs, ∃ (args : List Int) (pre : SolidCore.Spec.State),",
         f"      SolidCore.Spec.Pre spec fs ({S}.ctxOfCall call) pre call args := by",
         f"  refine ⟨{{ calldata := SolidCore.Refinement.Abi.calldata {wsel} (List.replicate {wn} 0), callvalue := 0,",
-        f"    storage := {S}.zeros (storageOf ws) }}, {path(vbody)}, _, List.getElem_mem (i := {wit[0]}) (by decide),",
+        f"    storage := {S}.zeros (storageOf ws) }}, {path(vbody)}, _, List.getElem_mem (by decide : {wit[0]} < spec.spec.specs.length),",
         "    List.replicate " + str(wn) + " 0, ⟨fun _ => 0, SolidCore.Spec.Ghost.zero, 0⟩, ?_⟩",
         f"  spec_pre_zero [spec, {bundle}]",
         "",
