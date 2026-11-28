@@ -5,7 +5,7 @@ import json
 from itertools import batched
 from pathlib import Path
 
-from check_call_budget_profiles import BORROWER, fixtures
+from check_call_budget_profiles import BORROWER, TOKEN, fixtures
 from check_callback_sample import SAMPLE_PCS, callback_route, changed_slot_control
 from check_gas_refinement import FORK, TIMEOUT, digest
 from validator import audit, entry_proof, heap_entry, world
@@ -65,6 +65,21 @@ def cases(fixture, permit, observe):
                     "accounts": [
                         {**account, "code": [0x5F, 0x5F, 0xFD]}
                         if int(account["address"]) == BORROWER[1]
+                        else account
+                        for account in variant["accounts"]
+                    ],
+                },
+            )
+            yield (
+                name + "-false-repayment",
+                {
+                    **variant,
+                    "accounts": [
+                        {
+                            **account,
+                            "code": list(bytes.fromhex("5f3560ff1c5f5260205ff3")),
+                        }
+                        if int(account["address"]) == TOKEN[1]
                         else account
                         for account in variant["accounts"]
                     ],
@@ -180,6 +195,45 @@ def callback_revert_cuts(images, manifest, state, replay):
                 "reverting callback flag, return data or gas differs",
             )
             cuts.append({"side": side, "entry": gas, "supplied": supplied, "pc": pc})
+    return cuts
+
+
+def false_repayment_cuts(images, manifest, state, replay):
+    cuts = []
+    for side, image in zip(("before", "after"), images, strict=True):
+        for index, selector, returned in (
+            (0, "a9059cbb", 1),
+            (2, "23b872dd", 0),
+        ):
+            pc = manifest[side]["calls"][index]["pc"]
+            live = heap_entry.observe(image, state, FORK, replay, 30, pc=pc)
+            funded = heap_entry.observe(image, state, FORK, replay, 30, pc=pc + 1)
+            offset = int(live["stack"][3])
+            entry_proof.require(
+                bytes(live["memory"][offset : offset + 4]).hex() == selector
+                and int(funded["stack"][0]) == 1
+                and funded["returndata"] == list(returned.to_bytes(32, "big")),
+                "expected transfer success followed by false transferFrom",
+            )
+            debit = 24
+            fee = live["gas"] - funded["gas"] - debit
+            entry_proof.require(fee >= 0, "expected a funded 24-gas token reply")
+            base = state["gas"] - live["gas"] + fee
+            for supplied in (0, 23, 24, 25):
+                gas = base + supplied
+                reached = heap_entry.observe(
+                    image, {**state, "gas": gas}, FORK, replay, 30, pc=pc + 1
+                )
+                paid = supplied >= debit
+                entry_proof.require(
+                    int(reached["stack"][0]) == int(paid)
+                    and reached["returndata"] == (funded["returndata"] if paid else [])
+                    and reached["gas"] == max(0, supplied - debit),
+                    "token reply differs at the child admission threshold",
+                )
+                cuts.append(
+                    {"side": side, "entry": gas, "supplied": supplied, "pc": pc}
+                )
     return cuts
 
 
@@ -498,6 +552,14 @@ def run_case(args, contract, entry, guard):
         if name.endswith("-callback-revert"):
             callback_cuts = callback_revert_cuts(images, manifest, state, args.replay)
             budgets.update(cut["entry"] for cut in callback_cuts)
+        repayment_cuts = []
+        if name.endswith("-false-repayment"):
+            repayment_cuts = false_repayment_cuts(images, manifest, state, args.replay)
+            budgets.update(cut["entry"] for cut in repayment_cuts)
+            entry_proof.require(
+                all(result[0] == "revert" and not result[5] for result in high),
+                "false repayment must revert and discard the earlier FlashLoan log",
+            )
         budgets = sorted(budgets)
         replays = [
             [observe(side, {**state, "gas": gas}) for side in range(2)]
@@ -507,6 +569,8 @@ def run_case(args, contract, entry, guard):
         row = {"name": name, "budgets": budgets, "observations": replays}
         if callback_cuts:
             row["callback_gas_cuts"] = callback_cuts
+        if repayment_cuts:
+            row["token_gas_cuts"] = repayment_cuts
         expected.append(replays)
         if profile is not None:
             key = (

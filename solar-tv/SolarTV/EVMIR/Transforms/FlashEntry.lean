@@ -53,6 +53,11 @@ theorem token {cfg world frame gas} (site : FlashRepayment.Site cfg world frame)
   ⟨fun enough fuel => (FlashRepayment.paid site).run fuel gas enough word,
     fun short fuel => FlashRepayment.unpaid site fuel gas word short⟩
 
+theorem pricedToken {cfg world frame gas} (site : FlashRepayment.PolicySite cfg world frame)
+    (word : gas < 2^256) :
+    Segment cfg world frame site.child.journal site.returned gas (site.child.work+2) site.debit :=
+  ⟨fun enough fuel => site.paid.run fuel gas enough word, fun short fuel => site.unpaid fuel gas word short⟩
+
 theorem borrower (cfg : Config) (world : Journal) (frame : Frame)
     (request : Request) (tail : Stack) (gas : Nat)
     (word : gas < 2^256) (fork : cfg.fork = .cancun) (known : cfg.unknownCode = none)

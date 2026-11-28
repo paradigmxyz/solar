@@ -58,33 +58,70 @@ private def store (image : Image) (world : Journal) (frame : Frame)
     else none
   | _ => none
 
-private def token (image : Image) (world : Journal) (frame : Frame)
+/-- The token returns the first calldata bit. This admits a real successful
+transfer and a false transferFrom under one exact child-code policy. -/
+private def selectorToken : CodeChunks :=
+  .leaf ⟨[0x5f,0x35,0x60,0xff,0x1c,0x5f,0x52,0x60,32,0x5f,0xf3],11,rfl,9,[],by decide +kernel⟩
+
+private def returnTrueToken : CodeChunks :=
+  .leaf ⟨CallRefinement.returnTrueCode,8,rfl,6,[],by decide +kernel⟩
+
+private def tokenImage (bytes : List Byte) : Option {code : CodeChunks // bytes = code.bytes} :=
+  if selected : bytes = selectorToken.bytes then some ⟨selectorToken,selected⟩
+  else if selected : bytes = returnTrueToken.bytes then some ⟨returnTrueToken,selected⟩
+  else none
+
+private def tokenReply (image : Image) (world : Journal) (frame : Frame) (request : Request)
+    (code : CodeChunks) (codeEq : (destination request world).bytes = code.bytes)
+    (depth : frame.environment.depth < 1024)
+    (ordinary : precompile image.cfg.fork (request.destination.setWidth 160) = false) :
+    Option (FlashRepayment.Child image.cfg world frame request) := do
+  let probe := 64
+  let entry := FlashRepayment.Child.start world frame request probe
+  let trace ← MeteredSample.scan image.cfg code image.cancun (· == 0xf3) code.used
+    (entered request world) entry codeEq
+  let last := trace.last
+  match stack : last.stack with
+  | offset :: size :: tail =>
+    if checked : code.get? last.pc = some 0xf3 ∧
+        available image.cfg 0xf3 = ⟨true,0,0,2,0⟩ ∧ tail.length ≤ 1024 ∧ trace.debit < 64 ∧
+        (expand last.memory offset.toNat size.toNat).toOption = some last.memory then
+      have opcode : last.code[last.pc]? = some 0xf3 := by
+        rw [trace.image]
+        change (destination request world).bytes[last.pc]? = some 0xf3
+        rw [codeEq, ← CodeChunks.get_eq]
+        exact checked.1
+      return FlashRepayment.Child.ofPath image.known depth ordinary probe trace.checked
+        checked.2.2.2.1 (readBytes last.memory offset.toNat size.toNat)
+        (outputReady image.cfg trace.journal last offset size tail false opcode checked.2.1 stack
+          checked.2.2.1 (expanded checked.2.2.2.2))
+    else none
+  | _ => none
+
+private def pricedToken (image : Image) (world : Journal) (frame : Frame)
     (boundImage : frame.code = image.code.bytes) (asset : Address) :
-    Option (FlashRepayment.Site image.cfg world frame) :=
+    Option (FlashRepayment.PolicySite image.cfg world frame) :=
   match stack : frame.stack with
   | target :: value :: off :: len :: out :: size :: tail =>
     let request : Request := ⟨0,target,off,len⟩
     if checked : value = 0 ∧ out = 0 ∧ size = 0 ∧ target.setWidth 160 = asset ∧
         available image.cfg 0x5a = ⟨true,2,0,0,1⟩ ∧ available image.cfg 0xf1 = ⟨true,2600,0,7,1⟩ ∧
-        available image.cfg 0x3d = ⟨true,2,0,0,1⟩ ∧ available image.cfg 0x60 = ⟨true,3,0,0,1⟩ ∧
-        available image.cfg 0x5f = ⟨true,2,0,0,1⟩ ∧ available image.cfg 0x52 = ⟨true,3,0,2,0⟩ ∧
-        available image.cfg 0xf3 = ⟨true,0,0,2,0⟩ ∧
+        available image.cfg 0x3d = ⟨true,2,0,0,1⟩ ∧
         image.code.get? frame.pc = some 0x5a ∧ image.code.get? (frame.pc+1) = some 0xf1 ∧
         image.code.get? (frame.pc+2) = some 0x3d ∧ tail.length+6 < 1024 ∧
         frame.environment.depth < 1024 ∧ (expand frame.memory off.toNat len.toNat).toOption = some frame.memory ∧
         (expand frame.memory 0 0).toOption = some frame.memory ∧
-        (destination request world).bytes = CallRefinement.returnTrueCode ∧
-        precompile image.cfg.fork (target.setWidth 160) = false then
-      have ⟨value, out, size, _target, gasSchema, callSchema, sizeSchema, push, zero, mstore,
-        ret, gasOp, callOp, sizeOp, room, depth, input, output, child, ordinary⟩ := checked
-      some {
-        request, tail, fork := image.cancun, known := image.known, gasSchema, callSchema,
-        sizeSchema, push, zero, store := mstore, returnOp := ret,
+        precompile image.cfg.fork (target.setWidth 160) = false then do
+      have ⟨value,out,size,_target,gasSchema,callSchema,sizeSchema,gasOp,callOp,sizeOp,room,depth,
+        input,output,ordinary⟩ := checked
+      let ⟨code,codeEq⟩ ← tokenImage (destination request world).bytes
+      let child ← tokenReply image world frame request code codeEq depth ordinary
+      return {
+        request, tail, fork := image.cancun, known := image.known, gasSchema, callSchema, sizeSchema,
         gasOp := fetched boundImage gasOp, callOp := fetched boundImage callOp,
         sizeOp := fetched boundImage sizeOp,
         shape := by simpa [request, Request.args, value, out, size] using stack,
-        room, depth, input := expanded input, output := expanded output, code := child, ordinary
-      }
+        room, depth, input := expanded input, output := expanded output, child}
     else none
   | _ => none
 
@@ -232,9 +269,9 @@ def follow (image : Image) (probe scanFuel : Nat) (world : Journal) (frame : Fra
             follow image probe scanFuel checked.journalAfter checked.frameAfter liveImage
               (balance-checked.debit balance) (by omega) more
         | .token asset :: more => do
-          let site ← token image current live liveImage asset
-          Closed.resume (Segment.token site balanceWord) fun _ =>
-            follow image probe scanFuel (entered site.request current) site.returned liveImage
+          let site ← pricedToken image current live liveImage asset
+          Closed.resume (Segment.pricedToken site balanceWord) fun _ =>
+            follow image probe scanFuel site.child.journal site.returned liveImage
               (balance-site.debit) (by omega) more
         | .sample :: more =>
           if checked : byte = 0x5a ∧ available image.cfg 0x5a = ⟨true,2,0,0,1⟩ ∧ live.stack.length < 1024 then
@@ -402,9 +439,10 @@ private def fundedExit (stop : Stop) (image : Image) (probe scanFuel : Nat) (wor
       let ⟨data,tail⟩ ← fundedExit stop image probe scanFuel site.journalAfter site.frameAfter liveImage more
       return ⟨data,tail.prepend (SuccessBudget.Path.store site)⟩
     | .token asset :: more => do
-      let site ← token image current live liveImage asset
-      let ⟨data,tail⟩ ← fundedExit stop image probe scanFuel (entered site.request current) site.returned liveImage more
-      return ⟨data,tail.prepend (SuccessBudget.Path.exactDebit fun gas word => Segment.token site (gas := gas) word)⟩
+      let site ← pricedToken image current live liveImage asset
+      let ⟨data,tail⟩ ← fundedExit stop image probe scanFuel site.child.journal site.returned liveImage more
+      return ⟨data,tail.prepend (SuccessBudget.Path.exactDebit fun gas word =>
+        Segment.pricedToken site (gas := gas) word)⟩
     | .sample :: .borrower caller :: more => do
       if checked : image.code.get? live.pc = some 0x5a ∧
           available image.cfg 0x5a = ⟨true,2,0,0,1⟩ ∧ live.stack.length < 1024 then

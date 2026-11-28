@@ -108,17 +108,28 @@ theorem refines {cfg₁ cfg₂ world₁ world₂ f₁ f₂ gas}
       rw [← old, ← new] at related
       exact related
 
-/-- A REVERT whose memory expansion was already paid along the route. -/
+/-- A RETURN or REVERT whose memory expansion was already paid along the route. -/
+theorem outputReady (cfg : Config) (world : Journal) (frame : Frame)
+    (offset size : Word) (tail : Stack) (revert : Bool)
+    (code : frame.code[frame.pc]? = some (if revert then 0xfd else 0xf3))
+    (schema : available cfg (if revert then 0xfd else 0xf3) = ⟨true,0,0,2,0⟩)
+    (stack : frame.stack = offset :: size :: tail) (room : tail.length ≤ 1024)
+    (memory : expand frame.memory offset.toNat size.toNat = .ok frame.memory) (gas : Nat) :
+    instruction cfg world {frame with gas} =
+      .ok (.done ⟨if revert then .reverted else .success,
+        readBytes frame.memory offset.toNat size.toNat,world,gas,0⟩) := by
+  have inside := (List.getElem?_eq_some_iff.mp code).1
+  have cost := MIR.CallDebit.memoryCharge_zero _ _ _ memory
+  cases revert <;> simp_all [instruction, instructionWithImage, Nat.not_le_of_gt inside,
+    pureOp, withMemory, Bind.bind, Except.bind] <;> omega
+
 theorem revertReady (cfg : Config) (world : Journal) (frame : Frame) (offset size : Word) (tail : Stack)
     (code : frame.code[frame.pc]? = some 0xfd) (schema : available cfg 0xfd = ⟨true,0,0,2,0⟩)
     (stack : frame.stack = offset :: size :: tail) (room : tail.length ≤ 1024)
     (memory : expand frame.memory offset.toNat size.toNat = .ok frame.memory) (gas : Nat) :
     instruction cfg world {frame with gas} =
-      .ok (.done ⟨.reverted,readBytes frame.memory offset.toNat size.toNat,world,gas,0⟩) := by
-  have inside := (List.getElem?_eq_some_iff.mp code).1
-  have cost := MIR.CallDebit.memoryCharge_zero _ _ _ memory
-  simp [instruction, instructionWithImage, Nat.not_le_of_gt inside, code, schema, stack,
-    pureOp, withMemory, cost, memory, Bind.bind, Except.bind] <;> omega
+      .ok (.done ⟨.reverted,readBytes frame.memory offset.toNat size.toNat,world,gas,0⟩) :=
+  outputReady cfg world frame offset size tail true code schema stack room memory gas
 
 /-- When a guard takes the same revert with a smaller debit, it refines
 the original for every balance, including both admission thresholds. -/
