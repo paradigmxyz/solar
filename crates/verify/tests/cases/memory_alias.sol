@@ -76,7 +76,7 @@ contract MemAliasStructs {
         assert(s.a == 7);
     }
 
-    // expect: aliased memory is not modelled
+    // expect: assertion failed
     function bad_local_alias() public pure {
         uint256[] memory a = new uint256[](1);
         uint256[] memory b = a;
