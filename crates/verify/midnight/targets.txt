@@ -1,2 +1,6 @@
 # Files run.sh verifies, relative to the spec tree.
 src/Midnight.sol
+# math
+src/libraries/UtilsLib.sol
+harness/MulDivLemmas.sol
+harness/MulDivRules.sol
