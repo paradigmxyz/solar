@@ -142,4 +142,15 @@ contract G {
         /// @custom:ghost total = total + 2 * a
         stored += a;
     }
+
+    function dbl(uint256 a) public pure returns (uint256) {
+        return 2 * a;
+    }
+
+    // A spec function call would add to the call specs' bundle: refused.
+    /// @custom:ensures stored == old(stored)
+    function helper_rhs(uint256 a) external {
+        /// @custom:ghost total = dbl(a)
+        other = 9;
+    }
 }

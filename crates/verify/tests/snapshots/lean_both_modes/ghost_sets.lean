@@ -12,7 +12,7 @@ open SolidCore.Spec
 /-- What the specs were exported from and are about. -/
 def manifest : Manifest :=
   { source := "tests/snapshots/lean_both_modes/ghost_sets.sol",
-    sourceSha256 := "e78fce9c814ae8a91a19c4da7328d5b80b5d27698e99726a3beca9e9ffbf7f00",
+    sourceSha256 := "d45e18b65b06421587d1da70c3358ae1fa732cbfe9226b58d703e84376278f8a",
     compiler := "",
     options := [],
     bytecodeSha256 := "" }
@@ -162,6 +162,23 @@ def G : Bundle where
       requires := [],
       ensures := [
         (.bin .eq (.load (.slot 0) (.lit 0) 32 (.uint 256)) (.bin .add (.old (.load (.slot 0) (.lit 0) 32 (.uint 256))) (.arg 0)))],
+      succeedsIf := [] },
+    { name := "G.dbl",
+      selector := 0x5d2a6863,
+      params := [(.uint 256)],
+      rets := [(.uint 256)],
+      payable := false,
+      requires := [],
+      ensures := [],
+      succeedsIf := [] },
+    { name := "G.helper_rhs",
+      selector := 0x45b303bd,
+      params := [(.uint 256)],
+      rets := [],
+      payable := false,
+      requires := [],
+      ensures := [
+        (.bin .eq (.load (.slot 0) (.lit 0) 32 (.uint 256)) (.old (.load (.slot 0) (.lit 0) 32 (.uint 256))))],
       succeedsIf := [] }] }
 
 /-- Every spec function call resolves and nests within the fuel. -/
@@ -177,7 +194,8 @@ def G_ghostSets : List (String × Nat × List (String × List Term × Term)) := 
         ("per", [(.env .sender)], (.bin .add (.ghost "per" [(.env .sender)]) (.arg 0)))]),
     ("G.none", 0xa877db9f, []),
     ("G.over", 0x6ad4e251, [("total", [], (.bin .add (.ghost "total" []) (.arg 0)))]),
-    ("G.over", 0xe5bede5d, [("total", [], (.bin .add (.ghost "total" []) (.bin .mul (.lit 2) (.arg 0))))])]
+    ("G.over", 0xe5bede5d, [("total", [], (.bin .add (.ghost "total" []) (.bin .mul (.lit 2) (.arg 0))))]),
+    ("G.dbl", 0x5d2a6863, [])]
 
 /-- The functions (by signature) whose ghost transition is not stated, with why. -/
 def G_ghostRefused : List (String × String) := [
@@ -191,7 +209,8 @@ def G_ghostRefused : List (String × String) := [
     ("G.modifier_arg(uint256)", "a ghost update reads parameter `a`, which the body or a modifier argument assigns"),
     ("G.indirect(uint256)", "`indirect` calls `outer`, which calls `inner`, which updates a ghost variable"),
     ("G.calls_out(address)", "`calls_out` makes an external call (which may re-enter code that updates ghost variables)"),
-    ("G.halts(address,bool)", "`halts` may self-destruct (a successful halt that skips later ghost updates)")]
+    ("G.halts(address,bool)", "`halts` may self-destruct (a successful halt that skips later ghost updates)"),
+    ("G.helper_rhs(uint256)", "a ghost update calls spec function `dbl`")]
 
 /-- Trusted-base items these specs' proofs rely on beyond the verdict
 (`SolidCore.Spec.Assumptions`). -/
