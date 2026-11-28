@@ -1900,6 +1900,11 @@ fn sound_hash_bytes_flip() {
 }
 
 #[test]
+fn sound_bytes_elem_flip() {
+    check("tests/cases/sound_bytes_elem_flip.sol")
+}
+
+#[test]
 fn sound_hash_first_arg() {
     check("tests/cases/sound_hash_first_arg.sol")
 }
