@@ -1617,7 +1617,7 @@ def loop_expected_mode(a, shape):
             "\n/-- What the constructor writes, over its argument words (the deployed statement's storage). -/\n"
             f"def ctorWrites : _root_.SolidCore.Refinement.Generic.Writes :=\n  {dep['writes']}\n\n"
             "/-- solar's init code, as this run compiled it. -/\n"
-            f"def initCode : ByteArray := _root_.NatCode.ofNat {int.from_bytes(ib_, 'big')} {len(ib_)}\n"
+            f"def initCode : ByteArray := _root_.EthLib.Execution.Evm.Logic.NatCode.ofNat {int.from_bytes(ib_, 'big')} {len(ib_)}\n"
         )
     stmt_text = (
         "\n".join(lines)

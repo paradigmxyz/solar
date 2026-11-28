@@ -2340,7 +2340,12 @@ def deployed_module(name, contract, ctor, init, parts):
     ct = contract_term(name, contract)
     S = "Verify.Lifecycle.Creation.Sym"
     G = "SolidCore.Refinement.Generic"
-    imports = [DEPLOYED_LEMMAS, "Verify.Lifecycle.Symbolic", "EthLib.Execution.Proofs.Evm.Logic.NatCode"]
+    imports = [
+        DEPLOYED_LEMMAS,
+        "Verify.Lifecycle.Symbolic",
+        "EthLib.Execution.Proofs.Evm.Logic.NatCode",
+        "SolidCore.Refinement.KernelRfl",
+    ]
     R0 = f"Certified.{parts[0]['m']['resources']}"
     thms = []
     for p in parts:
@@ -2401,7 +2406,7 @@ theorem part_{f} {binders}{kb} :
     for x in imports:
         if x not in seen:
             seen.append(x)
-    init_lit = f"NatCode.ofNat {int.from_bytes(init, 'big')} {len(init)}"
+    init_lit = f"EthLib.Execution.Evm.Logic.NatCode.ofNat {int.from_bytes(init, 'big')} {len(init)}"
     nbits = ", ".join(f"Nat.mod_eq_of_lt {h}" for h in hA)
     return (
         "".join(f"import {x}\n" for x in seen)
@@ -2438,20 +2443,29 @@ def ctorWrites : {G}.Writes :=
 /-- What the constructor leaves in storage on the words `ws`. -/
 def storageOf (ws : List Nat) : List (Nat × Nat) := {G}.storageOf ctorWrites ws
 
-set_option maxRecDepth 100000 in
-/-- The kernel's evaluation: the constructor erases to `ctorTree`, one normal leaf with `ctorWrites`. -/
-theorem shape_ok : ({G}.ctorShapeOf ({FUEL}) ({ct}) ctorWidths ctorTree ctorWrites).map Prod.snd = some true := by
-  decide +kernel
+/-- Whether the constructor erases to `ctorTree`, one normal leaf with `ctorWrites`. -/
+def shapeV : Option Bool := ({G}.ctorShapeOf ({FUEL}) ({ct}) ctorWidths ctorTree ctorWrites).map Prod.snd
+
+-- The kernel's evaluation of `shapeV`.
+kernel_rfl shape_eq shapeV (some true)
+
+theorem shape_ok : ({G}.ctorShapeOf ({FUEL}) ({ct}) ctorWidths ctorTree ctorWrites).map Prod.snd = some true :=
+  shape_eq
+
+/-- The source checks. -/
+theorem checks : ∃ c, ({ct}) = .ok c := by
+  have h := shape_ok
+  revert h
+  cases ({ct}) with
+  | error e => intro h; simp [{G}.ctorShapeOf] at h
+  | ok c => intro _; exact ⟨c, rfl⟩
 
 /-- The constructor returns on every argument list (its erasure is one normal leaf). -/
 theorem returns {binders} : {G}.CtorReturns ({FUEL}) ({ct}) {wlist} := by
-  have h := shape_ok
-  cases hc : ({ct}) with
-  | error e => rw [hc] at h; simp [{G}.ctorShapeOf] at h
-  | ok c =>
-    exact ({G}.deployed_of_ctorShapeOf_snd h hc).2 {wlist} rfl ({mem}) (by
-      simp only [{G}.argsClean, ctorWidths, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]
-      exact {lconj}) rfl
+  obtain ⟨c, hc⟩ := checks
+  exact ({G}.deployed_of_ctorShapeOf_snd shape_ok hc).2 {wlist} rfl ({mem}) (by
+    simp only [{G}.argsClean, ctorWidths, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]
+    exact {lconj}) rfl
 
 /-- The steps of the symbolic creation frame. -/
 def frameFuel : Nat := {CTOR_FRAME_FUEL}
@@ -2577,6 +2591,7 @@ def plain_modules(name, contract, gen_dir, plain, st, facts0, r0, p):
     pat = ", ".join(["σ", *args, *hs, "rfl"])
     E, G = rf["E"], rf["gas"]
     jtext = f"""import {DEPLOYED_LEMMAS}
+import SolidCore.Refinement.KernelRfl
 import {name}.Proofs.Stages
 import {name}.Source
 import {name}.gen.{contract}.Stage0
@@ -2600,12 +2615,19 @@ namespace Certified.{join}
 /-- §{p['sig']}§ and its parameters. -/
 def fn : SolidCore.Refinement.Abi.Fn := ⟨{sel}, [{', '.join(['.uint 256'] * n)}]⟩
 
-set_option maxRecDepth 100000 in
-/-- The kernel's evaluation: the generic check accepts stage0 on this selector. -/
+/-- Whether the generic check accepts stage0 on this selector. -/
+def checkV : Bool :=
+  match ({ct}) with
+  | .ok c => SolidCore.Refinement.Generic.check ({FUEL}) 4096 c.core {X}.stage0 [fn] .all
+  | .error _ => false
+
+-- The kernel's evaluation of §checkV§.
+kernel_rfl check_eq checkV true
+
 theorem checkB : (match ({ct}) with
     | .ok c => SolidCore.Refinement.Generic.check ({FUEL}) 4096 c.core {X}.stage0 [fn] .all
-    | .error _ => false) = true := by
-  decide +kernel
+    | .error _ => false) = true :=
+  check_eq
 
 theorem checked {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} (hc : ({ct}) = .ok c) :
     SolidCore.Refinement.Generic.check ({FUEL}) 4096 c.core {X}.stage0 [fn] .all = true := by
