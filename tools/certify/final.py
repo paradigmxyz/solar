@@ -400,6 +400,8 @@ def expected_mode(
     lines = [f"import {m}" for m in dict.fromkeys(imports)]
     ctor_claim = ctor_wit = ""
     expected_src = f"_root_.{ns}.src"
+    # Without constructor arguments the statement's text is the one before them, byte for byte.
+    spec_ref = f"(_root_.{ns}.spec{capp})" if cvars else f"_root_.{ns}.spec"
     if cvars:
         _, ctor_claim = ctor_binders(shape, "certified")
         ctor_wit = ctor_witness(shape)
@@ -448,7 +450,7 @@ def spec{cbind} : {G}.Spec where
 /-- **The published statement.**{any_doc} -/
 def Statement : Prop :=
   _root_.{ns}.code.data.toList.map (·.toNat) = _root_.{ns}.runtimeBytes ∧
-    {ctor_claim}{G}.Expected {expected_src} (_root_.{ns}.spec{capp}) _root_.{ns}.runtimeBytes{any_stmt}{ctor_wit}
+    {ctor_claim}{G}.Expected {expected_src} {spec_ref} _root_.{ns}.runtimeBytes{any_stmt}{ctor_wit}
 
 set_option maxRecDepth 100000 in
 theorem bound : _root_.{ns}.code.data.toList.map (·.toNat) = _root_.{ns}.runtimeBytes :=
