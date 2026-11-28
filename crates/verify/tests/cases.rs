@@ -976,3 +976,8 @@ fn infer_newton() {
 fn memalias_writes() {
     check("tests/cases/memalias_writes.sol")
 }
+
+#[test]
+fn clz() {
+    check("tests/cases/clz.sol")
+}

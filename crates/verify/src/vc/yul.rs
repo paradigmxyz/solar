@@ -2032,6 +2032,36 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                 }
             }
+            // EIP-7939: the number of leading zero bits, 256 for 0. One case per bit length the
+            // word's known range allows: clz(x) = 256 - k for the least k with x < 2^k.
+            "clz" => {
+                want(1)?;
+                let (lo, hi) = self
+                    .iv(&a[0])
+                    .map(|(l, h)| (l.max(BigInt::zero()), h.min(w256() - 1)))
+                    .unwrap_or((BigInt::zero(), w256() - 1));
+                if let Some(k) = self.y_konst(&a[0])
+                    && !k.is_negative()
+                    && k < w256()
+                {
+                    return one((256 - k.bits()).to_string());
+                }
+                let (kmin, kmax) = (lo.bits(), hi.bits());
+                let mut acc = (256 - kmax).to_string();
+                for k in (kmin..kmax).rev() {
+                    acc = format!("(ite (< {} {}) {} {acc})", a[0], num(&pow2(k as u32)), 256 - k);
+                }
+                if self.spec {
+                    return one(acc);
+                }
+                let x = self.y_fresh(span, "clz")?;
+                self.smt.send(&format!(
+                    "(assert (= {x} {acc}))
+"
+                ));
+                self.ranges.insert(x.clone(), (BigInt::from(256 - kmax), BigInt::from(256 - kmin)));
+                one(x)
+            }
             "caller" | "address" | "callvalue" | "timestamp" | "number" | "chainid" | "origin" => {
                 want(0)?;
                 let k = match name {
