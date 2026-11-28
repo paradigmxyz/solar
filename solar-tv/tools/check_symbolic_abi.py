@@ -285,22 +285,25 @@ def fees(path, steps=()):
     return f"(if {branch.condition} = 0#256 then {fees(branch.zero, steps)} else {fees(branch.nonzero, steps)})"
 
 
-def composition(path, count, level=0, indent="  "):
+def choose(path, leaf):
     if isinstance(path.end, Exit):
-        index = next(count)
-        names = " ".join(f"h{i}" for i in range(level))
-        simp = ", ".join(["fees", *(f"h{i}" for i in range(level))])
-        return (
-            indent
-            + f"simpa only [{simp}, ite_true, ite_false] using\n"
-            + indent
-            + f"  (compose (path{index} env journal {names}) (runMir env journal)\n"
-            + indent
-            + f"    (mir{index} env journal {names}) work fuel gas (by decide +kernel))\n"
+        return leaf(path.end)
+    branch = path.end
+    return (
+        f"(if {branch.condition} = 0#256 then {choose(branch.zero, leaf)} "
+        f"else {choose(branch.nonzero, leaf)})"
+    )
+
+
+def branches(path, count, leaf, level=0, indent="  "):
+    if isinstance(path.end, Exit):
+        names = [f"h{i}" for i in range(level)]
+        return "".join(
+            indent + line + "\n" for line in leaf(next(count), names).splitlines()
         )
     branch = path.end
     children = (
-        composition(child, count, level + 1, indent + "  ")
+        branches(child, count, leaf, level + 1, indent + "  ")
         for child in (branch.zero, branch.nonzero)
     )
     return (
@@ -308,6 +311,74 @@ def composition(path, count, level=0, indent="  "):
         + f"by_cases h{level} : {branch.condition} = 0#256\n"
         + "".join(indent + "· " + child[len(indent) + 2 :] for child in children)
     )
+
+
+def backend_leaf(index, names):
+    facts = ", ".join(["fees", *names, "ite_true", "ite_false"])
+    args = " ".join(names)
+    return f"""simpa only [{facts}] using
+  (compose (path{index} env journal {args}) (runMir env journal)
+    (mir{index} env journal {args}) work fuel gas (by decide +kernel))"""
+
+
+def observes(tree, paths, run_name, proof_prefix, theorem):
+    def observation_leaf(index, names):
+        facts = ", ".join(["terminal", *names, "ite_true", "ite_false"])
+        args = " ".join(names)
+        return f"simpa only [{facts}] using {proof_prefix}{index} env journal {args}"
+
+    return f"""
+theorem {theorem} (env : World.Environment) (journal : Journal) :
+    BackendEntry.observeMir ({run_name} env journal) = some (terminal env journal) := by
+{branches(tree, iter(range(len(paths))), observation_leaf)}
+"""
+
+
+def mir_leaf(proof_name, run_name, entry_name, hypotheses, exit):
+    hyp = " ".join(
+        f"(h{n} : {cond} {'≠' if take else '='} 0#256)"
+        for n, (cond, take) in enumerate(hypotheses)
+    )
+    exit_expr = f"⟨.{exit.stop},{exit.data},journal⟩"
+    normalize = mir_symbolic.step_definitions().replace(
+        "↓MIR.State.reduceRun", "↓MIR.State.reduceShapedRun"
+    )
+    for term in (
+        "Execution.expand",
+        "Execution.requiredWords",
+        "Execution.memoryWords",
+    ):
+        normalize = normalize.replace(f"{term}, ", "")
+    simplify = f"""-List.reduceReplicate, {run_name}, mirCfg, mirFrame, {entry_name},
+BackendEntry.observeMir, BackendEntry.funded, settle, Exit.result,
+    {normalize}, ↓MIR.State.reduceOpcode, Evm.add, BitVec.add_comm, highAddressBits, ultFalse,
+show expand [] 0 0 = .ok [] from rfl,
+show expand [] 0 32 = .ok (List.replicate 32 0#8) from rfl,
+storeScratch, expandScratch, expandWord, readWordBytes, Except.toOption, Option.bind"""
+    guard_names = " ".join(f"h{i}" for i in range(len(hypotheses)))
+    normalize_guards = (
+        f"  try simp [{GUARDS}] at {guard_names}\n" if guard_names else ""
+    )
+    return f"""
+theorem {proof_name} (env : World.Environment) (journal : Journal) {hyp} :
+    BackendEntry.observeMir ({run_name} env journal) =
+      some (BackendEntry.funded journal {exit_expr}) := by
+{normalize_guards}  simp [*, {simplify}]
+  iterate 5
+    all_goals
+      try
+        split_mir_guard
+        all_goals
+          first
+          | (exfalso; assumption)
+          | omega
+          | simp [*, {simplify}]
+  all_goals try
+    simp only [Decidable.imp_iff_not_or, Nat.not_le, or_assoc, or_left_comm, or_comm] at *
+    simp [*, {simplify}, Decidable.imp_iff_not_or, Nat.not_le, or_assoc, or_left_comm, or_comm]
+  all_goals try simp [expandScratch, storeScratch, expandWord, MIR.State.conclude, readWordBytes, Except.toOption]
+  all_goals first | (exfalso; assumption) | omega
+"""
 
 
 def compile_proof(image, model, catalog):
@@ -362,45 +433,7 @@ theorem path{index} (env : World.Environment) (journal : Journal) {hyp} :
                 name += f" h{hypotheses.index((step.condition, step.taken))}"
             source += f"  apply Checked.next (by decide) ({name})\n"
         source += terminal_proof(exit.frame, exit) + "\n"
-        normalize = mir_symbolic.step_definitions().replace(
-            "↓MIR.State.reduceRun", "↓MIR.State.reduceShapedRun"
-        )
-        for term in (
-            "Execution.expand",
-            "Execution.requiredWords",
-            "Execution.memoryWords",
-        ):
-            normalize = normalize.replace(f"{term}, ", "")
-        simplify = f"""-List.reduceReplicate, runMir, mirCfg, mirFrame, entry,
-    BackendEntry.observeMir, BackendEntry.funded, settle, Exit.result,
-    {normalize}, ↓MIR.State.reduceOpcode, Evm.add, BitVec.add_comm,
-    show expand [] 0 0 = .ok [] from rfl,
-    show expand [] 0 32 = .ok (List.replicate 32 0#8) from rfl,
-    storeScratch, expandScratch, expandWord, readWordBytes, Except.toOption, Option.bind"""
-        guard_names = " ".join(f"h{i}" for i in range(len(hypotheses)))
-        normalize_guards = (
-            f"  try simp [{GUARDS}] at {guard_names}\n" if guard_names else ""
-        )
-        source += f"""
-theorem mir{index} (env : World.Environment) (journal : Journal) {hyp} :
-    BackendEntry.observeMir (runMir env journal) =
-      some (BackendEntry.funded journal {exit_expr}) := by
-{normalize_guards}  simp [*, {simplify}]
-  iterate 5
-    all_goals
-      try
-        split_mir_guard
-        all_goals
-          first
-          | (exfalso; assumption)
-          | omega
-          | simp [*, {simplify}]
-  all_goals try
-    simp only [Decidable.imp_iff_not_or, Nat.not_le, or_assoc, or_left_comm, or_comm] at *
-    simp [*, {simplify}, Decidable.imp_iff_not_or, Nat.not_le, or_assoc, or_left_comm, or_comm]
-  all_goals try simp [expandScratch, storeScratch, expandWord, MIR.State.conclude, readWordBytes, Except.toOption]
-  all_goals first | (exfalso; assumption) | omega
-"""
+        source += mir_leaf(f"mir{index}", "runMir", "entry", hypotheses, exit)
     source += f"""
 def fees (env : World.Environment) : List Debit := {fees(tree)}
 def work : Nat := {work}
@@ -409,9 +442,17 @@ theorem backend (env : World.Environment) (journal : Journal) (fuel gas : Nat) :
     (EVM.State.execute (fuel+work) cfg journal {{(physical env 0 [] []) with gas}}).map
       (fun result => {{result with work := 0}}) =
       BackendEntry.metered journal (fees env) (runMir env journal) gas := by
-{composition(tree, iter(range(len(paths))))}
+{branches(tree, iter(range(len(paths))), backend_leaf)}
 #print axioms backend
 """
+    terminal = choose(
+        tree,
+        lambda exit: (
+            f"(BackendEntry.funded journal ⟨.{exit.stop},{exit.data},journal⟩)"
+        ),
+    )
+    source += f"\ndef terminal (env : World.Environment) (journal : Journal) : Exit := {terminal}\n"
+    source += observes(tree, paths, "runMir", "mir", "firstObserves")
     return source, tree, paths, work
 
 
@@ -552,6 +593,120 @@ def changed_return(directory, solar, replay, image, model, catalog, paths, echo)
     return {"runtime_sha256": digest(changed), "entry_gas": gas, "runtime": raw}
 
 
+def lowered_passes(directory, module, first):
+    pairs = {}
+    for manifest in (directory / "captures" / "captures").glob("mir*/regions.jsonl"):
+        (row, *_) = map(json.loads, manifest.read_text().splitlines())
+        if (
+            row["module"] != module
+            or row["target"] != FORK
+            or row["status"] != "captured"
+        ):
+            continue
+        before = manifest.with_name("before.mir").read_text()
+        if "@phase lowered" not in before.splitlines():
+            continue
+        after = manifest.with_name("after.mir").read_text()
+        entry_proof.require(
+            before not in pairs and "@phase lowered" in after.splitlines(),
+            "ambiguous or non-lowered pass pair",
+        )
+        pairs[before] = row["pass"], after
+    chain = []
+    current = first
+    while current in pairs:
+        name, after = pairs.pop(current)
+        chain.append((name, current, after))
+        current = after
+    entry_proof.require(chain and not pairs, "incomplete lowered pass chain")
+    return chain
+
+
+def compose_passes(
+    directory, module, first, tree, paths, catalog, solar, replay, replays
+):
+    chain = lowered_passes(directory, module, first)
+    definitions = {op["name"]: op for op in catalog["evmir"]}
+    previous_module, previous_run, previous_observes, previous_backend = (
+        "SymbolicAbi",
+        "runMir",
+        "firstObserves",
+        "backend",
+    )
+    reports = []
+    for index, (name, before, after) in enumerate(chain, 1):
+        model = type_prune.export(after, replay, TIMEOUT)
+        tables = ",\n".join(
+            mir_state.function_body(body, definitions) for body in model["functions"]
+        )
+        selected = f"entryAfter{index}"
+        run_name = f"runAfter{index}"
+        proof_prefix = f"observes{index}Path"
+        observation = f"observesAfter{index}"
+        backend = f"backendAfter{index}"
+        source = f"""import {previous_module}
+open SolarTV EvmRules Execution EVM.State EVM.State.BudgetedPath EVM.State.SymbolicEntry
+set_option autoImplicit false
+set_option Elab.async false
+set_option maxRecDepth 4096
+set_option maxHeartbeats 6000000
+set_option linter.unusedSimpArgs false
+
+def functionsAfter{index} : MIR.State.Functions := [{tables}]
+def {selected} : Nat := {model["dispatch_entry"]}
+def {run_name} (env : World.Environment) (journal : Journal) : MIR.State.Run :=
+  MIR.State.execute 128 (mirCfg env) functionsAfter{index} {selected} (mirFrame journal)
+"""
+        source += "".join(
+            mir_leaf(f"{proof_prefix}{leaf}", run_name, selected, hypotheses, exit)
+            for leaf, (_, hypotheses, exit) in enumerate(paths)
+        )
+        source += observes(tree, paths, run_name, proof_prefix, observation)
+        source += f"""
+theorem pass{index} (env : World.Environment) (journal : Journal) :
+    BackendEntry.observeMir ({previous_run} env journal) =
+      BackendEntry.observeMir ({run_name} env journal) := by
+  rw [{previous_observes}, {observation}]
+
+theorem {backend} (env : World.Environment) (journal : Journal) (fuel gas : Nat) :
+    (EVM.State.execute (fuel+work) cfg journal {{(physical env 0 [] []) with gas}}).map
+      (fun result => {{result with work := 0}}) =
+      BackendEntry.metered journal (fees env) ({run_name} env journal) gas := by
+  rw [{previous_backend}]
+  unfold BackendEntry.metered
+  rw [pass{index}]
+
+#print axioms pass{index}
+#print axioms {backend}
+"""
+        previous_module = f"LoweredPass{index}"
+        axioms = checked_module(directory, previous_module, source, 2)
+        reports.append(
+            {
+                "pass": name,
+                "before_sha256": digest(before.encode()),
+                "after_sha256": digest(after.encode()),
+                "proof": f"{previous_module}.lean",
+                "axioms": axioms,
+            }
+        )
+        previous_run, previous_observes, previous_backend = (
+            run_name,
+            observation,
+            backend,
+        )
+    final = chain[-1][2]
+    for label, observations in replays.items():
+        fixture = world.read(
+            directory / f"{label}.world.json", str(solar), None, kind="mir"
+        )
+        observed = replay_mir(final, fixture, replay)
+        entry_proof.require(
+            observed == observations["mir"], f"{label} final lowered MIR replay"
+        )
+    return reports
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("solar", "replay", "output"):
@@ -573,7 +728,7 @@ def main():
         image = bytes.fromhex(artifact["bin-runtime"])
         mir = captured_mir(directory, name)
         model = type_prune.export(mir, args.replay, TIMEOUT)
-        source, _, paths, work = compile_proof(image, model, catalog)
+        source, tree, paths, work = compile_proof(image, model, catalog)
         axioms = checked_module(directory, "SymbolicAbi", source, 1)
         replays = replay_inputs(directory, name, args.solar, args.replay, mir, image)
         values = (
@@ -595,6 +750,9 @@ def main():
             if name == "Routes"
             else None
         )
+        passes = compose_passes(
+            directory, name, mir, tree, paths, catalog, args.solar, args.replay, replays
+        )
         report = {
             "compiler": compiler,
             "compiler_sha256": digest(args.solar.read_bytes()),
@@ -610,10 +768,13 @@ def main():
             "replays": replays,
             "value_replays": values,
             "changed_return": mutation,
+            "lowered_passes": passes,
+            "final_mir_replays": len(replays),
         }
         (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         print(
-            f"{name}: {len(paths)} symbolic paths, {len(replays) * 3 + len(values)} Rust bytecode replays",
+            f"{name}: {len(paths)} symbolic paths, {len(passes)} composed MIR passes, "
+            f"{len(replays) * 3 + len(values)} Rust bytecode replays",
             flush=True,
         )
 
