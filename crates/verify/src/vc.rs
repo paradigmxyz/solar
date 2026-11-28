@@ -264,6 +264,16 @@ pub(crate) struct Vc<'p, 'a> {
     /// `memalias::must_alias`): each declaration's key, to the key of the reference it names,
     /// which every identifier of the local resolves to (`resolve_at`).
     mem_rename: FxHashMap<String, String>,
+    /// The verified function may havoc its memory references after a call that writes a
+    /// memory argument which may share its memory (see `mem_havoc_call`): no loop or assembly
+    /// in its body or modifiers, HIR mode.
+    mem_havoc_ok: bool,
+    /// The call depth whose next `write_back_storage_params` havocs every memory reference of
+    /// the running function (see `mem_havoc_call`).
+    mem_havoc: Option<usize>,
+    /// How many `_` runs of the function body are under way: the modifier locals each holds
+    /// apart are out of the havoc's reach.
+    mem_under_ph: usize,
     /// values of the callee's names a pointer returned by a function was built from
     alias_env: FxHashMap<String, Env>,
     /// the location a just-inlined function's storage return points at
@@ -428,6 +438,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             frame_names: FxHashSet::default(),
             mem_shared: FxHashSet::default(),
             mem_rename: FxHashMap::default(),
+            mem_havoc_ok: false,
+            mem_havoc: None,
+            mem_under_ph: 0,
             alias_env: Default::default(),
             ret_alias: None,
             ret_alias_out: None,
@@ -2196,6 +2209,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             let rename = crate::memalias::must_alias(self.prog, self.c, f);
             self.mem_rename.extend(rename.iter().map(|(k, v)| (k.clone(), v.clone())));
             self.mem_alias_check(f, &rename)?;
+            if self.depth == 0 {
+                self.mem_havoc_ok = self.mem_havoc_fn_ok(f);
+                self.mem_havoc = None;
+            }
             rename
         } else {
             FxHashMap::default()
@@ -3259,7 +3276,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // The modifier's storage pointers stay bound across `_`: what the function body
                 // declares of their names is its own.
                 let ptrs = (self.slocals.clone(), self.aliases.clone(), self.alias_env.clone());
+                self.mem_under_ph += 1;
                 let r = self.exec_fn_body(f, i);
+                self.mem_under_ph -= 1;
                 self.cd_params = saved_cd;
                 // The function's own storage returns keep what its body bound them to: the call
                 // returns them once the modifier ends.
@@ -6311,7 +6330,117 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
             }
         }
+        if self.mem_havoc == Some(self.depth) {
+            self.mem_havoc = None;
+            self.havoc_mem_locals();
+        }
         Ok(())
+    }
+
+    /// Whether `f`'s body and modifiers hold no loop and no assembly, so that havocking the
+    /// running function's memory references after a call (`havoc_mem_locals`) reaches every
+    /// value of them: a loop head keeps what its body's syntactic effects do not name.
+    fn mem_havoc_fn_ok(&self, f: &'p Func<'a>) -> bool {
+        if self.prog.names.is_none() {
+            // by name, a scope's end puts back what a local of the same name hid
+            return false;
+        }
+        let mut bodies: Vec<&'a ast::Block<'a>> = f.item.body.iter().collect();
+        for m in f.item.header.modifiers.iter() {
+            match self.prog.mod_scope(self.c, f).modifiers.get(m.name.last().as_str()) {
+                Some(md) => bodies.extend(md.body.iter()),
+                None => return false,
+            }
+        }
+        let mut ok = true;
+        for b in bodies {
+            for s in b.stmts.iter() {
+                walk::all_stmts(s, &mut |s| {
+                    ok &= !matches!(
+                        s.kind,
+                        StmtKind::For { .. }
+                            | StmtKind::While(..)
+                            | StmtKind::DoWhile(..)
+                            | StmtKind::Assembly(_)
+                    )
+                });
+            }
+        }
+        ok
+    }
+
+    /// A call of `f` that writes a memory argument which may share its memory with other
+    /// references: rather than refuse it, havoc every memory reference of the running function
+    /// once the call returns (`havoc_mem_locals`), which over-approximates whatever the write
+    /// reached through them. Only in the verified function itself (an inlined body's caller
+    /// holds references of its own), outside a `_` run (which holds the modifier's locals
+    /// apart), with no loop or assembly (`mem_havoc_fn_ok`), outside specs, and for a callee
+    /// with one memory parameter (it assumes distinct ones name distinct objects) that returns
+    /// no memory reference (which would be a new name for the object).
+    fn mem_havoc_call(&mut self, f: &'p Func<'a>) -> bool {
+        let mem_params = f
+            .item
+            .header
+            .parameters
+            .iter()
+            .zip(&f.params)
+            .filter(|(p, (_, ty))| Self::mem_ref_param(p, ty))
+            .count();
+        let mem_ret = f
+            .item
+            .header
+            .returns()
+            .iter()
+            .zip(&f.rets)
+            .any(|(p, (_, ty))| Self::mem_ref_param(p, ty));
+        let ok = !self.spec
+            && self.depth == 0
+            && self.mem_under_ph == 0
+            && self.mem_havoc_ok
+            && mem_params == 1
+            && !mem_ret;
+        if ok {
+            self.mem_havoc = Some(self.depth);
+        }
+        ok
+    }
+
+    /// Every memory reference of the running function (its parameters, returns and locals,
+    /// and those a modifier holds apart while its body runs) takes an unknown value.
+    fn havoc_mem_locals(&mut self) {
+        let is_ref = |v: &Var| matches!(v.ty, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque);
+        let local = |s: &Self, k: &str| {
+            !(k.contains('.')
+                || k == "this"
+                || s.is_state(k) && !s.env.contains_key(&Self::st_key(k))
+                || s.cd_params.contains(k))
+        };
+        let keys: Vec<String> = self
+            .env
+            .iter()
+            .filter(|(k, v)| local(self, k) && is_ref(v))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            let ty = self.env[&k].ty.clone();
+            let v = self.fresh_var("mem_havoc", &ty);
+            self.env.insert(k, v);
+        }
+        for i in 0..self.ph.len() {
+            for which in 0..2 {
+                let env = if which == 0 { &self.ph[i].entry } else { &self.ph[i].cur };
+                let keys: Vec<(String, Ty)> = env
+                    .iter()
+                    .filter(|(_, v)| is_ref(v))
+                    .map(|(k, v)| (k.clone(), v.ty.clone()))
+                    .collect();
+                for (k, ty) in keys {
+                    let v = self.fresh_var("mem_havoc", &ty);
+                    let env = if which == 0 { &mut self.ph[i].entry } else { &mut self.ph[i].cur };
+                    env.insert(k, v);
+                }
+            }
+        }
     }
 
     /// Whether `e` allocates the memory object it evaluates to, so that no other name refers to
@@ -8735,6 +8864,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     // shares the argument's memory, which the copy written back does not.
                     if self.mem_shared.iter().any(|m| Self::any_named(&r, m))
                         && self.mem_param_written(f, &pn)
+                        && !self.mem_havoc_call(f)
                     {
                         let r = crate::hir::Names::display(Self::unq(&r));
                         return Err((
