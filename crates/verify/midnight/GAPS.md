@@ -28,3 +28,27 @@ Closed (each with a test under crates/verify/tests/cases):
 - create2 of abi.encodePacked(SSTORE2_PREFIX, data) is no external call (create_quiet.sol).
 
 Open: see the end of this section.
+
+## auth (roles, authorization, market invariants; branch verify-midnight-auth)
+
+- Market-level hash injectivity is out of reach: `toId(a) == toId(b) ==> a.maturity == b.maturity`
+  returns unknown, because toId hashes `abi.encodePacked(SSTORE2_PREFIX, abi.encode(market))`, a
+  packed encoding with a dynamic value inside (solar-verify only knows injectivity for same-width
+  packed preimages; here the prefix is a constant of fixed length, so it is injective). Repro:
+  `function f(Market memory a, Market memory b) external pure returns (bool s) { s = IdLib.toId(a)
+  == IdLib.toId(b); /// @custom:assert s ==> a.maturity == b.maturity }`. Midnight.spec therefore
+  keeps one `@custom:assume mdMat[id] == market.maturity` at touchMarket's return (Certora's
+  summaryToId requires the same).
+- No quantification over structs with dynamic arrays: CreatedMarkets' invariants over every
+  Market are proved at creation, per visited collateral entry (see PORT.md).
+- No storage-read hooks: MarketNotReadBeforeCreated is not ported.
+- Two-state properties across an external call are not expressible (every call havocs all
+  state, ghosts included, keeping only the invariants): monotonicity and "after f returns" rules
+  are proved per frame, with ghost mirrors.
+- Perf: with the merged specs (~60 quantified contract invariants), the "can this function return
+  at all" query of every function runs to --timeout (unknown under quantifiers): a setter takes
+  64 s at --timeout 60000 and 7 s at 5000 (binary of 22:16, before 9a944e4b's vacuity bound).
+- Perf: Midnight.multicall (a loop around delegatecall) does not finish in 13 min with
+  inference: Houdini checks the contract invariants as loop-invariant candidates, and failing
+  candidates under quantifiers burn the full timeout.
+
