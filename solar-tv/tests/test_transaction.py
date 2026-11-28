@@ -437,6 +437,62 @@ class TransactionTests(unittest.TestCase):
         self.assertTrue(report["admitted"])
         self.assertFalse(report["header_matches"])
 
+    def test_amsterdam_parent_header_validation(self):
+        zero = "0x" + "00" * 32
+        parent = {
+            "parentHash": zero,
+            "sha3Uncles": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
+            "miner": "0x" + "00" * 20,
+            "stateRoot": zero,
+            "transactionsRoot": zero,
+            "receiptsRoot": zero,
+            "logsBloom": "0x" + "00" * 256,
+            "difficulty": "0x0",
+            "number": "0x12",
+            "gasLimit": hex(30_000_000),
+            "gasUsed": hex(20_000_000),
+            "timestamp": "0x64",
+            "extraData": "0x1234",
+            "mixHash": zero,
+            "nonce": "0x" + "00" * 8,
+            "baseFeePerGas": "0x64",
+            "withdrawalsRoot": zero,
+            "blobGasUsed": hex(15 * 2**17),
+            "excessBlobGas": "0x0",
+            "parentBeaconBlockRoot": zero,
+            "requestsHash": zero,
+        }
+        child = {
+            **parent,
+            "number": "0x13",
+            "timestamp": "0x65",
+            "gasUsed": "0x0",
+            "baseFeePerGas": "0x68",
+            "blobGasUsed": "0x0",
+            "excessBlobGas": hex(5 * 2**17),
+            "blockAccessListHash": zero,
+            "slotNumber": "0x19",
+        }
+        request = {"kind": "amsterdam_header", "parent": parent, "header": child}
+        observed = self.check(request)
+        self.assertFalse(observed["valid"])
+        self.assertEqual(observed["base_fee"], 104)
+        self.assertEqual(observed["excess_blob_gas"], 5 * 2**17)
+        self.assertEqual(int(observed["blob_base_fee"], 16), 1)
+        child["parentHash"] = observed["parent_hash"]
+        self.assertTrue(self.check(request)["valid"])
+        for key, changed in (
+            ("gasLimit", hex(30_000_000 + 30_000_000 // 1024)),
+            ("baseFeePerGas", "0x69"),
+            ("excessBlobGas", hex(2**17)),
+            ("timestamp", parent["timestamp"]),
+        ):
+            with self.subTest(field=key):
+                old = child[key]
+                child[key] = changed
+                self.assertFalse(self.check(request)["valid"])
+                child[key] = old
+
     def test_amsterdam_block_checks_both_inclusion_limits(self):
         request = json.loads(
             (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()

@@ -2304,8 +2304,8 @@ uses Alloy's withdrawal encoding and independently applies balance
 credits to its committed accounts. [EIP-4895](https://eips.ethereum.org/EIPS/eip-4895)
 
 Initial accounts, signers and consensus-layer withdrawal information
-are supplied. Signed transaction commitments, parent/header validation,
-system calls, and Amsterdam access-list commitments remain open.
+are supplied. Signed transaction commitments, system calls and Amsterdam
+access-list commitments remain open.
 
 ### Amsterdam blob envelopes
 
@@ -2333,6 +2333,24 @@ authority case adds the 183,600 account reservation. Rust replay also
 checks commitment of a reverted type-4 receipt. The focused tests
 passed in `target/tv-m4-set-code-focused.log` and
 `target/tv-m4-set-code-block.log`.
+
+### Amsterdam parent-derived header checks
+
+The `amsterdam_header` fixture supplies a previously validated BPO5 or
+Amsterdam parent. Lean checks the parent hash over its RLP, block number,
+timestamp, strict gas-limit adjustment bound, base fee, excess blob gas,
+and post-Merge header constants. Rust computes the parent hash and fee
+updates independently with Alloy. The kernel also checks the blob base fee
+using the bounded Taylor series. The fixture verifies the Amsterdam
+header extension's presence. Its execution commitments are checked in
+the block model.
+[Amsterdam header rules](https://github.com/ethereum/execution-specs/blob/master/src/ethereum/forks/amsterdam/fork.py)
+
+The regression admits a child with base fee 104 and excess blob gas
+655,360 against its supplied BPO5 parent. It rejects mutations to the
+parent hash, timestamp, gas limit, base fee and excess blob gas. The
+264-job Lean build and serial focused test passed. See
+`target/tv-m4-header-build.log` and `target/tv-m4-header-focused.log`.
 
 ### Full corpus after MIR and backend coverage
 

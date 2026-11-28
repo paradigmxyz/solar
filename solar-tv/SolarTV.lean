@@ -116,6 +116,7 @@ import SolarTV.EVMIR.State.Transactions.Validation
 import SolarTV.EVMIR.State.Transactions.AmsterdamMessage
 import SolarTV.EVMIR.State.Transactions.BlockGas
 import SolarTV.EVMIR.State.Transactions.AmsterdamBlock
+import SolarTV.EVMIR.State.Transactions.AmsterdamHeader
 import SolarTV.MIR.Transforms.FreshHeap
 import SolarTV.MIR.Transforms.TypeDCE
 import SolarTV.MIR.Transforms.LowerDispatch

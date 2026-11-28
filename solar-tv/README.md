@@ -1255,6 +1255,14 @@ creation. The proof compares the derived contract address, conditional
 account reservation, code deposit, and rollback and fee settlement when
 the constructor reverts or the deposit exhausts its budget.
 
+Use `kind: "amsterdam_header"` with `parent` and `header` objects in Alloy's
+execution-header JSON format. Include `sha3Uncles` and `miner` in the
+objects and the `blockAccessListHash` and `slotNumber` in the Amsterdam
+child. Lean checks the parent RLP hash, number, timestamp, gas-limit
+adjustment, base fee, excess blob gas and the post-Merge constants. The
+report includes the derived blob base fee. Supply a previously validated
+BPO5 or Amsterdam parent.
+
 ## Check passes during compilation
 
 From the repository root:

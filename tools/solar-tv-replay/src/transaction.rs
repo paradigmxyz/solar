@@ -1,11 +1,14 @@
 //! Independent checks of transaction admission and the Amsterdam gas meter.
 
 use alloy_consensus::{
-    Receipt, ReceiptEnvelope, Transaction, TrieAccount, TxEip1559, TxEip2930, TxEip4844, TxEip7702,
-    TxLegacy, TxType, proofs, transaction::Recovered,
+    EMPTY_OMMER_ROOT_HASH, Header, Receipt, ReceiptEnvelope, Transaction, TrieAccount, TxEip1559,
+    TxEip2930, TxEip4844, TxEip7702, TxLegacy, TxType, proofs, transaction::Recovered,
 };
-use alloy_eips::{Typed2718, eip4844::DATA_GAS_PER_BLOB, eip4895::Withdrawal};
-use alloy_primitives::{Address, B256, Bloom, Bytes, U256, logs_bloom};
+use alloy_eips::{
+    Typed2718, eip1559::BaseFeeParams, eip4844::DATA_GAS_PER_BLOB, eip4895::Withdrawal,
+    eip7840::BlobParams,
+};
+use alloy_primitives::{Address, B64, B256, Bloom, Bytes, U256, logs_bloom};
 use evm2::{
     BaseEvmTypes, Evm, Precompiles, SpecId, TxResult, Version,
     bytecode::Bytecode,
@@ -75,6 +78,10 @@ enum Input {
         accounts: Vec<Account>,
         inspect: Vec<Address>,
         transactions: Vec<SignedMessage>,
+    },
+    AmsterdamHeader {
+        parent: Box<Header>,
+        header: Box<Header>,
     },
     Reservoir {
         limit: u32,
@@ -337,6 +344,7 @@ pub(super) fn replay() -> Result<Value, String> {
                 "accounts": dynamic_accounts(&evm, &inspect)
             }))
         }
+        Input::AmsterdamHeader { parent, header } => replay_header(&parent, &header),
         Input::NestedReservoir { limit, intrinsic, actions } => nested(limit, intrinsic, actions),
         Input::Reservoir { limit, intrinsic, charges } => {
             if charges.len() > 64 {
@@ -437,6 +445,64 @@ fn transact_amsterdam(
 
 fn default_blob_base_fee() -> U256 {
     U256::ONE
+}
+
+fn replay_header(parent: &Header, header: &Header) -> Result<Value, String> {
+    for candidate in [parent, header] {
+        if candidate.withdrawals_root.is_none()
+            || candidate.requests_hash.is_none()
+            || candidate.parent_beacon_block_root.is_none()
+            || candidate.base_fee_per_gas.is_none()
+            || candidate.blob_gas_used.is_none()
+            || candidate.excess_blob_gas.is_none()
+            || candidate.block_access_list_hash.is_some() != candidate.slot_number.is_some()
+        {
+            return Err("header fixture requires BPO5 or Amsterdam fields".into());
+        }
+    }
+    if parent.gas_limit < 5_000
+        || parent.gas_used > parent.gas_limit
+        || parent
+            .excess_blob_gas
+            .zip(parent.blob_gas_used)
+            .and_then(|(excess, used)| excess.checked_add(used))
+            .is_none()
+    {
+        return Err("header fixture requires a validated parent".into());
+    }
+    let blob_params = BlobParams {
+        target_blob_count: 14,
+        max_blob_count: 21,
+        update_fraction: 11_684_671,
+        ..BlobParams::osaka()
+    };
+    let parent_hash = parent.hash_slow();
+    let next_fee = parent.next_block_base_fee(BaseFeeParams::ethereum());
+    let next_excess = parent.next_block_excess_blob_gas(blob_params);
+    let blob_fee = next_excess
+        .map(|excess| U256::from(blob_params.calc_blob_fee(excess)))
+        .ok_or("missing excess blob gas")?;
+    let adjustment = parent.gas_limit / 1024;
+    let valid = header.parent_hash == parent_hash
+        && parent.number.checked_add(1) == Some(header.number)
+        && parent.timestamp < header.timestamp
+        && header.gas_limit >= 5_000
+        && parent.gas_limit.abs_diff(header.gas_limit) < adjustment
+        && header.gas_used <= header.gas_limit
+        && header.base_fee_per_gas == next_fee
+        && header.excess_blob_gas == next_excess
+        && header.extra_data.len() <= 32
+        && header.difficulty.is_zero()
+        && header.nonce == B64::ZERO
+        && header.ommers_hash == EMPTY_OMMER_ROOT_HASH
+        && header.block_access_list_hash.is_some();
+    Ok(json!({
+        "valid": valid,
+        "parent_hash": parent_hash,
+        "base_fee": next_fee,
+        "excess_blob_gas": next_excess,
+        "blob_base_fee": blob_fee,
+    }))
 }
 
 fn transaction_evm(

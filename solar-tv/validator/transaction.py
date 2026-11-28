@@ -14,6 +14,7 @@ from .common import Unsupported
 SET_CODE = "SolarTV.EVMIR.State.Transactions.SetCode"
 AMSTERDAM_MESSAGE = "SolarTV.EVMIR.State.Transactions.AmsterdamMessage"
 AMSTERDAM_BLOCK = "SolarTV.EVMIR.State.Transactions.AmsterdamBlock"
+AMSTERDAM_HEADER = "SolarTV.EVMIR.State.Transactions.AmsterdamHeader"
 RESERVOIR = "SolarTV.EVMIR.State.Transactions.Reservoir"
 NESTED_RESERVOIR = "SolarTV.EVMIR.State.Transactions.NestedReservoir"
 
@@ -248,6 +249,71 @@ def commitment(value, width):
     if len(data) != width:
         raise Unsupported("incorrect block commitment width")
     return "0x" + bytes(data).hex()
+
+
+def header_value(row):
+    fields = [
+        "parentHash",
+        "sha3Uncles",
+        "miner",
+        "stateRoot",
+        "transactionsRoot",
+        "receiptsRoot",
+    ]
+    values = [str(natural(row[key])) for key in fields]
+    values.append(commitment(row["logsBloom"], 256))
+    values.extend(
+        str(natural(row[key]))
+        for key in ("difficulty", "number", "gasLimit", "gasUsed", "timestamp")
+    )
+    values.append(str(bytes_of(row["extraData"])))
+    values.extend(
+        str(natural(row[key]))
+        for key in (
+            "mixHash",
+            "nonce",
+            "baseFeePerGas",
+            "withdrawalsRoot",
+            "blobGasUsed",
+            "excessBlobGas",
+            "parentBeaconBlockRoot",
+            "requestsHash",
+        )
+    )
+    extension = (
+        f"some ({natural(row['blockAccessListHash'])},{natural(row['slotNumber'])})"
+        if row.get("blockAccessListHash") is not None
+        else "none"
+    )
+    return f"⟨{','.join(values)},{extension}⟩"
+
+
+def amsterdam_header_source(request, observed):
+    return f"""import {AMSTERDAM_HEADER}
+open SolarTV EvmRules EVM.Transaction.AmsterdamHeader
+set_option maxRecDepth 16384
+set_option maxHeartbeats 12000000
+set_option Elab.async false
+def parent : Header := {header_value(request["parent"])}
+def child : Header := {header_value(request["header"])}
+theorem parentHash : Keccak.hash parent.rlp = {natural(observed["parent_hash"])} := by
+  decide +kernel
+theorem nextBaseFee : parent.baseFeeForChild = {natural(observed["base_fee"])} := by decide +kernel
+theorem nextExcess : parent.excessForChild 256 = some {natural(observed["excess_blob_gas"])} := by
+  decide +kernel
+theorem nextBlobFee : blobBaseFee 256 {natural(observed["excess_blob_gas"])} =
+    some {natural(observed["blob_base_fee"])} := by decide +kernel
+theorem matches_replay : (check 256 parent child).toOption = some {str(observed["valid"]).lower()} := by
+  unfold check
+  rw [nextExcess]
+  simp only [Header.fieldsValid, parentHash, nextBaseFee]
+  decide +kernel
+#print axioms parentHash
+#print axioms nextBaseFee
+#print axioms nextExcess
+#print axioms nextBlobFee
+#print axioms matches_replay
+"""
 
 
 def receipt_values(row):
@@ -608,6 +674,9 @@ def check(request, solar, timeout):
             source = amsterdam_block_source(
                 request, observed, solar, helper, timeout, directory
             )
+        elif kind == "amsterdam_header":
+            module = AMSTERDAM_HEADER
+            source = amsterdam_header_source(request, observed)
         elif kind == "nested_reservoir":
             module = NESTED_RESERVOIR
             source = nested_reservoir_source(request, observed)
@@ -617,7 +686,7 @@ def check(request, solar, timeout):
         entry_proof.success(build_model(timeout, module), module)
         if module == AMSTERDAM_BLOCK:
             source = block_certificate(directory, source, observed, timeout)
-        memory = 6144 if module == AMSTERDAM_BLOCK else 2048
+        memory = 6144 if module in {AMSTERDAM_BLOCK, AMSTERDAM_HEADER} else 2048
         output = entry_proof.success(
             entry_proof.lean(directory, "Transaction", source, timeout, memory=memory),
             "transaction certificate",
@@ -638,6 +707,11 @@ def check(request, solar, timeout):
             "checks split block admission, complete finite post-state root, typed receipt root, logs bloom, withdrawals root and each supplied header field",
             "messages use fresh Amsterdam transaction journals and nested two-resource frame accounting",
             "explicit initial accounts and fee parameters with consensus-layer withdrawals supplied as inputs",
+        ],
+        "amsterdam_header": [
+            "supplied previously validated BPO5 or Amsterdam parent header",
+            "checks parent RLP hash, number, time, gas bounds, base fee, blob excess and post-Merge constants",
+            "blob base fee evaluation uses at most 256 series terms",
         ],
         "nested_reservoir": [
             "the fixture supplies forwarded execution gas, stipend, upfront state charge and the child exit",

@@ -125,6 +125,9 @@ receipt root, and logs bloom after the transaction sequence. Independent
 Rust trie and receipt encoders supply the comparison.
 Supplied withdrawals credit balances between transaction execution and
 the post-state commitment. Their ordered trie root is also checked.
+The parent-header fixture checks RLP parent linkage, number, time,
+gas-limit bounds, base fee, excess blob gas and post-Merge constants
+against Alloy. It takes a previously validated BPO5 or Amsterdam parent.
 
 Amsterdam bytecode execution supports EIP-8024 `DUPN`, `SWAPN` and
 `EXCHANGE`. The decoder checks the encoded depth, stack bounds, execution
