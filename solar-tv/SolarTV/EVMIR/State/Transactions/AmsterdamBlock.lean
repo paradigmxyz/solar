@@ -1,9 +1,10 @@
 import SolarTV.EVMIR.State.Transactions.AmsterdamMessage
+import SolarTV.EVMIR.State.Transactions.AmsterdamHeader
 import SolarTV.EVMIR.State.Transactions.BlockGas
 import SolarTV.EVMIR.State.Transactions.Withdrawals
 
-/-! Amsterdam gas accounting across a sequence of decoded dynamic-fee
-messages. Each transaction starts with the previous committed accounts and
+/-! Amsterdam gas accounting across a sequence of decoded envelopes.
+Each transaction starts with the previous committed accounts and
 a fresh transaction journal. Receipt gas and the header counters have
 separate definitions. -/
 
@@ -116,5 +117,32 @@ theorem checked_withdrawals_root (header : Header) (used blobs : Nat) (roots : C
     (valid : header.matches used blobs roots) (required : header.withdrawalsRoot = some expected) :
     roots.withdrawalsRoot = expected := by
   simpa [required] using valid.2.2.2.2.1
+
+def Header.ofExecutionHeader (header : AmsterdamHeader.Header) : Header :=
+  ⟨header.gasUsed,some header.stateRoot,some header.receiptsRoot,some header.logsBloom,
+    some header.withdrawalsRoot,some header.blobGasUsed⟩
+
+/-- Bind the transaction sequence to the supplied parent state and the child
+environment. The history outside the checked parent is the fixture's history. -/
+def executeFromHeader (fuel : Nat) (cfg : Config) (parent child : AmsterdamHeader.Header)
+    (accounts : List Account) (transactions : List Envelope)
+    (withdrawals : List Withdrawals.Withdrawal) (hash : TrieRoots.Digest := Keccak.hash) :
+    Except String (Option Result) := do
+  if !(← AmsterdamHeader.check 256 parent child hash) then return none
+  if (← TrieRoots.stateRoot accounts hash) != parent.stateRoot then return none
+  let some blobFee := AmsterdamHeader.blobBaseFee 256 child.excessBlobGas
+    | .error "blob fee calculation exceeded its work bound"
+  let block := { cfg.block with
+    number := BitVec.ofNat 256 child.number
+    beneficiary := child.beneficiary
+    timestamp := BitVec.ofNat 256 child.timestamp
+    gasLimit := BitVec.ofNat 256 child.gasLimit
+    difficulty := BitVec.ofNat 256 child.difficulty
+    randomness := child.randomness
+    baseFee := BitVec.ofNat 256 child.baseFee
+    blobBaseFee := BitVec.ofNat 256 blobFee
+    slot := BitVec.ofNat 64 ((child.amsterdam.map Prod.snd).getD 0)
+    hashes := (BitVec.ofNat 256 parent.number,child.parentHash) :: cfg.block.hashes }
+  execute fuel {cfg with block} accounts transactions withdrawals
 
 end SolarTV.EVM.Transaction.AmsterdamBlock

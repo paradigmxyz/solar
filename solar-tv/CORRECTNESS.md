@@ -2352,6 +2352,23 @@ parent hash, timestamp, gas limit, base fee and excess blob gas. The
 264-job Lean build and serial focused test passed. See
 `target/tv-m4-header-build.log` and `target/tv-m4-header-focused.log`.
 
+### Amsterdam transaction blocks bound to headers
+
+The block checker uses the same parent validation, then checks the supplied
+starting accounts against the parent's state root. It takes the execution
+environment from the child and uses the checked parent hash for the
+immediately preceding `BLOCKHASH`. Older history entries are zero in this
+fixture. After execution, it checks split block gas, blob gas, all four
+post-execution commitments and the cumulative receipts. Decoded transactions
+still supply their outer signers. The transaction root, requests hash and
+block access-list hash remain separate obligations.
+
+The regression returns the number, timestamp, beneficiary, randomness, gas
+limit, base fee, blob fee, slot and two historical hashes from Amsterdam
+bytecode. Lean checks these observations and the header-bound roots against
+Rust. A changed pre-state balance fails admission. See
+`target/tv-m4-bound-block-focused.log`.
+
 ### Full corpus after MIR and backend coverage
 
 The serial audit at `01b6201301` used `evaluate --all --timeout 3 --seed 0`.

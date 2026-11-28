@@ -176,17 +176,22 @@ theorem matches_replay : observation.toOption = some {expected} := by
 
 def amsterdam_inputs(request, destination, solar, executable, timeout, directory):
     fixture = directory / "world.json"
+    block = (
+        {
+            "gas_limit": request["block_gas_limit"],
+            "base_fee": natural(request["base_fee"]),
+            "blob_base_fee": natural(request.get("blob_base_fee", 1)),
+            "coinbase": natural(request.get("beneficiary", 0)),
+        }
+        if request.get("headers") is None
+        else {}
+    )
     fixture.write_text(
         json.dumps(
             {
                 "version": 1,
                 "address": natural(destination),
-                "block": {
-                    "gas_limit": request["block_gas_limit"],
-                    "base_fee": natural(request["base_fee"]),
-                    "blob_base_fee": natural(request.get("blob_base_fee", 1)),
-                    "coinbase": natural(request.get("beneficiary", 0)),
-                },
+                "block": block,
             }
         )
     )
@@ -433,21 +438,29 @@ def amsterdam_block_source(request, observed, solar, executable, timeout, direct
         for row in request.get("withdrawals", [])
     ]
     expected = "none"
-    header = natural(request["header_gas_used"])
-    header_fields = []
     fields = (
         ("state_root", 32),
         ("receipts_root", 32),
         ("logs_bloom", 256),
         ("withdrawals_root", 32),
     )
-    for name, width in fields:
-        value = request.get("header_" + name)
-        header_fields.append(
-            "none" if value is None else f"some {commitment(value, width)}"
-        )
-    header_fields = ",".join(header_fields)
-    header_blob_gas = optional_number(request.get("header_blob_gas_used"))
+    headers = request.get("headers")
+    if headers is None:
+        header = natural(request["header_gas_used"])
+        header_fields = []
+        for name, width in fields:
+            value = request.get("header_" + name)
+            header_fields.append(
+                "none" if value is None else f"some {commitment(value, width)}"
+            )
+        header_blob_gas = optional_number(request.get("header_blob_gas_used"))
+        header_source = f"def header : AmsterdamBlock.Header := ⟨{header},{','.join(header_fields)},{header_blob_gas}⟩"
+        execute = "AmsterdamBlock.execute 512 tvWorldConfig startAccounts transactions withdrawals"
+    else:
+        header_source = f"""def parentHeader : AmsterdamHeader.Header := {header_value(headers["parent"])}
+def childHeader : AmsterdamHeader.Header := {header_value(headers["header"])}
+def header : AmsterdamBlock.Header := .ofExecutionHeader childHeader"""
+        execute = "AmsterdamBlock.executeFromHeader 512 tvWorldConfig parentHeader childHeader startAccounts transactions withdrawals hash"
     if observed["admitted"]:
         receipts = ",".join(
             f"⟨{receipt_values(row)},{row['cumulative_gas']},{replay_logs(row['logs'])},"
@@ -465,9 +478,10 @@ def amsterdam_block_source(request, observed, solar, executable, timeout, direct
 import Lean.Data.Json
 open SolarTV EvmRules Execution EVM.State EVM.Transaction
 {inputs}
+set_option Elab.async false
 def transactions : List AmsterdamMessage.Envelope := {envelopes}
 def withdrawals : List Withdrawals.Withdrawal := [{",".join(withdrawals)}]
-def header : AmsterdamBlock.Header := ⟨{header},{header_fields},{header_blob_gas}⟩
+{header_source}
 structure ReceiptObservation where
   stop : Stop
   data : List Byte
@@ -499,7 +513,7 @@ structure BlockObservation where
   commitments : AmsterdamBlock.Commitments
   deriving DecidableEq
 def blockObservation (hash : TrieRoots.Digest) : Except String (Option BlockObservation) := do
-  let some result ← AmsterdamBlock.execute 512 tvWorldConfig startAccounts transactions withdrawals
+  let some result ← {execute}
     | return none
   let roots ← AmsterdamBlock.commitments result hash
   return some ⟨result.gas.execution,result.gas.state,result.gas.receipts,result.gas.header,
@@ -510,15 +524,13 @@ def blockExpected : Option BlockObservation := {expected}
 """
 
 
-def block_certificate(directory, source, observed, timeout):
-    if not observed["admitted"]:
-        return (
-            source
-            + """theorem matches_replay :
+def block_certificate(directory, source, observed, timeout, *, with_headers):
+    direct = """theorem matches_replay :
     (blockObservation Keccak.hash).toOption = some blockExpected := by decide +kernel
 #print axioms matches_replay
 """
-        )
+    if not observed["admitted"] and not with_headers:
+        return source + direct
     trace = (
         source
         + """def tracedHash (input : List Byte) : Word :=
@@ -538,6 +550,8 @@ def block_certificate(directory, source, observed, timeout):
             values, digest = json.loads(data)
             hashes[bytes(values)] = natural(digest)
     if not hashes:
+        if not observed["admitted"]:
+            return source + direct
         raise Unsupported("missing block hash trace")
     declarations = []
     rows = []
@@ -685,7 +699,13 @@ def check(request, solar, timeout):
             source = reservoir_source(request, observed)
         entry_proof.success(build_model(timeout, module), module)
         if module == AMSTERDAM_BLOCK:
-            source = block_certificate(directory, source, observed, timeout)
+            source = block_certificate(
+                directory,
+                source,
+                observed,
+                timeout,
+                with_headers=request.get("headers") is not None,
+            )
         memory = 6144 if module in {AMSTERDAM_BLOCK, AMSTERDAM_HEADER} else 2048
         output = entry_proof.success(
             entry_proof.lean(directory, "Transaction", source, timeout, memory=memory),
@@ -718,6 +738,13 @@ def check(request, solar, timeout):
             "compares all gas pools, signed ledgers, refund counters and frame depths against the pinned gas tracker",
         ],
     }.get(kind)
+    if kind == "amsterdam_dynamic_fee_block" and request.get("headers") is not None:
+        assumptions[-1] = (
+            "supplied validated parent and consensus-layer withdrawals, with the pre-state checked against the parent root and opcode environment derived from the child header"
+        )
+        assumptions.append(
+            "block hash history before the parent is zero in this fixture"
+        )
     return {
         "version": 1,
         "status": "verified",

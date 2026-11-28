@@ -45,6 +45,47 @@ def account(address, code=b"", *, balance=0):
     }
 
 
+def amsterdam_headers():
+    zero = "0x" + "00" * 32
+    parent = {
+        "parentHash": zero,
+        "sha3Uncles": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
+        "miner": "0x" + "00" * 20,
+        "stateRoot": zero,
+        "transactionsRoot": zero,
+        "receiptsRoot": zero,
+        "logsBloom": "0x" + "00" * 256,
+        "difficulty": "0x0",
+        "number": "0x12",
+        "gasLimit": hex(30_000_000),
+        "gasUsed": hex(20_000_000),
+        "timestamp": "0x64",
+        "extraData": "0x1234",
+        "mixHash": zero,
+        "nonce": "0x" + "00" * 8,
+        "baseFeePerGas": "0x64",
+        "withdrawalsRoot": zero,
+        "blobGasUsed": hex(15 * 2**17),
+        "excessBlobGas": "0x0",
+        "parentBeaconBlockRoot": zero,
+        "requestsHash": zero,
+    }
+    return {
+        "parent": parent,
+        "header": {
+            **parent,
+            "number": "0x13",
+            "timestamp": "0x65",
+            "gasUsed": "0x0",
+            "baseFeePerGas": "0x68",
+            "blobGasUsed": "0x0",
+            "excessBlobGas": hex(5 * 2**17),
+            "blockAccessListHash": zero,
+            "slotNumber": "0x19",
+        },
+    }
+
+
 class TransactionTests(unittest.TestCase):
     def check(self, fixture):
         with tempfile.TemporaryDirectory() as folder:
@@ -438,42 +479,9 @@ class TransactionTests(unittest.TestCase):
         self.assertFalse(report["header_matches"])
 
     def test_amsterdam_parent_header_validation(self):
-        zero = "0x" + "00" * 32
-        parent = {
-            "parentHash": zero,
-            "sha3Uncles": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
-            "miner": "0x" + "00" * 20,
-            "stateRoot": zero,
-            "transactionsRoot": zero,
-            "receiptsRoot": zero,
-            "logsBloom": "0x" + "00" * 256,
-            "difficulty": "0x0",
-            "number": "0x12",
-            "gasLimit": hex(30_000_000),
-            "gasUsed": hex(20_000_000),
-            "timestamp": "0x64",
-            "extraData": "0x1234",
-            "mixHash": zero,
-            "nonce": "0x" + "00" * 8,
-            "baseFeePerGas": "0x64",
-            "withdrawalsRoot": zero,
-            "blobGasUsed": hex(15 * 2**17),
-            "excessBlobGas": "0x0",
-            "parentBeaconBlockRoot": zero,
-            "requestsHash": zero,
-        }
-        child = {
-            **parent,
-            "number": "0x13",
-            "timestamp": "0x65",
-            "gasUsed": "0x0",
-            "baseFeePerGas": "0x68",
-            "blobGasUsed": "0x0",
-            "excessBlobGas": hex(5 * 2**17),
-            "blockAccessListHash": zero,
-            "slotNumber": "0x19",
-        }
-        request = {"kind": "amsterdam_header", "parent": parent, "header": child}
+        request = {"kind": "amsterdam_header", **amsterdam_headers()}
+        parent = request["parent"]
+        child = request["header"]
         observed = self.check(request)
         self.assertFalse(observed["valid"])
         self.assertEqual(observed["base_fee"], 104)
@@ -492,6 +500,66 @@ class TransactionTests(unittest.TestCase):
                 child[key] = changed
                 self.assertFalse(self.check(request)["valid"])
                 child[key] = old
+
+    def test_amsterdam_header_binds_block_context_and_state(self):
+        request = json.loads(
+            (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
+        )
+        headers = amsterdam_headers()
+        parent, child = headers["parent"], headers["header"]
+        child["miner"] = request["beneficiary"]
+        child["mixHash"] = "0x" + "00" * 30 + "1234"
+        reads = [bytes([op]) for op in (0x43, 0x42, 0x41, 0x44, 0x45, 0x48, 0x4A, 0x4B)]
+        reads += [
+            push(int(parent["number"], 16) - distance) + b"\x40" for distance in (0, 1)
+        ]
+        code = (
+            b"".join(
+                read + push(index * 32) + b"\x52" for index, read in enumerate(reads)
+            )
+            + push(len(reads) * 32)
+            + b"\x5f\xf3"
+        )
+        request["accounts"][0]["code"] = "0x" + code.hex()
+        request["transactions"] = request["transactions"][:1]
+        request["transactions"][0]["tx"]["maxFeePerGas"] = "0x70"
+        initial = self.check({**request, "header_gas_used": 0, "transactions": []})
+        parent["stateRoot"] = initial["state_root"]
+        child["parentHash"] = self.check({"kind": "amsterdam_header", **headers})[
+            "parent_hash"
+        ]
+        for key in ("block_gas_limit", "header_gas_used", "base_fee", "beneficiary"):
+            request.pop(key)
+        request["headers"] = headers
+        observed = self.check(request)
+        self.assertTrue(observed["admitted"])
+        self.assertFalse(observed["header_matches"])
+        data = bytes(observed["receipts"][0]["output"])
+        self.assertEqual(
+            [int.from_bytes(data[i : i + 32], "big") for i in range(0, len(data), 32)],
+            [
+                19,
+                101,
+                0x10003,
+                0x1234,
+                30_000_000,
+                104,
+                1,
+                25,
+                int(child["parentHash"], 16),
+                0,
+            ],
+        )
+        child.update(
+            gasUsed=hex(observed["header_gas_used"]),
+            stateRoot=observed["state_root"],
+            receiptsRoot=observed["receipts_root"],
+            logsBloom=observed["logs_bloom"],
+            withdrawalsRoot=observed["withdrawals_root"],
+        )
+        self.assertTrue(self.check(request)["header_matches"])
+        request["accounts"][0]["balance"] = "0x1"
+        self.assertEqual(self.check(request), {"admitted": False})
 
     def test_amsterdam_block_checks_both_inclusion_limits(self):
         request = json.loads(

@@ -56,8 +56,8 @@ enum Input {
     },
     #[serde(alias = "amsterdam_block")]
     AmsterdamDynamicFeeBlock {
-        block_gas_limit: u64,
-        header_gas_used: u64,
+        block_gas_limit: Option<u64>,
+        header_gas_used: Option<u64>,
         #[serde(default)]
         header_state_root: Option<B256>,
         #[serde(default)]
@@ -70,11 +70,10 @@ enum Input {
         header_blob_gas_used: Option<u64>,
         #[serde(default)]
         withdrawals: Vec<Withdrawal>,
-        base_fee: U256,
-        #[serde(default = "default_blob_base_fee")]
-        blob_base_fee: U256,
-        #[serde(default)]
-        beneficiary: Address,
+        base_fee: Option<U256>,
+        blob_base_fee: Option<U256>,
+        beneficiary: Option<Address>,
+        headers: Option<Box<BlockHeaders>>,
         accounts: Vec<Account>,
         inspect: Vec<Address>,
         transactions: Vec<SignedMessage>,
@@ -93,6 +92,22 @@ enum Input {
         intrinsic: u32,
         actions: Vec<FrameAction>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockHeaders {
+    parent: Header,
+    header: Header,
+}
+
+#[derive(serde::Serialize)]
+struct HeaderCheck {
+    valid: bool,
+    parent_hash: B256,
+    base_fee: u64,
+    excess_blob_gas: u64,
+    blob_base_fee: U256,
 }
 
 #[derive(Deserialize)]
@@ -235,15 +250,16 @@ pub(super) fn replay() -> Result<Value, String> {
         Input::AmsterdamDynamicFeeBlock {
             block_gas_limit,
             header_gas_used,
-            header_state_root,
-            header_receipts_root,
-            header_logs_bloom,
-            header_withdrawals_root,
-            header_blob_gas_used,
+            mut header_state_root,
+            mut header_receipts_root,
+            mut header_logs_bloom,
+            mut header_withdrawals_root,
+            mut header_blob_gas_used,
             withdrawals,
             base_fee,
             blob_base_fee,
             beneficiary,
+            headers,
             accounts,
             inspect,
             transactions,
@@ -266,14 +282,69 @@ pub(super) fn replay() -> Result<Value, String> {
                 .map(|row| Ok((row.sender, decode_envelope(row.envelope, row.tx)?)))
                 .collect::<Result<Vec<_>, String>>()?;
             check_amsterdam_fixture(&accounts, &inspect, transactions.iter().map(|row| &row.1))?;
-            let mut evm = transaction_evm(
-                SpecId::AMSTERDAM,
-                block_gas_limit,
-                base_fee,
-                blob_base_fee,
-                beneficiary,
-                accounts,
-            );
+            let (block_gas_limit, header_gas_used, mut evm) = if let Some(headers) = headers {
+                if block_gas_limit.is_some()
+                    || header_gas_used.is_some()
+                    || base_fee.is_some()
+                    || blob_base_fee.is_some()
+                    || beneficiary.is_some()
+                    || header_state_root.is_some()
+                    || header_receipts_root.is_some()
+                    || header_logs_bloom.is_some()
+                    || header_withdrawals_root.is_some()
+                    || header_blob_gas_used.is_some()
+                {
+                    return Err("headers replace the separate block fields".into());
+                }
+                let BlockHeaders { parent, header } = *headers;
+                let checked = replay_header(&parent, &header)?;
+                if !checked.valid {
+                    return Ok(json!({"admitted": false}));
+                }
+                header_state_root = Some(header.state_root);
+                header_receipts_root = Some(header.receipts_root);
+                header_logs_bloom = Some(header.logs_bloom);
+                header_withdrawals_root = header.withdrawals_root;
+                header_blob_gas_used = header.blob_gas_used;
+                let mut evm = transaction_evm(
+                    SpecId::AMSTERDAM,
+                    header.gas_limit,
+                    U256::from(checked.base_fee),
+                    checked.blob_base_fee,
+                    header.beneficiary,
+                    accounts,
+                );
+                if replay_state_root(&evm) != parent.state_root {
+                    return Ok(json!({"admitted": false}));
+                }
+                evm.set_block(BlockEnv::<BaseEvmTypes> {
+                    number: U256::from(header.number),
+                    timestamp: U256::from(header.timestamp),
+                    prevrandao: U256::from_be_bytes(header.mix_hash.0),
+                    slot_num: U256::from(header.slot_number.unwrap_or_default()),
+                    ..*evm.block()
+                });
+                let database = evm.overlay_db_mut();
+                for distance in 0..256u64 {
+                    if let Some(number) = parent.number.checked_sub(distance) {
+                        let hash = if distance == 0 { checked.parent_hash } else { B256::ZERO };
+                        database.insert_block_hash(&U256::from(number), &hash);
+                    }
+                }
+                (header.gas_limit, header.gas_used, evm)
+            } else {
+                let limit = block_gas_limit.ok_or("missing block_gas_limit")?;
+                let used = header_gas_used.ok_or("missing header_gas_used")?;
+                let evm = transaction_evm(
+                    SpecId::AMSTERDAM,
+                    limit,
+                    base_fee.ok_or("missing base_fee")?,
+                    blob_base_fee.unwrap_or_else(default_blob_base_fee),
+                    beneficiary.unwrap_or_default(),
+                    accounts,
+                );
+                (limit, used, evm)
+            };
             let mut execution = 0u64;
             let mut state = 0u64;
             let mut cumulative = 0u64;
@@ -344,7 +415,7 @@ pub(super) fn replay() -> Result<Value, String> {
                 "accounts": dynamic_accounts(&evm, &inspect)
             }))
         }
-        Input::AmsterdamHeader { parent, header } => replay_header(&parent, &header),
+        Input::AmsterdamHeader { parent, header } => Ok(json!(replay_header(&parent, &header)?)),
         Input::NestedReservoir { limit, intrinsic, actions } => nested(limit, intrinsic, actions),
         Input::Reservoir { limit, intrinsic, charges } => {
             if charges.len() > 64 {
@@ -447,7 +518,7 @@ fn default_blob_base_fee() -> U256 {
     U256::ONE
 }
 
-fn replay_header(parent: &Header, header: &Header) -> Result<Value, String> {
+fn replay_header(parent: &Header, header: &Header) -> Result<HeaderCheck, String> {
     for candidate in [parent, header] {
         if candidate.withdrawals_root.is_none()
             || candidate.requests_hash.is_none()
@@ -462,6 +533,7 @@ fn replay_header(parent: &Header, header: &Header) -> Result<Value, String> {
     }
     if parent.gas_limit < 5_000
         || parent.gas_used > parent.gas_limit
+        || parent.blob_gas_used.is_some_and(|used| used > 21 * DATA_GAS_PER_BLOB)
         || parent
             .excess_blob_gas
             .zip(parent.blob_gas_used)
@@ -477,11 +549,11 @@ fn replay_header(parent: &Header, header: &Header) -> Result<Value, String> {
         ..BlobParams::osaka()
     };
     let parent_hash = parent.hash_slow();
-    let next_fee = parent.next_block_base_fee(BaseFeeParams::ethereum());
-    let next_excess = parent.next_block_excess_blob_gas(blob_params);
-    let blob_fee = next_excess
-        .map(|excess| U256::from(blob_params.calc_blob_fee(excess)))
-        .ok_or("missing excess blob gas")?;
+    let base_fee =
+        parent.next_block_base_fee(BaseFeeParams::ethereum()).ok_or("missing base fee")?;
+    let excess_blob_gas =
+        parent.next_block_excess_blob_gas(blob_params).ok_or("missing excess blob gas")?;
+    let blob_base_fee = U256::from(blob_params.calc_blob_fee(excess_blob_gas));
     let adjustment = parent.gas_limit / 1024;
     let valid = header.parent_hash == parent_hash
         && parent.number.checked_add(1) == Some(header.number)
@@ -489,20 +561,14 @@ fn replay_header(parent: &Header, header: &Header) -> Result<Value, String> {
         && header.gas_limit >= 5_000
         && parent.gas_limit.abs_diff(header.gas_limit) < adjustment
         && header.gas_used <= header.gas_limit
-        && header.base_fee_per_gas == next_fee
-        && header.excess_blob_gas == next_excess
+        && header.base_fee_per_gas == Some(base_fee)
+        && header.excess_blob_gas == Some(excess_blob_gas)
         && header.extra_data.len() <= 32
         && header.difficulty.is_zero()
         && header.nonce == B64::ZERO
         && header.ommers_hash == EMPTY_OMMER_ROOT_HASH
         && header.block_access_list_hash.is_some();
-    Ok(json!({
-        "valid": valid,
-        "parent_hash": parent_hash,
-        "base_fee": next_fee,
-        "excess_blob_gas": next_excess,
-        "blob_base_fee": blob_fee,
-    }))
+    Ok(HeaderCheck { valid, parent_hash, base_fee, excess_blob_gas, blob_base_fee })
 }
 
 fn transaction_evm(

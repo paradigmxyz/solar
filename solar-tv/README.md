@@ -1263,6 +1263,14 @@ adjustment, base fee, excess blob gas and the post-Merge constants. The
 report includes the derived blob base fee. Supply a previously validated
 BPO5 or Amsterdam parent.
 
+For an `amsterdam_block`, supply `headers` with the same `parent` and
+`header` objects in place of the separate block fields. The checker uses
+the child header for opcode context and fees, binds the supplied starting
+accounts to the parent state root, and checks the child's gas and
+transaction execution commitments. `BLOCKHASH` has the checked parent
+entry and zero for older history. Transaction, request and block access-list
+commitments are outside this decoded fixture.
+
 ## Check passes during compilation
 
 From the repository root:

@@ -128,6 +128,9 @@ the post-state commitment. Their ordered trie root is also checked.
 The parent-header fixture checks RLP parent linkage, number, time,
 gas-limit bounds, base fee, excess blob gas and post-Merge constants
 against Alloy. It takes a previously validated BPO5 or Amsterdam parent.
+The header-bound block fixture checks the starting accounts against the
+parent state root and derives the block opcode environment and fees from
+the child header. It compares the post-execution commitments with the child.
 
 Amsterdam bytecode execution supports EIP-8024 `DUPN`, `SWAPN` and
 `EXCHANGE`. The decoder checks the encoded depth, stack bounds, execution
