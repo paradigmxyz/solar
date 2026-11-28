@@ -495,8 +495,18 @@ def main():
     else:
         fail("generic.style must be core or checked")
     nonvac = ""
+    # Runtime loops of a closed trip count (generic.unroll): the source check is Generic.checkL and
+    # the composition Shapes.compiledL / compiled0L (Verify/Generic/Unroll.lean), whose conclusion is
+    # compiled's word for word; only the plain core style without constructor words takes it.
+    unroll = g.get("unroll") is True
+    if unroll and (runtime or ctor is not None or g["style"] != "core" or any_route is not None):
+        fail("generic.unroll: the unrolled check is composed for style core with no constructor words, the fixed caller")
+    if unroll and known:
+        fail("generic.unroll: the unrolled check is composed with checkL only (Shapes.compiledL); "
+             "the checker with constants known across blocks (checkK) has no unrolled composition")
+    L_ = "L" if unroll else ""
     comp = (
-        f"{S}.compiled{'' if value else '0'}{CK} hd hchk {'hval ' if value else ''}"
+        f"{S}.compiled{'' if value else '0'}{L_}{CK} hd hchk {'hval ' if value else ''}"
         f"({S}.genericValid{'' if value else '0'}_inhabited _ _ _)\n"
         f"      ({M}.{stages['compose']} {S}.oracle) (fun _ _ => trivial) ends check_ok\n"
         f"      (Nat.lt_of_le_of_lt gas_le (by decide))"
@@ -945,6 +955,7 @@ theorem nonvacuous :
         *(["Verify.Spec.GhostStep"] if kind == "certified" and g.get("spec_connect") else []),
         *(["Verify.Generic.CtorLoop"] if ctor is not None and ctor.get("loops") else []),
         *(["Verify.ShapeGenericRuntime"] if runtime else []),
+        *(["Verify.Generic.Unroll"] if g.get("unroll") is True else []),
         "SolidCore.Refinement.Solar.AssembleCheckFast",
         g["lowering"],
         f"{a.name}.Proofs.Stages",
