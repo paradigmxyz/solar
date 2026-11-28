@@ -1424,7 +1424,7 @@ theorem loops (o : Oracle) (call : Call) (hv : Valid call) :
   generalize {the_call} = call at hcv hsz hsel ⊢
   refine Measured.loops_of (H := {H}) (n := 0) (fun _ => False) (fun _ => 0) (fun _ => by decide)
     (fun _ _ _ hg _ => hg.elim) (fun _ _ _ hg _ => hg.elim) ?_
-  {entry_text.lstrip()}
+  · {entry_text.lstrip()}
 
 /-- info: '{ns}.loops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
