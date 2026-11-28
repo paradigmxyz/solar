@@ -5951,8 +5951,52 @@ and without capture. It saves the generated Lean files, input and image
 fingerprints, and replay observations. The Rust MIR parser and opcode
 catalog supply the imported definitions. The Lean proof covers this
 fixed-frame schedule and its two callers through the resumed PCs.
-General heap placement, slot reuse across CFG joins, recursive frames,
-and unknown memory writes remain open.
+
+### Spilled return across a control-flow join
+
+`WideJoin` spills its return address to `0x540` before branching on
+the first argument. Both predecessors write their selected value to
+`0x320` and reach PC 136. Lean checks the two prefixes under
+complementary guards and derives the same live return word at the
+join. The shared suffix takes the selected value symbolically. It
+checks each intervening write for disjointness from the reloaded slot
+and jumps to the decoded continuation at PC 454. It costs 676 gas
+across 213 instructions on both paths.
+
+`JoinMIR.abiPlacement` binds the resumed stack to the result of
+interpreting the helper in the first lowered MIR capture for the ABI
+words. The entry theorem assumes the function selector, zero call
+value, and a complete 548-byte ABI head. It checks exact debit to the
+continuation and root rollback below that debit, with enough
+interpreter work fuel. The proof uses the imported MIR and Cancun
+opcode definitions and the actual emitted runtime. It covers a fixed
+frame and one acyclic join. General heap placement, slot reuse across
+arbitrary joins, recursive frames, and unknown writes remain open.
+
+Independent Rust replay checks the lowered MIR result, both
+predecessor paths, the live slot at the join and reload, and the
+resumed stack. It also checks the final ABI result, exact admission
+to the continuation and exhaustion one gas below. Recompiling with
+capture enabled reproduces the ABI and creation and runtime bytecode.
+
+| First argument | Gas to join | Gas to continuation |
+| --- | ---: | ---: |
+| Zero | 394 | 1,070 |
+| Nonzero | 382 | 1,058 |
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_spill_join.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-spill-join-proof
+```
+
+The `target/tv-spill-join-proof/report.json` receipt records the
+compiler, replay, MIR, and bytecode fingerprints. Its SHA-256 is
+`e5c61b63f65e96856b5c73a89a70b34f773f649f6865bf483c8c54ca48f77733`.
+All four theorem reports list only `propext`, `Classical.choice`, and
+`Quot.sound`.
 
 ## Remaining obligations
 

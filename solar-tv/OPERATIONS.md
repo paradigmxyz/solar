@@ -276,8 +276,10 @@ supplied slot, including the following load and jump and their gas debits.
 The compiler-emitted `Wide` certificate extracts the fixed slots from
 physical instructions and checks the word stored at each load, including
 the caller's continuation. It relates the first lowered MIR helper result
-to the emitted stack at both resume PCs. General spill inference across
-joins, heap placement, and arbitrary computed targets remain open.
+to the emitted stack at both resume PCs. `WideJoin` checks both incoming
+paths to an acyclic join and one shared suffix that reloads the live
+return slot. General spill inference across joins, heap placement, and
+arbitrary computed targets remain open.
 [Proof details](CORRECTNESS.md#compiler-emitted-spill-layout-and-internal-return)
 Identical independently exported stateful graphs have a separate structural
 certificate for every execution bound; opcode and physical-layout bindings

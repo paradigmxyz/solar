@@ -41,6 +41,9 @@ class Trace:
     extent: int = 0
     selector: int | None = None
     steps: list[tuple[int, int, str, str]] = field(default_factory=list)
+    branches: dict[int, tuple[bool, str]] = field(default_factory=dict)
+    guard: tuple[str, str] | None = None
+    static_jumps: frozenset[int] = frozenset()
 
     @property
     def memory(self):
@@ -52,6 +55,8 @@ class Trace:
 
     @property
     def assumptions(self):
+        if self.guard is not None:
+            return self.guard[0]
         if self.selector is None:
             return VALID
         return (
@@ -62,6 +67,8 @@ class Trace:
 
     @property
     def facts(self):
+        if self.guard is not None:
+            return self.guard[1]
         return "valid" if self.selector is None else "noValue enough selected"
 
     def frame(self):
@@ -150,6 +157,8 @@ class Trace:
         elif opcode in (0x10, 0x14, 0x17):
             operation = {0x10: "lt", 0x14: "eq", 0x17: "or"}[opcode]
             top, second, *rest = self.stack
+            if opcode == 0x10 and second.isdecimal():
+                second += "#256"
             term = f"(Evm.{operation} {top} {second})"
             if opcode == 0x14:
                 term = f"(selectorMatches env {top}#256)"
@@ -158,7 +167,16 @@ class Trace:
             self.stack = [term, *rest]
         elif opcode == 0x57:
             target, condition, *self.stack = self.stack
-            take = pc == (25 if self.selector == ENTRIES[1][0] else 35)
+            take, proof = self.branches.get(
+                pc,
+                (
+                    pc == (25 if self.selector == ENTRIES[1][0] else 35),
+                    (
+                        "simp [entryRejected, selectorMatches, Evm.eq, Evm.lt, Evm.or,"
+                        " noValue, enough, selected]"
+                    ),
+                ),
+            )
             if take:
                 self.pc = int(target)
                 local.append(
@@ -167,11 +185,10 @@ class Trace:
                 simp.append("targetOK")
             comparator = "≠" if take else "="
             local.append(f"  have branch : {condition} {comparator} 0#256 := by")
-            local.append(
-                "    simp [entryRejected, selectorMatches, Evm.eq, Evm.lt, Evm.or,"
-                " noValue, enough, selected]"
-            )
+            local.append(f"    {proof}")
             simp.append("branch")
+        elif opcode == 0x15:
+            self.stack[0] = f"(Evm.iszero {self.stack[0]})"
         elif opcode in (0x01, 0x02, 0x18):
             operation = {0x01: "add", 0x02: "mul", 0x18: "xor"}[opcode]
             top, second, *rest = self.stack
@@ -211,14 +228,17 @@ class Trace:
                 simp.append("pad")
         elif opcode == 0x56:
             target = self.stack.pop(0)
-            if self.selector is None:
-                entry_proof.require(target == "ret", "return lost its live spill")
+            if target == "ret":
                 self.pc = "ret.toNat"
                 local.append(
                     "  have targetOK : ret.toNat ∈ code.jumps 0 := by simpa using valid"
                 )
                 simp.append("targetOK")
             else:
+                entry_proof.require(
+                    self.selector is not None or pc in self.static_jumps,
+                    "return lost its live spill",
+                )
                 self.pc = int(target)
                 local.append(
                     f"  have targetOK : {target} ∈ code.jumps 0 := by decide +kernel"
@@ -262,10 +282,10 @@ def memory_cost(extent):
     return 3 * words + words * words // 512
 
 
-def compile_fixture(solar, directory):
+def compile_fixture(solar, directory, source=SOURCE):
     args = [
         solar,
-        SOURCE,
+        source,
         "-j1",
         "-Onone",
         f"--evm-version={FORK}",
@@ -479,13 +499,13 @@ end {name}
     }
 
 
-def captured_mir(directory):
+def captured_mir(directory, module="Wide"):
     (after,) = (
         manifest.with_name("after.mir")
         for manifest in (directory / "captures" / "captures").glob("*/regions.jsonl")
         if any(
             row["pass"] == "lower-evm-shaped"
-            and row["module"] == "Wide"
+            and row["module"] == module
             and row["status"] == "captured"
             for row in map(json.loads, manifest.read_text().splitlines())
         )
