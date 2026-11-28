@@ -75,11 +75,12 @@ private theorem short_advance (cfg : Config) (execute : ChildExecutor) (world : 
     Precompiles.execute, Precompiles.price, known, fork, precompile, Fork.atLeast,
     Fork.ordinal, unpaid, noWrite, balance, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
-/-- The failed call and its emitted failure suffix consume the entire
-budget, even when the other artifact can afford recovery. -/
-theorem unpaid (site : Site cfg world frame)
-    (failure : MeteredPrefix cfg (warmAddress world 1) site.failed finalWorld finalFrame steps debit)
-    (price : 47 < debit) (fuel gas : Nat) (word : gas < 2^256)
+/-- A short recovery leaves at most 47 gas for the physical continuation.
+The continuation proof may cover several control-flow paths. -/
+theorem unpaidAfter (site : Site cfg world frame) {steps : Nat}
+    (failure : ∀ fuel balance, balance ≤ 47 →
+      FlashEntry.OutOfGas (run (fuel+steps) cfg (warmAddress world 1) {site.failed with gas := balance}))
+    (fuel gas : Nat) (word : gas < 2^256)
     (short : gas < 2+site.fee+3047) :
     FlashEntry.OutOfGas (run (fuel+steps+2) cfg world {frame with gas}) := by
   let caller := MessageBoundary.afterGas {frame with gas}
@@ -130,10 +131,20 @@ theorem unpaid (site : Site cfg world frame)
     simpa only [parent, Site.failed, MIR.CallDebit.warmTwice] using advanced
   rw [GasTrace.run_signal (fuel+steps) (by simpa only [accessShort, ite_false] using issued), result]
   simp only [Bind.bind, Except.bind, Nat.sub_zero]
-  have stillShort : (gas-2-site.fee)/64 < debit := by omega
-  obtain ⟨halt,ran,stop,data,remaining,_⟩ := failure.unpaid fuel _ stillShort
+  have retained : (gas-2-site.fee)/64 ≤ 47 := by omega
+  obtain ⟨halt,ran,stop,data,remaining⟩ := failure fuel _ retained
   rw [ran]
   exact ⟨_,rfl,stop,data,remaining⟩
+
+/-- Use a single metered prefix when all short recoveries take that path. -/
+theorem unpaid (site : Site cfg world frame)
+    (failure : MeteredPrefix cfg (warmAddress world 1) site.failed finalWorld finalFrame steps debit)
+    (price : 47 < debit) (fuel gas : Nat) (word : gas < 2^256)
+    (short : gas < 2+site.fee+3047) :
+    FlashEntry.OutOfGas (run (fuel+steps+2) cfg world {frame with gas}) := by
+  apply unpaidAfter site _ fuel gas word short
+  intro more balance retained
+  exact (FlashEntry.Segment.metered failure).unpaid (by omega) more
 
 /-- Join the short recovery branch and the funded continuation. The threshold
 includes both the precompile admission budget and the parent's net debit. -/

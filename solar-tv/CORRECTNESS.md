@@ -3138,13 +3138,11 @@ rejects its arrival in slot zero. The three successful payloads cost
 6,293 / 6,279, 6,296 / 6,282, and 6,302 / 6,288 gas, respectively.
 For each pair admission equals debit.
 
-Universal discovery and comparison across the full successful ABI and
-initial-journal domain remain open. WETH still needs a symbolic
-physical route ensuring the same recovery input, store operands and
-approval log, with the required ordinary cost inequalities. Morpho's
-sample independence is proved for discovered prefixes, with success
-routes, matching effects and gas ordering still checked per input and
-journal. The explicit token and borrower code policy remains a premise.
+Morpho's sample independence is proved for discovered prefixes, with
+success routes, matching effects and gas ordering still checked per
+input and journal. The explicit token and borrower code policy remains
+a premise. The symbolic WETH comparison below derives the shared effects
+and ordered gas costs for its valid-signature domain.
 
 The shared byte-memory model now admits 4 MiB. Lean proves that the
 maximum memory charge payable from empty memory under the replay
@@ -3173,6 +3171,57 @@ Run `check_flash_abi.py` with the pinned Morpho world and output
 `target/tv-abi-refinement/flash-budget` to check the paired conditional
 FlashLoan proof. Its `flash-abi.json` receipt has SHA-256
 `bbed0719809b6b89c00006f54048b77a78c88fab7cb932aed7eb5c9b17d1f379`.
+
+##### Symbolic WETH permit refinement
+
+The paired permit theorem binds each raw Cancun runtime at PC zero and
+checks every emitted instruction through recovery, both SSTOREs and
+the approval LOG3. The decoded guard premises describe a zero-value,
+writable permit call with a complete head, canonical address and v
+words, an ordinary permit allowance and an unexpired deadline. The
+modeled recovery account has empty code and the paid precompile returns
+the ABI owner's 32-byte word. The proof takes arbitrary calldata,
+block context and journals that agree up to the two running images.
+
+The two routes independently construct the same 128-byte recovery
+request from calldata, the current nonce, chain ID and executing
+address. Lean then uses one recovery premise for both routes. The
+checked post-call paths compute the same nonce and allowance writes
+and approval log. Equal storage prices follow even with aliasing and
+arbitrary original and current slot values. The ordinary debit is
+smaller at each effect boundary in the rewritten runtime, regardless
+of slot warmth or the resulting SSTORE prices.
+
+The signed route theorem applies to every word-sized starting budget.
+A short precompile returns at most 47 gas to the caller. The proof
+covers both branches of the resulting owner comparison. One branch
+exhausts before reaching REVERT, and the other exhausts before paying
+the nonce SSTORE sentry. The executor restores the initial journal
+on exhaustion.
+
+The symbolic theorem covers the valid-signature branch. Funded empty
+or mismatched recovery and earlier ABI rejection paths retain their
+separate path-local checks. Independent Rust replay supplies the
+candidate PC routes and checks concrete signed and invalid signatures
+at the call and exit thresholds. Lean checks each successor against the
+actual byte and proves the symbolic comparison.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_permit_symbolic.py \
+  --world target/tv-integer-cleanup-bytecode-probe/solady-weth \
+  --compiler "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-symbolic-abi/permit
+```
+
+The `target/tv-symbolic-abi/permit/permit-symbolic.json` receipt has
+SHA-256
+`22a09907caaf1c26caa2898744ee4797c82f640251f7acda7eec82e8004e410d`.
+The paired proof uses `propext`, `Classical.choice` and `Quot.sound`.
+The Rust signed fixture succeeds at 50,188 and 50,160 gas, respectively.
+The runtime captures and reflected Cancun opcode table supply the
+definitions checked by the theorem.
 
 #### Authorization gas witnesses
 

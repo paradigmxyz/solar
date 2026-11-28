@@ -30,7 +30,9 @@ set_option Elab.async false
 """
 
 
-def lean(directory, name, source, timeout, *, module=False, namespace=None):
+def lean(
+    directory, name, source, timeout, *, module=False, namespace=None, memory=2048
+):
     path = directory / f"{name}.lean"
     if namespace is not None:
         imports, _, body = source.partition("\nopen SolarTV")
@@ -44,7 +46,7 @@ def lean(directory, name, source, timeout, *, module=False, namespace=None):
         "env",
         "lean",
         "-j1",
-        "--memory=2048",
+        f"--memory={memory}",
         f"--root={directory}",
     ]
     if module:

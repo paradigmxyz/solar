@@ -28,15 +28,22 @@ theorem exactDebit {cfg w f j z work debit}
   intro fuel gas short word
   simpa using (path gas word).unpaid short fuel
 
+theorem recoverAfter {cfg world frame steps} (site : PermitRecovery.Site cfg world frame)
+    (failed : ∀ fuel balance, balance ≤ 47 →
+      OutOfGas (run (fuel+steps) cfg (warmAddress world 1) {site.failed with gas := balance})) :
+    Path cfg world frame (warmAddress world 1) site.returned 2 steps
+      (2+site.fee+3047) (2+site.fee+3000) := by
+  refine ⟨PermitRecovery.funded site,?_⟩
+  intro fuel gas short word
+  rw [show fuel+2+steps = fuel+steps+2 by omega]
+  exact PermitRecovery.unpaidAfter site failed fuel gas word short
+
 theorem recover {cfg world frame} (site : PermitRecovery.Site cfg world frame)
     (failed : MeteredSample.Prefix cfg (warmAddress world 1) site.failed)
     (enough : 47 < failed.debit) :
     Path cfg world frame (warmAddress world 1) site.returned 2 failed.work
-      (2+site.fee+3047) (2+site.fee+3000) := by
-  refine ⟨PermitRecovery.funded site,?_⟩
-  intro fuel gas short word
-  rw [show fuel+2+failed.work = fuel+failed.work+2 by omega]
-  exact PermitRecovery.unpaid site failed.checked enough fuel gas word short
+      (2+site.fee+3047) (2+site.fee+3000) :=
+  recoverAfter site fun fuel balance short => (Segment.metered failed.checked).unpaid (by omega) fuel
 
 theorem store {cfg world frame code} (site : PermitRecovery.Store cfg world frame code) :
     let cost := (ERC20Layout.storePrice cfg world frame.environment.address site.slot site.value).gas

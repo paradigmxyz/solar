@@ -28,6 +28,18 @@ private theorem find_erased (root owner : Address) (accounts : List Account) :
     · rfl
     · exact ih
 
+theorem warmSlot_erased (root owner : Address) (slot : Word) (journal : Journal) :
+    eraseRoot root (warmSlot journal owner slot) = warmSlot (eraseRoot root journal) owner slot := rfl
+
+theorem loadPrice_erased (cfg : Config) (owner : Address) (slot : Word) (journal : Journal) :
+    ERC20Layout.loadPrice cfg (eraseRoot cfg.root journal) owner slot =
+      ERC20Layout.loadPrice cfg journal owner slot := rfl
+
+theorem readSlot_erased (root owner : Address) (key : Word) (journal : Journal) :
+    ERC20Layout.readSlot (eraseRoot root journal) owner key =
+      ERC20Layout.readSlot journal owner key := by
+  simp only [ERC20Layout.readSlot, account, eraseRoot, find_erased, eraseCode]
+
 theorem storePrice_erased (cfg : Config) (owner : Address) (key value : Word) (journal : Journal) :
     ERC20Layout.storePrice cfg (eraseRoot cfg.root journal) owner key value =
       ERC20Layout.storePrice cfg journal owner key value := by
