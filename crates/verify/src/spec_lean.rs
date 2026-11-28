@@ -1045,6 +1045,15 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         }
         let ghosts: Vec<String> =
             c.state.iter().filter(|s| s.ghost_decl.is_some()).map(|s| q(&s.name)).collect();
+        // The contract's own constructor's requires and ensures, when it has any.
+        let ctor = match c.funcs.iter().find(|f| {
+            f.item.kind.is_constructor()
+                && f.contract == c.name
+                && (!f.requires.is_empty() || !f.ensures.is_empty())
+        }) {
+            Some(f) => format!(",\n    ctor := some {}", ctor_spec(&mut cx, program, c, f)?),
+            None => String::new(),
+        };
         let fuel = fuel(&cx.fns);
         let fns_txt: Vec<String> = cx
             .fns
@@ -1064,7 +1073,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         let invs: Vec<String> = invs.iter().map(|t| paren(t)).collect();
         let _ = writeln!(
             out,
-            "/-- The specs of `{name}`. -/\ndef {name} : Bundle where\n  fuel := {fuel}\n  spec :=\n  {{ name := {},\n    fns := [\n    {}],\n    invariants := [\n    {}],\n    ghosts := [{}],\n    specs := [\n    {}] }}\n\n/-- Every spec function call resolves and nests within the fuel. -/\ntheorem {name}_wf : {name}.WF = true := by decide +kernel\n",
+            "/-- The specs of `{name}`. -/\ndef {name} : Bundle where\n  fuel := {fuel}\n  spec :=\n  {{ name := {},\n    fns := [\n    {}],\n    invariants := [\n    {}],\n    ghosts := [{}],\n    specs := [\n    {}]{ctor} }}\n\n/-- Every spec function call resolves and nests within the fuel. -/\ntheorem {name}_wf : {name}.WF = true := by decide +kernel\n",
             q(&c.name),
             fns_txt.join(",\n    "),
             invs.join(",\n    "),
@@ -1090,6 +1099,119 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         opts.module
     );
     Ok(out)
+}
+
+/// The `CtorSpec` of `f`, contract `c`'s own constructor: its parameters' ABI types, requires and
+/// ensures, over its arguments (`.arg i`), the deployment's environment and the storage it
+/// leaves (there is no pre-state). A clause with `old`, `result`, a ghost or a spec function, and
+/// a base constructor's own tags (its specs are not the contract's), are refused, naming the
+/// clause.
+fn ctor_spec<'p, 'a>(
+    cx: &mut Cx<'p, 'a>,
+    program: &'p Program<'a>,
+    c: &'p Contract<'a>,
+    f: &'p Func<'a>,
+) -> R<String> {
+    let sp = f.item.header.span;
+    for b in c.lin.iter().filter(|b| **b != c.name) {
+        let tagged = program.contract(b).and_then(|d| {
+            d.funcs.iter().find(|g| {
+                g.item.kind.is_constructor()
+                    && g.contract == *b
+                    && (!g.requires.is_empty() || !g.ensures.is_empty())
+            })
+        });
+        if let Some(g) = tagged {
+            let t = g.requires.first().or(g.ensures.first()).map_or(g.item.header.span, |s| s.span);
+            return Err((
+                t,
+                format!(
+                    "constructor of base `{b}` has specs: only `{}`'s own constructor's are exported",
+                    c.name
+                ),
+            ));
+        }
+    }
+    let clauses =
+        f.requires.iter().map(|s| ("requires", s)).chain(f.ensures.iter().map(|s| ("ensures", s)));
+    for (tag, s) in clauses.clone() {
+        let mut why = None;
+        walk::sub_exprs(s.expr, &mut |x| match &x.kind {
+            ExprKind::Call(callee, _) => {
+                if let ExprKind::Ident(i) = &callee.kind {
+                    if i.as_str() == "old" {
+                        why.get_or_insert(
+                            "`old` reads the state before deployment, which no observable shows",
+                        );
+                    } else if c.funcs.iter().any(|g| g.name == i.as_str()) {
+                        why.get_or_insert("it calls a spec function");
+                    }
+                }
+            }
+            ExprKind::Ident(i) if i.as_str() == "result" => {
+                why.get_or_insert("a constructor has no return value");
+            }
+            _ => {}
+        });
+        if let Some(why) = why {
+            return Err((
+                s.span,
+                format!("constructor `@custom:{tag} {}` not exported: {why}", s.text.trim()),
+            ));
+        }
+    }
+    let mut params = vec![];
+    for (i, v) in f.item.header.parameters.vars.iter().enumerate() {
+        if matches!(v.ty.kind, TypeKind::Elementary(ElementaryType::Bytes | ElementaryType::String))
+        {
+            if let Some((pn, _)) = f.params.get(i)
+                && clauses.clone().any(|(_, s)| mentions(s, pn))
+            {
+                return Err((
+                    v.span,
+                    format!("a spec reads dynamic parameter `{pn}`: not exported"),
+                ));
+            }
+            params.push("(.uint 256)".to_string());
+            continue;
+        }
+        params.push(abi_ty(program, v, v.span)?);
+    }
+    for (pn, _) in &f.params {
+        if assigns(f, pn) && f.ensures.iter().any(|s| mentions(s, pn)) {
+            return Err((sp, format!("an ensures reads parameter `{pn}`, which the body assigns")));
+        }
+    }
+    cx.f = Some(f);
+    let r = specs_of(cx, &f.requires, false)
+        .and_then(|req| Ok((req, specs_of(cx, &f.ensures, false)?)));
+    cx.f = None;
+    let (requires, ensures) = r?;
+    for ((tag, s), t) in clauses.zip(requires.iter().chain(&ensures)) {
+        if t.contains(".ghost ") {
+            return Err((
+                s.span,
+                format!(
+                    "constructor `@custom:{tag} {}` not exported: it reads a ghost variable",
+                    s.text.trim()
+                ),
+            ));
+        }
+    }
+    let items = |ts: &[String]| {
+        if ts.is_empty() {
+            "[]".to_string()
+        } else {
+            let ts: Vec<String> = ts.iter().map(|t| paren(t)).collect();
+            format!("[\n      {}]", ts.join(",\n      "))
+        }
+    };
+    Ok(format!(
+        "{{ params := [{}], requires := {}, ensures := {} }}",
+        params.join(", "),
+        items(&requires),
+        items(&ensures)
+    ))
 }
 
 fn specs_of<'p, 'a>(cx: &mut Cx<'p, 'a>, list: &[Spec<'a>], post: bool) -> R<Vec<String>> {

@@ -902,6 +902,26 @@ fn emit_lean_spec() {
     let _ = std::fs::remove_file(&out);
 }
 
+/// A contract whose own constructor has `@custom:requires` or `@custom:ensures` gets a `ctor` in
+/// its `ContractSpec` (parameters, requires, ensures over `.arg i` and the storage it leaves); one
+/// without prints nothing new.
+#[test]
+fn emit_lean_spec_ctor() {
+    let out =
+        std::env::temp_dir().join(format!("solar-verify-lean-ctor-{}.lean", std::process::id()));
+    let run = run_verifier(&[
+        "--emit-lean-spec",
+        out.to_str().unwrap(),
+        "--lean-spec-module",
+        "SolidCore.Spec.Export.Ctor",
+        "tests/snapshots/lean_export_ctor.sol",
+    ]);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+    let lean = std::fs::read_to_string(&out).unwrap();
+    assert_data_eq!(tidy(&lean), file!["snapshots/lean_export_ctor.lean"]);
+    let _ = std::fs::remove_file(&out);
+}
+
 /// An enum member in a spec, such as `Color.Blue`, is exported as its index, the value an enum
 /// of that many members reads as from storage and from an argument.
 #[test]
