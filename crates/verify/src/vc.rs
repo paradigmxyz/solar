@@ -127,6 +127,8 @@ pub(crate) struct Vc<'p, 'a> {
     zero_checked: FxHashSet<String>,
     /// the function being verified (lemma cycles)
     cur_fn: Option<(String, String)>,
+    /// The functions whose bodies are being inlined, innermost last: (contract, name).
+    unfolding: Vec<(String, String)>,
     rets: Vec<String>,
     aliases: FxHashMap<String, &'a Expr<'a>>,
     storage_param_out: Vec<Val>,
@@ -263,6 +265,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             reveal: None,
             zero_checked: FxHashSet::default(),
             cur_fn: None,
+            unfolding: vec![],
             rets: vec![],
             aliases: Default::default(),
             storage_param_out: vec![],
@@ -5769,6 +5772,23 @@ impl<'p, 'a> Vc<'p, 'a> {
                     self.assume(&v.t);
                 }
                 self.rets = saved_rets;
+            } else if self.unfoldings(f) >= 2 {
+                // Recursion without a contract is unfolded twice; a third nested call must be
+                // unreachable, so the path ends here once that is proved.
+                self.check(
+                    "false",
+                    &format!(
+                        "a third nested call of recursive `{}` may be reached; recursion without @custom:requires/ensures is unfolded twice, so it is not modelled",
+                        f.name
+                    ),
+                    span,
+                    None,
+                );
+                self.assume("false");
+                for (n, ty) in &f.rets {
+                    let z = self.zero_var(ty);
+                    self.env.insert(n.clone(), z);
+                }
             } else {
                 if self.depth > 8 {
                     return Err((
@@ -5777,6 +5797,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ));
                 }
                 self.depth += 1;
+                self.unfolding.push((f.contract.clone(), f.name.clone()));
                 self.old = Some(self.env.clone());
                 for (n, ty) in &f.rets {
                     let z = self.zero_var(ty);
@@ -5797,6 +5818,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.ph = saved_ph;
                 self.loops = saved_loops;
                 let fr = self.frames.pop().unwrap();
+                self.unfolding.pop();
                 self.depth -= 1;
                 r?;
                 let mut st = fr.exits;
@@ -5901,6 +5923,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         let ok = format!("(<= (* {size} {n}) {})", num(&limit));
         self.reverts_if(&format!("(not {ok})"));
         self.assume(&ok);
+    }
+
+    /// How many unfoldings of `f` the current path is inside: the inlined calls of it on the
+    /// stack, and the function being verified when it is `f` (a callee of the same name counts,
+    /// as overloads may call each other).
+    fn unfoldings(&self, f: &'p Func<'a>) -> usize {
+        let key = (f.contract.clone(), f.name.clone());
+        let on_stack = self.unfolding.iter().filter(|k| **k == key).count();
+        on_stack + usize::from(self.cur_fn.as_ref().is_some_and(|(_, n)| *n == f.name))
     }
 
     /// Whether internal function f is, or can call back into, the function being verified.

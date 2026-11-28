@@ -991,3 +991,8 @@ fn widen() {
 fn arraylit() {
     check("tests/cases/arraylit.sol")
 }
+
+#[test]
+fn recursion() {
+    check("tests/cases/recursion.sol")
+}
