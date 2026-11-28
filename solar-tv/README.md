@@ -1245,6 +1245,11 @@ hashes and maximum blob fee in the decoded transaction. The block fixture
 accepts a `blob_base_fee` and an optional `header_blob_gas_used`. Lean checks
 blob capacity and the sender's separate blob fee.
 
+Set `envelope` to `set_code` for an Amsterdam EIP-7702 transaction with
+signed authorization tuples. The proof checks recovery, intrinsic and
+runtime authorization charges, and the checkpoint taken before the
+message executes. The outer signer is a fixture input.
+
 Set the transaction's `to` to null and put the initcode in `input` to check
 creation. The proof compares the derived contract address, conditional
 account reservation, code deposit, and rollback and fee settlement when

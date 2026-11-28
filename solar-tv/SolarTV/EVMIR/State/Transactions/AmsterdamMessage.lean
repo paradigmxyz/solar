@@ -1,4 +1,4 @@
-import SolarTV.EVMIR.State.Transactions.SetCode
+import SolarTV.EVMIR.State.Transactions.AmsterdamAuthorization
 import SolarTV.EVMIR.State.Transactions.Storage
 
 /-! Decoded Amsterdam legacy, access-list and dynamic-fee transactions. The outer signer and the
@@ -10,7 +10,7 @@ namespace SolarTV.EVM.Transaction.AmsterdamMessage
 open EvmRules SolarTV.Execution EVM.State Reservoir
 
 inductive EnvelopeKind where
-  | legacy | accessList | dynamicFee | blob
+  | legacy | accessList | dynamicFee | blob | setCode
   deriving DecidableEq
 
 def EnvelopeKind.tag : EnvelopeKind → Byte
@@ -18,6 +18,7 @@ def EnvelopeKind.tag : EnvelopeKind → Byte
   | .accessList => 1
   | .dynamicFee => 2
   | .blob => 3
+  | .setCode => 4
 
 structure Envelope where
   signer : Address
@@ -33,6 +34,7 @@ structure Envelope where
   kind : EnvelopeKind
   blobHashes : List Word
   maxBlobFee : Word
+  authorizations : List SetCode.Authorization
 
 def Envelope.blobGas (tx : Envelope) : Nat :=
   2^17 * tx.blobHashes.length
@@ -65,6 +67,7 @@ def intrinsic (tx : Envelope) : Nat :=
   baseCost tx + 4 * SetCode.tokens tx.input +
     (2900 + 20 * 64) * tx.accessList.length +
     (2000 + 32 * 64) * slotCount tx +
+    AmsterdamAuthorization.intrinsicCost * tx.authorizations.length +
     (if tx.target.isNone then Amsterdam.creationPrice tx.input.length false -
       Amsterdam.creationPrice 0 false else 0)
 
@@ -82,6 +85,8 @@ def prepare (cfg : Config) (world : Journal) (tx : Envelope) : Option Prepared :
       (tx.kind = .legacy && !tx.accessList.isEmpty) ||
       (tx.kind ≠ .legacy && tx.chain.isNone) ||
       !tx.validBlobs cfg.block.blobBaseFee ||
+      (if tx.kind = .setCode then tx.target.isNone || tx.authorizations.isEmpty
+       else !tx.authorizations.isEmpty) ||
       tx.priorityFee.toNat > tx.maxFee.toNat ||
       tx.maxFee.toNat < cfg.block.baseFee.toNat || tx.gasLimit > cfg.block.gasLimit.toNat ||
       tx.gasLimit < floorGas tx || floorGas tx > 2^24 ||
@@ -174,7 +179,11 @@ def runMessage (fuel : Nat) (cfg : Config) (tx : Envelope) (price : Nat) (entry 
 
 def executePrepared (fuel : Nat) (cfg : Config) (tx : Envelope) (prepared : Prepared) :
     Except String (Result × Settlement.Gas) := do
-  let (result,root) ← match dispatch tx prepared with
+  let resolved := do
+    let (world,meter) ← AmsterdamAuthorization.apply cfg.block.chainId prepared.world
+      prepared.meter tx.signer tx.destination tx.value tx.authorizations
+    dispatch tx {prepared with world, meter}
+  let (result,root) ← match resolved with
     | none => pure (⟨.outOfGas,[],prepared.world,0,0⟩,
         ⟨{prepared.meter with execution := 0},prepared.world.refund⟩)
     | some entry => runMessage fuel cfg tx prepared.price entry

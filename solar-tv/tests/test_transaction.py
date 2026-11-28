@@ -273,6 +273,67 @@ class TransactionTests(unittest.TestCase):
         request["transactions"][-1]["tx"]["blobVersionedHashes"].append(digest)
         self.assertFalse(self.check(request)["admitted"])
 
+    def test_amsterdam_set_code_stages_authorizations_before_message(self):
+        request = json.loads((EXAMPLES / "set-code-revert.json").read_text())
+        del request["fork"]
+        request.update(
+            kind="amsterdam_transaction", envelope="set_code", base_fee="0x1"
+        )
+        request["accounts"][1]["balance"] = hex(10**12)
+        tx = request["tx"]
+        tx.update(maxFeePerGas="0x2", maxPriorityFeePerGas="0x1")
+        designator = [239, 1, 0, *int("0x10002", 16).to_bytes(20, "big")]
+        for gas, outcome, installed in (
+            (67_010, "revert", True),
+            (67_006, "out-of-gas", True),
+            (67_005, "out-of-gas", False),
+        ):
+            with self.subTest(gas=gas):
+                tx["gas"] = hex(gas)
+                observed = self.check(request)
+                self.assertTrue(observed["admitted"])
+                self.assertEqual(observed["stop"], outcome)
+                self.assertEqual(observed["state_gas"], 35_190 if installed else 0)
+                self.assertEqual(observed["accounts"][0][0], 1)
+                self.assertEqual(
+                    (observed["accounts"][1][0], observed["accounts"][1][2]),
+                    (1, designator) if installed else (0, []),
+                )
+                self.assertEqual(int(observed["sender_balance"], 16), 10**12 - 2 * gas)
+
+        del request["accounts"][-1]
+        tx["gas"] = hex(250_610)
+        fresh = self.check(request)
+        self.assertEqual(fresh["stop"], "revert")
+        self.assertEqual(fresh["state_gas"], 183_600 + 35_190)
+        self.assertEqual(fresh["accounts"][1][2], designator)
+        tx["authorizationList"] = []
+        self.assertFalse(self.check(request)["admitted"])
+
+    def test_amsterdam_set_code_block_commits_reverted_type4_receipt(self):
+        message = json.loads((EXAMPLES / "set-code-revert.json").read_text())
+        request = {
+            "kind": "amsterdam_block",
+            "block_gas_limit": message["block_gas_limit"],
+            "base_fee": message["base_fee"],
+            "accounts": message["accounts"],
+            "inspect": message["inspect"],
+            "header_gas_used": 35_190,
+            "transactions": [
+                {
+                    "sender": message["sender"],
+                    "envelope": "set_code",
+                    "tx": {**message["tx"], "gas": hex(67_010)},
+                }
+            ],
+        }
+        observed = self.check(request)
+        self.assertTrue(observed["header_matches"])
+        self.assertEqual(observed["state_gas"], 35_190)
+        self.assertEqual(observed["receipts"][0]["stop"], "revert")
+        self.assertEqual(observed["receipts"][0]["envelope_type"], 4)
+        self.assertEqual(observed["cumulative_gas"], 67_010)
+
     def test_amsterdam_dynamic_fee_rejects_bad_chain_nonce_and_fees(self):
         for field, value in (
             ("chainId", "0x2"),

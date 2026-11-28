@@ -219,6 +219,7 @@ def message_envelope(row):
         "access_list": (".accessList", "gasPrice", "gasPrice"),
         "dynamic_fee": (".dynamicFee", "maxFeePerGas", "maxPriorityFeePerGas"),
         "blob": (".blob", "maxFeePerGas", "maxPriorityFeePerGas"),
+        "set_code": (".setCode", "maxFeePerGas", "maxPriorityFeePerGas"),
     }[envelope]
     if envelope == "legacy" and tx.get("accessList"):
         raise Unsupported("legacy envelopes cannot carry an access list")
@@ -230,7 +231,12 @@ def message_envelope(row):
     access = "[]" if envelope == "legacy" else access_list(tx)
     blobs = list(map(natural, tx["blobVersionedHashes"])) if envelope == "blob" else []
     max_blob = natural(tx["maxFeePerBlobGas"]) if envelope == "blob" else 0
-    return f"⟨{natural(row['sender'])},{target},{chain},{args},{bytes_of(tx['input'])},{access},{kind},{blobs},{max_blob}⟩"
+    auths = (
+        "[" + ",".join(map(authorization, tx["authorizationList"])) + "]"
+        if envelope == "set_code"
+        else "[]"
+    )
+    return f"⟨{natural(row['sender'])},{target},{chain},{args},{bytes_of(tx['input'])},{access},{kind},{blobs},{max_blob},{auths}⟩"
 
 
 def optional_number(value):
@@ -628,7 +634,7 @@ def check(request, solar, timeout):
             "the interpreter derives account, storage and child-frame charges from Amsterdam bytecode",
         ],
         "amsterdam_dynamic_fee_block": [
-            "decoded Amsterdam legacy, access-list, dynamic-fee and blob envelopes with supplied outer signers",
+            "decoded Amsterdam legacy, access-list, dynamic-fee, blob and set-code envelopes with supplied outer signers",
             "checks split block admission, complete finite post-state root, typed receipt root, logs bloom, withdrawals root and each supplied header field",
             "messages use fresh Amsterdam transaction journals and nested two-resource frame accounting",
             "explicit initial accounts and fee parameters with consensus-layer withdrawals supplied as inputs",

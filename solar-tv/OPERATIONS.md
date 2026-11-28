@@ -116,7 +116,7 @@ It prices account and storage access, one-level delegation, message calls,
 creation and SELFDESTRUCT. Child frames execute their own code with the
 forwarded budget and inherited reservoir. Success merges their effects and
 signed ledger. Revert and halt restore their checkpoint and differ in the
-execution gas returned to the caller. Decoded legacy, EIP-2930, EIP-1559 and EIP-4844
+execution gas returned to the caller. Decoded legacy, EIP-2930, EIP-1559, EIP-4844 and EIP-7702
 fixtures cover admission, fees and settlement. Sequences of those transactions
 check execution, state and blob block limits, header gas and cumulative receipts.
 

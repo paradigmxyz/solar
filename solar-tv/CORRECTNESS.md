@@ -2317,6 +2317,23 @@ gas. A block with 21 blobs passes, including type-3 receipt encoding,
 and a block with 22 blobs fails admission. All three targeted tests
 passed. See `target/tv-m4-blob-focused.log`. [Amsterdam gas specification](https://github.com/ethereum/execution-specs/blob/master/src/ethereum/forks/amsterdam/vm/gas.py)
 
+### Amsterdam set-code envelopes
+
+The kernel verifies signed authorization recovery and accounts for the
+intrinsic charge on each tuple. At runtime, the first applicable leaf
+write and net-new designator pay their execution and state charges.
+The transaction drops all authorizations if a runtime preparation debit
+exhausts the budget. Once the message starts, its own checkpoint preserves
+the applied authorizations through revert or halt.
+
+The exact fixture reverts at 67,010 gas. At 67,006 gas the authorization
+survives a message halt. At 67,005 gas the runtime authorization debit
+halts before the message and restores the authority account. The new
+authority case adds the 183,600 account reservation. Rust replay also
+checks commitment of a reverted type-4 receipt. The focused tests
+passed in `target/tv-m4-set-code-focused.log` and
+`target/tv-m4-set-code-block.log`.
+
 ### Full corpus after MIR and backend coverage
 
 The serial audit at `01b6201301` used `evaluate --all --timeout 3 --seed 0`.

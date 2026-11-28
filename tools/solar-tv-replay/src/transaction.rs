@@ -105,6 +105,7 @@ enum EnvelopeKind {
     #[default]
     DynamicFee,
     Blob,
+    SetCode,
 }
 
 #[derive(Deserialize)]
@@ -377,6 +378,8 @@ fn decode_envelope(kind: EnvelopeKind, tx: Value) -> Result<TxEnvelope, String> 
         EnvelopeKind::Blob => {
             serde_json::from_value::<TxEip4844>(tx).map(|tx| TxEnvelope::Eip4844(tx.into()))
         }
+        EnvelopeKind::SetCode => serde_json::from_value::<TxEip7702>(tx)
+            .map(|tx| TxEnvelope::Eip7702(LazyTxEip7702::from_signed_authorizations(tx))),
     }
     .map_err(|error| error.to_string())
 }
@@ -392,6 +395,7 @@ fn check_amsterdam_fixture<'a>(
         || transactions.into_iter().any(|tx| {
             tx.gas_limit() >= 1 << 32
                 || tx.input().len() > 4096
+                || tx.authorization_list().is_some_and(|list| list.len() > 16)
                 || tx
                     .access_list()
                     .is_some_and(|list| list.len() > 32 || list.storage_keys_count() > 128)
@@ -424,6 +428,7 @@ fn transact_amsterdam(
             | HandlerError::EmptyBlobs
             | HandlerError::TooManyBlobs { .. }
             | HandlerError::BlobVersionNotSupported
+            | HandlerError::EmptyAuthorizationList
             | HandlerError::PriorityFeeGreaterThanMaxFee,
         ) => Ok(None),
         Err(error) => Err(error.to_string()),

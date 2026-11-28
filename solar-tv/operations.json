@@ -281,7 +281,8 @@
       "access_list",
       "dynamic_fee_call",
       "dynamic_fee_creation",
-      "blob"
+      "blob",
+      "set_code"
     ],
     "block_commitments": ["state_root", "receipts_root", "logs_bloom", "withdrawals_root"]
   },
