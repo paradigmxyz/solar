@@ -4186,7 +4186,7 @@ class LeanLibDeclaredOnce(unittest.TestCase):
 
     def test_lifecycle_build_reuses(self):
         lf = self.root / "lakefile.lean"
-        generic.run = lambda cmd, *a, **kw: (0, "", "")
+        generic.run = lambda cmd, *a, **kw: (0, "MODULE-AXIOMS " if "--axioms" in cmd else "", "")
         # The run's or the probe's own stanza, already in the base, is kept as it is.
         lf.write_text("x" + generic.lakefile_lib("n_0000abcd", "C"))
         self.assertTrue(
