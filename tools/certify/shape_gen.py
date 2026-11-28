@@ -562,12 +562,20 @@ def main():
         se = shape.get("spec_export")
         if not isinstance(se, dict) or shape.get("allowed_export") is not True:
             fail("generic.spec_connect needs spec_export and allowed_export")
-        if se.get("ctx") != f"{S}.ctxOfCall" or se.get("step") != f"{S}.idStep":
+        B0 = f"Certified.{a.name}.gen.{contract}.Spec.{contract}"
+        if se.get("ctx") != f"{S}.ctxOfCall" or se.get("step") not in (
+            f"{S}.idStep",
+            f"{S}.exportStep {B0}",
+        ):
             fail(
-                f"generic.spec_connect: spec_export must be ctx {S}.ctxOfCall and step {S}.idStep"
+                f"generic.spec_connect: spec_export must be ctx {S}.ctxOfCall and step {S}.idStep or "
+                f"{S}.exportStep {B0}"
             )
-        STEP = f"{S}.idStep"
-        export_step = False
+        # The statement's ghost step: the export's (Verify/Spec/GhostStep.lean), or idStep. Each
+        # function's _holds takes it, with the step's identity on its calls when the export has no
+        # ghost assignments (Bundle.ghostStep_eq_of, by the kernel's evaluation of the export).
+        STEP = se["step"]
+        export_step = STEP != f"{S}.idStep"
         sc_path = root / "SpecConnect.lean"
         if not sc_path.exists():
             fail(f"{sc_path} is missing: the driver writes it before this module")
@@ -934,6 +942,7 @@ theorem nonvacuous :
         *(["Verify.ShapeKnown"] if known else []),
         *(["Verify.Generic.CtorWords"] if ctor is not None else []),
         *(["Verify.Generic.ExpectedArgs"] if ctor is not None and kind == "certified" else []),
+        *(["Verify.Spec.GhostStep"] if kind == "certified" and g.get("spec_connect") else []),
         *(["Verify.Generic.CtorLoop"] if ctor is not None and ctor.get("loops") else []),
         *(["Verify.ShapeGenericRuntime"] if runtime else []),
         "SolidCore.Refinement.Solar.AssembleCheckFast",
