@@ -254,3 +254,35 @@ contract ByPop {
         return a.length;
     }
 }
+
+// A base's private variable and a derived contract's of one name are two variables, each keyed by
+// its declaration: neither is inferred, whatever the constructors leave them. A variable of the
+// same contracts whose name no other shares still is.
+contract ShadowBase {
+    uint256 private s;
+
+    constructor() {
+        s = 1;
+    }
+}
+
+contract Shadowed is ShadowBase {
+    uint256 private s;
+    uint256 u;
+
+    constructor() {
+        s = 2;
+        u = 5;
+    }
+
+    /// @custom:ensures result == 5
+    function ok_unshared() external view returns (uint256) {
+        return u;
+    }
+
+    // expect: postcondition not satisfied
+    /// @custom:ensures result == 2
+    function bad_shadowed() external view returns (uint256) {
+        return s;
+    }
+}
