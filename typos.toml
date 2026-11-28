@@ -38,6 +38,8 @@ mis = "mis"
 # A Lean ByteArray accessor (EthLib ba, ba_ext, ba_data) and the verifier's linearization map.
 ba = "ba"
 lins = "lins"
+# The verifier's marker for state another contract may write (@exta.<variable>).
+exta = "exta"
 
 [type.py.extend-identifiers]
 som = "som"
