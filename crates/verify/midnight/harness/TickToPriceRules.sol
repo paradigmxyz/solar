@@ -37,7 +37,7 @@ contract TickToPriceRules {
     }
 
     function wOf(int256 x) internal pure returns (uint256) {
-        return x >= 0 ? wPos(x) : 1000000000000000000000000000000000000 / wPos(-x);
+        return x >= 0 ? wPos(x) : 1000000000000000000000000000000000000 / wPos(int256(0 - x));
     }
 
     // ------------------------------------------------------------ wExp
