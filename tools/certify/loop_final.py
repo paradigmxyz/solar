@@ -2381,7 +2381,8 @@ def deployed_module(name, contract, ctor, init, parts):
             amem, aclean = "(fun x hx => by simp at hx)", "rfl"
         inh = ", ".join([cstore, *["0"] * k, *["by decide"] * k, *kinh, "rfl"])
         pat = ", ".join(["σ", *args, *hs, *kpat, "rfl"])
-        thms.append(f"""/-- **{f}, deployed**: the join's statement over the contract SolidCore's constructor leaves on
+        thms.append(f"""set_option maxRecDepth 100000 in
+/-- **{f}, deployed**: the join's statement over the contract SolidCore's constructor leaves on
 {wlist}, on the valid calls whose storage covers what it writes. -/
 theorem part_{f} {binders}{kb} :
     ∃ c, {ct} = .ok c ∧
@@ -2506,7 +2507,7 @@ kernel_rfl agree_eq agreeV true
 encoded words is, as a list, SolidCore's constructor storage on the same words. -/
 theorem creation_store {binders} : {cstore} = storageOf {wlist} := by
   have h := {S}.storeOf_eq_storageOf agree_eq {bvs}
-  simpa only [List.map_cons, List.map_nil, BitVec.toNat_ofNat, {nbits}] using h
+  simpa only [List.map_cons, List.map_nil, BitVec.toNat_ofNat, {nbits}, storageOf] using h
 
 /-- **Observationally**: every slot reads alike in the two storages. -/
 theorem creation_obs {binders} :
@@ -2784,7 +2785,8 @@ def deployed_plain(name, contract, p, binders, wlist, mem, lconj, hA, ct, G, cst
     inh = ", ".join([cstore, *["0"] * n, *["by decide"] * n, "rfl"])
     pat = ", ".join(["σ", *args, *hs, "rfl"])
     code = f"Certified.{p['r0']}.code" if p.get("r0") else None
-    return f"""/-- **{f}, deployed**: the loop-free part's statement over the contract SolidCore's constructor
+    return f"""set_option maxRecDepth 100000 in
+/-- **{f}, deployed**: the loop-free part's statement over the contract SolidCore's constructor
 leaves on {wlist}, on the valid calls whose storage covers what it writes. -/
 theorem part_{f} {binders} :
     ∃ c, {ct} = .ok c ∧
