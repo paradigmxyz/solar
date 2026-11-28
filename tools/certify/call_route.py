@@ -39,8 +39,8 @@ import sys
 
 here = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
-import generic  # noqa: E402
-import keccak  # noqa: E402
+import generic
+import keccak
 
 FUEL = 4096
 MIR_FUEL = 4096
@@ -96,8 +96,12 @@ def external_calls(fdef):
         if e.get("nodeType") != "MemberAccess":
             continue
         ty = (e.get("typeDescriptions") or {}).get("typeString", "")
-        base = ((e.get("expression") or {}).get("typeDescriptions") or {}).get("typeIdentifier", "")
-        if ty.startswith("function") and (" external" in ty or base.startswith("t_address")):
+        base = ((e.get("expression") or {}).get("typeDescriptions") or {}).get(
+            "typeIdentifier", ""
+        )
+        if ty.startswith("function") and (
+            " external" in ty or base.startswith("t_address")
+        ):
             out.append(n)
     return out
 
@@ -143,27 +147,46 @@ def plan(ast, contracts, contract, natspec):
         sel = int.from_bytes(keccak.keccak256(sig.encode())[:4], "big")
         for p in e["inputs"]:
             if p["type"] not in ("address", "uint256"):
-                raise Refused("abi", f"{sig}: parameter {p['type']} is not a word the route takes (address or uint256)")
+                raise Refused(
+                    "abi",
+                    f"{sig}: parameter {p['type']} is not a word the route takes (address or uint256)",
+                )
         fdef = next(
             (
                 n
                 for n in cdef.get("nodes", [])
-                if n.get("nodeType") == "FunctionDefinition" and n.get("functionSelector") == f"{sel:08x}"
+                if n.get("nodeType") == "FunctionDefinition"
+                and n.get("functionSelector") == f"{sel:08x}"
             ),
             None,
         )
         if fdef is None:
-            raise Refused("abi", f"{sig}: not a function of {contract} (a getter or an inherited function)")
+            raise Refused(
+                "abi",
+                f"{sig}: not a function of {contract} (a getter or an inherited function)",
+            )
         calls = external_calls(fdef)
         target = None
         if len(calls) > 1:
-            raise Refused("calls", f"{sig}: {len(calls)} external calls; the call tree covers one per path")
+            raise Refused(
+                "calls",
+                f"{sig}: {len(calls)} external calls; the call tree covers one per path",
+            )
         if calls:
             call = calls[0]
             e2 = call["expression"]
             ty = (e2.get("typeDescriptions") or {}).get("typeString", "")
-            if e2.get("memberName") in ("call", "delegatecall", "staticcall", "transfer", "send"):
-                raise Refused("calls", f"{sig}: a low-level .{e2.get('memberName')}; the route takes calls of interface functions")
+            if e2.get("memberName") in (
+                "call",
+                "delegatecall",
+                "staticcall",
+                "transfer",
+                "send",
+            ):
+                raise Refused(
+                    "calls",
+                    f"{sig}: a low-level .{e2.get('memberName')}; the route takes calls of interface functions",
+                )
             if " view " not in ty and not ty.endswith(" view"):
                 raise Refused(
                     "calls",
@@ -171,19 +194,32 @@ def plan(ast, contracts, contract, natspec):
                     "route states no reentrancy assumption yet",
                 )
             if call.get("arguments"):
-                raise Refused("calls", f"{sig}: the call has arguments; the route erases selector-only calls")
+                raise Refused(
+                    "calls",
+                    f"{sig}: the call has arguments; the route erases selector-only calls",
+                )
             if not re.search(r"returns \(uint256\)$", ty):
-                raise Refused("calls", f"{sig}: the call returns {ty.split('returns', 1)[-1].strip() or 'nothing'}, not one uint256")
+                raise Refused(
+                    "calls",
+                    f"{sig}: the call returns {ty.split('returns', 1)[-1].strip() or 'nothing'}, not one uint256",
+                )
             base = e2.get("expression") or {}
-            params = [p["id"] for p in (fdef.get("parameters") or {}).get("parameters", [])]
-            if base.get("nodeType") != "Identifier" or base.get("referencedDeclaration") not in params:
+            params = [
+                p["id"] for p in (fdef.get("parameters") or {}).get("parameters", [])
+            ]
+            if (
+                base.get("nodeType") != "Identifier"
+                or base.get("referencedDeclaration") not in params
+            ):
                 raise Refused("calls", f"{sig}: the call's target is not a parameter")
             target = params.index(base["referencedDeclaration"])
         fns.append({"sig": sig, "sel": sel, "n": len(e["inputs"]), "target": target})
     if not fns:
         raise Refused("abi", "the contract has no external functions")
     if all(f["target"] is None for f in fns):
-        raise Refused("calls", "no function makes an external call (the generic route applies)")
+        raise Refused(
+            "calls", "no function makes an external call (the generic route applies)"
+        )
     return {"fns": fns, "sigs": all_signatures(ast, contracts)}
 
 
@@ -218,8 +254,12 @@ end Certified.{name}.CallSpec
 """
 
 
-def proof_module(name, contract, p, gen_module, export, stages_module, stages_thm, ctx_module):
-    table = generic.kernel_table(*generic.SELECTOR_TABLE, [(s, hex(v)) for s, v in p["sigs"]]).replace("§", "\x60")
+def proof_module(
+    name, contract, p, gen_module, export, stages_module, stages_thm, ctx_module
+):
+    table = generic.kernel_table(
+        *generic.SELECTOR_TABLE, [(s, hex(v)) for s, v in p["sigs"]]
+    ).replace("§", "\x60")
     f0, *rest = p["fns"]
     rest_l = "[" + ", ".join(cfn(f) for f in rest) + "]"
     return f"""-- Generated by solar's tools/certify/call_route.py; do not edit.
@@ -295,26 +335,34 @@ def shape(name, contract, p, export_ns):
         "excluded": [
             "resources: no gas bound (a callee may spend any gas it is forwarded)",
             "runs at a gas of 2 ^ 256 or more: OpenFunctional and CallEnvOk quantify over gas below 2 ^ 256",
-            "the callee's answer: a returned word matches the source on some admitted world's answer "
-            "(CallWorldOk), not necessarily the answer this environment's actual callee gives "
-            "(Shapes.OpenFunctional.equiv is existential in the world)",
-            "calls whose target argument is the contract itself, or whose low 160 bits are an address "
-            "of EthLib's Fusaka precompile set, 0x01-0x11 and 0x100 (Generic.CValid)",
-            "environments in which, in a successful valid run at a gas below 2 ^ 256, a frame of the code at a STATICCALL byte "
-            "whose run goes on to the run's final frame (reached from the start or not) targets an "
-            "address of SolidCore's precompile set 0x01-0x0a other than ECRECOVER at address 1 with no "
-            "delegation there and at least 3000 gas passed on (CallEnvOk); "
-            "CallEnvOk asks nothing of the code at a target outside 0x01-0x0a, which may be empty or a "
-            "delegation; for ECRECOVER (address 1) it asks that the code there, if any, is no delegation",
+            (
+                "the callee's answer: a returned word matches the source on some admitted world's answer "
+                "(CallWorldOk), not necessarily the answer this environment's actual callee gives "
+                "(Shapes.OpenFunctional.equiv is existential in the world)"
+            ),
+            (
+                "calls whose target argument is the contract itself, or whose low 160 bits are an address "
+                "of EthLib's Fusaka precompile set, 0x01-0x11 and 0x100 (Generic.CValid)"
+            ),
+            (
+                "environments in which, in a successful valid run at a gas below 2 ^ 256, a frame of the code at a STATICCALL byte "
+                "whose run goes on to the run's final frame (reached from the start or not) targets an "
+                "address of SolidCore's precompile set 0x01-0x0a other than ECRECOVER at address 1 with no "
+                "delegation there and at least 3000 gas passed on (CallEnvOk); "
+                "CallEnvOk asks nothing of the code at a target outside 0x01-0x0a, which may be empty or a "
+                "delegation; for ECRECOVER (address 1) it asks that the code there, if any, is no delegation"
+            ),
         ],
     }
 
 
 def stages_theorem(stages_text):
     """The final stage theorem certify.py wrote (from the first lowered MIR to the final EVM IR)."""
-    ns = re.search(r"^namespace (\S+)", stages_text, re.M)
-    th = re.search(r"^theorem (\w+_mir_to_evmir) ", stages_text, re.M)
+    ns = re.search(r"^namespace (\S+)", stages_text, re.MULTILINE)
+    th = re.search(r"^theorem (\w+_mir_to_evmir) ", stages_text, re.MULTILINE)
     if not ns or not th:
-        raise Refused("stages", "certify.py's Stages.lean states no stage from the first lowered MIR to the final EVM IR")
+        raise Refused(
+            "stages",
+            "certify.py's Stages.lean states no stage from the first lowered MIR to the final EVM IR",
+        )
     return f"{ns.group(1)}.{th.group(1)}"
-
