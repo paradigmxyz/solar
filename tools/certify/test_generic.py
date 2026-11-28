@@ -3595,12 +3595,12 @@ class LifecycleEnvelope(unittest.TestCase):
             got = fns.ctor and [q["width"] for q in fns.ctor["params"]]
             self.assertEqual(got, ctor, ex)
             if ctor:
-                # With a specification, constructor arguments stay refused.
-                with self.assertRaises(generic.Blocked) as e:
-                    generic.envelope(
-                        src.read_text(), ast, contracts, None, None, True, False
-                    )
-                self.assertIn("with a specification", str(e.exception.reasons))
+                # With a specification the constructor's words are admitted too (lane 274's
+                # constructor-argument specs), with the same widths.
+                _, sfns, _ = generic.envelope(
+                    src.read_text(), ast, contracts, None, None, True, False
+                )
+                self.assertEqual([q["width"] for q in sfns.ctor["params"]], ctor, ex)
 
     def test_ctor_param_refusals(self):
         """Constructor parameters outside the static words are refused, each with its type."""
@@ -3640,8 +3640,9 @@ class LifecycleEnvelope(unittest.TestCase):
         creation runs takes the runtime tier: no constructor, the reasons recorded. A loop only
         creation runs is no reason on the compiled tier (creation_only_loops: the constructor
         erasure with counted loops runs it), so the LoopCtor family keeps its constructor and
-        never reaches the runtime tier; LoopBaseCtor's base constructor arguments do. A runtime
-        loop, immutables, a specification or the lifecycle tier keep blocking."""
+        never reaches the runtime tier; LoopBaseCtor's base constructor arguments do. With a
+        specification the LoopCtor family keeps its constructor (lane 274) and LoopBaseCtor blocks;
+        a runtime loop, immutables or the lifecycle tier keep blocking."""
         for ex in (
             "LoopCtor",
             "LoopCtorHelper",
@@ -3678,10 +3679,19 @@ class LifecycleEnvelope(unittest.TestCase):
                 else:
                     self.assertIsNone(fns.runtime, ex)
                     self.assertTrue(fns.ctor["loops"], ex)
-                with self.assertRaises(generic.Blocked):
-                    generic.envelope(
+                if ex == "LoopBaseCtor":
+                    with self.assertRaises(generic.Blocked):
+                        generic.envelope(
+                            src.read_text(), ast, contracts, ex, None, True, False, []
+                        )
+                else:
+                    # With a specification the constructor and its counted loop are kept (lane
+                    # 274's loop specs for constructor words); still no runtime tier.
+                    _, sfns, _ = generic.envelope(
                         src.read_text(), ast, contracts, ex, None, True, False, []
                     )
+                    self.assertIsNone(sfns.runtime, ex)
+                    self.assertTrue(sfns.ctor["loops"], ex)
                 with self.assertRaises(generic.Blocked):
                     generic.envelope(
                         src.read_text(), ast, contracts, ex, None, False, True, []
@@ -4186,7 +4196,11 @@ class LeanLibDeclaredOnce(unittest.TestCase):
 
     def test_lifecycle_build_reuses(self):
         lf = self.root / "lakefile.lean"
-        generic.run = lambda cmd, *a, **kw: (0, "MODULE-AXIOMS " if "--axioms" in cmd else "", "")
+        generic.run = lambda cmd, *a, **kw: (
+            0,
+            "MODULE-AXIOMS " if "--axioms" in cmd else "",
+            "",
+        )
         # The run's or the probe's own stanza, already in the base, is kept as it is.
         lf.write_text("x" + generic.lakefile_lib("n_0000abcd", "C"))
         self.assertTrue(
