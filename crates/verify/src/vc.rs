@@ -8955,7 +8955,9 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// The state variables of this contract that no entry point but the constructor can write
     /// (see `infer_ctor_fixed`): integers and booleans, and dynamic storage arrays by their
-    /// length (`true`). None when the writes of some entry point are not known.
+    /// length (`true`). None when the writes of some entry point are not known. Not a variable
+    /// whose name another state variable of the hierarchy shares (`Contract::shared`): it is
+    /// keyed by its declaration, which an invariant's text cannot name.
     pub(crate) fn ctor_fixed_candidates(&self) -> Vec<(String, bool)> {
         let c = self.c;
         let mut written = BTreeSet::new();
@@ -8973,6 +8975,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && !s.ghost
                     && !s.transient
                     && !s.name.starts_with("__")
+                    && !c.shared.iter().any(|n| n == crate::hir::Names::display(&s.name))
                     && !written.contains(&s.name)
             })
             .filter_map(|s| match &s.ty {
