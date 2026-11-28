@@ -357,7 +357,8 @@ def hsub_proof(nargs, bounded):
         bs = [f"Nat.le_of_lt_succ {h}" for h in hs]
         conj = bs[0] if nargs == 1 else "⟨" + ", ".join(bs) + "⟩"
         clean = (
-            "by simp only [SolidCore.Refinement.Generic.argsClean, Bool.and_true, Bool.and_eq_true, "
+            "by simp only [SolidCore.Refinement.Generic.argsClean, SolidCore.Refinement.Generic.argOk_max, "
+            "Bool.and_true, Bool.and_eq_true, "
             f"decide_eq_true_eq]; exact {conj}"
         )
     else:
