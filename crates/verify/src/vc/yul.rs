@@ -1370,8 +1370,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
     }
 
-    /// The Solidity memory variables whose block pointer (`Yc::ptrs`) address term `t` is
-    /// built from (`t` mentions it).
+    /// The Solidity memory variables (by env key) whose block pointer (`Yc::ptrs`) address term
+    /// `t` is built from (`t` mentions it).
     fn y_objects(cx: &Yc<'a>, t: &str) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = cx
             .ptrs
@@ -1422,14 +1422,20 @@ impl<'p, 'a> Vc<'p, 'a> {
                     },
                 );
             };
+            let shown = crate::hir::Names::display(n);
             let Some(v) = self.env.get(n).cloned().filter(|v| v.ty == Ty::Opaque) else {
                 return unsupported(
                     span,
-                    format!("assembly `mcopy` {what} `{n}` is not a memory `bytes` or `string`"),
+                    format!(
+                        "assembly `mcopy` {what} `{shown}` is not a memory `bytes` or `string`"
+                    ),
                 );
             };
             if self.cd_params.contains(n) {
-                return unsupported(span, format!("assembly `mcopy` {what} `{n}` is in calldata"));
+                return unsupported(
+                    span,
+                    format!("assembly `mcopy` {what} `{shown}` is in calldata"),
+                );
             }
             // the offset into its contents: the address past the pointer and its length word
             let base = Lin::atom(p).add(&Lin::k(BigInt::from(32)), 1);
@@ -1439,22 +1445,25 @@ impl<'p, 'a> Vc<'p, 'a> {
         let (src, dst) = (ends.pop().unwrap(), ends.pop().unwrap());
         // `memalias::check` sees the write through the names the destination expression
         // mentions: one reached through a block variable it would not see
-        if !named.contains(&dst.0) {
+        let (dshown, sshown) = (
+            crate::hir::Names::display(&dst.0).to_string(),
+            crate::hir::Names::display(&src.0).to_string(),
+        );
+        if !named.iter().any(|m| m == &dshown) {
             return unsupported(
                 span,
-                format!("assembly `mcopy` destination must name `{}` itself", dst.0),
+                format!("assembly `mcopy` destination must name `{dshown}` itself"),
             );
         }
         if src.0 == dst.0 {
             return unsupported(
                 span,
                 format!(
-                    "assembly `mcopy` within `{}`: copies inside one object are not modelled",
-                    dst.0
+                    "assembly `mcopy` within `{dshown}`: copies inside one object are not modelled"
                 ),
             );
         }
-        for ((n, v, off), what) in [(&src, "read"), (&dst, "write")] {
+        for ((_, v, off), what, n) in [(&src, "read", &sshown), (&dst, "write", &dshown)] {
             let l = self.opaque_len(&v.t);
             self.prove(
                 &format!("(and (<= 0 {off}) (<= (+ {off} {len}) {l}))"),
@@ -1701,7 +1710,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let t = match &var.ty {
             Ty::Opaque => {
                 // a bytes/string pointer set from assembly: its contents become unknown
-                cx.ptrs.insert(n.clone(), v);
+                cx.ptrs.insert(k.clone(), v);
                 let t = self.decl("asmbytes", &Ty::Opaque);
                 self.bind(&k, Ty::Opaque, Var { ty: Ty::Opaque, t, len: None });
                 return Ok(());
@@ -1818,7 +1827,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             Ty::Opaque | Ty::Arr(..) => {
                 // a memory pointer: an arbitrary word, the same within the block; memory behind
                 // it is not tracked (reads give arbitrary words, writes are unsupported)
-                if let Some(p) = cx.ptrs.get(n) {
+                if let Some(p) = cx.ptrs.get(k) {
                     return Ok(p.clone());
                 }
                 let p = self.y_fresh(span, "ptr")?;
@@ -1828,7 +1837,7 @@ impl<'p, 'a> Vc<'p, 'a> {
 "
                 ));
                 self.ranges.insert(p.clone(), (BigInt::zero(), hi - 1));
-                cx.ptrs.insert(n.to_string(), p.clone());
+                cx.ptrs.insert(k.to_string(), p.clone());
                 Ok(p)
             }
             t => unsupported(
