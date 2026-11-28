@@ -18,6 +18,7 @@ structure Receipt where
   gas : Gas
   cumulativeGas : Nat
   createdAddress : Option World.Address
+  envelopeType : World.Byte
   deriving DecidableEq
 
 structure Result where
@@ -35,12 +36,12 @@ private def runFrom (fuel : Nat) (cfg : Config) :
     let some (outcome,gas) ← AmsterdamMessage.execute fuel cfg accounts tx | return none
     let used := used.record gas
     let receipt := ⟨outcome.stop,outcome.data,outcome.world.logs,gas,used.receipts,
-      tx.createdAddress outcome.stop⟩
+      tx.createdAddress outcome.stop,tx.kind.tag⟩
     runFrom fuel cfg rest outcome.world.accounts used (receipt :: receipts)
 
 def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (transactions : List Envelope)
     (withdrawals : List Withdrawals.Withdrawal := []) : Except String (Option Result) := do
-  if cfg.fork ≠ .amsterdam then .error "expected an Amsterdam dynamic-fee block"
+  if cfg.fork ≠ .amsterdam then .error "expected an Amsterdam block"
   else if !Withdrawals.wellFormed withdrawals then return none
   else
     let some result ← runFrom fuel cfg transactions accounts {} [] | return none
@@ -61,7 +62,8 @@ def commitments (result : Result) (hash : TrieRoots.Digest := Keccak.hash) :
     Except String Commitments := do
   let stateRoot ← TrieRoots.stateRoot result.accounts hash
   let encoded := result.receipts.map fun receipt =>
-    TrieRoots.receiptBytes 2 (decide (receipt.stop = .success)) receipt.cumulativeGas receipt.logs hash
+    TrieRoots.receiptBytes receipt.envelopeType (decide (receipt.stop = .success))
+      receipt.cumulativeGas receipt.logs hash
   let receiptsRoot ← TrieRoots.orderedRoot encoded hash
   let logsBloom := TrieRoots.logsBloom (result.receipts.flatMap (·.logs)) hash
   let withdrawalsRoot ← Withdrawals.root result.withdrawals hash

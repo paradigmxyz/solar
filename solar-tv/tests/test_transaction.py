@@ -163,6 +163,54 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(int(report["sender_balance"], 0), 10**12 - 5 * 125_025)
         self.assertEqual(int(report["beneficiary_balance"], 0), 2 * 125_025)
 
+    def test_amsterdam_legacy_price_and_chain_admission(self):
+        request = json.loads((EXAMPLES / "amsterdam-dynamic-fee.json").read_text())
+        request.update(kind="amsterdam_transaction", envelope="legacy")
+        tx = request["tx"]
+        for field in ("chainId", "maxFeePerGas", "maxPriorityFeePerGas", "accessList"):
+            del tx[field]
+        tx["gasPrice"] = "0x8"
+        observed = self.check(request)
+        self.assertTrue(observed["admitted"])
+        self.assertEqual(observed["gas_used"], 125_025)
+        self.assertEqual(int(observed["sender_balance"], 16), 10**12 - 8 * 125_025)
+        self.assertEqual(int(observed["beneficiary_balance"], 16), 5 * 125_025)
+        tx["chainId"] = "0x2"
+        self.assertFalse(self.check(request)["admitted"])
+
+    def test_amsterdam_access_list_prepays_and_warms_storage(self):
+        request = json.loads((EXAMPLES / "amsterdam-dynamic-fee.json").read_text())
+        request.update(kind="amsterdam_transaction", envelope="access_list")
+        tx = request["tx"]
+        del tx["maxFeePerGas"], tx["maxPriorityFeePerGas"]
+        tx["gasPrice"] = "0x8"
+        tx["accessList"] = [{"address": tx["to"], "storageKeys": ["0x" + "00" * 32]}]
+        observed = self.check(request)
+        self.assertTrue(observed["admitted"])
+        self.assertEqual(observed["execution_gas"], 33_333)
+        self.assertEqual(observed["state_gas"], 97_920)
+        self.assertEqual(observed["gas_used"], 131_253)
+
+    def test_amsterdam_mixed_block_uses_each_receipt_type(self):
+        request = json.loads(
+            (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
+        )
+        request["kind"] = "amsterdam_block"
+        legacy, typed = request["transactions"]
+        for row, envelope in ((legacy, "legacy"), (typed, "access_list")):
+            row["envelope"] = envelope
+            tx = row["tx"]
+            del tx["maxFeePerGas"], tx["maxPriorityFeePerGas"]
+            tx["gasPrice"] = "0x8"
+        del legacy["tx"]["accessList"]
+        typed["tx"]["accessList"] = [
+            {"address": typed["tx"]["to"], "storageKeys": ["0x" + "00" * 32]}
+        ]
+        observed = self.check(request)
+        self.assertTrue(observed["header_matches"])
+        self.assertEqual([row["envelope_type"] for row in observed["receipts"]], [0, 1])
+        self.assertEqual(observed["cumulative_gas"], 125_025 + 23_333)
+
     def test_amsterdam_dynamic_fee_rejects_bad_chain_nonce_and_fees(self):
         for field, value in (
             ("chainId", "0x2"),

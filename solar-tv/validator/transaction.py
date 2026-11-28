@@ -212,21 +212,25 @@ def selected (accounts : List Account) : List (Option AccountObservation) :=
 
 def message_envelope(row):
     tx = row["tx"]
-    fields = (
-        "chainId",
-        "nonce",
-        "gas",
-        "maxFeePerGas",
-        "maxPriorityFeePerGas",
-        "value",
+    envelope = row.get("envelope", "dynamic_fee")
+    kind, fee, priority = {
+        "legacy": (".legacy", "gasPrice", "gasPrice"),
+        "access_list": (".accessList", "gasPrice", "gasPrice"),
+        "dynamic_fee": (".dynamicFee", "maxFeePerGas", "maxPriorityFeePerGas"),
+    }[envelope]
+    if envelope == "legacy" and tx.get("accessList"):
+        raise Unsupported("legacy envelopes cannot carry an access list")
+    args = ",".join(
+        str(natural(tx[key])) for key in ("nonce", "gas", fee, priority, "value")
     )
-    args = ",".join(str(natural(tx[key])) for key in fields)
-    target = option_address(tx.get("to"))
-    return f"⟨{natural(row['sender'])},{target},{args},{bytes_of(tx['input'])},{access_list(tx)}⟩"
+    target = optional_number(tx.get("to"))
+    chain = optional_number(tx.get("chainId"))
+    access = "[]" if envelope == "legacy" else access_list(tx)
+    return f"⟨{natural(row['sender'])},{target},{chain},{args},{bytes_of(tx['input'])},{access},{kind}⟩"
 
 
-def option_address(address):
-    return "none" if address is None else f"some {natural(address)}"
+def optional_number(value):
+    return "none" if value is None else f"some {natural(value)}"
 
 
 def commitment(value, width):
@@ -297,7 +301,7 @@ def amsterdam_message_source(request, observed, solar, executable, timeout, dire
             f"(some ⟨{receipt_values(observed)},"
             f"{natural(observed['sender_balance'])},{natural(observed['beneficiary_balance'])},"
             f"{replay_accounts(observed['accounts'])},{replay_logs(observed['logs'])},"
-            f"{option_address(observed.get('created_address'))}⟩)"
+            f"{optional_number(observed.get('created_address'))}⟩)"
         )
     return f"""import {AMSTERDAM_MESSAGE}
 open SolarTV EvmRules Execution EVM.State EVM.Transaction.AmsterdamMessage
@@ -370,7 +374,7 @@ def amsterdam_block_source(request, observed, solar, executable, timeout, direct
     if observed["admitted"]:
         receipts = ",".join(
             f"⟨{receipt_values(row)},{row['cumulative_gas']},{replay_logs(row['logs'])},"
-            f"{option_address(row.get('created_address'))}⟩"
+            f"{optional_number(row.get('created_address'))},{row['envelope_type']}⟩"
             for row in observed["receipts"]
         )
         roots = ",".join(commitment(observed[name], width) for name, width in fields)
@@ -399,11 +403,13 @@ structure ReceiptObservation where
   cumulativeGas : Nat
   logs : List World.Log
   createdAddress : Option Address
+  envelopeType : Byte
   deriving DecidableEq
 def observeReceipt (receipt : AmsterdamBlock.Receipt) : ReceiptObservation :=
   let gas := receipt.gas
   ⟨receipt.stop,receipt.data,gas.spent,gas.refund,gas.floor,gas.receipt,
-    gas.execution,gas.stateSpent,receipt.cumulativeGas,receipt.logs,receipt.createdAddress⟩
+    gas.execution,gas.stateSpent,receipt.cumulativeGas,receipt.logs,receipt.createdAddress,
+    receipt.envelopeType⟩
 structure BlockObservation where
   executionGas : Nat
   stateGas : Nat
@@ -549,7 +555,11 @@ theorem matches_replay :
 
 
 def check(request, solar, timeout):
-    if request["kind"] == "amsterdam_storage":
+    kind = {
+        "amsterdam_transaction": "amsterdam_dynamic_fee",
+        "amsterdam_block": "amsterdam_dynamic_fee_block",
+    }.get(request["kind"], request["kind"])
+    if kind == "amsterdam_storage":
         from . import amsterdam_storage
 
         return amsterdam_storage.check(request, solar, timeout)
@@ -570,22 +580,22 @@ def check(request, solar, timeout):
     observed = report["observation"]
     with tempfile.TemporaryDirectory(prefix="solar-tv-transaction-") as folder:
         directory = Path(folder)
-        if request["kind"] == "set_code":
+        if kind == "set_code":
             module = SET_CODE
             source = set_code_source(
                 request, observed, solar, helper, timeout, directory
             )
-        elif request["kind"] == "amsterdam_dynamic_fee":
+        elif kind == "amsterdam_dynamic_fee":
             module = AMSTERDAM_MESSAGE
             source = amsterdam_message_source(
                 request, observed, solar, helper, timeout, directory
             )
-        elif request["kind"] == "amsterdam_dynamic_fee_block":
+        elif kind == "amsterdam_dynamic_fee_block":
             module = AMSTERDAM_BLOCK
             source = amsterdam_block_source(
                 request, observed, solar, helper, timeout, directory
             )
-        elif request["kind"] == "nested_reservoir":
+        elif kind == "nested_reservoir":
             module = NESTED_RESERVOIR
             source = nested_reservoir_source(request, observed)
         else:
@@ -606,12 +616,12 @@ def check(request, solar, timeout):
             "checks signed authorizations, message outcome, gas settlement, and the selected account observations",
         ],
         "amsterdam_dynamic_fee": [
-            "decoded Amsterdam EIP-1559 call or creation transaction with a supplied outer signer",
+            f"decoded Amsterdam {request.get('envelope', 'dynamic_fee')} transaction with a supplied outer signer",
             "checks admission, top-level message and state gas, fee settlement, selected accounts and logs",
             "the interpreter derives account, storage and child-frame charges from Amsterdam bytecode",
         ],
         "amsterdam_dynamic_fee_block": [
-            "decoded Amsterdam dynamic-fee calls and creations with supplied outer signers",
+            "decoded Amsterdam legacy, access-list and dynamic-fee envelopes with supplied outer signers",
             "checks split block admission, complete finite post-state root, typed receipt root, logs bloom, withdrawals root and each supplied header field",
             "messages use fresh Amsterdam transaction journals and nested two-resource frame accounting",
             "explicit initial accounts and fee parameters with consensus-layer withdrawals supplied as inputs",
@@ -620,7 +630,7 @@ def check(request, solar, timeout):
             "the fixture supplies forwarded execution gas, stipend, upfront state charge and the child exit",
             "compares all gas pools, signed ledgers, refund counters and frame depths against the pinned gas tracker",
         ],
-    }.get(request["kind"])
+    }.get(kind)
     return {
         "version": 1,
         "status": "verified",

@@ -2267,7 +2267,7 @@ and `target/tv-m4-split-symbolic.log`.
 
 ### Amsterdam transaction-block commitments
 
-For decoded EIP-1559 blocks, Lean computes the state trie from the complete
+For decoded legacy, EIP-2930 and EIP-1559 blocks, Lean computes the state trie from the complete
 finite committed account list. Each account binds its nonce, balance,
 storage trie and bytecode hash. Lean also computes the type-2 receipt trie
 and logs bloom from the executed receipts. Rust reconstructs them
@@ -2275,6 +2275,12 @@ independently from committed `evm2` accounts and Alloy's trie and receipt
 encoders. The checker tests each supplied header field. A one-bit change in
 the expected state root, receipt root or logs bloom fails that field check.
 [EIP-2718 receipt envelopes](https://eips.ethereum.org/EIPS/eip-2718)
+
+Legacy and access-list replay use their respective pinned transaction
+handlers. Lean checks fixed gas price and chain admission, the prepaid
+access-list tariff, slot warmth and the type of each receipt. The mixed
+block has a legacy receipt followed by type 1. All four focused envelope
+tests passed. See `target/tv-m4-envelopes-focused.log`.
 
 The proof generator discovers the hash inputs by evaluation and proves
 each Keccak equality in the kernel. A Lean theorem equates lookup of the

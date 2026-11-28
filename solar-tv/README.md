@@ -1234,6 +1234,12 @@ An optional `withdrawals` list supplies the consensus-layer `index`,
 credits after the transactions and compares `withdrawals_root` with an
 optional `header_withdrawals_root`.
 
+Use `amsterdam_transaction` with `envelope` set to `legacy` or `access_list`
+to check a decoded fixed-price transaction. These envelopes use `gasPrice`.
+A legacy envelope can omit `chainId`. The `amsterdam_block` fixture can mix
+these envelopes with `dynamic_fee` rows and checks the corresponding
+receipt types.
+
 Set the transaction's `to` to null and put the initcode in `input` to check
 creation. The proof compares the derived contract address, conditional
 account reservation, code deposit, and rollback and fee settlement when

@@ -1,7 +1,7 @@
 import SolarTV.EVMIR.State.Transactions.SetCode
 import SolarTV.EVMIR.State.Transactions.Storage
 
-/-! Decoded Amsterdam EIP-1559 call and creation transactions. The outer signer and the
+/-! Decoded Amsterdam legacy, access-list and dynamic-fee transactions. The outer signer and the
 initial accounts are fixture inputs. The admitted transaction owns the upfront
 fee purchase and nonce increment. Its message owns value transfer, EIP-7708
 logs, storage, and the refundable reservation for a newly funded account. -/
@@ -9,10 +9,19 @@ logs, storage, and the refundable reservation for a newly funded account. -/
 namespace SolarTV.EVM.Transaction.AmsterdamMessage
 open EvmRules SolarTV.Execution EVM.State Reservoir
 
+inductive EnvelopeKind where
+  | legacy | accessList | dynamicFee
+  deriving DecidableEq
+
+def EnvelopeKind.tag : EnvelopeKind → Byte
+  | .legacy => 0
+  | .accessList => 1
+  | .dynamicFee => 2
+
 structure Envelope where
   signer : Address
   target : Option Address
-  chain : Word
+  chain : Option Word
   nonce : Nat
   gasLimit : Nat
   maxFee : Word
@@ -20,6 +29,7 @@ structure Envelope where
   value : Word
   input : List Byte
   accessList : List (Address × List Word)
+  kind : EnvelopeKind
 
 def Envelope.destination (tx : Envelope) : Address :=
   match tx.target with
@@ -55,7 +65,10 @@ structure Prepared where
 
 def prepare (cfg : Config) (world : Journal) (tx : Envelope) : Option Prepared := do
   let sender := account world tx.signer
-  if tx.chain ≠ cfg.block.chainId || tx.priorityFee.toNat > tx.maxFee.toNat ||
+  if tx.chain.getD cfg.block.chainId ≠ cfg.block.chainId ||
+      (tx.kind = .legacy && !tx.accessList.isEmpty) ||
+      (tx.kind ≠ .legacy && tx.chain.isNone) ||
+      tx.priorityFee.toNat > tx.maxFee.toNat ||
       tx.maxFee.toNat < cfg.block.baseFee.toNat || tx.gasLimit > cfg.block.gasLimit.toNat ||
       tx.gasLimit < floorGas tx || floorGas tx > 2^24 ||
       (tx.target.isNone && tx.input.length > Amsterdam.maxInitcodeSize) ||
@@ -155,7 +168,7 @@ def executePrepared (fuel : Nat) (cfg : Config) (tx : Envelope) (prepared : Prep
 
 def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (tx : Envelope) :
     Except String (Option (Result × Settlement.Gas)) := do
-  if cfg.fork ≠ .amsterdam then .error "expected an Amsterdam dynamic-fee transaction"
+  if cfg.fork ≠ .amsterdam then .error "expected an Amsterdam transaction"
   else if tx.gasLimit ≥ 2^32 then .error "Amsterdam transaction fixture exceeds the gas model bound"
   else
     let world : Journal := ⟨accounts,accounts,[],[],[],0⟩

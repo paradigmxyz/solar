@@ -116,11 +116,11 @@ It prices account and storage access, one-level delegation, message calls,
 creation and SELFDESTRUCT. Child frames execute their own code with the
 forwarded budget and inherited reservoir. Success merges their effects and
 signed ledger. Revert and halt restore their checkpoint and differ in the
-execution gas returned to the caller. Decoded EIP-1559 call and creation
+execution gas returned to the caller. Decoded legacy, EIP-2930 and EIP-1559
 fixtures cover admission, fees and settlement. Sequences of those transactions
 check split block limits, header gas and cumulative receipts.
 
-EIP-1559 block fixtures check the complete finite post-state root, typed
+Amsterdam block fixtures check the complete finite post-state root, typed
 receipt root, and logs bloom after the transaction sequence. Independent
 Rust trie and receipt encoders supply the comparison.
 Supplied withdrawals credit balances between transaction execution and

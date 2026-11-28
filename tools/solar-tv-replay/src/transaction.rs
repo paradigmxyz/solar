@@ -1,9 +1,10 @@
 //! Independent checks of transaction admission and the Amsterdam gas meter.
 
 use alloy_consensus::{
-    Receipt, ReceiptEnvelope, TrieAccount, TxEip1559, TxEip7702, proofs, transaction::Recovered,
+    Receipt, ReceiptEnvelope, Transaction, TrieAccount, TxEip1559, TxEip2930, TxEip7702, TxLegacy,
+    TxType, proofs, transaction::Recovered,
 };
-use alloy_eips::eip4895::Withdrawal;
+use alloy_eips::{Typed2718, eip4895::Withdrawal};
 use alloy_primitives::{Address, B256, Bloom, Bytes, U256, logs_bloom};
 use evm2::{
     BaseEvmTypes, Evm, Precompiles, SpecId, TxResult, Version,
@@ -35,6 +36,7 @@ enum Input {
         inspect: Vec<Address>,
         tx: Box<TxEip7702>,
     },
+    #[serde(alias = "amsterdam_transaction")]
     AmsterdamDynamicFee {
         sender: Address,
         block_gas_limit: u64,
@@ -43,8 +45,11 @@ enum Input {
         beneficiary: Address,
         accounts: Vec<Account>,
         inspect: Vec<Address>,
-        tx: Box<TxEip1559>,
+        #[serde(default)]
+        envelope: EnvelopeKind,
+        tx: Value,
     },
+    #[serde(alias = "amsterdam_block")]
     AmsterdamDynamicFeeBlock {
         block_gas_limit: u64,
         header_gas_used: u64,
@@ -81,7 +86,18 @@ enum Input {
 #[serde(deny_unknown_fields)]
 struct SignedMessage {
     sender: Address,
-    tx: TxEip1559,
+    #[serde(default)]
+    envelope: EnvelopeKind,
+    tx: Value,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EnvelopeKind {
+    Legacy,
+    AccessList,
+    #[default]
+    DynamicFee,
 }
 
 #[derive(Deserialize)]
@@ -181,9 +197,11 @@ pub(super) fn replay() -> Result<Value, String> {
             beneficiary,
             accounts,
             inspect,
+            envelope,
             tx,
         } => {
-            check_dynamic_fixture(&accounts, &inspect, [&*tx])?;
+            let tx = decode_envelope(envelope, tx)?;
+            check_amsterdam_fixture(&accounts, &inspect, [&tx])?;
             let mut evm = transaction_evm(
                 SpecId::AMSTERDAM,
                 block_gas_limit,
@@ -191,7 +209,7 @@ pub(super) fn replay() -> Result<Value, String> {
                 beneficiary,
                 accounts,
             );
-            let Some(result) = transact_dynamic_message(&mut evm, sender, *tx)? else {
+            let Some(result) = transact_amsterdam(&mut evm, sender, tx)? else {
                 return Ok(json!({"admitted": false}));
             };
             Ok(dynamic_observation(&evm, &result, sender, beneficiary, &inspect))
@@ -223,7 +241,11 @@ pub(super) fn replay() -> Result<Value, String> {
             {
                 return Ok(json!({"admitted": false}));
             }
-            check_dynamic_fixture(&accounts, &inspect, transactions.iter().map(|row| &row.tx))?;
+            let transactions = transactions
+                .into_iter()
+                .map(|row| Ok((row.sender, decode_envelope(row.envelope, row.tx)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            check_amsterdam_fixture(&accounts, &inspect, transactions.iter().map(|row| &row.1))?;
             let mut evm = transaction_evm(
                 SpecId::AMSTERDAM,
                 block_gas_limit,
@@ -237,8 +259,9 @@ pub(super) fn replay() -> Result<Value, String> {
             let mut receipts = Vec::with_capacity(transactions.len());
             let mut envelopes = Vec::with_capacity(transactions.len());
             let mut logs = Vec::new();
-            for row in transactions {
-                let limit = row.tx.gas_limit;
+            for (sender, tx) in transactions {
+                let limit = tx.gas_limit();
+                let tx_type = TxType::try_from(tx.ty()).map_err(|error| error.to_string())?;
                 // The pinned block runner bounds transaction inclusion separately on both axes.
                 if limit.min(evm.version().tx_gas_limit_cap)
                     > block_gas_limit.saturating_sub(execution)
@@ -246,7 +269,7 @@ pub(super) fn replay() -> Result<Value, String> {
                 {
                     return Ok(json!({"admitted": false}));
                 }
-                let Some(result) = transact_dynamic_message(&mut evm, row.sender, row.tx)? else {
+                let Some(result) = transact_amsterdam(&mut evm, sender, tx)? else {
                     return Ok(json!({"admitted": false}));
                 };
                 execution += result.execution_gas_spent();
@@ -254,9 +277,11 @@ pub(super) fn replay() -> Result<Value, String> {
                 cumulative += result.tx_gas_used();
                 let mut receipt = dynamic_receipt(&result);
                 receipt["cumulative_gas"] = json!(cumulative);
+                receipt["envelope_type"] = json!(tx_type as u8);
                 receipts.push(receipt);
                 logs.extend(result.logs.iter().cloned());
-                envelopes.push(ReceiptEnvelope::Eip1559(
+                envelopes.push(ReceiptEnvelope::from_typed(
+                    tx_type,
                     Receipt {
                         status: result.status.into(),
                         cumulative_gas_used: cumulative,
@@ -320,32 +345,46 @@ pub(super) fn replay() -> Result<Value, String> {
     }
 }
 
-fn check_dynamic_fixture<'a>(
+fn decode_envelope(kind: EnvelopeKind, tx: Value) -> Result<TxEnvelope, String> {
+    match kind {
+        EnvelopeKind::Legacy => serde_json::from_value::<TxLegacy>(tx).map(TxEnvelope::Legacy),
+        EnvelopeKind::AccessList => {
+            serde_json::from_value::<TxEip2930>(tx).map(TxEnvelope::Eip2930)
+        }
+        EnvelopeKind::DynamicFee => {
+            serde_json::from_value::<TxEip1559>(tx).map(TxEnvelope::Eip1559)
+        }
+    }
+    .map_err(|error| error.to_string())
+}
+
+fn check_amsterdam_fixture<'a>(
     accounts: &[Account],
     inspect: &[Address],
-    transactions: impl IntoIterator<Item = &'a TxEip1559>,
+    transactions: impl IntoIterator<Item = &'a TxEnvelope>,
 ) -> Result<(), String> {
     if accounts.len() > 32
         || inspect.len() > 32
         || accounts.iter().any(|a| a.code.len() > 4096 || a.storage.len() > 64)
         || transactions.into_iter().any(|tx| {
-            tx.gas_limit >= 1 << 32
-                || tx.input.len() > 4096
-                || tx.access_list.len() > 32
-                || tx.access_list.storage_keys_count() > 128
+            tx.gas_limit() >= 1 << 32
+                || tx.input().len() > 4096
+                || tx
+                    .access_list()
+                    .is_some_and(|list| list.len() > 32 || list.storage_keys_count() > 128)
         })
     {
-        return Err("Amsterdam dynamic-fee fixture exceeds the replay scope".into());
+        return Err("Amsterdam envelope fixture exceeds the replay scope".into());
     }
     Ok(())
 }
 
-fn transact_dynamic_message(
+fn transact_amsterdam(
     evm: &mut Evm<'_, BaseEvmTypes>,
     sender: Address,
-    tx: TxEip1559,
+    tx: TxEnvelope,
 ) -> Result<Option<TxResult>, String> {
-    let tx = Recovered::new_unchecked(TxEnvelope::Eip1559(tx), sender);
+    let tx = Recovered::new_unchecked(tx, sender);
     match evm.transact(&tx) {
         Ok(executed) => Ok(Some(executed.commit())),
         Err(
