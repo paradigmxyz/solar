@@ -265,6 +265,27 @@ fn mutate_counter() {
 /// `--spec-check`: every tested target named `ok_*` holds and every `bad_*` is violated, with
 /// a counterexample; a `Math.mulDiv` that rounds up violates the built-in summary, and
 /// OpenZeppelin's satisfies it.
+/// Pool's `bad_quote` is false of the deployed contract as well: plain verification (with the
+/// inferred invariants of constructor-only state) gives a counterexample, since `setFee` writes
+/// `fee` after deployment.
+#[test]
+fn spec_check_pool_plain() {
+    if z3_missing() {
+        return;
+    }
+    let run = run_verifier(&["--json", "tests/cases/speccheck.sol"]);
+    let ctx = format!("--- stdout ---\n{}\n--- stderr ---\n{}", run.stdout, run.stderr);
+    let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect(&ctx);
+    let rows: serde_json::Value = serde_json::from_str(json).unwrap();
+    let status = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["fn"] == "Pool.bad_quote")
+        .map(|r| r["status"].as_str().unwrap().to_string());
+    assert_eq!(status.as_deref(), Some("failed"), "{ctx}");
+}
+
 #[test]
 fn spec_check() {
     if z3_missing() {
