@@ -21,6 +21,7 @@ from validator import (
     heap_entry,
     mir_state,
     native,
+    source_mir,
     type_prune,
     world,
 )
@@ -138,7 +139,7 @@ def replay_pair(texts, image, fixture, scenario, sites, executable):
     }
 
 
-def check_mir(directory, scenario, models, catalog, remaining):
+def check_mir(directory, scenario, models, texts, catalog, remaining):
     namespace = "FlashLoanComplete" + scenario.name
     physical = namespace + "MemobyteTailReached"
     imported = namespace + "Mir"
@@ -156,13 +157,22 @@ def flashMirInitial : MIR.State.Frame :=
   ⟨checkpoint,MIR.TransferFromABI.wordArena [0,0,128],[],[],[],0,0,[]⟩
 """
     labels = ("flashBefore", "flashAfter")
-    for label, model in zip(labels, models, strict=True):
-        functions = ",\n".join(
-            mir_state.function_body(fn, catalog) for fn in closure(model)
+    for label, model, text in zip(labels, models, texts, strict=True):
+        rows = closure(model)
+        functions = ",\n".join(mir_state.function_body(fn, catalog) for fn in rows)
+        binding = source_mir.binding(
+            text,
+            {**model, "functions": rows},
+            functions=f"{label}Functions",
+            entry=f"{label}Entry",
+            label=f"{label}Source",
+            selected=source_mir.route_functions(text, "flashLoan"),
         )
         source += f"""
 def {label}Functions : MIR.State.Functions := [{functions}]
-def {label}Start := pricedMirStart {label}Functions {model["dispatch_entry"]} flashMirInitial byteTailCut
+def {label}Entry : Nat := {model["dispatch_entry"]}
+{binding}
+def {label}Start := pricedMirStart {label}Functions {label}Entry flashMirInitial byteTailCut
 def {label}Step := pricedMirStep flashMirConfig {label}Functions byteTailCut Keccak.hash
 """
     entry_proof.success(prove(imported, source, TIMEOUT, module=True), imported)
@@ -245,6 +255,9 @@ theorem returnedGas :
     entry_proof.check_axioms(entry_proof.success(result, name).splitlines(), 3)
     return {
         "segments": counts,
+        "import_correspondence": [
+            source_mir.evidence(f"{label}Source") for label in labels
+        ],
         "proof_sha256": digest((directory / f"{name}.lean").read_bytes()),
     }
 
@@ -403,7 +416,7 @@ def main():
         )
         assert record["evm"] == old["exit"]
         record.update(
-            check_mir(output, scenario, models, catalog, record["returned_gas"])
+            check_mir(output, scenario, models, texts, catalog, record["returned_gas"])
         )
         scenarios[scenario.name] = record
         print(f"{scenario.name}: emitted bytes and both MIR captures agree", flush=True)

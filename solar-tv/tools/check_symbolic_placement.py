@@ -8,7 +8,15 @@ from check_abi_bytecode import TIMEOUT, digest, replay_mir
 from check_frame_layout import FIXTURES, fixtures
 from check_spill_join import checked_module
 from check_spill_layout import FORK, captured_mir, compile_fixture
-from validator import entry_proof, heap_entry, mir_state, native, type_prune, world
+from validator import (
+    entry_proof,
+    heap_entry,
+    mir_state,
+    native,
+    source_mir,
+    type_prune,
+    world,
+)
 from validator.check import build_model
 
 MODULE = "SolarTV.EVMIR.Transforms.SymbolicPlacement"
@@ -294,8 +302,8 @@ theorem rejectWord (base size : Word) :
         )
         if not rejected:
             source += (
-                source_binding(semantic, catalog)
-                + lowered_binding(model, catalog)
+                source_binding(semantic, catalog, before)
+                + lowered_binding(model, catalog, text)
                 + FOOTPRINT
             )
         paths.append(
@@ -315,6 +323,10 @@ theorem rejectWord (base size : Word) :
         "mir_sha256": digest(text.encode()),
         "before_lower_alloc_sha256": digest(before.encode()),
         "capture_neutral": True,
+        "import_correspondence": [
+            source_mir.evidence("semanticSource", entry=False),
+            source_mir.evidence("loweredSource", entry=False),
+        ],
         "paths": paths,
         "replays": replays,
     }
@@ -322,7 +334,7 @@ theorem rejectWord (base size : Word) :
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
-def source_binding(model, catalog):
+def source_binding(model, catalog, text):
     opcodes = {row["name"]: row for row in catalog["evmir"]}
     (body,) = (
         body for body in model["functions"] if body["return_buffer"] == "allocate"
@@ -336,6 +348,7 @@ def source_binding(model, catalog):
     (size,) = inst["operation"]["args"]
     return f"""
 def callerBody : Nat × MIR.State.Function := {mir_state.function_body(body, opcodes)}
+{source_mir.binding(text, {**model, "functions": [body]}, functions="[callerBody]", entry=None, label="semanticSource", selected={"allocate"})}
 def allocInst : MIR.State.Instruction := {mir_state.instruction(inst, opcodes)}
 
 theorem importedAllocation : (callerBody.2.blocks[{block}]? >>= (·.instructions[{index}]?)) =
@@ -357,7 +370,7 @@ theorem capturedAllocation (cfg : MIR.State.Config) (mir : MIR.State.Frame) (siz
 """
 
 
-def lowered_binding(model, catalog):
+def lowered_binding(model, catalog, text):
     opcodes = {row["name"]: row for row in catalog["evmir"]}
     (body,) = (
         body for body in model["functions"] if body["return_buffer"] == "allocate"
@@ -371,6 +384,7 @@ def lowered_binding(model, catalog):
     base, source, size = [arg["index"] for arg in inst["operation"]["args"]]
     return f"""
 def loweredBody : Nat × MIR.State.Function := {mir_state.function_body(body, opcodes)}
+{source_mir.binding(text, {**model, "functions": [body]}, functions="[loweredBody]", entry=None, label="loweredSource", selected={"allocate"})}
 def clearInst : MIR.State.Instruction := {mir_state.instruction(inst, opcodes)}
 
 theorem importedClear : (loweredBody.2.blocks[{block}]? >>= (·.instructions[{index}]?)) =

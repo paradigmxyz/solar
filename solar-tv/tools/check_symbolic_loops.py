@@ -22,7 +22,15 @@ from check_symbolic_abi import (
     trace,
     word,
 )
-from validator import entry_proof, heap_entry, mir_state, native, type_prune, world
+from validator import (
+    entry_proof,
+    heap_entry,
+    mir_state,
+    native,
+    source_mir,
+    type_prune,
+    world,
+)
 from validator.check import build_model
 from validator.common import Unsupported
 
@@ -64,7 +72,7 @@ def check_steps(first, steps, params="", branch=""):
     return proof
 
 
-def compile_proof(image, model, catalog):
+def compile_proof(image, model, catalog, mir):
     opcodes = {row["opcode"]: row for row in catalog["evmir"]}
     names = {row["name"]: row for row in catalog["evmir"]}
     functions = ",\n".join(
@@ -117,6 +125,7 @@ theorem loopGuard (env : World.Environment) (index : Word) :
     simp [Evm.lt, BitVec.ult_eq_decide, h] <;> omega
 """
     )
+    source += source_mir.binding(mir, model)
     proof_steps = [
         (init_steps, ""),
         (reject_steps, ""),
@@ -413,7 +422,7 @@ def main():
     mir = captured_mir(args.output, "MemoryLoop")
     model = type_prune.export(mir, args.replay, TIMEOUT)
     axioms = checked_module(
-        args.output, "SymbolicLoop", compile_proof(image, model, catalog), 1
+        args.output, "SymbolicLoop", compile_proof(image, model, catalog, mir), 1
     )
     replays, mutation = replay_loop(
         args.output, args.solar, args.replay, mir, image, catalog
@@ -427,6 +436,7 @@ def main():
         "creation_sha256": digest(bytes.fromhex(artifact["bin"])),
         "lowered_mir_sha256": digest(mir.encode()),
         "abi_and_bytecode_capture_neutral": True,
+        "import_correspondence": source_mir.evidence(),
         "axioms": axioms,
         "replays": replays,
         "changed_update": mutation,

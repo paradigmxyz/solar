@@ -17,6 +17,7 @@ from validator import (
     mir_state,
     mir_symbolic,
     native,
+    source_mir,
     type_prune,
     world,
 )
@@ -409,7 +410,7 @@ theorem {proof_name} (env : World.Environment) (journal : Journal) {hyp} :
 """
 
 
-def compile_proof(image, model, catalog):
+def compile_proof(image, model, catalog, mir):
     prices = world.opcode_rows(catalog, FORK)
     opcodes = {row["opcode"]: row for row in catalog["evmir"]}
     definitions = {row["name"]: row for row in catalog["evmir"]}
@@ -438,6 +439,7 @@ def runMir (env : World.Environment) (journal : Journal) : MIR.State.Run :=
   MIR.State.execute 128 (mirCfg env) functions entry (mirFrame journal)
 """
     )
+    source += source_mir.binding(mir, model)
     names = {}
     for steps, _, _ in paths:
         for step in steps:
@@ -586,13 +588,13 @@ def value_replay(directory, solar, replay, image):
     return records
 
 
-def changed_return(directory, solar, replay, image, model, catalog, paths, echo):
+def changed_return(directory, solar, replay, image, model, catalog, mir, paths, echo):
     changed = bytearray(image)
     for _, _, exit in paths:
         if exit.opcode == 0xF3:
             changed[exit.frame.pc] = 0xFD
     changed = bytes(changed)
-    source, _, _, _ = compile_proof(changed, model, catalog)
+    source, _, _, _ = compile_proof(changed, model, catalog, mir)
     result = entry_proof.lean(directory, "ChangedReturn", source, TIMEOUT)
     log = result.stdout + result.stderr
     (directory / "ChangedReturn.log").write_text(log)
@@ -685,6 +687,13 @@ def {selected} : Nat := {model["dispatch_entry"]}
 def {run_name} (env : World.Environment) (journal : Journal) : MIR.State.Run :=
   MIR.State.execute 128 (mirCfg env) functionsAfter{index} {selected} (mirFrame journal)
 """
+        source += source_mir.binding(
+            after,
+            model,
+            functions=f"functionsAfter{index}",
+            entry=selected,
+            label=f"sourceAfter{index}",
+        )
         source += "".join(
             mir_leaf(f"{proof_prefix}{leaf}", run_name, selected, hypotheses, exit)
             for leaf, (_, hypotheses, exit) in enumerate(paths)
@@ -715,6 +724,7 @@ theorem {backend} (env : World.Environment) (journal : Journal) (fuel gas : Nat)
                 "before_sha256": digest(before.encode()),
                 "after_sha256": digest(after.encode()),
                 "proof": f"{previous_module}.lean",
+                "import_correspondence": source_mir.evidence(f"sourceAfter{index}"),
                 "axioms": axioms,
             }
         )
@@ -756,7 +766,7 @@ def main():
         image = bytes.fromhex(artifact["bin-runtime"])
         mir = captured_mir(directory, name)
         model = type_prune.export(mir, args.replay, TIMEOUT)
-        source, tree, paths, work = compile_proof(image, model, catalog)
+        source, tree, paths, work = compile_proof(image, model, catalog, mir)
         axioms = checked_module(directory, "SymbolicAbi", source, 1)
         replays = replay_inputs(directory, name, args.solar, args.replay, mir, image)
         values = (
@@ -772,6 +782,7 @@ def main():
                 image,
                 model,
                 catalog,
+                mir,
                 paths,
                 replays["echo"],
             )
@@ -790,6 +801,7 @@ def main():
             "creation_sha256": digest(bytes.fromhex(artifact["bin"])),
             "lowered_mir_sha256": digest(mir.encode()),
             "abi_and_bytecode_capture_neutral": True,
+            "import_correspondence": source_mir.evidence(),
             "paths": len(paths),
             "work": work,
             "axioms": axioms,

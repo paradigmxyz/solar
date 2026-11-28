@@ -7,7 +7,15 @@ from itertools import batched
 from pathlib import Path
 
 from check_abi_bytecode import ROOT, TIMEOUT, digest
-from validator import entry_proof, heap_entry, mir_state, native, type_prune, world
+from validator import (
+    entry_proof,
+    heap_entry,
+    mir_state,
+    native,
+    source_mir,
+    type_prune,
+    world,
+)
 from validator.check import build_model, run
 from validator.common import Program, Unsupported
 
@@ -526,7 +534,7 @@ def captured_mir(directory, module="Wide"):
     return text
 
 
-def mir_source(model, catalog, trace):
+def mir_source(model, catalog, trace, text):
     (helper,) = (
         body["id"] for body in model["functions"] if body["return_buffer"] == "h"
     )
@@ -541,6 +549,8 @@ import SolarTV.MIR.State.Normalize
 namespace WideMIR
 def functions : MIR.State.Functions := [{functions}]
 def helper : Nat := {helper}
+def dispatchEntry : Nat := {model["dispatch_entry"]}
+{source_mir.binding(text, model, entry="dispatchEntry")}
 def config (env : World.Environment) : MIR.State.Config :=
   {{fork := .cancun, environment := env, context := {{}}, available := [1,2,24], entry := false}}
 def initial (journal : Journal) (args : Nat → Word) : MIR.State.Frame :=
@@ -599,7 +609,7 @@ def certify_mir(text, catalog, replay, directory, trace):
         entry_proof.lean(
             directory,
             "SpillMIR",
-            mir_source(model, catalog, trace),
+            mir_source(model, catalog, trace, text),
             TIMEOUT,
             module=True,
         ),
@@ -751,6 +761,7 @@ def main():
         "creation_sha256": digest(bytes.fromhex(contract["bin"])),
         "runtime_sha256": digest(image),
         "captures_bytecode_neutral": True,
+        "import_correspondence": source_mir.evidence(),
         "helper_steps": len(helper.steps),
         "helper_gas": helper.gas,
         "slots": [store.address for store in helper.stores],

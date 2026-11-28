@@ -16,6 +16,7 @@ from validator import (
     evaluate,
     heap_entry,
     native,
+    source_mir,
     type_prune,
     world,
 )
@@ -41,10 +42,10 @@ def token_code(accepted):
     )
 
 
-def certificate(model, catalog, image):
+def certificate(model, catalog, image, mir, bodies):
     return (
         f"import {MODULE}\nimport SolarTV.EVMIR.State.Observe\n"
-        + bindings(model, catalog, image)
+        + bindings(model, catalog, image, mir, selected=bodies)
         + f"""
 open SolarTV.MIR.PricedEntry
 open EVM.State.Reentry
@@ -141,7 +142,7 @@ def main():
     catalog = native.catalog(replay, TIMEOUT)
     entry_proof.success(build_model(TIMEOUT, MODULE), MODULE)
     axioms = checked_module(
-        output, "WritingEntry", certificate(model, catalog, image), 1
+        output, "WritingEntry", certificate(model, catalog, image, mir, bodies), 1
     )
     records = {}
     for accepted in (True, False):
@@ -181,6 +182,7 @@ def main():
         "runtime_sha256": digest(image),
         "lowered_mir_sha256": digest(mir.encode()),
         "abi_and_bytecode_capture_neutral": True,
+        "import_correspondence": source_mir.evidence(),
         "axioms": axioms,
         "checks": records,
     }

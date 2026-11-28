@@ -8,7 +8,15 @@ from check_abi_bytecode import TIMEOUT, digest, replay_mir
 from check_frame_layout import FIXTURES, fixtures
 from check_spill_join import checked_module
 from check_spill_layout import FORK, captured_mir, compile_fixture
-from validator import entry_proof, heap_entry, mir_state, native, type_prune, world
+from validator import (
+    entry_proof,
+    heap_entry,
+    mir_state,
+    native,
+    source_mir,
+    type_prune,
+    world,
+)
 from validator.call_budget import decode_runtime
 from validator.check import build_model
 
@@ -186,7 +194,7 @@ theorem restoredValue (memory : List Byte) (ret value : Word) (active : 1856 ≤
 """
 
 
-def mir_routes(model, catalog, paid_save, paid_restore):
+def mir_routes(model, catalog, paid_save, paid_restore, text):
     opcodes = {row["name"]: row for row in catalog["evmir"]}
     bodies = ",\n".join(
         mir_state.function_body(body, opcodes) for body in model["functions"]
@@ -194,6 +202,8 @@ def mir_routes(model, catalog, paid_save, paid_restore):
     return f"""open EVM.ContinuationLayout
 
 def mirFunctions : MIR.State.Functions := [{bodies}]
+def mirEntry : Nat := {model["dispatch_entry"]}
+{source_mir.binding(text, model, functions="mirFunctions", entry="mirEntry")}
 def mirConfig (env : World.Environment) : MIR.State.Config :=
   {{fork := .cancun, environment := env, context := {{}}, available := [], entry := false}}
 
@@ -533,7 +543,7 @@ theorem imageSize : code.size = {len(image)} := rfl
         header
         + save
         + restore
-        + mir_routes(model, catalog, paid_save, paid_restore)
+        + mir_routes(model, catalog, paid_save, paid_restore, text)
         + recursive_suffix(paths)
     )
     axioms = checked_module(args.output, "RecursivePlacement", source, 11, timeout=180)
@@ -547,6 +557,7 @@ theorem imageSize : code.size = {len(image)} := rfl
         "mir_sha256": digest(text.encode()),
         "proof_sha256": digest(source.encode()),
         "capture_neutral": True,
+        "import_correspondence": source_mir.evidence(),
         "axioms": axioms,
         "save_steps_gas": paid_save,
         "restore_steps_gas": paid_restore,

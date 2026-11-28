@@ -9,7 +9,7 @@ from check_backend_entry import bindings, setup
 from check_budgeted_call import CHILD, DESTINATION
 from check_spill_join import checked_module
 from check_spill_layout import captured_mir, compile_fixture
-from validator import entry_proof, heap_entry, native, type_prune, world
+from validator import entry_proof, heap_entry, native, source_mir, type_prune, world
 from validator.check import build_model
 from validator.common import Program
 
@@ -29,10 +29,10 @@ SOURCE = """contract Caller {
 """
 
 
-def source_bindings(model, catalog, image, fixture):
+def source_bindings(model, catalog, image, fixture, mir):
     return (
         f"import {MODULE}\n"
-        + bindings(model, catalog, image)
+        + bindings(model, catalog, image, mir)
         + setup(fixture)
         + f"""
 open SolarTV.MIR.PricedEntry
@@ -212,13 +212,13 @@ def replay(mir, model, image, fixture, gas, witness, executable):
     return {**root, "call": before_call, "resumed": after_call}
 
 
-def mutation(output, solar, executable, model, catalog, fixture, good):
+def mutation(output, solar, executable, model, catalog, fixture, good, mir):
     output.mkdir()
     solidity = output / "Caller.sol"
     solidity.write_text(SOURCE.replace("0x2222, 3,", "0x2222, 4,"))
     artifact, _ = compile_fixture(solar, output, solidity)
     changed = bytes.fromhex(artifact["bin-runtime"])
-    source = source_bindings(model, catalog, changed, fixture)
+    source = source_bindings(model, catalog, changed, fixture, mir)
     proof = """
 def rejection : Option String :=
   match paired 50000 with
@@ -288,7 +288,7 @@ def main():
             )
         )
         fixture = world.read(path, str(solar), "exact")
-        source = source_bindings(model, catalog, image, fixture)
+        source = source_bindings(model, catalog, image, fixture, mir)
         gas = 50000
         funded = propose(folder, source, gas)
         rows = [(gas, funded)]
@@ -329,6 +329,7 @@ def main():
         catalog,
         cold,
         records["cold"][0]["rust"]["evm"],
+        mir,
     )
     report = {
         "compiler": compiler,
@@ -338,6 +339,7 @@ def main():
         "creation_sha256": digest(bytes.fromhex(artifact["bin"])),
         "lowered_mir_sha256": digest(mir.encode()),
         "abi_and_bytecode_capture_neutral": True,
+        "import_correspondence": source_mir.evidence(),
         "checks": records,
         "changed_value": changed,
     }

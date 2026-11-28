@@ -23,7 +23,15 @@ from check_symbolic_abi import (
     word,
 )
 from check_symbolic_loops import check_steps, mir_simplifier, succs
-from validator import entry_proof, heap_entry, mir_state, native, type_prune, world
+from validator import (
+    entry_proof,
+    heap_entry,
+    mir_state,
+    native,
+    source_mir,
+    type_prune,
+    world,
+)
 from validator.check import build_model
 from validator.common import Unsupported
 
@@ -284,7 +292,7 @@ theorem runtime (env : World.Environment) (journal : Journal) (mutable : env.isS
     return source
 
 
-def compose_mir(model, catalog):
+def compose_mir(model, catalog, mir):
     opcodes = {row["opcode"]: row for row in catalog["evmir"]}
     names = {row["name"]: row for row in catalog["evmir"]}
     functions = ",\n".join(
@@ -301,6 +309,7 @@ set_option linter.unusedSimpArgs false
 
 def functions : MIR.State.Functions := [{functions}]
 def entry : Nat := {model["dispatch_entry"]}
+{source_mir.binding(mir, model)}
 def mirCfg (env : World.Environment) : MIR.State.Config :=
   {{fork := .cancun, environment := env, context := {{}},
     available := {[op for op, row in opcodes.items() if row["forks"][FORK]["available"]]}, entry := true}}
@@ -579,7 +588,7 @@ def main():
     )
     model = type_prune.export(mir, args.replay, TIMEOUT)
     axioms += checked_module(
-        args.output, "SymbolicStorageMIR", compose_mir(model, catalog), 1
+        args.output, "SymbolicStorageMIR", compose_mir(model, catalog, mir), 1
     )
     replays, rollback, mutation = replay_storage(
         args.output, args.solar, args.replay, mir, image, catalog
@@ -593,6 +602,7 @@ def main():
         "creation_sha256": digest(bytes.fromhex(artifact["bin"])),
         "lowered_mir_sha256": digest(mir.encode()),
         "abi_and_bytecode_capture_neutral": True,
+        "import_correspondence": source_mir.evidence(),
         "axioms": axioms,
         "replays": replays,
         "before_late_rollback": rollback,

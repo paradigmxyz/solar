@@ -16,7 +16,7 @@ from check_priced_entry import (
 )
 from check_spill_join import checked_module
 from check_spill_layout import captured_mir, compile_fixture
-from validator import entry_proof, heap_entry, native, type_prune, world
+from validator import entry_proof, heap_entry, native, source_mir, type_prune, world
 from validator.check import build_model
 
 SOURCE = """contract Stateful {
@@ -75,13 +75,13 @@ def check_result(physical, stop, slots, data, refund):
     )
 
 
-def check_mutation(directory, solar, executable, model, catalog, fixture):
+def check_mutation(directory, solar, executable, model, catalog, fixture, mir):
     directory.mkdir()
     solidity = directory / "Stateful.sol"
     solidity.write_text(SOURCE.replace("sstore(other, 9)", "sstore(other, 10)"))
     artifact, _ = compile_fixture(solar, directory, solidity)
     image = bytes.fromhex(artifact["bin-runtime"])
-    source = source_bindings(model, catalog, image, fixture)
+    source = source_bindings(model, catalog, image, fixture, mir)
     proof = f"""
 def rejection : Option String :=
   match paired {GAS} with
@@ -131,7 +131,7 @@ def main():
         directory = output / label
         directory.mkdir()
         fixture = fixture_for(directory, solar, other, revert)
-        source = source_bindings(model, catalog, image, fixture)
+        source = source_bindings(model, catalog, image, fixture, mir)
         witness = propose(directory, source, GAS)
         axioms = certify(directory, source, GAS)
         rust, _ = replay_root(mir, model, image, fixture, GAS, witness, executable)
@@ -180,7 +180,7 @@ def main():
                 }
                 print(f"{name} {budget} out-of-gas", flush=True)
             report["mutation"] = check_mutation(
-                output / "mutation", solar, executable, model, catalog, fixture
+                output / "mutation", solar, executable, model, catalog, fixture, mir
             )
     result = {
         "compiler": compiler,
@@ -190,6 +190,7 @@ def main():
         "creation_sha256": digest(bytes.fromhex(artifact["bin"])),
         "lowered_mir_sha256": digest(mir.encode()),
         "abi_and_bytecode_capture_neutral": True,
+        "import_correspondence": source_mir.evidence(),
         "checks": report,
     }
     (output / "report.json").write_text(json.dumps(result, indent=2) + "\n")

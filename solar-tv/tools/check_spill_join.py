@@ -27,6 +27,7 @@ from validator import (
     heap_entry,
     mir_state,
     native,
+    source_mir,
     type_prune,
     world,
 )
@@ -263,7 +264,7 @@ end SpillJoin
 """
 
 
-def mir_source(model, catalog, entry, shared):
+def mir_source(model, catalog, entry, shared, text):
     (helper,) = [
         body["id"] for body in model["functions"] if body["return_buffer"] == "h"
     ]
@@ -281,6 +282,8 @@ namespace JoinMIR
 
 def functions : MIR.State.Functions := [{functions}]
 def helper : Nat := {helper}
+def dispatchEntry : Nat := {model["dispatch_entry"]}
+{source_mir.binding(text, model, entry="dispatchEntry")}
 def config (env : World.Environment) : MIR.State.Config :=
   {{fork := .cancun, environment := env, context := {{}}, available := {available}, entry := false}}
 def initial (journal : Journal) (args : Nat → Word) : MIR.State.Frame :=
@@ -409,7 +412,7 @@ theorem tailPath {BINDERS} (atContinuation : ret.toNat = {CONTINUATION}) :
 def mirFrame (journal : Journal) : MIR.State.Frame :=
   {{world := journal, memory := [], arguments := []}}
 def runMir (env : World.Environment) (journal : Journal) : MIR.State.Run :=
-  MIR.State.execute 160 (JoinMIR.config env) JoinMIR.functions {model["dispatch_entry"]}
+  MIR.State.execute 160 (JoinMIR.config env) JoinMIR.functions JoinMIR.dispatchEntry
     (mirFrame journal)
 
 {mir_observation(entry.assumptions, model["dispatch_entry"], "Zero", "=")}
@@ -620,7 +623,7 @@ def main():
     axioms += checked_module(
         args.output,
         "SpillJoinMIR",
-        mir_source(model, catalog, entry, shared),
+        mir_source(model, catalog, entry, shared, text),
         1,
         timeout=240,
         memory=4096,
@@ -655,6 +658,7 @@ def main():
         "runtime_sha256": digest(image),
         "lowered_mir_sha256": digest(text.encode()),
         "captures_bytecode_neutral": True,
+        "import_correspondence": source_mir.evidence(),
         "join_pc": JOIN,
         "return_slot": RETURN_SLOT,
         "continuation_pc": CONTINUATION,

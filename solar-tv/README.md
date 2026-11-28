@@ -2221,6 +2221,13 @@ publication for both admitted `WideJoin` paths. The theorem composes
 the exact prefix charge, the resumed stack and memory, and the terminal
 observation of the first lowered MIR. [Spill continuation](CORRECTNESS.md#spilled-return-across-a-control-flow-join)
 
+The entry, placement and loop certificates compare the exact Lean function
+tables with a second decoding of the captured MIR. The structural EVM
+checker binds both graphs to their source text. Library and immutable
+reference checks bind emitted byte ranges to decoded PUSH operands and
+record the remaining trusted inputs in the report.
+[MIR imports](CORRECTNESS.md#checked-typed-mir-tables) · [EVM graphs](CORRECTNESS.md#checked-scheduled-evm-graphs) · [Relocations](CORRECTNESS.md#checked-emitted-relocations)
+
 ### Fresh heap-floor reservations
 
 `lower-alloc` may replace an initial FMP read with `heap_floor`. Those are not

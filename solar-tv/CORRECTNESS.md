@@ -60,6 +60,75 @@ against the original interpreters. It is additional evidence, not an all-input
 proof of those implementations. The permitted proof axioms remain `propext`,
 `Classical.choice` and `Quot.sound`; generated positive proofs reject others.
 
+### Checked typed MIR tables
+
+`validator/source_mir.py` decodes the canonical capture directly. It resolves
+types from source signatures, named aggregates, casts, result annotations and
+operand constraints. Address-producing instructions retain their annotated
+width when the compiler widens their result to a full word.
+Function and block IDs come from declaration order. The exported local IDs
+serve as an injective renaming witness. The decoder reads the operand order
+from the capture, including the conversion from written MIR shift order to
+the interpreter's EVM order. Phi inputs retain their predecessor labels and
+can refer to values from later blocks. Named calls resolve through the source
+function table.
+
+The generated Lean modules require equality between this decoding and the
+actual function table supplied to execution. Entry certificates also bind the
+executed dispatch index. This replaces the constructor renderer's unchecked
+translation for the admitted canonical dialect. The scope includes nested
+products and slices, typed memory, storage, raw external calls, the scalar ABI
+dispatchers, and the memory and storage loops. There is no execution or
+unrolling bound in the import equality.
+
+Negative tests change operand order, branches, calls, function IDs, integer
+widths, and opcode identities. Lean rejects each changed table. Malformed
+source and duplicate local IDs fail at the import boundary. The reports name
+the equality and record the capture provenance, independent text decoder,
+fork pricing catalog and Lean execution semantics that still supply the
+inputs.
+
+### Checked scheduled EVM graphs
+
+The structural graph-identity path decodes both input files independently
+of the Rust graph export. It checks the operation identities, entry,
+reachable edges and fallthrough stack-growth conditions in Lean. A cycle
+carrying storage or memory effects is admitted when the checked graphs
+are equal. The theorem quantifies every initial state and execution bound
+under the shared node handlers. A regression changes the same storage
+read to a memory read in both exported graphs and fails at the source
+binding.
+
+The certificate checks graph data. The compiler text format, independent
+decoder and shared node handlers remain within its stated boundary.
+
+### Checked emitted relocations
+
+`check_relocations.py` checks the compiler's library and immutable
+reference ranges against the actual PUSH encodings. Lean checks the
+prefix decoder through each opcode, the operand width and the immediate
+value. A patch assembled from the unresolved artifact can change only
+the recorded payload bytes. Moving a reference inside another PUSH or
+changing an opcode outside the patch fails the check.
+
+The compiler-scheduled linked runtime moves the library operand from
+offset 37 to 57. The creation offset moves from 54 to 74. Lean checks
+the emitted linked image at its own offsets. Pinned Rust executes both
+creation images and both resulting library callers. The immutable
+reference at offset 25 is bound to the 32-byte constructor value in the
+runtime that Rust returns. The getter independently returns that value.
+Capture preserves ABI, creation and runtime output in both compiler
+configurations. The report names compiler reference attribution and
+the Rust deployment witness as retained inputs.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_relocations.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --output target/tv-relocations-proof
+```
+
 Deletion-only MIR function tables have a separate structural certificate in
 `MIR/Transforms/FunctionDCE.lean`. Each surviving declaration is identical,
 including its interface, attributes and instructions. The kernel checks that
@@ -6896,7 +6965,7 @@ token revert and a false result.
 | Arbitrary state and aliases | Automatic universal caller-state proofs within the defined 64 KiB domain; explicit fixtures for broader operation families | Universal account/memory relation with aliasing, reentry, rollback and fresh allocation obligations. |
 | Whole-function MIR interfaces | Automatic typed products/slices, void/multiple results, acyclic calls and recursive direct-call graphs with checked logical bodies | ABI entry, physical frame and allocation correspondence, recursion that needs different logical actions and broader defined memory domains. |
 | EVM entry stacks and indirect transfers | Fixed or symbolic entry stacks, checked physical-entry bounds, stack-carried jump and conditional targets, and compiler-bound table proofs with entry coverage for resolved jumps | Entry coverage through unresolved computed jumps, independent certification of block placement, and broader physical stack, gas and state correspondence. |
-| Importer correctness | Certificates for acyclic EVM regions and acyclic typed scalar MIR | Extend independently checked imports to calls, memory, state, ABI entries and symbolic checked powers; audit the remaining Rust and opcode boundaries. |
+| Importer correctness | Checked typed source tables for the ABI, call, placement and loop certificates, checked exact scheduled EVM graphs, and checked emitted relocation operands | Additional canonical source forms and opcode semantics outside the admitted proofs. Capture provenance, the independent text decoders and fork price tables remain within the trust boundary. |
 | Physical code and resource correspondence | Generated ABI-to-bytecode certificates for supplied inputs, with all-budget gas results and exact physical cuts. | Symbolic MIR-to-physical placement, general caller work pricing and gas-sensitive transfers. |
 | Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam account, storage and nested call/creation execution with split gas, refunds and EIP-1559 fee and block settlement. | Other envelopes, extended stack opcodes, general two-resource pass validation, and consensus block validation and roots. |
 | Practical evaluation and review | Pinned three-contract sampling plus regression pairs | Wider published corpus, stronger pass coverage, independently reproduced results and external soundness review. |

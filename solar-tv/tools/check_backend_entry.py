@@ -7,7 +7,15 @@ from pathlib import Path
 from check_abi_bytecode import FORK, ROOT, digest, replay_mir
 from check_spill_join import checked_module
 from check_spill_layout import captured_mir, compile_fixture
-from validator import entry_proof, heap_entry, mir_state, native, type_prune, world
+from validator import (
+    entry_proof,
+    heap_entry,
+    mir_state,
+    native,
+    source_mir,
+    type_prune,
+    world,
+)
 from validator.check import build_model
 
 MODULE = "SolarTV.EVMIR.State.BackendEntry"
@@ -18,7 +26,7 @@ DECLARATIONS_PER_MODULE = 16
 RUST_PROBE_STEPS = 2048
 
 
-def bindings(model, catalog, image):
+def bindings(model, catalog, image, mir, *, selected=None):
     definitions = {op["name"]: op for op in catalog["evmir"]}
     functions = ",\n".join(
         mir_state.function_body(body, definitions) for body in model["functions"]
@@ -31,6 +39,7 @@ def entry : Nat := {model["dispatch_entry"]}
 def image : List Byte := {list(image)}
 def prices : List Opcode := {world.opcode_rows(catalog, FORK)}
 """
+        + source_mir.binding(mir, model, selected=selected)
     )
 
 
@@ -345,7 +354,7 @@ def main():
     image = bytes.fromhex(contract["bin-runtime"])
     catalog = native.catalog(args.replay, TIMEOUT)
     model = type_prune.export(mir, args.replay, TIMEOUT)
-    common = bindings(model, catalog, image)
+    common = bindings(model, catalog, image, mir)
     entry_proof.success(build_model(TIMEOUT, MODULE), MODULE)
     report = {
         "compiler": version,
@@ -357,6 +366,7 @@ def main():
         "creation_sha256": digest(bytes.fromhex(contract["bin"])),
         "runtime_sha256": digest(image),
         "captures_bytecode_neutral": True,
+        "import_correspondence": source_mir.evidence(),
         "cases": [],
     }
     for index, calldata in enumerate(args.calldata):
