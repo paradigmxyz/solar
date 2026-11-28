@@ -294,6 +294,7 @@ def expected_mode(
     proof,
     byte_list,
     export,
+    ctor_args=None,
 ):
     """The driver-fixed statement: solidity-lean's Generic.Expected src spec runtimeBytes (Verify/Generic/
     Expected.lean), the same for every contract, with the binding of the fresh export to the bytes.
@@ -301,7 +302,14 @@ def expected_mode(
     allowed statuses, postcondition and gas bound (spec, all in the default context), the entries
     (one per external function, each its own selector's calls) and the coverage witnesses. The proof
     module still supplies a Shapes.Certified term; Final.lean carries it into Expected through
-    Generic.certifiedAt_default, and proves the coverage from the non-vacuity witnesses."""
+    Generic.certifiedAt_default, and proves the coverage from the non-vacuity witnesses.
+
+    With ctor_args (a constructor with word parameters) the statement is, for every argument list
+    A0, A1, … below its bounds (and on which the constructor returns, with ctor_returns),
+    `Expected (src.withArgs [A0, …]) (spec A0 …) runtimeBytes`: the spec's valid calls and the
+    non-vacuity witnesses depend on the words through the storage the constructor writes. The proof
+    module's claim and non-vacuity theorem take the same words; Final.lean carries the claim
+    through Generic.certifiedAt_defaultArgs (Verify/Generic/ExpectedArgs.lean)."""
     if env:
         fail(
             "shape.json: statement expected with assumptions (env) is not supported yet"
@@ -326,6 +334,11 @@ def expected_mode(
         fail("shape.json: entries must list the external functions")
     storage = expr(shape, "storage")
     route = caller_route(shape)
+    if ctor_args is not None and route is not None:
+        fail("shape.json: ctor_args is stated for the fixed caller only")
+    cvars = [v for v, _ in ctor_args] if ctor_args is not None else []
+    cbind = f" ({' '.join(cvars)} : Nat)" if cvars else ""
+    capp = f" {' '.join(cvars)}" if cvars else ""
     ent_terms, witnesses = [], []
     for e in entries:
         if not (isinstance(e, dict) and set(e) == {"signature", "fn", "sel", "arity"}):
@@ -377,6 +390,7 @@ def expected_mode(
       exact h call hv gas hg"""
     imports = [
         "Verify.Generic.Expected",
+        *(["Verify.Generic.ExpectedArgs"] if cvars else []),
         "Verify.ShapeBundle",
         "Verify.ShapeSpecExport",
         f"{a.name}.gen.{a.contract}.Spec",
@@ -384,6 +398,12 @@ def expected_mode(
         *spec_mods,
     ]
     lines = [f"import {m}" for m in dict.fromkeys(imports)]
+    ctor_claim = ctor_wit = ""
+    expected_src = f"_root_.{ns}.src"
+    if cvars:
+        _, ctor_claim = ctor_binders(shape, "certified")
+        ctor_wit = ctor_witness(shape)
+        expected_src = f"(_root_.{ns}.src.withArgs [{', '.join(cvars)}])"
     stmt_text = (
         "\n".join(lines)
         + f"""
@@ -416,7 +436,7 @@ def src : {G}.Source := ⟨{unit}, {json.dumps(sname)}, {expr(shape, "fuel")}⟩
 
 /-- The specification: the default context; one entry per external function; the valid calls,
 allowed statuses and postcondition solar-verify exported in this run{sw_doc}; the gas bound. -/
-def spec : {G}.Spec where
+def spec{cbind} : {G}.Spec where
   Contexts ctx := ctx = {G}.Context.default
   entries := [{", ".join(ent_terms)}]
   Valid _ := {valid}
@@ -428,7 +448,7 @@ def spec : {G}.Spec where
 /-- **The published statement.**{any_doc} -/
 def Statement : Prop :=
   _root_.{ns}.code.data.toList.map (·.toNat) = _root_.{ns}.runtimeBytes ∧
-    {G}.Expected _root_.{ns}.src _root_.{ns}.spec _root_.{ns}.runtimeBytes{any_stmt}
+    {ctor_claim}{G}.Expected {expected_src} (_root_.{ns}.spec{capp}) _root_.{ns}.runtimeBytes{any_stmt}{ctor_wit}
 
 set_option maxRecDepth 100000 in
 theorem bound : _root_.{ns}.code.data.toList.map (·.toNat) = _root_.{ns}.runtimeBytes :=
@@ -445,6 +465,17 @@ end {ns}
         if route is None
         else f"refine ⟨_root_.{ns}.bound, ⟨{expected_parts}⟩{any_proof}⟩"
     )
+    claim, nv, at_default = proof, nonvac, f"{G}.certifiedAt_default h"
+    if cvars:
+        returns = "ctor_returns" in shape
+        hyps = " ".join(f"h{i}" for i in range(len(cvars))) + (" hR" if returns else "")
+        refine = (
+            f"refine ⟨_root_.{ns}.bound, fun {' '.join(cvars)} {hyps} => ⟨{expected_parts}⟩"
+            + (f", ({proof}).2⟩" if returns else "⟩")
+        )
+        claim = f"({proof}){'.1' if returns else ''}{capp} {hyps}"
+        nv = f"{nonvac}{capp}"
+        at_default = f"{G}.certifiedAt_defaultArgs h"
     alts = " | ".join(["rfl"] * len(witnesses))
     wit = "\n".join(
         f"    · exact ⟨_, _root_.SolidCore.Refinement.Shapes.valid_of_find (sel := {s}) (n := {n}) "
@@ -469,15 +500,15 @@ theorem {ns}.final : _root_.{ns}.Statement := by
     simp only [_root_.{ns}.spec, List.mem_cons, List.not_mem_nil, or_false] at he
     rcases he with {alts}
 {wit}
-  · obtain ⟨⟨call, obs, hv, hn⟩, -⟩ := ({nonvac})
+  · obtain ⟨⟨call, obs, hv, hn⟩, -⟩ := ({nv})
     exact ⟨_, call, obs, rfl, hv, hn⟩
-  · obtain ⟨-, ⟨call, obs, hv, hs, hn⟩⟩ := ({nonvac})
+  · obtain ⟨-, ⟨call, obs, hv, hs, hn⟩⟩ := ({nv})
     exact ⟨_, call, obs, rfl, hv, hs, hn⟩
   · rintro - _ rfl
-    obtain ⟨c, hc, h⟩ := ({proof})
+    obtain ⟨c, hc, h⟩ := ({claim})
     refine ⟨c, hc, ?_⟩
     rw [{G}.runtimeCode_eq _root_.{ns}.bound]
-    exact {G}.certifiedAt_default h
+    exact {at_default}
 
 #print axioms {ns}.final
 """.replace("§", "\u0060")
@@ -490,10 +521,13 @@ def ctor_binders(shape, kind):
     if "ctor_args" not in shape:
         return None, ""
     b = shape["ctor_args"]
-    if kind != "compiled" or "sem" in shape or "source_sem" in shape:
+    if kind not in ("compiled", "certified") or "sem" in shape or "source_sem" in shape:
         fail(
-            "shape.json: ctor_args is for kind compiled on a checked source with SolidCore's semantics"
+            "shape.json: ctor_args is for kinds compiled and certified on a checked source with "
+            "SolidCore's semantics"
         )
+    if kind == "certified" and shape.get("statement") != "expected":
+        fail("shape.json: ctor_args with kind certified is stated by statement expected")
     if not (isinstance(b, list) and b):
         fail("shape.json: ctor_args must be a non-empty list")
     out = []
@@ -1926,10 +1960,14 @@ theorem {ns}.final : _root_.{ns}.Statement :=
 #print axioms {ns}.final
 """
     if ctor_args is not None and (
-        pinned is not None or ib is not None or env or "statement" in shape
+        pinned is not None
+        or ib is not None
+        or env
+        or ("statement" in shape and kind != "certified")
     ):
         fail(
-            "shape.json: ctor_args is stated alone (no pinned_bytes, iteration_bound, env or statement)"
+            "shape.json: ctor_args is stated alone (no pinned_bytes, iteration_bound or env; statement "
+            "expected only with kind certified)"
         )
     if pinned is not None or ib is not None:
         stmt_text, final_text = bound_mode(
@@ -1982,6 +2020,7 @@ theorem {ns}.final : _root_.{ns}.Statement :=
             proof,
             byte_list,
             export,
+            ctor_args,
         )
     open(a.statement_out, "w").write(stmt_text)  # noqa: SIM115
     open(a.out, "w").write(final_text)  # noqa: SIM115

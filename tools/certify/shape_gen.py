@@ -406,8 +406,12 @@ def main():
     env = shape.get("env", [])
     binders = " ".join(f"_h{i}" for i in range(len(env)))
     ctor = g.get("ctor")
-    if ctor is not None and (g["style"] != "core" or not value or kind != "compiled"):
-        fail("generic.ctor needs style core, check_value and kind compiled")
+    if ctor is not None and (
+        g["style"] != "core"
+        or not value
+        or not (kind == "compiled" or (kind == "certified" and g.get("spec_connect")))
+    ):
+        fail("generic.ctor needs style core, check_value and kind compiled, or kind certified with spec_connect")
     if runtime:
         # The Lowering module's checks are about its literal core; `hk` is that it is `c.core`.
         start = (
@@ -497,17 +501,26 @@ def main():
             f"{S}.Compiled (Generic.Loop.solidCoreRuntime {sns}.fuel) c code ({valid}) ({gas})"
         )
         body = f"  exact ⟨c, hc, ({comp}).mono_gas (fun _ => gas_le) (fun _ => by decide)⟩\n"
-    elif ctor is not None:
+    if ctor is not None:
+        # Every constructor argument list: Compiled of the contract deployed with the words
+        # (Shapes.compiledArgs); the certified tier below adds the spec (Shapes.certifiedArgs).
         comp = (
             f"{S}.compiledArgs hd hcov hchk hval ({S}.genericValid_inhabited _ _ _)\n"
             f"      ({M}.{stages['compose']} {S}.oracle) (fun _ _ => trivial) ends check_ok\n"
             f"      (Nat.lt_of_le_of_lt gas_le (by decide))"
         )
-        shape_t = (
-            f"{S}.Compiled (solidCoreFromArgs callerAddress {sns}.fuel [{', '.join(ctor['args'])}]) c code "
-            f"({valid}) ({gas})"
-        )
+    sem_t = (
+        f"(solidCoreFromArgs callerAddress {sns}.fuel [{', '.join(ctor['args'])}])"
+        if ctor is not None
+        else f"(solidCore {sns}.fuel)"
+    )
+    if runtime:
+        pass
+    elif ctor is not None and kind == "compiled":
+        shape_t = f"{S}.Compiled {sem_t} c code ({valid}) ({gas})"
         body = f"  exact ⟨c, hc, ({comp}).mono_gas (fun _ => gas_le) (fun _ => by decide)⟩\n"
+    elif ctor is not None and not (kind == "certified" and g.get("spec_connect")):
+        fail("generic.ctor: the constructor's arguments are stated on the compiled tier or with spec_connect")
     elif kind == "compiled":
         shape_t = f"{S}.Compiled (solidCore {sns}.fuel) c code ({valid}) ({gas})"
         body = f"  exact ⟨c, hc, ({comp}).mono_gas (fun _ => gas_le) (fun _ => by decide)⟩\n"
@@ -542,6 +555,8 @@ def main():
             fail(
                 f"generic.spec_connect: spec_export must be ctx {S}.ctxOfCall and step {S}.idStep"
             )
+        STEP = f"{S}.idStep"
+        export_step = False
         sc_path = root / "SpecConnect.lean"
         if not sc_path.exists():
             fail(f"{sc_path} is missing: the driver writes it before this module")
@@ -566,10 +581,13 @@ def main():
                 re.MULTILINE,
             )
         }
+        # With constructor arguments spec_connect.py --ctor-args writes F_holds_args, for every argument
+        # list on which the constructor returns, in place of F_holds.
+        hsuf = "_holds_args" if ctor is not None else "_holds"
         hyps = {
             m.group(1): (m.group(2) or "").strip()
             for m in re.finditer(
-                r"^theorem (\w+)_holds((?: \(hsep : [^)]*\))?) \{c", sct, re.MULTILINE
+                r"^theorem (\w+)" + hsuf + r"((?: \(hsep : [^)]*\))?) \{c", sct, re.MULTILINE
             )
         }
         fixed = "(hstep :" in sct
@@ -592,8 +610,28 @@ def main():
 
         cases = []
         for fid, i in sorted(idx.items(), key=lambda kv: kv[1]):
-            step_arg = f" {S}.idStep" + (" (fun _ _ _ => rfl)" if fixed else "")
+            hstep_t = (
+                f" (fun call _ g => SolidCore.Spec.Bundle.ghostStep_eq_of {B} {S}.ctxOfCall (by decide) call g)"
+                if export_step
+                else " (fun _ _ _ => rfl)"
+            )
+            step_arg = f" ({STEP})" + (hstep_t if fixed else "")
             holds = f"({SC}.{fid}_holds{hsep_arg(fid)} hc{step_arg})"
+            if ctor is not None:
+                ws = f"[{', '.join(ctor['args'])}]"
+                holds = (
+                    f"({SC}.{fid}_holds_args{hsep_arg(fid)} hc ({STEP}) {ws} rfl hall hcl hret"
+                    + (hstep_t if fixed else "")
+                    + ")"
+                )
+                if not value:
+                    fail("generic.ctor with spec_connect needs the value check")
+                cases.append(
+                    f"    · exact {S}.holdsFn_genericValidArgs hd hchk hval (fun _ => rfl)\n"
+                    f"        (by first | exact Or.inl rfl | exact Or.inr (by simp [{S}.valueGuarded, {S}.valueZero, {B}]))\n"
+                    f"        (fn := {SC}.fn_{fid}) (by rfl) (by decide) {holds}"
+                )
+                continue
             if value:
                 cases.append(
                     f"    · exact {S}.holdsFn_genericValid hd hchk hval (fun _ => rfl)\n"
@@ -609,15 +647,15 @@ def main():
         # it leaves (with two or more functions simp stops at `i + 1 + 1 < 2`).
         cases.append(f"    · simp [{B}] at hi <;> omega")
         holds_proof = (
-            f"  have hholds : SolidCore.Spec.Holds (solidCore {sns}.fuel) c ({valid}) {B} {S}.ctxOfCall {S}.idStep := by\n"
+            f"  have hholds : SolidCore.Spec.Holds {sem_t} c ({valid}) {B} {S}.ctxOfCall ({STEP}) := by\n"
             f"    refine {S}.holds_of_getElem ?_\n    intro i hi\n"
             f"    rcases i with {' | '.join(['_'] * len(idx))} | i\n"
             + "\n".join(cases)
             + "\n"
         )
         allowed_t = f"({S}.bundleAllowed {B} {S}.ctxOfCall)"
-        post_t = f"({S}.bundlePost {B} {S}.ctxOfCall {S}.idStep)"
-        shape_t = f"{S}.Certified (solidCore {sns}.fuel) c code ({valid}) {allowed_t} {post_t} ({gas})"
+        post_t = f"({S}.bundlePost {B} {S}.ctxOfCall ({STEP}))"
+        shape_t = f"{S}.Certified {sem_t} c code ({valid}) {allowed_t} {post_t} ({gas})"
         body = (
             holds_proof
             + f"  exact ⟨c, hc, (({comp}).mono_gas (fun _ => gas_le) (fun _ => by decide)).certified_of_holds\n"
@@ -632,16 +670,20 @@ def main():
                 "generic.spec_connect.witness must name a connected function with succeeds-if conditions"
             )
         storage = g["storage"]
+        # With constructor arguments, the valid calls' storage depends on the words: each non-vacuity
+        # theorem holds for every argument list (its binders), and final.py applies it to the claim's.
+        nv_bind = f" ({' '.join(ctor['args'])} : Nat)" if ctor is not None else ""
+        nv_app = f" {' '.join(ctor['args'])}" if ctor is not None else ""
         nonvac_main = f"""
 /-- **Non-vacuity**: `{wit}` on zero words with no value, from the constructor's slots written with 0,
 meets its precondition and its succeeds-if conditions, so the spec requires it to succeed: the same call
 reverting is rejected by the exported postcondition and by the exported allowed statuses. -/
-theorem nonvacuous :
+theorem nonvacuous{nv_bind} :
     (∃ (call : SolarTV.Call) (obs : SolarTV.Observable), ({valid}) call ∧ ¬ {post_t} call obs) ∧
       (∃ (call : SolarTV.Call) (obs : SolarTV.Observable), ({valid}) call ∧ obs.success = false ∧
         ¬ {allowed_t} call obs) := by
   refine {S}.nonvacuous_of_succeeds ({S}.valid{"" if value else "0"}_of_find ({S}.covers_zeros _) (by decide))
-    (List.getElem_mem _) pre_sat_{wit} (by simp [{B}]) ?_
+    (List.getElem_mem _) (pre_sat_{wit}{nv_app}) (by simp [{B}]) ?_
   spec_sat [{B}]
 
 /-- info: 'Certified.{a.name}.Shape.nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -662,7 +704,7 @@ theorem nonvacuous :
             nonvac += f"""
 /-- **Non-vacuity of §{fid}§'s precondition**: it holds on zero words with no value, from the
 constructor's slots written with 0, in the statement's fixed environment. -/
-theorem pre_sat_{fid} :
+theorem pre_sat_{fid}{nv_bind} :
     let wcall : SolarTV.Call := {{ calldata := SolidCore.Refinement.Abi.calldata {fsel} (List.replicate {fn_n} 0), callvalue := 0, storage := {S}.zeros ({storage}) }}
     SolidCore.Spec.Pre {B} (({B}).spec.specs[{i}]'(by decide))
       ({S}.ctxOfCall wcall) ⟨fun _ => 0, SolidCore.Spec.Ghost.zero, 0⟩ wcall (List.replicate {fn_n} 0) := by
@@ -677,6 +719,11 @@ theorem pre_sat_{fid} :
         sw = shape.get("succeeds_witness")
         if sw is None:
             nonvac += nonvac_main
+        elif ctor is not None:
+            fail(
+                "generic.ctor: the succeeds witness runs the deployment with no arguments; with constructor "
+                "arguments the non-vacuity witness is a function with succeeds-if conditions"
+            )
         else:
             # No function has succeeds-if conditions: the driver's succeeds witness instead
             # (succeeds_witness.py). The statement's allowed statuses and postcondition are the
@@ -841,6 +888,7 @@ theorem nonvacuous :
     mods = [
         "Verify.ShapeGeneric",
         *(["Verify.Generic.CtorWords"] if ctor is not None else []),
+        *(["Verify.Generic.ExpectedArgs"] if ctor is not None and kind == "certified" else []),
         *(["Verify.Generic.CtorLoop"] if ctor is not None and ctor.get("loops") else []),
         *(["Verify.ShapeGenericRuntime"] if runtime else []),
         "SolidCore.Refinement.Solar.AssembleCheckFast",
