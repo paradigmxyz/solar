@@ -267,7 +267,7 @@ class ComposedPinnedApi(unittest.TestCase):
     file and namespace below; the smoke box at 822e0c6c failed on Verify.Lifecycle.Deploys, which
     does not exist (Deploys is SolidCore.Refinement's)."""
 
-    # name -> where it is declared at solidity-lean bbb97b5d8 (unchanged from 16728c1a, as at 822e0c6c)
+    # name -> where it is declared at solidity-lean adbf49fa6 (unchanged from 16728c1a, as at 822e0c6c)
     PINNED: typing.ClassVar[dict[str, str]] = {
         "SolidCore.Verify.Generic.runtimeCode": "Verify/Generic/Expected.lean:190 (namespace SolidCore.Verify.Generic)",
         "Verify.Lifecycle.Statement": "Verify/Lifecycle/Route.lean:101 (namespace Verify.Lifecycle)",
@@ -317,7 +317,7 @@ class ComposedPinnedApi(unittest.TestCase):
         self.assertEqual(template, set(self.PINNED), sorted(template))
         self.assertEqual(
             (HERE / "solidity-lean.rev").read_text().strip(),
-            "bbb97b5d82dbf7da62260c08b6bd7ca2e349f3b8",
+            "adbf49fa6d142c9e0c6e5c7ab43fe29c3de2424b",
         )
 
     def test_reachable_through_imports(self):
