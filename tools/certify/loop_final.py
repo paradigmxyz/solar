@@ -2236,6 +2236,15 @@ def attach(
                     log=log,
                 )
                 log(f"loop final: Certified.{name}.SpecArgs.Final.final checked")
+                try:
+                    record["loop_final"]["e4"] = e4_step(
+                        run=run, contract=contract, name=name, lean_dir=lean_dir, lake_env=lake_env,
+                        plain=plain, spec_args=record["loop_final"]["spec_args"], log=log,
+                    )
+                    log(f"loop final: Certified.{name}.E4.Final.final checked")
+                except Refused as e:
+                    record["loop_final"]["e4"] = {"refused": {"step": e.step, "why": e.why}}
+                    log(f"loop final: the constructor's spec theorem is not stated: {e.why}")
             except Refused as e:
                 record["loop_final"]["spec_args"] = {"refused": {"step": e.step, "why": e.why}}
                 log(f"loop final: the constructor-argument spec theorem is not stated: {e.why}")
@@ -3165,3 +3174,245 @@ theorem {ns}.final : _root_.{ns}.Statement :=
 #print axioms {ns}.final
 """
     return {f"{name}.SpecArgs.Statement": stmt, f"{name}.SpecArgs.Proof": proof, f"{name}.SpecArgs.Final": final}
+
+
+# --- E4: the constructor's exported spec on the exact post-creation storage ---------------------
+#
+# After NAME.SpecArgs.Final checks, e4_step states a separate expected-type theorem,
+# Certified.NAME.E4.Final.final (NAME.E4.Statement, importing no proof module): NAME.SpecArgs's
+# statement (the loop statement's source, manifest, stages and fresh bytes, the creation and the
+# exported spec for every constructor word); this run's export and the front end's AST as literals,
+# equal to the spec module's bundle and the statement's source unit (so the freshness equalities are in
+# the final's closure); and for every word A0 < 2 ^ 256 the constructor's exported spec (ensures and
+# the contract invariants, CtorMeets, Verify/Spec/Ctor.lean) on the exact storage solar's init code
+# leaves (SpecArgs creationStore A0, equal to SolidCore's constructor storage by
+# DeployedParts.storeOf_eq_storageOf), with a valid call from that exact storage meeting a function
+# spec's precondition in that exact post-creation state.
+
+
+def e4_step(*, run, contract, name, lean_dir, lake_env, plain, spec_args, log):
+    lean_dir = pathlib.Path(lean_dir)
+    d = lean_dir / "Certified" / name
+    lsa = (d / "LoopSpecArgs.lean").read_text()
+    if "\n    ctor := some {" not in lsa:
+        raise Refused(
+            "e4",
+            "the export has no constructor spec: the pinned exporter drops the constructor's NatSpec "
+            "(crates/verify/src/spec_lean.rs:961 at abca4e4c5, solar-verify.pin)",
+        )
+    files = e4_modules(name, contract, lsa, plain)
+    for mod, text in files.items():
+        f = module_file(lean_dir / "Certified", mod)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+    rc, out, err = run([*loop_cuts.LAKE, "build", f"{name}.E4.Final"], cwd=lean_dir, env=lake_env)
+    (d / "E4").mkdir(exist_ok=True)
+    (d / "E4" / "build.log").write_text((out + err)[-30000:])
+    if rc != 0:
+        raise Refused("e4", f"lake cannot build {name}.E4.Final: {(out + err).strip()[-600:]}")
+    nm = f"{name}.E4"
+    rc, out, err = run(
+        [*loop_cuts.LAKE, "env", "lean", "--run", str(HERE / "check_final.lean"), nm, f"{nm}.Proof"],
+        cwd=lean_dir,
+        env=lake_env,
+    )
+    (d / "E4" / "check_final.out").write_text(out + err)
+    if rc != 0:
+        raise Refused("e4", f"check_final refuses: {(out + err).strip()[-300:]}")
+    axioms = re.search(r"axioms \[([^\]]*)\]", out)
+    replayed = replay_closure(run, lean_dir, nm, lake_env)
+    if replayed.get("trusted_count") != 0 or not set(replayed.get("axioms") or []) <= {
+        "propext", "Classical.choice", "Quot.sound"
+    }:
+        raise Refused("e4", f"the closure replay trusts constants or axioms: {replayed}")
+    return {
+        "theorem": f"Certified.{nm}.Final.final",
+        "statement": f"Certified.{nm}.Final.Statement",
+        "axioms": axioms.group(1).split(", ") if axioms else None,
+        "replay": replayed,
+        "files": [{"path": str(module_file(lean_dir / "Certified", m)), "sha256": sha(module_file(lean_dir / "Certified", m))} for m in files],
+    }
+
+
+def _block(text, start, end_pat):
+    i = text.index(start)
+    j = text.index(end_pat, i)
+    return text[i:j]
+
+
+def e4_modules(name, contract, lsa, plain):
+    """NAME.E4.{Statement, Proof, Final} from NAME.LoopSpecArgs's text LSA (its exported literal, the
+    front end's source unit FreshSource and its witness function's selector), and PLAIN."""
+    ns = f"Certified.{name}.E4.Final"
+    L = f"Certified.{name}.LoopSpecArgs"
+    SA = f"Certified.{name}.SpecArgs.Final"
+    SP = f"Certified.{name}.SpecArgs.Proof"
+    B = f"_root_.Certified.{name}.gen.{contract}.Spec.{contract}"
+    M = f"_root_.Certified.{name}.gen.{contract}.Spec.manifest"
+    exported = _block(lsa, "def exported : Bundle where", "\n/-- ")
+    fns = re.search(r"^namespace FreshSource$(.*?)^end FreshSource$", lsa, re.M | re.S)
+    if fns is None:
+        raise Refused("e4", f"{L} defines no FreshSource")
+    fresh = fns.group(1)
+    sha_m = re.search(r'^def sourceSha256 : String := "([0-9a-f]{64})"', lsa, re.M)
+    if sha_m is None:
+        raise Refused("e4", f"{L} records no source SHA-256")
+    w = re.search(r"let wcall : SolarTV\.Call := ⟨SolidCore\.Refinement\.Abi\.calldata (\d+) \(List\.replicate (\d+) 0\), 0", lsa)
+    wi = re.search(r"have hp : SolidCore\.Spec\.Pre spec \(spec\.spec\.specs\[(\d+)\]", lsa)
+    path = re.search(r"have hv : validArgs ws wcall := (.*)$", lsa, re.M)
+    if not (w and wi and path):
+        raise Refused("e4", f"{L} names no argument witness")
+    wsel, wn, wk = w.group(1), w.group(2), wi.group(1)
+    # The witness's path into validArgs, with the cover the exact creation storage gives.
+    vpath = path.group(1).replace(
+        "SolidCore.Refinement.Shapes.zeros (storageOf ws)", f"{SA}.creationStore A0"
+    ).replace("SolidCore.Refinement.Shapes.covers_zeros _", "hcov")
+    raw = bytes.fromhex(plain)
+    byte_list = ",".join(("\n   " if i % 16 == 0 and i else "") + " " + hex(b) for i, b in enumerate(raw)).strip()
+    X = f"_root_.SolarTV.Export.{name}.{contract}"
+    ctx0 = "{ sender := 0x2000, value := 0, timestamp := 1, self := 0x1000 }"
+    stmt = f"""import Verify.Spec.Ctor
+import Verify.ShapeSpecExport
+import {name}.SpecArgs.Statement
+import {name}.gen.{contract}.Spec
+import {name}.gen.{contract}.Bytecode
+import {name}.Source
+import SolidCore.Solidity.Checked
+
+-- Generated by solar's tools/certify/loop_final.py (e4_modules) from this run's export, its front end's
+-- source unit and the driver's data; do not edit. This module imports no proof module.
+
+/-!
+# {contract}: the constructor's exported spec on the exact post-creation storage (expected statement)
+
+§Statement§: §Certified.{name}.SpecArgs.Final.Statement§ (the loop statement's source, manifest, stages and
+fresh runtime bytes; the creation and the exported spec for every constructor word); this run's export
+§exported§ and the front end's source unit §Fresh.importedSourceUnit§, written here as literals, equal to
+the spec module's bundle and to the statement's source unit, with the export manifest's source SHA-256;
+and for every word §A0 < 2 ^ 256§: the constructor's exported spec (its ensures and the contract
+invariants, §CtorMeets§) on the exact storage solar's init code leaves (§creationStore A0§), and a
+valid call from that exact storage meeting a function spec's precondition in that exact
+post-creation state (§ctorPost§). Not stated: other callers or values, resources beyond the loop
+final's bound (E1), the deployed bytecode with specs (E6).
+-/
+
+namespace {ns}
+
+/-- The runtime bytecode the pinned solar emitted in this run, as hex (for the reader). -/
+def runtimeHex : String :=
+  "{plain}"
+
+/-- The same bytes, as numbers. -/
+def runtimeBytes : List Nat :=
+  [{byte_list}]
+
+/-- The freshly exported bytecode. -/
+def code : ByteArray := ⟨({X}.bytecode.map UInt8.ofNat).toArray⟩
+
+open SolidCore.Spec in
+/-- This run's export of the source bytes, as spec_connect.py read it back (its §exportedSha256§ is
+recorded in the receipt). -/
+{exported.replace("def exported : Bundle where", "def exported : SolidCore.Spec.Bundle where")}
+namespace Fresh
+open SolidCore.Solidity SolidCore.Solidity.Source
+{fresh}
+end Fresh
+
+/-- The constructor's call context (the deployer 0x2000, no value, block time 1). -/
+def ctx0 : SolidCore.Spec.Ctx := {ctx0}
+
+/-- **The published statement** (expected). -/
+def Statement : Prop :=
+  _root_.{ns}.code.data.toList.map (·.toNat) = _root_.{ns}.runtimeBytes ∧
+    _root_.{SA}.Statement ∧
+    {B} = _root_.{ns}.exported ∧
+    _root_.Certified.{name}.Src.importedSourceUnit = _root_.{ns}.Fresh.importedSourceUnit ∧
+    {M}.sourceSha256 = "{sha_m.group(1)}" ∧
+    ∀ (A0 : Nat), A0 < 2 ^ 256 →
+      _root_.SolidCore.Spec.CtorMeets {B} _root_.{ns}.ctx0 [A0] (_root_.{SA}.creationStore A0) ∧
+      ∃ (call : _root_.SolarTV.Call), call.storage = _root_.{SA}.creationStore A0 ∧ _root_.{SA}.valid A0 call ∧
+        ∃ fs ∈ {B}.spec.specs, ∃ (args : List Int),
+          _root_.SolidCore.Spec.Pre {B} fs (_root_.SolidCore.Refinement.Shapes.ctxOfCall call)
+            (_root_.SolidCore.Spec.ctorPost _root_.{ns}.ctx0 (_root_.{SA}.creationStore A0)) call args
+
+set_option maxRecDepth 100000 in
+theorem bound : _root_.{ns}.code.data.toList.map (·.toNat) = _root_.{ns}.runtimeBytes :=
+  @of_decide_eq_true _ (instDecidableEqList _ _) (by decide +kernel)
+
+end {ns}
+""".replace("§", chr(96))
+    P = f"Certified.{name}.E4.Proof"
+    Bq = B.removeprefix("_root_.")
+    proof = f"""import {name}.E4.Statement
+import {name}.SpecArgs.Proof
+import {name}.LoopSpecArgs
+import Verify.Spec.Ctor
+
+-- Generated by solar's tools/certify/loop_final.py (e4_modules); do not edit. Untrusted composition:
+-- the kernel re-derives every claim.
+
+namespace {P}
+
+open SolidCore.Spec
+
+set_option maxRecDepth 100000 in
+/-- The constructor's exported spec on the exact creation storage, for every word. -/
+theorem ctor_meets_at (A0 : Nat) (hA0 : A0 < 2 ^ 256) :
+    CtorMeets {Bq} {ns}.ctx0 [A0] ({SA}.creationStore A0) := by
+  rw [{SP}.creation_store hA0]
+  ctor_meets [{Bq}, {ns}.ctx0, {L}.storageOf, {L}.ctorWrites] hA0
+
+set_option maxRecDepth 100000 in
+/-- A valid call from the exact creation storage meeting a function spec's precondition there. -/
+theorem witness_at (A0 : Nat) (hA0 : A0 < 2 ^ 256) :
+    ∃ (call : SolarTV.Call), call.storage = {SA}.creationStore A0 ∧ {SA}.valid A0 call ∧
+      ∃ fs ∈ {Bq}.spec.specs, ∃ (args : List Int),
+        Pre {Bq} fs (SolidCore.Refinement.Shapes.ctxOfCall call) (ctorPost {ns}.ctx0 ({SA}.creationStore A0)) call args := by
+  have hcov : SolidCore.Refinement.Generic.Covers ({L}.storageOf [A0]) ({SA}.creationStore A0) := by
+    rw [{SP}.creation_store hA0]; exact SolidCore.Refinement.Generic.covers_refl _
+  let wcall : SolarTV.Call := ⟨SolidCore.Refinement.Abi.calldata {wsel} (List.replicate {wn} 0), 0, {SA}.creationStore A0⟩
+  have hv : {L}.validArgs [A0] wcall := by
+    show {L}.validArgs [A0] wcall
+    exact {vpath.replace("storageOf ws", f"{L}.storageOf [A0]")}
+  have hp : Pre {Bq} ({Bq}.spec.specs[{wk}]'(by decide)) (SolidCore.Refinement.Shapes.ctxOfCall wcall)
+      (ctorPost {ns}.ctx0 ({SA}.creationStore A0)) wcall (List.replicate {wn} 0) := by
+    refine ⟨SolidCore.Refinement.Shapes.decodes_zero (by decide) (by rfl)
+      (by first | rfl | decide | simp [{Bq}, decodeWords, Ty.ofWord]) 0 _, rfl,
+      by simp [ctorPost, {ns}.ctx0, SolidCore.Refinement.Shapes.ctxOfCall], ?_, ?_⟩ <;>
+    (simp only [ctorPost]; rw [{SP}.creation_store hA0]) <;>
+    simp [Bundle.satAll, Bundle.sat, {Bq}, eval, slotOf, mkEnv, Env.cur, BinOp.apply, Ty.ofBits, toWord, ofProp,
+      SolarTV.slotValue, {L}.storageOf, {L}.ctorWrites, SolidCore.Refinement.Generic.storageOf,
+      SolidCore.Refinement.Generic.WExpr.eval, SolidCore.Refinement.Generic.wordSize, wordMod,
+      SolidCore.Refinement.Shapes.ctxOfCall] <;> omega
+  refine ⟨wcall, rfl, ?_, _, List.getElem_mem _, _, hp⟩
+  rw [{SP}.valid_eq hA0]
+  exact hv
+
+/-- What the statement asks of every word. -/
+theorem claim (A0 : Nat) (hA0 : A0 < 2 ^ 256) :
+    CtorMeets {Bq} {ns}.ctx0 [A0] ({SA}.creationStore A0) ∧
+      ∃ (call : SolarTV.Call), call.storage = {SA}.creationStore A0 ∧ {SA}.valid A0 call ∧
+        ∃ fs ∈ {Bq}.spec.specs, ∃ (args : List Int),
+          Pre {Bq} fs (SolidCore.Refinement.Shapes.ctxOfCall call) (ctorPost {ns}.ctx0 ({SA}.creationStore A0)) call args :=
+  ⟨ctor_meets_at A0 hA0, witness_at A0 hA0⟩
+
+/-- info: '{P}.claim' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms claim
+
+end {P}
+"""
+    final = f"""import {name}.E4.Statement
+import {name}.E4.Proof
+import {name}.SpecArgs.Final
+
+-- Generated by solar's tools/certify/loop_final.py (e4_modules); do not edit. The statement is
+-- {ns}.Statement of {name}.E4.Statement, which does not import the proof module.
+
+set_option maxRecDepth 100000 in
+theorem {ns}.final : _root_.{ns}.Statement :=
+  ⟨_root_.{ns}.bound, _root_.{SA}.final, rfl, rfl, rfl, fun A0 hA0 => _root_.{P}.claim A0 hA0⟩
+
+#print axioms {ns}.final
+"""
+    return {f"{name}.E4.Statement": stmt, f"{name}.E4.Proof": proof, f"{name}.E4.Final": final}
