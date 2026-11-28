@@ -2003,14 +2003,17 @@ fn storage_arg_reach() {
     check("tests/cases/storage_arg_reach.sol")
 }
 
-/// The keccak256 refusals of `snapshots/lean_unsupported` hold in name mode
-/// (`SOLAR_VERIFY_NO_HIR`) too, with the same messages.
+/// The keccak256 and short fixed-bytes constant refusals of `snapshots/lean_unsupported` hold
+/// in name mode (`SOLAR_VERIFY_NO_HIR`) too, with the same messages.
 #[test]
 fn emit_lean_spec_unsupported_keccak_name_mode() {
     let mut files: Vec<_> = std::fs::read_dir("tests/snapshots/lean_unsupported")
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("keccak"))
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_str().unwrap();
+            n.starts_with("keccak") || n.starts_with("const_short_bytes")
+        })
         .collect();
     files.sort();
     assert!(!files.is_empty());

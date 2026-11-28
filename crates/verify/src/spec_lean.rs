@@ -463,6 +463,21 @@ impl<'p, 'a> Cx<'p, 'a> {
                 return Err((sp, format!("model variable `{n}` is not exported")));
             }
             if sv.constant {
+                // solar-verify holds a `bytesN` value narrower than 32 bytes as an integer of its
+                // own width and right-pads it to compare it with a wider one (`Vc::widen_pair`),
+                // which a literal does not carry: `bytes9` 0x01.. and `bytes32` 0x01.. are equal
+                // there and unequal literals here.
+                if let Ty::Bytes(w) = sv.ty
+                    && w < 256
+                {
+                    return Err((
+                        sp,
+                        format!(
+                            "constant `{n}` of type `bytes{}`, narrower than `bytes32`: solar-verify right-pads it in a comparison with a wider value, which its literal does not show",
+                            w / 8
+                        ),
+                    ));
+                }
                 if let Some(t) = sv.init.and_then(Self::const_lit) {
                     return Ok(Val::Term(t));
                 }
@@ -786,6 +801,23 @@ impl<'p, 'a> Cx<'p, 'a> {
                     Or => "or",
                     k => return Err((sp, format!("operator `{}` not exported", k.to_str()))),
                 };
+                // solar-verify right-pads the narrower of two `bytesN` operands of a comparison
+                // to the wider width (`Vc::widen_pair`); the spec language compares their values
+                // as they are, each its own width.
+                if matches!(op.kind, Eq | Ne | Lt | Le | Gt | Ge)
+                    && let Ok(Some(BitOperand::Typed(Ty::Bytes(a)))) = self.bit_operand(l)
+                    && let Ok(Some(BitOperand::Typed(Ty::Bytes(b)))) = self.bit_operand(r)
+                    && a != b
+                {
+                    return Err((
+                        sp,
+                        format!(
+                            "comparison of `bytes{}` with `bytes{}`: solar-verify right-pads the narrower one, which the spec language does not",
+                            a / 8,
+                            b / 8
+                        ),
+                    ));
+                }
                 // An operand of a positive `&&` holds positively; a side of a positive `==` may be
                 // a keccak256 term.
                 let pass = match op.kind {
