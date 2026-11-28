@@ -110,8 +110,11 @@ def wordat(arr, off):
     return w
 
 
-def proof_source(side, runtime, table, configuration, paths, markers):
+def proof_source(
+    side, runtime, table, configuration, paths, markers, recovery_case=None
+):
     sample, npc, apc, stop = markers
+    empty_match = recovery_case == "empty-match"
     phases = (
         "toRecovery",
         "toNonce",
@@ -131,6 +134,7 @@ def proof_source(side, runtime, table, configuration, paths, markers):
         for name, cut in zip(phases[:4], cuts, strict=True)
         for row in [*paths[name], cut]
     ]
+    signed_route = route.copy()
     route += [
         (0, "beginFailure", None, 0),
         *paths["toRevert"],
@@ -139,6 +143,19 @@ def proof_source(side, runtime, table, configuration, paths, markers):
         *paths["toNonce"],
         (npc, "failStore", None, 85),
     ]
+    if empty_match:
+        phases = phases[:4]
+        route = signed_route
+        suffix = "EmptyMatch"
+    elif recovery_case:
+        phases = ("toRecovery", "toPaidRevert")
+        route = [
+            *paths["toRecovery"],
+            cuts[0],
+            *paths["toRevert"],
+            (REVERT, "paidRevert", None, 0),
+        ]
+        suffix = "Empty" if recovery_case in {"empty", "empty-match"} else "Word"
     inc = entry_proof.image_definitions(runtime)
     prologue = (
         HEADER
@@ -187,12 +204,18 @@ abbrev calldataSize (env : World.Environment) : Word := BitVec.ofNat 256 env.inp
     fail_cond = "(Evm.sub (owner env) (hash5 env journal block))"
     fail_steps = len(paths["toRevert"])
 
-    def extra_binders():
+    def owner_check():
         return (
-            f" (mismatch : {fail_cond} {'≠' if failure == 'revert' else '='} 0)"
-            if failure
-            else ""
+            "(Evm.sub (owner env) (recoveredWord env journal block))"
+            if recovery_case == "word"
+            else fail_cond
         )
+
+    def extra_binders():
+        if not (failure or (recovery_case and ret is not None)):
+            return ""
+        relation = "=" if failure == "store" or empty_match else "≠"
+        return f" (mismatch : {owner_check()} {relation} 0)"
 
     def render_frame(pc, stack, mem):
         raw = f"(frame code env {pc} {ln(stack)} ({mem}))"
@@ -208,7 +231,8 @@ abbrev calldataSize (env : World.Environment) : Word := BitVec.ofNat 256 env.inp
         dynamic = [str(d) for _, d in ready if not isinstance(d, int)]
         normalized = " + ".join([str(total), *dynamic])
         writable = " (writable : env.isStatic = false)" if name == "toStop" else ""
-        extra_args = (" mismatch" if failure else "") + (
+        guarded = bool(extra_binders())
+        extra_args = (" mismatch" if guarded else "") + (
             " writable" if writable else ""
         )
         earlier = (
@@ -231,7 +255,7 @@ private theorem {name}Raw {fields} {guards}{extra_binders()}{writable} :
     MeteredPrefix (cfg block) {earlier} {len(ready)} ({price}) := by
 """
         for step, _ in ready:
-            theorem += f"  refine .step ({step} {args}{' mismatch' if failure else ''}{' writable' if name == 'toStop' and step == ready[-1][0] else ''}) ?_\n"
+            theorem += f"  refine .step ({step} {args}{' mismatch' if guarded else ''}{' writable' if name == 'toStop' and step == ready[-1][0] else ''}) ?_\n"
         theorem += f"""  exact .done _ _
 theorem {name} {fields} {guards}{extra_binders()}{writable} :
     MeteredPrefix (cfg block) {earlier} {len(ready)} ({name}Debit env journal block) := by
@@ -261,7 +285,14 @@ theorem {name} {fields} {guards}{extra_binders()}{writable} :
             from_frame = render_frame(next_pc, stack, mem)
             from_journal = j
             continue
-        if op in ("recovery", "sstore", "stop", "failRevert", "failStore"):
+        if op in (
+            "recovery",
+            "sstore",
+            "stop",
+            "failRevert",
+            "failStore",
+            "paidRevert",
+        ):
             name = phases[last]
             code += accumulate(name, frame, j)
             ready = []
@@ -306,12 +337,28 @@ def recoverySite {fields} (empty : (account journal 1).code = []) (depth : env.d
             before_response = data.copy()
             recovery_memory = mem
             recovery_mem_idx = wc
-            putword(data, 32, "(owner env)")
-            response = f"m{wc + 1}"
-            ret = "(wordBytes (owner env))"
-            code += f"def {response} {fields} : List Byte := {defs(data)}\n"
+            response_word = "(owner env)"
+            if recovery_case:
+                code = ""
+                if recovery_case == "word":
+                    code += f"""
+def recoveredWord {fields} : Word :=
+  readWord (Precompiles.Signatures.recover (payload env journal block)) 0
+"""
+                    response_word = "(recoveredWord env journal block)"
             orig = mem
-            mem = f"({response} env journal block)"
+            orig_name = memory_name
+            if recovery_case in {"empty", "empty-match"}:
+                ret = "[]"
+                response = orig_name
+            else:
+                putword(data, 32, response_word)
+                wc += 1
+                response = f"m{wc}"
+                memory_name = response
+                ret = f"(wordBytes {response_word})"
+                code += f"def {response} {fields} : List Byte := {defs(data)}\n"
+                mem = f"({response} env journal block)"
             stack = [1, *stack[5:]]
             j = f"(warmAddress {j} 1)"
             from_journal = j
@@ -326,7 +373,7 @@ def recoverySite {fields} (empty : (account journal 1).code = []) (depth : env.d
             code += f"""
 
 theorem returned {fields} (empty : (account journal 1).code = []) (depth : env.depth < 1024)
-    (recover : Precompiles.Signatures.recover (payload env journal block) = wordBytes (owner env)) :
+    (recover : Precompiles.Signatures.recover (payload env journal block) = {ret}) :
     {site}.returned = {from_frame} := by
   have input := recoveryInput env journal block
   simp only [EVM.PermitRecovery.Site.returned,recoverySite]
@@ -338,10 +385,8 @@ theorem returned {fields} (empty : (account journal 1).code = []) (depth : env.d
       ((Precompiles.Signatures.recover (readBytes ({orig}) 0 128)).take 32) }} : Frame) = _
   change readBytes ({orig}) 0 128 = _ at input
   rw [input, recover]
-  simp [recoveryFrame,frame,{response},m{wc},writeBytes,List.take_append,List.drop_append,List.take_of_length_le,List.drop_eq_nil_of_le]
+  simp [recoveryFrame,frame,{response},{orig_name},writeBytes,List.take_append,List.drop_append,List.take_of_length_le,List.drop_eq_nil_of_le]
 """
-            wc += 1
-            memory_name = response
             continue
         if op in ("sstore", "failStore"):
             slot, value = stack[:2]
@@ -386,6 +431,24 @@ theorem halt {fields} (gas : Nat) :
   · change code.bytes[{stop}]? = some 0; rw [← CodeChunks.get_eq]; decide +kernel
   · rfl
   · change {len(stack)} ≤ 1024; decide
+"""
+            continue
+        if op == "paidRevert":
+            assert stack[:2] == [28, 4]
+            code += f"""
+
+def rejectFrame {fields} : Frame := {frame}
+def rejectWorld {fields} : Journal := {j}
+theorem rejectHalt {fields} (gas : Nat) :
+    instruction (cfg block) (rejectWorld env journal block) {{ (rejectFrame env journal block) with gas }} =
+      .ok (.done ⟨.reverted,[0xdd,0xaf,0xba,0xef],rejectWorld env journal block,gas,0⟩) := by
+  apply EVM.PermitRecovery.invalid_revert _ _ _ {ln(stack[2:])}
+  · change code.bytes[{pc}]? = some 0xfd; rw [← CodeChunks.get_eq]; decide +kernel
+  · rfl
+  · rfl
+  · change {len(stack) - 2} ≤ 1024; decide
+  · simp [rejectFrame,frame,{memory_name},expand,requiredWords,memoryWords,memoryLimit]
+  · rfl
 """
             continue
         if op == "failRevert":
@@ -502,8 +565,8 @@ theorem halt {fields} (gas : Nat) :
                         )
                         simp.append("hcond")
                     else:
-                        if failure:
-                            assert cond == fail_cond, cond
+                        if failure or (recovery_case and ret is not None):
+                            assert cond == owner_check(), cond
                             simp.append("mismatch")
                         else:
                             assert next_pc == pc + 1, (pc, cond)
@@ -520,7 +583,7 @@ theorem halt {fields} (gas : Nat) :
             stack = rest
         elif op == "returndatasize":
             assert ret is not None
-            stack = [0 if failure else 32, *rest]
+            stack = [0 if ret == "[]" else 32, *rest]
         elif op == "callvalue":
             simp.append("zeroValue")
             stack = [0, *rest]
@@ -680,15 +743,26 @@ theorem {key} {nfields} :
   by_cases short : gas < {cost} <;> simp [{common}, fork, short{", " + more if more else ""}]
   all_goals first | rfl | simp_all | omega
 """
+    if recovery_case:
+        prefix = (
+            f"import Weth{side}\n"
+            + HEADER[HEADER.index("open SolarTV") :]
+            + f"\nnamespace Weth{side}{suffix}\nopen EVM Weth{side}\n"
+            + code
+        )
+        if not empty_match:
+            return prefix + rejection_endpoint(
+                side, suffix, ret, owner_check(), len(paths["toRecovery"]), fail_steps
+            )
     proof = endpoint(
         side,
-        fields,
-        guards,
-        args,
         sum(len(paths[p]) for p in phases[:4]) + 4,
         fail_steps,
         len(paths["toNonce"]),
+        empty_match=empty_match,
     )
+    if empty_match:
+        return prefix + proof
     helper = """
 theorem lowBits160 (w : Word) (clear : Evm.shr 160 w = 0) :
     Evm.and 1461501637330902918203684832716283019655932542975 w = w := by
@@ -715,9 +789,12 @@ theorem lowBits8 (w : Word) (clear : Evm.gt w 255 = 0) :
     return prologue + helper + code + proof
 
 
-def endpoint(side, fields, guards, args, count, fail_steps, failed_nonce_steps):
-    ns = "Weth" + side
-    return f"""
+def endpoint(side, count, fail_steps, failed_nonce_steps, *, empty_match=False):
+    ns = "Weth" + side + ("EmptyMatch" if empty_match else "")
+    failure = (
+        ""
+        if empty_match
+        else f"""
 theorem failedExhausts {fields} {guards}
     (empty : (account journal 1).code = []) (depth : env.depth < 1024)
     (writable : env.isStatic = false) (fuel gas : Nat) (short : gas ≤ 47) :
@@ -739,6 +816,25 @@ theorem failedExhausts {fields} {guards}
         unfold toFailedRevertDebit
         omega) fuel
 
+"""
+    )
+    response = "[]" if empty_match else "wordBytes (owner env)"
+    match_guard = (
+        "(mismatch : Evm.sub (owner env) (hash5 env journal block) = 0)"
+        if empty_match
+        else ""
+    )
+    suffix_args = args + (" mismatch" if empty_match else "")
+    audited = (
+        "#print axioms success"
+        if empty_match
+        else (
+            "#print axioms recoveryInput\n#print axioms toRecovery\n#print axioms success"
+        )
+    )
+    return (
+        failure
+        + f"""
 def ordinaryCosts {fields} : EVM.PermitRefinement.Overheads :=
   let entry := toRecoveryDebit env journal block
   let nonce := entry + toNonceDebit env journal block
@@ -761,7 +857,8 @@ def allowanceDebit {fields} (writable : env.isStatic = false) : Nat :=
 def success {fields} {guards}
     (empty : (account journal 1).code = []) (depth : env.depth < 1024)
     (writable : env.isStatic = false)
-    (recover : Precompiles.Signatures.recover (payload env journal block) = wordBytes (owner env)) :
+    (recover : Precompiles.Signatures.recover (payload env journal block) = {response})
+    {match_guard} :
     EVM.SuccessBudget.Exit (cfg block) journal (frame code env 0 [] []) := by
   let site := recoverySite env journal block empty depth
   let bound := ordinaryCosts env journal block
@@ -783,23 +880,143 @@ def success {fields} {guards}
   exact EVM.PermitRefinement.route
     (EVM.SuccessBudget.Path.metered (toRecovery {args}))
     recovery
-    (EVM.SuccessBudget.Path.metered (toNonce {args}))
+    (EVM.SuccessBudget.Path.metered (toNonce {suffix_args}))
     (EVM.SuccessBudget.Path.store (nonceStore env journal block writable))
-    (EVM.SuccessBudget.Path.metered (toAllowance {args}))
+    (EVM.SuccessBudget.Path.metered (toAllowance {suffix_args}))
     (EVM.SuccessBudget.Path.store (allowanceStore env journal block writable))
-    (EVM.SuccessBudget.Path.metered (toStop {args} writable))
+    (EVM.SuccessBudget.Path.metered (toStop {suffix_args} writable))
 
-#print axioms recoveryInput
-#print axioms toRecovery
-#print axioms success
+{audited}
 end {ns}
+"""
+    )
+
+
+def rejection_endpoint(side, suffix, response, guard, entry_steps, fail_steps):
+    return f"""
+def rejectionCost {fields} (empty : (account journal 1).code = []) (depth : env.depth < 1024) : Nat :=
+  toRecoveryDebit env journal block + recoveryDebit env journal block empty depth + toPaidRevertDebit env journal block
+
+theorem rejection {fields} {guards}
+    (empty : (account journal 1).code = []) (depth : env.depth < 1024) (writable : env.isStatic = false)
+    (recover : Precompiles.Signatures.recover (payload env journal block) = {response})
+    (mismatch : {guard} ≠ 0) :
+    let cost := rejectionCost env journal block empty depth
+    SuccessBudget.Path (cfg block) journal (frame code env 0 [] [])
+      (rejectWorld env journal block) (rejectFrame env journal block) {entry_steps + 2 + fail_steps} {fail_steps} cost cost := by
+  let site := recoverySite env journal block empty depth
+  have call := SuccessBudget.Path.recoverAfter site (failedExhausts {args} empty depth writable)
+  have same := returned env journal block empty depth recover
+  change SuccessBudget.Path (cfg block) (recoveryWorld env journal block) (recoveryFrame env journal block)
+    (warmAddress (recoveryWorld env journal block) 1) (recoverySite env journal block empty depth).returned
+    2 {fail_steps} (2+site.fee+3047) (2+site.fee+3000) at call
+  rw [same] at call
+  have path := (SuccessBudget.Path.metered (toRecovery {args})).append
+    (call.append (SuccessBudget.Path.metered (toPaidRevert {args} mismatch)))
+  have affordable : max (toRecoveryDebit env journal block)
+       (toRecoveryDebit env journal block + max (2+site.fee+3047)
+        (2+site.fee+3000 + toPaidRevertDebit env journal block)) =
+      rejectionCost env journal block empty depth := by
+    dsimp only [rejectionCost, recoveryDebit, site, toPaidRevertDebit]
+    omega
+  have charge : toRecoveryDebit env journal block + (2+site.fee+3000 + toPaidRevertDebit env journal block) =
+      rejectionCost env journal block empty depth := by
+    dsimp only [rejectionCost, recoveryDebit, site]
+    omega
+  rw [affordable, charge] at path
+  exact path
+
+#print axioms rejection
+#print axioms rejectHalt
+end Weth{side}{suffix}
 """
 
 
+def rejection_pair_source():
+    source = (
+        "import WethPermitPair\nimport WethBeforeEmpty\nimport WethAfterEmpty\n"
+        "import WethBeforeWord\nimport WethAfterWord\n"
+        + HEADER[HEADER.index("open SolarTV") :]
+        + """
+namespace WethRejection
+open EVM EVM.PermitRefinement
+open WethBefore (cfg owner)
+
+private theorem prefixCost (env : World.Environment) (before after : Journal) (block : Execution.Block)
+    (related : eraseRoot (cfg block).root before = eraseRoot (cfg block).root after)
+    (emptyBefore : (account before 1).code = []) (emptyAfter : (account after 1).code = [])
+    (depth : env.depth < 1024) :
+    WethAfter.toRecoveryDebit env after block + WethAfter.recoveryDebit env after block emptyAfter depth ≤
+    WethBefore.toRecoveryDebit env before block + WethBefore.recoveryDebit env before block emptyBefore depth := by
+  have load := WethPair.sameReadPrice env before after block related
+  have fee := WethPair.sameRecoveryDebit env before after block related emptyBefore emptyAfter depth
+  simp only [WethBefore.toRecoveryDebit, WethAfter.toRecoveryDebit, load, fee]
+  omega
+
+"""
+    )
+    for branch in ("Empty", "Word"):
+        old = f"WethBefore{branch}"
+        new = f"WethAfter{branch}"
+        if branch == "Empty":
+            response = "[]"
+            observed = "(WethBefore.hash5 env before block)"
+            new_observed = "(WethAfter.hash5 env after block)"
+            shared = "WethPair.recoveryDigest env before after block related"
+            encoded = "exact recover"
+        else:
+            response = f"wordBytes ({old}.recoveredWord env before block)"
+            observed = f"({old}.recoveredWord env before block)"
+            new_observed = f"({new}.recoveredWord env after block)"
+            shared = "by unfold WethBeforeWord.recoveredWord WethAfterWord.recoveredWord; rw [payload]"
+            encoded = "simpa only [shared] using recover"
+        source += f"""
+theorem rejects{branch} (env : World.Environment) (before after : Journal) (block : Execution.Block)
+    (related : eraseRoot (cfg block).root before = eraseRoot (cfg block).root after)
+    {guards}
+    (emptyBefore : (account before 1).code = []) (emptyAfter : (account after 1).code = [])
+    (depth : env.depth < 1024) (writable : env.isStatic = false)
+    (recover : Precompiles.Signatures.recover (WethBefore.payload env before block) = {response})
+    (mismatch : Evm.sub (owner env) {observed} ≠ 0)
+    (fuel₁ fuel₂ gas : Nat) (word : gas < 2^256) :
+    equivalent (cfg block) (WethAfter.cfg block) .refine
+      (execute (fuel₁+257) (cfg block) before {{(frame WethBefore.code env 0 [] []) with gas}})
+      (execute (fuel₂+246) (WethAfter.cfg block) after {{(frame WethAfter.code env 0 [] []) with gas}}) := by
+  have payload := WethPair.recoveryPayload env before after block related
+  have shared : {observed} = {new_observed} := {shared}
+  have reply : Precompiles.Signatures.recover (WethAfter.payload env after block) =
+      {"[]" if branch == "Empty" else f"wordBytes {new_observed}"} := by
+    rw [← payload]
+    {encoded}
+  have differs : Evm.sub (WethAfter.owner env) {new_observed} ≠ 0 := shared ▸ mismatch
+  have order : {new}.rejectionCost env after block emptyAfter depth ≤
+      {old}.rejectionCost env before block emptyBefore depth :=
+    Nat.add_le_add_right (prefixCost env before after block related emptyBefore emptyAfter depth) 51
+  exact SuccessBudget.Path.revertRefines
+    ({old}.rejection {args.replace("journal", "before")} emptyBefore depth writable recover mismatch)
+    ({new}.rejection {args.replace("journal", "after")} emptyAfter depth writable reply differs)
+    [0xdd,0xaf,0xba,0xef] ({old}.rejectHalt env before block) ({new}.rejectHalt env after block)
+    order order (reverted (cfg block) before after _ related) fuel₁ fuel₂ gas word
+
+#print axioms rejects{branch}
+"""
+    return source + "\nend WethRejection\n"
+
+
 def proposed_routes(runtime, table, sample, signed, invalid, replay):
-    """Use Rust only to propose PCs and measure the signed fixture."""
+    """Propose physical routes and independently check both rejection responses."""
     signed_report, signed_evidence = inspect(runtime, sample, signed, replay, True)
     invalid_report, invalid_evidence = inspect(runtime, sample, invalid, replay, False)
+    calldata = signed["calldata"].copy()
+    calldata[99] ^= 1
+    wrong_owner = {**signed, "calldata": calldata}
+    mismatch_report, mismatch_evidence = inspect(
+        runtime, sample, wrong_owner, replay, False
+    )
+    empty_response = invalid_evidence[3]["returndata"]
+    other_response = mismatch_evidence[3]["returndata"]
+    assert empty_response == []
+    assert len(other_response) == 32 and other_response != calldata[4:36]
     stores, stop, phases, *_ = signed_evidence
     entry, revert, *_ = invalid_evidence
     decoded = decode_runtime(runtime, {op["name"]: op for op in table.values()})
@@ -818,8 +1035,21 @@ def proposed_routes(runtime, table, sample, signed, invalid, replay):
     return (
         paths,
         (sample, *stores, stop),
-        {"signed": signed_report, "invalid": invalid_report},
+        {
+            "signed": signed_report,
+            "empty": {**invalid_report, "returndata": empty_response},
+            "mismatched_word": {**mismatch_report, "returndata": other_response},
+        },
     )
+
+
+def check_proof(output, label, source, count):
+    result = entry_proof.lean(output, label, source, TIMEOUT, module=True, memory=4096)
+    (output / f"{label}.log").write_text(result.stdout + result.stderr)
+    axioms = entry_proof.success(result, label).splitlines()
+    entry_proof.check_axioms(axioms, count)
+    print(f"{label} checked", flush=True)
+    return {"source_sha256": digest(source.encode()), "axioms": axioms}
 
 
 def main():
@@ -859,35 +1089,42 @@ def main():
         source = proof_source(
             side.title(), runtime, table, configuration, paths, markers
         )
-        result = entry_proof.lean(
-            args.output, label, source, TIMEOUT, module=True, memory=4096
-        )
-        (args.output / f"{label}.log").write_text(result.stdout + result.stderr)
-        axioms = entry_proof.success(result, label).splitlines()
-        entry_proof.check_axioms(axioms, 3)
+        signed = check_proof(args.output, label, source, 3)
+        branches = {}
+        for case, suffix, count in (
+            ("empty", "Empty", 2),
+            ("word", "Word", 2),
+            ("empty-match", "EmptyMatch", 1),
+        ):
+            source = proof_source(
+                side.title(), runtime, table, configuration, paths, markers, case
+            )
+            branches[case] = check_proof(args.output, label + suffix, source, count)
         report[side] = {
             "runtime_sha256": digest(runtime),
-            "source_sha256": digest(source.encode()),
             "replays": replays,
-            "axioms": axioms,
+            "signed": signed,
+            "branches": branches,
         }
-        print(f"{side} permit routes checked", flush=True)
 
-    source = (Path(__file__).parent / "proofs/WethPermitPair.lean").read_text()
-    result = entry_proof.lean(
-        args.output, "WethPermitPair", source, TIMEOUT, memory=4096
-    )
-    (args.output / "WethPermitPair.log").write_text(result.stdout + result.stderr)
-    axioms = entry_proof.success(result, "paired permit refinement").splitlines()
-    entry_proof.check_axioms(axioms, 2)
+    proofs = Path(__file__).parent / "proofs"
+    pairs = {}
+    for label, source in (
+        ("WethPermitPair", (proofs / "WethPermitPair.lean").read_text()),
+        ("WethRejectPair", rejection_pair_source()),
+        (
+            "WethPermitRecoveryPair",
+            (proofs / "WethPermitRecoveryPair.lean").read_text(),
+        ),
+    ):
+        pairs[label] = check_proof(args.output, label, source, 2)
     assert audit.semantics() == semantics
     receipt = {
         "semantics": semantics,
         "compiler_sha256": digest(args.compiler.read_bytes()),
         "replay_sha256": digest(args.replay.read_bytes()),
         "world_sha256": digest((args.world / "world.json").read_bytes()),
-        "pair_sha256": digest(source.encode()),
-        "pair_axioms": axioms,
+        "pairs": pairs,
         "images": report,
     }
     (args.output / "permit-symbolic.json").write_text(

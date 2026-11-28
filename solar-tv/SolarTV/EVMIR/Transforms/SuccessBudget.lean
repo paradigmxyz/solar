@@ -111,6 +111,58 @@ theorem afterSample {cfg w f j z work spare minimum debit} (probe : Nat)
       rw [ran]
       exact ⟨_,rfl,stop,data,remaining⟩
 
+/-- Finish an exactly priced path at a terminal instruction whose cost has
+already been paid. The path also certifies the first unpaid instruction. -/
+def close {cfg w f j z work spare minimum debit}
+    (path : Path cfg w f j z work spare minimum debit) (stop : Stop) (data : List Byte)
+    (halt : ∀ balance, instruction cfg j {z with gas := balance} =
+      .ok (.done ⟨stop,data,j,balance,0⟩)) (gas : Nat) (word : gas < 2^256) :
+    Closed cfg w f gas :=
+  if short : gas < minimum then
+    Closed.exhausted (1+work+spare) (fun fuel => by
+      rw [← Nat.add_assoc, ← Nat.add_assoc]
+      exact path.short (fuel+1) gas short word)
+  else
+    ⟨1+work+spare,⟨stop,data,j,gas-debit,0⟩,fun fuel => by
+      rw [show fuel+(1+work+spare) = (fuel+spare)+1+work by omega,
+        path.funded.exit ⟨stop,data,j,0,0⟩ halt (fuel+spare) gas (by omega) word]
+      exact ⟨_,rfl,rfl,rfl,rfl,fun _ => rfl⟩⟩
+
+theorem work_close {cfg w f j z work spare minimum debit}
+    (path : Path cfg w f j z work spare minimum debit) (stop : Stop) (data : List Byte)
+    (halt : ∀ balance, instruction cfg j {z with gas := balance} =
+      .ok (.done ⟨stop,data,j,balance,0⟩)) (gas : Nat) (word : gas < 2^256) :
+    (path.close stop data halt gas word).work = 1+work+spare := by
+  by_cases short : gas < minimum <;> simp [close, short, Closed.exhausted]
+
+/-- Compare two priced paths with the same revert payload. Both roots
+settle against their own initial journal, including on exhaustion. -/
+theorem revertRefines {cfg₁ cfg₂ w₁ w₂ f₁ f₂ j₁ j₂ z₁ z₂ n₁ n₂ spare₁ spare₂ a₁ a₂ d₁ d₂}
+    (old : Path cfg₁ w₁ f₁ j₁ z₁ n₁ spare₁ a₁ d₁)
+    (new : Path cfg₂ w₂ f₂ j₂ z₂ n₂ spare₂ a₂ d₂) (data : List Byte)
+    (halt₁ : ∀ gas, instruction cfg₁ j₁ {z₁ with gas} = .ok (.done ⟨.reverted,data,j₁,gas,0⟩))
+    (halt₂ : ∀ gas, instruction cfg₂ j₂ {z₂ with gas} = .ok (.done ⟨.reverted,data,j₂,gas,0⟩))
+    (earlier : a₂ ≤ a₁) (cheaper : d₂ ≤ d₁)
+    (same : observe cfg₁ .exact ⟨.reverted,data,w₁,0,0⟩ =
+      observe cfg₂ .exact ⟨.reverted,data,w₂,0,0⟩)
+    (fuel₁ fuel₂ gas : Nat) (word : gas < 2^256) :
+    equivalent cfg₁ cfg₂ .refine
+      (State.execute (fuel₁+(1+n₁+spare₁)) cfg₁ w₁ {f₁ with gas})
+      (State.execute (fuel₂+(1+n₂+spare₂)) cfg₂ w₂ {f₂ with gas}) := by
+  rw [← old.work_close .reverted data halt₁ gas word, ← new.work_close .reverted data halt₂ gas word]
+  apply RootRefinement.refines (old.close .reverted data halt₁ gas word)
+    (new.close .reverted data halt₂ gas word) _ fuel₁ fuel₂
+  by_cases short : gas < a₁
+  · simp [close, short, Closed.exhausted, equivalent, BudgetedPath.settle]
+  · have paid : ¬ gas < a₂ := by omega
+    simp only [close, dite_eq_right short, dite_eq_right paid]
+    change Stop.reverted = .outOfGas ∨
+      (observe cfg₁ .effects ⟨.reverted,data,w₁,0,0⟩ =
+        observe cfg₂ .effects ⟨.reverted,data,w₂,0,0⟩ ∧
+       w₁.refund = w₂.refund ∧ gas-d₁ ≤ gas-d₂)
+    exact Or.inr ⟨congrArg (fun r : Observation => {r with gas := 0, refund := 0}) same,
+      congrArg Observation.refund same, by omega⟩
+
 end Path
 
 structure Exit (cfg : Config) (world : Journal) (frame : Frame) where
@@ -140,20 +192,11 @@ def prepend {cfg w f j z work spare minimum debit}
 
 def closed {cfg world frame} (exit : Exit cfg world frame) (gas : Nat) (word : gas < 2^256) :
     Closed cfg world frame gas :=
-  if short : gas < exit.minimum then
-    Closed.exhausted (1+exit.work+exit.spare) (fun fuel => by
-      rw [← Nat.add_assoc, ← Nat.add_assoc]
-      exact exit.path.short (fuel+1) gas short word)
-  else
-    ⟨1+exit.work+exit.spare,⟨.success,[],exit.lastWorld,gas-exit.debit,0⟩,fun fuel => by
-      rw [show fuel+(1+exit.work+exit.spare) = (fuel+exit.spare)+1+exit.work by omega,
-        exit.path.funded.exit ⟨.success,[],exit.lastWorld,0,0⟩ exit.halt
-          (fuel+exit.spare) gas (by omega) word]
-      exact ⟨_,rfl,rfl,rfl,rfl,fun _ => rfl⟩⟩
+  exit.path.close .success [] exit.halt gas word
 
 theorem work_closed {cfg world frame} (exit : Exit cfg world frame) (gas : Nat) (word : gas < 2^256) :
-    (exit.closed gas word).work = 1+exit.work+exit.spare := by
-  by_cases short : gas < exit.minimum <;> simp [closed, short, Closed.exhausted]
+    (exit.closed gas word).work = 1+exit.work+exit.spare :=
+  exit.path.work_close .success [] exit.halt gas word
 
 /-- Compare successful-route schedules at every EVM-word balance.
 The exact exit agreement includes storage, logs and signed refunds. -/
@@ -169,9 +212,9 @@ theorem refines {cfg₁ cfg₂ w₁ w₂ f₁ f₂}
   rw [← old.work_closed gas word, ← new.work_closed gas word]
   apply RootRefinement.refines (old.closed gas word) (new.closed gas word) _ fuel₁ fuel₂
   by_cases short : gas < old.minimum
-  · simp [closed, short, Closed.exhausted, equivalent, BudgetedPath.settle]
+  · simp [closed, Path.close, short, Closed.exhausted, equivalent, BudgetedPath.settle]
   · have paid : ¬ gas < new.minimum := by omega
-    simp only [closed, dite_eq_right short, dite_eq_right paid]
+    simp only [closed, Path.close, dite_eq_right short, dite_eq_right paid]
     change Stop.success = .outOfGas ∨
       (observe cfg₁ .effects ⟨.success,[],finalize old.lastWorld,0,0⟩ =
         observe cfg₂ .effects ⟨.success,[],finalize new.lastWorld,0,0⟩ ∧

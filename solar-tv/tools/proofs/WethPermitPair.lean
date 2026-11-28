@@ -16,12 +16,61 @@ theorem readSame (env : World.Environment) (before after : Journal) (block : Exe
       readSlot after env.address (WethAfter.hash2 env after block) := by
   rw [← readSlot_erased (cfg block).root, related, readSlot_erased] <;> rfl
 
+theorem recoveryDigest (env : World.Environment) (before after : Journal) (block : Execution.Block)
+    (related : eraseRoot (cfg block).root before = eraseRoot (cfg block).root after) :
+    WethBefore.hash5 env before block = WethAfter.hash5 env after block := by
+  unfold WethBefore.hash5 WethAfter.hash5 WethBefore.hash4 WethAfter.hash4
+  rw [readSame env before after block related] <;> rfl
+
 theorem recoveryPayload (env : World.Environment) (before after : Journal) (block : Execution.Block)
     (related : eraseRoot (cfg block).root before = eraseRoot (cfg block).root after) :
     WethBefore.payload env before block = WethAfter.payload env after block := by
-  unfold WethBefore.payload WethAfter.payload WethBefore.hash5 WethAfter.hash5
-    WethBefore.hash4 WethAfter.hash4
-  rw [readSame env before after block related] <;> rfl
+  unfold WethBefore.payload WethAfter.payload
+  rw [recoveryDigest env before after block related] <;> rfl
+
+theorem warmed (env : World.Environment) (before after : Journal) (block : Execution.Block)
+    (related : eraseRoot (cfg block).root before = eraseRoot (cfg block).root after) :
+    eraseRoot (cfg block).root (WethBefore.recoveryWorld env before block) =
+      eraseRoot (cfg block).root (WethAfter.recoveryWorld env after block) := by
+  have key : WethBefore.hash2 env before block = WethAfter.hash2 env after block := rfl
+  simp only [WethBefore.recoveryWorld, WethAfter.recoveryWorld, warmSlot_erased, related, key]
+
+theorem sameReadPrice (env : World.Environment) (before after : Journal) (block : Execution.Block)
+    (related : eraseRoot (cfg block).root before = eraseRoot (cfg block).root after) :
+    loadPrice (WethAfter.cfg block) after env.address (WethAfter.hash2 env after block) =
+      loadPrice (cfg block) before env.address (WethBefore.hash2 env before block) := by
+  rw [← loadPrice_erased (WethAfter.cfg block)]
+  change loadPrice (cfg block) (eraseRoot (cfg block).root after) env.address
+    (WethBefore.hash2 env before block) = _
+  rw [← related,loadPrice_erased]
+
+theorem sameRecoveryDebit (env : World.Environment) (before after : Journal) (block : Execution.Block)
+    (related : eraseRoot (cfg block).root before = eraseRoot (cfg block).root after)
+    (emptyBefore : (account before 1).code = []) (emptyAfter : (account after 1).code = [])
+    (depth : env.depth < 1024) :
+    WethBefore.recoveryDebit env before block emptyBefore depth =
+      WethAfter.recoveryDebit env after block emptyAfter depth := by
+  have access := congrArg Journal.warmAddresses (warmed env before after block related)
+  change (WethBefore.recoveryWorld env before block).warmAddresses =
+    (WethAfter.recoveryWorld env after block).warmAddresses at access
+  simp only [WethBefore.recoveryDebit,WethAfter.recoveryDebit,
+    EVM.PermitRecovery.Site.fee,callBoundaryCharge,access] <;> rfl
+
+theorem budgetOrder (env : World.Environment) (before after : Journal) (block : Execution.Block)
+    (related : eraseRoot (cfg block).root before = eraseRoot (cfg block).root after)
+    (fee nonce allowance : Nat) :
+    (WethAfter.ordinaryCosts env after block).minimum fee nonce allowance ≤
+      (WethBefore.ordinaryCosts env before block).minimum fee nonce allowance ∧
+    (WethAfter.ordinaryCosts env after block).debit fee nonce allowance ≤
+      (WethBefore.ordinaryCosts env before block).debit fee nonce allowance := by
+  have quote := sameReadPrice env before after block related
+  apply bounds _ _ ?_ ?_ ?_ ?_ fee nonce allowance
+  all_goals
+    simp only [WethBefore.ordinaryCosts,WethAfter.ordinaryCosts,
+      WethBefore.toRecoveryDebit,WethAfter.toRecoveryDebit,WethBefore.toNonceDebit,WethAfter.toNonceDebit,
+      WethBefore.toAllowanceDebit,WethAfter.toAllowanceDebit,WethBefore.toStopDebit,WethAfter.toStopDebit,
+      quote]
+    omega
 
 theorem refines (env : World.Environment) (before after : Journal) (block : Execution.Block)
     (related : eraseRoot (cfg block).root before = eraseRoot (cfg block).root after)
@@ -57,24 +106,12 @@ theorem refines (env : World.Environment) (before after : Journal) (block : Exec
   have nonceSame : Evm.add (readSlot after env.address (WethAfter.hash2 env after block)) 1 = nonce := by
     rw [← readSame env before after block related]
     exact BitVec.add_comm _ _
-  have warm : eraseRoot (cfg block).root (WethBefore.recoveryWorld env before block) =
-      eraseRoot (cfg block).root (WethAfter.recoveryWorld env after block) := by
-    simp only [WethBefore.recoveryWorld, WethAfter.recoveryWorld, warmSlot_erased, related, keySame] <;> rfl
+  have warm := warmed env before after block related
   let paidOld := warmAddress (WethBefore.recoveryWorld env before block) 1
   let paidNew := warmAddress (WethAfter.recoveryWorld env after block) 1
   have paid : eraseRoot (cfg block).root paidOld = eraseRoot (cfg block).root paidNew := by
     exact congrArg (fun world => warmAddress world 1) warm
-  have load : loadPrice (cfg block) before env.address key =
-      loadPrice (WethAfter.cfg block) after env.address (WethAfter.hash2 env after block) := by
-    change loadPrice (cfg block) before env.address key = loadPrice (cfg block) after env.address key
-    rw [← loadPrice_erased (cfg block), related, loadPrice_erased]
-  have recoveryFee : WethBefore.recoveryDebit env before block emptyBefore depth =
-      WethAfter.recoveryDebit env after block emptyAfter depth := by
-    have access := congrArg Journal.warmAddresses warm
-    change (WethBefore.recoveryWorld env before block).warmAddresses =
-      (WethAfter.recoveryWorld env after block).warmAddresses at access
-    simp only [WethBefore.recoveryDebit,WethAfter.recoveryDebit,
-      EVM.PermitRecovery.Site.fee,callBoundaryCharge,access] <;> rfl
+  have recoveryFee := sameRecoveryDebit env before after block related emptyBefore emptyAfter depth
   obtain ⟨noncePrice, allowancePrice⟩ := prices (cfg block) env.address key nonce allowanceKey
     (amount env) paidOld paidNew paid
   have price1 : WethBefore.nonceDebit env before block writable =
@@ -91,22 +128,7 @@ theorem refines (env : World.Environment) (before after : Journal) (block : Exec
       env.address (WethAfter.hash6 env after block) (amount env)).gas
     rw [allowSame,nonceSame,keySame]
     exact congrArg Storage.Price.gas allowancePrice
-  have readDebit : loadPrice (WethAfter.cfg block) after env.address (WethAfter.hash2 env after block) =
-      loadPrice (cfg block) before env.address (WethBefore.hash2 env before block) := load.symm
-  have ordinaryBounds := bounds (WethBefore.ordinaryCosts env before block)
-    (WethAfter.ordinaryCosts env after block)
-    (by dsimp only [WethBefore.ordinaryCosts,WethAfter.ordinaryCosts,
-         WethBefore.toRecoveryDebit,WethAfter.toRecoveryDebit]; simp only [readDebit]; omega)
-    (by dsimp only [WethBefore.ordinaryCosts,WethAfter.ordinaryCosts,
-         WethBefore.toRecoveryDebit,WethAfter.toRecoveryDebit,WethBefore.toNonceDebit,WethAfter.toNonceDebit];
-        simp only [readDebit]; omega)
-    (by dsimp only [WethBefore.ordinaryCosts,WethAfter.ordinaryCosts,
-         WethBefore.toRecoveryDebit,WethAfter.toRecoveryDebit,WethBefore.toNonceDebit,WethAfter.toNonceDebit,
-         WethBefore.toAllowanceDebit,WethAfter.toAllowanceDebit]; simp only [readDebit]; omega)
-    (by dsimp only [WethBefore.ordinaryCosts,WethAfter.ordinaryCosts,
-         WethBefore.toRecoveryDebit,WethAfter.toRecoveryDebit,WethBefore.toNonceDebit,WethAfter.toNonceDebit,
-         WethBefore.toAllowanceDebit,WethAfter.toAllowanceDebit,WethBefore.toStopDebit,WethAfter.toStopDebit];
-        simp only [readDebit]; omega)
+  have ordinaryBounds := budgetOrder env before after block related
     (WethBefore.recoveryDebit env before block emptyBefore depth)
     (WethBefore.nonceDebit env before block writable) (WethBefore.allowanceDebit env before block writable)
   have earlier : new.minimum ≤ old.minimum := by

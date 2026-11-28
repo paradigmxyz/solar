@@ -3163,7 +3163,8 @@ General Morpho success routes, agreement of effects, and ordered
 gas costs from ABI entry through repayment remain checked per input
 and journal. The explicit token and borrower code policy remains a
 premise. The symbolic WETH comparison below derives the shared effects
-and ordered gas costs for its valid-signature domain.
+and ordered gas costs across all modeled recovery responses on its
+ordinary permit route.
 
 The shared byte-memory model now admits 4 MiB. Lean proves that the
 maximum memory charge payable from empty memory under the replay
@@ -3200,32 +3201,37 @@ checks every emitted instruction through recovery, both SSTOREs and
 the approval LOG3. The decoded guard premises describe a zero-value,
 writable permit call with a complete head, canonical address and v
 words, an ordinary permit allowance and an unexpired deadline. The
-modeled recovery account has empty code and the paid precompile returns
-the ABI owner's 32-byte word. The proof takes arbitrary calldata,
-block context and journals that agree up to the two running images.
+modeled recovery account has empty code and the call depth permits
+entering the precompile. The proof takes symbolic calldata, block
+context and journals that agree up to the two running images.
 
 The two routes independently construct the same 128-byte recovery
 request from calldata, the current nonce, chain ID and executing
-address. Lean then uses one recovery premise for both routes. The
-checked post-call paths compute the same nonce and allowance writes
-and approval log. Equal storage prices follow even with aliasing and
-arbitrary original and current slot values. The ordinary debit is
-smaller at each effect boundary in the rewritten runtime, regardless
-of slot warmth or the resulting SSTORE prices.
+address. Lean proves that the modeled precompile returns either no
+bytes or one 32-byte word. It compares the actual owner check on both
+images. Funded mismatches reach the same custom-error REVERT and
+restore the entry journal. For empty returndata the comparison reads
+the retained digest from memory. If it equals the owner, execution
+continues with the actual allowance key derived from the retained
+scratch word. If the precompile returns the owner's word, the signed
+route uses the key derived from that word. Both successful routes have
+equal writes and approval logs across the two images. The storage
+price comparison includes aliasing, original and current slot values,
+warmth and signed refunds.
 
-The signed route theorem applies to every word-sized starting budget.
+The combined route theorem applies to every word-sized starting budget.
 A short precompile returns at most 47 gas to the caller. The proof
 covers both branches of the resulting owner comparison. One branch
 exhausts before reaching REVERT, and the other exhausts before paying
 the nonce SSTORE sentry. The executor restores the initial journal
 on exhaustion.
 
-The symbolic theorem covers the valid-signature branch. Funded empty
-or mismatched recovery and earlier ABI rejection paths retain their
-separate path-local checks. Independent Rust replay supplies the
-candidate PC routes and checks concrete signed and invalid signatures
-at the call and exit thresholds. Lean checks each successor against the
-actual byte and proves the symbolic comparison.
+Earlier ABI rejection paths retain their separate path-local checks.
+Independent Rust replay supplies the candidate PCs and checks a signed
+permit, an invalid signature returning empty data and a changed signed
+amount returning a different 32-byte word. Lean checks each successor
+against the actual byte. The conditional empty-return success branch
+is kernel-checked and has no concrete signature fixture in this replay.
 
 ```sh
 pin=target/tv-pinned-corpus.wa91PI
@@ -3233,16 +3239,18 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
   solar-tv/tools/check_permit_symbolic.py \
   --world target/tv-integer-cleanup-bytecode-probe/solady-weth \
   --compiler "$pin/solar" --replay "$pin/solar-tv-replay" \
-  --output target/tv-symbolic-abi/permit
+  --output target/tv-symbolic-abi/permit-recovery
 ```
 
-The `target/tv-symbolic-abi/permit/permit-symbolic.json` receipt has
-SHA-256
-`22a09907caaf1c26caa2898744ee4797c82f640251f7acda7eec82e8004e410d`.
 The paired proof uses `propext`, `Classical.choice` and `Quot.sound`.
 The Rust signed fixture succeeds at 50,188 and 50,160 gas, respectively.
+Both rejection fixtures reach REVERT at 6,258 and 6,226 gas,
+respectively, with the same four error bytes.
 The runtime captures and reflected Cancun opcode table supply the
 definitions checked by the theorem.
+The `target/tv-symbolic-abi/permit-recovery/permit-symbolic.json`
+receipt has SHA-256
+`6d9642ac28874c2d205f6b57876977ec67d4800ede2c131e71b4352427aea89f`.
 
 #### Authorization gas witnesses
 

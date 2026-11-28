@@ -67,14 +67,23 @@ theorem storeSlot_erased (cfg : Config) (owner : Address) (key value : Word) (jo
   simp only [eraseCode, filtered]
   rfl
 
-private theorem observe_erased (cfg : Config) (journal : Journal) :
-    observe cfg .exact ⟨.success,[],finalize (eraseRoot cfg.root journal),0,0⟩ =
-      observe cfg .exact ⟨.success,[],finalize journal,0,0⟩ := by
-  have filtered := filter_erased cfg.root (fun a => !a.destroyed) (fun _ => rfl) journal.accounts
-  simp only [observe, finalize, eraseRoot, filtered, List.map_map, Function.comp_def]
+private theorem observe_erased (cfg : Config) (journal : Journal) (stop : Stop) (data : List Byte) :
+    observe cfg .exact ⟨stop,data,eraseRoot cfg.root journal,0,0⟩ =
+      observe cfg .exact ⟨stop,data,journal,0,0⟩ := by
+  simp only [observe, eraseRoot, List.map_map, Function.comp_def]
   congr 3
   funext a
   by_cases same : a.address = cfg.root <;> simp [eraseCode, same]
+
+private theorem finalize_erased (root : Address) (journal : Journal) :
+    eraseRoot root (finalize journal) = finalize (eraseRoot root journal) := by
+  have filtered := filter_erased root (fun a => !a.destroyed) (fun _ => rfl) journal.accounts
+  simp only [finalize, eraseRoot, filtered]
+
+theorem reverted (cfg : Config) (before after : Journal) (data : List Byte)
+    (shared : eraseRoot cfg.root before = eraseRoot cfg.root after) :
+    observe cfg .exact ⟨.reverted,data,before,0,0⟩ = observe cfg .exact ⟨.reverted,data,after,0,0⟩ := by
+  rw [← observe_erased cfg before, shared, observe_erased]
 
 /-- The nonce and allowance may alias. Applying both writes in the same
 order gives equal prices, including signed refunds, at both store sites. -/
@@ -107,7 +116,9 @@ theorem settled (cfg : Config) (owner : Address) (nonceKey nonce allowanceKey al
     observe cfg .exact ⟨.success,[],finalize (commit before),0,0⟩ =
       observe cfg .exact ⟨.success,[],finalize (commit after),0,0⟩ := by
   dsimp only
-  rw [← observe_erased cfg, ← observe_erased cfg (ERC20Layout.log _ _ _ _)]
+  apply Eq.trans (observe_erased cfg _ .success []).symm
+  apply Eq.trans _ (observe_erased cfg _ .success [])
+  simp only [finalize_erased]
   have log_erased (journal : Journal) :
       eraseRoot cfg.root (ERC20Layout.log journal owner topics data) =
         ERC20Layout.log (eraseRoot cfg.root journal) owner topics data := rfl

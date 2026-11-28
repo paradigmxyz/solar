@@ -50,6 +50,42 @@ theorem funded (site : Site cfg world frame) :
     site.tail site.fork site.known site.gasSchema site.callSchema site.gasOp site.callOp
     site.shape site.room site.depth site.empty site.input site.output
 
+private theorem be_word {n : Nat} (word : n < 2^256) :
+    Precompiles.be 32 n = wordBytes (BitVec.ofNat 256 n) := by
+  apply List.map_congr_left
+  intro _ _
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_ushiftRight, Nat.mod_eq_of_lt word]
+
+private theorem decoded_word (word : Word) : readWord (wordBytes word) 0 = word := by
+  unfold readWord
+  rw [show readBytes (wordBytes word) 0 32 = wordBytes word from
+    wordBytes_length word ▸ readBytes_entire (wordBytes word)]
+  rw [← BitVec.flattenList_eq_flattenListFast]
+  exact flatten_wordBytes word
+
+/-- Recovery has exactly the two return forms consumed by the permit
+comparison. The nonempty form contains the full zero-padded address word. -/
+theorem recovery_shape (input : List Byte) :
+    Precompiles.Signatures.recover input = [] ∨
+      Precompiles.Signatures.recover input =
+        wordBytes (readWord (Precompiles.Signatures.recover input) 0) := by
+  unfold Precompiles.Signatures.recover
+  dsimp only [Id.run]
+  split
+  · exact Or.inl rfl
+  split
+  · split
+    · rename_i x y _
+      right
+      have small : ((Keccak.hash (Precompiles.be 32 x ++ Precompiles.be 32 y)).setWidth 160).toNat <
+          2^256 := Nat.lt_trans (BitVec.isLt _) (by decide)
+      rw [be_word small]
+      change wordBytes _ = wordBytes (readWord (wordBytes _) 0)
+      rw [decoded_word]
+    · exact Or.inl rfl
+  · exact Or.inl rfl
+
 private theorem short_advance (cfg : Config) (execute : ChildExecutor) (world : Journal)
     (parent : Frame) (input : List Byte) (offset count requested : Nat)
     (fork : cfg.fork = .cancun) (known : cfg.unknownCode = none)
