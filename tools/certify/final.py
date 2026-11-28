@@ -1485,6 +1485,28 @@ def loop_expected_mode(a, shape):
     allowed = f"_root_.SolidCore.Refinement.Shapes.bundleAllowed {B} (fun _ => _root_.{LOOP_FRAME})"
     inv_names = {n for n, _ in inv}
     inv_sels = {s for _, s in inv}
+    # E6: the statement over the deployed contract (loop_final.deployed_module): every part over
+    # solidCoreFromArgs callerAddress FUEL [A0, …] on the valid calls whose storage covers what the
+    # constructor writes, for every list of uint256 words, with the creation.
+    dep = shape.get("deployed")
+    if dep is not None:
+        if not (
+            isinstance(dep, dict)
+            and set(dep) == {"module", "args", "writes", "init_hex", "frame_fuel"}
+            and dep["module"] == proof_mod
+            and isinstance(dep["args"], int)
+            and 1 <= dep["args"] <= 8
+            and isinstance(dep["writes"], str)
+            and isinstance(dep["frame_fuel"], int)
+            and isinstance(dep["init_hex"], str)
+            and re.fullmatch(r"([0-9a-f]{2})+", dep["init_hex"])
+        ):
+            fail("shape.json: deployed must be {module (the proof module), args, writes, init_hex, frame_fuel}")
+        dA = [f"A{i}" for i in range(dep["args"])]
+        dhA = [f"hA{i}" for i in range(dep["args"])]
+        dws = "[" + ", ".join(dA) + "]"
+        dstore = f"_root_.SolidCore.Refinement.Generic.storageOf _root_.{ns}.ctorWrites {dws}"
+        sem = f"_root_.SolidCore.Refinement.solidCoreFromArgs _root_.SolidCore.Refinement.callerAddress ({fuel}) {dws}"
     claims, terms, recs, sels = [], [], [], []
     nospec_any = False
     for p, fn in zip(parts, fns):
@@ -1523,6 +1545,12 @@ def loop_expected_mode(a, shape):
         inh = expected_inhabited(c, bnd)
         arg = " hK" if bnd else ""
         has_spec = "spec_export" in p
+        if dep is not None:
+            if has_spec:
+                fail(f"shape.json: part {fn}: the deployed statement states parts with no specification only")
+            valid = f"({valid}) ∧ _root_.SolidCore.Refinement.Generic.Covers ({dstore}) call.storage"
+            inh = "⟨_, " + inh.replace("⟨_, []", "⟨" + dstore, 1) + ", _root_.SolidCore.Refinement.Generic.covers_refl _⟩"
+            arg = " " + " ".join(dhA) + arg
         if has_spec:
             if p.get("allowed_export") is not True or p["spec_export"] != {
                 "ctx": f"fun _ => {LOOP_FRAME}",
@@ -1683,11 +1711,41 @@ def loop_expected_mode(a, shape):
         f"{a.name}.gen.{a.contract}.Bytecode",
         src_mod,
     ]
+    if dep is not None:
+        imports += [
+            "Verify.Generic.CtorWords",
+            "Verify.Lifecycle.Symbolic",
+            "SolidCore.Refinement.Generic.StageFrom",
+            "EthLib.Execution.Proofs.Evm.Logic.NatCode",
+        ]
     lines = [f"import {m}" for m in imports]
     fixed_text = "".join(f"\n    -- {what}\n    ({prop}) ∧" for what, prop, _ in fixed)
     claim = " ∧\n    ".join(f"({c})" for c in claims)
     named = ", ".join(f"`{f}`" for f in fns)
     export = f"_root_.{run_export(shape, a.contract)}"
+    if dep is not None:
+        bvs = "[" + ", ".join(f"BitVec.ofNat 256 {x}" for x in dA) + "]"
+        S_ = "_root_.Verify.Lifecycle.Creation.Sym"
+        creation = (
+            f"_root_.SolidCore.Refinement.Deploys (_root_.Verify.Lifecycle.initArgs _root_.{ns}.initCode {dws}) "
+            f"_root_.{ns}.code ({S_}.storeOf {bvs} ({S_}.specStore {dep['frame_fuel']} _root_.{ns}.initCode {dep['args']}))"
+        )
+        quant = " ".join(f"∀ ({x} : Nat), {x} < 2 ^ 256 →" for x in dA)
+        claim = f"{quant}\n    -- the creation\n    ({creation}) ∧\n    {claim}"
+        terms = [
+            f"fun {' '.join(f'{x} {h}' for x, h in zip(dA, dhA))} => ⟨(_root_.Certified.{dep['module']}.creation_at {' '.join(dhA)}), "
+            + ", ".join(terms)
+            + "⟩"
+        ]
+    deployed_defs = ""
+    if dep is not None:
+        ib_ = bytes.fromhex(dep["init_hex"])
+        deployed_defs = (
+            "\n/-- What the constructor writes, over its argument words (the deployed statement's storage). -/\n"
+            f"def ctorWrites : _root_.SolidCore.Refinement.Generic.Writes :=\n  {dep['writes']}\n\n"
+            "/-- solar's init code, as this run compiled it. -/\n"
+            f"def initCode : ByteArray := _root_.NatCode.ofNat {int.from_bytes(ib_, 'big')} {len(ib_)}\n"
+        )
     stmt_text = (
         "\n".join(lines)
         + f"""
@@ -1722,7 +1780,7 @@ def runtimeBytes : List Nat :=
 
 /-- The freshly exported bytecode the obligations speak of. -/
 def code : ByteArray := ⟨({export}.bytecode.map UInt8.ofNat).toArray⟩
-
+{deployed_defs}
 /-- **The published statement** (expected). -/
 def Statement : Prop :=
   _root_.{ns}.code.data.toList.map (·.toNat) = _root_.{ns}.runtimeBytes ∧{fixed_text}
@@ -1807,6 +1865,15 @@ example : _root_.{ns}.Statement := _root_.{ns}.final
                     ],
                     "runtime_sha256": bytes_sha,
                     "binds": [w for w, _, _ in fixed]
+                    + (
+                        [
+                            "the deployed contract: every part over solidCoreFromArgs for every list of "
+                            "uint256 constructor words, on calls covering what the constructor writes",
+                            "the creation: solar's init code with the encoded words deploys these bytes",
+                        ]
+                        if dep is not None
+                        else []
+                    )
                     + [
                         "the runtime bytes",
                         (
