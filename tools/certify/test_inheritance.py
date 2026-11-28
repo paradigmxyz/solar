@@ -181,10 +181,10 @@ def names(lin):
     return [c["name"] for c in lin]
 
 
-def reasons(text, name):
+def reasons(text, name, natspec=False):
     _, ast, contracts = parsed(text)
     try:
-        generic.envelope(text, ast, contracts, name, None, False, False)
+        generic.envelope(text, ast, contracts, name, None, natspec, False)
     except generic.Blocked as e:
         return e.reasons
     return []
@@ -365,12 +365,14 @@ class Linearization(unittest.TestCase):
         )
 
     def test_base_constructor_arguments_refused(self):
+        # With a specification: without one, a contract whose only reasons are about creation
+        # takes the runtime tier instead (generic.envelope), which states nothing about creation.
         for name in ("B", "C"):
-            feats = [r["feature"] for r in reasons(BASE_ARGS, name)]
+            feats = [r["feature"] for r in reasons(BASE_ARGS, name, natspec=True)]
             self.assertIn("inheritance: base constructor arguments", feats, name)
 
     def test_modifier_on_base_constructor_refused(self):
-        feats = [r["feature"] for r in reasons(BASE_MOD, "B")]
+        feats = [r["feature"] for r in reasons(BASE_MOD, "B", natspec=True)]
         self.assertIn("inheritance: modifier on a base constructor", feats)
 
     def test_creation_reach_through_bases(self):
