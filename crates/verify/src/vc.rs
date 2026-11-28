@@ -4551,15 +4551,16 @@ impl<'p, 'a> Vc<'p, 'a> {
         let Some(body) = &f.item.body else {
             return Ok(());
         };
-        let mut mem: FxHashSet<String> = FxHashSet::default();
+        // memory reference names and their types
+        let mut mem: FxHashMap<String, Ty> = FxHashMap::default();
         for (p, (n, ty)) in f.item.header.parameters.iter().zip(&f.params) {
             if Self::mem_ref_param(p, ty) {
-                mem.insert(n.clone());
+                mem.insert(n.clone(), ty.clone());
             }
         }
         for (p, (n, ty)) in f.item.header.returns().iter().zip(&f.rets) {
             if Self::mem_ref_param(p, ty) {
-                mem.insert(n.clone());
+                mem.insert(n.clone(), ty.clone());
             }
         }
         for s in body.stmts.iter() {
@@ -4568,33 +4569,75 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && v.data_location == Some(ast::DataLocation::Memory)
                     && let Some(n) = v.name
                 {
-                    mem.insert(n.as_str().to_string());
+                    mem.insert(n.as_str().to_string(), ty_of(self.prog, &v.ty));
                 }
             });
         }
+        // The type of an access path rooted at a memory reference, where it is known.
+        fn path_ty<'a>(
+            vc: &Vc<'_, 'a>,
+            mem: &FxHashMap<String, Ty>,
+            e: &'a Expr<'a>,
+        ) -> Option<Ty> {
+            match &e.peel_parens().kind {
+                ExprKind::Ident(i) => mem.get(i.as_str()).cloned(),
+                ExprKind::Member(b, m) => match path_ty(vc, mem, b)? {
+                    Ty::Struct(sn) => vc
+                        .prog
+                        .struct_fields(&sn)?
+                        .iter()
+                        .find(|(f, _)| f == m.as_str())
+                        .map(|(_, t)| t.clone()),
+                    Ty::Arr(..) | Ty::Opaque if m.as_str() == "length" => Some(Ty::Uint(256)),
+                    _ => None,
+                },
+                ExprKind::Index(b, IndexKind::Index(_)) => match path_ty(vc, mem, b)? {
+                    Ty::Arr(el, _) => Some(*el),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
         // the memory names an expression's value may share an object with
-        let sources = |e: &'a Expr<'a>| -> Vec<String> {
+        fn sources<'a>(
+            vc: &Vc<'_, 'a>,
+            mem: &FxHashMap<String, Ty>,
+            e: &'a Expr<'a>,
+        ) -> Vec<String> {
             match &e.peel_parens().kind {
                 ExprKind::Ident(_) | ExprKind::Member(..) | ExprKind::Index(..) => {
-                    walk::root(e).into_iter().filter(|r| mem.contains(r)).collect()
+                    // a value read out of a memory object shares nothing
+                    if path_ty(vc, mem, e)
+                        .is_some_and(|t| !matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque))
+                    {
+                        return vec![];
+                    }
+                    walk::root(e).into_iter().filter(|r| mem.contains_key(r)).collect()
                 }
-                ExprKind::Call(callee, args) if self.user_call(callee) => {
-                    args.exprs().flat_map(walk::root).filter(|r| mem.contains(r)).collect()
+                ExprKind::Call(callee, args) if vc.user_call(callee) => {
+                    args.exprs().flat_map(walk::root).filter(|r| mem.contains_key(r)).collect()
                 }
-                ExprKind::Ternary(_, a, b) => walk::root(a)
-                    .into_iter()
-                    .chain(walk::root(b))
-                    .filter(|r| mem.contains(r))
-                    .collect(),
+                // a struct constructor or an array literal holds references to its members' objects
+                ExprKind::Call(callee, args)
+                    if matches!(&callee.peel_parens().kind, ExprKind::Ident(i)
+                        if vc.prog.struct_fields(i.as_str()).is_some()) =>
+                {
+                    args.exprs().flat_map(|a| sources(vc, mem, a)).collect()
+                }
+                ExprKind::Array(xs) => xs.iter().flat_map(|a| sources(vc, mem, a)).collect(),
+                ExprKind::Ternary(_, a, b) => {
+                    sources(vc, mem, a).into_iter().chain(sources(vc, mem, b)).collect()
+                }
                 _ => vec![],
             }
-        };
+        }
+        let sources = |e: &'a Expr<'a>| sources(self, &mem, e);
         let mut pairs: Vec<(String, String, Span)> = vec![];
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 if let StmtKind::DeclSingle(v) = &s.kind
                     && let Some(n) = v.name
-                    && mem.contains(n.as_str())
+                    && mem.contains_key(n.as_str())
                     && let Some(i) = v.initializer.as_deref()
                 {
                     for r in sources(i) {
@@ -4603,12 +4646,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| {
-                        if let ExprKind::Assign(l, None, r) = &x.kind
-                            && let ExprKind::Ident(n) = &l.peel_parens().kind
-                            && mem.contains(n.as_str())
-                        {
-                            for src in sources(r) {
-                                pairs.push((n.as_str().to_string(), src, x.span));
+                        if let ExprKind::Assign(l, None, r) = &x.kind {
+                            // `n = r`; or bytes stored into a memory object (`n.f = r`,
+                            // `n[i] = r`), which then shares them (`crate::memalias` follows
+                            // struct and array references stored into containers)
+                            let into_bytes = !matches!(l.peel_parens().kind, ExprKind::Ident(_))
+                                && path_ty(self, &mem, l).is_none_or(|t| t == Ty::Opaque);
+                            if matches!(l.peel_parens().kind, ExprKind::Ident(_)) || into_bytes {
+                                for n in walk::root(l).into_iter().filter(|n| mem.contains_key(n)) {
+                                    for src in sources(r) {
+                                        pairs.push((n.clone(), src, x.span));
+                                    }
+                                }
                             }
                         }
                     })
@@ -4620,7 +4669,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 continue;
             }
             for n in [&a, &b] {
-                if self.name_written(body, n) {
+                if self.name_written(body, n, span) {
                     return Err((
                         span,
                         format!(
@@ -4633,42 +4682,52 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok(())
     }
 
-    /// Is the object `n` names written in `body`: a write rooted at it, or any assembly?
-    /// Passing it to a call counts too (the callee may write it), unless the call is
-    /// the alias-creating one itself, which `mem_alias_check` already records.
-    fn name_written(&self, body: &'a ast::Block<'a>, n: &str) -> bool {
-        let mut out = BTreeSet::new();
+    /// Is the object `n` names written in `body`? A write is an assignment to a field or
+    /// element rooted at `n` (also `++`, `--` and `delete` of one), assembly that names `n`,
+    /// or an internal call whose callee writes the memory parameter `n` is passed as. Rebinding
+    /// `n` itself writes no object, and a value read out of `n` (`n.f` of a value type), an
+    /// external call (which ABI-copies its arguments) and a builtin write nothing.
+    /// The assignment at `except` (the one that made the alias) does not count.
+    fn name_written(&self, body: &'a ast::Block<'a>, n: &str, except: Span) -> bool {
         let mut hit = false;
+        // an access path into `n`, not `n` itself
+        let into = |l: &'a Expr<'a>| {
+            !matches!(l.peel_parens().kind, ExprKind::Ident(_))
+                && walk::root(l).iter().any(|r| r == n)
+        };
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
-                if matches!(s.kind, StmtKind::Assembly(_)) {
-                    hit = true;
+                if let StmtKind::Assembly(a) = &s.kind {
+                    hit |= yul::asm_names(&a.block).contains(n);
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| match &x.kind {
-                        ExprKind::Assign(l, _, _) => out.extend(walk::root(l)),
-                        ExprKind::Unary(op, y) if op.kind.has_side_effects() => {
-                            out.extend(walk::root(y))
-                        }
-                        ExprKind::Delete(y) => out.extend(walk::root(y)),
-                        ExprKind::Call(callee, args) if self.user_call(callee) => {
-                            for a in args.exprs() {
-                                if walk::root(a).iter().any(|r| r == n) {
-                                    hit = true;
+                        ExprKind::Assign(..) if x.span == except => {}
+                        ExprKind::Assign(l, _, _) => match &l.peel_parens().kind {
+                            ExprKind::Tuple(xs) => {
+                                for x in xs.iter().filter_map(|x| x.as_ref().unspan()) {
+                                    hit |= into(x);
                                 }
                             }
-                            if let ExprKind::Member(b, _) = &callee.peel_parens().kind
-                                && walk::root(b).iter().any(|r| r == n)
-                            {
-                                hit = true;
-                            }
+                            _ => hit |= into(l),
+                        },
+                        ExprKind::Unary(op, y) if op.kind.has_side_effects() => hit |= into(y),
+                        ExprKind::Delete(y) => hit |= into(y),
+                        ExprKind::Call(..) => {
+                            // the memory arguments a callee writes through its parameter
+                            let saved = std::mem::take(&mut *self.mem_call_writes.borrow_mut());
+                            let (mut out, mut all) = (BTreeSet::new(), false);
+                            self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
+                            let w =
+                                std::mem::replace(&mut *self.mem_call_writes.borrow_mut(), saved);
+                            hit |= w.iter().any(|(_, r)| r == n);
                         }
                         _ => {}
                     })
                 });
             });
         }
-        hit || out.contains(n)
+        hit
     }
 
     /// A call that may run user code with a memory argument (not a builtin such as
@@ -4701,7 +4760,11 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// reference into another variable (which may then write it) all count.
     fn mem_param_written(&self, f: &'p Func<'a>, n: &str) -> bool {
         let Some(body) = &f.item.body else {
-            return true;
+            // an interface's function runs only as an external call, which copies its arguments
+            return !self
+                .prog
+                .contract(&f.contract)
+                .is_some_and(|c| c.kind == ast::ContractKind::Interface);
         };
         let is_n =
             |e: &Expr<'_>| matches!(&e.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == n);
@@ -4711,12 +4774,21 @@ impl<'p, 'a> Vc<'p, 'a> {
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 match &s.kind {
-                    StmtKind::Assembly(_) => hit = true,
+                    StmtKind::Assembly(a) => hit |= yul::asm_names(&a.block).contains(n),
                     StmtKind::DeclSingle(v) if v.initializer.as_deref().is_some_and(is_n) => {
                         hit = true
                     }
                     StmtKind::DeclMulti(_, e) if walk::root(e).iter().any(|r| r == n) => hit = true,
-                    StmtKind::Return(Some(e)) if walk::root(e).iter().any(|r| r == n) => hit = true,
+                    // returning a reference into it makes the caller's result an alias; a
+                    // function returning only value types returns copies
+                    StmtKind::Return(Some(e))
+                        if walk::root(e).iter().any(|r| r == n)
+                            && f.rets.iter().any(|(_, t)| {
+                                matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque)
+                            }) =>
+                    {
+                        hit = true
+                    }
                     _ => {}
                 }
                 walk::stmt_exprs(s, &mut |e| {

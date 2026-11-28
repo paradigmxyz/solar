@@ -971,3 +971,8 @@ fn storageptr() {
 fn infer_newton() {
     check("tests/cases/infer_newton.sol");
 }
+
+#[test]
+fn memalias_writes() {
+    check("tests/cases/memalias_writes.sol")
+}

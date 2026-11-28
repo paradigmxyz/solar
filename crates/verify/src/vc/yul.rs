@@ -2480,6 +2480,64 @@ pub(super) fn asm_effects(
     }
 }
 
+/// The Solidity names an assembly block mentions: the first segment of every path it reads or
+/// assigns (`x`, `x.slot`, `x.offset`), its own locals included.
+pub(super) fn asm_names(b: &yul::Block<'_>) -> BTreeSet<String> {
+    fn ex(e: &yul::Expr<'_>, out: &mut BTreeSet<String>) {
+        match &e.kind {
+            yul::ExprKind::Path(p) => {
+                out.insert(p.segments()[0].as_str().to_string());
+            }
+            yul::ExprKind::Call(c) => {
+                for a in c.arguments.iter() {
+                    ex(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn blk(b: &yul::Block<'_>, out: &mut BTreeSet<String>) {
+        use yul::StmtKind as K;
+        for s in b.stmts.iter() {
+            match &s.kind {
+                K::Block(b) => blk(b, out),
+                K::AssignSingle(p, e) => {
+                    out.insert(p.segments()[0].as_str().to_string());
+                    ex(e, out);
+                }
+                K::AssignMulti(ps, e) => {
+                    for p in ps.iter() {
+                        out.insert(p.segments()[0].as_str().to_string());
+                    }
+                    ex(e, out);
+                }
+                K::Expr(e) | K::VarDecl(_, Some(e)) => ex(e, out),
+                K::If(c, b) => {
+                    ex(c, out);
+                    blk(b, out);
+                }
+                K::Switch(sw) => {
+                    ex(&sw.selector, out);
+                    for c in sw.cases.iter() {
+                        blk(&c.body, out);
+                    }
+                }
+                K::For(f) => {
+                    blk(&f.init, out);
+                    ex(&f.cond, out);
+                    blk(&f.step, out);
+                    blk(&f.body, out);
+                }
+                K::FunctionDef(f) => blk(&f.body, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    blk(b, &mut out);
+    out
+}
+
 /// State variables whose `.slot` some assembly in the program reads.
 pub(super) fn slot_taken(prog: &Program<'_>) -> BTreeSet<String> {
     fn ex(e: &yul::Expr<'_>, out: &mut BTreeSet<String>) {
