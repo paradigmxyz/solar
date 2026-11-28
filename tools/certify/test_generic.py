@@ -3595,7 +3595,7 @@ class LifecycleEnvelope(unittest.TestCase):
             got = fns.ctor and [q["width"] for q in fns.ctor["params"]]
             self.assertEqual(got, ctor, ex)
             if ctor:
-                # With a specification the constructor's words are admitted too (lane 274's
+                # With a specification the constructor's words are admitted too (the
                 # constructor-argument specs), with the same widths.
                 _, sfns, _ = generic.envelope(
                     src.read_text(), ast, contracts, None, None, True, False
@@ -3641,7 +3641,7 @@ class LifecycleEnvelope(unittest.TestCase):
         creation runs is no reason on the compiled tier (creation_only_loops: the constructor
         erasure with counted loops runs it), so the LoopCtor family keeps its constructor and
         never reaches the runtime tier; LoopBaseCtor's base constructor arguments do. With a
-        specification the LoopCtor family keeps its constructor (lane 274) and LoopBaseCtor blocks;
+        specification the LoopCtor family keeps its constructor and LoopBaseCtor blocks;
         a runtime loop, immutables or the lifecycle tier keep blocking."""
         for ex in (
             "LoopCtor",
