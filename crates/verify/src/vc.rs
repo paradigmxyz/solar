@@ -117,6 +117,8 @@ pub(crate) struct Vc<'p, 'a> {
     lock_modset: std::cell::Cell<bool>,
     /// Calls `loop_targets` found writing a memory reference argument: (callee, argument root).
     mem_call_writes: std::cell::RefCell<Vec<(String, String)>>,
+    /// The (function, parameter) pairs `mem_param_written` is deciding, to stop at cycles.
+    mem_written_stack: std::cell::RefCell<FxHashSet<String>>,
     pub split_wins: usize,
     ranges: FxHashMap<String, crate::interval::Interval>,
     defs: FxHashMap<String, String>,
@@ -259,6 +261,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             try_call: None,
             lock_modset: std::cell::Cell::new(false),
             mem_call_writes: Default::default(),
+            mem_written_stack: Default::default(),
             ranges: Default::default(),
             defs: Default::default(),
             warnings: vec![],
@@ -4863,6 +4866,81 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// conservative: a write rooted at `n`, passing it on to a call, any assembly, or copying the
     /// reference into another variable (which may then write it) all count.
     fn mem_param_written(&self, f: &'p Func<'a>, n: &str) -> bool {
+        // a cycle of calls passing the reference on: assume it written
+        let key = format!("{}.{}.{n}", f.contract, f.name);
+        if !self.mem_written_stack.borrow_mut().insert(key.clone()) {
+            return true;
+        }
+        let r = self.mem_param_written_inner(f, n);
+        self.mem_written_stack.borrow_mut().remove(&key);
+        r
+    }
+
+    /// Whether a call through `callee` with `nargs` arguments may return a memory reference
+    /// one of its arguments shares: an internal or library function (or one a pointer may hold)
+    /// that returns a reference type, or a struct constructor. An external call, a type
+    /// conversion and a builtin return none.
+    fn may_return_ref(&self, callee: &'a Expr<'a>, nargs: usize) -> bool {
+        let refty = |f: &Func<'_>| {
+            f.rets.iter().any(|(_, t)| matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque))
+        };
+        let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
+        match &callee.peel_parens().kind {
+            ExprKind::Ident(i) => {
+                let n = i.as_str();
+                if self.prog.struct_fields(n).is_some() {
+                    return true;
+                }
+                let named: Vec<&Func<'a>> = self
+                    .c
+                    .funcs
+                    .iter()
+                    .chain(free)
+                    .filter(|f| f.name == n && f.params.len() == nargs)
+                    .collect();
+                if named.is_empty() {
+                    // a builtin or conversion returns no reference; else a pointer
+                    return !self.names_no_pointer(n);
+                }
+                named.into_iter().any(refty)
+            }
+            ExprKind::Member(base, m) => {
+                let m = m.as_str();
+                if let ExprKind::Ident(b) = &base.peel_parens().kind {
+                    let b = b.as_str();
+                    if b == "abi" {
+                        return false;
+                    }
+                    if b == "super" {
+                        return self
+                            .c
+                            .funcs
+                            .iter()
+                            .chain(self.c.overridden.iter())
+                            .any(|f| f.name == m && refty(f));
+                    }
+                    if let Some(lib) =
+                        self.prog.contract(b).filter(|c| c.kind == ast::ContractKind::Library)
+                    {
+                        return lib
+                            .funcs
+                            .iter()
+                            .any(|f| f.name == m && f.params.len() == nargs && refty(f));
+                    }
+                }
+                let using = self.prog.using_fns(m, nargs);
+                if !using.is_empty() {
+                    return using.into_iter().any(|(_, f)| refty(f));
+                }
+                // `T(addr).f(..)`, `addr.call(..)` and the like: external, ABI-copied
+                false
+            }
+            ExprKind::New(_) | ExprKind::Type(_) => false,
+            _ => true,
+        }
+    }
+
+    fn mem_param_written_inner(&self, f: &'p Func<'a>, n: &str) -> bool {
         let Some(body) = &f.item.body else {
             // an interface's function runs only as an external call, which copies its arguments
             return !self
@@ -4897,15 +4975,21 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| {
+                        // what a callee writes through the parameter `n` is passed as lands in
+                        // `out` (`call_effects`)
                         self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
                         match &x.kind {
                             ExprKind::Call(callee, args) => {
-                                if args.exprs().any(is_n) {
-                                    hit = true;
-                                }
+                                let mut passed = args.exprs().any(is_n);
                                 if let ExprKind::Member(b, _) = &callee.peel_parens().kind
                                     && is_n(b)
                                 {
+                                    passed = true;
+                                }
+                                // passed on to a call that may hand the reference back (a
+                                // struct constructor, a callee returning a reference, a call
+                                // through a pointer); an external call copies its arguments
+                                if passed && self.may_return_ref(callee, args.len()) {
                                     hit = true;
                                 }
                             }
