@@ -42,7 +42,11 @@ def for_loop(decl, init, op, bound, step="++", body=None):
         },
         "loopExpression": {
             "nodeType": "ExpressionStatement",
-            "expression": {"nodeType": "UnaryOperation", "operator": step, "subExpression": ident(decl["id"])},
+            "expression": {
+                "nodeType": "UnaryOperation",
+                "operator": step,
+                "subExpression": ident(decl["id"]),
+            },
         },
         "body": body or {"nodeType": "Block", "statements": []},
     }
@@ -89,9 +93,18 @@ class TripCount(unittest.TestCase):
 
     def test_counter_written_in_body_is_refused(self):
         d = local()
-        w = {"nodeType": "ExpressionStatement", "expression": {
-            "nodeType": "Assignment", "operator": "=", "leftHandSide": ident(d["id"]), "rightHandSide": lit(0)}}
-        loop = for_loop(d, lit(0), "<", lit(3), body={"nodeType": "Block", "statements": [w]})
+        w = {
+            "nodeType": "ExpressionStatement",
+            "expression": {
+                "nodeType": "Assignment",
+                "operator": "=",
+                "leftHandSide": ident(d["id"]),
+                "rightHandSide": lit(0),
+            },
+        }
+        loop = for_loop(
+            d, lit(0), "<", lit(3), body={"nodeType": "Block", "statements": [w]}
+        )
         self.assertIsNone(lu.trip_count(loop, fn(loop), {}))
 
     def test_budget(self):
@@ -103,7 +116,11 @@ class TripCount(unittest.TestCase):
         self.assertIsNone(lu.trip_count(over, fn(over), {}))
 
     def test_while_is_refused(self):
-        loop = {"nodeType": "WhileStatement", "condition": lit(0), "body": {"nodeType": "Block", "statements": []}}
+        loop = {
+            "nodeType": "WhileStatement",
+            "condition": lit(0),
+            "body": {"nodeType": "Block", "statements": []},
+        }
         self.assertIsNone(lu.trip_count(loop, fn(loop), {}))
 
 
@@ -114,7 +131,14 @@ class Modifiers(unittest.TestCase):
         loop = for_loop(d, lit(0), "<", ident(p["id"]))
         mod = fn(loop, kind="ModifierDefinition", params=[p])
         users = [
-            fn(modifiers=[{"modifierName": {"referencedDeclaration": mod["id"]}, "arguments": [a]}])
+            fn(
+                modifiers=[
+                    {
+                        "modifierName": {"referencedDeclaration": mod["id"]},
+                        "arguments": [a],
+                    }
+                ]
+            )
             for a in args
         ]
         return loop, {"nodeType": "ContractDefinition", "nodes": [mod, *users]}

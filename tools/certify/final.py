@@ -529,7 +529,9 @@ def ctor_binders(shape, kind):
             "SolidCore's semantics"
         )
     if kind == "certified" and shape.get("statement") != "expected":
-        fail("shape.json: ctor_args with kind certified is stated by statement expected")
+        fail(
+            "shape.json: ctor_args with kind certified is stated by statement expected"
+        )
     if not (isinstance(b, list) and b):
         fail("shape.json: ctor_args must be a non-empty list")
     out = []
@@ -1537,7 +1539,9 @@ def loop_expected_mode(a, shape):
             and isinstance(dep["init_hex"], str)
             and re.fullmatch(r"([0-9a-f]{2})+", dep["init_hex"])
         ):
-            fail("shape.json: deployed must be {module (the proof module), args, writes, init_hex, frame_fuel}")
+            fail(
+                "shape.json: deployed must be {module (the proof module), args, writes, init_hex, frame_fuel}"
+            )
         dA = [f"A{i}" for i in range(dep["args"])]
         dhA = [f"hA{i}" for i in range(dep["args"])]
         dws = "[" + ", ".join(dA) + "]"
@@ -1587,9 +1591,15 @@ def loop_expected_mode(a, shape):
         has_spec = "spec_export" in p
         if dep is not None:
             if has_spec:
-                fail(f"shape.json: part {fn}: the deployed statement states parts with no specification only")
+                fail(
+                    f"shape.json: part {fn}: the deployed statement states parts with no specification only"
+                )
             valid = f"({valid}) ∧ _root_.SolidCore.Refinement.Generic.Covers ({dstore}) call.storage"
-            inh = "⟨_, " + inh.replace("⟨_, []", "⟨" + dstore, 1) + ", _root_.SolidCore.Refinement.Generic.covers_refl _⟩"
+            inh = (
+                "⟨_, "
+                + inh.replace("⟨_, []", "⟨" + dstore, 1)
+                + ", _root_.SolidCore.Refinement.Generic.covers_refl _⟩"
+            )
             arg = " " + " ".join(dhA) + arg
         if has_spec:
             if p.get("allowed_export") is not True or p["spec_export"] != {
@@ -1912,8 +1922,10 @@ example : _root_.{ns}.Statement := _root_.{ns}.final
                     "binds": [w for w, _, _ in fixed]
                     + (
                         [
-                            "the deployed contract: every part over solidCoreFromArgs for every list of "
-                            "uint256 constructor words, on calls covering the storage the creation leaves",
+                            (
+                                "the deployed contract: every part over solidCoreFromArgs for every list of "
+                                "uint256 constructor words, on calls covering the storage the creation leaves"
+                            ),
                             "the creation's storage equals SolidCore's constructor storage, slot by slot",
                             "the creation: solar's init code with the encoded words deploys these bytes",
                         ]
@@ -2010,9 +2022,23 @@ def main():
             and kind == "compiled"
             and g_rt.get("runtime") is True
             and g_rt.get("style") == "core"
-            and not any(k in shape for k in ("spec_export", "allowed_export", "storage", "ctor_args",
-                                               "ctor_returns", "any_caller", "post", "allowed"))
-            and not any(k in g_rt for k in ("ctor", "storage", "spec_connect", "triples", "checks"))
+            and not any(
+                k in shape
+                for k in (
+                    "spec_export",
+                    "allowed_export",
+                    "storage",
+                    "ctor_args",
+                    "ctor_returns",
+                    "any_caller",
+                    "post",
+                    "allowed",
+                )
+            )
+            and not any(
+                k in g_rt
+                for k in ("ctor", "storage", "spec_connect", "triples", "checks")
+            )
             and g_rt.get("caller", "0x2000") == "0x2000"
         ):
             # The runtime-only tier (SolidCore's dispatcher with no constructor) comes only as the
@@ -2116,9 +2142,11 @@ def NonVacuous : Prop :=
     # so the reader of the statement sees it beside the theorem, not only in final.json.
     stmt_doc = ""
     if opened and shape.get("excluded"):
-        stmt_doc = "\n\nNot covered (shape.json's `excluded`):\n" + "".join(
-            f"\n* {str(x).replace('-/', '- /')}" for x in shape["excluded"]
-        ) + "\n"
+        stmt_doc = (
+            "\n\nNot covered (shape.json's `excluded`):\n"
+            + "".join(f"\n* {str(x).replace('-/', '- /')}" for x in shape["excluded"])
+            + "\n"
+        )
     stmt_text = (
         "\n".join(lines)
         + f"""

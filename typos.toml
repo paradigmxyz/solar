@@ -35,6 +35,9 @@ hsi = "hsi"
 inh = "inh"
 abd = "abd"
 mis = "mis"
+# A Lean ByteArray accessor (EthLib ba, ba_ext, ba_data) and the verifier's linearization map.
+ba = "ba"
+lins = "lins"
 
 [type.py.extend-identifiers]
 som = "som"

@@ -382,7 +382,19 @@ def main():
         g.get("caller", "0x2000") != "0x2000"
         or "any_caller" in shape
         or any(k in g for k in ("ctor", "storage", "spec_connect", "triples", "checks"))
-        or any(k in shape for k in ("ctor_args", "ctor_returns", "spec_export", "allowed_export", "storage", "statement", "post", "allowed"))
+        or any(
+            k in shape
+            for k in (
+                "ctor_args",
+                "ctor_returns",
+                "spec_export",
+                "allowed_export",
+                "storage",
+                "statement",
+                "post",
+                "allowed",
+            )
+        )
     ):
         fail(
             "generic.runtime: the runtime-only tier is the fixed caller with no constructor, storage or "
@@ -401,7 +413,8 @@ def main():
             g["style"] != "core"
             or kind != "compiled"
             or any_route is not None
-            or shape.get("source_sem") != "SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
+            or shape.get("source_sem")
+            != "SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
         ):
             fail(
                 "generic.runtime needs style core, kind compiled, no ctor, the fixed caller, no storage "
@@ -422,13 +435,12 @@ def main():
         or not value
         or not (kind == "compiled" or (kind == "certified" and g.get("spec_connect")))
     ):
-        fail("generic.ctor needs style core, check_value and kind compiled, or kind certified with spec_connect")
+        fail(
+            "generic.ctor needs style core, check_value and kind compiled, or kind certified with spec_connect"
+        )
     if runtime:
         # The Lowering module's checks are about its literal core; `hk` is that it is `c.core`.
-        start = (
-            f"  have hk := {ns}.core_of hc\n"
-            f"  have hchk := hk ▸ {ns}.{g['check']}\n"
-        )
+        start = f"  have hk := {ns}.core_of hc\n  have hchk := hk ▸ {ns}.{g['check']}\n"
         if value:
             start += f"  have hval := hk ▸ {ns}.{g['check_value']}\n"
         okthm = "contract_ok"
@@ -468,7 +480,10 @@ def main():
         )
         okthm = "contract_ok"
         # A constructor with counted loops is erased by eraseLoopStmt (Verify/Generic/CtorLoop.lean).
-        okdef = contract_ok_lean(ns, "ctorShapeOfL" if ctor.get("loops") else "ctorShapeOf") + "\n"
+        okdef = (
+            contract_ok_lean(ns, "ctorShapeOfL" if ctor.get("loops") else "ctorShapeOf")
+            + "\n"
+        )
     elif g["style"] == "core":
         # The Lowering module's checks are about its literal core; `hk` is that it is `c.core`.
         start = (
@@ -499,11 +514,17 @@ def main():
     # the composition Shapes.compiledL / compiled0L (Verify/Generic/Unroll.lean), whose conclusion is
     # compiled's word for word; only the plain core style without constructor words takes it.
     unroll = g.get("unroll") is True
-    if unroll and (runtime or ctor is not None or g["style"] != "core" or any_route is not None):
-        fail("generic.unroll: the unrolled check is composed for style core with no constructor words, the fixed caller")
+    if unroll and (
+        runtime or ctor is not None or g["style"] != "core" or any_route is not None
+    ):
+        fail(
+            "generic.unroll: the unrolled check is composed for style core with no constructor words, the fixed caller"
+        )
     if unroll and known:
-        fail("generic.unroll: the unrolled check is composed with checkL only (Shapes.compiledL); "
-             "the checker with constants known across blocks (checkK) has no unrolled composition")
+        fail(
+            "generic.unroll: the unrolled check is composed with checkL only (Shapes.compiledL); "
+            "the checker with constants known across blocks (checkK) has no unrolled composition"
+        )
     L_ = "L" if unroll else ""
     comp = (
         f"{S}.compiled{'' if value else '0'}{L_}{CK} hd hchk {'hval ' if value else ''}"
@@ -518,9 +539,7 @@ def main():
             f"      ({M}.{stages['compose']} {S}.oracle) (fun _ _ => trivial) ends check_ok\n"
             f"      (Nat.lt_of_le_of_lt gas_le (by decide))"
         )
-        shape_t = (
-            f"{S}.Compiled (Generic.Loop.solidCoreRuntime {sns}.fuel) c code ({valid}) ({gas})"
-        )
+        shape_t = f"{S}.Compiled (Generic.Loop.solidCoreRuntime {sns}.fuel) c code ({valid}) ({gas})"
         body = f"  exact ⟨c, hc, ({comp}).mono_gas (fun _ => gas_le) (fun _ => by decide)⟩\n"
     if ctor is not None:
         # Every constructor argument list: Compiled of the contract deployed with the words
@@ -541,7 +560,9 @@ def main():
         shape_t = f"{S}.Compiled {sem_t} c code ({valid}) ({gas})"
         body = f"  exact ⟨c, hc, ({comp}).mono_gas (fun _ => gas_le) (fun _ => by decide)⟩\n"
     elif ctor is not None and not (kind == "certified" and g.get("spec_connect")):
-        fail("generic.ctor: the constructor's arguments are stated on the compiled tier or with spec_connect")
+        fail(
+            "generic.ctor: the constructor's arguments are stated on the compiled tier or with spec_connect"
+        )
     elif kind == "compiled":
         shape_t = f"{S}.Compiled (solidCore {sns}.fuel) c code ({valid}) ({gas})"
         body = f"  exact ⟨c, hc, ({comp}).mono_gas (fun _ => gas_le) (fun _ => by decide)⟩\n"
@@ -616,7 +637,9 @@ def main():
         hyps = {
             m.group(1): (m.group(2) or "").strip()
             for m in re.finditer(
-                r"^theorem (\w+)" + hsuf + r"((?: \(hsep : [^)]*\))?) \{c", sct, re.MULTILINE
+                r"^theorem (\w+)" + hsuf + r"((?: \(hsep : [^)]*\))?) \{c",
+                sct,
+                re.MULTILINE,
             )
         }
         fixed = "(hstep :" in sct
@@ -888,9 +911,11 @@ theorem nonvacuous :
         + "; ".join(f"{what} (byte {i})" for _, what, i, _ in mutants)
         + ". -/\ntheorem rejects : ["
         + ", ".join(f"({i}, {b})" for _, _, i, b in mutants)
-        + (f"].all fun (i, b) => !{L}.checkK {last} (mutant i b) cert maxs kn := by\n  decide +kernel\n\n"
-           if known else
-           f"].all fun (i, b) => !{L}.checkL {last} (mutant i b) cert maxs := by\n  decide +kernel\n\n")
+        + (
+            f"].all fun (i, b) => !{L}.checkK {last} (mutant i b) cert maxs kn := by\n  decide +kernel\n\n"
+            if known
+            else f"].all fun (i, b) => !{L}.checkL {last} (mutant i b) cert maxs := by\n  decide +kernel\n\n"
+        )
         if mutants
         else ""
     )
@@ -951,9 +976,21 @@ theorem nonvacuous :
         "Verify.ShapeGeneric",
         *(["Verify.ShapeKnown"] if known else []),
         *(["Verify.Generic.CtorWords"] if ctor is not None else []),
-        *(["Verify.Generic.ExpectedArgs"] if ctor is not None and kind == "certified" else []),
-        *(["Verify.Spec.GhostStep"] if kind == "certified" and g.get("spec_connect") else []),
-        *(["Verify.Generic.CtorLoop"] if ctor is not None and ctor.get("loops") else []),
+        *(
+            ["Verify.Generic.ExpectedArgs"]
+            if ctor is not None and kind == "certified"
+            else []
+        ),
+        *(
+            ["Verify.Spec.GhostStep"]
+            if kind == "certified" and g.get("spec_connect")
+            else []
+        ),
+        *(
+            ["Verify.Generic.CtorLoop"]
+            if ctor is not None and ctor.get("loops")
+            else []
+        ),
         *(["Verify.ShapeGenericRuntime"] if runtime else []),
         *(["Verify.Generic.Unroll"] if g.get("unroll") is True else []),
         *(
