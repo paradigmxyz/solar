@@ -23,6 +23,9 @@
 
 == contract Midnight
 @custom:ghost bool nmoOverflow
+# Midnight.spec / Role.spec bounds on enabled values, re-proved in this tree.
+@custom:invariant forall uint256 nmoL :: isLltvEnabled[nmoL] ==> nmoL <= WAD
+@custom:invariant forall uint256 nmoC :: isLiquidationCursorEnabled[nmoC] ==> nmoC < WAD
 
 == function UtilsLib.mulDivDown
 @custom:trusted Certora's summary: no revert when d != 0, exact when x * y fits
@@ -39,8 +42,8 @@
 @custom:ghost nmoOverflow = false
 == statement Midnight.touchMarket /uint256 _maxLif = maxLif\(lltv, liquidationCursor\);/
 @custom:ghost nmoOverflow = nmoOverflow || NMO_LIF_FLAG(lltv, liquidationCursor)
-== function Midnight.touchMarket
-@custom:ensures !nmoOverflow
+== statement Midnight.touchMarket /return id;/
+@custom:assert !nmoOverflow
 
 # ---------------------------------------------------------------- updatePositionView
 == statement Midnight.updatePositionView /Position storage _position = position\[id\]\[user\];/
@@ -65,6 +68,8 @@
 == statement Midnight.isHealthy /maxDebt \+= _position.collateral\[i\]/
 @custom:assume _position.collateral[i] * price <= NMO_MAX
 @custom:ghost nmoOverflow = nmoOverflow || NMO_DOWN(_position.collateral[i] * price / ORACLE_PRICE_SCALE, collateralParam.lltv)
+== statement Midnight.isHealthy /while \(_collateralBitmap != 0\)/
+@custom:invariant !nmoOverflow
 == function Midnight.isHealthy
 # noMultiplicationOverflowIsHealthy (Certora: id == toId(market), whose summary gives lltv <= WAD)
 @custom:requires NMO_MARKET_OK(market)
