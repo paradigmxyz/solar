@@ -352,6 +352,7 @@ contract TickToPriceRules {
 
     /// TickLib.tickToPrice, with its value in terms of wOf.
     /// @custom:ensures tick <= 6744 && result == priceOfW(wOf(argOf(tick)))
+    /// @custom:ensures result == priceAt(tick)
     /// @custom:ensures wOf(argOf(tick)) <= 2 ** 206
     function tickToPriceOf(uint256 tick) internal pure returns (uint256) {
         uint256 p = TickLib.tickToPrice(tick);
@@ -389,4 +390,43 @@ contract TickToPriceRules {
             x;
         }
     }
+
+    // ------------------------------------------------------------ PriceToTick.spec support
+
+    /// tickToPrice(t) for 0 <= t <= 6744, in terms of wOf (tickToPriceOf proves it).
+    function priceAt(int256 t) internal pure returns (uint256) {
+        return priceOfW(wOf(4987541511039073 * (3372 - t)));
+    }
+
+    /// wOf is non-decreasing and tickToPrice's rounding of it non-increasing, wherever two wOf
+    /// applications meet.
+    /// @custom:broadcast
+    /// @custom:trigger wOf(x), wOf(y)
+    /// @custom:requires -M <= x && x <= y && y <= M
+    /// @custom:ensures wOf(x) <= wOf(y) && priceOfW(wOf(y)) <= priceOfW(wOf(x))
+    function priceMonoB(int256 x, int256 y) internal pure {
+        /// @custom:use wMono(x, y)
+        /// @custom:use wBound(y)
+        /// @custom:use priceOfWAntitone(wOf(y), wOf(x))
+        x;
+    }
+
+    /// @custom:ensures priceAt(6744) == 10 ** 18
+    function maxTickPrice() internal pure {
+        /// @custom:use wLink(-16817989975223754156)
+        /// @custom:use wBound(-16817989975223754156)
+        return;
+    }
+
+    /// The rounding priceToTick returns: the least multiple of s at least low.
+    /// @custom:ensures s > 0 ==> (low + s - 1) / s * s >= low && (low + s - 1) / s * s < low + s
+    /// @custom:ensures s > 0 ==> (low + s - 1) / s * s % s == 0
+    /// @custom:ensures s > 0 ==> (low + s - 1) / s * s == 0 || (low + s - 1) / s * s >= s
+    /// @custom:ensures s > 0 && low == 0 ==> (low + s - 1) / s * s == 0
+    function ceilMul(uint256 low, uint256 s) internal pure {}
+
+    /// Two multiples of s are equal or at least s apart.
+    /// @custom:requires s > 0 && a % s == 0 && b % s == 0 && b < a
+    /// @custom:ensures b <= a - s
+    function multGap(uint256 a, uint256 b, uint256 s) internal pure {}
 }
