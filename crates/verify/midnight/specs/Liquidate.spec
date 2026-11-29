@@ -38,7 +38,8 @@
 
 == statement Midnight.liquidate /SafeTransferLib\.safeTransfer\(market\.collateralParams\[collateralIndex\]\.token/
 # Liquidatable: debt, no lock (notLiquidatableWhenLocked), and matured or unhealthy.
-@custom:assert LIQ_I == id && LIQ_U == borrower ==> liqSnapDebt > 0 && !liqSnapLocked
+@custom:assert LIQ_I == id && LIQ_U == borrower ==> liqSnapDebt > 0
+@custom:assert LIQ_I == id && LIQ_U == borrower ==> !liqSnapLocked
 @custom:assert block.timestamp > market.maturity || originalDebt > maxDebt
 # Credit never changes; debt, collateral and the collateral bitmap change only for the liquidated
 # position, debt and collateral only down; liquidate writes no liquidation lock. With the oracle
