@@ -2540,6 +2540,8 @@ impl<'a> CheckEliminator<'a> {
             // Phi inputs are not walked: without a visit budget, nested phis would multiply the
             // work at each depth, and the recorded facts already bound loop counters.
             InstKind::Phi(_) => Range::FULL,
+            // Pointer conversions carry no flow-sensitive facts.
+            InstKind::PtrToInt(..) | InstKind::IntToPtr(_) => full,
             // The shared transformers, applied to the flow-sensitive ranges of the operands.
             _ => {
                 let mut operand = |value, depth: u32| self.facts_of(func, value, depth as usize);

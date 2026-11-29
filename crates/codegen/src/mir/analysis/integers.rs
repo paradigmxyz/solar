@@ -244,6 +244,9 @@ impl IntFacts {
 
     /// The values in `[lo, hi]`, clamped to `bits`.
     pub(crate) fn range(bits: u32, lo: U256, hi: U256) -> Self {
+        if lo == hi && hi <= integer_mask(bits) {
+            return Self::constant(bits, lo);
+        }
         Self { lo, hi, ..Self::top(bits) }.reduce()
     }
 
@@ -318,6 +321,14 @@ impl IntFacts {
     /// bits bound the interval.
     fn reduce(mut self) -> Self {
         let mask = self.mask();
+        // Most queried values know nothing; skip the tightening that would find nothing.
+        if self.lo.is_zero()
+            && self.ones.is_zero()
+            && (self.zeros & mask).is_zero()
+            && self.hi >= mask
+        {
+            return Self::top(self.width());
+        }
         self.zeros |= !mask;
         self.ones &= mask;
         self.hi = self.hi.min(mask).min(!self.zeros);
@@ -608,6 +619,26 @@ impl IntFacts {
         }
         // Join the bytes at every index the facts allow, and zero past the word.
         let last = index.hi.saturating_to::<u32>().min(31);
+        if index.as_constant().is_none() {
+            // With no known bits, the last byte already reaches 255.
+            if (self.zeros | self.ones).is_zero() && last == 31 && self.hi >= U256::from(255) {
+                return byte;
+            }
+            // One reduction for the join of every byte's known bits and upper bound, instead of
+            // three per byte, keeps a word of unknown index cheap.
+            let (mut zeros, mut ones, mut hi) = (U256::MAX, U256::MAX, U256::ZERO);
+            let low = U256::from(255);
+            for index in index.lo.to::<u32>()..=last {
+                let shift = 8 * (31 - index) as usize;
+                zeros &= (self.zeros >> shift) | !low;
+                ones &= (self.ones >> shift) & low;
+                hi = hi.max((self.hi >> shift).min(low));
+            }
+            if index.hi >= U256::from(32) {
+                ones = U256::ZERO;
+            }
+            return Self { zeros, ones, lo: ones, hi, bits: self.bits }.reduce();
+        }
         let picked = (index.lo.to::<u32>()..=last)
             .map(|index| self.shr_const(8 * (31 - index)).and(Self::constant(256, U256::from(255))))
             .reduce(Self::join)
@@ -937,9 +968,16 @@ pub(crate) fn composite_facts(
     let inner = depth.checked_sub(1)?;
     match *kind {
         InstKind::Add(p, q) => {
+            let kinds = [func.value_inst_kind(p), func.value_inst_kind(q)];
+            let mul = kinds.iter().any(|kind| matches!(kind, Some(InstKind::Mul(..))));
+            let and = kinds.iter().any(|kind| matches!(kind, Some(InstKind::And(..))));
+            if !mul && !and {
+                return None;
+            }
             // `b + (a - b) * c` with a boolean `c` is `c ? a : b`.
-            if let Some((condition, a, b)) =
-                arithmetic_select(func, p, q).or_else(|| arithmetic_select(func, q, p))
+            if mul
+                && let Some((condition, a, b)) =
+                    arithmetic_select(func, p, q).or_else(|| arithmetic_select(func, q, p))
             {
                 return (facts(condition, inner).hi <= U256::ONE)
                     .then(|| facts(a, inner).join(facts(b, depth)));
