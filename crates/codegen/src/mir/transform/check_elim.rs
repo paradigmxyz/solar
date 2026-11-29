@@ -3723,17 +3723,18 @@ fn values_equal(func: &Function, a: ValueId, b: ValueId) -> bool {
     }
 }
 
-/// The operation, width, and operands of a semantic unsigned checked operation that
-/// `check-elim` can prove does not fail.
 /// Whether every dynamic memory object's length word in `module` holds a length the compiler
 /// wrote, which lies below `2^64`: a dynamic object's length is that of an allocation, and
 /// allocation fails before the free memory pointer passes `2^64`. Inline assembly that may
-/// write those words, or point a memory variable at memory that is not such an object, breaks
-/// this, and so does assembly that does not promise memory safety.
+/// write those words, move the free memory pointer below a live object, or point a memory
+/// variable at memory that is not such an object, breaks this, and so does assembly that does
+/// not promise memory safety.
 fn object_lens_bounded(module: &Module) -> bool {
     !module.assembly_writes_objects() && !module.has_unsafe_assembly()
 }
 
+/// The operation, width, and operands of a semantic unsigned checked operation that
+/// `check-elim` can prove does not fail.
 fn checked_operands(kind: &InstKind) -> Option<(CheckedOp, u16, ValueId, ValueId)> {
     let InstKind::CheckedBinary { op, arithmetic: ArithmeticKind::Unsigned(bits), lhs, rhs } =
         *kind

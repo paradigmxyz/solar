@@ -328,3 +328,43 @@ fn @decode_calldata_type(arg0: i256) -> i256 [may_return_memory] {
   bb1 [cold]:                                     ; preds = bb0, bb6
     revert 0, 0
 }
+
+; === ROOT/tests/ui/codegen/mir/check-elim/object_lengths.sol:RewindAssembly ===
+@module RewindAssembly
+@phase lowered
+; runtime dispatch entry
+fn @entry() [entry] {
+  bb0:
+    v0 = callvalue
+    v1 = ne v0, 0
+    jumpi v1, bb3, bb1
+  bb1:                                            ; preds = bb0
+    v2 = calldataload 0
+    v3 = shr v2, 224
+    switch v3, default bb3, [0x2ddbd13a => bb2]
+  bb2:                                            ; preds = bb1
+    tail_call @total
+  bb3 [cold]:                                     ; preds = bb0, bb1
+    revert 0, 0
+}
+
+; function total() external pure returns (uint256) [selector 0x2ddbd13a]
+fn @total() {
+  bb0:
+    v17 = heap_floor !metadata(alloc_ptr)
+    mstore v17, 1
+    v2 = sub v17, 32
+    mstore v2, 1
+    mstore v17, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    v8 = mload v17
+    v10 = add v8, 1
+    v11 = eq v10, 0
+    jumpi v11, bb1, bb2
+  bb2:                                            ; preds = bb0
+    mstore 0, v10 !metadata(memory=scratch)
+    returndata 0, 32
+  bb1 [cold]:                                     ; preds = bb0
+    mstore 32, 17 !metadata(memory=scratch)
+    mstore 0, 0x4e487b71 !metadata(memory=scratch)
+    revert 28, 36
+}

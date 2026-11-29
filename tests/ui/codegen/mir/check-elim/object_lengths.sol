@@ -7,6 +7,7 @@
 //@ run-call: LengthAssembly::total [1, 2], 7 => 8
 //@ run-call-fail: LengthAssembly::total [1, 2], 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff => 0x4e487b710000000000000000000000000000000000000000000000000000000000000011
 //@ run-call: RepointAssembly::total [1, 2], [3] => 4
+//@ run-call-fail: RewindAssembly::total => 0x4e487b710000000000000000000000000000000000000000000000000000000000000011
 
 // A dynamic memory object's length is that of an allocation, below `2^64`, so sums of a few
 // lengths cannot overflow while only the compiler writes length words.
@@ -54,5 +55,21 @@ contract RepointAssembly {
             c := b
         }
         return a.length + c.length + 1;
+    }
+}
+
+// Assembly that moves the free memory pointer below a live array lets the next allocation
+// overwrite its length with an element, so the checks stay.
+contract RewindAssembly {
+    // CHECK-LABEL: fn @total
+    // CHECK: mstore 32, 17
+    function total() external pure returns (uint256) {
+        uint256[] memory a = new uint256[](1);
+        assembly ("memory-safe") {
+            mstore(0x40, sub(a, 0x20))
+        }
+        uint256[] memory b = new uint256[](1);
+        b[0] = type(uint256).max;
+        return a.length + 1;
     }
 }

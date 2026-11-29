@@ -728,7 +728,8 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
     }
 
     /// Records that inline assembly writes `size` bytes of memory at `dest`, a byte count when
-    /// `Err`. Only a write that may reach memory objects, at or above the zero slot, counts.
+    /// `Err`. Only writes within the scratch words don't count: a write of the free memory
+    /// pointer may move it below a live object, which the next allocation then overwrites.
     fn note_assembly_write(&mut self, dest: ValueId, size: Result<ValueId, u64>) {
         let func = self.builder.func();
         let size = match size {
@@ -740,7 +741,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 || func
                     .value_u256(dest)
                     .and_then(|dest| dest.checked_add(size))
-                    .is_some_and(|end| end <= U256::from(0x60))
+                    .is_some_and(|end| end <= U256::from(0x40))
         });
         if !below_objects {
             self.cx.module.set_assembly_writes_objects(true);

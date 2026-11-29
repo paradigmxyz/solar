@@ -137,9 +137,9 @@ pub struct Module {
     /// Textual MIR may hold raw memory operations, so it counts as having assembly. Lowering
     /// Solidity clears the bit and sets it again for every assembly block.
     assembly: bool,
-    /// Whether inline assembly may write memory that holds memory objects, or point a memory
-    /// variable anywhere, so that a dynamic object's length word may hold a value the compiler
-    /// did not write.
+    /// Whether inline assembly may write memory that holds memory objects or the free memory
+    /// pointer, or point a memory variable anywhere, so that a dynamic object's length word may
+    /// hold a value the compiler did not write.
     ///
     /// Textual MIR may hold raw memory operations, so it counts as writing them. Lowering
     /// Solidity clears the bit and sets it again for every assembly write that may reach them.
