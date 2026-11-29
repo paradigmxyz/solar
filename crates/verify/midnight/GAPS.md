@@ -224,7 +224,12 @@ settle, each costing the timeout plus up to two split timeouts.
   `function f(Market memory a, Market memory b) external pure returns (bool s) { s = IdLib.toId(a)
   == IdLib.toId(b); /// @custom:assert s ==> a.maturity == b.maturity }`. Midnight.spec therefore
   keeps one `@custom:assume mdMat[id] == market.maturity` at touchMarket's return (Certora's
-  summaryToId requires the same).
+  summaryToId requires the same). Re-tried on 7a2a3254 (after the ground hash-injectivity change):
+  the repro now gets a counterexample (abi.encode of a struct with a dynamic array is not injective
+  in the model), and without the assume `touchMarket(m); assert m.maturity <= block.timestamp +
+  3153600000` (a Probe contract inheriting AuthHarness) is unknown, while with it it proves in 19 s;
+  take's `timeToMaturity <= 3153600000` step rests on it. Asked: injectivity of keccak256 over
+  `abi.encodePacked(constant prefix, abi.encode(struct with dynamic arrays))`.
 - No quantification over structs with dynamic arrays: CreatedMarkets' invariants over every
   Market are proved at creation, per visited collateral entry (see PORT.md).
 - No storage-read hooks: MarketNotReadBeforeCreated is not ported.
