@@ -2321,9 +2321,9 @@ The checked header may include the withdrawals root. The Rust trace
 uses Alloy's withdrawal encoding and independently applies balance
 credits to its committed accounts. [EIP-4895](https://eips.ethereum.org/EIPS/eip-4895)
 
-Initial accounts, signers and consensus-layer withdrawal information
-are supplied. Signed transaction commitments, system calls and Amsterdam
-access-list commitments remain open.
+The decoded fixture takes initial accounts, signers and consensus-layer
+withdrawal information as inputs. The header-bound checks below also
+authenticate the pre-state and support signed input bytes.
 
 ### Amsterdam blob envelopes
 
@@ -2375,18 +2375,18 @@ parent hash, timestamp, gas limit, base fee and excess blob gas. The
 The block checker uses the same parent validation, then checks the supplied
 starting accounts against the parent's state root. It takes the execution
 environment from the child and uses the checked parent hash for the
-immediately preceding `BLOCKHASH`. Older history entries are zero in this
-fixture. After execution, it checks split block gas, blob gas, all four
-post-execution commitments and the cumulative receipts. Decoded transactions
-still supply their outer signers. The wire fixture below checks the
-transaction root. The system fixture checks the requests hash. The block
-access-list hash remains a separate obligation.
+immediately preceding `BLOCKHASH`. The fixture can supply earlier hashes
+within the 256-block window as validated chain context. Omitted history
+entries evaluate to zero. After execution, the checker compares split
+block gas, blob gas, post-execution commitments and cumulative receipts.
+Decoded transactions supply their outer signers. The flags and input form
+select the additional header checks recorded in `header_checks`.
 
 The regression returns the number, timestamp, beneficiary, randomness, gas
-limit, base fee, blob fee, slot and two historical hashes from Amsterdam
+limit, base fee, blob fee, slot and three historical hashes from Amsterdam
 bytecode. Lean checks these observations and the header-bound roots against
-Rust. A changed pre-state balance fails admission. See
-`target/tv-m4-bound-block-focused.log`.
+Rust. A changed pre-state balance or a history entry that attempts to
+override the parent fails admission.
 
 ### Amsterdam signed block envelopes
 
@@ -2429,6 +2429,50 @@ parent state commitment. The proof uses the execution-spec base-fee
 context. The pinned system-call API uses zero for `GASPRICE`, and the
 supplied system code does not observe it. See
 `target/tv-m4-system-certificate.log` and `target/tv-m4-system-tests.log`.
+
+### Amsterdam block access lists and complete body checks
+
+The split-gas interpreter emits account and persistent slot accesses at
+the corresponding pre-state gas checks. The trace survives state rollback
+in child frames and during authorization failure. The block checker groups
+reads and final state changes at index zero, each signed transaction index,
+and the post-execution index. It sorts addresses and keys, preserves earlier
+writes when a later write is a no-op, and checks the 2,000-gas item budget.
+Lean builds the exact RLP and binds its Keccak hash to the child header.
+Pinned `evm2` records the accesses independently and Alloy encodes its list.
+The kernel compares the RLP bytes, item count, hash and admission result.
+[EIP-7928](https://eips.ethereum.org/EIPS/eip-7928)
+
+The complete body fixture enables signed wire transactions, system calls
+and access-list checks together. Its 17 items include the reverted child's
+slot reads and rolled-back write, and exclude the address whose access
+failed the pre-state gas check. The certificate checks the request hash,
+transactions, state, receipt and withdrawals roots, logs bloom, and header
+gas and blob gas against the actual execution. The other regressions
+exercise mutated roots, bloom, header fields and withdrawal ordering.
+The item-budget test
+rejects an empty-user-transaction block whose system calls exceed its
+separate access-list allowance. See `target/tv-m4-bal-certificate.log`.
+
+The admitted full-body scope is the mainnet Amsterdam execution context
+with a supplied BPO5 or Amsterdam parent and a complete finite pre-state.
+The parent is assumed previously validated. Older hashes, beacon data and
+consensus-layer withdrawal eligibility come from the chain context.
+The fixtures admit empty ommers and accept at most 16 envelopes, 16
+withdrawals, and 32 starting accounts. The normalized JSON replay limit is
+128 KiB, so canonical block encodings in this scope are smaller than the
+protocol block-size cap. The checker budgets 512 instruction steps per user
+transaction and 4,096 per system call. Unsupported envelopes, larger
+fixtures, and executions beyond those bounds remain explicit. The scope
+covers execution-layer effects and commitments for those fixtures.
+[Amsterdam block execution](https://github.com/ethereum/execution-specs/blob/master/src/ethereum/forks/amsterdam/fork.py)
+
+The serial verification passed all 59 transaction regressions across
+the suite and its two focused reruns, plus 44 world, environment and
+schema checks. The Lean build completed 267 jobs. The reruns use a
+360-second limit for the composed block and check decimal history keys
+through the corrected decoder. See `target/tv-m4-verification.txt` for
+the evidence paths and executable and fixture fingerprints.
 
 ### Full corpus after MIR and backend coverage
 
@@ -7173,7 +7217,7 @@ token revert and a false result.
 | EVM entry stacks and indirect transfers | Fixed or symbolic entry stacks, checked physical-entry bounds, stack-carried jump and conditional targets, and compiler-bound table proofs with entry coverage for resolved jumps | Entry coverage through unresolved computed jumps, independent certification of block placement, and broader physical stack, gas and state correspondence. |
 | Importer correctness | Checked typed source tables for the ABI, call, placement and loop certificates, checked exact scheduled EVM graphs, and checked emitted relocation operands | Additional canonical source forms and opcode semantics outside the admitted proofs. Capture provenance, the independent text decoders and fork price tables remain within the trust boundary. |
 | Physical code and resource correspondence | Generated ABI-to-bytecode certificates for supplied inputs, with all-budget gas results and exact physical cuts. | Symbolic MIR-to-physical placement, general caller work pricing and gas-sensitive transfers. |
-| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam split-gas pairs in the explicit-world CLI and compiler hooks, EIP-8024 stack operations, nested calls and creation, and all five signed EIP-2718 envelope types. Header-bound blocks check gas, transaction, state, receipt and withdrawals roots, bloom, and protocol execution requests. | Derive and commit the block access list across execution, including rolled-back frames. |
+| Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam split-gas pairs in the explicit-world CLI and compiler hooks, EIP-8024 stack operations, nested calls and creation, and all five signed EIP-2718 envelope types. Header-bound blocks also check system calls, execution requests and the exact block access list. | Larger states, blocks and execution bounds and cases outside the admitted fork and transaction inventory. |
 | Practical evaluation and review | Pinned three-contract sampling plus regression pairs | Wider published corpus, stronger pass coverage, independently reproduced results and external soundness review. |
 
 In the initial sample, the largest blockers were unknown EVM entry heights and

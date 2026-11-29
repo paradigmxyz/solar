@@ -137,6 +137,9 @@ Alloy and the child header.
 Header-bound system fixtures cover the beacon and history calls, receipt
 deposit events, and the four post-withdrawal request contracts. The
 requests hash and system state writes enter the checked commitment.
+The EIP-7928 fixture records account and slot accesses, including reads
+from rolled-back frames. It checks the block-level index and item bound,
+canonical RLP and header hash against pinned Rust and Alloy.
 
 Amsterdam bytecode execution supports EIP-8024 `DUPN`, `SWAPN` and
 `EXCHANGE`. The decoder checks the encoded depth, stack bounds, execution
@@ -345,8 +348,8 @@ the [type-pruning example](README.md#removing-unused-mir-type-declarations).
 1. Generalize fixed-world proofs to arbitrary symbolic accounts and aliases.
    Derive general MIR message budgets from priced execution rather than supplied
    boundary inputs; model root reentry through MIR entry semantics.
-2. Extend transaction admission and settlement beyond decoded set-code and
-   Amsterdam dynamic-fee calls. Prove consensus block validation and roots.
+2. Extend transaction and block proofs beyond the admitted fork and
+   fixture sizes, using the checked envelope and commitment interfaces.
 3. Generalize calldata/returndata/program-data access and physical code layout
    from complete-entry execution to arbitrary local windows.
 4. Extend the per-import correspondence certificates beyond acyclic EVM regions
@@ -356,8 +359,8 @@ the [type-pruning example](README.md#removing-unused-mir-type-declarations).
    explicit initialization and non-vacuity. Establishing that condition at
    every caller remains open. Direct MIR semantics and independent replay do
    not by themselves prove backend decisions correct.
-5. Expand differential boundary coverage for Amsterdam and connect the
-   two-resource execution model to general MIR and EVM IR validation.
+5. Exercise the Amsterdam split-gas compiler hooks and header-bound
+   validator on a wider set of real contracts and block contexts.
 
 Unsupported semantics remain explicit. A local proof does not establish
 whole-contract equivalence or an all-input correspondence theorem for the Rust

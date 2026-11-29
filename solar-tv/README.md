@@ -1268,7 +1268,9 @@ For an `amsterdam_block`, supply `headers` with the same `parent` and
 the child header for opcode context and fees, binds the supplied starting
 accounts to the parent state root, and checks the child's gas and
 transaction execution commitments. `BLOCKHASH` has the checked parent
-entry and zero for older history.
+entry. Supply optional `headers.recent_hashes` as a map from decimal
+block numbers to earlier hashes within the 256-block window. Omitted
+entries are zero.
 
 Supply `wire_transactions` in place of `transactions` to check exact block
 envelope bytes. Lean verifies the encoding of each decoded envelope and
@@ -1283,7 +1285,15 @@ system contracts through the initial accounts. The checker executes the
 beacon and history calls, extracts deposit logs and runs the four request
 contracts after withdrawals. The post-state root includes their writes.
 See `examples/evmir/transactions/amsterdam-system-block.json` for a
-fixture. Block access-list commitments remain open.
+fixture.
+
+Set `check_access_list` to `true` on a header-bound block to check the
+EIP-7928 item limit, exact RLP and child `blockAccessListHash`. With
+`wire_transactions` and `system_calls`, this checks all execution-layer
+body commitments under the fixture's parent and consensus inputs.
+`header_checks` lists the checks selected for a fixture. See
+`examples/evmir/transactions/amsterdam-access-list-block.json` and use
+`--timeout 360` for its composed certificate.
 
 ## Check passes during compilation
 

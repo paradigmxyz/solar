@@ -184,7 +184,7 @@ def amsterdam_inputs(request, destination, solar, executable, timeout, directory
             "coinbase": natural(request.get("beneficiary", 0)),
         }
         if request.get("headers") is None
-        else {}
+        else {"hashes": request["headers"].get("recent_hashes", {})}
     )
     fixture.write_text(
         json.dumps(
@@ -495,6 +495,19 @@ def header : AmsterdamBlock.Header := .ofExecutionHeader childHeader"""
     if request.get("system_calls", False):
         execute += " (systemCalls := true)"
         requests_match = "result.requestsHash == some childHeader.requestsHash"
+    execute += " (sha := sha)"
+    access_source = """let accessHash : Option Word := none
+  let accessItems : Option Nat := none
+  let accessRlp : Option (List Byte) := none"""
+    access_match = "true"
+    if request.get("check_access_list", False):
+        access_source = """let access := BlockAccess.build result.phases
+  if !BlockAccess.fits access childHeader.gasLimit then return none
+  let encoded := BlockAccess.encoded access
+  let accessHash := some (hash encoded)
+  let accessItems := some (BlockAccess.itemCount access)
+  let accessRlp := some encoded"""
+        access_match = "accessHash == (childHeader.amsterdam.map Prod.fst)"
     if observed["admitted"]:
         receipts = ",".join(
             f"⟨{receipt_values(row)},{row['cumulative_gas']},{replay_logs(row['logs'])},"
@@ -504,11 +517,19 @@ def header : AmsterdamBlock.Header := .ofExecutionHeader childHeader"""
         roots = ",".join(commitment(observed[name], width) for name, width in fields)
         tx_root = optional_number(observed.get("transactions_root"))
         requests_hash = optional_number(observed.get("requests_hash"))
+        access_hash = optional_number(observed.get("block_access_list_hash"))
+        access_items = optional_number(observed.get("block_access_list_items"))
+        access_rlp = (
+            f"some {bytes_of(observed['block_access_list_rlp'])}"
+            if "block_access_list_rlp" in observed
+            else "none"
+        )
         expected = (
             f"(some ⟨{observed['execution_gas']},{observed['state_gas']},"
             f"{observed['cumulative_gas']},{observed['header_gas_used']},"
             f"{observed['blob_gas_used']},{str(observed['header_matches']).lower()},[{receipts}],"
-            f"{replay_accounts(observed['accounts'])},⟨{roots}⟩,{tx_root},{requests_hash}⟩)"
+            f"{replay_accounts(observed['accounts'])},⟨{roots}⟩,{tx_root},{requests_hash},"
+            f"{access_hash},{access_items},{access_rlp}⟩)"
         )
     return f"""import {AMSTERDAM_BLOCK}
 import Lean.Data.Json
@@ -549,29 +570,34 @@ structure BlockObservation where
   commitments : AmsterdamBlock.Commitments
   transactionsRoot : Option Word
   requestsHash : Option Word
+  accessHash : Option Word
+  accessItems : Option Nat
+  accessRlp : Option (List Byte)
   deriving DecidableEq
-def blockObservation (hash : TrieRoots.Digest) : Except String (Option BlockObservation) := do
+def blockObservation (hash : TrieRoots.Digest) (sha : List Byte → List Byte) :
+    Except String (Option BlockObservation) := do
   {authenticate}
   let some result ← {execute}
     | return none
+  {access_source}
   let roots ← AmsterdamBlock.commitments result hash
   {root}
   return some ⟨result.gas.execution,result.gas.state,result.gas.receipts,result.gas.header,
     result.blobGasUsed,decide (header.matches result.gas.header result.blobGasUsed roots) &&
-      ({root_match}) && ({requests_match}),
+      ({root_match}) && ({requests_match}) && ({access_match}),
     result.receipts.map observeReceipt,
-    selected result.accounts,roots,transactionsRoot,result.requestsHash⟩
+    selected result.accounts,roots,transactionsRoot,result.requestsHash,accessHash,accessItems,accessRlp⟩
 def blockExpected : Option BlockObservation := {expected}
 """
 
 
-def block_replay_theorem(observed, hash_table=False):
-    digest = "(TrieRoots.lookupHash knownHashes)" if hash_table else "Keccak.hash"
-    rewrites = (
-        "  rewrite [← TrieRoots.lookupHash_eq knownHashes knownHashes_bound]\n"
-        if hash_table
-        else ""
-    )
+def block_replay_theorem(observed, hash_tables=()):
+    digest = "Keccak.hash"
+    rewrites = ""
+    for name, function in hash_tables:
+        rewrites += f"  rewrite [← TrieRoots.lookupHash_eq {function} known{name} known{name}_bound]\n"
+        if name == "Keccak":
+            digest = "(TrieRoots.lookupHash Keccak.hash knownKeccak)"
     signers = []
     if "wire_fields" in observed:
         fields = observed["wire_fields"]
@@ -596,9 +622,30 @@ def block_replay_theorem(observed, hash_table=False):
     return (
         "".join(signers)
         + f"""theorem matches_replay :
-    (blockObservation Keccak.hash).toOption = some blockExpected := by
+    (blockObservation Keccak.hash Precompiles.SHA256.hash).toOption = some blockExpected := by
 {rewrites}  decide +kernel
 #print axioms matches_replay
+"""
+    )
+
+
+def digest_certificate(name, function, result_type, entries):
+    declarations = []
+    rows = []
+    checked = "True.intro"
+    for index, (data, digest) in enumerate(entries.items()):
+        theorem = f"bound{name}{index}"
+        declarations.append(
+            f"theorem {theorem} : {function} {list(data)} = {digest} := by decide +kernel"
+        )
+        rows.append(f"({list(data)},{digest})")
+    for index in reversed(range(len(rows))):
+        checked = f"⟨bound{name}{index},{checked}⟩"
+    return (
+        "\n".join(declarations)
+        + f"""
+def known{name} : TrieRoots.HashRows ({result_type}) := [{",".join(rows)}]
+theorem known{name}_bound : TrieRoots.CheckedHashes {function} known{name} := {checked}
 """
     )
 
@@ -613,41 +660,38 @@ def block_certificate(directory, source, observed, timeout, *, trace_rejection):
   let data := Lean.toJson (input.map BitVec.toNat, digest.toNat)
   dbg_trace s!"TV_HASH {data.compress}"
   digest
-#eval (blockObservation tracedHash).toOption.isSome
+def tracedSha (input : List Byte) : List Byte :=
+  let digest := Precompiles.SHA256.hash input
+  let data := Lean.toJson (input.map BitVec.toNat, digest.map BitVec.toNat)
+  dbg_trace s!"TV_SHA {data.compress}"
+  digest
+#eval (blockObservation tracedHash tracedSha).toOption.isSome
 """
     )
     result = entry_proof.lean(directory, "BlockHashes", trace, timeout)
     entry_proof.success(result, "discover block hashes")
     hashes = {}
+    shas = {}
     for line in (result.stdout + result.stderr).splitlines():
         _, prefix, data = line.partition("TV_HASH ")
         if prefix:
             values, digest = json.loads(data)
             hashes[bytes(values)] = natural(digest)
-    if not hashes:
-        if not observed["admitted"]:
-            return source + block_replay_theorem(observed)
+        _, prefix, data = line.partition("TV_SHA ")
+        if prefix:
+            values, digest = json.loads(data)
+            shas[bytes(values)] = digest
+    if not hashes and observed["admitted"]:
         raise Unsupported("missing block hash trace")
-    declarations = []
-    rows = []
-    checked = "True.intro"
-    for index, (data, digest) in enumerate(hashes.items()):
-        name = f"boundHash{index}"
-        declarations.append(
-            f"theorem {name} : Keccak.hash {list(data)} = {digest} := by decide +kernel"
-        )
-        rows.append(f"({list(data)},{digest})")
-    for index in reversed(range(len(rows))):
-        checked = f"⟨boundHash{index},{checked}⟩"
-    return (
-        source
-        + "\n".join(declarations)
-        + f"""
-def knownHashes : TrieRoots.HashRows := [{",".join(rows)}]
-theorem knownHashes_bound : TrieRoots.CheckedHashes knownHashes := {checked}
-"""
-        + block_replay_theorem(observed, hash_table=True)
-    )
+    tables = []
+    for name, function, result_type, entries in (
+        ("Keccak", "Keccak.hash", "Word", hashes),
+        ("Sha", "Precompiles.SHA256.hash", "List Byte", shas),
+    ):
+        if entries:
+            source += digest_certificate(name, function, result_type, entries)
+            tables.append((name, function))
+    return source + block_replay_theorem(observed, tables)
 
 
 def charge_source(kind, cost):
@@ -798,7 +842,7 @@ def check(request, solar, timeout):
         ],
         "amsterdam_dynamic_fee_block": [
             "decoded Amsterdam legacy, access-list, dynamic-fee, blob and set-code envelopes with supplied outer signers",
-            "checks split block admission, complete finite post-state root, typed receipt root, logs bloom, withdrawals root and each supplied header field",
+            "checks execution, state and blob budgets, the complete finite post-state root, typed receipt root, logs bloom and withdrawals root",
             "messages use fresh Amsterdam transaction journals and nested two-resource frame accounting",
             "explicit initial accounts and fee parameters with consensus-layer withdrawals supplied as inputs",
         ],
@@ -812,12 +856,38 @@ def check(request, solar, timeout):
             "compares all gas pools, signed ledgers, refund counters and frame depths against the pinned gas tracker",
         ],
     }.get(kind)
+    header_checks = []
+    if kind == "amsterdam_dynamic_fee_block":
+        header_checks.append("gasUsed")
+        for field, key in (
+            ("stateRoot", "header_state_root"),
+            ("receiptsRoot", "header_receipts_root"),
+            ("logsBloom", "header_logs_bloom"),
+            ("withdrawalsRoot", "header_withdrawals_root"),
+            ("blobGasUsed", "header_blob_gas_used"),
+        ):
+            if request.get("headers") is not None or request.get(key) is not None:
+                header_checks.append(field)
     if kind == "amsterdam_dynamic_fee_block" and request.get("headers") is not None:
         assumptions[-1] = (
             "supplied validated parent and consensus-layer withdrawals, with the pre-state checked against the parent root and opcode environment derived from the child header"
         )
         assumptions.append(
-            "block hash history before the parent is zero in this fixture"
+            "older block hashes are supplied as validated chain context, with omitted entries zero under the fixture convention"
+        )
+        header_checks.extend(
+            (
+                "parentHash",
+                "number",
+                "timestamp",
+                "gasLimit",
+                "baseFeePerGas",
+                "excessBlobGas",
+                "extraData",
+                "difficulty",
+                "nonce",
+                "sha3Uncles",
+            )
         )
     if (
         kind == "amsterdam_dynamic_fee_block"
@@ -829,10 +899,20 @@ def check(request, solar, timeout):
         assumptions.append(
             "checks the ordered transaction trie against Alloy and against the child header when supplied"
         )
+        if request.get("headers") is not None:
+            header_checks.append("transactionsRoot")
     if kind == "amsterdam_dynamic_fee_block" and request.get("system_calls", False):
         assumptions.append(
             "runs the beacon and history pre-calls, extracts deposit logs, executes the four request contracts and checks the requests hash"
         )
+        header_checks.append("requestsHash")
+    if kind == "amsterdam_dynamic_fee_block" and request.get(
+        "check_access_list", False
+    ):
+        assumptions.append(
+            "checks the exact RLP block access list, item-gas bound and header hash against independently recorded Rust accesses"
+        )
+        header_checks.append("blockAccessListHash")
     return {
         "version": 1,
         "status": "verified",
@@ -844,6 +924,7 @@ def check(request, solar, timeout):
         "target": request.get("fork", "amsterdam"),
         "observation": observed,
         **({"assumptions": assumptions} if assumptions else {}),
+        **({"header_checks": header_checks} if header_checks else {}),
     }
 
 

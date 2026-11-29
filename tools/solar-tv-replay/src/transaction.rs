@@ -6,8 +6,15 @@ use alloy_consensus::{
     transaction::{Recovered, SignerRecoverable},
 };
 use alloy_eips::{
-    Decodable2718, Encodable2718, Typed2718, eip1559::BaseFeeParams, eip4844::DATA_GAS_PER_BLOB,
-    eip4895::Withdrawal, eip7840::BlobParams,
+    Decodable2718, Encodable2718, Typed2718,
+    eip1559::BaseFeeParams,
+    eip4844::DATA_GAS_PER_BLOB,
+    eip4895::Withdrawal,
+    eip7840::BlobParams,
+    eip7928::{
+        ITEM_COST, compute_block_access_list_hash_with_buf, total_bal_items,
+        validate_block_access_list,
+    },
 };
 use alloy_primitives::{Address, B64, B256, Bloom, Bytes, U256, logs_bloom};
 use evm2::{
@@ -15,7 +22,7 @@ use evm2::{
     bytecode::Bytecode,
     env::BlockEnv,
     ethereum::{LazyTxEip7702, TxEnvelope, ethereum_tx_registry, initial_gas_and_reservoir},
-    evm::{AccountInfo, InMemoryDB},
+    evm::{AccountInfo, InMemoryDB, PendingState},
     interpreter::{GasTracker, InstrStop},
     registry::HandlerError,
 };
@@ -72,6 +79,8 @@ enum Input {
         #[serde(default)]
         system_calls: bool,
         #[serde(default)]
+        check_access_list: bool,
+        #[serde(default)]
         withdrawals: Vec<Withdrawal>,
         base_fee: Option<U256>,
         blob_base_fee: Option<U256>,
@@ -103,6 +112,8 @@ enum Input {
 struct BlockHeaders {
     parent: Header,
     header: Header,
+    #[serde(default)]
+    recent_hashes: BTreeMap<String, B256>,
 }
 
 #[derive(serde::Serialize)]
@@ -265,6 +276,7 @@ pub(super) fn replay() -> Result<Value, String> {
             mut header_withdrawals_root,
             mut header_blob_gas_used,
             system_calls,
+            check_access_list,
             withdrawals,
             base_fee,
             blob_base_fee,
@@ -275,8 +287,8 @@ pub(super) fn replay() -> Result<Value, String> {
             transactions,
             wire_transactions,
         } => {
-            if system_calls && headers.is_none() {
-                return Err("Amsterdam system calls require block headers".into());
+            if (system_calls || check_access_list) && headers.is_none() {
+                return Err("Amsterdam system calls and access-list checks require headers".into());
             }
             if transactions.as_ref().is_some_and(|rows| rows.len() > 16)
                 || wire_transactions.as_ref().is_some_and(|rows| rows.len() > 16)
@@ -320,6 +332,7 @@ pub(super) fn replay() -> Result<Value, String> {
             check_amsterdam_fixture(&accounts, &inspect, transactions.iter().map(|row| &row.1))?;
             let mut header_transactions_root = None;
             let mut header_requests_hash = None;
+            let mut header_access_list_hash = None;
             let (block_gas_limit, header_gas_used, mut evm) = if let Some(headers) = headers {
                 if block_gas_limit.is_some()
                     || header_gas_used.is_some()
@@ -334,9 +347,23 @@ pub(super) fn replay() -> Result<Value, String> {
                 {
                     return Err("headers replace the separate block fields".into());
                 }
-                let BlockHeaders { parent, header } = *headers;
+                let BlockHeaders { parent, header, recent_hashes } = *headers;
+                let history_count = recent_hashes.len();
+                let recent_hashes = recent_hashes
+                    .into_iter()
+                    .map(|(number, hash)| {
+                        Ok((number.parse::<u64>().map_err(|e| e.to_string())?, hash))
+                    })
+                    .collect::<Result<BTreeMap<_, _>, String>>()?;
+                if recent_hashes.len() != history_count {
+                    return Err("duplicate recent block number".into());
+                }
                 let checked = replay_header(&parent, &header)?;
-                if !checked.valid {
+                if !checked.valid
+                    || recent_hashes.keys().any(|&number| {
+                        number >= parent.number || header.number.saturating_sub(number) > 256
+                    })
+                {
                     return observe(json!({"admitted": false}));
                 }
                 header_transactions_root = Some(header.transactions_root);
@@ -366,9 +393,17 @@ pub(super) fn replay() -> Result<Value, String> {
                 let database = evm.overlay_db_mut();
                 for distance in 0..256u64 {
                     if let Some(number) = parent.number.checked_sub(distance) {
-                        let hash = if distance == 0 { checked.parent_hash } else { B256::ZERO };
+                        let hash = if distance == 0 {
+                            checked.parent_hash
+                        } else {
+                            recent_hashes.get(&number).copied().unwrap_or_default()
+                        };
                         database.insert_block_hash(&U256::from(number), &hash);
                     }
+                }
+                if check_access_list {
+                    evm.state_mut().enable_bal_builder();
+                    header_access_list_hash = header.block_access_list_hash;
                 }
                 if system_calls {
                     let beacon = header.parent_beacon_block_root.ok_or("missing beacon root")?;
@@ -397,8 +432,9 @@ pub(super) fn replay() -> Result<Value, String> {
             let mut state = 0u64;
             let mut cumulative = 0u64;
             let mut blob_gas_used = 0u64;
-            let mut receipts = Vec::with_capacity(transactions.len());
-            let mut envelopes = Vec::with_capacity(transactions.len());
+            let transaction_count = transactions.len();
+            let mut receipts = Vec::with_capacity(transaction_count);
+            let mut envelopes = Vec::with_capacity(transaction_count);
             let mut logs = Vec::new();
             for (sender, tx) in transactions {
                 let Some(sender) = sender else { return observe(json!({"admitted": false})) };
@@ -414,6 +450,9 @@ pub(super) fn replay() -> Result<Value, String> {
                     || blob_gas_used > 21 * DATA_GAS_PER_BLOB
                 {
                     return observe(json!({"admitted": false}));
+                }
+                if check_access_list {
+                    evm.state_mut().bump_bal_index();
                 }
                 let Some(result) = transact_amsterdam(&mut evm, sender, tx)? else {
                     return observe(json!({"admitted": false}));
@@ -437,6 +476,9 @@ pub(super) fn replay() -> Result<Value, String> {
                 ));
             }
             let gas_used = execution.max(state);
+            if check_access_list {
+                evm.state_mut().bump_bal_index();
+            }
             apply_withdrawals(&mut evm, &withdrawals)?;
             let requests_hash = if system_calls {
                 let Some(hash) = super::amsterdam_system::after_withdrawals(&mut evm, &logs)?
@@ -452,6 +494,18 @@ pub(super) fn replay() -> Result<Value, String> {
             let receipts_root = proofs::calculate_receipt_root(&envelopes);
             let bloom = logs_bloom(&logs);
             let transactions_root = wire.as_ref().map(|wire| wire.root);
+            let access_list = evm.overlay_db_mut().bal_context.take_alloy_bal();
+            let mut access_list_rlp = Vec::new();
+            let access_list_hash = if let Some(list) = &access_list {
+                validate_block_access_list(list, transaction_count)
+                    .map_err(|error| error.to_string())?;
+                if total_bal_items(list) > block_gas_limit / ITEM_COST as u64 {
+                    return observe(json!({"admitted": false}));
+                }
+                Some(compute_block_access_list_hash_with_buf(list, &mut access_list_rlp))
+            } else {
+                None
+            };
             let header_matches = gas_used == header_gas_used
                 && header_state_root.is_none_or(|expected| expected == state_root)
                 && header_receipts_root.is_none_or(|expected| expected == receipts_root)
@@ -461,7 +515,9 @@ pub(super) fn replay() -> Result<Value, String> {
                 && transactions_root.is_none_or(|root| {
                     header_transactions_root.is_none_or(|expected| root == expected)
                 })
-                && header_requests_hash.is_none_or(|expected| requests_hash == Some(expected));
+                && header_requests_hash.is_none_or(|expected| requests_hash == Some(expected))
+                && header_access_list_hash
+                    .is_none_or(|expected| access_list_hash == Some(expected));
             let mut observation = json!({
                 "admitted": true,
                 "execution_gas": execution,
@@ -479,6 +535,12 @@ pub(super) fn replay() -> Result<Value, String> {
             });
             if let Some(hash) = requests_hash {
                 observation["requests_hash"] = json!(hash);
+            }
+            if let Some(list) = access_list {
+                observation["block_access_list_hash"] = json!(access_list_hash);
+                observation["block_access_list_items"] = json!(total_bal_items(&list));
+                observation["block_access_list"] = json!(list);
+                observation["block_access_list_rlp"] = json!(Bytes::from(access_list_rlp));
             }
             observe(observation)
         }
@@ -812,17 +874,21 @@ fn apply_withdrawals(
     evm: &mut Evm<'_, BaseEvmTypes>,
     withdrawals: &[Withdrawal],
 ) -> Result<(), String> {
-    let accounts = &mut evm.overlay_db_mut().cache.accounts;
+    let database = evm.overlay_db_mut();
+    let mut pending = PendingState::default();
     for withdrawal in withdrawals {
         let amount = withdrawal.amount_wei();
         if amount.is_zero() {
             continue;
         }
-        let account =
-            accounts.entry(withdrawal.address).or_default().get_or_insert_with(Default::default);
-        account.balance =
-            account.balance.checked_add(amount).ok_or("withdrawal balance exceeds a word")?;
+        let address = withdrawal.address;
+        let original = database.cache.accounts.get(&address).and_then(Option::as_ref);
+        let mut current = pending.account_info(&address).or(original).cloned().unwrap_or_default();
+        current.balance =
+            current.balance.checked_add(amount).ok_or("withdrawal balance exceeds a word")?;
+        pending.insert_account(address, original.cloned(), Some(current));
     }
+    database.commit_pending(&pending);
     Ok(())
 }
 

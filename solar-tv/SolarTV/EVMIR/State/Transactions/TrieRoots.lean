@@ -33,19 +33,19 @@ def rlpList (items : List (List Byte)) : List Byte :=
 abbrev Nibbles := List Nat
 abbrev Entry := Nibbles × List Byte
 abbrev Digest := List Byte → Word
-abbrev HashRows := List (List Byte × Word)
+abbrev HashRows (α : Type) := List (List Byte × α)
 
-def CheckedHashes : HashRows → Prop
+def CheckedHashes (hash : List Byte → α) : HashRows α → Prop
   | [] => True
-  | (bytes,digest) :: rest => Keccak.hash bytes = digest ∧ CheckedHashes rest
+  | (bytes,digest) :: rest => hash bytes = digest ∧ CheckedHashes hash rest
 
-def lookupHash : HashRows → Digest
-  | [], bytes => Keccak.hash bytes
+def lookupHash (hash : List Byte → α) : HashRows α → List Byte → α
+  | [], bytes => hash bytes
   | (input,digest) :: rest, bytes =>
-    if input = bytes then digest else lookupHash rest bytes
+    if input = bytes then digest else lookupHash hash rest bytes
 
-theorem lookupHash_eq (rows : HashRows) (valid : CheckedHashes rows) :
-    lookupHash rows = Keccak.hash := by
+theorem lookupHash_eq (hash : List Byte → α) (rows : HashRows α) (valid : CheckedHashes hash rows) :
+    lookupHash hash rows = hash := by
   funext bytes
   induction rows with
   | nil => rfl

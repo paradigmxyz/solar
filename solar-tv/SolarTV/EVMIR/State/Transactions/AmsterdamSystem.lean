@@ -23,7 +23,8 @@ def requestTargets : List (Byte × Address) := [
 private def executionGas : Nat := 30_000_000
 
 private def call (cfg : Config) (fuel : Nat) (accounts : List Account) (target : Address)
-    (input : List Byte) (checked : Bool) : Except String (Option (List Account × List Byte)) := do
+    (input : List Byte) (checked : Bool) :
+    Except String (Option (List Account × List Byte × List BlockAccess.Access)) := do
   let initial : Journal := ⟨accounts,accounts,[],[],[],0⟩
   if checked && (account initial target).code.isEmpty then return none
   let (code,cost,world) := Amsterdam.resolveCode (warmAddress initial target) target
@@ -32,18 +33,20 @@ private def call (cfg : Config) (fuel : Nat) (accounts : List Account) (target :
   let environment : World.Environment :=
     ⟨target,code.address,sender,sender,0,cfg.block.baseFee,input,false,0⟩
   let result ← Amsterdam.execute cfg fuel world ⟨environment,code.bytes,0,[],[],[],execution⟩ meter
+  let accesses : List BlockAccess.Access := ⟨target,none⟩ :: result.accesses
+  let accesses := if code.delegated then ⟨code.address,none⟩ :: accesses else accesses
   if result.result.stop = .success then
-    return some (result.result.world.accounts,result.result.data)
+    return some (result.result.world.accounts,result.result.data,accesses)
   if checked then return none
-  return some (accounts,[])
+  return some (accounts,[],accesses)
 
 def beforeTransactions (cfg : Config) (fuel : Nat) (accounts : List Account)
-    (beacon parent : Word) : Except String (List Account) := do
-  let some (accounts,_) ← call cfg fuel accounts beaconRoots (wordBytes beacon) false
+    (beacon parent : Word) : Except String (List Account × List BlockAccess.Access) := do
+  let some (accounts,_,beaconAccess) ← call cfg fuel accounts beaconRoots (wordBytes beacon) false
     | .error "missing unchecked beacon root outcome"
-  let some (accounts,_) ← call cfg fuel accounts historyStorage (wordBytes parent) false
+  let some (accounts,_,historyAccess) ← call cfg fuel accounts historyStorage (wordBytes parent) false
     | .error "missing unchecked history storage outcome"
-  return accounts
+  return (accounts,beaconAccess ++ historyAccess)
 
 def depositContract : Address := 0x00000000219ab540356cbb839cbe05303d7705fa
 
@@ -65,19 +68,22 @@ def depositRequest (logs : List World.Log) : Option (List Byte) := do
   let rows ← deposits.mapM (fun log => depositData log.data)
   return 0 :: rows.flatten
 
-def requestsHash (requests : List (List Byte)) : Word :=
-  readWord (Precompiles.SHA256.hash
-    ((requests.filter (fun request => request.length > 1)).flatMap Precompiles.SHA256.hash)) 0
+def requestsHash (requests : List (List Byte))
+    (sha : List Byte → List Byte := Precompiles.SHA256.hash) : Word :=
+  readWord (sha ((requests.filter (fun request => request.length > 1)).flatMap sha)) 0
 
 def afterWithdrawals (cfg : Config) (fuel : Nat) (accounts : List Account)
-    (logs : List World.Log) : Except String (Option (List Account × Word)) := do
+    (logs : List World.Log) (sha : List Byte → List Byte := Precompiles.SHA256.hash) :
+    Except String (Option (List Account × Word × List BlockAccess.Access)) := do
   let some deposits := depositRequest logs | return none
   let mut accounts := accounts
   let mut requests := [deposits]
+  let mut accesses := []
   for (tag,target) in requestTargets do
-    let some (committed,data) ← call cfg fuel accounts target [] true | return none
+    let some (committed,data,calls) ← call cfg fuel accounts target [] true | return none
     accounts := committed
     requests := requests ++ [tag :: data]
-  return some (accounts,requestsHash requests)
+    accesses := accesses ++ calls
+  return some (accounts,requestsHash requests sha,accesses)
 
 end SolarTV.EVM.Transaction.AmsterdamSystem

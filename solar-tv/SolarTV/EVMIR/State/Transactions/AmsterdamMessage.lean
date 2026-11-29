@@ -112,21 +112,24 @@ structure Dispatch where
   code : ExecutionCode
   meter : Meter
   reserved : Nat
+  accesses : List BlockAccess.Access
 
 /-- EIP-2780 charges a new recipient reservation and delegation target access
 before forwarding the transaction's remaining execution and reservoir pools. -/
-def dispatch (tx : Envelope) (prepared : Prepared) : Option Dispatch := do
+def dispatch (tx : Envelope) (prepared : Prepared) : Except (List BlockAccess.Access) Dispatch := do
   let world := prepared.world
   let address := tx.destination
+  let accesses : List BlockAccess.Access := [⟨address,none⟩]
   if tx.target.isNone then
     let reserved := if dead world address then Amsterdam.accountStateGas else 0
-    let meter ← prepared.meter.spendState reserved
-    return ⟨warmAddress world address,⟨address,tx.input,false⟩,meter,reserved⟩
+    let some meter := prepared.meter.spendState reserved | .error accesses
+    return ⟨warmAddress world address,⟨address,tx.input,false⟩,meter,reserved,accesses⟩
   let reserved := Amsterdam.callReservation world ⟨.call,address,tx.value,tx.input⟩
-  let meter ← prepared.meter.spendState reserved
+  let some meter := prepared.meter.spendState reserved | .error accesses
   let (code,price,world) := Amsterdam.resolveCode world address
-  let meter ← meter.spendExecution price
-  return ⟨world,code,meter,reserved⟩
+  let some meter := meter.spendExecution price | .error accesses
+  let accesses := if code.delegated then ⟨code.address,none⟩ :: accesses else accesses
+  return ⟨world,code,meter,reserved,accesses⟩
 
 /-- At the transaction boundary an exceptional halt burns any execution gas
 made available by releasing the failed frame's upfront account reservation. -/
@@ -153,7 +156,7 @@ private def runRoot (fuel : Nat) (cfg : Config) (tx : Envelope) (price : Nat) (e
     BitVec.ofNat 256 price,tx.input,false,0⟩
   if tx.target.isNone then
     if collision entry.world address then
-      return ⟨⟨.exception,[],entry.world,0,0⟩,meter⟩
+      return ⟨⟨.exception,[],entry.world,0,0⟩,meter,[]⟩
     let some entered := Amsterdam.enterCreation entry.world tx.signer address tx.value
       | .error "validated transaction cannot fund its constructor"
     let constructor := {env with input := []}
@@ -165,35 +168,36 @@ private def runRoot (fuel : Nat) (cfg : Config) (tx : Envelope) (price : Nat) (e
   if !entry.code.delegated && precompile cfg.fork address then
     -- The pinned Amsterdam registry uses Osaka's precompile activation and tariffs.
     let (stop,data,remaining) ← Precompiles.execute .osaka address tx.input meter.execution
-    return ⟨⟨stop,data,entered,remaining,0⟩,{meter with execution := remaining}⟩
+    return ⟨⟨stop,data,entered,remaining,0⟩,{meter with execution := remaining},[]⟩
   Amsterdam.run cfg fuel entered ⟨env,entry.code.bytes,0,[],[],[],meter.execution⟩ meter
 
 def runMessage (fuel : Nat) (cfg : Config) (tx : Envelope) (price : Nat) (entry : Dispatch) :
-    Except String (Result × FrameMeter) := do
+    Except String (Result × FrameMeter × List BlockAccess.Access) := do
   let outcome ← runRoot fuel cfg tx price entry
   let exit := Amsterdam.exitKind outcome.result.stop
   let root := mergeRoot ⟨entry.meter,entry.world.refund⟩
     ⟨outcome.meter,outcome.result.world.refund - entry.world.refund⟩ entry.reserved exit
   let world := if exit = .success then Amsterdam.finalize outcome.result.world else entry.world
-  return ({outcome.result with world, gas := root.meter.execution},root)
+  return ({outcome.result with world, gas := root.meter.execution},root,entry.accesses ++ outcome.accesses)
 
 def executePrepared (fuel : Nat) (cfg : Config) (tx : Envelope) (prepared : Prepared) :
-    Except String (Result × Settlement.Gas) := do
+    Except String (Result × Settlement.Gas × List BlockAccess.Access) := do
   let resolved := do
-    let (world,meter) ← AmsterdamAuthorization.apply cfg.block.chainId prepared.world
+    let (world,meter,accesses) ← AmsterdamAuthorization.apply cfg.block.chainId prepared.world
       prepared.meter tx.signer tx.destination tx.value tx.authorizations
-    dispatch tx {prepared with world, meter}
-  let (result,root) ← match resolved with
-    | none => pure (⟨.outOfGas,[],prepared.world,0,0⟩,
-        ⟨{prepared.meter with execution := 0},prepared.world.refund⟩)
-    | some entry => runMessage fuel cfg tx prepared.price entry
+    let entry ← (dispatch tx {prepared with world, meter}).mapError (accesses ++ ·)
+    return {entry with accesses := accesses ++ entry.accesses}
+  let (result,root,accesses) ← match resolved with
+    | .error accesses => pure (⟨.outOfGas,[],prepared.world,0,0⟩,
+        ⟨{prepared.meter with execution := 0},prepared.world.refund⟩,accesses)
+    | .ok entry => runMessage fuel cfg tx prepared.price entry
   let gas := Settlement.finish tx.gasLimit (floorGas tx) root.meter root.refund 0 0
   let world := Settlement.fees result.world tx.signer cfg.block.beneficiary gas
     tx.gasLimit (BitVec.ofNat 256 prepared.price) cfg.block.baseFee
-  return ({result with world},gas)
+  return ({result with world},gas,⟨tx.signer,none⟩ :: accesses)
 
-def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (tx : Envelope) :
-    Except String (Option (Result × Settlement.Gas)) := do
+def executeWithAccess (fuel : Nat) (cfg : Config) (accounts : List Account) (tx : Envelope) :
+    Except String (Option (Result × Settlement.Gas × List BlockAccess.Access)) := do
   if cfg.fork ≠ .amsterdam then .error "expected an Amsterdam transaction"
   else if tx.gasLimit ≥ 2^32 then .error "Amsterdam transaction fixture exceeds the gas model bound"
   else
@@ -201,5 +205,9 @@ def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (tx : Envelope
     match prepare cfg world tx with
     | none => return none
     | some prepared => return some (← executePrepared fuel cfg tx prepared)
+
+def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (tx : Envelope) :
+    Except String (Option (Result × Settlement.Gas)) := do
+  return (← executeWithAccess fuel cfg accounts tx).map (fun (result,gas,_) => (result,gas))
 
 end SolarTV.EVM.Transaction.AmsterdamMessage

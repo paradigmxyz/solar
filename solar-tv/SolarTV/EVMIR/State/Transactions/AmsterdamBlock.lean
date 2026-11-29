@@ -31,37 +31,50 @@ structure Result where
   withdrawals : List Withdrawals.Withdrawal
   blobGasUsed : Nat
   requestsHash : Option EvmRules.Word
+  phases : List BlockAccess.Phase
   deriving DecidableEq
 
 private def runFrom (fuel : Nat) (cfg : Config) :
-    List Envelope → List Account → BlockGas → List Receipt → Nat → Except String (Option Result)
-  | [],accounts,used,receipts,blobGas => .ok (some ⟨accounts,used,receipts.reverse,[],blobGas,none⟩)
-  | tx :: rest,accounts,used,receipts,blobGas => do
+    List Envelope → List Account → BlockGas → List Receipt → Nat → Nat →
+      List BlockAccess.Phase → Except String (Option Result)
+  | [],accounts,used,receipts,blobGas,_,phases =>
+    .ok (some ⟨accounts,used,receipts.reverse,[],blobGas,none,phases.reverse⟩)
+  | tx :: rest,accounts,used,receipts,blobGas,index,phases => do
     let blobGas := blobGas + tx.blobGas
     if ¬ used.CanInclude cfg.block.gasLimit.toNat tx.gasLimit || blobGas > 21 * 2^17 then
       return none
-    let some (outcome,gas) ← AmsterdamMessage.execute fuel cfg accounts tx | return none
+    let some (outcome,gas,accesses) ← AmsterdamMessage.executeWithAccess fuel cfg accounts tx | return none
     let used := used.record gas
     let receipt := ⟨outcome.stop,outcome.data,outcome.world.logs,gas,used.receipts,
       tx.createdAddress outcome.stop,tx.kind.tag⟩
-    runFrom fuel cfg rest outcome.world.accounts used (receipt :: receipts) blobGas
+    let phase : BlockAccess.Phase := ⟨index,accounts,outcome.world.accounts,accesses⟩
+    runFrom fuel cfg rest outcome.world.accounts used (receipt :: receipts) blobGas (index+1)
+      (phase :: phases)
 
 def execute (fuel : Nat) (cfg : Config) (accounts : List Account) (transactions : List Envelope)
     (withdrawals : List Withdrawals.Withdrawal := [])
-    (systemInputs : Option (EvmRules.Word × EvmRules.Word) := none) :
+    (systemInputs : Option (EvmRules.Word × EvmRules.Word) := none)
+    (sha : List Byte → List Byte := Precompiles.SHA256.hash) :
     Except String (Option Result) := do
   if cfg.fork ≠ .amsterdam then .error "expected an Amsterdam block"
   else if !Withdrawals.wellFormed withdrawals then return none
   else
-    let accounts ← match systemInputs with
-      | none => pure accounts
+    let (before,accesses) ← match systemInputs with
+      | none => pure (accounts,[])
       | some (beacon,parent) => AmsterdamSystem.beforeTransactions cfg 4096 accounts beacon parent
-    let some result ← runFrom fuel cfg transactions accounts {} [] 0 | return none
-    let accounts ← Withdrawals.apply result.accounts withdrawals
-    if systemInputs.isNone then return some {result with accounts, withdrawals}
-    let logs := result.receipts.flatMap (·.logs)
-    let some (accounts,digest) ← AmsterdamSystem.afterWithdrawals cfg 4096 accounts logs | return none
-    return some {result with accounts, withdrawals, requestsHash := some digest}
+    let pre : List BlockAccess.Phase := if systemInputs.isSome then [⟨0,accounts,before,accesses⟩] else []
+    let some result ← runFrom fuel cfg transactions before {} [] 0 1 pre | return none
+    let withdrawn ← Withdrawals.apply result.accounts withdrawals
+    let some (accounts,requests,post) ← if systemInputs.isSome then
+        AmsterdamSystem.afterWithdrawals cfg 4096 withdrawn (result.receipts.flatMap (·.logs)) sha
+      else pure (some (withdrawn,0,[]))
+      | return none
+    let digest := if systemInputs.isSome then some requests else none
+    let accesses := withdrawals.map (fun w => ⟨w.address,none⟩) ++ post
+    let phase : BlockAccess.Phase := ⟨transactions.length+1,result.accounts,accounts,accesses⟩
+    return some {result with
+      accounts, withdrawals, requestsHash := digest
+      phases := result.phases ++ [phase]}
 
 def verifyHeader (result : Result) (expectedGasUsed : Nat) : Bool :=
   result.gas.header == expectedGasUsed
@@ -138,9 +151,11 @@ environment. The history outside the checked parent is the fixture's history. -/
 def executeFromHeader (fuel : Nat) (cfg : Config) (parent child : AmsterdamHeader.Header)
     (accounts : List Account) (transactions : List Envelope)
     (withdrawals : List Withdrawals.Withdrawal) (hash : TrieRoots.Digest := Keccak.hash)
-    (systemCalls : Bool := false) :
+    (systemCalls : Bool := false) (sha : List Byte → List Byte := Precompiles.SHA256.hash) :
     Except String (Option Result) := do
   if !(← AmsterdamHeader.check 256 parent child hash) then return none
+  if !(cfg.block.hashes.all fun (number,_) =>
+      number.toNat < parent.number && child.number - number.toNat ≤ 256) then return none
   if (← TrieRoots.stateRoot accounts hash) != parent.stateRoot then return none
   let some blobFee := AmsterdamHeader.blobBaseFee 256 child.excessBlobGas
     | .error "blob fee calculation exceeded its work bound"
@@ -156,6 +171,6 @@ def executeFromHeader (fuel : Nat) (cfg : Config) (parent child : AmsterdamHeade
     slot := BitVec.ofNat 64 ((child.amsterdam.map Prod.snd).getD 0)
     hashes := (BitVec.ofNat 256 parent.number,child.parentHash) :: cfg.block.hashes }
   let inputs := if systemCalls then some (child.parentBeaconRoot,child.parentHash) else none
-  execute fuel {cfg with block} accounts transactions withdrawals inputs
+  execute fuel {cfg with block} accounts transactions withdrawals inputs sha
 
 end SolarTV.EVM.Transaction.AmsterdamBlock

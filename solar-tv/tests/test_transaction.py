@@ -511,7 +511,8 @@ class TransactionTests(unittest.TestCase):
         child["mixHash"] = "0x" + "00" * 30 + "1234"
         reads = [bytes([op]) for op in (0x43, 0x42, 0x41, 0x44, 0x45, 0x48, 0x4A, 0x4B)]
         reads += [
-            push(int(parent["number"], 16) - distance) + b"\x40" for distance in (0, 1)
+            push(int(parent["number"], 16) - distance) + b"\x40"
+            for distance in (0, 1, 2)
         ]
         code = (
             b"".join(
@@ -528,6 +529,7 @@ class TransactionTests(unittest.TestCase):
         child["parentHash"] = self.check({"kind": "amsterdam_header", **headers})[
             "parent_hash"
         ]
+        headers["recent_hashes"] = {"17": f"0x{0xCAFE:064x}"}
         for key in ("block_gas_limit", "header_gas_used", "base_fee", "beneficiary"):
             request.pop(key)
         request["headers"] = headers
@@ -547,6 +549,7 @@ class TransactionTests(unittest.TestCase):
                 1,
                 25,
                 int(child["parentHash"], 16),
+                0xCAFE,
                 0,
             ],
         )
@@ -559,6 +562,9 @@ class TransactionTests(unittest.TestCase):
         )
         self.assertTrue(self.check(request)["header_matches"])
         request["accounts"][0]["balance"] = "0x1"
+        self.assertEqual(self.check(request), {"admitted": False})
+        request["accounts"][0]["balance"] = "0x0"
+        headers["recent_hashes"]["18"] = child["parentHash"]
         self.assertEqual(self.check(request), {"admitted": False})
 
     def test_amsterdam_block_checks_both_inclusion_limits(self):
@@ -640,6 +646,49 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(int.from_bytes(payload[:32], "big"), 160)
         message["input"] = "0x" + (bytes(32) + payload[32:]).hex()
         self.assertEqual(self.check(request, timeout=100), {"admitted": False})
+
+    def test_amsterdam_full_block_commits_accesses_through_frame_rollback(self):
+        request = json.loads(
+            (EXAMPLES / "amsterdam-access-list-block.json").read_text()
+        )
+        header = request["headers"]["header"]
+        report = self.check(request, timeout=360)
+        self.assertTrue(report["admitted"])
+        self.assertTrue(report["header_matches"])
+        self.assertEqual(report["transactions_root"], header["transactionsRoot"])
+        self.assertEqual(report["requests_hash"], header["requestsHash"])
+        self.assertEqual(
+            report["block_access_list_hash"], header["blockAccessListHash"]
+        )
+        self.assertEqual(report["block_access_list_items"], 17)
+        access = {row["address"]: row for row in report["block_access_list"]}
+        restored = access[f"0x{0x10009:040x}"]
+        self.assertEqual(restored["storageReads"], ["0x0", "0x1"])
+        self.assertEqual(restored["storageChanges"], [])
+        self.assertIn(f"0x{0x1000A:040x}", access)
+        self.assertNotIn(f"0x{0x1000B:040x}", access)
+
+        header["blockAccessListHash"] = (
+            f"0x{int(header['blockAccessListHash'], 16) ^ 1:064x}"
+        )
+        mutated = self.check(request, timeout=360)
+        self.assertTrue(mutated["admitted"])
+        self.assertFalse(mutated["header_matches"])
+
+    def test_amsterdam_block_access_list_has_a_separate_capacity_bound(self):
+        request = json.loads((EXAMPLES / "amsterdam-system-block.json").read_text())
+        request["transactions"] = []
+        request["withdrawals"] = []
+        headers = request["headers"]
+        parent, child = headers["parent"], headers["header"]
+        parent.update(gasLimit=hex(5000), gasUsed="0x0")
+        child.update(gasLimit=hex(5000), gasUsed="0x0", baseFeePerGas=hex(88))
+        child["parentHash"] = self.check({"kind": "amsterdam_header", **headers})[
+            "parent_hash"
+        ]
+        self.assertTrue(self.check(request, timeout=120)["admitted"])
+        request["check_access_list"] = True
+        self.assertEqual(self.check(request, timeout=120), {"admitted": False})
 
     def test_amsterdam_creation_reserves_and_deposits_at_exact_budget(self):
         request = json.loads((EXAMPLES / "amsterdam-dynamic-fee.json").read_text())
