@@ -89,6 +89,12 @@
 == statement Midnight.multicall /address\(this\).delegatecall\(calls\[i\]\)/
 @custom:ghost ecDelegate = ecDelegate + 1
 
+== statement Midnight.touchMarket /for \(uint256 i = 0; i < market.collateralParams.length; i\+\+\) \{/
+# The loop calls nothing; without these its havoc reaches the frame ghosts.
+@custom:invariant ecCalls == old(ecCalls)
+@custom:invariant ecStatic == old(ecStatic)
+@custom:invariant ecDelegate == old(ecDelegate)
+
 # ---------------------------------------------------------------- completeness (ecG)
 == statement Midnight.withdraw /SafeTransferLib.safeTransfer\(market.loanToken, receiver, units\);/
 @custom:assert ecG == old(ecG)
@@ -193,6 +199,11 @@
 @custom:ensures ecCalls[market.loanToken] == old(ecCalls[market.loanToken]) + 1
 @custom:ensures EC_SAME_CALLS_BUT(market.loanToken)
 @custom:ensures EC_NO_STATIC
+
+== function Midnight.isHealthy
+# isHealthyCalls
+@custom:ensures EC_NO_CALLS
+@custom:ensures forall address ecA :: ecStatic[ecA] != old(ecStatic[ecA]) ==> EC_IS_ORACLE(market, ecA)
 
 == function Midnight.multicall
 # multicallCalls
