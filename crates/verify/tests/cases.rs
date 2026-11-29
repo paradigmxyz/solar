@@ -1038,6 +1038,11 @@ fn struct_len() {
 }
 
 #[test]
+fn houdini_quantified() {
+    check("tests/cases/houdini_quantified.sol")
+}
+
+#[test]
 fn spec_import() {
     check("tests/cases/spec_import.sol")
 }

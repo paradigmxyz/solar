@@ -14,6 +14,10 @@ contract MidnightLiq is Midnight {}
 /// collateral bitmap has no debt, unless it is under the liquidation lock (a seller during take's
 /// callbacks). In liquidate, seizing a last collateral repays at least the debt left after the bad
 /// debt is realized: MonotoneD and InverseUpDown of mulDivUp/mulDivDown (Certora's preserved block).
-/// @custom:invariant forall bytes32 i, address u :: liquidationLocked(i, u) || (position[i][u].collateralBitmap == 0 ==> position[i][u].debt == 0)
+/// The position is (liqFrameId, liqFrameUser): ghosts that nothing writes, arbitrary on entry and
+/// after every external call (where all state is havocked), so proving the invariant for them proves
+/// it for every position; the quantified form (forall over keccak-addressed transient locks) is
+/// unknown at 70 s even in multicall.
+/// @custom:invariant liquidationLocked(liqFrameId, liqFrameUser) || (position[liqFrameId][liqFrameUser].collateralBitmap == 0 ==> position[liqFrameId][liqFrameUser].debt == 0)
 /// @custom:broadcast-use LiqLemmas.LiqMulDiv MulDivLemmas.axiomMathMulDivUpMonotoneA MulDivLemmas.axiomMathMulDivUpMonotoneD MulDivLemmas.axiomMathMulDivInverseUpDown
 contract MidnightNoDebt is Midnight {}
