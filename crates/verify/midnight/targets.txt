@@ -11,3 +11,6 @@ src/periphery/ecrecover-authorizer/EcrecoverAuthorizer.sol
 harness/AuthHarness.sol
 # calls
 harness/OfferTree.sol
+# bitmap
+harness/BitmapHarness.sol
+harness/CollateralBitmapHarness.sol
