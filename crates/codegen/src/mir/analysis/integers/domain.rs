@@ -42,10 +42,18 @@ impl IntFacts {
 
     /// The values in `[lo, hi]`, clamped to `bits`.
     pub(crate) fn range(bits: u32, lo: U256, hi: U256) -> Self {
-        if lo == hi && hi <= integer_mask(bits) {
+        // What `reduce` derives from an interval alone: the bits above the highest bit where
+        // the bounds differ are the same in every value.
+        let mask = integer_mask(bits);
+        let hi = hi.min(mask);
+        if lo > hi || (lo.is_zero() && hi == mask) {
+            return Self::top(bits);
+        }
+        if lo == hi {
             return Self::constant(bits, lo);
         }
-        Self { lo, hi, ..Self::top(bits) }.reduce()
+        let prefix = !(U256::MAX >> (lo ^ hi).leading_zeros()) & mask;
+        Self { zeros: !mask | (!lo & prefix), ones: lo & prefix, lo, hi, bits: bits as u16 }
     }
 
     /// The values whose bits match `zeros` and `ones`.
