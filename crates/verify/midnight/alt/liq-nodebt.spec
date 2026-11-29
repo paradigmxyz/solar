@@ -1,5 +1,4 @@
 #include specs/Math.spec
-#include specs/LiquidationProfitability.spec
 #include specs/NoDebtWithoutCollateral.spec
 #targets harness/Liq.sol
 # NoDebtWithoutCollateral's strong invariant alone (MidnightNoDebt, run with --only MidnightNoDebt):
@@ -20,17 +19,8 @@
 @custom:ghost uint128 ndBm2
 @custom:ghost bool ndInv2
 
-# setBit and clearBit opaque with their exact contracts (as alt/liq-bits.inc), so LiqSpec's If-lemmas
-# name the stored bitmap; liquidate's loop reveals its clearBit (the NoDebtWithoutCollateral loop
-# invariant computes clearBit(2^k, k)).
-== function UtilsLib.clearBit
-@custom:opaque
-@custom:ensures result == clearBit(bitmap, bit)
-== statement UtilsLib.clearBit /return uint128\(bitmap & ~\(1 << bit\)\);/
-@custom:reveal clearBit(bitmap, bit)
-== statement Midnight.liquidate /_collateralBitmap = _collateralBitmap\.clearBit\(i\);/
-@custom:reveal UtilsLib.clearBit(_collateralBitmap, i)
-
+# setBit opaque with its exact contract (as alt/liq-bits.inc), so LiqSpec.setBitKeepsIf names the
+# stored bitmap (clearBit stays concrete: the liquidate loop invariant computes clearBit(2^k, k)).
 == function UtilsLib.setBit
 @custom:opaque
 @custom:ensures result == setBit(bitmap, bit)

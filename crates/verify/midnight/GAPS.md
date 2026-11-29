@@ -270,7 +270,12 @@ settle, each costing the timeout plus up to two split timeouts.
   after touchMarket: frame asserts against old() are unknown at 70 s. The liq specs compare with ghost
   snapshots taken right after touchMarket instead. The initcode only returns its data; modelling a
   create2 whose initcode is a known prefix followed by data as quiet would restore old().
-- **Invariants that read the liquidation lock are slow.** MidnightNoDebt's invariant
+- Round 3: old() is comparable across touchMarket now (quiet create2): take's NoDebt step asserts
+  `position[ndId][ndUser].debt <= old(position[ndId][ndUser].debt)` and the lock against its old()
+  prove. The ghost-snapshot frame form in Liquidate.spec is no longer needed for that reason.
+- **Invariants that read the liquidation lock are slow.** (Round 3: on 7a2a3254 the frame-trivial
+  checks prove in seconds, e.g. claimContinuousFee 4 s, and multicall in 7 s with the invariant as its
+  loop invariant; take and liquidate stay open, see PORT.) MidnightNoDebt's invariant
   `liquidationLocked(i, u) || (bitmap == 0 ==> debt == 0)` (lock = tload at keccak256(abi.encode(id,
   user, slot))) is unknown at 60 s before the external call in functions that never touch positions
   or locks (multicall, claimContinuousFee, withdraw), both quantified and over ghost indices, while
