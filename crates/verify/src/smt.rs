@@ -217,6 +217,20 @@ impl Smt {
         r
     }
 
+    /// `check_quick` without model-based quantifier instantiation: z3 answers unknown as soon as
+    /// E-matching saturates instead of searching for a model until `ms` runs out. For side
+    /// queries whose unknown and sat lead to the same choice (an inference candidate is dropped
+    /// either way): under quantified invariants a false candidate otherwise costs the whole budget.
+    pub(crate) fn check_side(&mut self, guard: &str, goal: &str, ms: u64) -> Res {
+        if std::env::var("SOLAR_VERIFY_SIDE_MBQI").as_deref() == Ok("on") {
+            return self.check_quick(guard, goal, ms);
+        }
+        self.raw("(set-option :smt.mbqi false)\n");
+        let r = self.check_quick(guard, goal, ms);
+        self.raw("(set-option :smt.mbqi true)\n");
+        r
+    }
+
     /// The length of the persistent transcript, to slice it later with `transcript_from`.
     pub(crate) fn transcript_len(&self) -> usize {
         self.transcript.len()
@@ -273,6 +287,11 @@ impl Smt {
         if let Some(r) = &mut self.record {
             r.query(guard, goal, role, Answer::Settled(why), None);
         }
+    }
+
+    /// Whether the queries are recorded for `--emit-lean`, which wants one query per obligation.
+    pub(crate) fn recording(&self) -> bool {
+        self.record.is_some()
     }
 
     /// The index the next recorded query will have, for naming a case split's parent.

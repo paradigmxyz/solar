@@ -175,18 +175,32 @@
 
 # ---------------------------------------------------------------- mulDiv lemmas
 # The credit, pending-fee and loss-factor invariants (Midnight.spec) rest on mulDiv lemmas proved
-# in harness/MulDivLemmas.sol, in scope only where a statement names them (a contract-wide
-# broadcast slows every query). They resolve when the program includes MulDivLemmas.sol: verify
-# these functions through harness/AuthHarness.sol.
+# in harness/MulDivLemmas.sol, each applied once with @custom:use where the fact is needed (a
+# broadcast over a contract-level function instantiates at every mulDiv term and blows up).
+# Midnight spec-imports MulDivLemmas.sol, so they resolve in every run that loads src/Midnight.sol;
+# harness/MulDivLemmas.sol is verified on its own (targets.txt).
 
-== statement Midnight._updatePosition /Position storage _position = position\[id\]\[user\];/
-@custom:broadcast-use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound MulDivLemmas.axiomMathMulDivDownZeroA
+== contract Midnight
+@custom:spec-import ../harness/MulDivLemmas.sol
 
-== statement Midnight.take /uint128 buyerPendingFeeIncrease =/
-@custom:broadcast-use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound
+# Slashing never raises credit (needs lastLossFactor <= lossFactor), and the slashed pending fee
+# stays below the slashed credit (needs pendingFee <= credit).
+== statement Midnight.updatePositionView /uint128 _pendingFee = _position.pendingFee;/
+@custom:use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorBGuarded(_credit, type(uint128).max - marketState[id].lossFactor, type(uint128).max - _lastLossFactor)
 
-== statement Midnight.withdraw /pendingFeeDecrease = UtilsLib\.toUint128/
-@custom:broadcast-use MulDivLemmas.axiomMathMulDivUpResidualBound
+== statement Midnight.updatePositionView /uint256 accrualEnd = /
+@custom:use MulDivLemmas.axiomMathMulDivUpResidualBoundGuarded(_pendingFee, _credit - postSlashCredit, _credit)
 
-== statement Midnight.liquidate /_marketState\.lossFactor = UtilsLib\.toUint128\(/
-@custom:broadcast-use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB
+# take: the buyer's pending fee grows by at most its credit increase (continuousFee * ttm <= WAD),
+# and the seller's pending fee decrease keeps it below its decreased credit.
+== statement Midnight.take /uint128 sellerPendingFeeDecrease = sellerPos\.credit > 0/
+@custom:use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB(buyerCreditIncrease, marketState[id].continuousFee * timeToMaturity, WAD)
+@custom:use MulDivLemmas.axiomMathMulDivUpResidualBoundGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
+
+# withdraw: after the credit write, against the values before it.
+== statement Midnight.withdraw /_marketState\.withdrawable -= UtilsLib\.toUint128\(units\);/
+@custom:use MulDivLemmas.axiomMathMulDivUpResidualBoundGuarded(position[id][onBehalf].pendingFee + pendingFeeDecrease, units, position[id][onBehalf].credit + units)
+
+# liquidate: the loss factor only grows.
+== statement Midnight.liquidate /_marketState\.totalUnits -= UtilsLib\.toUint128\(badDebt\);/
+@custom:use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB(type(uint128).max - _lossFactor, _totalUnits - badDebt, _totalUnits)

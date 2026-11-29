@@ -922,6 +922,43 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         true
     }
+    /// The contract invariants owed at one point, checked together: their conjunction in one
+    /// query (z3 alone, bounded), and one query per invariant only where that does not prove
+    /// it, so a passing check point costs one query rather than one per invariant.
+    fn check_invs(&mut self, items: Vec<(String, &'p Spec<'a>)>, kind: &str, span: Span) {
+        let open: Vec<&(String, &'p Spec<'a>)> =
+            items.iter().filter(|(t, _)| !self.inv_entry.contains(t) && t != "true").collect();
+        if self.trial == 0 && self.guard != "false" && open.len() >= 2 && !self.smt.recording() {
+            let all = format!(
+                "(and {})",
+                open.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ")
+            );
+            let guard = self.guard.clone();
+            let ms = (self.smt.timeout_ms() / 2).min(10_000);
+            self.smt.role = Some(Role::Side);
+            if matches!(self.smt.check_quick(&guard, &all, ms), Res::Unsat) {
+                for (t, inv) in &items {
+                    self.checks += 1;
+                    let role = Role::Obligation {
+                        kind: kind.into(),
+                        span,
+                        spec: Some((inv.text.clone(), inv.span)),
+                    };
+                    self.smt.settled(
+                        &guard,
+                        t,
+                        role,
+                        "proved with the other invariants in one query",
+                    );
+                }
+                return;
+            }
+        }
+        for (t, inv) in items {
+            self.check_inv(&t, kind, span, inv);
+        }
+    }
+
     fn check_inv(&mut self, t: &str, kind: &str, span: Span, inv: &'p Spec<'a>) {
         if self.inv_entry.contains(t) {
             self.checks += 1;
@@ -2069,15 +2106,16 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.check(&v.t, "postcondition not satisfied", en.span, Some(en));
         }
         if f.is_entry() {
+            let kind = if ctor {
+                "contract invariant not established by constructor"
+            } else {
+                "contract invariant not preserved"
+            };
+            let mut items = vec![];
             for inv in &c.invariants {
-                let v = self.eval_spec(inv.expr)?;
-                let kind = if ctor {
-                    "contract invariant not established by constructor"
-                } else {
-                    "contract invariant not preserved"
-                };
-                self.check_inv(&v.t, kind, f.item.header.span, inv);
+                items.push((self.eval_spec(inv.expr)?.t, inv));
             }
+            self.check_invs(items, kind, f.item.header.span);
             // Transient storage is cleared when the transaction ends, and the next one starts
             // from that state: invariants over it must also hold with it cleared.
             let trans: Vec<(String, Ty)> = c
@@ -5798,10 +5836,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             for p in &c.lock_stable {
                 stable_pre.push(self.eval_spec(p.expr)?.t);
             }
+            let mut items = vec![];
             for inv in &c.invariants {
-                let v = self.eval_spec(inv.expr)?;
-                self.check_inv(&v.t, "contract invariant must hold before an external call (entry points without the reentrancy lock can still run)", span, inv);
+                items.push((self.eval_spec(inv.expr)?.t, inv));
             }
+            self.check_invs(items, "contract invariant must hold before an external call (entry points without the reentrancy lock can still run)", span);
         }
         if locked {
             // Under a reentrancy lock the callee cannot run our code, but it can still force ETH
@@ -5852,15 +5891,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         if !self.spec && !is_static && !locked {
             let c = self.c;
+            let mut items = vec![];
             for inv in &c.invariants {
-                let v = self.eval_spec(inv.expr)?;
-                self.check_inv(
-                    &v.t,
-                    "contract invariant must hold before an external call (reentrancy)",
-                    span,
-                    inv,
-                );
+                items.push((self.eval_spec(inv.expr)?.t, inv));
             }
+            self.check_invs(
+                items,
+                "contract invariant must hold before an external call (reentrancy)",
+                span,
+            );
             // reentrant calls run in this transaction, at this block.timestamp: __time is
             // unchanged; they run in frames of their own, so this frame's ghosts are unchanged too
             for sv in c.state.iter().filter(|s| {
@@ -6053,6 +6092,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     ) -> R<Vec<Val>> {
         // A recursive call of a function with a termination measure, made from its own body:
         // the measure is >= 0 here and smaller at the call's arguments.
+        let mut measured = false;
         if !self.spec
             && let Some(dec) = &f.decreases
             && f.spec_body.is_none()
@@ -6063,6 +6103,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 None => self.cur_fn.as_ref() == Some(&key),
             };
             if inside {
+                measured = true;
                 let d0 = self.eval_spec(dec.expr)?.t;
                 let mut saved = vec![];
                 for ((n, ty), a) in f.params.iter().zip(&args) {
@@ -6222,7 +6263,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // its succeeds-if: without one, the call may revert. A callee that can call back
                 // into the function being proved would make that proof rest on itself (and the
                 // recursion need not end), so such a call may revert too.
-                if f.succeeds.is_empty() || self.reaches_current(f) {
+                // A recursive call whose measure is proved to decrease (`measured`) may take
+                // the callee's succeeds-if: by induction on the measure, it holds there.
+                if f.succeeds.is_empty() || (self.reaches_current(f) && !measured) {
                     self.reverts_if("true");
                 } else {
                     let mut ps = vec![];
@@ -6590,6 +6633,24 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut callees: Vec<&'p Func<'a>> = vec![];
         let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
         let owner = self.prog.contract(&f.contract);
+        let mut locals: FxHashSet<String> = FxHashSet::default();
+        for s in body.stmts.iter() {
+            walk::all_stmts(s, &mut |s| match &s.kind {
+                StmtKind::DeclSingle(v) => {
+                    if let Some(n) = v.name {
+                        locals.insert(n.as_str().to_string());
+                    }
+                }
+                StmtKind::DeclMulti(vs, _) => {
+                    for v in vs.iter().filter_map(|v| v.as_ref().unspan()) {
+                        if let Some(n) = v.name {
+                            locals.insert(n.as_str().to_string());
+                        }
+                    }
+                }
+                _ => {}
+            });
+        }
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 match &s.kind {
@@ -6619,7 +6680,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                                         .chain(free)
                                         .filter(|g| g.name == i.as_str() && g.params.len() == n)
                                         .collect();
-                                    if named.is_empty() && !self.names_no_pointer(i.as_str()) {
+                                    // with no function of that name, a call through a variable
+                                    // (a function pointer) is not deterministic; an error,
+                                    // event or conversion is
+                                    let n = i.as_str();
+                                    let variable = f.params.iter().any(|(p, _)| p == n)
+                                        || owner
+                                            .is_some_and(|c| c.state.iter().any(|s| s.name == n))
+                                        || locals.contains(n);
+                                    if named.is_empty() && !self.names_no_pointer(n) && variable {
                                         ok = false;
                                     }
                                     callees.extend(named);

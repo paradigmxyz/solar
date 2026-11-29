@@ -354,8 +354,22 @@ library TickToPriceRules {
     /// TickLib.tickToPrice, with its value in terms of wOf.
     /// @custom:ensures tick <= 6744 && result == priceOfW(wOf(argOf(tick)))
     /// @custom:ensures result == priceAt(tick)
+    /// @custom:ensures result == TickLib.tickToPrice(tick)
     /// @custom:ensures wOf(argOf(tick)) <= 2 ** 206
     function tickToPriceOf(uint256 tick) internal pure returns (uint256) {
+        uint256 p = TickLib.tickToPrice(tick);
+        /// @custom:use argOfValue(tick)
+        /// @custom:use wLink(argOf(tick))
+        /// @custom:use wBound(argOf(tick))
+        return p;
+    }
+
+    /// tickToPriceOf for lemmas: ghost code must return wherever its requires hold.
+    /// @custom:requires tick <= 6744
+    /// @custom:succeeds-if tick <= 6744
+    /// @custom:ensures result == priceOfW(wOf(argOf(tick))) && result == TickLib.tickToPrice(tick)
+    /// @custom:ensures wOf(argOf(tick)) <= 2 ** 206
+    function tickToPriceIn(uint256 tick) internal pure returns (uint256) {
         uint256 p = TickLib.tickToPrice(tick);
         /// @custom:use argOfValue(tick)
         /// @custom:use wLink(argOf(tick))
@@ -428,7 +442,31 @@ library TickToPriceRules {
     function ceilMul(uint256 low, uint256 s) internal pure {}
 
     /// Two multiples of s are equal or at least s apart.
-    /// @custom:requires s > 0 && a % s == 0 && b % s == 0 && b < a
-    /// @custom:ensures b <= a - s
+    /// @custom:requires s > 0 && a % s == 0 && b % s == 0
+    /// @custom:ensures b < a ==> b <= a - s
     function multGap(uint256 a, uint256 b, uint256 s) internal pure {}
+
+    /// tickToPrice is non-decreasing, as a lemma over its spec application (which a returning
+    /// call equals: pure-call linking).
+    /// @custom:broadcast
+    /// @custom:trigger TickLib.tickToPrice(t1), TickLib.tickToPrice(t2)
+    /// @custom:requires t1 <= t2 && t2 <= 6744
+    /// @custom:ensures TickLib.tickToPrice(t1) <= TickLib.tickToPrice(t2)
+    function tickToPriceMonoB(uint256 t1, uint256 t2) internal pure {
+        uint256 p1 = tickToPriceIn(t1);
+        uint256 p2 = tickToPriceIn(t2);
+        /// @custom:use argOfValue(t1)
+        /// @custom:use argOfValue(t2)
+        /// @custom:use wMono(argOf(t2), argOf(t1))
+        /// @custom:use priceOfWAntitone(wOf(argOf(t1)), wOf(argOf(t2)))
+        /// @custom:assert p1 <= p2
+        p1;
+    }
+
+    /// tickToPrice(MAX_TICK) == 1e18, over its spec application.
+    /// @custom:ensures TickLib.tickToPrice(6744) == 10 ** 18
+    function tickToPriceAtMax() internal pure {
+        uint256 p = TickLib.tickToPrice(6744);
+        p;
+    }
 }

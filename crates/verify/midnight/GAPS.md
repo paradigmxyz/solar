@@ -27,7 +27,25 @@ Closed (each with a test under crates/verify/tests/cases):
 - spec `<<` by a symbolic amount is exact (shl_spec.sol).
 - create2 of abi.encodePacked(SSTORE2_PREFIX, data) is no external call (create_quiet.sol).
 
-Open: see the end of this section.
+Also closed since: struct dynamic-array lengths (struct_len.sol), pure-call linking
+(pure_link.sol), keccak256 of constant strings (hash_const.sol), apply_specs features
+(tests/apply_specs), frame ghosts (frame_ghost.sol), library specs naming host state
+(host_state_spec.sol), new arrays own their memory (memalias_new.sol), view calls from inlined
+libraries (view_from_lib.sol), recursive opaque reveal needs a proved measure (SOUNDNESS,
+opaque_recursion.sol), function-level decreases (fn_decreases.sol), abs intervals in the bv
+lowering, Houdini/vacuity bounds. Midnight.withdraw with every area's specs (SOLAR_VERIFY_PROFILE):
+solver time 75 s -> 37 s, now dominated by Houdini side queries that z3 cannot settle under
+quantified invariants (0.5 s each).
+
+Open:
+
+- Popcount relations do not close by bit-blasting the whole SWAR (z3 300 s on the lowered
+  query); they close through the stage lemmas in harness/BitmapHarness.sol (PopLemmas).
+- A spec-level UF of a pure function with a contract does not carry its ensures (sound only with
+  a succeeds-if covering the requires); ghost code calling W.price sees only the UF.
+- call-stable two-state relations across external calls (liq), and a bitmap-sum spec function
+  with fixed-array parameters (liq blocker 2) are not implemented.
+- The unchecked negation wrap takes its interval from the type, not path facts (math).
 ## calls
 
 - **CLOSED (frame ghosts, 8dd35436): ExternalCalls counts per frame.** **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
@@ -124,6 +142,15 @@ Open: see the end of this section.
   Repro: `library LV { function g(address a, bytes32 id, uint256 x) internal view returns (uint256) { return IV(a).f(id, x) + 1; } }`,
   `contract C { function t(address a, bytes32 id, uint256 x) internal view { uint256 u = LV.g(a, id, x); uint256 v = IV(a).f(id, x); /// @custom:assert u == v + 1 } }` fails.
   Blocks TakeAmountsLibInvertibility (TakeAmountsLib reads midnight.settlementFee this way).
+- **old() across market creation.** touchMarket's IdLib.storeInCode runs create2 with non-constant
+  initcode (the SSTORE2 prefix plus abi.encode(market)), which the verifier treats as an outside call
+  that may change any state, so in liquidate the entry state (old) is not comparable with the state
+  after touchMarket: frame asserts against old() are unknown at 70 s. The liq specs compare with ghost
+  snapshots taken right after touchMarket instead. The initcode only returns its data; modelling a
+  create2 whose initcode is a known prefix followed by data as quiet would restore old().
+- **Quantified frames over storage time out.** `forall bytes32 i, address u :: position[i][u].credit ==
+  old(position[i][u].credit)` in liquidate: unknown at 70 s plus five 25 s splits each; the same
+  claim over ghosts nothing writes (arbitrary, hence universal) proves in seconds.
 
 ## auth (roles, authorization, market invariants; branch verify-midnight-auth)
 
@@ -188,3 +215,21 @@ Open: see the end of this section.
   TickLib.tickToPrice (with its contract, reaching the recursive wExp) is not linked to its spec
   application, and ghost code (a lemma) may not call the recursive wExp; a function-level
   termination measure would unblock both.
+
+- Perf (binary of 01:59, box at load ~8): AuthHarness.updatePosition does not finish in 30 min on
+  the merged tree at --timeout 30000 (~270 obligations) or in 15 min on the auth specs alone at
+  --timeout 10000. On the auth specs alone with the lemma uses removed, at --timeout 5000, it ends in
+  726 s with 48 of 147 obligations unknown. Trivial asserts are among them (roleTs[id] == 0 at
+  touchMarket's creation point), so the time is per-query cost under ~45 quantified invariants, not
+  the lemmas. The 23:48 binary did the same run in 133 s on a lighter box. Suggested to the
+  verifier owner: check all invariants of one exit or call point in one query, and split only
+  when it is not unsat.
+- The mulDiv facts are now one @custom:use each (MulDivLemmas' guarded ResidualBound and
+  ArgumentLesserThanDenominatorB, proved), not broadcasts. Broadcasts over contract-level
+  functions instantiate at every mulDiv term.
+
+- Closed by 3cd0b21c: tickToPrice's calls link to its spec application (its custom-error require
+  made it look like a pointer call), and wExp's function-level decreases lets ghost code call it
+  and prove succeeds-if through the recursion. PriceToTick's 4 rules now prove. Remaining quirk: a
+  @custom:use of a no-argument lemma that calls tickToPrice (tickToPriceAtMax) after an inlined
+  priceToTick was refused as cyclic; the rules call tickToPrice(6744) instead.

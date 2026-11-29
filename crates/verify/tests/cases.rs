@@ -1038,6 +1038,16 @@ fn struct_len() {
 }
 
 #[test]
+fn houdini_quantified() {
+    check("tests/cases/houdini_quantified.sol")
+}
+
+#[test]
+fn spec_import() {
+    check("tests/cases/spec_import.sol")
+}
+
+#[test]
 fn pure_link() {
     check("tests/cases/pure_link.sol")
 }
@@ -1075,4 +1085,9 @@ fn view_from_lib() {
 #[test]
 fn fn_decreases() {
     check("tests/cases/fn_decreases.sol")
+}
+
+#[test]
+fn pure_link_error() {
+    check("tests/cases/pure_link_error.sol")
 }
