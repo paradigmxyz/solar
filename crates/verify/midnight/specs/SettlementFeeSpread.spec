@@ -4,14 +4,14 @@
 @define ACCT_WAD 1000000000000000000
 
 # The asset amounts' definitions (mulDivDown/mulDivUp of units at the buyer and seller prices, guarded
-# forms of MulDivLemmas' definitions, proved) and units * buyerPrice = units * sellerPrice + units *
-# fee (proved): with them the bounds are linear in the two products.
+# forms of MulDivLemmas' definitions) and the spread lemma (buyerPrice = sellerPrice + fee: the two
+# amounts differ by floor to ceil of units * fee / WAD), all proved in AcctLemmas.
 == statement Midnight.take /uint256 newConsumed;/
 @custom:use AcctLemmas.mulDivDownDefGuarded(units, buyerPrice, ACCT_WAD)
 @custom:use AcctLemmas.mulDivUpDefGuarded(units, buyerPrice, ACCT_WAD)
 @custom:use AcctLemmas.mulDivDownDefGuarded(units, sellerPrice, ACCT_WAD)
 @custom:use AcctLemmas.mulDivUpDefGuarded(units, sellerPrice, ACCT_WAD)
-@custom:use AcctLemmas.mulAddDistrib(units, sellerPrice, _settlementFee)
+@custom:use AcctLemmas.mulDivSpread(units, sellerPrice, buyerPrice, _settlementFee, ACCT_WAD)
 @custom:assert offer.buy ==> buyerPrice == offerPrice
 @custom:assert !offer.buy ==> sellerPrice == offerPrice
 

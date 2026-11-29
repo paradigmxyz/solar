@@ -56,7 +56,16 @@ library AcctLemmas {
     /// @custom:ensures d == 0 || b > d || a * b + (d - 1) > type(uint256).max || UtilsLib.mulDivUp(a, b, d) <= a
     function mulDivUpArgLeDenomBGuarded(uint256 a, uint256 b, uint256 d) internal pure {}
 
-    /// a * (b + c) == a * b + a * c (distributivity, for the settlement fee spread).
-    /// @custom:ensures a * (b + c) == a * b + a * c
-    function mulAddDistrib(uint256 a, uint256 b, uint256 c) internal pure {}
+    /// The settlement fee spread: with b = s + f, mulDiv(u, b, d) - mulDiv(u, s, d) lies between
+    /// floor(u * f / d) and ceil(u * f / d), for mulDivDown and for mulDivUp, where they return.
+    /// @custom:broadcast-use MulDivLemmas.mulDivDownDef MulDivLemmas.mulDivUpDef
+    /// @custom:requires b == s + f
+    /// @custom:ensures d == 0 || u * b > type(uint256).max || UtilsLib.mulDivDown(u, b, d) - UtilsLib.mulDivDown(u, s, d) >= u * f / d
+    /// @custom:ensures d == 0 || u * b > type(uint256).max || UtilsLib.mulDivDown(u, b, d) - UtilsLib.mulDivDown(u, s, d) <= (u * f + d - 1) / d
+    /// @custom:ensures d == 0 || u * b + (d - 1) > type(uint256).max || UtilsLib.mulDivUp(u, b, d) - UtilsLib.mulDivUp(u, s, d) >= u * f / d
+    /// @custom:ensures d == 0 || u * b + (d - 1) > type(uint256).max || UtilsLib.mulDivUp(u, b, d) - UtilsLib.mulDivUp(u, s, d) <= (u * f + d - 1) / d
+    function mulDivSpread(uint256 u, uint256 s, uint256 b, uint256 f, uint256 d) internal pure {
+        /// @custom:assert u * b == u * s + u * f
+        return;
+    }
 }

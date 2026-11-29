@@ -98,27 +98,22 @@
 
 # ---------------------------------------------------------------- steps: take
 # Facts the per-frame take asserts rest on, each proved where it is stated (an assert is proved,
-# then assumed). At the snapshot point, zero and identity facts of the snapshotted views (both
+# then assumed). At the snapshot point, zero facts of the snapshotted views (both
 # positions), from AcctLemmas (proved; the lemma arguments are guarded so they stay in uint256 on
 # every path, since a @custom:use binds them unchecked, and equal the snapshot's terms wherever
 # those are evaluated): a position take does not update has credit 0 and a view of 0 (ZeroA on the
-# slashed credit and on the fee); after maturity the fee is the whole slashed pending fee (Identity)
-# or, when the last accrual is past maturity, the pending fee is 0 and stays 0 (UpZeroA).
+# slashed credit and on the fee). The post-maturity facts of an updated position are proved in the
+# view itself (UpdatePositionView.spec).
 @define ACCT_MAX256W 115792089237316195423570985008687907853269984665640564039457584007913129639935
 @define ACCT_G(x) (((x) >= 0 && (x) <= ACCT_MAX256W) ? (x) : 0)
 @define ACCT_FB(m, id, u) ((position[id][u].lastAccrual < m.maturity && block.timestamp >= position[id][u].lastAccrual) ? (block.timestamp < m.maturity ? block.timestamp : m.maturity) - position[id][u].lastAccrual : 0)
 @define ACCT_FD(m, id, u) (position[id][u].lastAccrual < m.maturity ? m.maturity - position[id][u].lastAccrual : 0)
-@define ACCT_PSUB(id, u) (position[id][u].credit >= ACCT_P_PSC(id, u) ? position[id][u].credit - ACCT_P_PSC(id, u) : 0)
 
 == statement Midnight.take /if \(hasCredit\(id, buyer\) \|\| units > buyerPos.debt\)/
 @custom:use AcctLemmas.mulDivDownZeroAGuarded(position[id][buyer].credit, type(uint128).max - marketState[id].lossFactor, type(uint128).max - position[id][buyer].lastLossFactor)
 @custom:use AcctLemmas.mulDivDownZeroAGuarded(ACCT_G(ACCT_P_PSPF(id, buyer)), ACCT_FB(offer.market, id, buyer), ACCT_FD(offer.market, id, buyer))
-@custom:use AcctLemmas.mulDivDownIdentityGuarded(ACCT_G(ACCT_P_PSPF(id, buyer)), ACCT_FB(offer.market, id, buyer), ACCT_FD(offer.market, id, buyer))
-@custom:use AcctLemmas.mulDivUpZeroAGuarded(position[id][buyer].pendingFee, ACCT_PSUB(id, buyer), position[id][buyer].credit)
 @custom:use AcctLemmas.mulDivDownZeroAGuarded(position[id][seller].credit, type(uint128).max - marketState[id].lossFactor, type(uint128).max - position[id][seller].lastLossFactor)
 @custom:use AcctLemmas.mulDivDownZeroAGuarded(ACCT_G(ACCT_P_PSPF(id, seller)), ACCT_FB(offer.market, id, seller), ACCT_FD(offer.market, id, seller))
-@custom:use AcctLemmas.mulDivDownIdentityGuarded(ACCT_G(ACCT_P_PSPF(id, seller)), ACCT_FB(offer.market, id, seller), ACCT_FD(offer.market, id, seller))
-@custom:use AcctLemmas.mulDivUpZeroAGuarded(position[id][seller].pendingFee, ACCT_PSUB(id, seller), position[id][seller].credit)
 
 # After the buyer's (conditional) update, then after the seller's: each position is its snapshot
 # view (split by whether take updated it: an updated position was synced by _updatePosition, one
