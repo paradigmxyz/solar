@@ -286,6 +286,15 @@ EcrecoverAuthorizer loop_iter 2, optimistic hashing, smt_timeout 7200 x 5 seeds.
 | alt/liq.spec, harness/Liq.sol MidnightLiq.liquidate (earlier rounds) | ✔ | 280-350 s |
 | alt/liq-nodebt.spec, MidnightNoDebt | all but take, liquidate | see the row |
 
+Re-run on the rebuilt shared binary (origin/verify-midnight dcef60fa merged, binary of 10:39): every ✔ above holds. MidnightLock
+44/45 in one 3 min 20 s pass: supplyCollateral's three checks, reflexivity included, failed with an internal solver
+error ("push canceled", see GAPS), and verified alone in 6 s. CollateralBitmapHarness 35 s, CollateralCountHarness 46 s,
+LiqSpec's 20 lemmas 107 s, MidnightSum.isHealthy 43 s, realizableBadDebtOf 75 s, healthyHasNoRealizableBadDebt 3 s,
+isHealthyNoBitmap 2 s, isHealthyEquivalent 7 s. MidnightNoDebt at --timeout 120000: take 6 min with 1 unknown (the
+invariant right after the last callback, which the call's havoc then re-assumes), liquidate 30 min with 7 unknowns
+(the last-collateral steps and, with 1 << k in place of 2 ** k, the loop invariant, so the shared spec keeps 2 ** k).
+The NoDebt wrong variant (no lock exception) fails only as unknown in take (9 min), not with a counterexample.
+
 Open: the bitmap-sum rules over liquidate and every function (stayHealthyLiquidateSameBorrower, stayHealthyOrLocked, liquidateAtCapRestoresHealth, realizableBadDebtCannotIncrease, liquidateRealizesBadDebt, postDropRbdLiquidateNonIncrease) now have their tools (LiqSpec.sum with bitPoint for a cleared bit and collPoint for one changed collateral; old() of a position named by ghosts nothing writes is usable: take's NoDebt steps compare with it and prove) but are not written; NoDebtWithoutCollateral in take and liquidate.
 
 
