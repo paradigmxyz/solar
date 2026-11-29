@@ -212,7 +212,9 @@ Timings (this machine, solar-verify of 23:48 on Nov 28, --jobs 1, --timeout 6000
 invocation including apply_specs): UtilsLib.mulDivDown/Up 3 s each; MulDivLemmas 46 lemmas 11 s;
 MulDivRules 59 functions 47 s; ExactMathRules 4 s; TickLib.wExp contract 122 s; TickLib.tickToPrice contract 98 s; TickToPriceRules
 40 functions 5.5 min (slowest: tickToPriceOf 48 s, wPosStepJumps 23 s with its hints,
-tickToPriceAtMostWad 22 s); EcrecoverAuthorizer.setIsAuthorized 8 s. Certora confs: MulDiv loop_iter 2,
+tickToPriceAtMostWad 22 s); EcrecoverAuthorizer.setIsAuthorized 8 s. Re-run after merging origin/verify-midnight at 7634e50d
+(all green): whole src/libraries/TickLib.sol run 473 s (wExp 153 s, tickToPrice 183 s, priceToTick
+126 s, --timeout 120000), TickToPriceRules 362 s, MulDivRules 41 s, MulDivLemmas 30 s. Certora confs: MulDiv loop_iter 2,
 -timeout 3600; ExactMath smt_timeout 7200 x 10 seeds; TickToPrice smt_timeout 3600 x 3 seeds;
 EcrecoverAuthorizer loop_iter 2, optimistic hashing, smt_timeout 7200 x 5 seeds.
 ## Health and liquidation (area: liq)
