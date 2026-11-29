@@ -67,6 +67,8 @@
 # Environment: SOLIDITY_LEAN_DIR, SOLAR, CERTIFY_SKIP_BUILD, LEAN_MEMORY (MB per Lean process,
 # default 3000), LEAN_NUM_THREADS (default 1: threads per Lean process), CERTIFY_LAKE_JOBS (default
 # 1: Lean processes lake runs at once; peak memory is about CERTIFY_LAKE_JOBS * LEAN_MEMORY),
+# CERTIFY_REPLAY_SHARDS (default 1) and CERTIFY_REPLAY_MEMORY (MB per Lean process of the kernel
+# replay, default LEAN_MEMORY; peak memory is about CERTIFY_REPLAY_SHARDS * CERTIFY_REPLAY_MEMORY),
 # CARGO_BUILD_JOBS (default 2), CERTIFY_WRAP (a
 # command prefix for every cargo, lake and lean process, such as a job slot limiter),
 # CERTIFY_EXAMPLES (default Certified). Two escape hatches, each reported in the result line and
@@ -90,6 +92,11 @@ export LEAN_MEMORY="${LEAN_MEMORY:-3000}"
 memory="$LEAN_MEMORY"
 # Several Lean processes at once start only when their caps fit the run's cgroup memory limit.
 bash "$here/admit.sh" "$CERTIFY_LAKE_JOBS" "$memory" || exit 1
+# The kernel replay of final's closure (step 6b) loads the whole closure into each of its Lean
+# processes, which can need more than any one module's build: CERTIFY_REPLAY_MEMORY caps them on
+# their own, LEAN_MEMORY by default.
+replay_memory="${CERTIFY_REPLAY_MEMORY:-$memory}"
+[[ "$replay_memory" =~ ^[1-9][0-9]*$ ]] || { echo "certify: error: CERTIFY_REPLAY_MEMORY must be a positive integer" >&2; exit 1; }
 examples="${CERTIFY_EXAMPLES:-Certified}"
 read -r -a wrap <<<"${CERTIFY_WRAP:-}"
 caveats=()
@@ -1056,23 +1063,25 @@ PYEOF
     # constant or an axiom beyond propext, Classical.choice and Quot.sound, and a final whose type
     # is not exactly the statement. CERTIFY_REPLAY_SHARDS=N (default 1) splits the proofs of the
     # closure's theorems into N shards run at once, each checking every other constant; the run
-    # holds N lean processes of at most LEAN_MEMORY MB each. tools/certify/replay.py closure
-    # accounts for it: every shard exits 0 on the same closure and their proofs are an exact
-    # disjoint union of its theorems, or the run fails.
+    # holds N lean processes of at most CERTIFY_REPLAY_MEMORY MB each, admitted like lake's jobs.
+    # tools/certify/replay.py closure accounts for it: every shard exits 0 on the same closure and
+    # their proofs are an exact disjoint union of its theorems, or the run fails.
     [[ "${CERTIFY_REPLAY_TRUST_UPSTREAM:-}" != 1 ]] ||
         die "CERTIFY_REPLAY_TRUST_UPSTREAM is gone: the kernel replays final's whole constant closure in every run"
     shards="${CERTIFY_REPLAY_SHARDS:-1}"
     [[ "$shards" =~ ^[1-9][0-9]*$ ]] || die "CERTIFY_REPLAY_SHARDS is not a positive number: $shards"
+    bash "$here/admit.sh" "$shards" "$replay_memory" ||
+        die "$shards replay shard(s) of $replay_memory MB (CERTIFY_REPLAY_MEMORY) are not admitted"
     stmt_const="Certified.$name.Final.Statement"
     replay_prefix="$lean_dir/.lake/certify-$name.closure"
     rm -f "$replay_prefix".*
     no_planted_bins
-    echo "kernel replay of the closure of $final_thm: $shards shard(s), at most $memory MB each"
+    echo "kernel replay of the closure of $final_thm: $shards shard(s), at most $replay_memory MB each"
     replay_pids=()
     for ((k = 0; k < shards; k++)); do
         (
             st=0
-            lake env "$toolchain/bin/lean" -M "$memory" --run "$here/replay_closure.lean" "$name.Final" "$final_thm" \
+            lake env "$toolchain/bin/lean" -M "$replay_memory" --run "$here/replay_closure.lean" "$name.Final" "$final_thm" \
                 "$stmt_const" "$replay_prefix.$k-of-$shards" "$k" "$shards" > "$replay_prefix.$k-of-$shards.out" 2>&1 || st=$?
             echo "$st" > "$replay_prefix.$k-of-$shards.status"
         ) &

@@ -71,6 +71,7 @@ expect ci-foreign-solar "CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI" \
 expect bad-name "is not lowercase letters" \
     SOLIDITY_LEAN_DIR="$lean" -- "$tmp/counter.sol" --name Bad-Name
 expect no-source "no such file" -- "$tmp/missing.sol"
+expect replay-memory "CERTIFY_REPLAY_MEMORY must be a positive integer" CERTIFY_REPLAY_MEMORY=6g -- "$tmp/counter.sol"
 # The remaining cases accept the scratch checkout to reach the compiler steps.
 allow=(SOLIDITY_LEAN_DIR="$lean" CERTIFY_ALLOW_UNPINNED=1 CERTIFY_EXAMPLES=Examples)
 version="$("$solar" --version | sed -n 's/^Commit SHA: //p')"
