@@ -5898,16 +5898,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                 Ty::Uint(_) | Ty::Bytes(_) | Ty::Int(_) | Ty::Bool | Ty::Addr | Ty::Contract(_)
             )
         };
-        if self.in_library()
-            || !self.bound.is_empty()
+        if !self.bound.is_empty()
             || !scalar(&target.ty)
             || !args.iter().all(|a| scalar(&a.ty))
             || !out.iter().all(|o| scalar(&o.ty))
         {
             return;
         }
-        let mut names: Vec<String> = self
-            .c
+        // library code inlined into the verified contract runs in its context: the world is the
+        // host's state, which the library holds as `@host.` names
+        let (owner, prefix) = if self.in_library() { (self.host, "@host.") } else { (self.c, "") };
+        let mut names: Vec<String> = owner
             .state
             .iter()
             .filter(|s| {
@@ -5919,8 +5920,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             .collect();
         names.push("__raw".into());
         names.push("__traw".into());
-        let world: Vec<Var> = names.iter().filter_map(|n| self.env.get(n).cloned()).collect();
-        if !self.env.contains_key("__code_epoch") {
+        let world: Vec<Var> =
+            names.iter().filter_map(|n| self.env.get(&format!("{prefix}{n}")).cloned()).collect();
+        if !self.env.contains_key(&format!("{prefix}__code_epoch")) {
             return;
         }
         let sorts: Vec<String> = world.iter().map(|v| v.ty.sort()).collect();
