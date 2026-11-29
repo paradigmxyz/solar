@@ -275,3 +275,9 @@ Open:
   external call, after which the invariants are assumed. Reported to the verifier owner: carry the
   contract invariants through such loops without Houdini. flashLoan's two loops around token calls
   are the same shape.
+- Shared binary at 6cb0f4a0, auth specs alone, --timeout 10000, load 7-12. AuthHarness.touchMarket
+  ends in 885 s with 46/144 obligations unknown. It verified in 95 s at --timeout 30000 with the
+  23:32 binary. updatePosition: 1017 s, 100 of 149 unknown. Trivially true checks are among the
+  unknowns (feeSetter == roleFeeSetter preserved, roleTs[id] == 0 in the creation branch), so the
+  shared path context is what is expensive. multicall: no result in 25 min (it ended in 965 s with
+  d9eed327). Reported to the verifier perf owner.
