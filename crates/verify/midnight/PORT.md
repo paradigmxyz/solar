@@ -446,6 +446,7 @@ optimistic_loop and smt_timeout 600-7200 s). Round 3 (this agent):
 | updatePositionView | ✔ | 19 s | 84 | |
 | AcctLemmas (10 lemmas) | ✔ | 4 s | 10 | each wrong variant (one unit off) fails with a counterexample |
 | TickLib.tickToPrice, priceToTick | ✔ | 228 s (file) | 8, 23 | new tickToPrice contract (below); TickLib.wExp unknown on its x < 0 postcondition with or without this change (regression since 3cd0b21c, GAPS) |
+| TickToPriceRules, PriceToTickRules, TakeAmountsRules (files) | ✔ | 59 s, 38 s, 7 s | 43, 4, 5 functions | with the new tickToPrice contract (were 99 s, 289 s, 178 s on 3cd0b21c) |
 | MidnightAcct.acctUpdateTwice, acctSplitAccounting, acctSplitAssets, acctSettlementFee | ✔ | 12 s, 5 s, 18 s, 11 s | 122, 62, 64, 57 | |
 | MidnightAcct.acctUpdatePosition, acctView | ensures ✔, succeeds-if unknown | 352 s, 349 s | 104, 94 | --timeout 300000: every ensures proves; the one non-revert obligation (all of the view's checked operations at once) does not (it proved at 90 s on 39475208) |
 
