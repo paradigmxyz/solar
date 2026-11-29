@@ -146,6 +146,12 @@
 @custom:use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorBGuarded(buyerCreditIncrease, marketState[id].continuousFee * timeToMaturity, WAD)
 @custom:assert buyerPendingFeeIncrease <= buyerCreditIncrease
 
+# After the debt and totalUnits writes, against the mirrors (still the values before the writes).
+== statement Midnight.take /claimableSettlementFee\[offer\.market\.loanToken\] \+= buyerAssets - sellerAssets;/
+@custom:assert position[id][buyer].debt == aDebt[id][buyer] - (units - buyerCreditIncrease)
+@custom:assert position[id][seller].debt == aDebt[id][seller] + (units - sellerCreditDecrease)
+@custom:assert marketState[id].totalUnits == mdSumDebt[id] + marketState[id].withdrawable + buyerCreditIncrease - sellerCreditDecrease
+
 # Every write of take is behind this point and its first external call after it.
 == statement Midnight.take /bool wasLocked = UtilsLib\.tExchange/
 @custom:assert OA_TAKE(buyer) && OA_TAKE(seller)
