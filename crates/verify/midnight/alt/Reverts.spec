@@ -7,9 +7,9 @@
 # callbacks are pure (no state change); here they reenter anything (state is
 # havocked after each non-view external call), so post-callback claims are
 # made where the state they speak of is last written (see PORT.md).
-#targets harness/CallsMidnight.sol
+#targets harness/CallsMidnight.sol harness/CallsBitLemmas.sol
 
-@define REV_BIT(b, k) (((b >> k) & 1) == 1)
+@define REV_BIT(b, k) (((b) & (1 << (k))) != 0)
 # Every activated collateral of bitmap b has a market entry whose oracle is not o.
 # The knob index K (Certora's revertingCollateralIndex, a rule parameter): if it is
 # activated in bitmap b, market m has an entry K whose oracle is not o.
@@ -17,6 +17,20 @@
 @define REV_ALL_NOT(b, m, o) (REV_K < 128 && REV_BIT(b, REV_K) ==> REV_K < m.collateralParams.length && m.collateralParams[REV_K].oracle != o)
 
 # ---------------------------------------------------------------- oracles
+
+# UtilsLib.clearBit opaque with its exact contract; CallsBitLemmas.clearBitKeeps
+# (proved by revealing it) gives the loops' step: bit K survives clearing another bit.
+== statement Midnight.isHealthy /_collateralBitmap = _collateralBitmap.clearBit\(i\);/
+@custom:use CallsBitLemmas.clearBitKeeps(_collateralBitmap, i, REV_K)
+== statement Midnight.liquidate /_collateralBitmap = _collateralBitmap.clearBit\(i\);/
+@custom:use CallsBitLemmas.clearBitKeeps(_collateralBitmap, i, REV_K)
+== statement Midnight.withdrawCollateral /_position.collateralBitmap = _position.collateralBitmap.clearBit\(collateralIndex\);/
+@custom:use CallsBitLemmas.clearBitKeeps(_position.collateralBitmap, collateralIndex, REV_K)
+== function UtilsLib.clearBit
+@custom:opaque
+@custom:ensures result == clearBit(bitmap, bit)
+== statement UtilsLib.clearBit /return uint128\(bitmap & ~\(1 << bit\)\);/
+@custom:reveal clearBit(bitmap, bit)
 
 == statement Midnight.isHealthy /maxDebt \+= _position.collateral\[i\]/
 # price() of the reverting oracle reverts; the zero oracles return 0.
@@ -82,7 +96,7 @@
 # no activated collateral uses the reverting oracle (the bitmap now is the old
 # one with at most collateralIndex cleared).
 @custom:assert _position.debt > 0 ==> REV_ALL_NOT(_position.collateralBitmap, market, CallsKnobs.revertingOracle())
-@custom:assert (_position.collateralBitmap | 2 ** collateralIndex) == (revBitmap0 | 2 ** collateralIndex)
+@custom:assert REV_K != collateralIndex && REV_K < 128 && REV_BIT(revBitmap0, REV_K) ==> REV_BIT(_position.collateralBitmap, REV_K)
 # oracleZeroPreventsWithdrawCollateralWhenBorrowerHasDebt
 @custom:assert CallsKnobs.allOraclesZero() ==> _position.debt == 0
 
