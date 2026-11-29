@@ -1076,3 +1076,8 @@ fn view_from_lib() {
 fn fn_decreases() {
     check("tests/cases/fn_decreases.sol")
 }
+
+#[test]
+fn pure_link_error() {
+    check("tests/cases/pure_link_error.sol")
+}
