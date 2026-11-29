@@ -11,7 +11,10 @@
 
 @define REV_BIT(b, k) (((b >> k) & 1) == 1)
 # Every activated collateral of bitmap b has a market entry whose oracle is not o.
-@define REV_ALL_NOT(b, m, o) forall uint256 k :: k < 128 && REV_BIT(b, k) ==> k < m.collateralParams.length && m.collateralParams[k].oracle != o
+# The knob index K (Certora's revertingCollateralIndex, a rule parameter): if it is
+# activated in bitmap b, market m has an entry K whose oracle is not o.
+@define REV_K CallsKnobs.revertingIndex()
+@define REV_ALL_NOT(b, m, o) (REV_K < 128 && REV_BIT(b, REV_K) ==> REV_K < m.collateralParams.length && m.collateralParams[REV_K].oracle != o)
 
 # ---------------------------------------------------------------- oracles
 
@@ -28,8 +31,8 @@
 @custom:assume market.collateralParams[collateralIndex].oracle != CallsKnobs.revertingOracle()
 
 == statement Midnight.isHealthy /while \(_collateralBitmap != 0\)/
-@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_collateralBitmap, k) ==> REV_BIT(_position.collateralBitmap, k)
-@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_position.collateralBitmap, k) && !REV_BIT(_collateralBitmap, k) ==> k < market.collateralParams.length && market.collateralParams[k].oracle != CallsKnobs.revertingOracle()
+@custom:invariant REV_K < 128 && REV_BIT(_collateralBitmap, REV_K) ==> REV_BIT(_position.collateralBitmap, REV_K)
+@custom:invariant REV_K < 128 && REV_BIT(_position.collateralBitmap, REV_K) && !REV_BIT(_collateralBitmap, REV_K) ==> REV_K < market.collateralParams.length && market.collateralParams[REV_K].oracle != CallsKnobs.revertingOracle()
 @custom:invariant CallsKnobs.allOraclesZero() ==> maxDebt == 0
 
 == function Midnight.isHealthy
@@ -40,8 +43,8 @@
 @custom:ensures CallsKnobs.allOraclesZero() && position[id][borrower].debt > 0 ==> !result
 
 == statement Midnight.liquidate /while \(_collateralBitmap != 0\)/
-@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_collateralBitmap, k) ==> REV_BIT(_position.collateralBitmap, k)
-@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_position.collateralBitmap, k) && !REV_BIT(_collateralBitmap, k) ==> k < market.collateralParams.length && market.collateralParams[k].oracle != CallsKnobs.revertingOracle()
+@custom:invariant REV_K < 128 && REV_BIT(_collateralBitmap, REV_K) ==> REV_BIT(_position.collateralBitmap, REV_K)
+@custom:invariant REV_K < 128 && REV_BIT(_position.collateralBitmap, REV_K) && !REV_BIT(_collateralBitmap, REV_K) ==> REV_K < market.collateralParams.length && market.collateralParams[REV_K].oracle != CallsKnobs.revertingOracle()
 @custom:invariant collateralIndex < market.collateralParams.length && market.collateralParams[collateralIndex].oracle == CallsKnobs.zeroOracle() ==> liquidatedCollatPrice == 0
 @custom:invariant collateralIndex >= market.collateralParams.length ==> liquidatedCollatPrice == 0
 
@@ -79,7 +82,7 @@
 # no activated collateral uses the reverting oracle (the bitmap now is the old
 # one with at most collateralIndex cleared).
 @custom:assert _position.debt > 0 ==> REV_ALL_NOT(_position.collateralBitmap, market, CallsKnobs.revertingOracle())
-@custom:assert forall uint256 k :: k < 128 && k != collateralIndex && REV_BIT(revBitmap0, k) ==> REV_BIT(_position.collateralBitmap, k)
+@custom:assert (_position.collateralBitmap | 2 ** collateralIndex) == (revBitmap0 | 2 ** collateralIndex)
 # oracleZeroPreventsWithdrawCollateralWhenBorrowerHasDebt
 @custom:assert CallsKnobs.allOraclesZero() ==> _position.debt == 0
 
