@@ -327,6 +327,12 @@ The NoDebt wrong variant (no lock exception) fails only as unknown in take (9 mi
 Re-run on the 8d740b04 binary (11:49 build): MidnightLock 45/45 in 2 min 55 s; CollateralBitmapHarness 35 s;
 CollateralCountHarness 68 s; LiqSpec 102 s; MidnightSum.isHealthy 50 s, realizableBadDebtOf 93 s, the three rules
 2-3 s each; MidnightNoDebt.take unchanged (6 min 21 s, the same assert after the last callback unknown at 120 s).
+LiquidationProfitability / LiquidationBoundedByLIF in the merged tree: their lemmas reached only the liq harnesses, so
+src/Midnight.sol's liquidate left them unknown (found by the gaps agent). LiquidationProfitability.spec now
+spec-imports harness/LiqLemmas.sol on Midnight and broadcast-uses LiqLemmas.LiqMulDiv from the start of liquidate's
+seizing branch (at the assert statement it is too late: apply_specs puts LiquidationBoundedByLIF's asserts first
+there, and they then fail with a counterexample). alt/liq-lif.spec (both specs on src/Midnight.sol, no harness)
+verifies Midnight.liquidate, 55 obligations, in 3 min 35 s (8d740b04 binary).
 
 Round 3's open items (the six bitmap-sum rules, NoDebtWithoutCollateral in take and liquidate) are closed or narrowed in round 4 above.
 

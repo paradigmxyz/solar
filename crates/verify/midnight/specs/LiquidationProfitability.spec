@@ -6,6 +6,16 @@
 # (harness/LiqLemmas.sol, wadSquaredOverAtMostWad). old(x) is the input of liquidate.
 @define LP_REACHED (!postMaturityMode || block.timestamp >= market.maturity + TIME_TO_MAX_LIF)
 
+== contract Midnight
+@custom:spec-import ../harness/LiqLemmas.sol
+
+# The mulDiv lemmas these asserts (and LiquidationBoundedByLIF.spec's, at the same statement) rest on,
+# from the start of liquidate's seizing branch on, so every tree that loads src/Midnight.sol has them
+# (before, only harness/Liq.sol's contracts named them, and the merged-tree run left these asserts
+# unknown). Placed before the assert statement since apply_specs puts later files' specs first there.
+== statement Midnight.liquidate /uint256 lltv = market\.collateralParams\[collateralIndex\]\.lltv;/
+@custom:broadcast-use LiqLemmas.LiqMulDiv
+
 == statement Midnight.liquidate /_marketState\.withdrawable \+= UtilsLib\.toUint128\(repaidUnits\);/
 # Stepping stones (each proved, then assumed by the asserts after it): lif is between WAD and
 # maxLif and equals it once reached; the rounding bounds of each mulDiv the amounts go through.
