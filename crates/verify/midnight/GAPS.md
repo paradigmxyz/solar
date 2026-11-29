@@ -51,6 +51,20 @@ Open:
 
 ### gaps round 2 (verifier, branch verify-midnight-gaps)
 
+Timings, merged tree, every area's specs, --timeout 60000, loaded 4-CPU box:
+
+| Function | before round 2 | after (7a2a3254) |
+|---|---|---|
+| withdraw | unsupported in src/Midnight.sol; > 25 min, 16 unknown via AuthHarness | 7.5 min, 3-4 unknown (acct asserts, credit-zero invariant) |
+| updatePosition | > 30 min (auth: 1017 s, 100/149 unknown at --timeout 10000) | 2.1 min, 1 unknown |
+| AuthHarness.touchMarket (auth specs, --timeout 10000) | 885 s, 46/144 unknown (6cb0f4a0) | 14 s ✔ |
+| multicall | no result in 67 min | 11-17 s ✔ |
+| Houdini side query (unknown) | 0.5 s each | 30-300 ms |
+| full src/Midnight.sol run | not finished (the earlier 90-min CollateralBitmap run did not end either) | 69.5 min: 41/45 ✔, take stopped at 69 min, liquidate 41.5 min |
+
+Functions over 5 min (take, liquidate, withdraw) are dominated by obligations the solver cannot
+settle, each costing the timeout plus up to two split timeouts.
+
 - Closed by 611e4dbb: the merged tree reported Midnight.withdraw (and every function with
   AuthFrames' statement broadcasts) unsupported, because src/Midnight.sol named MulDivLemmas
   without importing it. A contract's @custom:spec-import PATH loads a file for specs only;

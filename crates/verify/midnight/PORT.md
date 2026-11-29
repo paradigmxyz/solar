@@ -1,5 +1,35 @@
 # Certora to solar-verify port
 
+## Summary: merged tree, src/Midnight.sol with every area's specs
+
+Binary 7a2a3254 (verify-midnight-gaps), `run.sh src/Midnight.sol -- --jobs 2 --timeout 60000`,
+shared 4-CPU box at load 6-10 (other porters running), 69.5 min wall. 41 of 45 functions
+verified, none refuted; 4 open, each from obligations the solver leaves unknown (the specs'
+claims, not modelling): no function is unsupported (withdraw was, before 611e4dbb).
+
+| Function | Status | Wall | Open obligations |
+|---|---|---|---|
+| take | unknown (stopped at 69 min) | > 69 min | 14 acct/liq asserts (BalanceEffects, Split, ContinuousFee, NetCredit: nonlinear credit/fee arithmetic) at --timeout 10000 |
+| liquidate | unknown | 41.5 min | |
+| withdraw | unknown | 7.5 min | acct asserts at the credit update (NetCredit, ContinuousFee, BalanceEffects) and lastLossFactor == MAX ==> credit == 0 before the transfer |
+| updatePosition | unknown | 2.1 min | 1: lastLossFactor == MAX ==> credit == 0 at exit |
+| supplyCollateral | ✔ | 4.9 min | |
+| withdrawCollateral | ✔ | 3.8 min | |
+| repay | ✔ | 49 s | |
+| flashLoan | ✔ | 34 s | |
+| claimContinuousFee | ✔ | 29 s | |
+| isHealthy | ✔ | 26 s | |
+| touchMarket | ✔ | 12 s | |
+| multicall | ✔ | 11 s | (did not finish in 67 min before 4d935d3e) |
+| settlementFee, setters, updatePositionView, claimSettlementFee | ✔ | 2-7 s each | |
+| 18 getters | ✔ | 2.3 s each | |
+| setConfigurator, setTickSpacingSetter, setFeeSetter, setFeeClaimer, setIsAuthorized, constructor | ✔ | < 0.5 s each | |
+
+Before round 2 (binary 738344c5 plus check_invs): withdraw was unsupported in this run;
+AuthHarness.withdraw ran over 25 min with 16 obligations unknown, updatePosition over 30 min,
+multicall did not finish, and a single Houdini side query cost 0.5 s (225 of them in withdraw).
+
+
 | Certora spec | Rule / invariant | Status | Where | Notes |
 |---|---|---|---|---|
 
