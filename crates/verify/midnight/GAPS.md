@@ -164,3 +164,8 @@ Open: see the end of this section.
 - A spec function's body inlined from another contract's specs is evaluated in the caller's scope:
   `TickToPriceRules.priceAt(t)` named from TickLib needed its body to qualify `TickToPriceRules.wOf`.
   And `C.f(...)` in a spec resolves for a library C but not for a contract C ("unknown identifier").
+- Closed by c120ec91: view calls from inlined library code (TakeAmountsLibInvertibility now proves,
+  in its split form, on a binary with that fix). Still open for PriceToTick: a call of
+  TickLib.tickToPrice (with its contract, reaching the recursive wExp) is not linked to its spec
+  application, and ghost code (a lemma) may not call the recursive wExp; a function-level
+  termination measure would unblock both.
