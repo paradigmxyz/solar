@@ -333,10 +333,10 @@ settle, each costing the timeout plus up to two split timeouts.
 - Two-state properties across an external call are not expressible (every call havocs all
   state, ghosts included, keeping only the invariants): monotonicity and "after f returns" rules
   are proved per frame, with ghost mirrors.
-- Perf: with the merged specs (~60 quantified contract invariants), the "can this function return
+- **CLOSED (capped vacuity check; setters 11-25 s with auth specs alone on 7a2a3254).** Perf: with the merged specs (~60 quantified contract invariants), the "can this function return
   at all" query of every function runs to --timeout (unknown under quantifiers): a setter takes
   64 s at --timeout 60000 and 7 s at 5000 (binary of 22:16, before 9a944e4b's vacuity bound).
-- Perf: Midnight.multicall (a loop around delegatecall) does not finish in 13 min with
+- **CLOSED (7a2a3254: AuthHarness.multicall 10 s).** Perf: Midnight.multicall (a loop around delegatecall) does not finish in 13 min with
   inference: Houdini checks the contract invariants as loop-invariant candidates, and failing
   candidates under quantifiers burn the full timeout.
 ## acct (accounting and fees)
