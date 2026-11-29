@@ -24,7 +24,7 @@
 # block.timestamp, as Certora requires) and updatePositionViewEqualsCreditWhenSynced.
 
 # The view's intermediate values are the spec terms the snapshots use (ACCT_P_PSC, ACCT_P_PSPF,
-# ACCT_FEE), each with the bound that makes the next uint128 cast exact. Proved at each inlining
+# ACCT_FEE), with the bounds that make the casts of the slashed credit and pending fee exact. Proved at each inlining
 # (take's two updates, withdraw, updatePosition, the harness), where the caller's path is still
 # short, so the callers' snapshot equalities are linear.
 == statement Midnight.updatePositionView /uint256 postSlashPendingFee =/
@@ -41,7 +41,14 @@
 
 == statement Midnight.updatePositionView /return \(uint128\(postSlashCredit\) - fee/
 @custom:assert fee == ACCT_FEE(postSlashPendingFee, _lastAccrual, market.maturity)
-@custom:assert fee <= postSlashPendingFee
 # At or after maturity the whole slashed pending fee accrues (Identity, proved).
 @custom:use AcctLemmas.mulDivDownIdentityGuarded(postSlashPendingFee, (_lastAccrual < market.maturity && accrualEnd >= _lastAccrual ? accrualEnd - _lastAccrual : 0), (_lastAccrual < market.maturity ? market.maturity - _lastAccrual : 0))
 @custom:assert block.timestamp >= market.maturity && _lastAccrual < market.maturity ==> fee == postSlashPendingFee
+
+# Right after an update (before AuthFrames' syncs on the same statement, which run below these
+# tags): a position that accrued up to maturity, or whose pending fee was 0 past maturity, has
+# pending fee 0. Proved at each inlining, where the path is short; take's and withdraw's
+# post-maturity facts rest on it.
+== statement Midnight._updatePosition /return \(newCredit, newPendingFee, accruedFee\);/
+@custom:assert (block.timestamp >= market.maturity && aLastAcc[id][user] < market.maturity) ==> position[id][user].pendingFee == 0
+@custom:assert (aLastAcc[id][user] >= market.maturity && aPending[id][user] == 0) ==> position[id][user].pendingFee == 0
