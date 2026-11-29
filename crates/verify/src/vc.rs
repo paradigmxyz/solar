@@ -1426,6 +1426,45 @@ impl<'p, 'a> Vc<'p, 'a> {
                 ),
             ));
         }
+        for f in &opaque {
+            match self.spec_recursion(f) {
+                Recursion::None => {}
+                Recursion::Direct if f.decreases.is_some() => {
+                    // the measure's obligations, for all arguments: the function is inlined
+                    // where it calls itself, so it is not verified on its own
+                    let (dec, body) = (f.decreases.as_ref().unwrap(), f.spec_body.unwrap());
+                    let owner = self.contract_named(&f.contract).unwrap_or(self.c);
+                    let saved_c = std::mem::replace(&mut self.c, owner);
+                    let saved_env = std::mem::take(&mut self.env);
+                    let saved_guard = std::mem::replace(&mut self.guard, "true".into());
+                    for (n, ty) in &f.params {
+                        let v = self.fresh_var(n, ty);
+                        self.env.insert(n.clone(), v);
+                    }
+                    let r = self.check_decreases(f, dec, body);
+                    self.guard = saved_guard;
+                    self.env = saved_env;
+                    self.c = saved_c;
+                    r?;
+                }
+                Recursion::Direct => {
+                    return Err((
+                        sp.span,
+                        format!(
+                            "@custom:reveal of recursive `{name}` needs a `@custom:decreases` measure on it, so that its definition is well founded"
+                        ),
+                    ));
+                }
+                Recursion::Mutual => {
+                    return Err((
+                        sp.span,
+                        format!(
+                            "@custom:reveal of `{name}`, which reaches itself through other spec functions: mutual recursion is not supported"
+                        ),
+                    ));
+                }
+            }
+        }
         let a = self.eval_spec(sp.expr)?;
         self.reveal = Some(name);
         let b = self.eval_spec(sp.expr);
@@ -1437,6 +1476,128 @@ impl<'p, 'a> Vc<'p, 'a> {
         match a.ty.range(&b.t) {
             Some(r) => self.assume(&format!("(=> {r} {eq})")),
             None => self.assume(&eq),
+        }
+        Ok(())
+    }
+
+    /// Whether spec function `f`'s body applies `f`: directly, or only through other spec
+    /// functions' bodies.
+    fn spec_recursion(&self, f: &Func<'a>) -> Recursion {
+        let Some(body) = f.spec_body else { return Recursion::None };
+        let called = |e: &'a Expr<'a>| -> Vec<(String, usize)> {
+            let mut out = vec![];
+            walk::sub_exprs(e, &mut |x| {
+                if let ExprKind::Call(c, args) = &x.kind {
+                    match &c.peel_parens().kind {
+                        ExprKind::Ident(i) => out.push((i.as_str().to_string(), args.len())),
+                        ExprKind::Member(_, m) => out.push((m.as_str().to_string(), args.len())),
+                        _ => {}
+                    }
+                }
+            });
+            out
+        };
+        let me = (f.name.clone(), f.params.len());
+        let direct = called(body);
+        if direct.contains(&me) {
+            return Recursion::Direct;
+        }
+        let mut seen: FxHashSet<(String, usize)> = FxHashSet::default();
+        let mut work = direct;
+        while let Some(k) = work.pop() {
+            if !seen.insert(k.clone()) {
+                continue;
+            }
+            for g in self.prog.contracts.iter().flat_map(|c| c.funcs.iter()) {
+                if g.name == k.0
+                    && g.params.len() == k.1
+                    && let Some(b) = g.spec_body
+                {
+                    let next = called(b);
+                    if next.contains(&me) {
+                        return Recursion::Mutual;
+                    }
+                    work.extend(next);
+                }
+            }
+        }
+        Recursion::None
+    }
+
+    /// The well-foundedness of a recursive opaque spec function: at each application of itself
+    /// in its body, under the conditions that guard it there, its measure is `>= 0` and the
+    /// measure of the application's arguments is smaller.
+    fn check_decreases(&mut self, f: &'p Func<'a>, dec: &'p Spec<'a>, body: &'a Expr<'a>) -> R<()> {
+        type Site<'a> = (Vec<(&'a Expr<'a>, bool)>, Vec<&'a Expr<'a>>);
+        fn collect<'a>(
+            f: &Func<'a>,
+            e: &'a Expr<'a>,
+            conds: &[(&'a Expr<'a>, bool)],
+            out: &mut Vec<Site<'a>>,
+        ) {
+            match &e.peel_parens().kind {
+                ExprKind::Ternary(c, a, b) => {
+                    collect(f, c, conds, out);
+                    let mut t = conds.to_vec();
+                    t.push((c, true));
+                    collect(f, a, &t, out);
+                    let mut el = conds.to_vec();
+                    el.push((c, false));
+                    collect(f, b, &el, out);
+                }
+                ExprKind::Binary(l, op, r) if matches!(op.kind, BinOpKind::And | BinOpKind::Or) => {
+                    collect(f, l, conds, out);
+                    let mut c2 = conds.to_vec();
+                    c2.push((l, op.kind == BinOpKind::And));
+                    collect(f, r, &c2, out);
+                }
+                ExprKind::Call(callee, args) => {
+                    let name = match &callee.peel_parens().kind {
+                        ExprKind::Ident(i) => Some(i.as_str()),
+                        ExprKind::Member(_, m) => Some(m.as_str()),
+                        _ => None,
+                    };
+                    if name == Some(f.name.as_str()) && args.len() == f.params.len() {
+                        out.push((conds.to_vec(), args.exprs().collect()));
+                    }
+                    for a in args.exprs() {
+                        collect(f, a, conds, out);
+                    }
+                }
+                _ => walk::sub_exprs_direct(e, &mut |x| collect(f, x, conds, out)),
+            }
+        }
+        let mut sites = vec![];
+        collect(f, body, &[], &mut sites);
+        let d0 = self.eval_spec(dec.expr)?.t;
+        for (conds, args) in sites {
+            let mut cs = vec!["true".to_string()];
+            for (c, pol) in conds {
+                let v = self.eval_spec(c)?.t;
+                cs.push(if pol { v } else { format!("(not {v})") });
+            }
+            let mut vals = vec![];
+            for a in &args {
+                vals.push(self.eval_spec(a)?);
+            }
+            let mut saved = vec![];
+            for ((n, ty), v) in f.params.iter().zip(vals) {
+                saved.push((n.clone(), self.env.insert(n.clone(), Var { ty: ty.clone(), ..v })));
+            }
+            let d1 = self.eval_spec(dec.expr);
+            for (n, old) in saved {
+                match old {
+                    Some(v) => self.env.insert(n, v),
+                    None => self.env.remove(&n),
+                };
+            }
+            let d1 = d1?.t;
+            self.check(
+                &format!("(=> (and {}) (and (<= 0 {d0}) (< {d1} {d0})))", cs.join(" ")),
+                &format!("the decreases measure of recursive `{}` must stay >= 0 and decrease at each recursive application", f.name),
+                dec.span,
+                Some(dec),
+            );
         }
         Ok(())
     }
@@ -1847,6 +2008,11 @@ impl<'p, 'a> Vc<'p, 'a> {
         let entry_guard = self.guard.clone();
         if f.trusted || (f.item.body.is_none() && !f.synthetic) {
             return Ok(());
+        }
+        if f.opaque
+            && let (Some(dec), Some(body)) = (&f.decreases, f.spec_body)
+        {
+            self.check_decreases(f, dec, body)?;
         }
         self.frames.push(Frame { rets: f.rets.clone(), exits: vec![] });
         self.exec_fn_body(f, 0)?;
@@ -5969,7 +6135,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.env
                     .insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
             }
+            // the body's names are the callee's: its contract's functions and constants
+            let saved_c = std::mem::replace(&mut self.c, c);
             let r = self.eval(body);
+            self.c = saved_c;
             self.env = saved;
             let mut v = r?;
             if let Some((_, ty)) = f.rets.first() {
@@ -6885,4 +7054,11 @@ pub(crate) fn quiet_initcode(code: &[u8]) -> bool {
 /// hidden fields `|S.f.length|` after the declared ones.
 fn dyn_fields(fields: &[(String, Ty)]) -> Vec<String> {
     fields.iter().filter(|(_, t)| matches!(t, Ty::Arr(_, None))).map(|(f, _)| f.clone()).collect()
+}
+
+/// How a spec function's body reaches the function itself.
+enum Recursion {
+    None,
+    Direct,
+    Mutual,
 }
