@@ -363,3 +363,23 @@ settle, each costing the timeout plus up to two split timeouts.
   is asserted not to revert under Certora's precondition. A verifier form of "succeeds up to this
   statement" (or a trusted non-reverting SafeTransferLib summary for one property) would state it
   directly.
+- SOUNDNESS (verifier, reported to the verifier owner): a public function with a contract that is
+  called internally contributes its ensures, which its own proof established with the contract
+  invariants assumed at entry, while the call site checks only its requires. Called from a state
+  that breaks an invariant, the ensures may be false. Repro (C.f verifies; assert(b) fails at
+  runtime):
+
+  ```solidity
+  /// @custom:invariant x <= y
+  contract C {
+      uint256 x;
+      uint256 y;
+      /// @custom:ensures r
+      function g() public view returns (bool r) { r = x <= y; }
+      function f() public { x = 1; y = 0; bool b = g(); assert(b); x = 0; }
+  }
+  ```
+
+  The acct specs put no contract on a public function that Midnight calls internally
+  (updatePositionView, touchMarket, isHealthy, settlementFee stay inlined); the calls area's alt
+  specs do (isHealthy, updatePositionView).
