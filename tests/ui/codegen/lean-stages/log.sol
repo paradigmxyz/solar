@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/log
 // Logs with every topic count are effects of both layers, so their stages export.
 
 contract LeanStagesLog {

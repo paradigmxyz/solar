@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/immutable
 // An immutable whose placeholder is a `PUSH32` of zeros reads the word the deployment code
 // writes over it, in MIR and in EVM IR alike, and the manifest lists where the placeholder is.
 

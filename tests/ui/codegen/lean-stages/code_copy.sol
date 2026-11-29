@@ -1,6 +1,6 @@
 //@ revisions: plain lean
 //@ compile-flags: --emit=bin-runtime -Ogas --evm-version osaka
-//@[lean] compile-flags: -Zemit-lean-stages=../../target/ui-lean-stages
+//@[lean] compile-flags: -Zemit-lean-stages=../../target/ui-lean-stages/code_copy
 // Returning another contract's creation code copies program data after the code: MIR's
 // `datasize` and `datacopy` and EVM IR's pushes of its offset and size before `CODECOPY`, which
 // the stages take from the assembled code and the manifest lists. Both revisions print the same

@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/env
 // Block and transaction reads are the semantics' oracle, so their stages export.
 
 contract LeanStagesEnv {

@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime --evm-version osaka -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime --evm-version osaka -Zemit-lean-stages=../../target/ui-lean-stages/call
 // External calls take their success flag, their return data and the storage after them from
 // the semantics' oracle, and `returndatacopy` copies that return data, so their stages export.
 

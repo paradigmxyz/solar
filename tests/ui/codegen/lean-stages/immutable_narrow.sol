@@ -1,7 +1,7 @@
 //@ revisions: gas size
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
-//@[gas] compile-flags: -Ogas
-//@[size] compile-flags: -Osize
+//@ compile-flags: --emit=bin-runtime
+//@[gas] compile-flags: -Ogas -Zemit-lean-stages=../../target/ui-lean-stages/immutable_narrow-gas
+//@[size] compile-flags: -Osize -Zemit-lean-stages=../../target/ui-lean-stages/immutable_narrow-size
 // Immutables narrower than a word export with their placeholders: an address, a `uint8` and a
 // `bool` read the bytes of their `PUSH20` or `PUSH1` as they are, and, where the code pushes
 // fewer bytes than a word for them (`size`), an `int16` sign-extends its `PUSH2` and a
