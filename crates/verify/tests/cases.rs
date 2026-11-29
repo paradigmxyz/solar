@@ -1056,3 +1056,8 @@ fn hash_const() {
 fn host_state_spec() {
     check("tests/cases/host_state_spec.sol")
 }
+
+#[test]
+fn frame_ghost() {
+    check("tests/cases/frame_ghost.sol")
+}

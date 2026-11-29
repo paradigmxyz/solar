@@ -5663,9 +5663,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 self.lock_modset.set(false);
                 let c = self.c;
-                for sv in
-                    c.state.iter().filter(|s| !s.constant && !s.immutable && s.name != "__time")
-                {
+                for sv in c.state.iter().filter(|s| {
+                    !s.constant
+                        && !s.immutable
+                        && s.name != "__time"
+                        && !c.frame_ghosts.contains(&s.name)
+                }) {
                     if names.as_ref().is_none_or(|n| n.contains(&sv.name)) {
                         let v = self.fresh_var(&sv.name, &sv.ty);
                         self.env.insert(sv.name.clone(), v);
@@ -5692,8 +5695,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                     inv,
                 );
             }
-            // reentrant calls run in this transaction, at this block.timestamp: __time is unchanged
-            for sv in c.state.iter().filter(|s| !s.constant && !s.immutable && s.name != "__time") {
+            // reentrant calls run in this transaction, at this block.timestamp: __time is
+            // unchanged; they run in frames of their own, so this frame's ghosts are unchanged too
+            for sv in c.state.iter().filter(|s| {
+                !s.constant
+                    && !s.immutable
+                    && s.name != "__time"
+                    && !c.frame_ghosts.contains(&s.name)
+            }) {
                 let v = self.fresh_var(&sv.name, &sv.ty);
                 self.env.insert(sv.name.clone(), v);
             }
@@ -6066,7 +6075,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let keys: Vec<(String, Ty)> = self
                         .env
                         .iter()
-                        .filter(|(k, _)| k.starts_with("@host.") && *k != "@host.__time")
+                        .filter(|(k, _)| {
+                            k.starts_with("@host.")
+                                && *k != "@host.__time"
+                                && !self.host.frame_ghosts.iter().any(|g| k[6..] == *g)
+                        })
                         .map(|(k, v)| (k.clone(), v.ty.clone()))
                         .collect();
                     for (k, ty) in keys {
