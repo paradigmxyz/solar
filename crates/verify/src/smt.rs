@@ -38,6 +38,34 @@ pub(crate) struct Smt {
     /// Switch on the quantified facts (`|qon|`) in every query but grounded ones.
     pub qon: bool,
     ground: bool,
+    /// The next query's goal has nonlinear arithmetic: if z3 has not answered within
+    /// [`EARLY_RACE_MS`], the race starts beside it rather than after its short budget.
+    pub early_race: bool,
+    /// A race started beside the incremental query (`early_race`).
+    pending: Option<Race>,
+}
+
+/// How long the incremental z3 runs alone on a nonlinear goal before the race joins it.
+const EARLY_RACE_MS: u64 = 1000;
+
+/// A query whose incremental z3 answer was unknown, with the race that continues it
+/// (`Smt::check_begin`).
+pub(crate) struct Pending {
+    why: String,
+    race: Option<Race>,
+    role: Role,
+    t0: Instant,
+    guard: String,
+    goal: String,
+}
+
+/// Solvers racing on one query, each a process of its own (see [`Smt::race_start`]).
+struct Race {
+    rx: Receiver<(String, Option<bool>)>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    hs: Vec<std::thread::JoinHandle<()>>,
+    exact: bool,
+    t0: Instant,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -119,6 +147,8 @@ impl Smt {
             no_race: false,
             qon: false,
             ground: false,
+            early_race: false,
+            pending: None,
         }
     }
 
@@ -361,16 +391,71 @@ impl Smt {
     }
 
     pub(crate) fn check(&mut self, guard: &str, goal: &str, cex: &[(String, String)]) -> Res {
-        let on;
+        match self.check_begin(guard, goal, cex) {
+            Ok(r) => r,
+            Err(p) => self.check_end(p),
+        }
+    }
+
+    /// The first part of `check`: the incremental z3 query. Its answer when it settles the query
+    /// (or no race follows), else the query with its race running, for `check_end` (or
+    /// `check_abort`); the main z3 is free meanwhile.
+    pub(crate) fn check_begin(
+        &mut self,
+        guard: &str,
+        goal: &str,
+        cex: &[(String, String)],
+    ) -> Result<Res, Box<Pending>> {
         let guard = if self.qon && !self.ground {
-            on = format!("(and |qon| {guard})");
-            on.as_str()
+            format!("(and |qon| {guard})")
         } else {
-            guard
+            guard.to_string()
         };
         let role = self.role.take().unwrap_or(Role::Side);
         let t0 = Instant::now();
-        let (res, solver) = self.check_inner(guard, goal, cex);
+        match self.check_inner(&guard, goal, cex) {
+            Ok((res, solver)) => Ok(self.finish(&guard, goal, role, t0, res, solver)),
+            Err((why, race)) => {
+                Err(Box::new(Pending { why, race, role, t0, guard, goal: goal.to_string() }))
+            }
+        }
+    }
+
+    /// The race of a query `check_begin` left open, and its answer.
+    pub(crate) fn check_end(&mut self, p: Box<Pending>) -> Res {
+        let Pending { why, race, role, t0, guard, goal } = *p;
+        let (res, solver) = match race.and_then(|r| self.race_finish(r)) {
+            Some((true, who)) => {
+                *self.stats.wins.entry(who.clone()).or_default() += 1;
+                (Res::Unsat, Some(who))
+            }
+            // the same Int query as the incremental one, given the whole budget
+            Some((false, who)) if who == "z3(int)" => (Res::Sat(vec![]), Some(who)),
+            Some((false, who)) => {
+                (Res::Unknown(format!("{why}; {who} found a model of the query")), None)
+            }
+            None => (Res::Unknown(why), None),
+        };
+        self.finish(&guard, &goal, role, t0, res, solver)
+    }
+
+    /// Stops the race of a query `check_begin` left open, whose answer is no longer needed.
+    pub(crate) fn check_abort(&mut self, p: Box<Pending>) {
+        if let Some(r) = p.race {
+            self.race_stop(r);
+        }
+    }
+
+    /// Profiles and records a query's answer.
+    fn finish(
+        &mut self,
+        guard: &str,
+        goal: &str,
+        role: Role,
+        t0: Instant,
+        res: Res,
+        solver: Option<String>,
+    ) -> Res {
         // SOLAR_VERIFY_PROFILE: one line per query, its role, answer and time
         if std::env::var_os("SOLAR_VERIFY_PROFILE").is_some() {
             let what = match &role {
@@ -427,30 +512,35 @@ impl Smt {
         }
     }
 
+    /// The incremental query, and its answer with the solver that gave it; or why z3 left it
+    /// unknown, with the race it continues in.
     fn check_inner(
         &mut self,
         guard: &str,
         goal: &str,
         cex: &[(String, String)],
-    ) -> (Res, Option<String>) {
+    ) -> Result<(Res, Option<String>), (String, Option<Race>)> {
         if self.z3.is_none() {
             self.stats.queries += 1;
             self.raw(&format!("(push 1)\n(assert {guard})\n(assert (not {goal}))\n(check-sat)\n"));
             self.raw("(pop 1)\n");
-            return (Res::Unknown("unknown (--dry-run)".into()), None);
+            return Ok((Res::Unknown("unknown (--dry-run)".into()), None));
         }
         // The incremental Int query gets an eighth of the budget (at least 2 s); what it leaves
         // undecided then races the bitvector lowering and a fresh Int query for the full budget,
         // so the race no longer waits out the whole timeout first.
         let full = self.timeout_ms;
         let short = if self.no_race { full } else { (full / 8).max(2000).min(full) };
+        // A nonlinear goal does not wait for the short budget: the race joins z3 after
+        // EARLY_RACE_MS (see `check_z3`), so it gets its full budget from nearly the start.
+        let early = std::mem::take(&mut self.early_race) && short < full;
         let r = if short < full {
             self.timeout_ms = short;
             self.raw(&format!(
                 "(set-option :timeout {short})
 "
             ));
-            let r = self.check_z3(guard, goal, cex);
+            let r = self.check_z3(guard, goal, cex, early.then_some(full));
             self.timeout_ms = full;
             self.raw(&format!(
                 "(set-option :timeout {full})
@@ -458,48 +548,56 @@ impl Smt {
             ));
             r
         } else {
-            self.check_z3(guard, goal, cex)
+            self.check_z3(guard, goal, cex, None)
         };
-        if let Some(e) = &self.error {
-            return (Res::Unknown(format!("internal solver error: {e}")), None);
+        let pending = self.pending.take();
+        if let Some(e) = self.error.clone() {
+            if let Some(p) = pending {
+                self.race_stop(p);
+            }
+            return Ok((Res::Unknown(format!("internal solver error: {e}")), None));
         }
-        let Res::Unknown(why) = r else { return (r, Some("z3".into())) };
+        let Res::Unknown(why) = r else {
+            if let Some(p) = pending {
+                self.race_stop(p);
+            }
+            return Ok((r, Some("z3".into())));
+        };
         if self.no_race {
-            return (Res::Unknown(why), None);
+            return Ok((Res::Unknown(why), None));
         }
-        match self.race(guard, goal, short < full) {
-            Some((true, who)) => {
-                *self.stats.wins.entry(who.clone()).or_default() += 1;
-                (Res::Unsat, Some(who))
-            }
-            // the same Int query as the incremental one, given the whole budget
-            Some((false, who)) if who == "z3(int)" => (Res::Sat(vec![]), Some(who)),
-            Some((false, who)) => {
-                (Res::Unknown(format!("{why}; {who} found a model of the query")), None)
-            }
-            None => (Res::Unknown(why), None),
-        }
+        let race = pending.or_else(|| self.race_start(guard, goal, short < full, full));
+        Err((why, race))
     }
 
     /// Like Foundry's symbolic engine: when z3 gives up, race other solvers and encodings on the
     /// same query and take the first definite answer. cvc5 gets the integer query; bitwuzla and z3
     /// get its exact bitvector lowering (bvlower), which settles the bit-twiddling and wide
     /// fixed-point arithmetic integer solvers struggle with.
-    fn race(&mut self, guard: &str, goal: &str, int_z3: bool) -> Option<(bool, String)> {
+    /// Starts the solvers on the query, each in a thread of its own, with `t` ms each.
+    fn race_start(&self, guard: &str, goal: &str, int_z3: bool, t: u64) -> Option<Race> {
         if std::env::var("SOLAR_VERIFY_RACE").as_deref() == Ok("off") {
             return None;
         }
         let q = format!("(assert {guard})\n(assert (not {goal}))\n(check-sat)\n");
+        // The scripts keep their push commands: z3 then answers as the incremental solver does,
+        // which settles Midnight's invariant checks where its preprocessing of the same
+        // commands without scopes does not (supplyCollateral: 17 s against unknown at 60 s).
+        let transcript = &self.transcript;
         let int_script =
-            format!("(set-logic ALL)\n{}{q}", self.transcript.replace("bv2int", "bv2nat"));
+            format!("(set-logic ALL)\n{}{q}", cvc5_script(&transcript.replace("bv2int", "bv2nat")));
         let mut jobs: Vec<(String, String, Vec<String>, String)> = vec![];
-        let t = self.timeout_ms;
         let cvc5 = std::env::var("SOLAR_VERIFY_CVC5").unwrap_or_else(|_| "cvc5".into());
         if cvc5 != "off" {
             jobs.push((
                 "cvc5".into(),
                 cvc5.clone(),
-                vec!["--lang=smt2".into(), "--incremental".into(), format!("--tlimit={t}")],
+                vec![
+                    "--lang=smt2".into(),
+                    "--incremental".into(),
+                    "--arrays-exp".into(),
+                    format!("--tlimit={t}"),
+                ],
                 int_script,
             ));
         }
@@ -508,10 +606,10 @@ impl Smt {
                 "z3(int)".into(),
                 std::env::var("SOLAR_VERIFY_Z3").unwrap_or_else(|_| "z3".into()),
                 vec!["-in".into(), "-smt2".into(), format!("-t:{t}")],
-                format!("{}{q}", self.transcript),
+                format!("{transcript}{q}"),
             ));
         }
-        let lowered = crate::bvlower::lower(&format!("{}{q}", self.transcript));
+        let lowered = crate::bvlower::lower(&format!("{transcript}{q}"));
         if let Some((bv, dropped, w)) = &lowered {
             if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() {
                 eprintln!("bvlower: width {w}, {dropped} assertions dropped, {} bytes", bv.len());
@@ -528,6 +626,18 @@ impl Smt {
                     vec![format!("--time-limit={t}")],
                     bv.clone(),
                 ));
+            } else if bw != "off" {
+                // bitwuzla takes no quantifiers: it gets the query without its quantified
+                // assertions, a weakening whose unsat still proves the goal (the nonlinear
+                // rounding steps need only the path's own arithmetic)
+                let qf: String = bv
+                    .split_inclusive('\n')
+                    .filter(|l| {
+                        !(l.starts_with("(assert")
+                            && (l.contains("(forall") || l.contains("(exists")))
+                    })
+                    .collect();
+                jobs.push(("bitwuzla(bv,qf)".into(), bw, vec![format!("--time-limit={t}")], qf));
             }
             jobs.push((
                 "z3(bv)".into(),
@@ -539,8 +649,8 @@ impl Smt {
                 jobs.push((
                     "cvc5(bv)".into(),
                     cvc5,
-                    vec!["--lang=smt2".into(), format!("--tlimit={t}")],
-                    format!("(set-logic ALL)\n{bv}"),
+                    vec!["--lang=smt2".into(), "--arrays-exp".into(), format!("--tlimit={t}")],
+                    format!("(set-logic ALL)\n{}", cvc5_script(bv)),
                 ));
             }
         }
@@ -548,7 +658,6 @@ impl Smt {
         let t0 = Instant::now();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = channel::<(String, Option<bool>)>();
-        let n = jobs.len();
         let mut hs = vec![];
         for (name, bin, args, script) in jobs {
             let (tx, cancel) = (tx.clone(), cancel.clone());
@@ -557,9 +666,15 @@ impl Smt {
                 let _ = tx.send((name, r));
             }));
         }
-        drop(tx);
+        Some(Race { rx, cancel, hs, exact, t0 })
+    }
+
+    /// Waits for the first definite answer of a started race, then stops the rest.
+    fn race_finish(&mut self, race: Race) -> Option<(bool, String)> {
+        let Race { rx, cancel, hs, exact, t0 } = race;
+        let waited = Instant::now();
         let mut answer = None;
-        for _ in 0..n {
+        for _ in 0..hs.len() {
             let Ok((name, r)) = rx.recv() else { break };
             if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() {
                 eprintln!("race: {name} -> {r:?} after {} ms", t0.elapsed().as_millis());
@@ -569,8 +684,12 @@ impl Smt {
                     answer = Some((true, name));
                     break;
                 }
+                // a model of a weakened query (`,qf`) is no model of the query
                 Some(false)
-                    if answer.is_none() && (name == "cvc5" || name == "z3(int)" || exact) =>
+                    if answer.is_none()
+                        && (name == "cvc5"
+                            || name == "z3(int)"
+                            || (exact && !name.ends_with(",qf)"))) =>
                 {
                     answer = Some((false, name));
                     break;
@@ -583,17 +702,41 @@ impl Smt {
             let _ = h.join();
         }
         self.stats.cvc5_queries += 1;
-        self.stats.solver_ms += t0.elapsed().as_millis();
+        self.stats.solver_ms += waited.elapsed().as_millis();
         answer
     }
 
-    fn check_z3(&mut self, guard: &str, goal: &str, cex: &[(String, String)]) -> Res {
+    /// Stops a race whose answer is no longer needed.
+    fn race_stop(&mut self, race: Race) {
+        race.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        for h in race.hs {
+            let _ = h.join();
+        }
+        self.stats.cvc5_queries += 1;
+    }
+
+    /// Asks the query of the incremental z3. With `early` (the race's budget), a race starts
+    /// beside it once EARLY_RACE_MS pass without an answer, left in `pending` for `check_inner`.
+    fn check_z3(
+        &mut self,
+        guard: &str,
+        goal: &str,
+        cex: &[(String, String)],
+        early: Option<u64>,
+    ) -> Res {
         self.stats.queries += 1;
         let t0 = Instant::now();
         let deadline = t0 + Duration::from_millis(self.timeout_ms + 2000);
         self.raw(&format!("(push 1)\n(assert {guard})\n(assert (not {goal}))\n(check-sat)\n"));
         self.flush();
-        let Some(ans) = self.read_answer(deadline) else {
+        let mut first = None;
+        if let Some(budget) = early {
+            first = self.read_answer((t0 + Duration::from_millis(EARLY_RACE_MS)).min(deadline));
+            if first.is_none() {
+                self.pending = self.race_start(guard, goal, true, budget);
+            }
+        }
+        let Some(ans) = first.or_else(|| self.read_answer(deadline)) else {
             self.restart();
             self.stats.solver_ms += t0.elapsed().as_millis();
             return Res::Unknown(format!("timeout after {} ms (solver killed)", self.timeout_ms));
@@ -643,6 +786,86 @@ fn pretty(v: &str) -> String {
         return format!("-{n}");
     }
     if v.len() > 120 { format!("{}…", &v[..120]) } else { v.to_string() }
+}
+
+/// `script` as cvc5 accepts it: symbols starting with `@` or `.` are reserved there, even
+/// quoted, and a constant array must hold a value (z3 takes any term), so
+/// `((as const (Array I E)) t)` of a non-value `t` (a struct's zero constant) becomes a fresh
+/// array constant equal to `t` at every index, declared before the line that first uses it.
+fn cvc5_script(script: &str) -> String {
+    const HEAD: &str = "((as const (Array ";
+    let script = script.replace("|@", "|at@").replace("|.", "|dot.");
+    if !script.contains(HEAD) {
+        return script;
+    }
+    let mut names: Vec<(String, String)> = vec![];
+    let mut out = String::with_capacity(script.len());
+    for line in script.split_inclusive('\n') {
+        let mut rest = line;
+        let mut new = String::new();
+        let mut decls = String::new();
+        while let Some(at) = rest.find(HEAD) {
+            new.push_str(&rest[..at]);
+            let tail = &rest[at..];
+            // the balanced term starting at `at`
+            let mut depth = 0i32;
+            let mut end = None;
+            for (k, c) in tail.char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(k + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(end) = end else {
+                new.push_str(tail);
+                rest = "";
+                break;
+            };
+            let term = &tail[..end];
+            rest = &tail[end..];
+            let parsed = sexp::parse(term).next().and_then(Result::ok);
+            let parts = parsed.as_ref().and_then(|p| {
+                let items = p.as_list()?;
+                let [head, arg] = items else { return None };
+                let sort = head.as_list()?.get(2)?;
+                let idx = sort.as_list()?.get(1)?.to_string();
+                Some((sort.to_string(), idx, arg.clone()))
+            });
+            match parts {
+                Some((sort, idx, arg))
+                    if arg.as_atom().is_some_and(|a| {
+                        !(a == "true" || a == "false" || a.bytes().all(|b| b.is_ascii_digit()))
+                    }) =>
+                {
+                    let key = term.to_string();
+                    let name = match names.iter().find(|(k, _)| *k == key) {
+                        Some((_, n)) => n.clone(),
+                        None => {
+                            let n = format!("|cvc5.const@{}|", names.len());
+                            decls.push_str(&format!(
+                                "(declare-const {n} {sort})\n(assert (forall ((|cvc5.i| {idx})) (= (select {n} |cvc5.i|) {arg})))\n"
+                            ));
+                            names.push((key, n.clone()));
+                            n
+                        }
+                    };
+                    new.push_str(&name);
+                }
+                _ => new.push_str(term),
+            }
+        }
+        new.push_str(rest);
+        out.push_str(&decls);
+        out.push_str(&new);
+    }
+    out
 }
 
 /// Run one solver on a script; Some(true) = unsat, Some(false) = sat, None = unknown/timeout/error.
@@ -703,6 +926,18 @@ fn run_solver(
         "unsat" => Some(true),
         "sat" => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cvc5_const_arrays() {
+        let s = "(declare-const |z| S)\n(assert (= |@a| ((as const (Array Int S)) |z|)))\n(assert (= b ((as const (Array Int Int)) 0)))\n";
+        assert_eq!(
+            super::cvc5_script(s),
+            "(declare-const |z| S)\n(declare-const |cvc5.const@0| (Array Int S))\n(assert (forall ((|cvc5.i| Int)) (= (select |cvc5.const@0| |cvc5.i|) |z|)))\n(assert (= |at@a| |cvc5.const@0|))\n(assert (= b ((as const (Array Int Int)) 0)))\n"
+        );
     }
 }
 

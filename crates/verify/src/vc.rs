@@ -42,6 +42,10 @@ pub(crate) type Val = Var;
 type Env = BTreeMap<String, Var>;
 type R<T> = Result<T, (Span, String)>;
 
+/// The first budget of an obligation's grounded query; the rest of its budget comes after the
+/// full query (see `Enc::check`).
+const GROUND_FIRST_MS: u64 = 3000;
+
 /// The answer of a grounded query (`Enc::ground_query`).
 pub(crate) enum Ground {
     Proved,
@@ -893,8 +897,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             return;
         }
         let guard = self.guard.clone();
+        // The grounded query proves nearly every obligation it proves within a few seconds
+        // (take: 588 of 593 under 3 s), while one it cannot prove costs its whole budget: it
+        // first gets GROUND_FIRST_MS, and the rest of its budget only after the full query
+        // left the obligation unknown.
         let ms = (self.smt.timeout_ms() / 6).clamp(500, 10_000);
-        let refuted = match self.ground_query(&guard, phi, ms, true) {
+        let first = ms.min(GROUND_FIRST_MS);
+        let refuted = match self.ground_query(&guard, phi, first, true) {
             Ground::Proved => {
                 self.smt.settled(&guard, phi, role, "proved by a grounded query");
                 return;
@@ -916,7 +925,45 @@ impl<'p, 'a> Vc<'p, 'a> {
         let cex = self.cex_terms.clone();
         let parent = self.smt.next_query();
         self.smt.role = Some(role);
-        let (cex, note) = match self.smt.check(&guard, phi, &cex) {
+        let nonlinear = self.nonlinear(phi);
+        self.smt.early_race = nonlinear;
+        // While the race runs, the grounded query gets the rest of its budget on the main z3.
+        let res = match self.smt.check_begin(&guard, phi, &cex) {
+            Ok(r) => r,
+            Err(p) => {
+                let again = if first < ms {
+                    self.ground_query(&guard, phi, ms, true)
+                } else {
+                    Ground::Open
+                };
+                match again {
+                    Ground::Proved => {
+                        self.smt.check_abort(p);
+                        let role = Role::Obligation {
+                            kind: kind.into(),
+                            span,
+                            spec: spec.map(|s| (s.text.clone(), s.span)),
+                        };
+                        self.smt.settled(&guard, phi, role, "proved by a grounded query");
+                        return;
+                    }
+                    Ground::Refuted(cex) => {
+                        self.smt.check_abort(p);
+                        self.failed_goals.push((guard, phi.to_string()));
+                        self.fails.push(Failure {
+                            kind: kind.into(),
+                            span,
+                            spec: spec.map(|s| (s.text.clone(), s.span)),
+                            cex,
+                            note: None,
+                        });
+                        return;
+                    }
+                    Ground::Open => self.smt.check_end(p),
+                }
+            }
+        };
+        let (cex, note) = match res {
             Res::Unsat => return,
             Res::Sat(cex) => (cex, None),
             Res::Unknown(why) => {
@@ -931,7 +978,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if wide { 2 } else { 1 } * self.smt.timeout_ms(),
                     );
                 if !self.splits.is_empty()
-                    && self.split_prove(&guard, phi, 0, &mut budget, deadline, parent)
+                    && self.split_prove(&guard, phi, nonlinear, 0, &mut budget, deadline, parent)
                 {
                     self.split_wins += 1;
                     self.smt.split(parent);
@@ -1333,10 +1380,60 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         Ground::Open
     }
+    /// Whether `goal` multiplies two non-constant terms or divides by one, itself or in a
+    /// definition it reaches (bounded): such goals race the bitvector lowering early.
+    pub(super) fn nonlinear(&self, goal: &str) -> bool {
+        use crate::sexp::Sexp;
+        let Some(g) = ground::parse1(goal) else { return false };
+        let numeral = |s: &Sexp| {
+            s.as_atom().is_some_and(|a| a.bytes().all(|b| b.is_ascii_digit()))
+                || (s.head() == Some("-")
+                    && s.as_list().is_some_and(|l| {
+                        l.len() == 2
+                            && l[1].as_atom().is_some_and(|a| a.bytes().all(|b| b.is_ascii_digit()))
+                    }))
+        };
+        let mut stack = vec![g];
+        let mut seen: FxHashSet<String> = FxHashSet::default();
+        let mut budget = 20_000usize;
+        while let Some(t) = stack.pop() {
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
+            match &t {
+                Sexp::Atom(a) => {
+                    if let Some(d) = self.all_defs.get(a)
+                        && seen.insert(a.clone())
+                        && let Some(d) = ground::parse1(d)
+                    {
+                        stack.push(d);
+                    }
+                }
+                Sexp::List(items) => {
+                    let args = items.get(1..).unwrap_or(&[]);
+                    match t.head() {
+                        Some("*") if args.iter().filter(|x| !numeral(x)).count() >= 2 => {
+                            return true;
+                        }
+                        Some("div" | "mod") if args.get(1).is_some_and(|d| !numeral(d)) => {
+                            return true;
+                        }
+                        _ => {}
+                    }
+                    stack.extend(items.iter().cloned());
+                }
+            }
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn split_prove(
         &mut self,
         guard: &str,
         phi: &str,
+        nonlinear: bool,
         i: usize,
         budget: &mut usize,
         deadline: std::time::Instant,
@@ -1357,10 +1454,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             *budget -= 1;
             let g = format!("(and {guard} {lit})");
             self.smt.role = Some(Role::Split { parent });
+            self.smt.early_race = nonlinear;
             let r = self.smt.check_with_timeout(&g, phi, sub.min(left));
             if !matches!(r, Res::Unsat)
                 && (matches!(r, Res::Sat(_))
-                    || !self.split_prove(&g, phi, i + 1, budget, deadline, parent))
+                    || !self.split_prove(&g, phi, nonlinear, i + 1, budget, deadline, parent))
             {
                 return false;
             }
@@ -1380,7 +1478,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             );
             let guard = self.guard.clone();
             let ms = (self.smt.timeout_ms() / 2).min(10_000);
-            let gms = (self.smt.timeout_ms() / 6).clamp(500, 10_000);
+            let gms = (self.smt.timeout_ms() / 6).clamp(500, GROUND_FIRST_MS);
             let proved = match self.ground_query(&guard, &all, gms, true) {
                 Ground::Proved => true,
                 // one of them fails: each is asked on its own below
