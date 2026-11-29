@@ -106,6 +106,7 @@
 
 == statement Midnight.take /_updatePosition\(offer\.market, id, seller\)/
 @custom:assert OA_TAKE(seller)
+@custom:assert position[id][buyer].credit == 0 || position[id][buyer].debt == 0
 
 # Stepping stones for take's invariants (each proved, then assumed by what follows): the time to
 # maturity is at most 100 years (maturityBoundedById), and a zero-unit take moves no assets
@@ -122,9 +123,12 @@
 
 # Right after both _updatePosition calls: the per-position invariants of buyer and seller.
 == statement Midnight.take /uint256 buyerCreditIncrease = UtilsLib\.zeroFloorSub\(units, buyerPos\.debt\);/
-@custom:assert position[id][buyer].pendingFee <= position[id][buyer].credit && position[id][seller].pendingFee <= position[id][seller].credit
-@custom:assert (position[id][buyer].credit == 0 ==> position[id][buyer].pendingFee == 0) && (position[id][seller].credit == 0 ==> position[id][seller].pendingFee == 0)
-@custom:assert (position[id][buyer].credit == 0 || position[id][buyer].debt == 0) && (position[id][seller].credit == 0 || position[id][seller].debt == 0)
+@custom:assert position[id][buyer].pendingFee <= position[id][buyer].credit
+@custom:assert position[id][seller].pendingFee <= position[id][seller].credit
+@custom:assert position[id][buyer].credit == 0 ==> position[id][buyer].pendingFee == 0
+@custom:assert position[id][seller].credit == 0 ==> position[id][seller].pendingFee == 0
+@custom:assert position[id][buyer].credit == 0 || position[id][buyer].debt == 0
+@custom:assert position[id][seller].credit == 0 || position[id][seller].debt == 0
 
 # Before any write (the gate calls in between are view calls): the seller's pending fee decrease
 # against its credit decrease, and the debt sum.
