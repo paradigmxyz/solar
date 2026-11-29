@@ -5,6 +5,10 @@
 # kept). In liquidate, a position left with an empty bitmap had exactly one activated collateral
 # and had all of it seized; the loop invariant below records what the bad-debt loop computes
 # for such a bitmap.
+== contract Midnight
+@custom:ghost bytes32 ndId
+@custom:ghost address ndUser
+
 @define NDC_LIF maxLif(market.collateralParams[collateralIndex].lltv, market.collateralParams[collateralIndex].liquidationCursor)
 @define NDC_VAL UtilsLib.mulDivUp(UtilsLib.mulDivUp(_position.collateral[collateralIndex], liquidatedCollatPrice, ORACLE_PRICE_SCALE), WAD, NDC_LIF)
 

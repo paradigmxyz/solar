@@ -215,6 +215,34 @@ settle, each costing the timeout plus up to two split timeouts.
   old(position[i][u].credit)` in liquidate: unknown at 70 s plus five 25 s splits each; the same
   claim over ghosts nothing writes (arbitrary, hence universal) proves in seconds.
 
+- **Recursive lemmas cannot be used** (liq, round 3). A lemma proved by recursion (function-level
+  @custom:decreases, calling itself on a smaller argument) is rejected at every @custom:use:
+  "lemma `lem` is used by a function it reaches: a cyclic proof is not allowed". Repro:
+  `library S { /// @custom:opaque /// @custom:unbounded /// @custom:decreases n
+  function sum(uint256 n) internal pure returns (uint256) { return n == 0 ? 0 : sum(n - 1) + n; }
+  /// @custom:ensures sum(n) >= n /// @custom:decreases n
+  function lem(uint256 n) internal pure { /// @custom:reveal sum(n)
+  if (n == 0) return; lem(n - 1); } }` and `contract C { function f(uint256 n) public pure {
+  /// @custom:use S.lem(n)
+  n; } }`. The measure makes the recursion well-founded, so the use could be allowed. Worked
+  around: the sum lemmas (LiqSpec.bitPoint, collPoint, zeroSum, sumNonNeg) are proved by a loop
+  from 0 to n with the induction step as the loop invariant (each 1-25 s).
+- **A stored clearBit value vs the spec's UtilsLib.clearBit** (liq, round 3). In withdrawCollateral,
+  right after `_position.collateralBitmap = _position.collateralBitmap.clearBit(collateralIndex)`
+  with a ghost `cbPrevBm` taken before it, `_position.collateralBitmap == UtilsLib.clearBit(cbPrevBm,
+  collateralIndex)` is unknown at 30 and 60 s (so is every bit fact that needs it); the same
+  equality for a code local (`e = UtilsLib.clearBit(b, k)`, then assert) proves at once. With
+  clearBit opaque by its exact contract (alt/liq-bitmap.spec, as alt/Reverts.spec does) both sides
+  are one term and withdrawCollateral verifies in 1 s.
+- **countBits' SWAR slows every later query on its path** (liq, round 3). supplyCollateral calls
+  `UtilsLib.countBits(newCollateralBitmap)` in a require; inlined, its 128-bit multiply makes
+  trivial asserts after it (`position[id][onBehalf].collateral[collateralIndex] == oldCollateral +
+  assets` right after that write) unknown at 30-60 s. A contract with only its zero case
+  (`@custom:succeeds-if true`, `@custom:ensures x == 0 ==> result == 0`; callers keep pure-call
+  linking) brings supplyCollateral to 1 s. Such a contract cannot also say `result == countBits(x)`
+  (in its own proof the application is uninterpreted: z3(bv) finds a model), and `old(x)` in it is
+  refused once succeeds-if carries it into specs ("old() is only allowed in postconditions").
+
 ## auth (roles, authorization, market invariants; branch verify-midnight-auth)
 
 - Market-level hash injectivity is out of reach: `toId(a) == toId(b) ==> a.maturity == b.maturity`
