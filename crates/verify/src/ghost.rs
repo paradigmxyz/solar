@@ -641,6 +641,11 @@ impl<'p, 'a> Cx<'p, 'a> {
         for k in keys {
             if reaches(&edges, k, k, &mut FxHashSet::default()) {
                 let f = by_key[k];
+                // a recursive function with a termination measure, proved at each of its
+                // recursive calls (`Vc::internal_call`), terminates
+                if f.decreases.is_some() {
+                    continue;
+                }
                 let sc = Scope {
                     ghosts: FxHashSet::default(),
                     locals: FxHashSet::default(),

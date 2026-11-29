@@ -420,4 +420,17 @@ library MulDivLemmas {
     /// @custom:requires d != 0 && a * b <= type(uint256).max
     /// @custom:ensures d * UtilsLib.mulDivDown(a, b, d) <= b * a
     function axiomMathMulDivDownRoundsDownMultiplySymm(uint256 a, uint256 b, uint256 d) internal pure {}
+
+    /// UpResidualBound for a use inside `d > 0 ? ... : 0`: no d != 0 requirement, and d < 2^128
+    /// makes the numerator fit. Not broadcast: apply with @custom:use.
+    /// @custom:broadcast-use mulDivDownDef mulDivUpDef
+    /// @custom:requires a <= d && b <= d && d < 2 ** 128
+    /// @custom:ensures d == 0 || a - UtilsLib.mulDivUp(a, b, d) <= d - b
+    function axiomMathMulDivUpResidualBoundGuarded(uint256 a, uint256 b, uint256 d) internal pure {}
+
+    /// DownArgumentLesserThanDenominatorB with the same guard. Not broadcast: apply with @custom:use.
+    /// @custom:broadcast-use mulDivDownDef mulDivUpDef
+    /// @custom:requires b <= d && a < 2 ** 128 && d < 2 ** 128
+    /// @custom:ensures d == 0 || UtilsLib.mulDivDown(a, b, d) <= a
+    function axiomMathMulDivDownArgumentLesserThanDenominatorBGuarded(uint256 a, uint256 b, uint256 d) internal pure {}
 }

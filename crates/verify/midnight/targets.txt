@@ -21,3 +21,4 @@ harness/LiqLemmas.sol
 harness/Liq.sol
 harness/TakeAmountsRules.sol
 src/libraries/TickLib.sol
+harness/PriceToTickRules.sol

@@ -27,21 +27,39 @@ Closed (each with a test under crates/verify/tests/cases):
 - spec `<<` by a symbolic amount is exact (shl_spec.sol).
 - create2 of abi.encodePacked(SSTORE2_PREFIX, data) is no external call (create_quiet.sol).
 
-Open: see the end of this section.
+Also closed since: struct dynamic-array lengths (struct_len.sol), pure-call linking
+(pure_link.sol), keccak256 of constant strings (hash_const.sol), apply_specs features
+(tests/apply_specs), frame ghosts (frame_ghost.sol), library specs naming host state
+(host_state_spec.sol), new arrays own their memory (memalias_new.sol), view calls from inlined
+libraries (view_from_lib.sol), recursive opaque reveal needs a proved measure (SOUNDNESS,
+opaque_recursion.sol), function-level decreases (fn_decreases.sol), abs intervals in the bv
+lowering, Houdini/vacuity bounds. Midnight.withdraw with every area's specs (SOLAR_VERIFY_PROFILE):
+solver time 75 s -> 37 s, now dominated by Houdini side queries that z3 cannot settle under
+quantified invariants (0.5 s each).
+
+Open:
+
+- Popcount relations do not close by bit-blasting the whole SWAR (z3 300 s on the lowered
+  query); they close through the stage lemmas in harness/BitmapHarness.sol (PopLemmas).
+- A spec-level UF of a pure function with a contract does not carry its ensures (sound only with
+  a succeeds-if covering the requires); ghost code calling W.price sees only the UF.
+- call-stable two-state relations across external calls (liq), and a bitmap-sum spec function
+  with fixed-array parameters (liq blocker 2) are not implemented.
+- The unchecked negation wrap takes its interval from the type, not path facts (math).
 ## calls
 
-- **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
+- **CLOSED (frame ghosts, 8dd35436): ExternalCalls counts per frame.** **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
   Certora's ExternalCalls/Reentrancy/ReentrancyView count CALL/STATICCALL/DELEGATECALL and SLOAD/SSTORE
   per frame with opcode hooks (callees unresolved). A contract ghost counter `callsTo[t]` is lost at the
   next external call (vc.rs external_call havocs every state variable, ghosts included), so take's "loan
   token called exactly twice" cannot be stated. Asked: frame-local ghosts (not havocked by external calls,
   arbitrary at entry), or built-in per-frame counters `__calls[a]`, `__staticcalls[a]`,
   `__delegatecalls[a]` and a store-after-call flag, the hook equivalents.
-- **A library loop invariant cannot name the host contract's storage.** HashLib.isLeaf's loop needs
+- **CLOSED (8dd35436; host functions still not nameable, so OfferTree's wf is spelled out as a macro).** **A library loop invariant cannot name the host contract's storage** (worked around with an opaque predicate defined at the call; see the quantified-step item). HashLib.isLeaf's loop needs
   `!node(leafHash) ==> !node(currentHash)` over OfferTree's `tree` for membershipSoundness; when the
   library is inlined into OfferTree the spec still resolves names in the library ("unknown identifier
   tree"). Repro: harness/OfferTreeMembership.sol with alt/OfferTree.spec.
-- **HashLib.hashMarket is not modelled**: "write through memory reference collateralParamsHashes, which may
+- **CLOSED (8dd35436): newLeaf is modelled; wf(id) for the new leaf is unknown at 60 s.** **HashLib.hashMarket is not modelled**: "write through memory reference collateralParamsHashes, which may
   share its memory with another reference" (HashLib.sol:156: a fresh `new bytes32[](n)` written in a loop,
   then hashed by assembly keccak256 over the array's memory). Blocks HashLib.hashOffer, OfferTree.newLeaf
   and hashOffer.
@@ -50,8 +68,27 @@ Open: see the end of this section.
   follows from id injectivity, but a Market (dynamic array inside) cannot be quantified over and its
   abi.encode is not injective in the model, so liquidate cannot use those facts. NoDivisionByZero assumes
   them at liquidate's entry (as Certora's summaries do).
-- **Advisory "no execution can return" check burns the full --timeout** with quantified invariants:
+- **CLOSED (capped at 10 s).** **Advisory "no execution can return" check burns the full --timeout** with quantified invariants:
   OfferTree.isEmpty takes 61s at --timeout 60000 and 1.2s at --timeout 1000, same verdict.
+- **CLOSED (7cf66b74).** **keccak256 of a string literal is not one term.** With bytes32 constant OK = keccak256("ok"), an interface
+  ensures result != OK does not refute require(cb() == OK) (counterexample); with OK = bytes32(uint256(7)) it
+  verifies. Midnight's CALLBACK_SUCCESS and LIQUIDATION_LOCK_SLOT are such constants: the Reverts callback rules
+  get counterexamples, and tExchange/tGet slots may not match. Repro: alt/Reverts.spec (repay, flashLoan).
+- **WORKED AROUND: an opaque bit predicate (CallsBitLemmas.bitOf) with proved clearBit/zero lemmas makes the loop step propositional; the Reverts oracle rules verify.** **clearBit loop step.** Even at one knob index K, the isHealthy/liquidate loop invariant "bit K of the loop
+  copy implies bit K of the stored bitmap" is unknown at 60 s, with UtilsLib.clearBit inlined or opaque plus the
+  proved lemma CallsBitLemmas.clearBitKeeps (26 s) applied by @custom:use. Same root as the liq section's
+  clearBit item.
+- **old() cannot name a local** ("unknown identifier id" for old(position[id][u].credit)), and a spec cannot
+  evaluate IdLib.toId ("unknown identifier SSTORE2_PREFIX"), so "every user's position" before take cannot be
+  stated; the Reverts gate rules snapshot the buyer's and seller's positions in ghosts instead.
+- **Ghost variables cannot have struct values** (mapping(... => Position)), so storage cannot be snapshotted
+  wholesale; Reentrancy asserts at each write statement instead.
+- **touchMarket's loop reaches ghosts (frame ghosts too; ExternalCalls adds ecCalls == old(ecCalls) loop invariants there)**: ghosts set before touchMarket are unknown after it, though touchMarket
+  writes none of them; ReentrancyView's flags therefore start after touchMarket.
+- **Quantified induction steps over keccak terms**: forall a, b :: node(keccak256(abi.encode(a, b))) ==> ...
+  is "incomplete quantifiers" though each ground instance proves in 1.4 s (OfferTreeMembership.nodeStep vs
+  nodeClosed), and the instance HashLib.isLeaf's loop needs is not found by E-matching.
+
 ## math
 
 - Unchecked int256 negation `-x` is encoded as `(- (mod (+ (- x) 2^255) 2^256) 2^255)` even where
@@ -105,6 +142,15 @@ Open: see the end of this section.
   Repro: `library LV { function g(address a, bytes32 id, uint256 x) internal view returns (uint256) { return IV(a).f(id, x) + 1; } }`,
   `contract C { function t(address a, bytes32 id, uint256 x) internal view { uint256 u = LV.g(a, id, x); uint256 v = IV(a).f(id, x); /// @custom:assert u == v + 1 } }` fails.
   Blocks TakeAmountsLibInvertibility (TakeAmountsLib reads midnight.settlementFee this way).
+- **old() across market creation.** touchMarket's IdLib.storeInCode runs create2 with non-constant
+  initcode (the SSTORE2 prefix plus abi.encode(market)), which the verifier treats as an outside call
+  that may change any state, so in liquidate the entry state (old) is not comparable with the state
+  after touchMarket: frame asserts against old() are unknown at 70 s. The liq specs compare with ghost
+  snapshots taken right after touchMarket instead. The initcode only returns its data; modelling a
+  create2 whose initcode is a known prefix followed by data as quiet would restore old().
+- **Quantified frames over storage time out.** `forall bytes32 i, address u :: position[i][u].credit ==
+  old(position[i][u].credit)` in liquidate: unknown at 70 s plus five 25 s splits each; the same
+  claim over ghosts nothing writes (arbitrary, hence universal) proves in seconds.
 
 ## auth (roles, authorization, market invariants; branch verify-midnight-auth)
 
@@ -177,3 +223,21 @@ Open: see the end of this section.
   (its collateral loop) carries ~40 quantified contract invariants into each obligation; this blocks
   every contract-level acct rule (take, withdraw, repay, liquidate, claims, collateral). Box load was
   7-13 on 4 CPUs throughout.
+
+- Perf (binary of 01:59, box at load ~8): AuthHarness.updatePosition does not finish in 30 min on
+  the merged tree at --timeout 30000 (~270 obligations) or in 15 min on the auth specs alone at
+  --timeout 10000. On the auth specs alone with the lemma uses removed, at --timeout 5000, it ends in
+  726 s with 48 of 147 obligations unknown. Trivial asserts are among them (roleTs[id] == 0 at
+  touchMarket's creation point), so the time is per-query cost under ~45 quantified invariants, not
+  the lemmas. The 23:48 binary did the same run in 133 s on a lighter box. Suggested to the
+  verifier owner: check all invariants of one exit or call point in one query, and split only
+  when it is not unsat.
+- The mulDiv facts are now one @custom:use each (MulDivLemmas' guarded ResidualBound and
+  ArgumentLesserThanDenominatorB, proved), not broadcasts. Broadcasts over contract-level
+  functions instantiate at every mulDiv term.
+
+- Closed by 3cd0b21c: tickToPrice's calls link to its spec application (its custom-error require
+  made it look like a pointer call), and wExp's function-level decreases lets ghost code call it
+  and prove succeeds-if through the recursion. PriceToTick's 4 rules now prove. Remaining quirk: a
+  @custom:use of a no-argument lemma that calls tickToPrice (tickToPriceAtMax) after an inlined
+  priceToTick was refused as cyclic; the rules call tickToPrice(6744) instead.

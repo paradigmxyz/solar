@@ -1,5 +1,5 @@
 # Reverts (certora/specs/Reverts.spec, confs/Reverts.conf), run by
-#   MIDNIGHT_OUT=... run-alt.sh Reverts -- --only CallsMidnight.<fn>
+#   MIDNIGHT_OUT=... run-alt.sh Reverts -- --only CallsMidnightReverts.<fn>
 # Certora routes oracles, gates, callbacks and transfers through CVL summaries
 # with ghost knobs. Here the knobs are the opaque CallsKnobs functions and the
 # summaries are statement assumptions at the call sites and interface ensures:
@@ -7,9 +7,10 @@
 # callbacks are pure (no state change); here they reenter anything (state is
 # havocked after each non-view external call), so post-callback claims are
 # made where the state they speak of is last written (see PORT.md).
-#targets harness/CallsMidnight.sol harness/CallsBitLemmas.sol
+#include specs/Math.spec
+#targets harness/CallsMidnightReverts.sol harness/CallsBitLemmas.sol
 
-@define REV_BIT(b, k) (((b) & (1 << (k))) != 0)
+@define REV_BIT(b, k) CallsBitLemmas.bitOf(b, k)
 # Every activated collateral of bitmap b has a market entry whose oracle is not o.
 # The knob index K (Certora's revertingCollateralIndex, a rule parameter): if it is
 # activated in bitmap b, market m has an entry K whose oracle is not o.
@@ -20,6 +21,10 @@
 
 # UtilsLib.clearBit opaque with its exact contract; CallsBitLemmas.clearBitKeeps
 # (proved by revealing it) gives the loops' step: bit K survives clearing another bit.
+== statement Midnight.isHealthy /return maxDebt >= _debt;/
+@custom:use CallsBitLemmas.bitOfZero(REV_K)
+== statement Midnight.liquidate /^\s*require\($/#2
+@custom:use CallsBitLemmas.bitOfZero(REV_K)
 == statement Midnight.isHealthy /_collateralBitmap = _collateralBitmap.clearBit\(i\);/
 @custom:use CallsBitLemmas.clearBitKeeps(_collateralBitmap, i, REV_K)
 == statement Midnight.liquidate /_collateralBitmap = _collateralBitmap.clearBit\(i\);/
@@ -181,6 +186,11 @@
 == function Midnight.claimContinuousFee
 @custom:ensures !CallsKnobs.transferReverts()
 
+== statement Midnight.flashLoan /for \(uint256 i = 0; i < tokens.length; i\+\+\) \{/#1
+@custom:invariant i == 0 || !CallsKnobs.transferReverts()
+== statement Midnight.flashLoan /for \(uint256 i = 0; i < tokens.length; i\+\+\) \{/#2
+@custom:invariant tokens.length == 0 || !CallsKnobs.transferReverts()
+@custom:invariant i == 0 || !CallsKnobs.transferFromReverts()
 == function Midnight.flashLoan
 # transferRevertPropagationFlashLoan, transferFromRevertPropagationFlashLoan
 @custom:ensures tokens.length > 0 ==> !CallsKnobs.transferReverts()

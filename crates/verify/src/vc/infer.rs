@@ -484,7 +484,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// Whether candidate term `phi` is not proved under the current guard within the
-    /// per-candidate budget (1 s, no racing solvers). Answers are memoized per query (a rerun of
+    /// per-candidate budget (0.5 s, no racing solvers). Answers are memoized per query (a rerun of
     /// inference, such as the Horn fallback's, asks the same queries again).
     fn refuted_quickly(&mut self, phi: &str) -> bool {
         if self.guard == "false" || phi == "true" {
@@ -501,8 +501,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             return r;
         }
         let guard = self.guard.clone();
-        let ms = self.smt.timeout_ms().min(1000);
-        let r = !matches!(self.smt.check_quick(&guard, phi, ms), super::Res::Unsat);
+        let ms = self.smt.timeout_ms().min(500);
+        let r = !matches!(self.smt.check_side(&guard, phi, ms), super::Res::Unsat);
         self.houdini_memo.insert(key, r);
         r
     }
@@ -513,8 +513,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             return true;
         }
         let guard = self.guard.clone();
-        let ms = self.smt.timeout_ms().min(3000);
-        matches!(self.smt.check_with_timeout(&guard, phi, ms), super::Res::Unsat)
+        // a side query: z3 alone, so a conjunction it cannot settle costs its budget only
+        let ms = self.smt.timeout_ms().min(1500);
+        matches!(self.smt.check_side(&guard, phi, ms), super::Res::Unsat)
     }
 
     /// The term of candidate `c` in the state `env`, or None where it cannot be built there.

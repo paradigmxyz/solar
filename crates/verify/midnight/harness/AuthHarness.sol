@@ -8,12 +8,8 @@ import {MulDivLemmas} from "./MulDivLemmas.sol";
 /// _updatePosition. A contract (ensures) on Midnight's own functions would replace their bodies
 /// at every internal call, so the properties are ensures and asserts of these wrappers instead.
 /// AuthHarness inherits Midnight's invariants and ghosts, so it is verified as Midnight plus these
-/// functions. Midnight.spec's invariants on credit, pending fees and loss factors rest on the
-/// mulDiv lemmas below (each proved in MulDivLemmas.sol), so they are proved here; src/Midnight.sol
-/// alone has the opaque mulDiv contracts only.
-/// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownZeroA MulDivLemmas.axiomMathMulDivUpZeroA MulDivLemmas.axiomMathMulDivDownZeroB MulDivLemmas.axiomMathMulDivUpZeroB
-/// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpArgumentLesserThanDenominatorB
-/// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownIdentity MulDivLemmas.axiomMathMulDivUpResidualBound
+/// functions. It imports MulDivLemmas.sol, which the statement-level broadcasts of AuthFrames.spec
+/// name, so Midnight's functions that rest on mulDiv lemmas are verified here.
 contract AuthHarness is Midnight {
     /// NotCreatedMarket.updatePositionViewIsZeroIfMarketNotCreated
     /// @custom:ensures marketState[id].tickSpacing == 0 ==> c == 0 && p == 0 && f == 0
@@ -71,6 +67,7 @@ contract AuthHarness is Midnight {
 
     /// OnlyAuthorizedCanChangeUpdatedValues: updatePosition (touchMarket, then _updatePosition)
     /// leaves the credit and pending fee that updatePositionView returns unchanged.
+    /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownIdentity MulDivLemmas.axiomMathMulDivDownZeroA MulDivLemmas.axiomMathMulDivDownZeroB MulDivLemmas.axiomMathMulDivUpZeroB MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound
     function authUpdateKeepsView(Market memory market, address user) external {
         bytes32 id = touchMarket(market);
         (uint128 c0, uint128 p0,) = updatePositionView(market, id, user);

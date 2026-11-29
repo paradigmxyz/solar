@@ -33,3 +33,10 @@
 == statement Midnight.liquidate /if \(i == collateralIndex\) liquidatedCollatPrice = price;/
 # Certora: the liquidated collateral's price is nonzero.
 @custom:assume i == collateralIndex ==> price > 0
+
+# Instances of the created-market assumption where liquidate uses them.
+== statement Midnight.liquidate /badDebt = badDebt.zeroFloorSub\(/
+@custom:assert _collateralParam.liquidationCursor < WAD && _collateralParam.lltv <= WAD
+== statement Midnight.liquidate /uint256 _maxLif = maxLif\(lltv, market.collateralParams\[collateralIndex\].liquidationCursor\);/
+@custom:assert market.collateralParams[collateralIndex].liquidationCursor < WAD && lltv <= WAD
+@custom:assert lltv == WAD || lltv * maxLif(lltv, market.collateralParams[collateralIndex].liquidationCursor) <= 999 * 10 ** 15 * WAD

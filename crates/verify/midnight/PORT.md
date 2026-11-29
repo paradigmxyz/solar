@@ -5,72 +5,78 @@
 
 ## calls (Reentrancy, ReentrancyView, ExternalCalls, Reverts, OnlyExplicitPayerCanLoseTokens, Ratification, EmptyOffer, OfferTreeMembership, OfferTreeWellFormed, NoDivisionByZero, NoMultiplicationOverflow)
 
-Specs: specs/Ratification.spec, specs/EmptyOffer.spec, specs/OnlyExplicitPayer.spec (shared tree);
-alt/Reverts.spec, alt/NoDivisionByZero.spec, alt/OfferTree.spec (own trees, run-alt.sh: Certora gives
-these confs their own summaries and ghost knobs, which must not reach the shared tree). Knobs are the
-opaque functions of harness/CallsKnobs.sol: every proof holds for all their values, and unlike contract
-ghosts they keep their value across external calls. Harnesses: harness/OfferTree.sol (Certora's, imports
-rebased), harness/OfferTreeMembership.sol, harness/CallsMidnight.sol, harness/CallsMidnightMath.sol.
+Specs: specs/Ratification.spec, specs/EmptyOffer.spec, specs/OnlyExplicitPayer.spec (shared tree); alt/Reverts.spec,
+alt/ExternalCalls.spec, alt/Reentrancy.spec, alt/NoDivisionByZero.spec, alt/NoMultiplicationOverflow.spec,
+alt/OfferTree.spec, alt/Wrong.spec (own trees, run with run-alt.sh NAME -- --only C.fn: Certora gives these confs
+their own summaries and ghost knobs, which must not reach the shared tree). Knobs are the opaque functions of
+harness/CallsKnobs.sol: every proof holds for all their values, and unlike contract ghosts they keep their
+value across external calls. Harnesses: harness/OfferTree.sol (Certora's, imports rebased),
+harness/OfferTreeMembership.sol, harness/CallsMidnight.sol, harness/CallsMidnightMath.sol, harness/CallsBitLemmas.sol.
+
+Times are solar-verify wall times on the shared 4-CPU box (six agents running), --timeout 30000-60000 per
+obligation, one function per run, binary of 23:48. Certora: optimistic_loop with loop_iter 2 (Reverts,
+ExternalCalls, payer, Ratification, EmptyOffer, NoMultiplicationOverflow), 3 (NoDivisionByZero), 4 (OfferTree),
+5 (Reentrancy); smt_timeout 7200 for ReentrancyView, Ratification, NoDivisionByZero. solar-verify's loops are
+unbounded and multicall is kept (its delegatecall is a reentrant external call).
+
+Non-vacuity (alt/Wrong*.spec; each must fail): counting "withdraw calls the loan token twice" fails with a counterexample, the take (+3) and flashLoan (+1 per token) variants are unknown; the Reverts oracle variants (no debt guard, zero oracle in place of the reverting one) are unknown; withdraw "pulls nothing => survives a reverting transferFrom" and
+"no CALL at all" fail (the second with a counterexample); repay "never sends" and "payer is msg.sender" fail with
+counterexamples; flashLoan "transfer revert stops it for any tokens length" fails (empty tokens); claimContinuousFee
+"pulls" fails; supplyCollateral's activation assert without its guard is unknown (weak). Ratification: wrong
+invariant (nobody authorizes address 0) fails on setIsAuthorized with a counterexample.
 
 | Certora spec | Rule / invariant | Status | Where | Notes |
 |---|---|---|---|---|
-| Ratification | addressZeroCantAuthorize | ported | specs/Ratification.spec (contract invariant) | Checked at every exit and before every external call of every function, multicall kept. Wrong variant (forall a :: !isAuthorized[a][0]) fails on setIsAuthorized with a counterexample. setIsAuthorized 0.04s. |
-| Ratification | takeRequiresMakerConsent | ported | specs/Ratification.spec (take ensures) | old(isAuthorized[maker][ratifier]). |
-| Ratification | takeRequiresNonZeroMaker | ported | specs/Ratification.spec (take ensures) | From the invariant (proved, not required). |
-| EmptyOffer | emptyOfferCantBeTaken | ported | specs/EmptyOffer.spec (take ensures) | No normal return when every field of the offer is zero; without Certora's block.timestamp > 0. |
-| OfferTreeWellFormed | zeroIsEmpty | ported | harness/OfferTree.sol (contract invariant) | Holds in every function but newLeaf, which solar-verify does not model yet (GAPS: hashMarket). |
-| OfferTreeWellFormed | wellFormed | changed form | harness/OfferTree.sol (contract invariant forall id :: wf(id)) | wf is isWellFormed as one expression; isWellFormed is proved to return wf(id). Unbounded (Certora: loop_iter 4, optimistic). newLeaf not modelled (GAPS: hashMarket), so preservation by newLeaf is open. |
-| OfferTreeMembership | membershipSoundness | changed form | harness/OfferTreeMembership.sol, alt/OfferTree.spec | Stated over HashLib.hashOffer's 15-word pre-image (hashOffer = keccak256(abi.encode(OFFER_TYPEHASH, ...)), so it implies Certora's rule) because hashMarket is not modelled. Proof by induction in HashLib.isLeaf's loop, for proofs of any length; blocked: a library loop invariant cannot name the host contract's storage (GAPS). |
-| OnlyExplicitPayerCanLoseTokens | takeOnlyExplicitPayer | ported | specs/OnlyExplicitPayer.spec | Allowlist asserted at both safeTransferFrom statements of take: msg.sender when !buy and no buyer callback, the buyer callback (past the require on its CALLBACK_SUCCESS), the maker when buy and no buyer callback. |
-| OnlyExplicitPayerCanLoseTokens | otherEntryPointsOnlyPullFromCaller | ported | specs/OnlyExplicitPayer.spec | repay and liquidate pull from payer = callback (past the require on its answer) or msg.sender: asserted. supplyCollateral pulls from msg.sender and flashLoan from callback after the require on its answer: the from argument is syntactically that. Certora's "callbacks only called by their function": each callback interface is called at one statement of its function (onBuy in take, onRepay in repay, onLiquidate in liquidate, onFlashLoan in flashLoan). |
-| Reverts | oracleRevertCausesLiquidateRevert | changed form | alt/Reverts.spec | Reverting oracle = assumption after each price() that the oracle is not CallsKnobs.revertingOracle(). Asserted past the price loop: every activated collateral (any of the 128 bits, Certora: loop_iter 2) has a market entry whose oracle is not it. |
-| Reverts | oracleRevertCausesCollatActivationRevert | ported | alt/Reverts.spec (supplyCollateral assert) | |
-| Reverts | oracleRevertCausesWithdrawCollateralRevert | ported | alt/Reverts.spec (withdrawCollateral asserts) | With debt, past the health check no activated collateral uses the reverting oracle, and every activated collateral but collateralIndex is still activated. |
-| Reverts | oracleRevertCausesIsHealthyRevert | ported | alt/Reverts.spec (isHealthy ensures) | |
-| Reverts | oracleRevertPreventsTakeWhenSellerHasDebt | changed form | alt/Reverts.spec (take assert at return) | Certora's callbacks are pure; here they reenter anything, so the claim is about the seller's bitmap at the final health check (the post-state). Certora's !liquidationLocked(id, seller) is !wasLocked. |
-| Reverts | oracleZeroCausesLiquidateWithRepaidRevert | ported | alt/Reverts.spec (liquidate ensures) | |
-| Reverts | oracleZeroCausesIsHealthyReturnFalse | ported | alt/Reverts.spec (isHealthy ensures) | Without Certora's bitmap != 0. |
-| Reverts | oracleZeroPreventsWithdrawCollateralWhenBorrowerHasDebt | ported | alt/Reverts.spec (withdrawCollateral assert) | Without Certora's bitmap != 0. |
-| Reverts | oracleZeroPreventsTakeWhenSellerHasDebt | changed form | alt/Reverts.spec (take assert at return) | As oracleRevertPreventsTakeWhenSellerHasDebt. |
-| Reverts | enterGateBlocksCreditIncrease | changed form | alt/Reverts.spec (take assert before callbacks) | Gate refusal = IEnterGate interface ensures under the knob. Certora asserts after take with pure callbacks; here callbacks reenter, so the claim is per frame: no position of the market gained credit when take's writes are done, before its callbacks. |
-| Reverts | enterGateBlocksDebtIncrease | changed form | alt/Reverts.spec (take assert before callbacks) | As above, for debt. |
-| Reverts | liquidatorGateBlocksLiquidation | ported | alt/Reverts.spec (liquidate ensures) | |
-| Reverts | transferFromRevertPropagation | ported | alt/Reverts.spec (take, repay, supplyCollateral, liquidate ensures) | Reverting transferFrom = assumption at SafeTransferLib.safeTransferFrom's call. |
-| Reverts | transferFromRevertPropagationFlashLoan | ported | alt/Reverts.spec (flashLoan ensures) | |
-| Reverts | transferRevertPropagation | ported | alt/Reverts.spec (withdraw, withdrawCollateral, claimSettlementFee, claimContinuousFee, liquidate ensures) | claimSettlementFee verified 0.04s. |
-| Reverts | transferRevertPropagationFlashLoan | ported | alt/Reverts.spec (flashLoan ensures) | |
-| Reverts | callbackRevertOrBadReturnCausesRepayRevert | ported | alt/Reverts.spec | Bad answer = callback interface ensures under the knob; a reverting callback reverts the caller by the language's semantics (no try). |
-| Reverts | callbackRevertOrBadReturnCausesLiquidateRevert | ported | alt/Reverts.spec | |
-| Reverts | callbackRevertOrBadReturnCausesFlashLoanRevert | ported | alt/Reverts.spec | For any tokens length (Certora: nonempty). |
-| Reverts | callbackRevertOrBadReturnCausesTakeRevert | ported | alt/Reverts.spec | Unconditional: the ratifier is always called (Certora: some callback or ratifier nonzero). |
-| NoDivisionByZero | noDivisionByZero | ported | alt/NoDivisionByZero.spec | requires d != 0 on UtilsLib.mulDivDown/mulDivUp, proved at every call site of every function but liquidate. |
-| NoDivisionByZero | noDivisionByZeroLiquidate | weakened | alt/NoDivisionByZero.spec | Same obligation; as Certora assumes the liquidated collateral activated with a nonzero price. The created market's per-collateral facts (lltv <= WAD, cursor < WAD, lltv * maxLif bound) are assumed at entry, as Certora's summaries do: CreatedMarkets.spec proves them at creation, the link from a later call's market to its creation is GAPS "created market facts". maxLif >= WAD is proved, not assumed. |
+| Ratification | addressZeroCantAuthorize | ✔ | specs/Ratification.spec (contract invariant) | setIsAuthorized, the only writer of isAuthorized, 0.04 s; checked at every exit and before every external call of every function in shared-tree runs (repay 109 s with all areas' specs). Certora assumes msg.sender != 0; solar-verify's model has it. |
+| Ratification | takeRequiresMakerConsent | ✔ | specs/Ratification.spec (take ensures) | old(isAuthorized[maker][ratifier]); take 51 s and liquidate 62 s in alt/CallsShared.spec (this area's shared specs alone: take times out at 1200 s with every area's specs applied); wrong variants on take (maxUnits == 0, swapped authorization, payer == msg.sender) are not proved (unknown at 30 s, alt/WrongTake.spec). |
+| Ratification | takeRequiresNonZeroMaker | ✔ | specs/Ratification.spec (take ensures) | From the invariant (proved, not required). |
+| EmptyOffer | emptyOfferCantBeTaken | ✔ | specs/EmptyOffer.spec (take ensures) | No normal return when every field of the offer is zero; without Certora's block.timestamp > 0. |
+| OfferTreeWellFormed | zeroIsEmpty | ✔ | harness/OfferTree.sol (contract invariant) | Every function, newLeaf included now that hashMarket is modelled (newLeaf 117 s, newInternalNode 5 s). |
+| OfferTreeWellFormed | wellFormed | open (changed form) | harness/OfferTree.sol (forall id :: wf(id)) | wf is isWellFormed as one expression, proved equal. Holds in every function but newLeaf, where wf(id) for the new leaf is unknown at 60 s (keccak of the stored pre-image vs HashLib.hashOffer). |
+| OfferTreeMembership | membershipSoundness | ✔ changed form | harness/OfferTreeMembership.sol, alt/OfferTree.spec | Over HashLib.hashOffer's 15-word pre-image (hashOffer is keccak256 of it, so this implies Certora's rule). Unbounded (Certora: loop_iter 4): HashLib.isLeaf's loop invariant !node(leafHash) ==> !node(currentHash) over OfferTree's storage, with the wellFormed invariant instantiated at the new hash and its children by asserts at the end of the loop body. 64 s. Wrong variant (an extra assert tree[leafId].left != 0) is not proved (unknown at 60 s). |
+| OnlyExplicitPayerCanLoseTokens | takeOnlyExplicitPayer | ✔ | specs/OnlyExplicitPayer.spec | Allowlist asserted at both safeTransferFrom statements of take: msg.sender when !buy and no buyer callback, the buyer callback (past the require on its CALLBACK_SUCCESS), the maker when buy and no buyer callback. |
+| OnlyExplicitPayerCanLoseTokens | otherEntryPointsOnlyPullFromCaller | ✔ | specs/OnlyExplicitPayer.spec | repay (109 s, shared tree) and liquidate (62 s, alt/CallsShared.spec) assert the pull is from msg.sender or the callback past the require on its answer; supplyCollateral pulls from msg.sender and flashLoan from callback after the require on its answer (syntactic). Each callback interface is called at one statement of its own function (Certora's "callbacks only called by their function"). |
+| Reverts | oracleRevertCausesLiquidateRevert | ✔ changed form | alt/Reverts.spec, harness/CallsMidnightReverts.sol | Reverting oracle = assumption after each price() that the oracle is not CallsKnobs.revertingOracle(); claim at a knob index K (Certora's revertingCollateralIndex, a rule parameter), for any of the 128 bits (Certora: loop_iter 2). Bits are CallsBitLemmas.bitOf (Certora's getBit, opaque); the loop step uses clearBitKeeps (proved, 11.6 s) and bitOfZero by @custom:use; mulDiv opaque (Math.spec) with MulDivLemmas' zero and argument-below-denominator lemmas. liquidate 326 s (all its Reverts obligations). |
+| Reverts | oracleRevertCausesCollatActivationRevert | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol (supplyCollateral assert) | supplyCollateral 111 s. |
+| Reverts | oracleRevertCausesWithdrawCollateralRevert | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol | With debt, past the health check bit K's oracle is not the reverting one, and K != collateralIndex keeps its bit (revBitmap0 snapshot). withdrawCollateral 111 s. |
+| Reverts | oracleRevertCausesIsHealthyRevert | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol (isHealthy ensures) | isHealthy 17 s. |
+| Reverts | oracleRevertPreventsTakeWhenSellerHasDebt | ✔ changed form | alt/Reverts.spec, harness/CallsMidnightReverts.sol (take assert at return) | Certora's callbacks are pure; here they reenter, so the claim is about the seller's bitmap at the final health check. !wasLocked is Certora's !liquidationLocked before take. take 171 s. |
+| Reverts | oracleZeroCausesLiquidateWithRepaidRevert | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol (liquidate ensures) | liquidate 326 s. |
+| Reverts | oracleZeroCausesIsHealthyReturnFalse | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol (isHealthy ensures) | Without Certora's bitmap != 0. isHealthy 17 s. |
+| Reverts | oracleZeroPreventsWithdrawCollateralWhenBorrowerHasDebt | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol | Without Certora's bitmap != 0. withdrawCollateral 111 s. |
+| Reverts | oracleZeroPreventsTakeWhenSellerHasDebt | ✔ changed form | alt/Reverts.spec, harness/CallsMidnightReverts.sol | As oracleRevertPreventsTakeWhenSellerHasDebt. take 171 s. |
+| Reverts | enterGateBlocksCreditIncrease | ✔ changed form | alt/Reverts.spec, harness/CallsMidnightReverts.sol (take assert before callbacks) | Gate refusal = IEnterGate interface ensures under the knob. Per frame: the buyer's and seller's credit (the only positions take writes) did not grow when take's writes are done, before its callbacks (Certora: after take, callbacks pure). take 171 s. |
+| Reverts | enterGateBlocksDebtIncrease | ✔ changed form | alt/Reverts.spec, harness/CallsMidnightReverts.sol | As above, for debt. |
+| Reverts | liquidatorGateBlocksLiquidation | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol (liquidate ensures) | liquidate 326 s. |
+| Reverts | transferFromRevertPropagation | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol | Reverting transferFrom = assumption at SafeTransferLib.safeTransferFrom's call. take 171 s, repay 113 s, supplyCollateral 111 s, liquidate 326 s. |
+| Reverts | transferFromRevertPropagationFlashLoan | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol | flashLoan 267 s (loop invariants i == 0 \|\| !knob on both loops). |
+| Reverts | transferRevertPropagation | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol | withdraw 112 s, withdrawCollateral 111 s, claimSettlementFee 2 s, claimContinuousFee 112 s, liquidate 326 s. |
+| Reverts | transferRevertPropagationFlashLoan | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol | flashLoan 267 s. |
+| Reverts | callbackRevertOrBadReturnCausesRepayRevert | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol | Bad answer = callback interface ensures under the knob (CALLBACK_SUCCESS is now one constant in code and specs); a reverting callback reverts the caller by the language (no try). repay 113 s. |
+| Reverts | callbackRevertOrBadReturnCausesLiquidateRevert | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol | Bad answer = callback interface ensures under the knob (CALLBACK_SUCCESS is now one constant in code and specs); a reverting callback reverts the caller by the language (no try). liquidate 326 s. |
+| Reverts | callbackRevertOrBadReturnCausesFlashLoanRevert | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol | Bad answer = callback interface ensures under the knob (CALLBACK_SUCCESS is now one constant in code and specs); a reverting callback reverts the caller by the language (no try). flashLoan 267 s; for any tokens length (Certora: nonempty). |
+| Reverts | callbackRevertOrBadReturnCausesTakeRevert | ✔ | alt/Reverts.spec, harness/CallsMidnightReverts.sol | Bad answer = callback interface ensures under the knob (CALLBACK_SUCCESS is now one constant in code and specs); a reverting callback reverts the caller by the language (no try). take 171 s; unconditional: the ratifier is always called. |
+| ExternalCalls | withdrawCalls | ✔ | alt/ExternalCalls.spec | Per-frame counts with frame ghosts (ecCalls at each statement calling SafeTransferLib.safeTransfer/From, one CALL each to token, and at callback statements; ecStatic at view calls), Certora's asserts relative to the frame's entry; ecG proves no CALL outside the counted statements. withdraw 5.2 s. |
+| ExternalCalls | takeCalls | ✔ | alt/ExternalCalls.spec | Certora's distinctness requires; loan token +2, each nonzero callback +1, no call to 0 or elsewhere, ratifier view-called, views only to ratifier, enter gate, oracles. take 8.9 s. |
+| ExternalCalls | repayCalls | ✔ | alt/ExternalCalls.spec | repay 2.1 s. |
+| ExternalCalls | supplyCollateralCalls | ✔ | alt/ExternalCalls.spec | View call to the oracle iff the supply activates the collateral. supplyCollateral 10 s. |
+| ExternalCalls | withdrawCollateralCalls | ✔ | alt/ExternalCalls.spec | withdrawCollateral 5.6 s. |
+| ExternalCalls | liquidateCalls | ✔ | alt/ExternalCalls.spec | liquidate 49 s. |
+| ExternalCalls | flashLoanCalls | ✔ | alt/ExternalCalls.spec | Each token twice, the callback once, nothing else, for any number of tokens (Certora: loop_iter 2), with Certora's distinctness requires and hand loop invariants on both loops. flashLoan 153 s. |
+| ExternalCalls | claimSettlementFeeCalls | ✔ | alt/ExternalCalls.spec | 0.2 s. |
+| ExternalCalls | claimContinuousFeeCalls | ✔ | alt/ExternalCalls.spec | 3.4 s. touchMarket's loop gets ecCalls == old(ecCalls) invariants (its havoc would otherwise reach the frame ghosts). |
+| ExternalCalls | isHealthyCalls | ✔ | alt/ExternalCalls.spec | No CALL counted; every view call is to one of the market's oracles. 14 s. |
+| ExternalCalls | noExternalCall | ✔ | alt/ExternalCalls.spec | The 13 setters (0.14-0.55 s), updatePosition (4.3 s), touchMarket (0.45 s): no CALL, no view call, no delegatecall counted, and ecG unchanged. View functions make no CALL by the type system. |
+| ExternalCalls | multicallCalls | ✔ | alt/ExternalCalls.spec | One delegatecall per batched call, no CALL or view call counted in its own frame; loop invariant ecDelegate == old + i. 3.8 s. |
+| ExternalCalls | noOtherCall | changed form | alt/ExternalCalls.spec | Proved: no delegatecall outside multicall in the functions above (ecDelegate unchanged). Structural: no call with value, no callcode. |
+| Reentrancy | reentrancySafe | ✔ changed form | alt/Reentrancy.spec | Every storage write statement of the entry points that CALL, and of touchMarket and _updatePosition (Certora excludes both), asserts no CALL ran before it in the frame (ecG). tExchange excluded as by Certora. Write statements listed by hand (each assignment to a state variable in those functions). claimSettlementFee 0.1 s, claimContinuousFee 2 s, withdraw 9 s, repay 0.6 s, supplyCollateral 15 s, withdrawCollateral 54 s, liquidate 66 s, take 64 s (flashLoan writes nothing). |
+| ReentrancyView | reentrancyViewSafe | ✔ changed form | alt/Reentrancy.spec | rvStore/rvStatic track a store and a view call after one at the listed view-call statements (ratifier, enter gate whenever set, oracles, liquidator gate); every write asserts !rvStatic; flags start after touchMarket (excluded as by Certora). After take's callbacks rvStatic is restored (only CALLs ran; their callees' frames are not Midnight's). Same runs as reentrancySafe. |
+| NoDivisionByZero | noDivisionByZero | ✔ | alt/NoDivisionByZero.spec | requires d != 0 on UtilsLib.mulDivDown/mulDivUp (opaque, Math.spec's exact contract), proved at every call site of every function but liquidate (Certora's rule filters it out too): take 116 s, withdraw 33 s, updatePosition 36 s, touchMarket 26 s, claimContinuousFee 32 s, updatePositionView 10 s, isHealthy 13 s, withdrawCollateral 42 s, supplyCollateral 26 s, repay 9 s; the other functions call no mulDiv. Unbounded (Certora: loop_iter 3). |
+| NoDivisionByZero | noDivisionByZeroLiquidate | open | alt/NoDivisionByZero.spec | One mulDivDown call site still unknown at 60 s (245 s total; asserted instances of the created-market facts closed the other). As Certora: liquidated collateral activated with a nonzero price; created-market facts assumed at entry (GAPS "created market facts"); maxLif >= WAD proved, not assumed. |
+| NoMultiplicationOverflow | noMultiplicationOverflow | partial | alt/NoMultiplicationOverflow.spec | ✔ touchMarket 12 s, updatePosition 11 s, withdraw 13 s, repay 7.5 s, supplyCollateral 29 s, withdrawCollateral 20 s, claimContinuousFee 18 s; take and liquidate unknown at 60 s (216 s, 322 s with the current binary). Wrong variant (flag asserted right after withdraw's mulDivUp, before toUint128(units)) fails with a counterexample (alt/WrongNMO.spec). Certora's model (mulDiv summaries that do not revert when d != 0, exact when the numerator fits; a flag at each call site whose numerator overflows; collateral * price sites revert); flag asserted false at the end of functions without CALLs and before the first CALL otherwise. As Certora, maturities fit in uint64 and created markets have lltv <= WAD, cursor < WAD (GAPS). |
+| NoMultiplicationOverflow | noMultiplicationOverflowIsHealthy | ✔ changed form | alt/NoMultiplicationOverflow.spec | 41 s. requires lltv <= WAD for the market (Certora: id == toId(market)). |
+| NoMultiplicationOverflow | noMultiplicationOverflowUpdatePositionView | ✔ changed form | alt/NoMultiplicationOverflow.spec | 0.75 s; maturity <= type(uint64).max assumed as Certora. |
 
-## Bitmap (gaps)
-
-Certora conf: Bitmap.conf (loop_iter 2, optimistic_loop, optimistic_hashing, precise_bitwise_ops,
-rule_sanity basic); CollateralBitmap.conf (loop_iter 2, optimistic_loop, -depth 5 -mediumTimeout 20
--timeout 3600, multicall deleted, prices PER_CALLEE_CONSTANT, mulDiv/toId/tickToPrice summarized).
-solar-verify: `--timeout 60000`, wall times on the shared 4-CPU box. Non-vacuity: every rule's
-deliberately wrong variant (an assert weakened by one: bit >= 127, count <= 127, msb < 127,
-msb(0) == 0, ...) fails with a counterexample.
-
-| Certora spec | Rule / invariant | Status | Where | Notes |
-|---|---|---|---|---|
-| Bitmap.spec | zeroBitmapEmpty | ✔ ported | harness/BitmapHarness.sol zeroBitmapEmpty | 0.03 s |
-| Bitmap.spec | getBitmapOutOfRange | ✔ ported | BitmapHarness.getBitmapOutOfRange | 2.7 s |
-| Bitmap.spec | setBitSetsBit | partial: bit set and other bits kept ✔; count relation open | BitmapHarness.setBitSetsBit | countAfter == countBefore + (wasSet ? 0 : 1) over the SWAR popcount: unknown (z3 Int and bv lowering, 60 s; z3 alone on the lowered query 300 s). GAPS.md: popcount relation |
-| Bitmap.spec | clearBitClearsBit | partial: bit cleared and other bits kept ✔; count relation open | BitmapHarness.clearBitClearsBit | as setBitSetsBit |
-| Bitmap.spec | countBitsAtMost128 | ✔ ported | BitmapHarness.countBitsAtMost128 | 18 s |
-| Bitmap.spec | countBitsPositiveWhenBitSet | ✔ ported | BitmapHarness.countBitsPositiveWhenBitSet | 18 s |
-| Bitmap.spec | msbReturnsLargestSetBit | ✔ ported | BitmapHarness.msbReturnsLargestSetBit | 22 s; msb(0) == 2^256 - 1 through the exact clz model (clz(0) = 256) |
-| BitmapSummaries.spec | summaryGetBit axiom (no bit of 0) | not needed: proved | BitmapHarness.zeroBitmapEmpty | solar-verify runs UtilsLib's code instead of the summary |
-| BitmapSummaries.spec | summaryCountBits axioms (count(0) = 0, <= 128, bit set ==> >= 1) | not needed: proved | zeroBitmapEmpty, countBitsAtMost128, countBitsPositiveWhenBitSet | |
-| BitmapSummaries.spec | summarySetBit / summaryClearBit | not needed: bit facts proved, count facts open | setBitSetsBit, clearBitClearsBit | the code runs; the count relation is the open popcount lemma |
-| BitmapSummaries.spec | summaryMsb | not needed: proved | msbReturnsLargestSetBit | |
-| CollateralBitmap.spec | nonZeroCollateralsAreActivated | ported as a contract invariant (run pending) | harness/CollateralBitmapHarness.sol | every Midnight function, multicall kept, checked before every external call; first run was cut by the machine restart |
-| CollateralBitmap.spec | atMostMaxCollateralsBitsSet | not ported | | needs countBits(clearBit(b, i)) <= countBits(b) for withdrawCollateral and liquidate: the same open popcount lemma |
-| CollateralBitmap.spec | isHealthyEquivalent | not ported | | relational loop equivalence with a bitmap-free isHealthy (MidnightWrapper); needs the bitmap-sum spec function agent 5 asked for (GAPS.md) |
 ## math
 
 Specs: specs/Math.spec (UtilsLib.mulDivDown/mulDivUp, TickLib.wExp, EcrecoverAuthorizer), harnesses
@@ -109,7 +115,10 @@ steps are proved lemmas applied with `@custom:use`.
   `MATH_W` etc. in specs/Math.spec) and `result <= 2^206`.
 - `TickLib.tickToPrice(tick)` has an exact contract (proved in the run of src/libraries/TickLib.sol):
   returns only for `tick <= 6744`, `result == MATH_PRICEOFW(MATH_W(MATH_TARG(tick)))` and
-  `result <= 1e18` (Certora's tickToPriceAtMostWad, which TakeAmountsLibInvertibility assumes).
+  `result <= 1e18` (Certora's tickToPriceAtMostWad, which TakeAmountsLibInvertibility assumes), and
+  succeeds-if `tick <= 6744`; wExp has `@custom:decreases x < 0 ? 1 : 0` and succeeds-if `|x| <= 1e20`.
+- `TickToPriceRules.tickToPriceMonoB(t1, t2)` (broadcast): `t1 <= t2 <= 6744 ==> TickLib.tickToPrice(t1) <= TickLib.tickToPrice(t2)`
+  over the spec application, for other areas' tickToPrice reasoning.
 - UtilsLib.min and zeroFloorSub get their contracts in specs/LiquidationProfitability.spec (liq area).
 
 ### Rules
@@ -193,10 +202,10 @@ steps are proved lemmas applied with `@custom:use`.
 | TickToPrice | tickToPriceUsesPriceRoundingStep | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPrice | tickToPriceAtMostWad | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPriceIsMonotonic | tickToPriceIsMonotonic | ✔ proved (stronger) | harness/TickToPriceRules.sol | Certora summarizes wExp by a ghost with a monotonicity axiom (and requires wExp(maxInput) == maxOutput); here tickToPrice's code runs with wExp's proved contract, and monotonicity comes from wMono (proved) and divHalfDownAntitone/priceOfWAntitone (rounding half down is monotone) |
-| PriceToTick | priceToTickIsMonotonic | ✘ open | harness/PriceToTickRules.sol (not in targets) | needs pure-call linking (GAPS.md, math). The rules' post-loop reasoning is proved once the loop invariants hold (tried: only the loop's preservation stayed unknown); Certora also summarizes tickToPrice by a monotone ghost and unrolls the loop 14 times |
-| PriceToTick | priceToTickReturnsATickWithGreaterThanOrEqualPrice | ✘ open | | as above |
-| PriceToTick | priceToTickReturnsLowestMultipleOfSpacing | ✘ open | | as above |
-| PriceToTick | priceToTickRoundTrip | ✘ open | | as above |
+| PriceToTick | priceToTickIsMonotonic | ✔ proved (stronger) | harness/PriceToTickRules.sol | priceToTick's code runs with its binary search proved for any number of iterations (loop invariants over tickToPrice(t) in specs/Math.spec; Certora unrolls 14 times); tickToPrice through its proved contract. Certora's two ghost axioms (monotone, 1e18 at MAX_TICK) are the proved broadcast lemma tickToPriceMonoB and a call tickToPrice(6744), both over tickToPrice's spec application, which every returning call equals (pure-call linking). Needs verifier 3cd0b21c (linking through custom errors, function-level decreases on wExp). Wrong variant (strict) has a counterexample |
+| PriceToTick | priceToTickReturnsATickWithGreaterThanOrEqualPrice | ✔ proved (stronger) | harness/PriceToTickRules.sol | as above; wrong variant (p > price) has a counterexample |
+| PriceToTick | priceToTickReturnsLowestMultipleOfSpacing | ✔ proved (stronger) | harness/PriceToTickRules.sol | as above; Certora's assert_uint256(tick - spacing) is asserted (tick >= spacing) |
+| PriceToTick | priceToTickRoundTrip | ✔ proved (stronger) | harness/PriceToTickRules.sol | as above; wrong variant (recovered < tick) has a counterexample |
 | TakeAmountsLibInvertibility | buyerAssetsReachable | ✔ proved (changed form) | harness/TakeAmountsRules.sol | runs TakeAmountsLib.buyerAssetsToUnits, reads the same settlement fee through the same view call (now tied to the library's own call, verifier c120ec91) and tickToPrice through its contract, then replays take's price and asset computation (Midnight.take lines 347-353) on the returned units: buyerAssets == target. Changed form: the replay is a copy of take's lines, not take's code (Certora runs take, assumes the fee match with DISPATCHER and mulDiv as ghost axioms). 47 s at --timeout 120000. Wrong variant (target + 1) not proved |
 | TakeAmountsLibInvertibility | sellerAssetsReachable | ✔ proved (changed form) | harness/TakeAmountsRules.sol | as above, sellerAssets == target; 4 min in the full-file run at --timeout 60000 |
 | EcrecoverAuthorizer | effects | ✔ proved (changed form) | specs/Math.spec, EcrecoverAuthorizer.setIsAuthorized | nonce[authorizer] == old + 1 and every other nonce unchanged, asserted just before the call to Midnight.setIsAuthorized, where this frame's effects are complete: that call may reenter (Certora links Midnight's code, which does not) |
@@ -226,23 +235,36 @@ assumed health). Here: loops unbounded, mulDiv is UtilsLib's own code (opaque wi
 contract, specs/Math.spec) and each axiom used is a proved broadcast lemma
 (harness/MulDivLemmas.sol, harness/LiqLemmas.sol), maxLif is the real function, multicall and
 reentrancy kept. Target: harness/Liq.sol (MidnightLiq: Midnight plus the lemmas; MidnightNoDebt:
-plus the NoDebtWithoutCollateral invariant).
+plus the NoDebtWithoutCollateral invariant). Timed in the alt tree alt/liq.spec (Math.spec plus
+this area's specs; `run-alt.sh liq harness/Liq.sol -- --timeout 60000 --jobs 1`), official binary at
+35c0f52c, shared 4-CPU box at load 7 to 11: **MidnightLiq.liquidate ✔, 102 obligations, 350 s**
+(Certora: Liquidate.conf loop_iter 2, -timeout 3600; LiquidationProfitability.conf 100 z3 seeds,
+smt_timeout 60; LiquidationBoundedByLIF.conf 100 seeds, smt_timeout 150). UtilsLib.min and
+zeroFloorSub get arithmetic contracts (LiquidationProfitability.spec, each proved in under 1 s):
+their inlined assembly made a copy of liquidate's amount computation take 12 min with 5 unknowns,
+against 22 s with the contracts. LiqLemmas.wadSquaredOverAtMostWad and scaleUpAtLeast: ✔ 0.4 s.
+Non-vacuity: alt/liq-wrong.spec (liquidationLif without the one-unit slack, the LIF bound with WAD
+for maxLif, the frame without the liquidated position's exception, totalUnits unchanged) fails all
+five, as unknown at 60 s (no model found in time; none proved, 27 min); the two LiqLemmas variants
+weakened by one fail with counterexamples. In that run one true conjunct (debt > 0 and unlocked
+for the liquidated position) also came back unknown under load; it proved in the 350 s run.
 
 "Frame form": an assert at the function's first non-view external call, where all of its own
-storage writes are done (Midnight writes before calling out), comparing against old(), the state
-on entry. It states the function's own effect at any reentrancy depth; Certora instead models the
+storage writes are done (Midnight writes before calling out), comparing against ghost snapshots
+taken right after touchMarket (see Liquidate.spec for why not old()), over ghost indices nothing
+writes (so for every position, without a quantifier). It states the function's own effect at any reentrancy depth; Certora instead models the
 callbacks as non-reentrant.
 
 | Certora spec | Rule / invariant | Status | Where | Notes |
 |---|---|---|---|---|
-| LiquidationProfitability | liquidationLifRepaidUnits | ported, changed form | specs/LiquidationProfitability.spec | Asserts in liquidate once both amounts are computed. Price: the one liquidate read for collateralIndex (Certora: a per-oracle ghost); maxLif >= WAD proved (LiqLemmas.wadSquaredOverAtMostWad), not assumed. |
-| LiquidationProfitability | liquidationLifSeizedAssets | ported, changed form | same | As above. |
-| LiquidationBoundedByLIF | liquidationProfitBoundedInputRepaidUnits | ported, changed form | specs/LiquidationBoundedByLIF.spec | Same point and price; no data.length == 0 restriction (Certora's, for performance). |
-| LiquidationBoundedByLIF | liquidationProfitBoundedSeizedAssets | ported, changed form | same | Certora needs nonZeroCollateralsAreActivated because its price is the oracle's even for a non-activated collateral; with the price liquidate read (0 then) the bound needs no invariant. |
+| LiquidationProfitability | liquidationLifRepaidUnits | ✔ ported, changed form | specs/LiquidationProfitability.spec | Asserts in liquidate once both amounts are computed. Price: the one liquidate read for collateralIndex (Certora: a per-oracle ghost); maxLif >= WAD proved (LiqLemmas.wadSquaredOverAtMostWad), not assumed. |
+| LiquidationProfitability | liquidationLifSeizedAssets | ✔ ported, changed form | same | As above. |
+| LiquidationBoundedByLIF | liquidationProfitBoundedInputRepaidUnits | ✔ ported, changed form | specs/LiquidationBoundedByLIF.spec | Same point and price; no data.length == 0 restriction (Certora's, for performance). |
+| LiquidationBoundedByLIF | liquidationProfitBoundedSeizedAssets | ✔ ported, changed form | same | Certora needs nonZeroCollateralsAreActivated because its price is the oracle's even for a non-activated collateral; with the price liquidate read (0 then) the bound needs no invariant. |
 | LiquidationBoundedByLIF | nonZeroCollateralsAreActivated (requireInvariant) | not needed | - | Proved in CollateralBitmap.spec; nothing here rests on it. |
-| Liquidate | liquidateOnlyAffectsBalancesWhenLiquidatable | ported, frame form; weakened in one conjunct | specs/Liquidate.spec | Credit unchanged; debt, collateral and bitmap change only for (id, borrower[, collateralIndex]), debt and collateral only down; debt > 0 and unlocked on entry. 'Liquidatable' is 'matured, or debt > maxDebt' with maxDebt liquidate's own loop over the bitmap; Certora's '!isHealthy' (the same loop in isHealthy) needs a spec-level sum over the bitmap (GAPS). |
-| Healthiness | notLiquidatableWhenLocked | ported | specs/Liquidate.spec | liquidate returns only if the borrower was unlocked on entry. |
-| Healthiness | stayHealthyLiquidateOtherBorrower | ported, frame form | specs/Liquidate.spec | Another position's debt, bitmap, collateral and lock are unchanged by liquidate, so with fixed prices its health is unchanged (health is a function of exactly these). |
+| Liquidate | liquidateOnlyAffectsBalancesWhenLiquidatable | ✔ ported, frame form; weakened in one conjunct | specs/Liquidate.spec | Credit unchanged; debt, collateral and bitmap change only for (id, borrower[, collateralIndex]), debt and collateral only down; debt > 0 and unlocked after touchMarket. 'Liquidatable' is 'matured, or debt > maxDebt' with maxDebt liquidate's own loop over the bitmap; Certora's '!isHealthy' (the same loop in isHealthy) needs a spec-level sum over the bitmap (GAPS). |
+| Healthiness | notLiquidatableWhenLocked | ✔ ported | specs/Liquidate.spec | liquidate returns only if the borrower was unlocked (after touchMarket, which writes no lock). |
+| Healthiness | stayHealthyLiquidateOtherBorrower | ✔ ported, frame form | specs/Liquidate.spec | Another position's debt, bitmap, collateral and lock are unchanged by liquidate, so with fixed prices its health is unchanged (health is a function of exactly these). |
 | Healthiness | stayHealthyLiquidateSameBorrower | not ported | GAPS: bitmap sums | Health after seizing is a sum over the bitmap with one term lowered. |
 | Healthiness | stayHealthyOrLocked | not ported | GAPS: bitmap sums | supplyCollateral needs the sum to be monotone in one collateral (the other functions only lower debt, re-check health, or leave the position alone). |
 | Healthiness | liquidationLockedPreserved | not ported | GAPS: two-state across calls | |
@@ -252,10 +274,10 @@ callbacks as non-reentrant.
 | NoDebtWithoutCollateral(NativeECF) | liquidationLockClearedAtBoundary | not ported | GAPS: two-state across calls | |
 | NoDebtWithoutCollateral(NativeECF) | liquidationLockNeutral | not ported | GAPS: two-state across calls | liquidate's own part is in specs/Liquidate.spec (no lock write before its callbacks). |
 | RealizableBadDebt | realizableBadDebtCannotIncrease | not ported | GAPS: bitmap sums | |
-| RealizableBadDebt | liquidateRealizesTotalUnits | ported, changed form | specs/Liquidate.spec | totalUnits drops by exactly liquidate's badDebt (Certora's realizableBadDebt wrapper is a verbatim copy of that loop), and badDebt <= debt. Certora's 'badDebt <= totalUnits' follows under its precondition debt <= totalUnits. |
+| RealizableBadDebt | liquidateRealizesTotalUnits | ✔ ported, changed form | specs/Liquidate.spec | totalUnits drops by exactly liquidate's badDebt (Certora's realizableBadDebt wrapper is a verbatim copy of that loop), and badDebt <= debt. Certora's 'badDebt <= totalUnits' follows under its precondition debt <= totalUnits. |
 | RealizableBadDebt | healthyHasNoRealizableBadDebt | not ported | GAPS: bitmap sums | Relates isHealthy's loop to the bad-debt loop. |
 | RealizableBadDebtLiquidate | liquidateRealizesBadDebt | not ported | GAPS: bitmap sums | |
-| RealizableBadDebtLiquidate | liquidateDoesNotIncreaseOtherRealizableBadDebt | ported, frame form | specs/Liquidate.spec | Another position's debt, bitmap and collateral are unchanged by liquidate; its realizable bad debt is a function of these and the fixed prices. |
+| RealizableBadDebtLiquidate | liquidateDoesNotIncreaseOtherRealizableBadDebt | ✔ ported, frame form | specs/Liquidate.spec | Another position's debt, bitmap and collateral are unchanged by liquidate; its realizable bad debt is a function of these and the fixed prices. |
 | PostDropRealizableBadDebt | postDropRbdLiquidateNonIncrease | not ported | GAPS: bitmap sums | |
 ## auth: Role, OnlyAuthorizedCanChange(UpdatedValues), CreatedMarkets, NotCreatedMarket, SettlementFeeBoundaries, MarketNotReadBeforeCreated, Midnight
 
@@ -272,50 +294,50 @@ lets no callback reenter).
 | Role | configuratorCanChangeFeeClaimer | ✔ | Role.spec setFeeClaimer | as above |
 | Role | configuratorCanChangeTickSpacingSetter | ✔ | Role.spec setTickSpacingSetter | as above |
 | Role | configuratorCanEnableLltv | ✔ | Role.spec enableLltv |  |
-| Role | onlyConfiguratorCanChangeConfigurator | ✔ (per frame) | Role.spec invariant configurator == roleCfg; AuthFrames syncs in setConfigurator and the constructor | mirror: every write is synced at an asserted point before the next exit/external call, at any reentrancy depth, multicall kept; non-vacuity: dropped sync and wrong constructor sync fail |
-| Role | onlyConfiguratorCanChangeFeeSetter | ✔ (per frame) | Role.spec mirror roleFeeSetter | non-vacuity: assert msg.sender != configurator fails |
-| Role | onlyConfiguratorCanChangeFeeClaimer | ✔ (per frame) | Role.spec mirror roleFeeClaimer |  |
-| Role | onlyConfiguratorCanChangeTickSpacingSetter | ✔ (per frame) | Role.spec mirror roleTss |  |
-| Role | onlyConfiguratorCanEnableLltv | ✔ (per frame) | Role.spec mirror roleLltv | mirror only set to true, so a change is false->true; non-vacuity: sync to false fails |
+| Role | onlyConfiguratorCanChangeConfigurator | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec invariant configurator == roleCfg; AuthFrames syncs in setConfigurator and the constructor | mirror: every write is synced at an asserted point before the next exit/external call, at any reentrancy depth, multicall kept; non-vacuity: dropped sync and wrong constructor sync fail |
+| Role | onlyConfiguratorCanChangeFeeSetter | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleFeeSetter | non-vacuity: assert msg.sender != configurator fails |
+| Role | onlyConfiguratorCanChangeFeeClaimer | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleFeeClaimer |  |
+| Role | onlyConfiguratorCanChangeTickSpacingSetter | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleTss |  |
+| Role | onlyConfiguratorCanEnableLltv | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleLltv | mirror only set to true, so a change is false->true; non-vacuity: sync to false fails |
 | Role | configuratorCanEnableLiquidationCursor | ✔ | Role.spec enableLiquidationCursor |  |
-| Role | onlyConfiguratorCanEnableLiquidationCursor | ✔ (per frame) | Role.spec mirror roleCursor |  |
-| Role | liquidationCursorsOnlyGrow | ✔ (per frame) | Role.spec mirror roleCursor | mirror only set to true |
-| Role | liquidationCursorsBelowOne | ✔ | Role.spec invariant | non-vacuity: < WAD - 1 fails |
-| Role | feeSetterCanSetMarketSettlementFee | open | Role.spec setMarketSettlementFee | needs the array-literal fix (maxSettlementFee) in the binary |
-| Role | feeSetterCanSetDefaultSettlementFee | open | Role.spec setDefaultSettlementFee | needs the array-literal fix in the binary |
+| Role | onlyConfiguratorCanEnableLiquidationCursor | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleCursor |  |
+| Role | liquidationCursorsOnlyGrow | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleCursor | mirror only set to true |
+| Role | liquidationCursorsBelowOne | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec invariant | non-vacuity: < WAD - 1 fails |
+| Role | feeSetterCanSetMarketSettlementFee | ✔ | Role.spec setMarketSettlementFee | needed the array-literal fix (verify-midnight-gaps binary, 14 s) |
+| Role | feeSetterCanSetDefaultSettlementFee | ✔ | Role.spec setDefaultSettlementFee | 12 s with the verify-midnight-gaps binary |
 | Role | feeSetterCanSetMarketContinuousFee | ✔ | Role.spec setMarketContinuousFee | non-vacuity: succeeds-if without created fails |
 | Role | feeSetterCanSetDefaultContinuousFee | ✔ | Role.spec setDefaultContinuousFee |  |
 | Role | onlyFeeSetterCanChangeMarketContinuousFeePostCreation | pending | Role.spec mirror roleCf; syncs in setMarketContinuousFee and touchMarket (asserts roleTs[id] == 0) | setter ✔; touchMarket and its callers wait for the perf fix |
-| Role | onlyFeeSetterCanChangeDefaultContinuousFee | ✔ (per frame) | Role.spec mirror roleDefCf |  |
+| Role | onlyFeeSetterCanChangeDefaultContinuousFee | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleDefCf |  |
 | Role | tickSpacingSetterCanSetMarketTickSpacing | ✔ | Role.spec setMarketTickSpacing |  |
 | Role | onlyTickSpacingSetterCanChangeMarketTickSpacingPostCreation | pending | Role.spec mirror roleTs | setter ✔; touchMarket waits for the perf fix |
 | Role | onlyFeeClaimerCanClaimSettlementFee | ✔ (changed) | Role.spec claimSettlementFee | msg.sender == old(feeClaimer): the token may reenter and change feeClaimer after the check (Certora's tokens cannot) |
-| Role | onlyFeeClaimerCanClaimContinuousFee | pending | Role.spec claimContinuousFee | changed as above; waits for touchMarket |
+| Role | onlyFeeClaimerCanClaimContinuousFee | ✔ (changed) | Role.spec claimContinuousFee | msg.sender == old(feeClaimer) (the token may reenter afterwards); claimContinuousFee 112 s |
 | Role | feeClaimerCanClaimSettlementFee | ✔ (weakened) | Role.spec + AuthFrames claimSettlementFee | => and the claimable effect (asserted at the transfer) proved; <= not provable: the token call may revert; token balance effects not ported (token state is outside Midnight, Certora summarizes transfers in CVL); non-vacuity: amount < claimable fails |
-| Role | feeClaimerCanClaimContinuousFee | pending (weakened) | AuthFrames claimContinuousFee | effects asserted at the transfer against values captured after touchMarket; <= and token balances not ported (as above) |
+| Role | feeClaimerCanClaimContinuousFee | ✔ (weakened) | AuthFrames claimContinuousFee | => and effects asserted at the transfer against values captured after touchMarket; <= not provable (the token call may revert); token balances not ported |
 | OnlyAuthorizedCanChange | onlyAuthorizedCanChangeCreditAndDebtExceptLiquidateAndUpdatePosition | pending | OnlyAuthorizedCanChange.spec mirrors aCredit/aDebt; AuthFrames syncs in take, withdraw, repay, liquidate, _updatePosition | per frame, reentrancy kept (Certora: no reentrancy); maker consent is isAuthorized[maker][ratifier] plus the isRatified require; repay waits for perf fix |
 | OnlyAuthorizedCanChange | onlyAuthorizedCanChangeCollateralExceptLiquidate | pending | mirror aColl; syncs in supplyCollateral, withdrawCollateral, liquidate |  |
-| OnlyAuthorizedCanChange | onlyAuthorizedCanChangeConsumedExceptTake | ✔ setConsumed; take pending | mirror aConsumed | non-vacuity: assert onBehalf == msg.sender fails |
-| OnlyAuthorizedCanChange | onlyAuthorizedCanChangeIsAuthorized | ✔ (per frame) | mirror aAuth; assert before the write (pre-state authorization, as Certora) | non-vacuity: sync of the wrong key fails |
+| OnlyAuthorizedCanChange | onlyAuthorizedCanChangeConsumedExceptTake | partial: invariant holds in every verified function, open in the 8 listed below | mirror aConsumed | non-vacuity: assert onBehalf == msg.sender fails |
+| OnlyAuthorizedCanChange | onlyAuthorizedCanChangeIsAuthorized | partial: invariant holds in every verified function, open in the 8 listed below | mirror aAuth; assert before the write (pre-state authorization, as Certora) | non-vacuity: sync of the wrong key fails |
 | OnlyAuthorizedCanChange | unauthorizedTakeFails | pending | OnlyAuthorizedCanChange.spec take ensures | old(isAuthorized), as Certora reads it before the call |
 | OnlyAuthorizedCanChange | setIsAuthorizedIsolation | ✔ | OnlyAuthorizedCanChange.spec setIsAuthorized | non-vacuity: dropping the authorized key from the frame condition fails |
 | OnlyAuthorizedCanChangeUpdatedValues | onlyAuthorizedCanChangeUpdatedValuesExceptLiquidate | pending (changed) | mirrors aPending/aLastLf/aLastAcc + aLf; AuthHarness.authUpdateKeepsView | split: writes to the view's inputs only at asserted points or in _updatePosition, which keeps the view (harness); Certora's requires are proved invariants |
-| CreatedMarkets | createdMarketsHaveNonEmptyCollaterals | pending (changed) | AuthFrames touchMarket creation point | asserted at creation; with cmWf invariant (created ids pass the creation point) and keccak injectivity of ids |
-| CreatedMarkets | createdMarketsHaveSortedCollaterals | pending (changed) | CreatedMarkets.spec loop asserts | adjacent entries, at creation |
-| CreatedMarkets | createdMarketsHaveNonZeroCollaterals | pending (changed) | CreatedMarkets.spec | per visited entry |
-| CreatedMarkets | createdMarketsHaveEnabledLltv | pending (changed) | CreatedMarkets.spec | per visited entry; tiers never disabled (Role) |
-| CreatedMarkets | createdMarketsHaveEnabledLiquidationCursor | pending (changed) | CreatedMarkets.spec | per visited entry; cursors never disabled (Role) |
-| CreatedMarkets | createdMarketsHaveMaxLifAtMostTwoWad | pending (changed) | CreatedMarkets.spec | per visited entry |
-| CreatedMarkets | createdMarketsRespectMaxLifBound | pending (changed) | CreatedMarkets.spec | per visited entry |
-| CreatedMarkets | marketCannotBeDeleted | ✔ setMarketTickSpacing; touchMarket pending | roleTs mirror + nonzero-write asserts | non-vacuity: newTickSpacing > 1 fails |
-| CreatedMarkets | marketIsCreatedAfterTouchMarket | pending | CreatedMarkets.spec touchMarket return |  |
+| CreatedMarkets | createdMarketsHaveNonEmptyCollaterals | ✔ (changed: at creation) | AuthFrames touchMarket creation point | asserted in touchMarket (95 s) per visited entry; the invariant over all later states rests on cmWf (mirror-style, open in the functions below), keccak id injectivity and Role's never-disabled flags |
+| CreatedMarkets | createdMarketsHaveSortedCollaterals | ✔ (changed: at creation) | CreatedMarkets.spec loop asserts | asserted in touchMarket (95 s) per visited entry; the invariant over all later states rests on cmWf (mirror-style, open in the functions below), keccak id injectivity and Role's never-disabled flags |
+| CreatedMarkets | createdMarketsHaveNonZeroCollaterals | ✔ (changed: at creation) | CreatedMarkets.spec | asserted in touchMarket (95 s) per visited entry; the invariant over all later states rests on cmWf (mirror-style, open in the functions below), keccak id injectivity and Role's never-disabled flags |
+| CreatedMarkets | createdMarketsHaveEnabledLltv | ✔ (changed: at creation) | CreatedMarkets.spec | asserted in touchMarket (95 s) per visited entry; the invariant over all later states rests on cmWf (mirror-style, open in the functions below), keccak id injectivity and Role's never-disabled flags |
+| CreatedMarkets | createdMarketsHaveEnabledLiquidationCursor | ✔ (changed: at creation) | CreatedMarkets.spec | asserted in touchMarket (95 s) per visited entry; the invariant over all later states rests on cmWf (mirror-style, open in the functions below), keccak id injectivity and Role's never-disabled flags |
+| CreatedMarkets | createdMarketsHaveMaxLifAtMostTwoWad | ✔ (changed: at creation) | CreatedMarkets.spec | asserted in touchMarket (95 s) per visited entry; the invariant over all later states rests on cmWf (mirror-style, open in the functions below), keccak id injectivity and Role's never-disabled flags |
+| CreatedMarkets | createdMarketsRespectMaxLifBound | ✔ (changed: at creation) | CreatedMarkets.spec | asserted in touchMarket (95 s) per visited entry; the invariant over all later states rests on cmWf (mirror-style, open in the functions below), keccak id injectivity and Role's never-disabled flags |
+| CreatedMarkets | marketCannotBeDeleted | partial: invariant holds in every verified function, open in the 8 listed below | roleTs mirror + nonzero-write asserts | non-vacuity: newTickSpacing > 1 fails |
+| CreatedMarkets | marketIsCreatedAfterTouchMarket | ✔ | CreatedMarkets.spec touchMarket return | touchMarket 95 s |
 | CreatedMarkets | marketIsCreatedAfterTake | pending (per frame) | assert after touchMarket | with marketCannotBeDeleted |
 | CreatedMarkets | marketIsCreatedAfterWithdraw | pending (per frame) |  |  |
-| CreatedMarkets | marketIsCreatedAfterRepay | pending (per frame) |  |  |
+| CreatedMarkets | marketIsCreatedAfterRepay | ✔ (per frame) |  | repay 118 s; staying created after the final transfer rests on marketCannotBeDeleted |
 | CreatedMarkets | marketIsCreatedAfterSupplyCollateral | pending (per frame) |  |  |
 | CreatedMarkets | marketIsCreatedAfterWithdrawCollateral | pending (per frame) |  |  |
 | CreatedMarkets | marketIsCreatedAfterLiquidate | pending (per frame) |  |  |
-| CreatedMarkets | marketIsCreatedAfterClaimContinuousFee | pending (per frame) |  |  |
+| CreatedMarkets | marketIsCreatedAfterClaimContinuousFee | ✔ (per frame) |  | claimContinuousFee 112 s; as above |
 | CreatedMarkets | marketIsCreatedAfterUpdatePosition | pending (per frame) |  |  |
 | CreatedMarkets | onlyTouchMarketCreatesMarket | pending (per frame) | roleTs mirror: the only write from 0 is touchMarket's (asserts roleTs[id] == 0); setMarketTickSpacing asserts roleTs[id] > 0 |  |
 | NotCreatedMarket | marketTotalUnitsIsEmptyIfNotCreated | pending | NotCreatedMarket.spec invariant | holds in every cheap function so far |
@@ -331,15 +353,15 @@ lets no callback reenter).
 | NotCreatedMarket | marketLastContinuousFeeAccrualIsEmptyIfNotCreated | pending | NotCreatedMarket.spec invariant | holds in every cheap function so far |
 | NotCreatedMarket | marketCollateralIsEmptyIfNotCreated | pending | NotCreatedMarket.spec invariant | holds in every cheap function so far |
 | NotCreatedMarket | positionLastLossFactorIsEmptyIfNotCreated | pending | NotCreatedMarket.spec invariant | holds in every cheap function so far |
-| NotCreatedMarket | updatePositionViewIsZeroIfMarketNotCreated | pending | AuthHarness.authViewUncreated |  |
-| NotCreatedMarket | marketIsHealthyIfNotCreated | pending | AuthHarness.authHealthyUncreated |  |
+| NotCreatedMarket | updatePositionViewIsZeroIfMarketNotCreated | ✔ | AuthHarness.authViewUncreated | AuthHarness.authViewUncreated 17 s; rests on the NotCreatedMarket invariants at entry (Certora: requireInvariant); non-vacuity: without the uncreated premise fails |
+| NotCreatedMarket | marketIsHealthyIfNotCreated | ✔ | AuthHarness.authHealthyUncreated | AuthHarness.authHealthyUncreated 65 s; rests on marketDebtIsEmptyIfNotCreated at entry; non-vacuity: without the premise fails |
 | SettlementFeeBoundaries | defaultSettlementFeePerIndexBound | pending | SettlementFeeBoundaries.spec invariant | needs the array-literal fix for setDefaultSettlementFee |
 | SettlementFeeBoundaries | marketSettlementFeePerIndexBound | pending | SettlementFeeBoundaries.spec invariant | no preserved block needed: the default bound is an invariant too |
-| SettlementFeeBoundaries | newMarketSettlementFeesMatchDefault | pending (per frame) | AuthFrames touchMarket creation point |  |
+| SettlementFeeBoundaries | newMarketSettlementFeesMatchDefault | ✔ (per frame) | AuthFrames touchMarket creation point | asserted at touchMarket's creation point; touchMarket 95 s |
 | SettlementFeeBoundaries | onlyFeeSetterCanChangeDefaultSettlementFees | pending (per frame) | mirror sfDef | needs the array-literal fix |
 | SettlementFeeBoundaries | onlyFeeSetterCanChangeMarketSettlementFeesPostCreation | pending (per frame) | mirror sfMk |  |
-| SettlementFeeBoundaries | settlementFeeAtBreakpoint | pending | AuthHarness.authSettlementFee |  |
-| SettlementFeeBoundaries | settlementFeeIsBoundedByBreakpointFees | pending | AuthHarness.authSettlementFee | Certora loop_iter 3; here no loops are involved |
+| SettlementFeeBoundaries | settlementFeeAtBreakpoint | ✔ | AuthHarness.authSettlementFee | AuthHarness.authSettlementFee 27 s (Certora: loop_iter 3, smt_timeout 3600); re-proved on the merged tree with the 01:59 binary in 25 s, after acct moved its settlementFee succeeds-if to a wrapper; non-vacuity: 7 d against index 3 fails |
+| SettlementFeeBoundaries | settlementFeeIsBoundedByBreakpointFees | ✔ | AuthHarness.authSettlementFee | same run; non-vacuity: a wrong upper breakpoint for 180-360 d fails |
 | MarketNotReadBeforeCreated | marketNotReadBeforeCreated | not ported |  | needs storage-read hooks (GAPS.md); every non-getter entry point reads market fields only after touchMarket or a tickSpacing > 0 require, but this is not machine-checked |
 | Midnight | takeInputOutputConsistency | pending (per frame) | Midnight.spec take ensures + AuthFrames take sync | claimable spread asserted before the first callback (callbacks may reenter afterwards) |
 | Midnight | liquidateInputOutputConsistency | pending | Midnight.spec liquidate ensures |  |
@@ -347,15 +369,15 @@ lets no callback reenter).
 | Midnight | lastLossFactorMonotonicallyIncreases | pending (per frame) | mirror aLastLf, asserted at _updatePosition's sync |  |
 | Midnight | creditAndDebtCannotIncreaseWhenLossFactorIsMaxed | pending (per frame) | MD_MAXED_OK at every credit/debt sync | loss factor as of the frame's last consistent state |
 | Midnight | totalUnitsEqualsSumNegativeDebtPlusWithdrawable | pending | ghost mdSumDebt updated at each debt sync |  |
-| Midnight | defaultContinuousFeeBoundedAll | ✔ setters | Midnight.spec invariant | non-vacuity: strict bound fails |
+| Midnight | defaultContinuousFeeBoundedAll | partial: invariant holds in every verified function, open in the 8 listed below | Midnight.spec invariant | non-vacuity: strict bound fails |
 | Midnight | continuousFeeBounded | pending | Midnight.spec invariant | no preserved block needed |
 | Midnight | maturityBoundedById | pending | ghost mdMat, __time | mdMat linked to each market by one @custom:assume at touchMarket's return, as Certora's summaryToId require: toId injectivity is not provable in solar-verify (GAPS.md) |
 | Midnight | pendingContinuousFeeBoundedByCredit | pending | Midnight.spec invariant |  |
 | Midnight | noRemainingContinuousFeeWithoutCredit | pending | Midnight.spec invariant (rule as invariant) |  |
 | Midnight | lastLossFactorLeqMarketLossFactor | pending | Midnight.spec invariant |  |
 | Midnight | noCreditAndDebt | pending | Midnight.spec invariant |  |
-| Midnight | enabledLltvIsLessThanOrEqualToOne | ✔ | Midnight.spec invariant |  |
-| Midnight | enabledLiquidationCursorsIsLessThanOne | ✔ | Role.spec invariant (same as liquidationCursorsBelowOne) |  |
+| Midnight | enabledLltvIsLessThanOrEqualToOne | partial: invariant holds in every verified function, open in the 8 listed below | Midnight.spec invariant |  |
+| Midnight | enabledLiquidationCursorsIsLessThanOne | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec invariant (same as liquidationCursorsBelowOne) |  |
 ## acct (accounting and fees)
 
 Specs: specs/Acct.spec (mirrors acctW/acctTU/acctCSF, view macros, view snapshots), one
@@ -517,15 +539,33 @@ msb(0) == 0, ...) fails with a counterexample.
 |---|---|---|---|---|
 | Bitmap.spec | zeroBitmapEmpty | ✔ ported | harness/BitmapHarness.sol zeroBitmapEmpty | 0.03 s |
 | Bitmap.spec | getBitmapOutOfRange | ✔ ported | BitmapHarness.getBitmapOutOfRange | 2.7 s |
-| Bitmap.spec | setBitSetsBit | partial: bit set and other bits kept ✔; count relation open | BitmapHarness.setBitSetsBit | countAfter == countBefore + (wasSet ? 0 : 1) over the SWAR popcount: unknown (z3 Int and bv lowering, 60 s; z3 alone on the lowered query 300 s). GAPS.md: popcount relation |
-| Bitmap.spec | clearBitClearsBit | partial: bit cleared and other bits kept ✔; count relation open | BitmapHarness.clearBitClearsBit | as setBitSetsBit |
+| Bitmap.spec | setBitSetsBit | ✔ ported | BitmapHarness.setBitSetsBit | 41 s. The count relation rests on PopLemmas.addBit (proved, 115 s): countBits is the composition of its four SWAR stages (compose, 25 s), and setting a clear bit adds one to its 2-bit field, nibble, byte and the sum (l1-l4, 57/44/45/10 s), each stage keeping its fields small enough not to carry. Unbounded: no loop_iter. |
+| Bitmap.spec | clearBitClearsBit | ✔ ported | BitmapHarness.clearBitClearsBit | 116 s; PopLemmas.addBit applied to the cleared bitmap. Wrong variants of both count relations (+2, -1 when clear) fail with a counterexample. |
 | Bitmap.spec | countBitsAtMost128 | ✔ ported | BitmapHarness.countBitsAtMost128 | 18 s |
 | Bitmap.spec | countBitsPositiveWhenBitSet | ✔ ported | BitmapHarness.countBitsPositiveWhenBitSet | 18 s |
 | Bitmap.spec | msbReturnsLargestSetBit | ✔ ported | BitmapHarness.msbReturnsLargestSetBit | 22 s; msb(0) == 2^256 - 1 through the exact clz model (clz(0) = 256) |
 | BitmapSummaries.spec | summaryGetBit axiom (no bit of 0) | not needed: proved | BitmapHarness.zeroBitmapEmpty | solar-verify runs UtilsLib's code instead of the summary |
 | BitmapSummaries.spec | summaryCountBits axioms (count(0) = 0, <= 128, bit set ==> >= 1) | not needed: proved | zeroBitmapEmpty, countBitsAtMost128, countBitsPositiveWhenBitSet | |
-| BitmapSummaries.spec | summarySetBit / summaryClearBit | not needed: bit facts proved, count facts open | setBitSetsBit, clearBitClearsBit | the code runs; the count relation is the open popcount lemma |
+| BitmapSummaries.spec | summarySetBit / summaryClearBit | not needed: proved | setBitSetsBit, clearBitClearsBit | the code runs instead of the summary |
 | BitmapSummaries.spec | summaryMsb | not needed: proved | msbReturnsLargestSetBit | |
-| CollateralBitmap.spec | nonZeroCollateralsAreActivated | ported as a contract invariant (run pending) | harness/CollateralBitmapHarness.sol | every Midnight function, multicall kept, checked before every external call; first run was cut by the machine restart |
-| CollateralBitmap.spec | atMostMaxCollateralsBitsSet | not ported | | needs countBits(clearBit(b, i)) <= countBits(b) for withdrawCollateral and liquidate: the same open popcount lemma |
+| CollateralBitmap.spec | nonZeroCollateralsAreActivated | ported, not yet run to completion | harness/CollateralBitmapHarness.sol | contract invariant over every Midnight function, multicall kept, checked before every external call. A full run (--jobs 1, every area's specs applied) did not finish in 90 min on the loaded box; it is the next run to do |
+| CollateralBitmap.spec | atMostMaxCollateralsBitsSet | not ported yet | | the lemma it needs (clearing a set bit lowers countBits by one) is PopLemmas.addBit, proved; the contract-level run is as expensive as the invariant above |
 | CollateralBitmap.spec | isHealthyEquivalent | not ported | | relational loop equivalence with a bitmap-free isHealthy (MidnightWrapper); needs the bitmap-sum spec function agent 5 asked for (GAPS.md) |
+
+Auth results (4-CPU box shared by six agents; official binary of 23:48 unless noted, the
+verify-midnight-gaps binary of 23:32 for the array-literal functions, touchMarket, repay and
+claimContinuousFee). Rows marked "(per frame)" or "pending" whose proof is a contract invariant
+or mirror hold in every function verified so far: the constructor, every setter and enable*,
+claimSettlementFee, claimContinuousFee, setConsumed, setIsAuthorized, touchMarket, repay,
+settlementFee, settlementFeeCbps, updatePositionView, isHealthy, toMarket and the getters. Still
+open for all of them: take, liquidate, withdraw, supplyCollateral, withdrawCollateral and
+flashLoan (time out at 900-1200 s), multicall (no result in 13 min: Houdini over the quantified
+invariants) and updatePosition (pendingFee <= credit needs MulDivLemmas' UpResidualBound and
+DownArgumentLesserThanDenominatorB; with them in scope the run exceeds 25 min, without them it
+fails exactly those two invariants in 133 s). Every ✔ is backed by a wrong variant that fails:
+setters (succeeds-if true, wrong ensures, dropped or wrong mirror sync, flipped asserts,
+tightened bounds), constructor sync, isolation, settlement fee breakpoints and bounds, the two
+NotCreatedMarket wrappers.
+Re-run on the gaps binary 3cd0b21c (02:23, Nov 29), all green: src/libraries/TickLib.sol 62 s, TickToPriceRules
+(43) 99 s, PriceToTickRules (4) 289 s, TakeAmountsRules (4) 178 s at --timeout 120000. Certora's PriceToTick conf:
+loop_iter 14, -timeout 3600.

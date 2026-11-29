@@ -1,6 +1,6 @@
 # Reentrancy and ReentrancyView (certora/specs/Reentrancy.spec, ReentrancyView.spec), run by
 #   run-alt.sh Reentrancy -- --only CallsMidnight.<fn>
-# Requires alt/ExternalCalls.spec's ghost ecG (#include): a ghost no code writes,
+# ecG: a ghost no code writes,
 # havocked by every non-view external call, so ecG == old(ecG) at a statement
 # proves no CALL ran before it in this frame.
 #
@@ -19,10 +19,10 @@
 # isHealthy's and liquidate's loops and supplyCollateral) and the liquidator gate.
 # The flags start right after touchMarket, whose stores Certora excludes too (its
 # loop's havoc would otherwise reach the ghosts).
-#include alt/ExternalCalls.spec
 #targets harness/CallsMidnight.sol
 
 == contract Midnight
+@custom:ghost uint256 ecG
 @custom:ghost bool rvStore
 @custom:ghost bool rvStatic
 
