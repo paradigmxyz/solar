@@ -11,6 +11,9 @@ src/periphery/ecrecover-authorizer/EcrecoverAuthorizer.sol
 harness/AuthHarness.sol
 # calls
 harness/OfferTree.sol
+# bitmap
+harness/BitmapHarness.sol
+harness/CollateralBitmapHarness.sol
 # acct
 harness/AcctHarness.sol
 # liq
@@ -18,3 +21,6 @@ harness/LiqLemmas.sol
 harness/Liq.sol
 harness/TakeAmountsRules.sol
 src/libraries/TickLib.sol
+# bitmap
+harness/BitmapHarness.sol
+harness/CollateralBitmapHarness.sol

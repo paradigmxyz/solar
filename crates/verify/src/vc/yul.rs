@@ -820,6 +820,17 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     pub(super) fn keccak_solidity(&mut self, argv: &[&'a Expr<'a>]) -> R<Var> {
+        // the hash of a constant byte string (a literal, or a constant holding one) is a constant
+        if let [a] = argv
+            && let Some(bytes) = self.const_bytes(a, 0)
+        {
+            let h = alloy_primitives::keccak256(&bytes);
+            return Ok(Var {
+                ty: Ty::Uint(256),
+                t: BigInt::from_bytes_be(num_bigint::Sign::Plus, h.as_slice()).to_string(),
+                len: None,
+            });
+        }
         let (kind, vals) = self.hash_args(argv)?;
         let ty = Ty::Uint(256);
         // abi.encode of static values goes through the keccak that assembly shares.

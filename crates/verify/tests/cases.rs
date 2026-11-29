@@ -1036,3 +1036,23 @@ fn apply_specs_features() {
 fn struct_len() {
     check("tests/cases/struct_len.sol")
 }
+
+#[test]
+fn pure_link() {
+    check("tests/cases/pure_link.sol")
+}
+
+#[test]
+fn memalias_new() {
+    check("tests/cases/memalias_new.sol")
+}
+
+#[test]
+fn hash_const() {
+    check("tests/cases/hash_const.sol")
+}
+
+#[test]
+fn host_state_spec() {
+    check("tests/cases/host_state_spec.sol")
+}
