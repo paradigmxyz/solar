@@ -78,3 +78,13 @@
 @custom:assert ACCT_LLIVE ==> marketState[id].lossFactor >= _lossFactor
 @custom:use AcctLemmas.mulDivDownArgLeDenomBGuarded(marketState[id].continuousFeeCredit, type(uint128).max - marketState[id].lossFactor, type(uint128).max - _lossFactor)
 @custom:assert ACCT_LLIVE && _lossFactor < type(uint128).max ==> UtilsLib.mulDivDown(marketState[id].continuousFeeCredit, type(uint128).max - marketState[id].lossFactor, type(uint128).max - _lossFactor) <= marketState[id].continuousFeeCredit
+
+# Stepping stones for the two loss-factor asserts above (and NetCredit/AuthFrames'
+# marketState[id].lossFactor >= aLf[id]): right before the seizing branch the loss factor and the
+# total units are final (that branch writes only withdrawable and the position), so the claims are
+# proved there, where the path has none of the branch's rounding, and carried to the end by the
+# frame of that branch's one write to marketState[id].
+== statement Midnight.liquidate /if \(repaidUnits > 0 \|\| seizedAssets > 0\)/
+@custom:assert marketState[id].lossFactor >= aLf[id]
+@custom:assert aLf[id] < ACCT_MAX128 ==> (marketState[id].lossFactor != aLf[id] <==> marketState[id].totalUnits < acctTU[id])
+

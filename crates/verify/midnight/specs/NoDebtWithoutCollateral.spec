@@ -14,3 +14,17 @@
 
 == statement Midnight.liquidate /while \(_collateralBitmap != 0\)/
 @custom:invariant _position.collateralBitmap == 2 ** collateralIndex ==> ((_collateralBitmap == _position.collateralBitmap && badDebt == originalDebt) || (_collateralBitmap == 0 && badDebt == (originalDebt > NDC_VAL ? originalDebt - NDC_VAL : 0)))
+
+# Stepping stones for the loop invariant above, one fact per step of an iteration that starts from
+# the single-bit bitmap: its most significant bit is collateralIndex, clearing it empties the
+# bitmap, and the bad debt is what the invariant names. Each is proved where its terms are made,
+# so the invariant's preservation needs no bit reasoning.
+@define NDC_FIRST (_position.collateralBitmap == 2 ** collateralIndex && _collateralBitmap == _position.collateralBitmap)
+
+== statement Midnight.liquidate /CollateralParams memory _collateralParam = market\.collateralParams\[i\];/
+@custom:assert NDC_FIRST ==> i == collateralIndex
+
+== statement Midnight.liquidate /_collateralBitmap = _collateralBitmap\.clearBit\(i\);/
+@custom:assert NDC_FIRST ==> UtilsLib.clearBit(_collateralBitmap, i) == 0
+@custom:assert NDC_FIRST ==> badDebt == (originalDebt > NDC_VAL ? originalDebt - NDC_VAL : 0)
+
