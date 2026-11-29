@@ -7599,3 +7599,21 @@ The per-pass table includes the recovered exact retries.
 | MIR | `storage-promotion` | 12 | 11 | 0 | 1 | 0 |
 | MIR | `word-sequence` | 6 | 3 | 0 | 3 | 0 |
 | MIR | `word-sequence-early` | 1 | 1 | 0 | 0 | 0 |
+
+### Amsterdam replay after the evm2 bump
+
+The pinned engine reconciles a returned child reservoir against the
+parent's outstanding execution-gas spill after merging the child's
+successful ledger. Lean now models that order for success, revert,
+and halt. The repayment preserves the signed rollback checkpoint, and
+the suspended-frame linkage and reservation refund proofs still check.
+
+The action trace covers a grandchild revert followed by a successful
+child with a negative ledger. A sibling trace repays two of four
+spilled units and retains the other two in the spill counter until
+rollback. In the raw Amsterdam bytecode fixture, the successful
+delegatecall restores 47,920 units of spilled execution gas, leaving
+159,638 execution gas and 50,000 reservoir gas. Rust replay independently
+matches these traces and the success, revert, and halt journal outcomes.
+The final Lean 4.34.1 build completed all 267 jobs and all 11 targeted
+transaction tests passed with the Rust 1.100 replay binary.

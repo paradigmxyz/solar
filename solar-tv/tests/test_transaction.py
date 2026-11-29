@@ -927,8 +927,33 @@ class TransactionTests(unittest.TestCase):
                 [18, 0, 9, 9, 0, 2],
                 [18, 0, 9, 9, 7, 2],
                 [97, 6, -6, 0, -3, 1],
-                [16756209, 6, 148, 4, 16, 0],
+                [16756213, 2, 148, 0, 16, 0],
                 [16756213, 150, 0, 0, 16, 0],
+            ],
+        )
+
+    def test_amsterdam_sibling_refill_partially_repays_parent_spill(self):
+        request = json.loads((EXAMPLES / "amsterdam-nested-reservoir.json").read_text())
+        request["actions"] = [
+            {"enter": {"forward": 200, "stipend": 0, "reserved": 0}},
+            {"state": 154},
+            {"finish": "success"},
+            {"enter": {"forward": 100, "stipend": 0, "reserved": 0}},
+            {"refill": 2},
+            {"finish": "success"},
+            {"rollback": None},
+        ]
+        self.assertEqual(
+            self.check(request),
+            [
+                [16756216, 150, 0, 0, 0, 0],
+                [200, 150, 0, 0, 0, 1],
+                [196, 0, 154, 4, 0, 1],
+                [16756212, 0, 154, 4, 0, 0],
+                [100, 0, 0, 0, 0, 1],
+                [100, 2, -2, 0, 0, 1],
+                [16756214, 0, 152, 2, 0, 0],
+                [16756216, 150, 0, 0, 0, 0],
             ],
         )
 
@@ -1194,7 +1219,7 @@ class TransactionTests(unittest.TestCase):
                 self.assertEqual(result[3], 10_000 if successful else 0)
                 self.assertEqual(
                     result[-1][1:],
-                    [97_920, 0, 47_920] if successful else [0, 97_920, 47_920],
+                    [50_000, 0, 0] if successful else [0, 97_920, 47_920],
                 )
                 owner = next(row for row in result[4] if int(row[0]) == 65536)
                 self.assertEqual(owner[4], [] if successful else [["0", "1"]])

@@ -138,14 +138,14 @@ theorem finish_revert (boundary : Split) (child : Meter)
     (valid : child.checkpoint = boundary.parent.reservoir) :
     boundary.finish child .revert =
       ({boundary.parent with execution := boundary.parent.execution + child.execution + child.stateSpilled}
-        : Meter).refill boundary.reservation := by
+        : Meter).repaySpill.refill boundary.reservation := by
   have merged := EVM.Transaction.Reservoir.reverted_merge
     ⟨boundary.parent,0⟩ ⟨child,0⟩ valid
   simp only [Split.finish, show Exit.revert ≠ Exit.success by decide, ite_false, merged]
 
 theorem finish_halt (boundary : Split) (child : Meter)
     (valid : child.checkpoint = boundary.parent.reservoir) :
-    boundary.finish child .halt = boundary.parent.refill boundary.reservation := by
+    boundary.finish child .halt = boundary.parent.repaySpill.refill boundary.reservation := by
   have merged := EVM.Transaction.Reservoir.halted_merge ⟨boundary.parent,0⟩ ⟨child,0⟩ valid
   simp only [Split.finish, show Exit.halt ≠ Exit.success by decide, ite_false, merged]
 

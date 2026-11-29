@@ -25,18 +25,28 @@ def FrameMeter.settle (frame : FrameMeter) : Exit → FrameMeter
   | .revert => ⟨frame.meter.rollback,0⟩
   | .halt => ⟨{frame.meter.rollback with execution := 0},0⟩
 
-/-- The settled child reservoir replaces the suspended copy on every exit. -/
+/-- Use returned state gas to restore spilled execution gas first. -/
+def Meter.repaySpill (meter : Meter) : Meter :=
+  let repaid := min meter.reservoir meter.stateSpilled
+  {meter with
+    execution := meter.execution + repaid
+    reservoir := meter.reservoir - repaid
+    stateSpilled := meter.stateSpilled - repaid}
+
+/-- Merge the child's signed ledger before repaying parent spill from
+the returned reservoir. Pool reconciliation leaves the signed ledger alone. -/
 def FrameMeter.merge (parent child : FrameMeter) (exit : Exit) : FrameMeter :=
   let child := child.settle exit
-  match exit with
-  | .success => ⟨⟨parent.meter.execution + child.meter.execution,child.meter.reservoir,
-      parent.meter.stateSpent + child.meter.stateSpent,
-      parent.meter.stateSpilled + child.meter.stateSpilled⟩,parent.refund + child.refund⟩
-  | .revert =>
-    ⟨{parent.meter with
-        execution := parent.meter.execution + child.meter.execution
-        reservoir := child.meter.reservoir},parent.refund⟩
-  | .halt => ⟨{parent.meter with reservoir := child.meter.reservoir},parent.refund⟩
+  let resumed : FrameMeter := match exit with
+    | .success => ⟨⟨parent.meter.execution + child.meter.execution,child.meter.reservoir,
+        parent.meter.stateSpent + child.meter.stateSpent,
+        parent.meter.stateSpilled + child.meter.stateSpilled⟩,parent.refund + child.refund⟩
+    | .revert =>
+      ⟨{parent.meter with
+          execution := parent.meter.execution + child.meter.execution
+          reservoir := child.meter.reservoir},parent.refund⟩
+    | .halt => ⟨{parent.meter with reservoir := child.meter.reservoir},parent.refund⟩
+  {resumed with meter := resumed.meter.repaySpill}
 
 structure Suspended where
   parent : FrameMeter
@@ -113,33 +123,42 @@ theorem state_refill_checkpoint (meter : Meter) (amount : Nat) :
   simp only [Meter.refill,Meter.checkpoint]
   omega
 
+theorem repay_spill_checkpoint (meter : Meter) :
+    meter.repaySpill.checkpoint = meter.checkpoint := by
+  have reservoir := Nat.min_le_left meter.reservoir meter.stateSpilled
+  have spilled := Nat.min_le_right meter.reservoir meter.stateSpilled
+  simp only [Meter.repaySpill,Meter.checkpoint]
+  omega
+
 theorem successful_merge_preserves_checkpoint (parent child : FrameMeter)
     (valid : child.meter.checkpoint = parent.meter.reservoir) :
     (parent.merge child .success).meter.checkpoint = parent.meter.checkpoint := by
-  simp only [FrameMeter.merge,FrameMeter.settle,Meter.checkpoint] at valid ⊢
+  simp only [FrameMeter.merge,FrameMeter.settle,repay_spill_checkpoint]
+  simp only [Meter.checkpoint] at valid ⊢
   omega
 
 theorem reverted_merge (parent child : FrameMeter)
     (valid : child.meter.checkpoint = parent.meter.reservoir) :
     parent.merge child .revert =
-      {parent with meter := {parent.meter with execution :=
-        parent.meter.execution + child.meter.execution + child.meter.stateSpilled}} := by
+      {parent with meter := ({parent.meter with execution :=
+        parent.meter.execution + child.meter.execution + child.meter.stateSpilled} : Meter).repaySpill} := by
   have inherited : child.meter.rollback.reservoir = parent.meter.reservoir := by
     rw [rollback_reservoir, valid]
     simp
-  change FrameMeter.mk {parent.meter with
+  change FrameMeter.mk ({parent.meter with
     execution := parent.meter.execution + child.meter.rollback.execution
-    reservoir := child.meter.rollback.reservoir} parent.refund = _
+    reservoir := child.meter.rollback.reservoir} : Meter).repaySpill parent.refund = _
   rw [inherited]
   simp [Meter.rollback, Nat.add_assoc]
 
 theorem halted_merge (parent child : FrameMeter)
     (valid : child.meter.checkpoint = parent.meter.reservoir) :
-    parent.merge child .halt = parent := by
+    parent.merge child .halt = {parent with meter := parent.meter.repaySpill} := by
   have inherited : child.meter.rollback.reservoir = parent.meter.reservoir := by
     rw [rollback_reservoir, valid]
     simp
-  change ⟨{parent.meter with reservoir := child.meter.rollback.reservoir},parent.refund⟩ = parent
+  change FrameMeter.mk ({parent.meter with
+    reservoir := child.meter.rollback.reservoir} : Meter).repaySpill parent.refund = _
   rw [inherited]
 
 /-- Each suspended caller is the source of the next frame's checkpoint.
@@ -168,8 +187,10 @@ theorem merged_checkpoint (parent child : FrameMeter) (exit : Exit)
     (parent.merge child exit).meter.checkpoint = parent.meter.checkpoint := by
   cases exit
   · exact successful_merge_preserves_checkpoint parent child valid
-  · rw [reverted_merge parent child valid] <;> rfl
+  · rw [reverted_merge parent child valid]
+    exact repay_spill_checkpoint _
   · rw [halted_merge parent child valid]
+    exact repay_spill_checkpoint _
 
 theorem enter_linked (machine next : Machine) (forward stipend reserved : Nat)
     (linked : Linked machine.current machine.callers)
