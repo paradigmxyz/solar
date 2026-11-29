@@ -25,6 +25,8 @@
 @custom:ghost mapping(bytes32 => uint256) acctW
 @custom:ghost mapping(bytes32 => uint256) acctTU
 @custom:ghost mapping(address => uint256) acctCSF
+# A user nothing writes: arbitrary in every proof, so an assert over it holds for every user.
+@custom:ghost address acctAnyUser
 @custom:invariant forall bytes32 i :: marketState[i].withdrawable == acctW[i]
 @custom:invariant forall bytes32 i :: marketState[i].totalUnits == acctTU[i]
 @custom:invariant forall address t :: claimableSettlementFee[t] == acctCSF[t]

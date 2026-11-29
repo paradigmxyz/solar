@@ -35,7 +35,13 @@
 # combined in AcctLemmas.netFMono.
 @define ACCT_NETF(c, p, llf, lf) (ACCT_PSC(c, llf, lf) - ACCT_PSPF(c, p, ACCT_PSC(c, llf, lf)))
 == statement Midnight.liquidate /address payer = callback/
-# Stated over AcctLemmas.netF (an opaque unbounded spec function whose body is ACCT_NETF), so the
-# proved pointwise lemma AcctLemmas.netFMono triggers on the two applications for every user.
-@custom:broadcast-use AcctLemmas.netFMono
-@custom:assert forall address u :: AcctLemmas.netF(position[id][u].credit, position[id][u].pendingFee, position[id][u].lastLossFactor, marketState[id].lossFactor) <= AcctLemmas.netF(aCredit[id][u], aPending[id][u], aLastLf[id][u], aLf[id])
+# For an arbitrary user (acctAnyUser, a ghost nothing writes, so it holds any value: the assert is
+# the assert for every user), over AcctLemmas.netF (an opaque unbounded spec function whose body is
+# ACCT_NETF) and the mirrors, which equal every position's view inputs here (asserted just above):
+# net credit at the new loss factor <= net credit at the old one, by AcctLemmas.netFMono (proved).
+# Not a forall: solar-verify applies no lemma under a quantified goal's own binder (GAPS).
+@custom:assert marketState[id].lossFactor >= aLf[id]
+@custom:assert aLastLf[id][acctAnyUser] <= aLf[id]
+@custom:assert aPending[id][acctAnyUser] <= aCredit[id][acctAnyUser]
+@custom:use AcctLemmas.netFMono(aCredit[id][acctAnyUser], aPending[id][acctAnyUser], aLastLf[id][acctAnyUser], aLf[id], marketState[id].lossFactor)
+@custom:assert AcctLemmas.netF(aCredit[id][acctAnyUser], aPending[id][acctAnyUser], aLastLf[id][acctAnyUser], marketState[id].lossFactor) <= AcctLemmas.netF(aCredit[id][acctAnyUser], aPending[id][acctAnyUser], aLastLf[id][acctAnyUser], aLf[id])

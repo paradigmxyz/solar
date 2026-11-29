@@ -466,7 +466,7 @@ settle, each costing the timeout plus up to two split timeouts.
   alone, --timeout 10000). A bisect run with the 23:32 binary on today's auth tree was stopped
   unfinished at the lead's request (contract-level runs paused).
 
-- SOUNDNESS (verifier, reported to the verifier owner): `@custom:use L(args)` binds each argument to
+- Closed by 3160064f (use_range.sol): SOUNDNESS (verifier): `@custom:use L(args)` bound each argument to
   L's parameter without checking that it lies in the parameter type's range (vc.rs use_lemma), while
   L was proved only for in-range values. A use whose argument is negative or >= 2^256 on some path
   assumes L's ensures where they may be false and makes that path vacuous; only a function whose
@@ -494,7 +494,7 @@ settle, each costing the timeout plus up to two split timeouts.
   is asserted not to revert under Certora's precondition. A verifier form of "succeeds up to this
   statement" (or a trusted non-reverting SafeTransferLib summary for one property) would state it
   directly.
-- SOUNDNESS (verifier, reported to the verifier owner): a public function with a contract that is
+- Closed by 3160064f (entry_call_invs.sol): SOUNDNESS (verifier): a public function with a contract that is
   called internally contributes its ensures, which its own proof established with the contract
   invariants assumed at entry, while the call site checks only its requires. Called from a state
   that breaks an invariant, the ensures may be false. Repro (C.f verifies; assert(b) fails at
@@ -529,6 +529,13 @@ settle, each costing the timeout plus up to two split timeouts.
 - Closed in the spec tree (round 3): tickToPrice's contract named the full price formula, megabytes
   once Math.spec's macros expand, in every query of take; it now names an opaque unbounded
   TickPriceSpec.priceOf (Math.spec), revealed where the formula is needed.
-- Regression (verifier, math): src/libraries/TickLib.sol's TickLib.wExp fails its x < 0 postcondition
-  (unknown) on 7a2a3254 at --timeout 120000 (191 s) and 300000 (474 s), with the origin specs as well;
-  PORT.md recorded the file all green in 62 s on 3cd0b21c.
+- Open regression (verifier, math), to bisect between 3cd0b21c and 7a2a3254: src/libraries/TickLib.sol's
+  TickLib.wExp fails its x < 0 postcondition (unknown) on 7a2a3254 at --timeout 120000 (191 s) and
+  300000 (474 s), with the origin specs as well; PORT.md recorded the file all green in 62 s on
+  3cd0b21c. Repro: `run.sh src/libraries/TickLib.sol -- --only TickLib.wExp --timeout 120000`.
+- Verifier (acct): a broadcast lemma is not applied under a quantified goal's own binder. With
+  AcctLemmas.netFMono proved and in scope, `ensures forall address u :: netF(c[u], p[u], l[u], lf2) <=
+  netF(c[u], p[u], l[u], lf1)` (preconditions included in the body) comes back sat in 2 ms, while the
+  same ensures for a parameter address verifies (repro: a contract with three uint128 mappings and
+  `@custom:broadcast-use AcctLemmas.netFMono`). liquidateNetCreditNonIncreasing is therefore stated for
+  an arbitrary user (a ghost nothing writes) with a ground `@custom:use`, as the liq area does.

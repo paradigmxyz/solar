@@ -34,7 +34,22 @@ collateral functions (supplyCollateral and withdrawCollateral share the box with
 take and liquidate runs); verdicts other than supplyCollateral's load-bound unknown are unchanged.
 
 Auth specs alone on the same binary (AuthHarness, one function at a time): every function ✔,
-take 705 s, liquidate 378 s, withdraw 72 s, updatePosition 26 s (see the auth section).
+take 475 s, liquidate 476 s, withdraw 49 s, updatePosition 23 s on 8d740b04 (see the auth section).
+| take | ✔ (acct round 3, --timeout 180000) | 519 s | was unknown, stopped at 69 min; tickToPrice's contract now opaque (Math.spec), acct steps |
+| liquidate | unknown | 41.5 min | liq-area asserts (LiquidationProfitability lif bounds); its acct asserts all prove in the acct tree (592 s) |
+| withdraw | ✔ (acct round 3) | 77 s | was 4 unknown in 7.5 min |
+| updatePosition | ✔ (acct round 3) | 48 s | was 1 unknown (lastLossFactor == MAX ==> credit == 0) |
+| supplyCollateral | ✔ | 4.9 min | |
+| withdrawCollateral | ✔ | 3.8 min | |
+| repay | ✔ | 49 s | |
+| flashLoan | ✔ | 34 s | |
+| claimContinuousFee | ✔ | 29 s | |
+| isHealthy | ✔ | 26 s | |
+| touchMarket | ✔ | 12 s | |
+| multicall | ✔ | 11 s | (did not finish in 67 min before 4d935d3e) |
+| settlementFee, setters, updatePositionView, claimSettlementFee | ✔ | 2-7 s each | |
+| 18 getters | ✔ | 2.3 s each | |
+| setConfigurator, setTickSpacingSetter, setFeeSetter, setFeeClaimer, setIsAuthorized, constructor | ✔ | < 0.5 s each | |
 
 Before round 2 (binary 738344c5 plus check_invs): withdraw was unsupported in this run;
 AuthHarness.withdraw ran over 25 min with 16 obligations unknown, updatePosition over 30 min,
@@ -162,7 +177,10 @@ steps are proved lemmas applied with `@custom:use`.
   ensures the result is Certora's formula (`expR * 2^q`, or `1e36 / wExp(-x)` for x < 0; macros
   `MATH_W` etc. in specs/Math.spec) and `result <= 2^206`.
 - `TickLib.tickToPrice(tick)` has an exact contract (proved in the run of src/libraries/TickLib.sol):
-  returns only for `tick <= 6744`, `result == MATH_PRICEOFW(MATH_W(MATH_TARG(tick)))` and
+  returns only for `tick <= 6744`, `result == TickPriceSpec.priceOf(tick)` (harness/TickPriceSpec.sol: opaque,
+  unbounded, body `MATH_PRICEOFW(MATH_W(MATH_TARG(tick)))`; reveal it where the formula is needed, as
+  TickToPriceRules.tickToPriceOf/tickToPriceIn do; acct round 3, so take's queries no longer carry the
+  formula), `tick == 0 ==> result == 0`, `tick == 6744 ==> result == 1e18`, `result % 1e11 == 0` and
   `result <= 1e18` (Certora's tickToPriceAtMostWad, which TakeAmountsLibInvertibility assumes), and
   succeeds-if `tick <= 6744`; wExp has `@custom:decreases x < 0 ? 1 : 0` and succeeds-if `|x| <= 1e20`.
 - `TickToPriceRules.tickToPriceMonoB(t1, t2)` (broadcast): `t1 <= t2 <= 6744 ==> TickLib.tickToPrice(t1) <= TickLib.tickToPrice(t2)`
@@ -372,14 +390,16 @@ variable == mirror) synced only at annotated points that assert the rule's condi
 each function's own frame at any reentrancy depth, multicall kept (Certora deletes multicall and
 lets no callback reenter).
 
-Status (Nov 29, binary 7a2a3254): 88 of 89 rules ✔, MarketNotReadBeforeCreated not ported. Auth specs
+Status (Nov 29, binary 8d740b04): 88 of 89 rules ✔, MarketNotReadBeforeCreated not ported. Auth specs
 alone (header, Math.spec and the eight auth files; AuthHarness = Midnight plus the wrappers),
-`--jobs 1 --timeout 60000` on the shared box at load 5-10, every function of AuthHarness ✔, one at a
-time: take 705 s (562 obligations, `--timeout 120000`, merged tree at 2e9a686f; 1575 s before
-Math.spec's opaque tickToPrice), liquidate 378 s, withdrawCollateral 440 s, supplyCollateral 120 s,
-repay 88 s, withdraw 72 s, claimContinuousFee 72 s, isHealthy 58 s, flashLoan 41 s,
-authUpdateKeepsView 32 s, updatePosition 26 s, touchMarket 20 s, multicall 10 s, every setter, getter
-and the other wrappers 1-142 s. take needed stepping stones (AuthFrames.spec): timeToMaturity <=
+`--jobs 1 --timeout 60000` on the shared box at load 4-6, all 49 functions of AuthHarness ✔, one at a
+time (tree e76d52a5): take 475 s (567 obligations), liquidate 476 s, withdrawCollateral 354 s,
+supplyCollateral 248 s, flashLoan 63 s, isHealthy 51 s, authUpdateKeepsView 51 s, withdraw 49 s,
+authHealthyUncreated 47 s, repay 46 s, claimContinuousFee 37 s, touchMarket 31 s, updatePosition
+23 s, multicall 17 s, every setter, getter and the other wrappers 1-25 s. On 7a2a3254 the same set
+took: take 705 s (`--timeout 120000`; 1575 s before Math.spec's opaque tickToPrice), liquidate
+378 s, withdrawCollateral 440 s; at `--timeout 60000` on 8d740b04 take left the debt sum at the
+sync unknown until the step after the writes was added. take needed stepping stones (AuthFrames.spec): timeToMaturity <=
 100 y at settlementFee, zero units move no assets, per-party pendingFee <= credit / credit == 0 ==>
 pendingFee == 0 / credit == 0 || debt == 0 after both _updatePosition calls and again at the sync,
 the debt sum before the writes, and the buyer's fee lemma (Guarded form) after its writes, where
@@ -502,131 +522,152 @@ ensures of external wrappers in AcctHarness.sol that run them from any state sat
 invariants (a contract on the internal functions would replace their bodies at every call).
 
 
-Results (gaps binary c9111c5e, full tree: every area's specs, --jobs 1, shared 4-CPU box at load
-7-11; Certora's confs use loop_iter 1-2 with optimistic_loop and smt_timeout 600-7200 s):
-acctUpdatePosition 74 obligations 86 s, acctView 66 obligations 27 s (timeout 90 s; unknown at 30 s
-on the cross-multiplied bound), acctUpdateTwice 62 obligations 23 s, setConsumed 60 obligations
-13 s, claimSettlementFee 117 obligations 14 s, acctSplitAccounting 13 s, acctSplitAssets 12 s.
-Contract-level functions that run touchMarket (take, withdraw, repay, liquidate, claimContinuousFee,
-supplyCollateral, withdrawCollateral) did not finish in 40-50 min each in the full tree (each
-obligation carries every area's quantified invariants); with only the acct specs, claimContinuousFee
-(85 obligations, 3.5 min), repay (95, 5 min) and supplyCollateral (82, 5 min) verified on the first
-pass of these specs, before they moved onto the auth area's mirrors. Every function, verified or
-not, spends at least --timeout on the "returns normally" check (reported to the verifier owner).
-Non-vacuity: alt/AcctWrong.sol (wrong variants of acctUpdatePosition's and acctView's ensures,
-in the same harness and state) is not proved (5 of 5 fail, as unknown: Z3 gives no model under the
-quantified invariants), while the correct ensures are: the context is not contradictory.
+Results (binary 7a2a3254, full tree: every area's specs, `run.sh src/Midnight.sol -- --only
+Midnight.<fn> --jobs 1`, shared 4-CPU box at load 5-7; Certora's confs use loop_iter 1-2 with
+optimistic_loop and smt_timeout 600-7200 s). Round 3 (this agent):
+
+| Function | Status | Wall | Obligations | Notes |
+|---|---|---|---|---|
+| take | ✔ | 519 s | 766 | --timeout 180000 (60000 leaves 3-5 of the steps after the seller's update unknown under load); was unknown, stopped at 69 min |
+| liquidate (acct tree: run-alt.sh acct) | ✔ | 592 s | 544 | --timeout 120000; the acct specs with what they rest on (math, Midnight, auth mirrors). In the full tree liquidate stays unknown on liq-area asserts (LiquidationProfitability's lif bounds, 120 s each), not on these |
+| withdraw | ✔ | 77 s | 334 | was 4 unknown in 7.5 min (lead's run) |
+| updatePosition | ✔ | 48 s | 234 | was 1 unknown (lastLossFactor == MAX ==> credit == 0) |
+| updatePositionView | ✔ | 19 s | 84 | |
+| AcctLemmas (10 lemmas) | ✔ | 4 s | 10 | each wrong variant (one unit off) fails with a counterexample |
+| TickLib.tickToPrice, priceToTick | ✔ | 228 s (file) | 8, 23 | new tickToPrice contract (below); TickLib.wExp unknown on its x < 0 postcondition with or without this change (regression since 3cd0b21c, GAPS) |
+| TickToPriceRules, PriceToTickRules, TakeAmountsRules (files) | ✔ | 59 s, 38 s, 7 s | 43, 4, 5 functions | with the new tickToPrice contract (were 99 s, 289 s, 178 s on 3cd0b21c) |
+| MidnightAcct.acctUpdateTwice, acctSplitAccounting, acctSplitAssets, acctSettlementFee | ✔ | 12 s, 5 s, 18 s, 11 s | 122, 62, 64, 57 | |
+| MidnightAcct.acctUpdatePosition, acctView | ensures ✔, succeeds-if unknown | 352 s, 349 s | 104, 94 | --timeout 300000: every ensures proves; the one non-revert obligation (all of the view's checked operations at once) does not (it proved at 90 s on 39475208) |
+
+repay, supplyCollateral, withdrawCollateral, claimContinuousFee, claimSettlementFee, setConsumed and
+the setters verified in the lead's full run on the same binary (their VCs are unchanged by round 3).
+
+What closed take and withdraw:
+- AcctLemmas (harness/AcctLemmas.sol, spec-imported by Midnight, verified on its own): guarded forms
+  of MulDivLemmas' definitions and lemmas (ZeroA, ZeroB, Identity, ArgumentLesserThanDenominatorA/B,
+  the definitions) whose side conditions (d != 0, numerator in uint256) are disjuncts of the ensures,
+  so a `@custom:use` needs no precondition and can sit inside `d > 0 ? ... : 0` guards or before
+  the call returns; and mulDivSpread (the settlement fee spread). Every argument is guarded to stay in
+  uint256 on every path, because a use binds its arguments unchecked (GAPS, soundness).
+- Step asserts in updatePositionView pin its intermediate values (slashed credit, slashed pending
+  fee, accrued fee) to the spec terms the snapshots use, with the cast bounds; in _updatePosition the
+  post-maturity facts against the mirrors before their sync. The snapshots ACCT_VC/VP/VF carry the
+  view's own uint128 casts, so they are exactly what updatePositionView returns.
+- take: the buyer's view facts are asserted before the seller's update, each split by whether take
+  updates the position (an updated position equals its snapshot; one not updated has credit 0 and a
+  zero view, by ZeroA at the snapshot point); fee amounts as plain arithmetic before the writes.
+- tickToPrice's contract (specs/Math.spec) states its value as TickPriceSpec.priceOf(tick), an opaque
+  unbounded spec function revealed in tickToPrice's proof and in TickToPriceRules' tickToPriceOf /
+  tickToPriceIn, plus its endpoint values and rounding step as ensures. The literal formula was a
+  term of megabytes in every take query: an extracted acct query took 14 s with it, 0.7 s without.
+- AuthFrames' take use of DownArgumentLesserThanDenominatorB takes the guarded form: the code names
+  the product fee * ttm as a fresh variable and z3 flattens the spec's a * (b * c), so the unguarded
+  lemma's numerator precondition never closed.
+
+Non-vacuity: alt/acct-wrong.spec now applies every acct spec plus the wrong variants; withdraw there
+(110 s) fails exactly the first wrong variant (credit == snapshot + 1 right after the update, as
+unknown: z3 gives no model under the quantified invariants); once it is assumed the later variants
+follow vacuously, so each needs a run of its own. The AcctLemmas wrong variants (each ensures one unit
+off, netFMono strict or without pending <= credit) fail with counterexamples. Earlier: alt/AcctWrong.sol
+(5 of 5 harness variants fail, as unknown).
+
+liquidateNetCreditNonIncreasing is stated for acctAnyUser, a ghost nothing writes (arbitrary in every
+proof, so the assert holds for every user), because solar-verify applies no lemma under a quantified
+goal's own binder (GAPS); the pointwise lemma AcctLemmas.netFMono is applied with a ground use.
+
+Status: ✔ = every obligation of the functions listed proved on 7a2a3254 (take, withdraw, updatePosition,
+updatePositionView and the harness in this round's full-tree runs; repay, supplyCollateral,
+withdrawCollateral, claimContinuousFee, claimSettlementFee, setConsumed and the rest in the lead's full
+run). "(acct tree)" = proved in liquidate's run in the acct tree. Mirror-invariant rows hold because the
+invariants are checked at every exit and external call of every function (liquidate's in the acct tree).
+Proved: 68 of 81 rules; open: SumOfCreditsAxiomatic (6) and Solvency (4) (GAPS), and the three
+liveness rows that rest on the view's succeeds-if.
 
 | Certora spec | Rule / invariant | Status | Where | Notes |
 |---|---|---|---|---|
-| BalanceEffects | updatePositionEffects | ✔ ported (wrapper) | harness/AcctHarness.sol acctUpdatePosition | ensures over the real _updatePosition from any state satisfying the invariants, created market (Midnight calls it only after touchMarket); timestamp < 2^128 kept as an implication, as Certora requires; acctUpdatePosition 86 s |
-| BalanceEffects | onlyBadDebtDesyncsCreditFromView | changed form, specced, not run yet | acctUpdatePosition + mirrors aCredit/aPending/aLastLf/aLastAcc/aLf | per write: every update leaves the position in sync with the view (acctVc == credit); take/withdraw then change credit with lastLossFactor == lossFactor and lastAccrual == now; lossFactor changes only in liquidate (aLf) |
-| BalanceEffects | withdrawEffects | changed form (per frame), specced, not run yet | BalanceEffects.spec @ withdraw emit | against the view snapshot acctSnapVC/VF taken before withdraw's _updatePosition |
-| BalanceEffects | takeEffects | changed form (per frame), specced, not run yet | BalanceEffects.spec @ take | net credit - debt of buyer/seller vs snapshots; other positions vs mirrors |
-| BalanceEffects | takeBuyerEffects | changed form (per frame), specced, not run yet | BalanceEffects.spec @ take |  |
-| BalanceEffects | takeSellerEffects | changed form (per frame), specced, not run yet | BalanceEffects.spec @ take |  |
-| BalanceEffects | repayEffects | changed form (per frame), specced, not run yet | PostMaturityDebt.spec, BalanceEffects.spec @ repay |  |
-| BalanceEffects | liquidateEffects | changed form (per frame), specced, not run yet | BalanceEffects.spec @ liquidate |  |
-| BalanceEffects | creditAndDebtUnchangedByOtherFunctions | changed form (mirror), specced, not run yet | aCredit/aDebt invariants | synced only in take, withdraw, repay, liquidate, _updatePosition |
-| BalanceEffects | supplyCollateralEffects | changed form (per frame), specced, not run yet | BalanceEffects.spec @ supplyCollateral |  |
-| BalanceEffects | withdrawCollateralCollateralEffects | changed form (per frame), specced, not run yet | BalanceEffects.spec @ withdrawCollateral |  |
-| BalanceEffects | liquidateCollateralEffects | changed form (per frame), specced, not run yet | BalanceEffects.spec @ liquidate |  |
-| BalanceEffects | collateralUnchangedByOtherFunctions | changed form (mirror), specced, not run yet | aColl invariant |  |
-| WithdrawableMonotonicity | repayIncreasesWithdrawable | changed form (per frame), specced, not run yet | WithdrawableMonotonicity.spec @ repay |  |
-| WithdrawableMonotonicity | liquidateIncreasesWithdrawable | changed form (per frame), specced, not run yet | @ liquidate |  |
-| WithdrawableMonotonicity | withdrawDecreasesWithdrawableExactly | changed form (per frame), specced, not run yet | @ withdraw |  |
-| WithdrawableMonotonicity | claimContinuousFeeDecreasesWithdrawableExactly | changed form (per frame), specced, not run yet | @ claimContinuousFee |  |
-| WithdrawableMonotonicity | withdrawableUnchanged | changed form (mirror), specced, not run yet | acctW invariant |  |
-| WithdrawableMonotonicity | claimDecreasesClaimableSettlementFee | ✔ changed form (per frame) | @ claimSettlementFee | claimSettlementFee 14 s |
-| WithdrawableMonotonicity | takeIncreasesClaimableSettlementFee | changed form (per frame), specced, not run yet | @ take |  |
-| WithdrawableMonotonicity | claimableSettlementFeeUnchanged | changed form (mirror), specced, not run yet | acctCSF invariant |  |
-| Consume | onlySetConsumedAndTakeChangeConsumed | changed form (mirror), specced, not run yet | aConsumed invariant |  |
-| Consume | setConsumedOnlyAffectsOnBehalf | ✔ ported | Consume.spec ensures | setConsumed 13 s |
-| Consume | takeOnlyAffectsMakerConsumed | changed form (per frame), specced, not run yet | Consume.spec @ take |  |
-| Consume | consumeNonDecreasing | changed form (per write), specced, not run yet | Consume.spec @ take, setConsumed |  |
-| Consume | takeConsumedBoundedByMax | changed form (per frame), specced, not run yet | @ take |  |
-| Consume | takeConsumedDelta | changed form (per frame), specced, not run yet | @ take |  |
-| Consume | takeConsumedAtMaxUnchangedUnits | changed form (per frame), specced, not run yet | @ take |  |
-| Consume | takeConsumedAtMaxUnchangedAssets | changed form (per frame), specced, not run yet | @ take |  |
-| Consume | fullyConsumedOfferRevertsOnNonTrivialTake | changed form (per frame), specced, not run yet | @ take |  |
-| NetCredit | pendingFeeZeroAfterMaturity | changed form (inductive step per write), specced, not run yet | acctUpdatePosition; NetCredit.spec @ take, withdraw | each write of pendingFee/lastAccrual keeps lastAccrual >= maturity ==> pendingFee == 0 for the function's market (the market with that id); other writes excluded by the aPending/aLastAcc mirrors |
-| NetCredit | maturityBoundedById | ported (auth area), specced, not run yet | Midnight.spec mdMat invariant | owned by the auth area (agent 3); used here |
-| NetCredit | netCreditUnaffected | changed form (per write), specced, not run yet | acctUpdatePosition | the only position write outside take/withdraw/liquidate is _updatePosition, which keeps acctVc - acctVp; lossFactor only changes in liquidate (aLf) |
-| NetCredit | withdrawDoesNotChangeOtherNetCredit | changed form (per frame), specced, not run yet | NetCredit.spec @ withdraw | no other position's view inputs nor any lossFactor change |
-| NetCredit | withdrawNetCreditNonIncreasing | changed form (per frame), specced, not run yet | NetCredit.spec @ withdraw | stored credit - pending after (in sync with the view after the update) <= snapshot |
-| NetCredit | takeDoesNotChangeOtherNetCredit | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take | third parties' view inputs unchanged |
-| NetCredit | takeNetCreditChangeForBuyerAndSeller | changed form (per frame), specced, not run yet | NetCredit.spec @ take |  |
-| NetCredit | liquidateWithoutBadDebtDoesNotChangeCredit | changed form (per frame), specced, not run yet | NetCredit.spec @ liquidate | liquidate writes no position view input and no other market's lossFactor |
-| NetCredit | liquidateNetCreditNonIncreasing | changed form (per frame), specced, not run yet | NetCredit.spec @ liquidate | every user of the market: net credit (slashed credit - slashed pending) after <= before (mirrors); needs MulDivLemmas DownMonotoneB / UpLipschitzB in scope |
-| ContinuousFee | continuousFeeNotOverchargedForBuyer | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take |  |
-| ContinuousFee | pendingFeeDecreasesProportionallyForSeller | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take |  |
-| ContinuousFee | pendingFeeDecreasesProportionallyOnWithdraw | changed form (per frame), specced, not run yet | ContinuousFee.spec @ withdraw |  |
-| ContinuousFee | continuousFeeCreditIncreasesByAccruedFees | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take |  |
-| ContinuousFee | takeDoesNotAffectThirdParties | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take |  |
-| ContinuousFeeReverts | continuousFeeActivationAddsNoReverts | changed form, specced, not run yet | ContinuousFeeReverts.spec @ take | each fee-dependent operation of take is asserted not to revert unless a fee-independent one on the same path does |
-| SettlementFeeSpread | makerFavorableRounding | changed form (per frame), specced, not run yet | SettlementFeeSpread.spec @ take |  |
-| SettlementFeeSpread | settlementFeeSpreadBounds | changed form (per frame), specced, not run yet | SettlementFeeSpread.spec @ take; settlementFee succeeds-if |  |
-| SettlementFeeSpread | settlementFeeSpreadBoundsNotCreatedMarket | changed form (per frame), specced, not run yet | same assertion | the fee is the one take reads after touchMarket created the market |
-| SplitPreservesAccounting | splitPreservesAccounting | changed form (decomposed), specced, not run yet | SplitPreservesAccounting.spec @ take; acctSplitAccounting; acctView | take's accounting as a function of the up-to-date state; second take starts in sync (acctView); composition lemma proved |
-| SplitDoesNotPunishMakerOrFavorTaker | splitDoesNotPunishMakerOrFavorTaker | changed form (decomposed), specced, not run yet | SplitPreservesAccounting.spec @ take; acctSplitAssets | assets are mulDivDown/Up of units at prices fixed within the block; additivity lemma proved |
+| BalanceEffects | updatePositionEffects | ✔ ported (wrapper) | harness/AcctHarness.sol acctUpdatePosition | ensures over the real _updatePosition from any state satisfying the invariants, created market (Midnight calls it only after touchMarket); timestamp < 2^128 kept as an implication, as Certora requires |
+| BalanceEffects | onlyBadDebtDesyncsCreditFromView | ✔ changed form (per write) | acctUpdatePosition, take/withdraw steps, mirrors aCredit/aPending/aLastLf/aLastAcc/aLf | every update leaves the position in sync with the view; take and withdraw then change credit in sync (lastLossFactor == lossFactor, lastAccrual == now); lossFactor changes only in liquidate (aLf) |
+| BalanceEffects | withdrawEffects | ✔ changed form (per frame) | BalanceEffects.spec @ withdraw | against the view snapshot taken before withdraw's _updatePosition; withdraw 77 s |
+| BalanceEffects | takeEffects | ✔ changed form (per frame) | BalanceEffects.spec @ take | net credit - debt of buyer and seller vs snapshots; other positions vs mirrors |
+| BalanceEffects | takeBuyerEffects | ✔ changed form (per frame) | BalanceEffects.spec @ take | |
+| BalanceEffects | takeSellerEffects | ✔ changed form (per frame) | BalanceEffects.spec @ take | |
+| BalanceEffects | repayEffects | ✔ changed form (per frame) | PostMaturityDebt.spec, BalanceEffects.spec @ repay | repay ✔ (lead's run, 49 s) |
+| BalanceEffects | liquidateEffects | ✔ (acct tree) changed form (per frame) | BalanceEffects.spec @ liquidate | |
+| BalanceEffects | creditAndDebtUnchangedByOtherFunctions | ✔ changed form (mirror) | aCredit/aDebt invariants | synced only in take, withdraw, repay, liquidate, _updatePosition; checked in every function |
+| BalanceEffects | supplyCollateralEffects | ✔ changed form (per frame) | BalanceEffects.spec @ supplyCollateral | lead's run, 4.9 min |
+| BalanceEffects | withdrawCollateralCollateralEffects | ✔ changed form (per frame) | BalanceEffects.spec @ withdrawCollateral | lead's run, 3.8 min |
+| BalanceEffects | liquidateCollateralEffects | ✔ (acct tree) changed form (per frame) | BalanceEffects.spec @ liquidate | |
+| BalanceEffects | collateralUnchangedByOtherFunctions | ✔ changed form (mirror) | aColl invariant | |
+| WithdrawableMonotonicity | repayIncreasesWithdrawable | ✔ changed form (per frame) | WithdrawableMonotonicity.spec @ repay | |
+| WithdrawableMonotonicity | liquidateIncreasesWithdrawable | ✔ (acct tree) changed form (per frame) | @ liquidate | |
+| WithdrawableMonotonicity | withdrawDecreasesWithdrawableExactly | ✔ changed form (per frame) | @ withdraw | |
+| WithdrawableMonotonicity | claimContinuousFeeDecreasesWithdrawableExactly | ✔ changed form (per frame) | @ claimContinuousFee | lead's run, 29 s |
+| WithdrawableMonotonicity | withdrawableUnchanged | ✔ changed form (mirror) | acctW invariant | |
+| WithdrawableMonotonicity | claimDecreasesClaimableSettlementFee | ✔ changed form (per frame) | @ claimSettlementFee | |
+| WithdrawableMonotonicity | takeIncreasesClaimableSettlementFee | ✔ changed form (per frame) | @ take | |
+| WithdrawableMonotonicity | claimableSettlementFeeUnchanged | ✔ changed form (mirror) | acctCSF invariant | |
+| Consume | onlySetConsumedAndTakeChangeConsumed | ✔ changed form (mirror) | aConsumed invariant | |
+| Consume | setConsumedOnlyAffectsOnBehalf | ✔ ported | Consume.spec ensures | |
+| Consume | takeOnlyAffectsMakerConsumed | ✔ changed form (per frame) | Consume.spec @ take | |
+| Consume | consumeNonDecreasing | ✔ changed form (per write) | Consume.spec @ take, setConsumed | |
+| Consume | takeConsumedBoundedByMax | ✔ changed form (per frame) | @ take | |
+| Consume | takeConsumedDelta | ✔ changed form (per frame) | @ take | |
+| Consume | takeConsumedAtMaxUnchangedUnits | ✔ changed form (per frame) | @ take | |
+| Consume | takeConsumedAtMaxUnchangedAssets | ✔ changed form (per frame) | @ take | |
+| Consume | fullyConsumedOfferRevertsOnNonTrivialTake | ✔ changed form (per frame) | @ take | |
+| NetCredit | pendingFeeZeroAfterMaturity | ✔ changed form (inductive step per write) | _updatePosition (UpdatePositionView.spec), acctUpdatePosition; NetCredit.spec @ take, withdraw | each write of pendingFee/lastAccrual keeps lastAccrual >= maturity ==> pendingFee == 0 for the function's market; other writes excluded by the aPending/aLastAcc mirrors |
+| NetCredit | maturityBoundedById | ported (auth area) | Midnight.spec mdMat invariant | owned by the auth area; used here |
+| NetCredit | netCreditUnaffected | ✔ changed form (per write) | acctUpdatePosition | the only position write outside take/withdraw/liquidate is _updatePosition, which keeps acctVc - acctVp; lossFactor only changes in liquidate (aLf) |
+| NetCredit | withdrawDoesNotChangeOtherNetCredit | ✔ changed form (per frame) | NetCredit.spec @ withdraw | |
+| NetCredit | withdrawNetCreditNonIncreasing | ✔ changed form (per frame) | NetCredit.spec @ withdraw | |
+| NetCredit | takeDoesNotChangeOtherNetCredit | ✔ changed form (per frame) | ContinuousFee.spec @ take | third parties' view inputs unchanged |
+| NetCredit | takeNetCreditChangeForBuyerAndSeller | ✔ changed form (per frame) | NetCredit.spec @ take | |
+| NetCredit | liquidateWithoutBadDebtDoesNotChangeCredit | ✔ (acct tree) changed form (per frame) | NetCredit.spec @ liquidate | |
+| NetCredit | liquidateNetCreditNonIncreasing | ✔ (acct tree) changed form (per frame) | NetCredit.spec @ liquidate | every user of the market |
+| ContinuousFee | continuousFeeNotOverchargedForBuyer | ✔ changed form (split) | ContinuousFee.spec @ take | Certora's creditDelta * fee * ttm with creditDelta = buyerCreditIncrease and ttm = ACCT_TTM, each proved; the literal form stays unknown (z3 flattens the products) |
+| ContinuousFee | pendingFeeDecreasesProportionallyForSeller | ✔ changed form (per frame) | ContinuousFee.spec @ take | literal form, and the split form |
+| ContinuousFee | pendingFeeDecreasesProportionallyOnWithdraw | ✔ changed form (per frame) | ContinuousFee.spec @ withdraw | |
+| ContinuousFee | continuousFeeCreditIncreasesByAccruedFees | ✔ changed form (per frame) | ContinuousFee.spec @ take | |
+| ContinuousFee | takeDoesNotAffectThirdParties | ✔ changed form (per frame) | ContinuousFee.spec @ take | |
+| ContinuousFeeReverts | continuousFeeActivationAddsNoReverts | ✔ changed form | ContinuousFeeReverts.spec @ take | each fee-dependent operation of take is asserted not to revert unless a fee-independent one on the same path does |
+| SettlementFeeSpread | makerFavorableRounding | ✔ changed form (per frame) | SettlementFeeSpread.spec @ take | Certora assumes RoundsDown/RoundsUp; here the mulDiv definitions (proved) |
+| SettlementFeeSpread | settlementFeeSpreadBounds | ✔ changed form (per frame) | SettlementFeeSpread.spec @ take (AcctLemmas.mulDivSpread); acctSettlementFee succeeds-if | Certora assumes its spread axioms; here proved |
+| SettlementFeeSpread | settlementFeeSpreadBoundsNotCreatedMarket | ✔ changed form (per frame) | same assertion | the fee is the one take reads after touchMarket created the market |
+| SplitPreservesAccounting | splitPreservesAccounting | ✔ changed form (decomposed) | SplitPreservesAccounting.spec @ take; acctSplitAccounting; acctView | take's accounting as a function of the up-to-date state; second take starts in sync (acctView); composition lemma proved |
+| SplitDoesNotPunishMakerOrFavorTaker | splitDoesNotPunishMakerOrFavorTaker | ✔ changed form (decomposed) | SplitPreservesAccounting.spec @ take; acctSplitAssets | assets are mulDivDown/Up of units at prices fixed within the block; additivity lemma proved |
 | SumOfCreditsAxiomatic | preciseCreditCorrect | not ported | GAPS.md | needs an exact rational ghost (or a ghost constant divisible by every factor) |
-| SumOfCreditsAxiomatic | sumOfCreditsLeTotalUnits | not ported | GAPS.md |  |
-| SumOfCreditsAxiomatic | sumOfCreditsLeTotalUnitsPreservedByLiquidate | not ported | GAPS.md |  |
-| SumOfCreditsAxiomatic | sumOfCreditsLeTotalUnitsPreservedByTake | not ported | GAPS.md |  |
-| SumOfCreditsAxiomatic | sumPreciseCreditDivIndexIsSum | not ported | GAPS.md |  |
-| SumOfCreditsAxiomatic | positionCreditPlusContinuousFeeLeTotalUnits | not ported | GAPS.md |  |
+| SumOfCreditsAxiomatic | sumOfCreditsLeTotalUnits | not ported | GAPS.md | |
+| SumOfCreditsAxiomatic | sumOfCreditsLeTotalUnitsPreservedByLiquidate | not ported | GAPS.md | |
+| SumOfCreditsAxiomatic | sumOfCreditsLeTotalUnitsPreservedByTake | not ported | GAPS.md | |
+| SumOfCreditsAxiomatic | sumPreciseCreditDivIndexIsSum | not ported | GAPS.md | |
+| SumOfCreditsAxiomatic | positionCreditPlusContinuousFeeLeTotalUnits | not ported | GAPS.md | assumed by Certora's updatePositionDoesNotRevert and withdrawDoesNotRevert; kept as their precondition here |
 | Solvency | pendingFeeReceiptZero | not ported | GAPS.md | |
 | Solvency | tokenBalanceCorrect | not ported | GAPS.md | |
 | Solvency | flashLoansPaidBack | not ported | GAPS.md | |
 | Solvency | flashLoansZero | not ported | GAPS.md | |
-| UpdateBeforeCredit | creditNotStoredBeforeUpdate | changed form, specced, not run yet | UpdateBeforeCredit.spec | stores outside take/withdraw/_updatePosition excluded by aCredit; take/withdraw store sites asserted |
-| UpdateBeforeCredit | creditNotLoadedBeforeUpdate | changed form, specced, not run yet | UpdateBeforeCredit.spec | load sites in take/withdraw asserted; that no other function loads credit (besides _updatePosition, hasCredit, updatePositionView, getters, which Certora excludes too) is by inspection |
-| UpdatePositionView | preciseCreditCorrect | ✔ changed form | acctView | the exact-division ghost only serves the slashing bound, stated cross-multiplied (acctView 27 s) |
-| UpdatePositionView | noCreditWhenLastLossFactorMaxed | ported, specced, not run yet | UpdatePositionView.spec invariant |  |
-| UpdatePositionView | updatePositionViewProperties | ✔ ported (wrapper) | acctView | acctView 27 s |
-| UpdatePositionView | updatePositionViewEqualsCreditWhenSynced | ✔ ported (wrapper) | acctView | acctView 27 s |
-| LossFactor | onlyLiquidateChangesMarketLossFactor | changed form (mirror), specced, not run yet | aLf invariant (Midnight.spec) |  |
-| LossFactor | lossFactorChangesIffBadDebt | changed form (per frame), specced, not run yet | LossFactor.spec @ liquidate |  |
-| LossFactor | updatePositionSyncsLastLossFactor | ✔ ported (wrapper) | acctUpdatePosition | acctUpdatePosition 86 s |
-| LossFactor | updatePositionDoesNotRevert | ✔ ported (wrapper) | acctUpdatePosition succeeds-if | under Certora's precondition continuousFeeCredit + postSlashCredit <= totalUnits (SumOfCredits); acctUpdatePosition 86 s |
-| LossFactor | updatePositionViewDoesNotRevert | ✔ ported (wrapper) | acctView succeeds-if | acctView 27 s |
-| LossFactor | updatePositionIsIdempotent | ✔ ported (wrapper) | acctUpdateTwice | acctUpdateTwice 23 s |
-| LossFactor | updatePositionPreservesCreditWhenLossIndexCurrent | ✔ ported (wrapper) | acctUpdatePosition | acctUpdatePosition 86 s |
-| LossFactor | updatePositionPreservesContinuousFeeCreditWhenLastAccrualIsUpToDate | ✔ ported (wrapper) | acctUpdatePosition | acctUpdatePosition 86 s |
-| LossFactor | liquidateLossFactorDoesNotRevert | not ported | GAPS.md | |
-| LossFactor | withdrawDoesNotRevert | not ported | GAPS.md | |
-| PostMaturityDebt | debtCannotIncreasePostMaturity | changed form (mirror + per write), specced, not run yet | PostMaturityDebt.spec |  |
-| PostMaturityWithdrawable | withdrawableOnlyDecreasesOnWithdrawOrClaimContinuousFee | changed form (mirror + per write), specced, not run yet | WithdrawableMonotonicity.spec, PostMaturityWithdrawable.spec |  |
-| PostMaturityWithdrawable | withdrawDecreaseBoundedByCredit | changed form (per frame), specced, not run yet | PostMaturityWithdrawable.spec @ withdraw |  |
-| PostMaturityWithdrawable | claimContinuousFeeDecreaseBoundedByCredit | changed form (per frame), specced, not run yet | @ claimContinuousFee |  |
-| PostMaturityWithdrawable | totalUnitsCannotIncreasePostMaturity | changed form (mirror + per write), specced, not run yet | PostMaturityWithdrawable.spec |  |
-| SplitPreservesAccounting | (composition lemma) | ✔ lemma | AcctHarness.acctSplitAccounting 13 s | take's functional accounting asserts in SplitPreservesAccounting.spec not run yet |
-| SplitDoesNotPunishMakerOrFavorTaker | (assets lemma) | ✔ lemma | AcctHarness.acctSplitAssets 12 s | |
-| Solvency | pendingFeeReceiptZero | not ported yet |  |  |
-| Solvency | tokenBalanceCorrect | not ported yet |  |  |
-| Solvency | flashLoansPaidBack | not ported yet |  |  |
-| Solvency | flashLoansZero | not ported yet |  |  |
-| UpdateBeforeCredit | creditNotStoredBeforeUpdate | changed form | UpdateBeforeCredit.spec | stores outside take/withdraw/_updatePosition excluded by aCredit; take/withdraw store sites asserted |
-| UpdateBeforeCredit | creditNotLoadedBeforeUpdate | changed form | UpdateBeforeCredit.spec | load sites in take/withdraw asserted; that no other function loads credit (besides _updatePosition, hasCredit, updatePositionView, getters, which Certora excludes too) is by inspection |
-| UpdatePositionView | preciseCreditCorrect | changed form | acctView | the exact-division ghost only serves the slashing bound, stated cross-multiplied |
-| UpdatePositionView | noCreditWhenLastLossFactorMaxed | ported | UpdatePositionView.spec invariant |  |
-| UpdatePositionView | updatePositionViewProperties | ported (wrapper) | acctView |  |
-| UpdatePositionView | updatePositionViewEqualsCreditWhenSynced | ported (wrapper) | acctView |  |
-| LossFactor | onlyLiquidateChangesMarketLossFactor | changed form (mirror) | aLf invariant (Midnight.spec) |  |
-| LossFactor | lossFactorChangesIffBadDebt | changed form (per frame) | LossFactor.spec @ liquidate |  |
-| LossFactor | updatePositionSyncsLastLossFactor | ported (wrapper) | acctUpdatePosition |  |
-| LossFactor | updatePositionDoesNotRevert | ported (wrapper) | acctUpdatePosition succeeds-if | under Certora's precondition continuousFeeCredit + postSlashCredit <= totalUnits (SumOfCredits) |
-| LossFactor | updatePositionViewDoesNotRevert | ported (wrapper) | acctView succeeds-if |  |
-| LossFactor | updatePositionIsIdempotent | ported (wrapper) | acctUpdateTwice |  |
-| LossFactor | updatePositionPreservesCreditWhenLossIndexCurrent | ported (wrapper) | acctUpdatePosition |  |
-| LossFactor | updatePositionPreservesContinuousFeeCreditWhenLastAccrualIsUpToDate | ported (wrapper) | acctUpdatePosition |  |
-| LossFactor | liquidateLossFactorDoesNotRevert | not ported yet |  |  |
-| LossFactor | withdrawDoesNotRevert | not ported yet |  |  |
-| PostMaturityDebt | debtCannotIncreasePostMaturity | changed form (mirror + per write) | PostMaturityDebt.spec |  |
-| PostMaturityWithdrawable | withdrawableOnlyDecreasesOnWithdrawOrClaimContinuousFee | changed form (mirror + per write) | WithdrawableMonotonicity.spec, PostMaturityWithdrawable.spec |  |
-| PostMaturityWithdrawable | withdrawDecreaseBoundedByCredit | changed form (per frame) | PostMaturityWithdrawable.spec @ withdraw |  |
-| PostMaturityWithdrawable | claimContinuousFeeDecreaseBoundedByCredit | changed form (per frame) | @ claimContinuousFee |  |
-| PostMaturityWithdrawable | totalUnitsCannotIncreasePostMaturity | changed form (mirror + per write) | PostMaturityWithdrawable.spec |  |
+| UpdateBeforeCredit | creditNotStoredBeforeUpdate | ✔ changed form | UpdateBeforeCredit.spec | stores outside take/withdraw/_updatePosition excluded by aCredit; take/withdraw store sites asserted (withdraw ✔) |
+| UpdateBeforeCredit | creditNotLoadedBeforeUpdate | ✔ changed form | UpdateBeforeCredit.spec | load sites in take/withdraw asserted; that no other function loads credit (besides _updatePosition, hasCredit, updatePositionView, getters, which Certora excludes too) is by inspection |
+| UpdatePositionView | preciseCreditCorrect | ✔ changed form | acctView | the exact-division ghost only serves the slashing bound, stated cross-multiplied |
+| UpdatePositionView | noCreditWhenLastLossFactorMaxed | ✔ ported | UpdatePositionView.spec invariant | AcctLemmas.mulDivDownZeroBGuarded in updatePositionView (closes updatePosition and withdraw) |
+| UpdatePositionView | updatePositionViewProperties | ✔ ported (wrapper) | acctView | |
+| UpdatePositionView | updatePositionViewEqualsCreditWhenSynced | ✔ ported (wrapper) | acctView | |
+| LossFactor | onlyLiquidateChangesMarketLossFactor | ✔ changed form (mirror) | aLf invariant (Midnight.spec) | |
+| LossFactor | lossFactorChangesIffBadDebt | ✔ (acct tree) changed form (per frame) | LossFactor.spec @ liquidate | |
+| LossFactor | updatePositionSyncsLastLossFactor | ✔ ported (wrapper) | acctUpdatePosition | |
+| LossFactor | updatePositionDoesNotRevert | open: ported (wrapper), unknown | acctUpdatePosition succeeds-if | under Certora's precondition continuousFeeCredit + postSlashCredit <= totalUnits (SumOfCredits); the succeeds-if obligation is unknown at 300 s (acctUpdatePosition), its ensures all prove |
+| LossFactor | updatePositionViewDoesNotRevert | open: ported (wrapper), unknown | acctView succeeds-if | unknown at 300 s |
+| LossFactor | updatePositionIsIdempotent | ✔ ported (wrapper) | acctUpdateTwice | |
+| LossFactor | updatePositionPreservesCreditWhenLossIndexCurrent | ✔ ported (wrapper) | acctUpdatePosition | |
+| LossFactor | updatePositionPreservesContinuousFeeCreditWhenLastAccrualIsUpToDate | ✔ ported (wrapper) | acctUpdatePosition | |
+| LossFactor | liquidateLossFactorDoesNotRevert | ✔ (acct tree) changed form (per operation, up to the token transfers) | LossFactor.spec @ liquidate (ACCT_LLIVE), loop invariant | any collateralIndex below the collateral count (Certora: 0); the transfers, which Certora summarizes as non-reverting, are left out (GAPS) |
+| LossFactor | withdrawDoesNotRevert | open: changed form (per operation, up to the token transfer) | LossFactor.spec @ withdraw (ACCT_WLIVE); acctUpdatePosition succeeds-if for the update | the authorization require is the precondition, touchMarket on a created market skips its only reverting branch, _updatePosition by its wrapper's succeeds-if from the same state, withdraw's own operations asserted; the transfer left out (Certora: NONDET) |
+| PostMaturityDebt | debtCannotIncreasePostMaturity | ✔ changed form (mirror + per write) | PostMaturityDebt.spec | |
+| PostMaturityWithdrawable | withdrawableOnlyDecreasesOnWithdrawOrClaimContinuousFee | ✔ changed form (mirror + per write) | WithdrawableMonotonicity.spec, PostMaturityWithdrawable.spec | |
+| PostMaturityWithdrawable | withdrawDecreaseBoundedByCredit | ✔ changed form (per frame) | PostMaturityWithdrawable.spec @ withdraw | |
+| PostMaturityWithdrawable | claimContinuousFeeDecreaseBoundedByCredit | ✔ changed form (per frame) | @ claimContinuousFee | |
+| PostMaturityWithdrawable | totalUnitsCannotIncreasePostMaturity | ✔ changed form (mirror + per write) | PostMaturityWithdrawable.spec | |
+| SplitPreservesAccounting | (composition lemma) | ✔ lemma | AcctHarness.acctSplitAccounting | |
+| SplitDoesNotPunishMakerOrFavorTaker | (assets lemma) | ✔ lemma | AcctHarness.acctSplitAssets | |
 
 ## Bitmap (gaps)
 
