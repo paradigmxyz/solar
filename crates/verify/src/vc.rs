@@ -6053,6 +6053,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     ) -> R<Vec<Val>> {
         // A recursive call of a function with a termination measure, made from its own body:
         // the measure is >= 0 here and smaller at the call's arguments.
+        let mut measured = false;
         if !self.spec
             && let Some(dec) = &f.decreases
             && f.spec_body.is_none()
@@ -6063,6 +6064,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 None => self.cur_fn.as_ref() == Some(&key),
             };
             if inside {
+                measured = true;
                 let d0 = self.eval_spec(dec.expr)?.t;
                 let mut saved = vec![];
                 for ((n, ty), a) in f.params.iter().zip(&args) {
@@ -6222,7 +6224,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // its succeeds-if: without one, the call may revert. A callee that can call back
                 // into the function being proved would make that proof rest on itself (and the
                 // recursion need not end), so such a call may revert too.
-                if f.succeeds.is_empty() || self.reaches_current(f) {
+                // A recursive call whose measure is proved to decrease (`measured`) may take
+                // the callee's succeeds-if: by induction on the measure, it holds there.
+                if f.succeeds.is_empty() || (self.reaches_current(f) && !measured) {
                     self.reverts_if("true");
                 } else {
                     let mut ps = vec![];
@@ -6590,6 +6594,24 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut callees: Vec<&'p Func<'a>> = vec![];
         let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
         let owner = self.prog.contract(&f.contract);
+        let mut locals: FxHashSet<String> = FxHashSet::default();
+        for s in body.stmts.iter() {
+            walk::all_stmts(s, &mut |s| match &s.kind {
+                StmtKind::DeclSingle(v) => {
+                    if let Some(n) = v.name {
+                        locals.insert(n.as_str().to_string());
+                    }
+                }
+                StmtKind::DeclMulti(vs, _) => {
+                    for v in vs.iter().filter_map(|v| v.as_ref().unspan()) {
+                        if let Some(n) = v.name {
+                            locals.insert(n.as_str().to_string());
+                        }
+                    }
+                }
+                _ => {}
+            });
+        }
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 match &s.kind {
@@ -6619,7 +6641,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                                         .chain(free)
                                         .filter(|g| g.name == i.as_str() && g.params.len() == n)
                                         .collect();
-                                    if named.is_empty() && !self.names_no_pointer(i.as_str()) {
+                                    // with no function of that name, a call through a variable
+                                    // (a function pointer) is not deterministic; an error,
+                                    // event or conversion is
+                                    let n = i.as_str();
+                                    let variable = f.params.iter().any(|(p, _)| p == n)
+                                        || owner
+                                            .is_some_and(|c| c.state.iter().any(|s| s.name == n))
+                                        || locals.contains(n);
+                                    if named.is_empty() && !self.names_no_pointer(n) && variable {
                                         ok = false;
                                     }
                                     callees.extend(named);
