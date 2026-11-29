@@ -72,17 +72,17 @@ msb(0) == 0, ...) fails with a counterexample.
 |---|---|---|---|---|
 | Bitmap.spec | zeroBitmapEmpty | ✔ ported | harness/BitmapHarness.sol zeroBitmapEmpty | 0.03 s |
 | Bitmap.spec | getBitmapOutOfRange | ✔ ported | BitmapHarness.getBitmapOutOfRange | 2.7 s |
-| Bitmap.spec | setBitSetsBit | partial: bit set and other bits kept ✔; count relation open | BitmapHarness.setBitSetsBit | countAfter == countBefore + (wasSet ? 0 : 1) over the SWAR popcount: unknown (z3 Int and bv lowering, 60 s; z3 alone on the lowered query 300 s). GAPS.md: popcount relation |
-| Bitmap.spec | clearBitClearsBit | partial: bit cleared and other bits kept ✔; count relation open | BitmapHarness.clearBitClearsBit | as setBitSetsBit |
+| Bitmap.spec | setBitSetsBit | ✔ ported | BitmapHarness.setBitSetsBit | 41 s. The count relation rests on PopLemmas.addBit (proved, 115 s): countBits is the composition of its four SWAR stages (compose, 25 s), and setting a clear bit adds one to its 2-bit field, nibble, byte and the sum (l1-l4, 57/44/45/10 s), each stage keeping its fields small enough not to carry. Unbounded: no loop_iter. |
+| Bitmap.spec | clearBitClearsBit | ✔ ported | BitmapHarness.clearBitClearsBit | 116 s; PopLemmas.addBit applied to the cleared bitmap. Wrong variants of both count relations (+2, -1 when clear) fail with a counterexample. |
 | Bitmap.spec | countBitsAtMost128 | ✔ ported | BitmapHarness.countBitsAtMost128 | 18 s |
 | Bitmap.spec | countBitsPositiveWhenBitSet | ✔ ported | BitmapHarness.countBitsPositiveWhenBitSet | 18 s |
 | Bitmap.spec | msbReturnsLargestSetBit | ✔ ported | BitmapHarness.msbReturnsLargestSetBit | 22 s; msb(0) == 2^256 - 1 through the exact clz model (clz(0) = 256) |
 | BitmapSummaries.spec | summaryGetBit axiom (no bit of 0) | not needed: proved | BitmapHarness.zeroBitmapEmpty | solar-verify runs UtilsLib's code instead of the summary |
 | BitmapSummaries.spec | summaryCountBits axioms (count(0) = 0, <= 128, bit set ==> >= 1) | not needed: proved | zeroBitmapEmpty, countBitsAtMost128, countBitsPositiveWhenBitSet | |
-| BitmapSummaries.spec | summarySetBit / summaryClearBit | not needed: bit facts proved, count facts open | setBitSetsBit, clearBitClearsBit | the code runs; the count relation is the open popcount lemma |
+| BitmapSummaries.spec | summarySetBit / summaryClearBit | not needed: proved | setBitSetsBit, clearBitClearsBit | the code runs instead of the summary |
 | BitmapSummaries.spec | summaryMsb | not needed: proved | msbReturnsLargestSetBit | |
-| CollateralBitmap.spec | nonZeroCollateralsAreActivated | ported as a contract invariant (run pending) | harness/CollateralBitmapHarness.sol | every Midnight function, multicall kept, checked before every external call; first run was cut by the machine restart |
-| CollateralBitmap.spec | atMostMaxCollateralsBitsSet | not ported | | needs countBits(clearBit(b, i)) <= countBits(b) for withdrawCollateral and liquidate: the same open popcount lemma |
+| CollateralBitmap.spec | nonZeroCollateralsAreActivated | ported, not yet run to completion | harness/CollateralBitmapHarness.sol | contract invariant over every Midnight function, multicall kept, checked before every external call. A full run (--jobs 1, every area's specs applied) did not finish in 90 min on the loaded box; it is the next run to do |
+| CollateralBitmap.spec | atMostMaxCollateralsBitsSet | not ported yet | | the lemma it needs (clearing a set bit lowers countBits by one) is PopLemmas.addBit, proved; the contract-level run is as expensive as the invariant above |
 | CollateralBitmap.spec | isHealthyEquivalent | not ported | | relational loop equivalence with a bitmap-free isHealthy (MidnightWrapper); needs the bitmap-sum spec function agent 5 asked for (GAPS.md) |
 | Ratification | addressZeroCantAuthorize | ✔ | specs/Ratification.spec (contract invariant) | setIsAuthorized, the only writer of isAuthorized, 0.04 s; checked at every exit and before every external call of every function in shared-tree runs (repay 109 s with all areas' specs). Certora assumes msg.sender != 0; solar-verify's model has it. |
 | Ratification | takeRequiresMakerConsent | TAKE_SHARED | specs/Ratification.spec (take ensures) | old(isAuthorized[maker][ratifier]). |
@@ -580,15 +580,15 @@ msb(0) == 0, ...) fails with a counterexample.
 |---|---|---|---|---|
 | Bitmap.spec | zeroBitmapEmpty | ✔ ported | harness/BitmapHarness.sol zeroBitmapEmpty | 0.03 s |
 | Bitmap.spec | getBitmapOutOfRange | ✔ ported | BitmapHarness.getBitmapOutOfRange | 2.7 s |
-| Bitmap.spec | setBitSetsBit | partial: bit set and other bits kept ✔; count relation open | BitmapHarness.setBitSetsBit | countAfter == countBefore + (wasSet ? 0 : 1) over the SWAR popcount: unknown (z3 Int and bv lowering, 60 s; z3 alone on the lowered query 300 s). GAPS.md: popcount relation |
-| Bitmap.spec | clearBitClearsBit | partial: bit cleared and other bits kept ✔; count relation open | BitmapHarness.clearBitClearsBit | as setBitSetsBit |
+| Bitmap.spec | setBitSetsBit | ✔ ported | BitmapHarness.setBitSetsBit | 41 s. The count relation rests on PopLemmas.addBit (proved, 115 s): countBits is the composition of its four SWAR stages (compose, 25 s), and setting a clear bit adds one to its 2-bit field, nibble, byte and the sum (l1-l4, 57/44/45/10 s), each stage keeping its fields small enough not to carry. Unbounded: no loop_iter. |
+| Bitmap.spec | clearBitClearsBit | ✔ ported | BitmapHarness.clearBitClearsBit | 116 s; PopLemmas.addBit applied to the cleared bitmap. Wrong variants of both count relations (+2, -1 when clear) fail with a counterexample. |
 | Bitmap.spec | countBitsAtMost128 | ✔ ported | BitmapHarness.countBitsAtMost128 | 18 s |
 | Bitmap.spec | countBitsPositiveWhenBitSet | ✔ ported | BitmapHarness.countBitsPositiveWhenBitSet | 18 s |
 | Bitmap.spec | msbReturnsLargestSetBit | ✔ ported | BitmapHarness.msbReturnsLargestSetBit | 22 s; msb(0) == 2^256 - 1 through the exact clz model (clz(0) = 256) |
 | BitmapSummaries.spec | summaryGetBit axiom (no bit of 0) | not needed: proved | BitmapHarness.zeroBitmapEmpty | solar-verify runs UtilsLib's code instead of the summary |
 | BitmapSummaries.spec | summaryCountBits axioms (count(0) = 0, <= 128, bit set ==> >= 1) | not needed: proved | zeroBitmapEmpty, countBitsAtMost128, countBitsPositiveWhenBitSet | |
-| BitmapSummaries.spec | summarySetBit / summaryClearBit | not needed: bit facts proved, count facts open | setBitSetsBit, clearBitClearsBit | the code runs; the count relation is the open popcount lemma |
+| BitmapSummaries.spec | summarySetBit / summaryClearBit | not needed: proved | setBitSetsBit, clearBitClearsBit | the code runs instead of the summary |
 | BitmapSummaries.spec | summaryMsb | not needed: proved | msbReturnsLargestSetBit | |
-| CollateralBitmap.spec | nonZeroCollateralsAreActivated | ported as a contract invariant (run pending) | harness/CollateralBitmapHarness.sol | every Midnight function, multicall kept, checked before every external call; first run was cut by the machine restart |
-| CollateralBitmap.spec | atMostMaxCollateralsBitsSet | not ported | | needs countBits(clearBit(b, i)) <= countBits(b) for withdrawCollateral and liquidate: the same open popcount lemma |
+| CollateralBitmap.spec | nonZeroCollateralsAreActivated | ported, not yet run to completion | harness/CollateralBitmapHarness.sol | contract invariant over every Midnight function, multicall kept, checked before every external call. A full run (--jobs 1, every area's specs applied) did not finish in 90 min on the loaded box; it is the next run to do |
+| CollateralBitmap.spec | atMostMaxCollateralsBitsSet | not ported yet | | the lemma it needs (clearing a set bit lowers countBits by one) is PopLemmas.addBit, proved; the contract-level run is as expensive as the invariant above |
 | CollateralBitmap.spec | isHealthyEquivalent | not ported | | relational loop equivalence with a bitmap-free isHealthy (MidnightWrapper); needs the bitmap-sum spec function agent 5 asked for (GAPS.md) |
