@@ -111,6 +111,11 @@ Open: see the end of this section.
   after touchMarket: frame asserts against old() are unknown at 70 s. The liq specs compare with ghost
   snapshots taken right after touchMarket instead. The initcode only returns its data; modelling a
   create2 whose initcode is a known prefix followed by data as quiet would restore old().
+- **Invariants that read the liquidation lock are slow.** MidnightNoDebt's invariant
+  `liquidationLocked(i, u) || (bitmap == 0 ==> debt == 0)` (lock = tload at keccak256(abi.encode(id,
+  user, slot))) is unknown at 60 s before the external call in functions that never touch positions
+  or locks (multicall, claimContinuousFee, withdraw), both quantified and over ghost indices, while
+  the 13 functions without such a call prove at once.
 - **Quantified frames over storage time out.** `forall bytes32 i, address u :: position[i][u].credit ==
   old(position[i][u].credit)` in liquidate: unknown at 70 s plus five 25 s splits each; the same
   claim over ghosts nothing writes (arbitrary, hence universal) proves in seconds.
