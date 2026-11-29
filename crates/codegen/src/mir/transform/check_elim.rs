@@ -2579,28 +2579,16 @@ impl<'a> CheckEliminator<'a> {
                 }
             }
             InstKind::Shl(shift, value) => {
+                // A count below the width that cannot push the largest value's top bit out keeps
+                // the shift monotone in both operands, whether the count is a constant or a
+                // range, so `1 << i` for a bit index `i` stays nonzero. The count's range is
+                // queried once, so nested shift counts stay linear.
                 let rv = self.range_of(func, value, depth);
-                match shift_amount(self, func, shift, depth) {
-                    Some(shift) if shift < bits as usize && rv.hi <= (full.hi >> shift) => {
-                        Range::new(rv.lo << shift, rv.hi << shift)
-                    }
-                    Some(_) => Range::FULL,
-                    // A variable count below the width that cannot push the largest value's top
-                    // bit out keeps the shift monotone in both operands, so `1 << i` for a bit
-                    // index `i` stays nonzero.
-                    None => {
-                        let count = self.range_of(func, shift, depth);
-                        if count.hi < U256::from(bits)
-                            && rv.hi <= (full.hi >> count.hi.to::<usize>())
-                        {
-                            Range::new(
-                                rv.lo << count.lo.to::<usize>(),
-                                rv.hi << count.hi.to::<usize>(),
-                            )
-                        } else {
-                            Range::FULL
-                        }
-                    }
+                let count = self.range_of(func, shift, depth);
+                if count.hi < U256::from(bits) && rv.hi <= (full.hi >> count.hi.to::<usize>()) {
+                    Range::new(rv.lo << count.lo.to::<usize>(), rv.hi << count.hi.to::<usize>())
+                } else {
+                    Range::FULL
                 }
             }
             // `byte` extracts one byte and yields zero past the word.
