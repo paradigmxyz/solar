@@ -558,3 +558,41 @@ MIR rule directories contain modules grouped by root operation. Pass a directory
 to verify all its modules, or an individual `.isle` file for a focused check.
 Each result records the actual module path and line, and a theorem's name
 includes its module. See [the module layout](../../crates/codegen/isle/mir/README.md).
+
+## Integer facts
+
+`facts.py` checks the compiler's integer facts (`crates/codegen/src/mir/analysis/integers.rs`)
+against the best facts Z3 finds, following
+[A Fistful of Abstract Values](https://users.cs.utah.edu/~blg/publications/xsynth/kpfrdg-popl-2027.pdf)
+(Kennedy et al., POPL 2027). Set `SOLAR_FACT_PROFILE=<dir>` to make the compiler log every
+consumer decision that asks an integer analysis a question: the consumer, the predicate and its
+constant, the answer, and the SSA slice the analysis may explore from the queried values, with
+sharing kept, the analysis's own depth and budget limits, and the facts the analysis has at the
+slice's leaves.
+
+```sh
+SOLAR_FACT_PROFILE=$PWD/target/facts/logs target/release/solar -Ogas --emit=bin Contract.sol
+uv run scripts/evm-rules/facts.py aggregate target/facts/train.pkl target/facts/logs
+uv run scripts/evm-rules/facts.py decide target/facts/train.pkl target/facts/decide.pkl -j 8
+uv run scripts/evm-rules/facts.py report target/facts/train.pkl target/facts/decide.pkl
+uv run scripts/evm-rules/facts.py shapes target/facts/train.pkl target/facts/decide.pkl
+```
+
+`aggregate` merges the logs into unique queries. `decide` asks Z3, for each unique decision,
+whether the best answer differs from the compiler's: a decision *flips* when Z3 proves the
+predicate the compiler could not, and is *unsound* when the compiler claims a predicate Z3
+refutes. `decide` shards the work over processes, each of which holds about 2 GB, and
+`--reuse` takes earlier results for queries with the same slice and answer. `report` counts
+flips and unsound answers per consumer, `shapes` ranks the root patterns of the flips, and
+`tables` keys one corpus's flips by pattern and abstract leaf inputs, as a lookup table
+would, and counts how many flips of a held-out corpus those entries cover. `best` computes the
+best known bits (one query per bit) and unsigned range (a binary search on each bound) of one
+logged slice. `complete` classifies each operation as forward or backward complete in each
+domain by exhaustive search at a small width; a composite transformer can only beat the
+sequential one across a use whose producer is not forward complete and whose consumer is not
+backward complete in that operand. Only `decide` and `best` need Z3, which uv installs; the
+`verify` lane does not.
+
+Path facts that check_elim proves from dominating branches are outside the logged slices, so
+its unsound column counts relational facts the slice does not model, not wrong answers; any
+other unsound answer is a bug in a transformer.
