@@ -358,6 +358,18 @@ impl InstructionMetadata {
         self.flags.set_preserves_fmp(value);
     }
 
+    /// Returns whether this load reads the length word of a dynamic memory object, which the
+    /// compiler wrote when it allocated the object.
+    #[must_use]
+    pub fn object_len(&self) -> bool {
+        self.flags.object_len()
+    }
+
+    /// Marks a load of the length word of a dynamic memory object.
+    pub fn set_object_len(&mut self) {
+        self.flags.set_object_len();
+    }
+
     /// Returns whether this sum is an allocator bump that does not wrap.
     #[must_use]
     pub fn alloc_ptr(&self) -> bool {
@@ -416,21 +428,30 @@ pub struct EdgeAssignment {
 struct EdgeAssignments(Vec<EdgeAssignment>);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-struct MetadataFlags(u16);
+struct MetadataFlags(u32);
 
 impl MetadataFlags {
     const EMPTY: Self = Self(0);
-    const MEMORY_MASK: u16 = 0b0000_0111;
-    const EFFECT_MASK: u16 = 0b0111_1000;
-    const EFFECT_SHIFT: u16 = 3;
-    const UNCHECKED: u16 = 0b1000_0000;
-    const DEFERRED_ALLOC: u16 = 0b1_0000_0000;
-    const DISJOINT: u16 = 0b10_0000_0000;
-    const PRESERVES_FMP: u16 = 0b100_0000_0000;
-    const DISPLAY_SOURCE_SPAN: u16 = 0b1000_0000_0000;
-    const CHECKED_OBJECT_OFFSET: u16 = 0b10_0000_0000_0000;
-    const ALLOC_PTR: u16 = 0b100_0000_0000_0000;
-    const RETURNS_TO_EXIT: u16 = 0b1000_0000_0000_0000;
+    const MEMORY_MASK: u32 = 0b0000_0111;
+    const EFFECT_MASK: u32 = 0b0111_1000;
+    const EFFECT_SHIFT: u32 = 3;
+    const UNCHECKED: u32 = 0b1000_0000;
+    const DEFERRED_ALLOC: u32 = 0b1_0000_0000;
+    const DISJOINT: u32 = 0b10_0000_0000;
+    const PRESERVES_FMP: u32 = 0b100_0000_0000;
+    const DISPLAY_SOURCE_SPAN: u32 = 0b1000_0000_0000;
+    const CHECKED_OBJECT_OFFSET: u32 = 0b10_0000_0000_0000;
+    const ALLOC_PTR: u32 = 0b100_0000_0000_0000;
+    const RETURNS_TO_EXIT: u32 = 0b1000_0000_0000_0000;
+    const OBJECT_LEN: u32 = 0b1_0000_0000_0000_0000;
+
+    fn object_len(self) -> bool {
+        self.0 & Self::OBJECT_LEN != 0
+    }
+
+    fn set_object_len(&mut self) {
+        self.0 |= Self::OBJECT_LEN;
+    }
 
     fn memory_region(self) -> Option<MemoryRegion> {
         match self.0 & Self::MEMORY_MASK {

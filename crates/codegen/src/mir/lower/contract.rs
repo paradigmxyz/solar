@@ -22,6 +22,7 @@ pub(super) fn lower(gcx: Gcx<'_>, contract_id: ContractId) -> Module {
     module.contract_span = contract.span;
     module.set_unsafe_assembly(false);
     module.set_assembly(false);
+    module.set_assembly_writes_objects(false);
     // Every decision about the contract's code reads the objective its tag selects.
     module.optimization = gcx
         .sess

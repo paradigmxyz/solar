@@ -319,6 +319,8 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             let ty = self.cx.gcx.type_of_item(id.into());
             if ty.is_ref_at(DataLocation::Memory) {
                 self.assembly_writes_memory = true;
+                // The variable may now point anywhere, so its length word may not be one.
+                self.cx.module.set_assembly_writes_objects(true);
                 // ptr = inttoptr word to ptr<memory>
                 if self.builder.func().value_ty(value).is_some_and(|ty| ty.integer_bits().is_some())
                 {

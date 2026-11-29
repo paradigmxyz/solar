@@ -727,6 +727,26 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         ))
     }
 
+    /// Records that inline assembly writes `size` bytes of memory at `dest`, a byte count when
+    /// `Err`. Only a write that may reach memory objects, at or above the zero slot, counts.
+    fn note_assembly_write(&mut self, dest: ValueId, size: Result<ValueId, u64>) {
+        let func = self.builder.func();
+        let size = match size {
+            Ok(size) => func.value_u256(size),
+            Err(bytes) => Some(U256::from(bytes)),
+        };
+        let below_objects = size.is_some_and(|size| {
+            size.is_zero()
+                || func
+                    .value_u256(dest)
+                    .and_then(|dest| dest.checked_add(size))
+                    .is_some_and(|end| end <= U256::from(0x60))
+        });
+        if !below_objects {
+            self.cx.module.set_assembly_writes_objects(true);
+        }
+    }
+
     fn lower_yul_unit_builtin_call(
         &mut self,
         builtin: Builtin,
@@ -749,6 +769,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         macro_rules! copy {
             ($location:expr) => {{
                 let [dest, src, size] = self.lower_builtin_args(builtin, &args)?;
+                self.note_assembly_write(dest, Ok(size));
                 self.builder.copy(dest, src, size, $location);
                 Some(())
             }};
@@ -764,14 +785,34 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 | Builtin::YulReturndatacopy
         );
         match builtin {
-            Builtin::YulMstore => lower!(store(offset, value)),
-            Builtin::YulMstore8 => lower!(store8(offset, value)),
+            Builtin::YulMstore => {
+                let [offset, value] = self.lower_builtin_args(builtin, &args)?;
+                self.note_assembly_write(offset, Err(32));
+                self.builder.store(offset, value);
+                Some(())
+            }
+            Builtin::YulMstore8 => {
+                let [offset, value] = self.lower_builtin_args(builtin, &args)?;
+                self.note_assembly_write(offset, Err(1));
+                self.builder.store8(offset, value);
+                Some(())
+            }
             Builtin::YulMcopy => copy!(PtrLocation::Memory),
             Builtin::YulSstore => lower!(sstore(slot, value)),
             Builtin::YulTstore => lower!(tstore(slot, value)),
             Builtin::YulCalldatacopy => copy!(PtrLocation::Calldata),
-            Builtin::YulCodecopy => lower!(codecopy(dest, src, size)),
-            Builtin::YulExtcodecopy => lower!(extcodecopy(address, dest, src, size)),
+            Builtin::YulCodecopy => {
+                let [dest, src, size] = self.lower_builtin_args(builtin, &args)?;
+                self.note_assembly_write(dest, Ok(size));
+                self.builder.codecopy(dest, src, size);
+                Some(())
+            }
+            Builtin::YulExtcodecopy => {
+                let [address, dest, src, size] = self.lower_builtin_args(builtin, &args)?;
+                self.note_assembly_write(dest, Ok(size));
+                self.builder.extcodecopy(address, dest, src, size);
+                Some(())
+            }
             Builtin::YulReturndatacopy => copy!(PtrLocation::Returndata),
             Builtin::YulLog0 => log!(),
             Builtin::YulLog1 => log!(topic1),
@@ -813,6 +854,15 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             ($location:expr) => {{
                 let [offset] = self.lower_builtin_args(builtin, &args)?;
                 Some(self.builder.load(offset, $location))
+            }};
+        }
+        // A call writes its output buffer, as `returndatacopy` would.
+        macro_rules! call {
+            ($method:ident($($arg:ident),* $(,)?) writes $out:ident, $size:ident) => {{
+                let [$($arg),*] = self.lower_builtin_args(builtin, &args)?;
+                self.note_assembly_write($out, Ok($size));
+                let value = self.builder.$method($($arg),*);
+                Some(self.builder.cast(value, MirType::I256))
             }};
         }
         macro_rules! shift {
@@ -888,16 +938,16 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             Builtin::YulBlobhash => lower!(blobhash(index)),
             Builtin::YulKeccak256 => lower!(keccak256(offset, size)),
             Builtin::YulCall => {
-                lower!(call(gas, address, value, in_offset, in_size, out_offset, out_size))
+                call!(call(gas, address, value, in_offset, in_size, out_offset, out_size) writes out_offset, out_size)
             }
             Builtin::YulCallcode => {
-                lower!(callcode(gas, address, value, in_offset, in_size, out_offset, out_size))
+                call!(callcode(gas, address, value, in_offset, in_size, out_offset, out_size) writes out_offset, out_size)
             }
             Builtin::YulStaticcall => {
-                lower!(staticcall(gas, address, in_offset, in_size, out_offset, out_size))
+                call!(staticcall(gas, address, in_offset, in_size, out_offset, out_size) writes out_offset, out_size)
             }
             Builtin::YulDelegatecall => {
-                lower!(delegatecall(gas, address, in_offset, in_size, out_offset, out_size))
+                call!(delegatecall(gas, address, in_offset, in_size, out_offset, out_size) writes out_offset, out_size)
             }
             Builtin::YulCreate => lower!(create(value, offset, size)),
             Builtin::YulCreate2 => lower!(create2(value, offset, size, salt)),

@@ -42,9 +42,6 @@ fn @search() {
     jumpi v7, bb2, bb3
   bb3:                                            ; preds = bb1
     v35 = add v5, v6
-    v36 = lt v35, v5
-    jumpi v36, bb8, bb9
-  bb9:                                            ; preds = bb3
     v10 = shr v35, 1
     v11 = sub v10, 1
     v15 = shl v11, 5
@@ -52,7 +49,7 @@ fn @search() {
     v18 = mload v49
     v19 = eq v18, v41
     jumpi v19, bb4, bb5
-  bb5:                                            ; preds = bb9
+  bb5:                                            ; preds = bb3
     v23 = lt v18, v41
     jumpi v23, bb6, bb7
   bb6:                                            ; preds = bb5
@@ -62,14 +59,10 @@ fn @search() {
     v27 = phi [bb5: v5], [bb6: v26]
     v28 = phi [bb5: v11], [bb6: v6]
     jump bb1
-  bb4:                                            ; preds = bb9
+  bb4:                                            ; preds = bb3
     mstore 0, 1
     mstore 32, v11 !metadata(memory=scratch)
     returndata 0, 64
-  bb8 [cold]:                                     ; preds = bb3
-    mstore 32, 17 !metadata(memory=scratch)
-    mstore 0, 0x4e487b71 !metadata(memory=scratch)
-    revert 28, 36
   bb2:                                            ; preds = bb1
     v30 = sub v6, 1
     v29 = ne v6, 0
@@ -83,10 +76,10 @@ fn @search() {
 ; function lowerBound(uint256[] memory a, uint256 needle) external pure returns (uint256) [selector 0x63b7c492]
 fn @lowerBound() {
   bb0:
-    v25 = calldataload 36
-    v26 = icall @decode_calldata_type
-    v0 = mload v26
-    v31 = add v26, 32
+    v23 = calldataload 36
+    v24 = icall @decode_calldata_type
+    v0 = mload v24
+    v29 = add v24, 32
     jump bb1
   bb1:                                            ; preds = bb0, bb5
     v4 = phi [bb0: 0], [bb5: v19]
@@ -99,18 +92,18 @@ fn @lowerBound() {
   bb3:                                            ; preds = bb1
     v7 = sub v5, v4
     v8 = shr v7, 1
-    v21 = add v8, v4
-    v13 = shl v21, 5
-    v29 = add v31, v13
-    v16 = mload v29
-    v17 = lt v16, v25
+    v9 = add v8, v4
+    v13 = shl v9, 5
+    v27 = add v29, v13
+    v16 = mload v27
+    v17 = lt v16, v23
     jumpi v17, bb4, bb5
   bb4:                                            ; preds = bb3
-    v18 = add v21, 1
+    v18 = add v9, 1
     jump bb5
   bb5:                                            ; preds = bb3, bb4
     v19 = phi [bb4: v18], [bb3: v4]
-    v20 = phi [bb4: v5], [bb3: v21]
+    v20 = phi [bb4: v5], [bb3: v9]
     jump bb1
 }
 

@@ -1027,30 +1027,23 @@ fn @copyWords() {
   bb0:
     v78 = calldatasize
     v79 = lt v78, 68
-    jumpi v79, bb15, bb16
-  bb16:                                           ; preds = bb0
+    jumpi v79, bb12, bb13
+  bb13:                                           ; preds = bb0
     v80 = calldataload 36
     v81 = icall @decode_calldata_type.19
     v0 = mload v81
     v74 = sub v0, v80
     v75 = lt v0, v80
-    jumpi v75, bb13, bb14
-  bb14:                                           ; preds = bb16
+    jumpi v75, bb10, bb11
+  bb11:                                           ; preds = bb13
     v9 = add v74, 1
-    v10 = eq v9, 0
-    jumpi v10, bb6, bb7
-  bb7:                                            ; preds = bb14
     v11 = shl v9, 5
-    v116 = shr v9, 251
-    v12 = ne v116, 0
-    jumpi v12, bb6, bb8
-  bb8:                                            ; preds = bb7
     v111 = icall @alloc, v11
     calldatacopy v111, v78, v11
     mstore v111, v74
     v35 = eq v74, 0
     jumpi v35, bb2, bb4
-  bb4:                                            ; preds = bb8
+  bb4:                                            ; preds = bb11
     v36 = shl v74, 5
     v37 = shl v80, 5
     v93 = add v81, v37
@@ -1076,54 +1069,50 @@ fn @copyWords() {
     v61 = sub v59, v74
     v62 = lt v61, v80
     v63 = or v60, v62
-    jumpi v63, bb9, bb12
-  bb12:                                           ; preds = bb5
+    jumpi v63, bb6, bb9
+  bb9:                                            ; preds = bb5
     mcopy v96, v94, v36
     jump bb2
-  bb1:                                            ; preds = bb4, bb11
-    v18 = phi [bb4: 0], [bb11: v34]
+  bb1:                                            ; preds = bb4, bb8
+    v18 = phi [bb4: 0], [bb8: v34]
     v19 = lt v18, v74
     jumpi v19, bb3, bb2
   bb3:                                            ; preds = bb1
     v76 = add v80, v18
     v21 = mload v81
     v22 = lt v76, v21
-    jumpi v22, bb10, bb9
-  bb10:                                           ; preds = bb3
+    jumpi v22, bb7, bb6
+  bb7:                                            ; preds = bb3
     v24 = shl v76, 5
     v100 = add v81, v24
     v101 = add v100, 32
     v27 = mload v101
     v28 = mload v111
     v29 = lt v18, v28
-    jumpi v29, bb11, bb9
-  bb9 [cold]:                                     ; preds = bb3, bb5, bb10
+    jumpi v29, bb8, bb6
+  bb6 [cold]:                                     ; preds = bb3, bb5, bb7
     mstore 32, 50 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
     revert 28, 36
-  bb11:                                           ; preds = bb10
+  bb8:                                            ; preds = bb7
     v31 = shl v18, 5
     v103 = add v111, v31
     v104 = add v103, 32
     mstore v104, v27
     v34 = add v18, 1
     jump bb1
-  bb2:                                            ; preds = bb1, bb8, bb12
+  bb2:                                            ; preds = bb1, bb9, bb11
     v85 = mload v111
     v86 = shl v85, 5
     v91 = sub v111, 32
     mstore v91, 32
     v88 = add v86, 64
     returndata v91, v88
-  bb6 [cold]:                                     ; preds = bb7, bb14
-    mstore 32, 65 !metadata(memory=scratch)
-    mstore 0, 0x4e487b71 !metadata(memory=scratch)
-    revert 28, 36
-  bb13 [cold]:                                    ; preds = bb16
+  bb10 [cold]:                                    ; preds = bb13
     mstore 32, 17 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
     revert 28, 36
-  bb15 [cold]:                                    ; preds = bb0
+  bb12 [cold]:                                    ; preds = bb0
     revert 0, 0
 }
 
