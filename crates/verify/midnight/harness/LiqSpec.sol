@@ -53,6 +53,7 @@ library LiqSpec {
 
     /// Sum of contribDown over the set bits of b, highest bit first (isHealthy's loop order).
     /// @custom:opaque
+    /// @custom:unbounded
     /// @custom:decreases b
     function sumDown(CollateralParams[] memory ps, uint128[128] memory c, uint256 b) internal pure returns (uint256) {
         return b == 0 ? 0 : contribDown(c[msbOf(b)], priceOf(ps[msbOf(b)].oracle), ps[msbOf(b)].lltv) + sumDown(ps, c, b - (1 << msbOf(b)));
@@ -60,6 +61,7 @@ library LiqSpec {
 
     /// Sum of contribUp over the set bits of b, highest bit first.
     /// @custom:opaque
+    /// @custom:unbounded
     /// @custom:decreases b
     function sumUp(CollateralParams[] memory ps, uint128[128] memory c, uint256 b) internal pure returns (uint256) {
         return b == 0 ? 0 : contribUp(c[msbOf(b)], priceOf(ps[msbOf(b)].oracle), ps[msbOf(b)].lltv, ps[msbOf(b)].liquidationCursor) + sumUp(ps, c, b - (1 << msbOf(b)));
