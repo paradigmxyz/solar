@@ -71,7 +71,7 @@ enum Input {
         #[serde(default)]
         header_receipts_root: Option<B256>,
         #[serde(default)]
-        header_logs_bloom: Option<Bloom>,
+        header_logs_bloom: Option<Box<Bloom>>,
         #[serde(default)]
         header_withdrawals_root: Option<B256>,
         #[serde(default)]
@@ -138,6 +138,9 @@ struct WireBlock {
     root: B256,
     fields: Vec<Value>,
 }
+
+/// Transactions with their recovered senders, in block order.
+type SenderTransactions = Vec<(Option<Address>, TxEnvelope)>;
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -368,7 +371,7 @@ pub(super) fn replay() -> Result<Value, String> {
                 header_transactions_root = Some(header.transactions_root);
                 header_state_root = Some(header.state_root);
                 header_receipts_root = Some(header.receipts_root);
-                header_logs_bloom = Some(header.logs_bloom);
+                header_logs_bloom = Some(Box::new(header.logs_bloom));
                 header_withdrawals_root = header.withdrawals_root;
                 header_blob_gas_used = header.blob_gas_used;
                 let mut evm = transaction_evm(
@@ -508,7 +511,7 @@ pub(super) fn replay() -> Result<Value, String> {
             let header_matches = gas_used == header_gas_used
                 && header_state_root.is_none_or(|expected| expected == state_root)
                 && header_receipts_root.is_none_or(|expected| expected == receipts_root)
-                && header_logs_bloom.is_none_or(|expected| expected == bloom)
+                && header_logs_bloom.is_none_or(|expected| *expected == bloom)
                 && header_withdrawals_root.is_none_or(|expected| expected == withdrawals_root)
                 && header_blob_gas_used.is_none_or(|expected| expected == blob_gas_used)
                 && transactions_root.is_none_or(|root| {
@@ -591,9 +594,7 @@ fn decode_envelope(kind: EnvelopeKind, tx: Value) -> Result<TxEnvelope, String> 
     .map_err(|error| error.to_string())
 }
 
-fn decode_wire_block(
-    raw: &[Bytes],
-) -> Result<(Vec<(Option<Address>, TxEnvelope)>, WireBlock), String> {
+fn decode_wire_block(raw: &[Bytes]) -> Result<(SenderTransactions, WireBlock), String> {
     let wires = raw
         .iter()
         .map(|raw| {
