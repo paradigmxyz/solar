@@ -1,0 +1,328 @@
+//! Grounded queries: a quantifier-free weakening of a query, tried before the query itself.
+//!
+//! Under the quantified contract invariants a function assumes (forty to seventy of them in
+//! Morpho Midnight), z3 spends its whole budget instantiating them and gives no answer, even
+//! where the obligation follows from a handful of instances. A grounded query replaces every
+//! quantified fact on the path by its instances at the mapping keys the goal reaches: the keys
+//! its own reads and writes use, through the definitions of the terms it names, and the fresh
+//! constants that stand for the goal's own quantified variables. Facts are only weakened
+//! (instances of a true universal statement are true, and a fact that cannot be grounded is
+//! dropped), so an unsat grounded query proves the obligation; anything else falls back to the
+//! query with the quantifiers.
+use crate::sexp::Sexp;
+use solar_parse::interface::data_structures::map::{FxHashMap, FxHashSet};
+
+/// Index terms by the array they index: (family, level), where family is a base array
+/// symbol's name without its `@N` suffix and level counts the selects above it, so
+/// `(select (select position@7 i) u)` puts i at (position, 0) and u at (position, 1).
+pub(crate) type Indices = FxHashMap<(String, usize), Vec<String>>;
+
+/// Most candidate terms per binder, and instances per quantifier.
+const MAX_CANDIDATES: usize = 8;
+const MAX_INSTANCES: usize = 64;
+
+pub(crate) fn parse1(t: &str) -> Option<Sexp> {
+    crate::sexp::parse(t).next()?.ok()
+}
+
+fn family(atom: &str) -> String {
+    let a = atom.trim_matches('|');
+    a.rsplit_once('@').map_or(a, |(f, _)| f).to_string()
+}
+
+/// The (family, level) of an array term.
+fn fam_level(a: &Sexp) -> Option<(String, usize)> {
+    match a {
+        Sexp::Atom(x) => Some((family(x), 0)),
+        Sexp::List(items) => match items.first()?.as_atom()? {
+            "select" => fam_level(items.get(1)?).map(|(f, l)| (f, l + 1)),
+            "store" => fam_level(items.get(1)?),
+            "ite" => fam_level(items.get(2)?),
+            _ => None,
+        },
+    }
+}
+
+fn collect_atoms(s: &Sexp, out: &mut Vec<String>) {
+    match s {
+        Sexp::Atom(a) => out.push(a.clone()),
+        Sexp::List(items) => items.iter().for_each(|x| collect_atoms(x, out)),
+    }
+}
+
+/// Adds the index terms of the selects and stores in `s` to `out`, and the atoms it names to
+/// `atoms`.
+fn scan(s: &Sexp, out: &mut Indices, atoms: &mut Vec<String>) {
+    match s {
+        Sexp::Atom(a) => atoms.push(a.clone()),
+        Sexp::List(items) => {
+            if let Some("select" | "store") = items.first().and_then(|h| h.as_atom())
+                && let (Some(a), Some(i)) = (items.get(1), items.get(2))
+                && let Some(key) = fam_level(a)
+            {
+                let it = i.to_string();
+                let v = out.entry(key).or_default();
+                if !v.contains(&it) {
+                    v.push(it);
+                }
+            }
+            for x in items {
+                scan(x, out, atoms);
+            }
+        }
+    }
+}
+
+/// The index terms `goal` reaches, following the definitions `defs` of the symbols it names
+/// (at most `budget` bytes of definitions).
+pub(crate) fn indices(goal: &Sexp, defs: &FxHashMap<String, String>, mut budget: usize) -> Indices {
+    let mut out = Indices::default();
+    let mut atoms = vec![];
+    scan(goal, &mut out, &mut atoms);
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    while let Some(a) = atoms.pop() {
+        if !seen.insert(a.clone()) {
+            continue;
+        }
+        let Some(d) = defs.get(&a) else { continue };
+        if d.len() > budget {
+            continue;
+        }
+        budget -= d.len();
+        if let Some(s) = parse1(d) {
+            scan(&s, &mut out, &mut atoms);
+        }
+    }
+    out
+}
+
+fn subst(s: &Sexp, m: &FxHashMap<&str, &Sexp>) -> Sexp {
+    match s {
+        Sexp::Atom(a) => m.get(a.as_str()).map_or_else(|| s.clone(), |t| (*t).clone()),
+        Sexp::List(items) => Sexp::List(items.iter().map(|x| subst(x, m)).collect()),
+    }
+}
+
+/// `s` with atoms `from` replaced by the terms `to`.
+pub(crate) fn subst_atoms(s: &Sexp, from: &[String], to: &[String]) -> Sexp {
+    let to: Vec<Sexp> = to.iter().map(|t| parse1(t).unwrap_or_else(|| atom(t))).collect();
+    let m: FxHashMap<&str, &Sexp> = from.iter().map(String::as_str).zip(&to).collect();
+    subst(s, &m)
+}
+
+pub(crate) fn has_quant(s: &Sexp) -> bool {
+    match s {
+        Sexp::Atom(a) => a == "forall" || a == "exists",
+        Sexp::List(items) => items.iter().any(has_quant),
+    }
+}
+
+fn atom(a: &str) -> Sexp {
+    Sexp::Atom(a.into())
+}
+
+/// The binders of a quantifier, as (name, sort).
+fn binders(q: &[Sexp]) -> Option<Vec<(String, String)>> {
+    q.get(1)?
+        .as_list()?
+        .iter()
+        .map(|b| {
+            let b = b.as_list()?;
+            Some((b.first()?.as_atom()?.to_string(), b.get(1)?.as_atom()?.to_string()))
+        })
+        .collect()
+}
+
+/// For each binder, the index terms its direct select positions take in `idx`.
+fn candidates(body: &Sexp, names: &[(String, String)], idx: &Indices) -> Vec<Vec<String>> {
+    fn walk(s: &Sexp, names: &[(String, String)], idx: &Indices, found: &mut [Vec<String>]) {
+        let Sexp::List(items) = s else { return };
+        if let Some("select" | "store") = items.first().and_then(|h| h.as_atom())
+            && let (Some(a), Some(Sexp::Atom(i))) = (items.get(1), items.get(2))
+            && let Some(k) = names.iter().position(|(n, _)| n == i)
+            && let Some(key) = fam_level(a)
+            && let Some(ts) = idx.get(&key)
+        {
+            for t in ts {
+                if !found[k].contains(t) && found[k].len() < MAX_CANDIDATES {
+                    found[k].push(t.clone());
+                }
+            }
+        }
+        for x in items {
+            walk(x, names, idx, found);
+        }
+    }
+    let mut found: Vec<Vec<String>> = vec![vec![]; names.len()];
+    walk(body, names, idx, &mut found);
+    found
+}
+
+/// A quantifier-free formula implied by `s` where it occurs with polarity `pos` (implying it
+/// where negative): universal statements in positive positions become their instances at the
+/// index terms of `idx`; any quantifier that cannot be grounded drops what holds it.
+pub(crate) fn weaken(s: &Sexp, pos: bool, idx: &Indices) -> Sexp {
+    let give_up = || atom(if pos { "true" } else { "false" });
+    let Sexp::List(items) = s else { return s.clone() };
+    if !has_quant(s) {
+        return s.clone();
+    }
+    match items.first().and_then(|h| h.as_atom()) {
+        Some("and" | "or") => {
+            let mut v = vec![items[0].clone()];
+            v.extend(items[1..].iter().map(|x| weaken(x, pos, idx)));
+            Sexp::List(v)
+        }
+        Some("not") if items.len() == 2 => {
+            Sexp::List(vec![items[0].clone(), weaken(&items[1], !pos, idx)])
+        }
+        Some("=>") if items.len() == 3 => Sexp::List(vec![
+            items[0].clone(),
+            weaken(&items[1], !pos, idx),
+            weaken(&items[2], pos, idx),
+        ]),
+        Some("forall") if pos && items.len() == 3 => {
+            let Some(names) = binders(items) else { return give_up() };
+            // spec quantifiers carry no patterns; a pattern means an axiom with its own triggers
+            if items[2].head() == Some("!") || names.iter().any(|(_, s)| s != "Int") {
+                return give_up();
+            }
+            let body = &items[2];
+            let cands = candidates(body, &names, idx);
+            let n: usize = cands.iter().map(Vec::len).product();
+            if n == 0 || n > MAX_INSTANCES {
+                return give_up();
+            }
+            let parsed: Vec<Vec<Sexp>> = cands
+                .iter()
+                .map(|c| c.iter().map(|t| parse1(t).unwrap_or_else(|| atom(t))).collect())
+                .collect();
+            let mut out = vec![atom("and"), atom("true")];
+            let mut pick = vec![0usize; names.len()];
+            loop {
+                let m: FxHashMap<&str, &Sexp> = names
+                    .iter()
+                    .zip(&pick)
+                    .enumerate()
+                    .map(|(k, ((nm, _), &j))| (nm.as_str(), &parsed[k][j]))
+                    .collect();
+                out.push(weaken(&subst(body, &m), true, idx));
+                let mut k = 0;
+                loop {
+                    if k == pick.len() {
+                        return Sexp::List(out);
+                    }
+                    pick[k] += 1;
+                    if pick[k] < parsed[k].len() {
+                        break;
+                    }
+                    pick[k] = 0;
+                    k += 1;
+                }
+            }
+        }
+        _ => give_up(),
+    }
+}
+
+/// `s` with the universal statements of its conjunctive structure (and, or, the right of =>)
+/// proved at fresh constants (`fresh` declares one of a sort), valid only if `s` is, and with the
+/// hypotheses on the left of => weakened. None when a quantifier sits anywhere else.
+pub(crate) fn skolemize(
+    s: &Sexp,
+    idx: &Indices,
+    fresh: &mut dyn FnMut(&str) -> String,
+) -> Option<Sexp> {
+    let Sexp::List(items) = s else { return Some(s.clone()) };
+    if !has_quant(s) {
+        return Some(s.clone());
+    }
+    match items.first().and_then(|h| h.as_atom()) {
+        Some("and" | "or") => {
+            let mut v = vec![items[0].clone()];
+            for x in &items[1..] {
+                v.push(skolemize(x, idx, fresh)?);
+            }
+            Some(Sexp::List(v))
+        }
+        Some("=>") if items.len() == 3 => Some(Sexp::List(vec![
+            items[0].clone(),
+            weaken(&items[1], true, idx),
+            skolemize(&items[2], idx, fresh)?,
+        ])),
+        Some("forall") if items.len() == 3 && items[2].head() != Some("!") => {
+            let names = binders(items)?;
+            let consts: Vec<Sexp> = names.iter().map(|(_, sort)| atom(&fresh(sort))).collect();
+            let m: FxHashMap<&str, &Sexp> =
+                names.iter().zip(&consts).map(|((n, _), c)| (n.as_str(), c)).collect();
+            skolemize(&subst(&items[2], &m), idx, fresh)
+        }
+        _ => None,
+    }
+}
+
+/// The activation symbols of the quantified facts (keys of `qfacts`) that guard `guard` holds,
+/// through the definitions of the guard symbols it is built from.
+pub(crate) fn path_facts<V>(
+    guard: &str,
+    defs: &FxHashMap<String, String>,
+    qfacts: &FxHashMap<String, V>,
+) -> Vec<String> {
+    let mut out = vec![];
+    let mut stack = vec![];
+    match parse1(guard) {
+        Some(s) => collect_atoms(&s, &mut stack),
+        None => return out,
+    }
+    let mut seen = FxHashSet::default();
+    while let Some(a) = stack.pop() {
+        if !seen.insert(a.clone()) {
+            continue;
+        }
+        if qfacts.contains_key(&a) {
+            out.push(a);
+            continue;
+        }
+        if !a.starts_with("|g@") {
+            continue;
+        }
+        if let Some(d) = defs.get(&a).and_then(|d| parse1(d)) {
+            collect_atoms(&d, &mut stack);
+        }
+    }
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grounds_at_reached_keys() {
+        let mut defs = FxHashMap::default();
+        defs.insert("|m@2|".to_string(), "(store |m@1| |k@3| 5)".to_string());
+        let goal = parse1("(<= (select |m@2| |j@4|) 9)").unwrap();
+        let idx = indices(&goal, &defs, 10_000);
+        let fact =
+            parse1("(forall ((|x!1| Int)) (=> (<= 0 |x!1|) (<= (select |m@1| |x!1|) 9)))").unwrap();
+        let g = weaken(&fact, true, &idx).to_string();
+        assert!(g.contains("(select |m@1| |j@4|)") && g.contains("(select |m@1| |k@3|)"), "{g}");
+        assert!(!g.contains("forall"));
+        // a quantifier under a negation in a fact is dropped, not grounded
+        let neg = parse1("(not (forall ((|x!1| Int)) (= (select |m@1| |x!1|) 0)))").unwrap();
+        assert_eq!(weaken(&neg, true, &idx).to_string(), "(not false)");
+    }
+
+    #[test]
+    fn skolemizes_goal_foralls() {
+        let goal = parse1("(and (forall ((|x!1| Int)) (<= (select |m@1| |x!1|) 9)) true)").unwrap();
+        let mut n = 0;
+        let s = skolemize(&goal, &Indices::default(), &mut |_| {
+            n += 1;
+            format!("|sk@{n}|")
+        })
+        .unwrap();
+        assert_eq!(s.to_string(), "(and (<= (select |m@1| |sk@1|) 9) true)");
+    }
+}
