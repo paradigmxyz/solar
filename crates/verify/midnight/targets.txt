@@ -21,6 +21,3 @@ harness/LiqLemmas.sol
 harness/Liq.sol
 harness/TakeAmountsRules.sol
 src/libraries/TickLib.sol
-# bitmap
-harness/BitmapHarness.sol
-harness/CollateralBitmapHarness.sol
