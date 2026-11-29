@@ -48,7 +48,7 @@ class BackendEntryTests(unittest.TestCase):
             catalog = native.catalog(replay, backend.TIMEOUT)
             setup = backend.setup(fixture)
             proof = backend.certify(
-                directory, backend.bindings(model, catalog, image) + setup
+                directory, backend.bindings(model, catalog, image, mir) + setup
             )
             rust = backend.replay(
                 fixture_path,
@@ -75,7 +75,7 @@ class BackendEntryTests(unittest.TestCase):
                 pc += 1 + (opcode - 0x5F if 0x60 <= opcode <= 0x7F else 0)
             (pc,) = returns
             changed = image[:pc] + b"\xfd" + image[pc + 1 :]
-            altered = backend.bindings(model, catalog, changed) + setup
+            altered = backend.bindings(model, catalog, changed, mir) + setup
             rejected = directory / "rejected"
             rejected.mkdir()
             with self.assertRaisesRegex(Unsupported, "MIR completion.*differs"):
