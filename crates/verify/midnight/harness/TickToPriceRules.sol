@@ -2,6 +2,7 @@
 pragma solidity ^0.8.0;
 
 import {TickLib, MAX_TICK, LN_ONE_PLUS_DELTA, PRICE_ROUNDING_STEP} from "../src/libraries/TickLib.sol";
+import {TickPriceSpec} from "./TickPriceSpec.sol";
 
 /// Certora's TickToPrice.spec (helpers/TickLibWrapper.sol), one function per rule, with the
 /// lemmas that replace the rules' "require ..., see rule X" steps by proofs.
@@ -358,6 +359,7 @@ library TickToPriceRules {
     /// @custom:ensures wOf(argOf(tick)) <= 2 ** 206
     function tickToPriceOf(uint256 tick) internal pure returns (uint256) {
         uint256 p = TickLib.tickToPrice(tick);
+        /// @custom:reveal TickPriceSpec.priceOf(tick)
         /// @custom:use argOfValue(tick)
         /// @custom:use wLink(argOf(tick))
         /// @custom:use wBound(argOf(tick))
@@ -371,6 +373,7 @@ library TickToPriceRules {
     /// @custom:ensures wOf(argOf(tick)) <= 2 ** 206
     function tickToPriceIn(uint256 tick) internal pure returns (uint256) {
         uint256 p = TickLib.tickToPrice(tick);
+        /// @custom:reveal TickPriceSpec.priceOf(tick)
         /// @custom:use argOfValue(tick)
         /// @custom:use wLink(argOf(tick))
         /// @custom:use wBound(argOf(tick))

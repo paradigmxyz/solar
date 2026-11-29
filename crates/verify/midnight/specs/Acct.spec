@@ -167,13 +167,17 @@
 @custom:use AcctLemmas.mulDivUpDefGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
 @custom:use AcctLemmas.mulDivUpArgLeDenomAGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
 
-# The fee amounts as plain arithmetic, after the requires and before take's writes (the lemma
-# uses above are on earlier statements): the buyer's increase and the seller's decrease, each
-# bounded by the credit change; the time to maturity in spec form.
-== statement Midnight.take /buyerPos.debt -= UtilsLib.toUint128\(units - buyerCreditIncrease\);/
+# The fee amounts as plain arithmetic: the seller's decrease after the requires and before take's
+# writes, the buyer's increase once its credit write has shown buyerCreditIncrease < 2^128 (the
+# numerator bound of its mulDiv in the lemma's form: the code names the product fee * ttm, the
+# lemma's argument is the product itself); each bounded by the credit change.
+== statement Midnight.take /sellerPos.pendingFee -= sellerPendingFeeDecrease;/
 @custom:assert timeToMaturity == ACCT_TTM(offer.market)
+@custom:assert buyerCreditIncrease * (marketState[id].continuousFee * timeToMaturity) <= ACCT_MAX256W
 @custom:assert buyerPendingFeeIncrease == (buyerCreditIncrease * (marketState[id].continuousFee * timeToMaturity)) / 1000000000000000000
 @custom:assert buyerPendingFeeIncrease <= buyerCreditIncrease
+
+== statement Midnight.take /buyerPos.debt -= UtilsLib.toUint128\(units - buyerCreditIncrease\);/
 @custom:assert sellerCreditDecrease <= position[id][seller].credit
 @custom:assert position[id][seller].credit == 0 ==> sellerPendingFeeDecrease == 0
 @custom:assert position[id][seller].credit > 0 ==> sellerPendingFeeDecrease == (position[id][seller].pendingFee * sellerCreditDecrease + position[id][seller].credit - 1) / position[id][seller].credit
