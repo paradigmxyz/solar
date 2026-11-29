@@ -1,5 +1,5 @@
 # Reverts (certora/specs/Reverts.spec, confs/Reverts.conf), run by
-#   MIDNIGHT_OUT=... run-alt.sh Reverts -- --only CallsMidnight.<fn>
+#   MIDNIGHT_OUT=... run-alt.sh Reverts -- --only CallsMidnightReverts.<fn>
 # Certora routes oracles, gates, callbacks and transfers through CVL summaries
 # with ghost knobs. Here the knobs are the opaque CallsKnobs functions and the
 # summaries are statement assumptions at the call sites and interface ensures:
@@ -7,13 +7,35 @@
 # callbacks are pure (no state change); here they reenter anything (state is
 # havocked after each non-view external call), so post-callback claims are
 # made where the state they speak of is last written (see PORT.md).
-#targets harness/CallsMidnight.sol
+#include specs/Math.spec
+#targets harness/CallsMidnightReverts.sol harness/CallsBitLemmas.sol
 
-@define REV_BIT(b, k) ((b / 2**k) % 2 == 1)
+@define REV_BIT(b, k) CallsBitLemmas.bitOf(b, k)
 # Every activated collateral of bitmap b has a market entry whose oracle is not o.
-@define REV_ALL_NOT(b, m, o) forall uint256 k :: k < 128 && REV_BIT(b, k) ==> k < m.collateralParams.length && m.collateralParams[k].oracle != o
+# The knob index K (Certora's revertingCollateralIndex, a rule parameter): if it is
+# activated in bitmap b, market m has an entry K whose oracle is not o.
+@define REV_K CallsKnobs.revertingIndex()
+@define REV_ALL_NOT(b, m, o) (REV_K < 128 && REV_BIT(b, REV_K) ==> REV_K < m.collateralParams.length && m.collateralParams[REV_K].oracle != o)
 
 # ---------------------------------------------------------------- oracles
+
+# UtilsLib.clearBit opaque with its exact contract; CallsBitLemmas.clearBitKeeps
+# (proved by revealing it) gives the loops' step: bit K survives clearing another bit.
+== statement Midnight.isHealthy /return maxDebt >= _debt;/
+@custom:use CallsBitLemmas.bitOfZero(REV_K)
+== statement Midnight.liquidate /^\s*require\($/#2
+@custom:use CallsBitLemmas.bitOfZero(REV_K)
+== statement Midnight.isHealthy /_collateralBitmap = _collateralBitmap.clearBit\(i\);/
+@custom:use CallsBitLemmas.clearBitKeeps(_collateralBitmap, i, REV_K)
+== statement Midnight.liquidate /_collateralBitmap = _collateralBitmap.clearBit\(i\);/
+@custom:use CallsBitLemmas.clearBitKeeps(_collateralBitmap, i, REV_K)
+== statement Midnight.withdrawCollateral /_position.collateralBitmap = _position.collateralBitmap.clearBit\(collateralIndex\);/
+@custom:use CallsBitLemmas.clearBitKeeps(_position.collateralBitmap, collateralIndex, REV_K)
+== function UtilsLib.clearBit
+@custom:opaque
+@custom:ensures result == clearBit(bitmap, bit)
+== statement UtilsLib.clearBit /return uint128\(bitmap & ~\(1 << bit\)\);/
+@custom:reveal clearBit(bitmap, bit)
 
 == statement Midnight.isHealthy /maxDebt \+= _position.collateral\[i\]/
 # price() of the reverting oracle reverts; the zero oracles return 0.
@@ -28,8 +50,8 @@
 @custom:assume market.collateralParams[collateralIndex].oracle != CallsKnobs.revertingOracle()
 
 == statement Midnight.isHealthy /while \(_collateralBitmap != 0\)/
-@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_collateralBitmap, k) ==> REV_BIT(_position.collateralBitmap, k)
-@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_position.collateralBitmap, k) && !REV_BIT(_collateralBitmap, k) ==> k < market.collateralParams.length && market.collateralParams[k].oracle != CallsKnobs.revertingOracle()
+@custom:invariant REV_K < 128 && REV_BIT(_collateralBitmap, REV_K) ==> REV_BIT(_position.collateralBitmap, REV_K)
+@custom:invariant REV_K < 128 && REV_BIT(_position.collateralBitmap, REV_K) && !REV_BIT(_collateralBitmap, REV_K) ==> REV_K < market.collateralParams.length && market.collateralParams[REV_K].oracle != CallsKnobs.revertingOracle()
 @custom:invariant CallsKnobs.allOraclesZero() ==> maxDebt == 0
 
 == function Midnight.isHealthy
@@ -40,8 +62,8 @@
 @custom:ensures CallsKnobs.allOraclesZero() && position[id][borrower].debt > 0 ==> !result
 
 == statement Midnight.liquidate /while \(_collateralBitmap != 0\)/
-@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_collateralBitmap, k) ==> REV_BIT(_position.collateralBitmap, k)
-@custom:invariant forall uint256 k :: k < 128 && REV_BIT(_position.collateralBitmap, k) && !REV_BIT(_collateralBitmap, k) ==> k < market.collateralParams.length && market.collateralParams[k].oracle != CallsKnobs.revertingOracle()
+@custom:invariant REV_K < 128 && REV_BIT(_collateralBitmap, REV_K) ==> REV_BIT(_position.collateralBitmap, REV_K)
+@custom:invariant REV_K < 128 && REV_BIT(_position.collateralBitmap, REV_K) && !REV_BIT(_collateralBitmap, REV_K) ==> REV_K < market.collateralParams.length && market.collateralParams[REV_K].oracle != CallsKnobs.revertingOracle()
 @custom:invariant collateralIndex < market.collateralParams.length && market.collateralParams[collateralIndex].oracle == CallsKnobs.zeroOracle() ==> liquidatedCollatPrice == 0
 @custom:invariant collateralIndex >= market.collateralParams.length ==> liquidatedCollatPrice == 0
 
@@ -69,12 +91,17 @@
 # transferFromRevertPropagation (supplyCollateral, for any assets)
 @custom:ensures !CallsKnobs.transferFromReverts()
 
+== contract Midnight
+@custom:ghost uint128 revBitmap0
+== statement Midnight.withdrawCollateral /uint256 newCollateral = _position.collateral\[collateralIndex\] - assets;/
+# the bitmap before withdrawCollateral changes it (no non-view call before the emit)
+@custom:ghost revBitmap0 = _position.collateralBitmap
 == statement Midnight.withdrawCollateral /emit EventsLib.WithdrawCollateral\(/
 # oracleRevertCausesWithdrawCollateralRevert: with debt, past the health check
 # no activated collateral uses the reverting oracle (the bitmap now is the old
 # one with at most collateralIndex cleared).
 @custom:assert _position.debt > 0 ==> REV_ALL_NOT(_position.collateralBitmap, market, CallsKnobs.revertingOracle())
-@custom:assert forall uint256 k :: k < 128 && k != collateralIndex && REV_BIT(old(position[id][onBehalf].collateralBitmap), k) ==> REV_BIT(_position.collateralBitmap, k)
+@custom:assert REV_K != collateralIndex && REV_K < 128 && REV_BIT(revBitmap0, REV_K) ==> REV_BIT(_position.collateralBitmap, REV_K)
 # oracleZeroPreventsWithdrawCollateralWhenBorrowerHasDebt
 @custom:assert CallsKnobs.allOraclesZero() ==> _position.debt == 0
 
@@ -84,12 +111,25 @@
 
 # ---------------------------------------------------------------- take
 
+== contract Midnight
+@custom:ghost uint128 revCreditB
+@custom:ghost uint128 revCreditS
+@custom:ghost uint128 revDebtB
+@custom:ghost uint128 revDebtS
+== statement Midnight.take /Position storage buyerPos = position\[id\]\[buyer\];/
+# buyer's and seller's positions as take found them (touchMarket and the view
+# calls before this point leave positions alone); take writes no other position.
+@custom:ghost revCreditB = position[id][buyer].credit
+@custom:ghost revCreditS = position[id][seller].credit
+@custom:ghost revDebtB = position[id][buyer].debt
+@custom:ghost revDebtS = position[id][seller].debt
 == statement Midnight.take /bool wasLocked = UtilsLib.tExchange\(/
 # enterGateBlocksCreditIncrease, enterGateBlocksDebtIncrease: when the enter
-# gate refuses, no position of the market gained credit (debt) in this frame,
+# gate refuses, neither the buyer's nor the seller's position (the only ones
+# take writes) gained credit (debt) in this frame,
 # checked after take's last position write and before its callbacks.
-@custom:assert CallsKnobs.creditGateBlocks() && offer.market.enterGate != address(0) ==> forall address u :: position[id][u].credit <= old(position[id][u].credit)
-@custom:assert CallsKnobs.debtGateBlocks() && offer.market.enterGate != address(0) ==> forall address u :: position[id][u].debt <= old(position[id][u].debt)
+@custom:assert CallsKnobs.creditGateBlocks() && offer.market.enterGate != address(0) ==> position[id][buyer].credit <= revCreditB && position[id][seller].credit <= revCreditS
+@custom:assert CallsKnobs.debtGateBlocks() && offer.market.enterGate != address(0) ==> position[id][buyer].debt <= revDebtB && position[id][seller].debt <= revDebtS
 
 == statement Midnight.take /return \(buyerAssets, sellerAssets\);/
 # oracleRevertPreventsTakeWhenSellerHasDebt, oracleZeroPreventsTakeWhenSellerHasDebt
@@ -146,6 +186,11 @@
 == function Midnight.claimContinuousFee
 @custom:ensures !CallsKnobs.transferReverts()
 
+== statement Midnight.flashLoan /for \(uint256 i = 0; i < tokens.length; i\+\+\) \{/#1
+@custom:invariant i == 0 || !CallsKnobs.transferReverts()
+== statement Midnight.flashLoan /for \(uint256 i = 0; i < tokens.length; i\+\+\) \{/#2
+@custom:invariant tokens.length == 0 || !CallsKnobs.transferReverts()
+@custom:invariant i == 0 || !CallsKnobs.transferFromReverts()
 == function Midnight.flashLoan
 # transferRevertPropagationFlashLoan, transferFromRevertPropagationFlashLoan
 @custom:ensures tokens.length > 0 ==> !CallsKnobs.transferReverts()

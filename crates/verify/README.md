@@ -88,7 +88,9 @@ NatSpec tag names are lowercase letters and `-`.
 | contract | `@custom:invariant e` | assumed on entry to public and external functions, checked at each exit, after the constructor, and before every external call |
 | contract | `@custom:group G L1 G2` | a named group of broadcast lemmas and groups; groups nest, and a group that contains itself is an error |
 | contract | `@custom:broadcast-use L G` | as on a function, for every function of the contract except broadcast lemmas |
+| contract | `@custom:spec-import PATH` | loads the file at PATH (resolved as an import path, so `./x.sol` is relative to this file) and what it imports for specs only: specs, lemmas and `@custom:broadcast-use` may name what it defines, real code may not (solc would not compile it). Its contracts are not verified in this run, as an imported file's are not, and its broadcast lemmas are assumed only once proved |
 | contract | `@custom:ghost T name` | ghost state variable, zero at deployment |
+| contract | `@custom:frame-ghost T name` | a ghost of one call frame: arbitrary at entry, kept across external calls (reentrant frames have their own), so it can count what one call does; contract invariants cannot name it |
 | contract | `@custom:reentrancy-guard v` | `v` (a variable or a boolean expression) is a lock: entry points that use it must revert while it holds |
 | contract | `@custom:lock-stable P` | every entry point callable under the lock keeps `P` |
 | struct | `@custom:invariant P` | holds of every value of the struct stored, constructed or read from storage |

@@ -1,6 +1,6 @@
 # Reentrancy and ReentrancyView (certora/specs/Reentrancy.spec, ReentrancyView.spec), run by
 #   run-alt.sh Reentrancy -- --only CallsMidnight.<fn>
-# Requires alt/ExternalCalls.spec's ghost ecG (#include): a ghost no code writes,
+# ecG: a ghost no code writes,
 # havocked by every non-view external call, so ecG == old(ecG) at a statement
 # proves no CALL ran before it in this frame.
 #
@@ -17,14 +17,16 @@
 # rvStatic a STATICCALL after one: the view calls are the ratifier, the enter
 # gate (counted whenever it is set, before take's first write), the oracles (in
 # isHealthy's and liquidate's loops and supplyCollateral) and the liquidator gate.
-#include alt/ExternalCalls.spec
+# The flags start right after touchMarket, whose stores Certora excludes too (its
+# loop's havoc would otherwise reach the ghosts).
 #targets harness/CallsMidnight.sol
 
 == contract Midnight
+@custom:ghost uint256 ecG
 @custom:ghost bool rvStore
 @custom:ghost bool rvStatic
 
-== statement Midnight.take /require\(taker == msg.sender \|\| isAuthorized\[taker\]\[msg.sender\], TakerUnauthorized\(\)\);/
+== statement Midnight.take /require\(_marketState.lossFactor < type\(uint128\).max, MarketLossFactorMaxedOut\(\)\);/
 @custom:ghost rvStore = false
 @custom:ghost rvStatic = false
 == statement Midnight.take /require\(IRatifier\(offer.ratifier\).isRatified/
@@ -42,15 +44,15 @@
 == statement Midnight.isHealthy /maxDebt \+= _position.collateral\[i\]/
 @custom:ghost rvStatic = rvStatic || rvStore
 
-== statement Midnight.supplyCollateral /require\(onBehalf == msg.sender \|\| isAuthorized\[onBehalf\]\[msg.sender\], Unauthorized\(\)\);/
+== statement Midnight.supplyCollateral /address collateralToken = market.collateralParams\[collateralIndex\].token;/
 @custom:ghost rvStore = false
 @custom:ghost rvStatic = false
 == statement Midnight.supplyCollateral /IOracle\(market.collateralParams\[collateralIndex\].oracle\).price\(\);/
 @custom:ghost rvStatic = rvStatic || rvStore
-== statement Midnight.withdrawCollateral /require\(onBehalf == msg.sender \|\| isAuthorized\[onBehalf\]\[msg.sender\], Unauthorized\(\)\);/
+== statement Midnight.withdrawCollateral /address collateralToken = market.collateralParams\[collateralIndex\].token;/
 @custom:ghost rvStore = false
 @custom:ghost rvStatic = false
-== statement Midnight.liquidate /bytes32 id = touchMarket\(market\);/
+== statement Midnight.liquidate /MarketState storage _marketState = marketState\[id\];/
 @custom:ghost rvStore = false
 @custom:ghost rvStatic = false
 == statement Midnight.liquidate /uint256 maxDebt;/

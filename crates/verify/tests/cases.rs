@@ -1038,6 +1038,16 @@ fn struct_len() {
 }
 
 #[test]
+fn houdini_quantified() {
+    check("tests/cases/houdini_quantified.sol")
+}
+
+#[test]
+fn spec_import() {
+    check("tests/cases/spec_import.sol")
+}
+
+#[test]
 fn pure_link() {
     check("tests/cases/pure_link.sol")
 }
@@ -1050,4 +1060,34 @@ fn memalias_new() {
 #[test]
 fn hash_const() {
     check("tests/cases/hash_const.sol")
+}
+
+#[test]
+fn host_state_spec() {
+    check("tests/cases/host_state_spec.sol")
+}
+
+#[test]
+fn frame_ghost() {
+    check("tests/cases/frame_ghost.sol")
+}
+
+#[test]
+fn opaque_recursion() {
+    check("tests/cases/opaque_recursion.sol")
+}
+
+#[test]
+fn view_from_lib() {
+    check("tests/cases/view_from_lib.sol")
+}
+
+#[test]
+fn fn_decreases() {
+    check("tests/cases/fn_decreases.sol")
+}
+
+#[test]
+fn pure_link_error() {
+    check("tests/cases/pure_link_error.sol")
 }

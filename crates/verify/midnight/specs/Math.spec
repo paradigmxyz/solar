@@ -47,6 +47,9 @@
 @custom:ensures x >= 0 ==> result == MATH_WPOS(x) && result >= 500000000000000000
 @custom:ensures x < 0 ==> result == 1000000000000000000000000000000000000 / MATH_WPOS(int256(0 - x))
 @custom:ensures result <= 2 ** 206
+# wExp(x) recurses once, into wExp(-x) with -x > 0.
+@custom:decreases x < 0 ? 1 : 0
+@custom:succeeds-if -100000000000000000000 <= x && x <= 100000000000000000000
 
 # Bounds that show no unchecked operation of the x >= 0 branch wraps.
 == statement TickLib.wExp /int256 r = x - q \* ln2;/
@@ -63,6 +66,32 @@
 
 == statement TickLib.wExp /return uint256\(expR\) << uint256\(q\);/
 @custom:assert expR == MATH_EXPR(x) && 500000000000000000 <= expR && expR <= 2000000000000000000
+
+# tickToPrice's exact contract. Its argument to wExp is written as the unchecked code
+# computes it (MATH_TARG), so wExp's contract instance matches syntactically; the rounding
+# (MATH_PRICEOFW) is in exact arithmetic, as nothing wraps for w <= 2^206.
+@define MATH_TARG(t) int256(4987541511039073 * int256(3372 - int256(t)))
+@define MATH_PRICEOFW(w) ((1000000000000000000000000000000000000 + (1000000000000000000 + w - 1) / 2) / (1000000000000000000 + w) + (100000000000 - 1) / 2) / 100000000000 * 100000000000
+
+== function TickLib.tickToPrice
+@custom:ensures tick <= 6744
+@custom:ensures result == MATH_PRICEOFW(MATH_W(MATH_TARG(tick)))
+@custom:ensures result <= 1000000000000000000
+@custom:succeeds-if tick <= 6744
+
+# priceToTick's binary search, proved for any number of iterations (Certora unrolls it 14
+# times): tickToPrice(t) in these specs is the spec application a returning call equals.
+== statement TickLib.priceToTick /while \(low != high\)/
+@custom:invariant low <= high && high <= 6744
+@custom:invariant high == 6744 || tickToPrice(high) >= price
+@custom:invariant low == 0 || tickToPrice(low - 1) < price
+
+# The tick returned is the least multiple of spacing at least low.
+== statement TickLib.priceToTick /return \(low \+ spacing - 1\) \/ spacing \* spacing;/
+@custom:assert spacing > 0 ==> (low + spacing - 1) / spacing * spacing >= low && (low + spacing - 1) / spacing * spacing < low + spacing
+@custom:assert spacing > 0 ==> (low + spacing - 1) / spacing * spacing % spacing == 0
+@custom:assert spacing > 0 ==> (low + spacing - 1) / spacing * spacing == 0 || (low + spacing - 1) / spacing * spacing >= spacing
+@custom:assert spacing > 0 && low == 0 ==> (low + spacing - 1) / spacing * spacing == 0
 
 # ---------------------------------------------------------------- math: EcrecoverAuthorizer
 # Certora's EcrecoverAuthorizer.spec. The external call to Midnight may reenter, so

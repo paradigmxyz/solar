@@ -13,6 +13,12 @@ library CallsKnobs {
         return address(0);
     }
 
+    /// The collateral index whose oracle reverts (Certora's revertingCollateralIndex).
+    /// @custom:opaque
+    function revertingIndex() internal pure returns (uint256) {
+        return 0;
+    }
+
     /// The oracle whose price() returns 0 (Certora's singleZeroOracle).
     /// @custom:opaque
     function zeroOracle() internal pure returns (address) {
