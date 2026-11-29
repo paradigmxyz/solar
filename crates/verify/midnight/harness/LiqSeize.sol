@@ -271,4 +271,155 @@ library LiqSeize {
             return;
         }
     }
+
+    /// PostDropRealizableBadDebt's dropped prices: oracle o answers q, every other oracle its fixed
+    /// price.
+    function priceQ(CollateralParams[] memory ps, uint256 k, address o, uint256 q) internal pure returns (uint256) {
+        return ps[k].oracle == o ? q : LiqSpec.priceOf(ps[k].oracle);
+    }
+
+    /// The bad-debt loop's term of collateral k at the dropped prices.
+    function termQ(CollateralParams[] memory ps, uint128[128] memory c, uint256 k, address o, uint256 q) internal pure returns (uint256) {
+        return LiqSpec.contribUp(c[k], priceQ(ps, k, o, q), ps[k].lltv, ps[k].liquidationCursor);
+    }
+
+    /// termQ when bit k of b is set, else 0.
+    function tQ(CollateralParams[] memory ps, uint128[128] memory c, uint256 b, uint256 k, address o, uint256 q) internal pure returns (uint256) {
+        return LiqSpec.bitOf(b, k) ? termQ(ps, c, k, o, q) : 0;
+    }
+
+    /// LiqSpec.sum(ps, c, b, n, true) at the dropped prices.
+    /// @custom:opaque
+    /// @custom:unbounded
+    /// @custom:decreases n
+    function sumQ(CollateralParams[] memory ps, uint128[128] memory c, uint256 b, uint256 n, address o, uint256 q) internal pure returns (uint256) {
+        return n == 0 ? 0 : sumQ(ps, c, b, n - 1, o, q) + tQ(ps, c, b, n - 1, o, q);
+    }
+
+    /// LiqSpec.zeroSum for sumQ.
+    /// @custom:ensures sumQ(ps, c, 0, n, o, q) == 0
+    function zeroSumQ(CollateralParams[] memory ps, uint128[128] memory c, uint256 n, address o, uint256 q) internal pure {
+        /// @custom:reveal sumQ(ps, c, 0, 0, o, q)
+        uint256 j = 0;
+        /// @custom:invariant j <= n
+        /// @custom:invariant sumQ(ps, c, 0, j, o, q) == 0
+        /// @custom:decreases n - j
+        while (j < n) {
+            /// @custom:reveal sumQ(ps, c, 0, j + 1, o, q)
+            /// @custom:use LiqSpec.bitOfZero(j)
+            j = j + 1;
+        }
+    }
+
+    /// LiqSpec.bitPoint for sumQ.
+    /// @custom:requires k < 128 && n <= 128
+    /// @custom:ensures sumQ(ps, c, b, n, o, q) == sumQ(ps, c, UtilsLib.clearBit(b, k), n, o, q) + (k < n ? tQ(ps, c, b, k, o, q) : 0)
+    function bitPointQ(CollateralParams[] memory ps, uint128[128] memory c, uint128 b, uint256 k, uint256 n, address o, uint256 q) internal pure {
+        uint128 e = UtilsLib.clearBit(b, k);
+        /// @custom:assert e == UtilsLib.clearBit(b, k)
+        /// @custom:reveal sumQ(ps, c, b, 0, o, q)
+        /// @custom:reveal sumQ(ps, c, e, 0, o, q)
+        uint256 j = 0;
+        /// @custom:invariant j <= n
+        /// @custom:invariant e == UtilsLib.clearBit(b, k)
+        /// @custom:invariant sumQ(ps, c, b, j, o, q) == sumQ(ps, c, e, j, o, q) + (k < j ? tQ(ps, c, b, k, o, q) : 0)
+        /// @custom:decreases n - j
+        while (j < n) {
+            /// @custom:reveal sumQ(ps, c, b, j + 1, o, q)
+            /// @custom:reveal sumQ(ps, c, e, j + 1, o, q)
+            /// @custom:use LiqSpec.clearBitKeeps(b, e, k, j)
+            /// @custom:assert tQ(ps, c, e, j, o, q) == (j == k ? 0 : tQ(ps, c, b, j, o, q))
+            j = j + 1;
+        }
+    }
+
+    /// LiqSpec.collPoint for sumQ.
+    /// @custom:requires n <= 128
+    /// @custom:requires forall uint256 j :: j < 128 && j != k ==> c[j] == d[j]
+    /// @custom:ensures sumQ(ps, c, b, n, o, q) + (k < n ? tQ(ps, d, b, k, o, q) : 0) == sumQ(ps, d, b, n, o, q) + (k < n ? tQ(ps, c, b, k, o, q) : 0)
+    function collPointQ(CollateralParams[] memory ps, uint128[128] memory c, uint128[128] memory d, uint256 b, uint256 k, uint256 n, address o, uint256 q) internal pure {
+        /// @custom:reveal sumQ(ps, c, b, 0, o, q)
+        /// @custom:reveal sumQ(ps, d, b, 0, o, q)
+        uint256 j = 0;
+        /// @custom:invariant j <= n
+        /// @custom:invariant sumQ(ps, c, b, j, o, q) + (k < j ? tQ(ps, d, b, k, o, q) : 0) == sumQ(ps, d, b, j, o, q) + (k < j ? tQ(ps, c, b, k, o, q) : 0)
+        /// @custom:decreases n - j
+        while (j < n) {
+            /// @custom:reveal sumQ(ps, c, b, j + 1, o, q)
+            /// @custom:reveal sumQ(ps, d, b, j + 1, o, q)
+            /// @custom:assert j != k ==> c[j] == d[j]
+            j = j + 1;
+        }
+    }
+
+    /// seizeSum for sumQ.
+    /// @custom:requires k < 128 && k < ps.length && ps[k].lltv <= WAD && ps[k].liquidationCursor < WAD
+    /// @custom:requires forall uint256 j :: j < 128 && j != k ==> c[j] == d[j]
+    /// @custom:requires b2 == b || (d[k] == 0 && b2 == UtilsLib.clearBit(b, k))
+    /// @custom:ensures sumQ(ps, d, b2, 128, o, q) + tQ(ps, c, b, k, o, q) == sumQ(ps, c, b, 128, o, q) + tQ(ps, d, b, k, o, q)
+    function seizeSumQ(CollateralParams[] memory ps, uint128[128] memory c, uint128[128] memory d, uint128 b, uint128 b2, uint256 k, address o, uint256 q) internal pure {
+        /// @custom:use collPointQ(ps, c, d, b, k, 128, o, q)
+        /// @custom:use bitPointQ(ps, d, b, k, 128, o, q)
+        /// @custom:use maxLifBounds(ps[k].lltv, ps[k].liquidationCursor)
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpZeroA(priceQ(ps, k, o, q), ORACLE_PRICE_SCALE)
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpZeroA(WAD, maxLif(ps[k].lltv, ps[k].liquidationCursor))
+        /// @custom:assert d[k] == 0 ==> termQ(ps, d, k, o, q) == 0
+        return;
+    }
+
+    /// The bad-debt term is monotone in the price, where it is computable at the higher one.
+    /// @custom:requires q <= p && lltv <= WAD && cursor < WAD
+    /// @custom:requires c * p + (ORACLE_PRICE_SCALE - 1) <= type(uint256).max && UtilsLib.mulDivUp(c, p, ORACLE_PRICE_SCALE) * WAD + (maxLif(lltv, cursor) - 1) <= type(uint256).max
+    /// @custom:ensures LiqSpec.contribUp(c, q, lltv, cursor) <= LiqSpec.contribUp(c, p, lltv, cursor)
+    function termPriceMono(uint256 c, uint256 q, uint256 p, uint256 lltv, uint256 cursor) internal pure {
+        /// @custom:use maxLifBounds(lltv, cursor)
+        /// @custom:use mulLe(c, q, c, p)
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpMonotoneB(c, q, p, ORACLE_PRICE_SCALE)
+        /// @custom:use mulLe(UtilsLib.mulDivUp(c, q, ORACLE_PRICE_SCALE), WAD, UtilsLib.mulDivUp(c, p, ORACLE_PRICE_SCALE), WAD)
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpMonotoneA(UtilsLib.mulDivUp(c, q, ORACLE_PRICE_SCALE), UtilsLib.mulDivUp(c, p, ORACLE_PRICE_SCALE), WAD, maxLif(lltv, cursor))
+        return;
+    }
+
+    /// upDrop at a dropped price q <= p (PostDropRealizableBadDebt): seized at p, the term at q drops
+    /// by at most the repaid units (AddUpUp at q, MonotoneB from q to p, MonotoneD, InverseUpDown).
+    /// @custom:requires q <= p && s <= c && c < 2 ** 128 && r < 2 ** 128
+    /// @custom:requires lif >= WAD && lif <= maxLif(lltv, cursor) && maxLif(lltv, cursor) <= WAD * WAD
+    /// @custom:requires p != 0 ==> c * p + (ORACLE_PRICE_SCALE - 1) <= type(uint256).max
+    /// @custom:requires seizedGiven ==> r == UtilsLib.mulDivUp(UtilsLib.mulDivUp(s, p, ORACLE_PRICE_SCALE), WAD, lif)
+    /// @custom:requires seizedGiven ==> UtilsLib.mulDivUp(s, p, ORACLE_PRICE_SCALE) * WAD + (lif - 1) <= type(uint256).max
+    /// @custom:requires !seizedGiven ==> p != 0 && r * lif <= type(uint256).max && UtilsLib.mulDivDown(r, lif, WAD) * ORACLE_PRICE_SCALE <= type(uint256).max
+    /// @custom:requires !seizedGiven ==> s == UtilsLib.mulDivDown(UtilsLib.mulDivDown(r, lif, WAD), ORACLE_PRICE_SCALE, p)
+    /// @custom:ensures LiqSpec.contribUp(c, q, lltv, cursor) <= LiqSpec.contribUp(c - s, q, lltv, cursor) + r
+    function upDropQ(uint256 c, uint256 s, uint256 p, uint256 q, uint256 lltv, uint256 cursor, uint256 lif, uint256 r, bool seizedGiven) internal pure {
+        if (q == 0) {
+            /// @custom:use MulDivLemmas.axiomMathMulDivUpZeroB(c, ORACLE_PRICE_SCALE)
+            /// @custom:use MulDivLemmas.axiomMathMulDivUpZeroB(c - s, ORACLE_PRICE_SCALE)
+            /// @custom:use MulDivLemmas.axiomMathMulDivUpZeroA(WAD, maxLif(lltv, cursor))
+            return;
+        }
+        /// @custom:use mulLe(s, p, c, p)
+        /// @custom:use mulLe(s, q, s, p)
+        /// @custom:use mulLe(c, q, c, p)
+        /// @custom:use mulLe(c - s, q, c, p)
+        /// @custom:use repaidCovers(s, p, lif, r, seizedGiven)
+        /// @custom:use MulDivLemmas.mulDivUpDef(c, q, ORACLE_PRICE_SCALE)
+        /// @custom:use MulDivLemmas.mulDivUpDef(c - s, q, ORACLE_PRICE_SCALE)
+        /// @custom:use MulDivLemmas.mulDivUpDef(s, q, ORACLE_PRICE_SCALE)
+        /// @custom:use MulDivLemmas.mulDivUpDef(s, p, ORACLE_PRICE_SCALE)
+        /// @custom:assert UtilsLib.mulDivUp(c, q, ORACLE_PRICE_SCALE) <= 2 ** 140
+        /// @custom:assert UtilsLib.mulDivUp(s, p, ORACLE_PRICE_SCALE) <= 2 ** 140
+        /// @custom:assert UtilsLib.mulDivUp(c - s, q, ORACLE_PRICE_SCALE) + UtilsLib.mulDivUp(s, q, ORACLE_PRICE_SCALE) <= 2 ** 141
+        /// @custom:use mulLe(UtilsLib.mulDivUp(c - s, q, ORACLE_PRICE_SCALE) + UtilsLib.mulDivUp(s, q, ORACLE_PRICE_SCALE), WAD, 2 ** 141, WAD)
+        /// @custom:use mulLe(UtilsLib.mulDivUp(c, q, ORACLE_PRICE_SCALE), WAD, 2 ** 141, WAD)
+        /// @custom:use mulLe(UtilsLib.mulDivUp(c - s, q, ORACLE_PRICE_SCALE), WAD, 2 ** 141, WAD)
+        /// @custom:use mulLe(UtilsLib.mulDivUp(s, q, ORACLE_PRICE_SCALE), WAD, 2 ** 141, WAD)
+        /// @custom:use mulLe(UtilsLib.mulDivUp(s, p, ORACLE_PRICE_SCALE), WAD, 2 ** 141, WAD)
+        /// @custom:use MulDivLemmas.axiomMathMulDivAddUpUp(c - s, s, q, ORACLE_PRICE_SCALE)
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpMonotoneA(UtilsLib.mulDivUp(c, q, ORACLE_PRICE_SCALE), UtilsLib.mulDivUp(c - s, q, ORACLE_PRICE_SCALE) + UtilsLib.mulDivUp(s, q, ORACLE_PRICE_SCALE), WAD, maxLif(lltv, cursor))
+        /// @custom:use MulDivLemmas.axiomMathMulDivAddUpUp(UtilsLib.mulDivUp(c - s, q, ORACLE_PRICE_SCALE), UtilsLib.mulDivUp(s, q, ORACLE_PRICE_SCALE), WAD, maxLif(lltv, cursor))
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpMonotoneB(s, q, p, ORACLE_PRICE_SCALE)
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpMonotoneA(UtilsLib.mulDivUp(s, q, ORACLE_PRICE_SCALE), UtilsLib.mulDivUp(s, p, ORACLE_PRICE_SCALE), WAD, maxLif(lltv, cursor))
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpMonotoneD(UtilsLib.mulDivUp(s, p, ORACLE_PRICE_SCALE), WAD, lif, maxLif(lltv, cursor))
+        return;
+    }
 }
