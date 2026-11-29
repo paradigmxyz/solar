@@ -232,7 +232,28 @@ the function's own proof rests on do not assume it.
 Quantified facts (contract invariants and other assumed `forall`s) are tried grounded first: each
 query is first asked with every quantified fact on its path replaced by its instances at the mapping
 keys the goal reaches (and at fresh constants for the goal's own `forall`s), a quantifier-free
-weakening whose unsat proves the goal; otherwise the query runs with the quantifiers.
+weakening whose unsat proves the goal; otherwise the query runs with the quantifiers. A satisfiable
+grounded query is refined rather than given up (model-based instantiation): its model is checked
+against every quantified fact switched on, a universal statement it violates is instantiated where
+it fails (at an index term of the query, else at the violating values) and the query asked again,
+and a statement that keeps failing at fresh values joins the query whole, for the solver's own
+instantiation. A model that satisfies every fact is a counterexample to the query with the
+quantifiers, so wrong claims under quantified invariants get counterexamples rather than unknowns
+(`SOLAR_VERIFY_REFUTE=off` restores the plain grounded query).
+
+Built-in call counters: a contract that names `__calls`, `__staticcalls`, `__delegatecalls`,
+`__valuecalls` or `__callcodes` gets all five as frame ghosts (`mapping(address => uint256)`, arbitrary
+at entry, kept across external calls). Every CALL, STATICCALL and DELEGATECALL the frame executes
+(high-level calls, `.call`/`.staticcall`/`.delegatecall`, `transfer` and `send`, assembly `call`
+and `staticcall`) adds 1 at its callee, and a CALL whose value may be nonzero adds 1 to
+`__valuecalls` (Certora's opcode hooks, per frame):
+`forall address a :: __valuecalls[a] == old(__valuecalls[a])` states that a function sends no value.
+
+A deterministic pure function of memory structs and arrays (no bytes or strings inside) returns
+equal values for equal arguments, even with loops: new memory arrays, and assembly that reads a
+memory array only as a whole (`mload(p)`, `keccak256(add(p, 32), mul(mload(p), 32))`), keep it
+deterministic. That assembly hash of a memory array of value types is
+`keccak256(abi.encodePacked(p))`.
 
 If no execution of a function can return normally, solar-verify warns, so contradictory specs cannot
 verify everything silently.
