@@ -6,5 +6,6 @@ pragma solidity 0.8.34;
 import {Midnight} from "../src/Midnight.sol";
 import {CallsKnobs} from "./CallsKnobs.sol";
 import {CallsBitLemmas} from "./CallsBitLemmas.sol";
+import {CallsNmoLemmas} from "./CallsNmoLemmas.sol";
 
 contract CallsMidnight is Midnight {}

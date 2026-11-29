@@ -94,6 +94,11 @@
 @custom:invariant ecCalls == old(ecCalls)
 @custom:invariant ecStatic == old(ecStatic)
 @custom:invariant ecDelegate == old(ecDelegate)
+== statement Midnight.liquidate /while \(_collateralBitmap != 0\)/
+# The price loop makes view calls to the market's oracles only.
+@custom:invariant ecCalls == old(ecCalls)
+@custom:invariant ecDelegate == old(ecDelegate)
+@custom:invariant forall address ecA :: ecStatic[ecA] != old(ecStatic[ecA]) ==> (ecA != address(0) && ecA == market.liquidatorGate) || EC_IS_ORACLE(market, ecA)
 
 # ---------------------------------------------------------------- completeness (ecG)
 == statement Midnight.withdraw /SafeTransferLib.safeTransfer\(market.loanToken, receiver, units\);/
