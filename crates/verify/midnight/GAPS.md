@@ -241,3 +241,6 @@ Open:
   and prove succeeds-if through the recursion. PriceToTick's 4 rules now prove. Remaining quirk: a
   @custom:use of a no-argument lemma that calls tickToPrice (tickToPriceAtMax) after an inlined
   priceToTick was refused as cyclic; the rules call tickToPrice(6744) instead.
+- Performance (acct), retried on the shared binary built 03:40 (fixes up to a39d2aa4): the same
+  MidnightAcct.claimContinuousFee run (alt/acct.spec, --timeout 60000) took 85 min, 55 of 167
+  obligations unknown (no counterexample), as before the fixes.
