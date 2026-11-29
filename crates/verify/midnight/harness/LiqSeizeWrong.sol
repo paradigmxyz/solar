@@ -24,7 +24,7 @@ library LiqSeizeWrong {
     }
 
     /// @custom:requires s <= c && c < 2 ** 128 && r < 2 ** 128
-    /// @custom:requires lltv <= WAD && cursor < WAD && lif >= WAD && lif <= maxLif(lltv, cursor)
+    /// @custom:requires lif >= WAD && lif <= maxLif(lltv, cursor) && maxLif(lltv, cursor) <= WAD * WAD
     /// @custom:requires p != 0 ==> c * p + (ORACLE_PRICE_SCALE - 1) <= type(uint256).max
     /// @custom:requires seizedGiven ==> r == UtilsLib.mulDivUp(UtilsLib.mulDivUp(s, p, ORACLE_PRICE_SCALE), WAD, lif)
     /// @custom:requires seizedGiven ==> UtilsLib.mulDivUp(s, p, ORACLE_PRICE_SCALE) * WAD + (lif - 1) <= type(uint256).max

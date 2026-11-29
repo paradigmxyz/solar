@@ -103,7 +103,7 @@ library LiqSeize {
     /// (RealizableBadDebtLiquidate's liquidateRealizesBadDebt: AddUpUp, MonotoneA, MonotoneD with
     /// lif <= maxLif). With p == 0 both terms are 0.
     /// @custom:requires s <= c && c < 2 ** 128 && r < 2 ** 128
-    /// @custom:requires lltv <= WAD && cursor < WAD && lif >= WAD && lif <= maxLif(lltv, cursor)
+    /// @custom:requires lif >= WAD && lif <= maxLif(lltv, cursor) && maxLif(lltv, cursor) <= WAD * WAD
     /// @custom:requires p != 0 ==> c * p + (ORACLE_PRICE_SCALE - 1) <= type(uint256).max
     /// @custom:requires seizedGiven ==> r == UtilsLib.mulDivUp(UtilsLib.mulDivUp(s, p, ORACLE_PRICE_SCALE), WAD, lif)
     /// @custom:requires seizedGiven ==> UtilsLib.mulDivUp(s, p, ORACLE_PRICE_SCALE) * WAD + (lif - 1) <= type(uint256).max
@@ -111,7 +111,6 @@ library LiqSeize {
     /// @custom:requires !seizedGiven ==> s == UtilsLib.mulDivDown(UtilsLib.mulDivDown(r, lif, WAD), ORACLE_PRICE_SCALE, p)
     /// @custom:ensures LiqSpec.contribUp(c, p, lltv, cursor) <= LiqSpec.contribUp(c - s, p, lltv, cursor) + r
     function upDrop(uint256 c, uint256 s, uint256 p, uint256 lltv, uint256 cursor, uint256 lif, uint256 r, bool seizedGiven) internal pure {
-        /// @custom:use maxLifBounds(lltv, cursor)
         if (p == 0) {
             /// @custom:use MulDivLemmas.axiomMathMulDivUpZeroB(c, ORACLE_PRICE_SCALE)
             /// @custom:use MulDivLemmas.axiomMathMulDivUpZeroB(c - s, ORACLE_PRICE_SCALE)
@@ -197,5 +196,79 @@ library LiqSeize {
         /// @custom:use MulDivLemmas.axiomMathMulDivDownZeroA(ps[k].lltv, WAD)
         /// @custom:assert d[k] == 0 ==> LiqSpec.term(ps, d, k, up) == 0
         return;
+    }
+
+    /// Setting bit k adds k's term (once) to the sum.
+    /// @custom:requires k < 128 && n <= 128
+    /// @custom:ensures LiqSpec.sum(ps, c, UtilsLib.setBit(b, k), n, up) + (k < n ? LiqSpec.t(ps, c, b, k, up) : 0) == LiqSpec.sum(ps, c, b, n, up) + (k < n ? LiqSpec.term(ps, c, k, up) : 0)
+    function setBitPoint(CollateralParams[] memory ps, uint128[128] memory c, uint128 b, uint256 k, uint256 n, bool up) internal pure {
+        uint128 e = UtilsLib.setBit(b, k);
+        /// @custom:assert e == UtilsLib.setBit(b, k)
+        /// @custom:reveal LiqSpec.sum(ps, c, b, 0, up)
+        /// @custom:reveal LiqSpec.sum(ps, c, e, 0, up)
+        uint256 j = 0;
+        /// @custom:invariant j <= n
+        /// @custom:invariant e == UtilsLib.setBit(b, k)
+        /// @custom:invariant LiqSpec.sum(ps, c, e, j, up) + (k < j ? LiqSpec.t(ps, c, b, k, up) : 0) == LiqSpec.sum(ps, c, b, j, up) + (k < j ? LiqSpec.term(ps, c, k, up) : 0)
+        /// @custom:decreases n - j
+        while (j < n) {
+            /// @custom:reveal LiqSpec.sum(ps, c, b, j + 1, up)
+            /// @custom:reveal LiqSpec.sum(ps, c, e, j + 1, up)
+            /// @custom:use LiqSpec.setBitKeeps(b, e, k, j)
+            /// @custom:assert LiqSpec.t(ps, c, e, j, up) == (j == k ? LiqSpec.term(ps, c, k, up) : LiqSpec.t(ps, c, b, j, up))
+            j = j + 1;
+        }
+    }
+
+    /// A collateral's term is monotone in the collateral, where the larger one's term is computable
+    /// (its numerators fit: where isHealthy, resp. the bad-debt loop, returns).
+    /// @custom:requires c1 <= c2 && lltv <= WAD && cursor < WAD
+    /// @custom:requires up ==> c2 * p + (ORACLE_PRICE_SCALE - 1) <= type(uint256).max && UtilsLib.mulDivUp(c2, p, ORACLE_PRICE_SCALE) * WAD + (maxLif(lltv, cursor) - 1) <= type(uint256).max
+    /// @custom:requires !up ==> c2 * p <= type(uint256).max && UtilsLib.mulDivDown(c2, p, ORACLE_PRICE_SCALE) * lltv <= type(uint256).max
+    /// @custom:ensures up ==> LiqSpec.contribUp(c1, p, lltv, cursor) <= LiqSpec.contribUp(c2, p, lltv, cursor)
+    /// @custom:ensures !up ==> LiqSpec.contribDown(c1, p, lltv) <= LiqSpec.contribDown(c2, p, lltv)
+    function termMono(uint256 c1, uint256 c2, uint256 p, uint256 lltv, uint256 cursor, bool up) internal pure {
+        /// @custom:use maxLifBounds(lltv, cursor)
+        /// @custom:use mulLe(c1, p, c2, p)
+        if (up) {
+            /// @custom:use MulDivLemmas.axiomMathMulDivUpMonotoneA(c1, c2, p, ORACLE_PRICE_SCALE)
+            /// @custom:use mulLe(UtilsLib.mulDivUp(c1, p, ORACLE_PRICE_SCALE), WAD, UtilsLib.mulDivUp(c2, p, ORACLE_PRICE_SCALE), WAD)
+            /// @custom:use MulDivLemmas.axiomMathMulDivUpMonotoneA(UtilsLib.mulDivUp(c1, p, ORACLE_PRICE_SCALE), UtilsLib.mulDivUp(c2, p, ORACLE_PRICE_SCALE), WAD, maxLif(lltv, cursor))
+            return;
+        }
+        /// @custom:use MulDivLemmas.axiomMathMulDivDownMonotoneA(c1, c2, p, ORACLE_PRICE_SCALE)
+        /// @custom:use mulLe(UtilsLib.mulDivDown(c1, p, ORACLE_PRICE_SCALE), lltv, UtilsLib.mulDivDown(c2, p, ORACLE_PRICE_SCALE), lltv)
+        /// @custom:use MulDivLemmas.axiomMathMulDivDownMonotoneA(UtilsLib.mulDivDown(c1, p, ORACLE_PRICE_SCALE), UtilsLib.mulDivDown(c2, p, ORACLE_PRICE_SCALE), lltv, WAD)
+        return;
+    }
+
+    /// One supplyCollateral's effect on a bitmap sum: the collateral arrays c (before) and d (after)
+    /// differ only at k, where the collateral grows; the bitmap b2 after is b, or b with bit k set
+    /// where c[k] == 0. The sum does not decrease: when bit k gets set, it gains k's term; otherwise
+    /// k's term grows, where the new one is computable (fit, which the caller states).
+    /// @custom:requires k < 128 && k < ps.length && ps[k].lltv <= WAD && ps[k].liquidationCursor < WAD
+    /// @custom:requires forall uint256 j :: j < 128 && j != k ==> c[j] == d[j]
+    /// @custom:requires c[k] <= d[k]
+    /// @custom:requires b2 == b || (c[k] == 0 && b2 == UtilsLib.setBit(b, k))
+    /// @custom:requires fit && up ==> d[k] * LiqSpec.priceOf(ps[k].oracle) + (ORACLE_PRICE_SCALE - 1) <= type(uint256).max && UtilsLib.mulDivUp(d[k], LiqSpec.priceOf(ps[k].oracle), ORACLE_PRICE_SCALE) * WAD + (maxLif(ps[k].lltv, ps[k].liquidationCursor) - 1) <= type(uint256).max
+    /// @custom:requires fit && !up ==> d[k] * LiqSpec.priceOf(ps[k].oracle) <= type(uint256).max && UtilsLib.mulDivDown(d[k], LiqSpec.priceOf(ps[k].oracle), ORACLE_PRICE_SCALE) * ps[k].lltv <= type(uint256).max
+    /// @custom:ensures b2 != b || fit ==> LiqSpec.sum(ps, d, b2, 128, up) >= LiqSpec.sum(ps, c, b, 128, up)
+    function supplySum(CollateralParams[] memory ps, uint128[128] memory c, uint128[128] memory d, uint128 b, uint128 b2, uint256 k, bool up, bool fit) internal pure {
+        /// @custom:use LiqSpec.collPoint(ps, c, d, b, k, 128, up)
+        /// @custom:use maxLifBounds(ps[k].lltv, ps[k].liquidationCursor)
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpZeroA(LiqSpec.priceOf(ps[k].oracle), ORACLE_PRICE_SCALE)
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpZeroA(WAD, maxLif(ps[k].lltv, ps[k].liquidationCursor))
+        /// @custom:use MulDivLemmas.axiomMathMulDivDownZeroA(LiqSpec.priceOf(ps[k].oracle), ORACLE_PRICE_SCALE)
+        /// @custom:use MulDivLemmas.axiomMathMulDivDownZeroA(ps[k].lltv, WAD)
+        if (b2 != b) {
+            /// @custom:use setBitPoint(ps, d, b, k, 128, up)
+            /// @custom:assert c[k] == 0 && LiqSpec.term(ps, c, k, up) == 0
+            return;
+        }
+        if (fit) {
+            /// @custom:use termMono(c[k], d[k], LiqSpec.priceOf(ps[k].oracle), ps[k].lltv, ps[k].liquidationCursor, up)
+            /// @custom:assert LiqSpec.term(ps, c, k, up) <= LiqSpec.term(ps, d, k, up)
+            return;
+        }
     }
 }
