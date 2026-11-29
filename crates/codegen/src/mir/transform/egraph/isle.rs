@@ -11,10 +11,17 @@
 
 use super::{OperandViews, canonical, same_value};
 use crate::{
-    backend::evm::{op, select::InstKindOpcode},
+    backend::evm::op,
     mir::{
         ArgIdx, BlockId, Function, Immediate, InstKind, MirType, Op, ResultKind, Value as MirValue,
         ValueId,
+        analysis::{
+            fact_profile::{self, Pred},
+            integers::{
+                FACTS_BUDGET, FACTS_DEPTH, IntFacts, int_facts, int_facts_with, integer_bits,
+                integer_mask,
+            },
+        },
         transform::commute::{Reading, Spellings, commutative_definition, swappable},
         utils::eval::eval_opcode,
     },
@@ -209,146 +216,60 @@ impl<'a> RuleContext<'a> {
     }
 }
 
-/// How many defining instructions [`max_bits`] follows before giving up.
-const MAX_BITS_DEPTH: u32 = 8;
-
-/// Returns an upper bound on the number of significant bits of `value`.
-///
-/// Immediates and a few instructions bound their result exactly: comparisons
-/// are one bit, `byte` is eight, addresses produced by an opcode are 160, and
-/// the arithmetic and bitwise operations bound their result from their
-/// operands. Phis take the widest input. Stop traversing operands once the
-/// result is determined; unknown values may hold any word.
-fn max_bits(func: &Function, value: ValueId, depth: u32) -> u32 {
-    max_bits_with_args(func, value, depth, &|_| 256)
+/// Logs a rule's integer-fact decision for offline synthesis.
+fn profile(func: &Function, consumer: &str, value: ValueId, pred: Pred, answer: bool) {
+    if fact_profile::enabled() {
+        let facts = int_facts(func, value);
+        let out = Some((facts.lo, facts.hi));
+        fact_profile::log(func, &consumer, &[value], FACTS_DEPTH, pred, Some(answer), out, &|_| {
+            None
+        });
+    }
 }
 
-/// Bounds a value using caller-proved argument widths instead of nominal types.
+/// Bounds the significant bits of a value, to `depth` definitions, using caller-proved
+/// argument widths instead of nominal types.
+#[track_caller]
 pub(in crate::mir::transform) fn max_bits_with_args(
     func: &Function,
     value: ValueId,
     depth: u32,
     argument_bits: &impl Fn(ArgIdx) -> u32,
 ) -> u32 {
-    max_bits_with_budget(func, value, depth, &mut 64, argument_bits)
-}
-
-fn max_bits_with_budget(
-    func: &Function,
-    value: ValueId,
-    depth: u32,
-    budget: &mut u32,
-    argument_bits: &impl Fn(ArgIdx) -> u32,
-) -> u32 {
-    let width = func.value_ty(value).and_then(MirType::integer_bits).unwrap_or(256).min(256);
-    // Shared producers and wide phis must not multiply the work at each depth.
-    let Some(remaining) = budget.checked_sub(1) else { return width };
-    *budget = remaining;
-    if let Some(constant) = func.value_u256(value) {
-        return constant.bit_len() as u32;
+    let argument = |value| match func.value(value) {
+        MirValue::Arg(index) => Some(integer_mask(argument_bits(*index).min(256))),
+        _ => None,
+    };
+    let known = |value| argument(value).map(|max| IntFacts::range(256, U256::ZERO, max));
+    let bits = int_facts_with(func, value, depth, &mut { FACTS_BUDGET }, &known).max_bits();
+    if fact_profile::enabled() {
+        let out = Some((U256::ZERO, integer_mask(bits.min(integer_bits(func, value)))));
+        let caller = std::panic::Location::caller();
+        let facts = |value| argument(value).map(|max| (U256::ZERO, max));
+        fact_profile::log(func, caller, &[value], depth, Pred::Range, None, out, &facts);
     }
-    if let MirValue::Arg(index) = func.value(value) {
-        return argument_bits(*index).min(width);
-    }
-    if depth == 0 {
-        return width;
-    }
-    let Some(kind) = func.value_inst_kind(value) else { return width };
-    if let Some(definition) = kind.evm_opcode().and_then(op::definition)
-        && definition.result_bits < 256
-    {
-        return u32::from(definition.result_bits).min(width);
-    }
-    let mut bits = |value| max_bits_with_budget(func, value, depth - 1, budget, argument_bits);
-    let shift = |shift| func.value_u256(shift).map(|shift| shift.min(U256::from(256)).to::<u32>());
-    match *kind {
-        InstKind::Zext(value) | InstKind::Trunc(value, _) => bits(value),
-        InstKind::DataSize(size) => size.bound().bit_len() as u32,
-        InstKind::And(a, b) => {
-            let a = bits(a);
-            if a == 0 { 0 } else { a.min(bits(b)) }
-        }
-        InstKind::Or(a, b) | InstKind::Xor(a, b) | InstKind::Select(_, a, b) => {
-            let a = bits(a);
-            if a == width { width } else { a.max(bits(b)) }
-        }
-        InstKind::Add(a, b) => {
-            let a = bits(a);
-            if a >= width - 1 { width } else { (a.max(bits(b)) + 1).min(width) }
-        }
-        InstKind::Mul(a, b) => {
-            let a = bits(a);
-            let b = bits(b);
-            match (a, b) {
-                (0, _) | (_, 0) => 0,
-                (1, _) => b,
-                (_, 1) => a,
-                _ => (a + b).min(width),
-            }
-        }
-        InstKind::Shl(amount, value) => match shift(amount) {
-            Some(amount) if amount >= width => 0,
-            Some(amount) => (bits(value) + amount).min(width),
-            None => width,
-        },
-        InstKind::Shr(amount, value) => match shift(amount) {
-            Some(amount) => bits(value).saturating_sub(amount),
-            None => width,
-        },
-        InstKind::Div(value, divisor) => match func.value_u256(divisor) {
-            Some(divisor) if divisor.is_zero() => 0,
-            Some(divisor) => bits(value).saturating_sub(divisor.bit_len() as u32 - 1),
-            None => bits(value),
-        },
-        InstKind::Mod(value, modulus) => match func.value_u256(modulus) {
-            Some(modulus) => bits(value).min(modulus.bit_len() as u32),
-            None => bits(value),
-        },
-        InstKind::Phi(ref incoming) => {
-            if incoming.is_empty() {
-                return width;
-            }
-            let mut widest = 0;
-            for &(_, value) in incoming {
-                widest = widest.max(bits(value));
-                if widest == width {
-                    break;
-                }
-            }
-            widest
-        }
-        _ => width,
-    }
-    .min(width)
+    bits
 }
 
 /// Returns whether `value` is always below `bound`.
 fn below(func: &Function, value: ValueId, bound: U256) -> bool {
-    let bits = max_bits(func, value, MAX_BITS_DEPTH);
-    bits < 256 && bound >= U256::ONE << bits
+    let answer = int_facts(func, value).hi < bound;
+    if !bound.is_zero() {
+        profile(func, "below", value, Pred::Ule(bound - U256::ONE), answer);
+    }
+    answer
 }
 
 /// Returns whether `value` never exceeds `bound`.
 fn at_most(func: &Function, value: ValueId, bound: U256) -> bool {
-    let bits = max_bits(func, value, MAX_BITS_DEPTH);
-    bits < 256 && bound >= (U256::ONE << bits) - U256::ONE
+    let answer = int_facts(func, value).hi <= bound;
+    profile(func, "at_most", value, Pred::Ule(bound), answer);
+    answer
 }
 
 /// Returns whether the value carries the canonical boolean invariant.
 pub(in crate::mir::transform) fn is_bool_value(func: &Function, value: ValueId) -> bool {
     func.value_ty(value) == Some(MirType::I1)
-}
-
-fn has_known_sign_bit(func: &Function, value: ValueId) -> bool {
-    if let Some(constant) = func.value_u256(value) {
-        let bits = func.value_ty(value).and_then(MirType::integer_bits).unwrap_or(256);
-        return constant.bit((bits - 1) as usize);
-    }
-    match func.value_inst_kind(value) {
-        Some(InstKind::Or(a, b)) => has_known_sign_bit(func, *a) || has_known_sign_bit(func, *b),
-        Some(InstKind::Sar(_, value)) => has_known_sign_bit(func, *value),
-        _ => false,
-    }
 }
 
 impl generated::Context for RuleContext<'_> {
@@ -471,19 +392,32 @@ impl generated::Context for RuleContext<'_> {
     }
 
     fn shifted_out(&mut self, shift: U256, value: Value) -> bool {
-        shift >= U256::from(max_bits(self.func, value, MAX_BITS_DEPTH))
+        let answer = shift >= U256::from(int_facts(self.func, value).max_bits());
+        if shift < U256::from(256) {
+            let bound = integer_mask(shift.to::<u32>());
+            profile(self.func, "shifted_out", value, Pred::Ule(bound), answer);
+        }
+        answer
     }
 
     fn sign_clear(&mut self, byte: U256, value: Value) -> bool {
         // `signextend(b, x)` reads bit `8 * (b + 1) - 1` as the sign.
-        byte < U256::from(31)
-            && max_bits(self.func, value, MAX_BITS_DEPTH) < 8 * (byte.to::<u32>() + 1)
+        if byte >= U256::from(31) {
+            return false;
+        }
+        let sign = 8 * byte.to::<u32>() + 7;
+        let answer = int_facts(self.func, value).max_bits() <= sign;
+        profile(self.func, "sign_clear", value, Pred::Ule(integer_mask(sign)), answer);
+        answer
     }
 
     fn mask_covers(&mut self, mask: U256, value: Value) -> bool {
-        // A mask of the form `2^n - 1` keeps `n` low bits.
-        let contiguous = (mask.wrapping_add(U256::ONE) & mask).is_zero();
-        contiguous && max_bits(self.func, value, MAX_BITS_DEPTH) <= mask.bit_len() as u32
+        // Every bit the value may set survives the mask.
+        let answer = (!int_facts(self.func, value).zeros & !mask).is_zero();
+        if (mask.wrapping_add(U256::ONE) & mask).is_zero() {
+            profile(self.func, "mask_covers", value, Pred::Ule(mask), answer);
+        }
+        answer
     }
 
     fn has_bitwise_shifting(&mut self) -> bool {
@@ -651,6 +585,9 @@ impl generated::Context for RuleContext<'_> {
     }
 
     fn has_known_sign_bit(&mut self, value: Value) -> bool {
-        has_known_sign_bit(self.func, value)
+        let answer = int_facts(self.func, value).sign_set();
+        let sign = U256::ONE << (integer_bits(self.func, value).min(256) - 1);
+        profile(self.func, "has_known_sign_bit", value, Pred::Uge(sign), answer);
+        answer
     }
 }

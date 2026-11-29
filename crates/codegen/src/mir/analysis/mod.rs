@@ -6,6 +6,7 @@
 
 pub(crate) use solar_mir::analysis::{CallGraphInfo, CfgInfo, DominatorTree, direct_callees};
 
+pub(crate) mod fact_profile;
 pub(crate) mod integers;
 
 mod alias;

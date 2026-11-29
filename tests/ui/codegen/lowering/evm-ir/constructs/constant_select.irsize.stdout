@@ -456,30 +456,31 @@ bb37 [continuation]:
   push 32
   add
   calldataload
+  push 0
+  not
+  push 224
+  shl
   push 4
-  dup 3
+  dup 4
   lt
-  swap 2
+  swap 3
   push 4
   sub
   push 3
+  shl
   shl
   push 0
   not
   push 224
   shl
-  dup 1
   swap 2
-  shl
-  dup 2
-  swap 4
+  swap 3
   swap 1
   dup 3
   swap 1
   sub
   mul
   add
-  and
   and
   jump bb79
 bb39 [entry]:                                     ; function signature(bool condition) external pure returns (bytes memory) [selector 0x59834352]

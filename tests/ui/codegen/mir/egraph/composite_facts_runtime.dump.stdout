@@ -1,0 +1,173 @@
+; === ROOT/tests/ui/codegen/mir/egraph/composite_facts_runtime.sol:CompositeFacts ===
+@module CompositeFacts
+@phase lowered
+; runtime dispatch entry
+fn @entry() [entry] {
+  bb0:
+    v0 = callvalue
+    v1 = ne v0, 0
+    jumpi v1, bb9, bb1
+  bb1:                                            ; preds = bb0
+    v2 = calldataload 0
+    v3 = shr v2, 224
+    switch v3, default bb9, [0x4fd85fc => bb2, 0x11a1d3e8 => bb3, 0x2b7423ab => bb4, 0x5e284975 => bb5, 0x845b8db0 => bb6, 0x97d13a93 => bb7, 0xc4b071e9 => bb8]
+  bb8:                                            ; preds = bb1
+    tail_call @narrow
+  bb7:                                            ; preds = bb1
+    tail_call @pick
+  bb6:                                            ; preds = bb1
+    tail_call @doubled
+  bb5:                                            ; preds = bb1
+    tail_call @guarded
+  bb4:                                            ; preds = bb1
+    tail_call @average
+  bb3:                                            ; preds = bb1
+    tail_call @squared
+  bb2:                                            ; preds = bb1
+    tail_call @below
+  bb9 [cold]:                                     ; preds = bb0, bb1
+    revert 0, 0
+}
+
+; function doubled(uint256 x) external pure returns (uint256 r) [selector 0x845b8db0]
+fn @doubled() {
+  bb0:
+    v2 = calldatasize
+    v3 = lt v2, 36
+    jumpi v3, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v4 = calldataload 4
+    v0 = add v4, v4
+    mstore 0, v0 !metadata(memory=scratch)
+    returndata 0, 32
+  bb1 [cold]:                                     ; preds = bb0
+    revert 0, 0
+}
+
+; function squared(uint256 x) external pure returns (uint256 r) [selector 0x11a1d3e8]
+fn @squared() {
+  bb0:
+    v2 = calldatasize
+    v3 = lt v2, 36
+    jumpi v3, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v4 = calldataload 4
+    v0 = mul v4, v4
+    mstore 0, v0 !metadata(memory=scratch)
+    returndata 0, 32
+  bb1 [cold]:                                     ; preds = bb0
+    revert 0, 0
+}
+
+; function guarded(uint256 x) external pure returns (uint256 r) [selector 0x5e284975]
+fn @guarded() {
+  bb0:
+    v4 = calldatasize
+    v5 = lt v4, 36
+    jumpi v5, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v6 = calldataload 4
+    v0 = lt v6, 256
+    v1 = zext i1 v0 to i256
+    v2 = mul v6, v1
+    mstore 0, v2 !metadata(memory=scratch)
+    returndata 0, 32
+  bb1 [cold]:                                     ; preds = bb0
+    revert 0, 0
+}
+
+; function pick(uint256 a, uint256 b, bool c) external pure returns (uint256 r) [selector 0x97d13a93]
+fn @pick() {
+  bb0:
+    v6 = calldatasize
+    v7 = lt v6, 100
+    v10 = calldataload 68
+    v11 = gt v10, 1
+    v16 = or v7, v11
+    jumpi v16, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v19 = calldataload 68
+    v17 = calldataload 4
+    v0 = and v17, 0xffffffffffffffffffffffffffffffffffffffff
+    v18 = calldataload 36
+    v1 = and v18, 0xffffffffffffffffffffffffffffffffffffffff
+    v2 = sub v0, v1
+    v3 = mul v2, v19
+    v4 = add v1, v3
+    mstore 0, v4
+    returndata 0, 32
+  bb1 [cold]:                                     ; preds = bb0
+    revert 0, 0
+}
+
+; function narrow(uint256 s, uint256 a, uint256 b) external pure returns (uint256 r) [selector 0xc4b071e9]
+fn @narrow() {
+  bb0:
+    v9 = calldatasize
+    v10 = lt v9, 100
+    jumpi v10, bb1, bb2
+  bb2:                                            ; preds = bb0
+    v13 = calldataload 68
+    v0 = shl v13, 16
+    v12 = calldataload 36
+    v1 = and v12, 7
+    v11 = calldataload 4
+    v2 = and v11, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00
+    v3 = or v2, v1
+    v4 = and v3, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00ff
+    v5 = or v4, v0
+    v6 = and v5, 255
+    v7 = add v6, 1
+    mstore 0, v7 !metadata(memory=scratch)
+    returndata 0, 32
+  bb1 [cold]:                                     ; preds = bb0
+    revert 0, 0
+}
+
+; function average(uint256 a, uint256 b) external pure returns (uint256) [selector 0x2b7423ab]
+fn @average() {
+  bb0:
+    v11 = calldatasize
+    v12 = lt v11, 68
+    jumpi v12, bb1, bb3
+  bb3:                                            ; preds = bb0
+    v13 = calldataload 4
+    v15 = not v13
+    v0 = ne v15, 0
+    jumpi v0, bb2, bb1
+  bb2:                                            ; preds = bb3
+    v17 = calldataload 36
+    v2 = and v13, v17
+    v3 = xor v13, v17
+    v4 = shr v3, 1
+    v7 = add v2, v4
+    v9 = add v7, 1
+    mstore 0, v9 !metadata(memory=scratch)
+    returndata 0, 32
+  bb1 [cold]:                                     ; preds = bb0, bb3
+    revert 0, 0
+}
+
+; function below(uint256 x, uint256 y) external pure returns (uint256) [selector 0x04fd85fc]
+fn @below() {
+  bb0:
+    v11 = calldatasize
+    v12 = lt v11, 68
+    jumpi v12, bb3, bb5
+  bb5:                                            ; preds = bb0
+    v13 = calldataload 4
+    v1 = lt v13, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffdf
+    jumpi v1, bb1, bb3
+  bb1:                                            ; preds = bb5
+    v15 = calldataload 36
+    v3 = ne v15, 0
+    jumpi v3, bb2, bb3
+  bb2:                                            ; preds = bb1
+    v6 = lt v15, 34
+    jumpi v6, bb4, bb3
+  bb4:                                            ; preds = bb2
+    mstore 0, 7 !metadata(memory=scratch)
+    returndata 0, 32
+  bb3 [cold]:                                     ; preds = bb0, bb1, bb2, bb5
+    revert 0, 0
+}

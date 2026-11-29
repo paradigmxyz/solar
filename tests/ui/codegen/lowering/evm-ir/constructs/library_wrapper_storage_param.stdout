@@ -63,26 +63,20 @@ bb1:                                              ; function settle(DataTypes.Re
   sstore
   swap 1
   sload
-  push 0
-  not
+  dup 1
   push 128
   shr
-  dup 2
-  and
-  dup 3
-  add
-  swap 2
-  dup 3
-  lt
   swap 1
   push 128
+  shl
+  push 128
   shr
   dup 3
   add
-  swap 2
-  dup 3
+  add
+  swap 1
+  dup 2
   lt
-  or
   push bb8
   jumpi
   push 0

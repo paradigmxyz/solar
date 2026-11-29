@@ -55,7 +55,7 @@
 use super::{
     Access, AddressSpace, AliasAnalysis, CallGraphInfo, CfgInfo, GasObservations, Location,
     LocationSize, MemoryAddress, MemoryBase, MemoryCallSummaries, MemoryLocation,
-    integers::unsigned_bounds_with_opcodes,
+    integers::unsigned_bounds,
 };
 use crate::mir::{
     AllocationFailure, AllocationInitialization, AllocationSemantics, BlockId, Callee, EffectKind,
@@ -753,5 +753,5 @@ fn written_between(
 
 /// Whether a fill of `size` bytes is small enough to leave: see [`EvmMemoryLayout::MAX_DEAD_FILL`].
 fn is_small(func: &Function, size: ValueId) -> bool {
-    unsigned_bounds_with_opcodes(func, size).1 <= U256::from(EvmMemoryLayout::MAX_DEAD_FILL)
+    unsigned_bounds(func, size).1 <= U256::from(EvmMemoryLayout::MAX_DEAD_FILL)
 }

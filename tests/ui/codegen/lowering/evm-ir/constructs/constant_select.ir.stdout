@@ -614,15 +614,15 @@ bb50 [continuation]:
   dup 1
   swap 2
   shl
-  dup 2
-  swap 4
+  swap 1
+  swap 2
+  swap 3
   swap 1
   dup 3
   swap 1
   sub
   mul
   add
-  and
   and
   push 0
   mstore

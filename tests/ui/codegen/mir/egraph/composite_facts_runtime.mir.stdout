@@ -1,0 +1,104 @@
+; === ROOT/tests/ui/codegen/mir/egraph/composite_facts_runtime.sol:CompositeFacts ===
+@module CompositeFacts
+; function doubled(uint256 x) external pure returns (uint256 r) [selector 0x845b8db0]
+fn @doubled(arg0: i256) -> i256 [selector=0x845b8db0, pure, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = add arg0, arg0
+    v1 = and v0, 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe
+    ret v1
+}
+
+; function squared(uint256 x) external pure returns (uint256 r) [selector 0x11a1d3e8]
+fn @squared(arg0: i256) -> i256 [selector=0x11a1d3e8, pure, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = mul arg0, arg0
+    v1 = and v0, 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd
+    ret v1
+}
+
+; function guarded(uint256 x) external pure returns (uint256 r) [selector 0x5e284975]
+fn @guarded(arg0: i256) -> i256 [selector=0x5e284975, pure, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = lt arg0, 256
+    v1 = zext i1 v0 to i256
+    v2 = mul v1, arg0
+    v3 = and v2, 255
+    ret v3
+}
+
+; function pick(uint256 a, uint256 b, bool c) external pure returns (uint256 r) [selector 0x97d13a93]
+fn @pick(arg0: i256, arg1: i256, arg2: i256) -> i256 [selector=0x97d13a93, pure, abi_params=[uint256, uint256, bool], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = and arg0, 0xffffffffffffffffffffffffffffffffffffffff
+    v1 = and arg1, 0xffffffffffffffffffffffffffffffffffffffff
+    v2 = sub v0, v1
+    v3 = mul v2, arg2
+    v4 = add v1, v3
+    v5 = and v4, 0xffffffffffffffffffffffffffffffffffffffff
+    ret v5
+}
+
+; function narrow(uint256 s, uint256 a, uint256 b) external pure returns (uint256 r) [selector 0xc4b071e9]
+fn @narrow(arg0: i256, arg1: i256, arg2: i256) -> i256 [selector=0xc4b071e9, pure, abi_params=[uint256, uint256, uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = shl arg2, 16
+    v1 = and arg1, 7
+    v2 = and arg0, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00
+    v3 = or v2, v1
+    v4 = and v3, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00ff
+    v5 = or v4, v0
+    v6 = and v5, 255
+    v7 = add v6, 1
+    v8 = and v7, 15
+    ret v8
+}
+
+; function average(uint256 a, uint256 b) external pure returns (uint256) [selector 0x2b7423ab]
+fn @average(arg0: i256, arg1: i256) -> i256 [selector=0x2b7423ab, pure, abi_params=[uint256, uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = lt arg0, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    v1 = eq v0, false
+    icall revert_if<empty>, v1
+    v2 = and arg0, arg1
+    v3 = xor arg0, arg1
+    v4 = shr v3, 1
+    v5 = checked_add uint256, v2, v4
+    v6 = checked_add uint256, v5, 1
+    ret v6
+}
+
+; function below(uint256 x, uint256 y) external pure returns (uint256) [selector 0x04fd85fc]
+fn @below(arg0: i256, arg1: i256) -> i256 [selector=0x04fd85fc, pure, abi_params=[uint256, uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = gt arg0, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffde
+    v1 = eq v0, false
+    jumpi v1, bb1, bb2
+  bb2:                                            ; preds = bb0
+    jump bb3
+  bb1:                                            ; preds = bb0
+    v2 = lt arg1, 1
+    v3 = eq v2, false
+    jump bb3
+  bb3:                                            ; preds = bb1, bb2
+    v4 = phi [bb1: v3], [bb2: false]
+    jumpi v4, bb4, bb5
+  bb5:                                            ; preds = bb3
+    jump bb6
+  bb4:                                            ; preds = bb3
+    v5 = gt arg1, 33
+    v6 = eq v5, false
+    jump bb6
+  bb6:                                            ; preds = bb4, bb5
+    v7 = phi [bb4: v6], [bb5: false]
+    v8 = eq v7, false
+    icall revert_if<empty>, v8
+    v9 = add arg0, arg1
+    v10 = lt arg0, v9
+    jumpi v10, bb7, bb8
+  bb8:                                            ; preds = bb6
+    jump bb9
+  bb9:                                            ; preds = bb8
+    ret 8
+  bb7:                                            ; preds = bb6
+    ret 7
+}

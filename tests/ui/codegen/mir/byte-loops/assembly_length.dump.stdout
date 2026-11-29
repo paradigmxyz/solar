@@ -326,9 +326,7 @@ fn @grownPast() {
     v38 = add v67, 64
     v40 = lt v83, v38
     v41 = and v39, v40
-    v45 = lt v65, v4
-    v48 = or v41, v45
-    jumpi v48, bb1, bb4
+    jumpi v41, bb1, bb4
   bb4:                                            ; preds = bb0
     v55 = mload v82
     v56 = lt v55, 64

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::mir::{
     BlockId, Callee,
-    analysis::{CfgInfo, direct_callees, is_floor_clamp, pointer_bases},
+    analysis::{CfgInfo, direct_callees, integers::int_facts, is_floor_clamp, pointer_bases},
 };
 use solar_data_structures::index::index_vec;
 
@@ -55,11 +55,7 @@ impl<'gcx> EvmCodegen<'gcx> {
             (!end.is_some_and(|end| end <= floor)).then_some(dest)
         };
         let symbolic_size = |dest: ValueId, size: ValueId| {
-            let longest = Self::value_u64_upper_bound(
-                func,
-                size,
-                &mut DenseBitSet::new_empty(func.num_values()),
-            );
+            let longest = u64::try_from(int_facts(func, size).hi).ok();
             protected(dest, func.value_u64(size), longest)
         };
         match func.inst(inst_id).kind {
@@ -88,40 +84,6 @@ impl<'gcx> EvmCodegen<'gcx> {
             InstKind::Store8(dest, _) => protected(dest, Some(1), Some(1)),
             _ => None,
         }
-    }
-
-    /// Returns a conservative upper bound for a small integer expression.
-    fn value_u64_upper_bound(
-        func: &Function,
-        value: ValueId,
-        visiting: &mut DenseBitSet<ValueId>,
-    ) -> Option<u64> {
-        if let Some(value) = func.value_u64(value) {
-            return Some(value);
-        }
-        if !visiting.insert(value) {
-            return None;
-        }
-        let bound = match func.value(value) {
-            Value::Inst(inst_id) => match func.inst(*inst_id).kind {
-                InstKind::Select(cond, if_true, if_false) => {
-                    let then_bound = Self::value_u64_upper_bound(func, if_true, visiting);
-                    let else_bound = Self::value_u64_upper_bound(func, if_false, visiting);
-                    // `select(lt(a, b), a, b)` is `min(a, b)`, so either bound holds.
-                    let is_min = matches!(func.value(cond), Value::Inst(inst)
-                        if func.inst(*inst).kind == InstKind::Lt(if_true, if_false));
-                    if is_min {
-                        then_bound.into_iter().chain(else_bound).min()
-                    } else {
-                        Some(then_bound?.max(else_bound?))
-                    }
-                }
-                _ => None,
-            },
-            Value::Arg(_) | Value::Immediate(_) | Value::Undef(_) | Value::Error(_) => None,
-        };
-        visiting.remove(value);
-        bound
     }
 
     /// Collects the writes that can overwrite the spill area: stores, zeroing, copies of any

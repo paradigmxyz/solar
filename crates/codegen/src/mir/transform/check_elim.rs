@@ -36,6 +36,13 @@
 //! `checked_binary` operations become plain ones the same way: a sum or product the operand
 //! ranges keep within the type, a difference whose operands are ordered, and a quotient or
 //! remainder by a divisor above zero.
+//! Ranges of bitwise operations, shifts, products, quotients and remainders come from the shared
+//! integer transformers of `analysis::integers`, applied to the flow-sensitive ranges of their
+//! operands, and the shared composite transformers refine every derived range: a mask or
+//! truncation reads only the low bits of a sum, and the average `(a & b) + ((a ^ b) >> 1)` stays
+//! between its operands, so neither its sum nor a following `+ 1` below the largest word wraps.
+//! Comparisons also decide `x < x + y`, true when `y` is nonzero and the sum cannot wrap, and two
+//! constant offsets from one base, `x + c < x + d`, which keep the order of `c` and `d`.
 //! Opcode result widths also bound environment values, including returndata lengths. The heap floor
 //! lies below `2^63`, so the bump of an allocation at the floor by a constant size cannot pass the
 //! allocation limit, and the overflow test of an allocation that lowering left dead goes with it.
@@ -208,14 +215,16 @@ use super::{
     egraph::{max_bits_with_args, use_counts},
 };
 use crate::{
-    backend::evm::{op, select::InstKindOpcode},
     mir::{
         ArithmeticKind, BlockId, Builtin, Callee, CheckedOp, EffectKind, Function, FunctionBuilder,
         FunctionId, Immediate, ImmutableEncoding, ImmutableId, InstId, InstKind, Instruction,
         MirType, Module, Terminator, TypeSize, Value, ValueId, ValueLayout,
         analysis::{
-            CfgInfo,
-            integers::{heap_floor_bounds, integer_bits, integer_mask, integer_max},
+            CfgInfo, fact_profile,
+            integers::{
+                IntFacts, average, composite_facts, derive_facts, integer_bits, integer_mask,
+                integer_max,
+            },
         },
         immutable::immutable_push_type_size,
         pass::{
@@ -542,6 +551,12 @@ struct Range {
     hi: U256,
 }
 
+impl From<IntFacts> for Range {
+    fn from(facts: IntFacts) -> Self {
+        Self::new(facts.lo, facts.hi)
+    }
+}
+
 impl Range {
     const FULL: Self = Self { lo: U256::ZERO, hi: U256::MAX };
 
@@ -828,6 +843,17 @@ impl ActiveRelations {
 fn offsets_of(func: &Function, value: ValueId) -> Option<(ValueId, U256)> {
     let &InstKind::Add(base, constant) = func.value_inst_kind(value)? else { return None };
     Some((base, func.value_u256(constant)?))
+}
+
+/// The base and total of nested constant offsets `((x + c1) + c2) + ...`, with at least one
+/// offset; the total saturates, and the caller bounds `x` plus it to rule out wrapping.
+fn offset_chain(func: &Function, value: ValueId) -> Option<(ValueId, U256)> {
+    let (mut base, mut total) = offsets_of(func, value)?;
+    for _ in 0..4 {
+        let Some((inner, offset)) = offsets_of(func, base) else { break };
+        (base, total) = (inner, total.saturating_add(offset));
+    }
+    Some((base, total))
 }
 
 fn ordered(a: ValueId, b: ValueId) -> (ValueId, ValueId) {
@@ -2401,6 +2427,23 @@ impl<'a> CheckEliminator<'a> {
     /// Computes a sound overapproximation of the values `value` can take at
     /// the current program point.
     fn range_of(&mut self, func: &Function, value: ValueId, depth: usize) -> Range {
+        if let Some(_outer) = fact_profile::outermost() {
+            let range = self.range_of(func, value, depth);
+            let facts = |value| self.profile_fact(value);
+            let out = Some((range.lo, range.hi));
+            let pred = fact_profile::Pred::Range;
+            fact_profile::log(
+                func,
+                &"check_elim::range_of",
+                &[value],
+                depth as u32,
+                pred,
+                None,
+                out,
+                &facts,
+            );
+            return range;
+        }
         if let Some(constant) = func.value_u256(value) {
             return Range::singleton(constant);
         }
@@ -2419,21 +2462,6 @@ impl<'a> CheckEliminator<'a> {
         let Some(depth) = depth.checked_sub(1) else { return range };
         let Some(kind) = func.value_inst_kind(value) else { return range };
         let derived = match *kind {
-            InstKind::Zext(source) => self.range_of(func, source, depth),
-            InstKind::Trunc(source, bits) if (1..=256).contains(&bits) => {
-                let source = self.range_of(func, source, depth);
-                let mask = integer_mask(bits);
-                if source.hi <= mask { source } else { Range::new(U256::ZERO, mask) }
-            }
-            InstKind::Sext(source, from_bits, _) if (1..=256).contains(&from_bits) => {
-                let source = self.range_of(func, source, depth);
-                // Sign extension preserves nonnegative values; other signs remain unknown.
-                if source.hi < (U256::ONE << (from_bits - 1)) { source } else { Range::FULL }
-            }
-            InstKind::HeapFloor => {
-                let (lo, hi) = heap_floor_bounds();
-                Range::new(lo, hi)
-            }
             InstKind::LoadImmutable(id) => self
                 .immutable_ranges
                 .and_then(|ranges| ranges.get(&id))
@@ -2470,25 +2498,6 @@ impl<'a> CheckEliminator<'a> {
                     Range::FULL
                 }
             }
-            InstKind::Mul(a, b) => {
-                let ra = self.range_of(func, a, depth);
-                let rb = self.range_of(func, b, depth);
-                match ra.hi.checked_mul(rb.hi).filter(|&hi| hi <= full.hi) {
-                    Some(hi) => Range::new(ra.lo.wrapping_mul(rb.lo), hi),
-                    None => Range::FULL,
-                }
-            }
-            InstKind::Div(a, b) => {
-                // EVM division by zero yields zero, so the result never
-                // exceeds the dividend.
-                let ra = self.range_of(func, a, depth);
-                let rb = self.range_of(func, b, depth);
-                if rb.lo > U256::ZERO {
-                    Range::new(ra.lo / rb.hi, ra.hi / rb.lo)
-                } else {
-                    Range::new(U256::ZERO, ra.hi)
-                }
-            }
             // A checked sum or difference fails rather than wrap, so it is exact
             // wherever it exists.
             InstKind::CheckedBinary {
@@ -2520,61 +2529,6 @@ impl<'a> CheckEliminator<'a> {
                     _ => Range::FULL,
                 }
             }
-            InstKind::Mod(a, b) => {
-                // EVM modulo by zero yields zero; otherwise the result is
-                // less than the divisor and never exceeds the dividend.
-                let ra = self.range_of(func, a, depth);
-                let rb = self.range_of(func, b, depth);
-                let bound = if rb.hi > U256::ZERO { rb.hi - U256::ONE } else { U256::ZERO };
-                Range::new(U256::ZERO, bound.min(ra.hi))
-            }
-            InstKind::And(a, b) => {
-                let ra = self.range_of(func, a, depth);
-                let rb = self.range_of(func, b, depth);
-                Range::new(U256::ZERO, ra.hi.min(rb.hi))
-            }
-            // Neither sets a bit above both operands' highest bits; `or` also
-            // keeps every bit of each, so it is at least either operand.
-            InstKind::Or(a, b) | InstKind::Xor(a, b) => {
-                let ra = self.range_of(func, a, depth);
-                let rb = self.range_of(func, b, depth);
-                let bits = ra.hi.max(rb.hi).bit_len();
-                let hi = if bits == 256 { U256::MAX } else { (U256::ONE << bits) - U256::ONE };
-                let lo =
-                    if matches!(kind, InstKind::Or(..)) { ra.lo.max(rb.lo) } else { U256::ZERO };
-                Range::new(lo, hi)
-            }
-            // EVM shifts take the count first. A constant right shift maps both
-            // bounds; a constant left shift keeps them when the top cannot spill.
-            InstKind::Shr(shift, value) => {
-                let rv = self.range_of(func, value, depth);
-                match shift_amount(self, func, shift, depth) {
-                    Some(bits) => Range::new(rv.lo >> bits, rv.hi >> bits),
-                    None => Range::new(U256::ZERO, rv.hi),
-                }
-            }
-            InstKind::Shl(shift, value) => {
-                let rv = self.range_of(func, value, depth);
-                match shift_amount(self, func, shift, depth) {
-                    Some(shift) if shift < bits as usize && rv.hi <= (full.hi >> shift) => {
-                        Range::new(rv.lo << shift, rv.hi << shift)
-                    }
-                    _ => Range::FULL,
-                }
-            }
-            // `byte` extracts one byte and yields zero past the word.
-            InstKind::Byte(..) => Range::new(U256::ZERO, U256::from(255)),
-            // The count of leading zeros falls as the operand grows, and is the whole width
-            // for zero.
-            InstKind::Clz(a) if integer_bits(func, a) == bits => {
-                let ra = self.range_of(func, a, depth);
-                let zeros = |value: U256| U256::from(bits as usize - value.bit_len());
-                Range::new(zeros(ra.hi), zeros(ra.lo))
-            }
-            InstKind::Not(a) => {
-                let ra = self.range_of(func, a, depth);
-                Range::new(ra.hi ^ full.hi, ra.lo ^ full.hi)
-            }
             InstKind::Lt(..)
             | InstKind::Gt(..)
             | InstKind::SLt(..)
@@ -2594,9 +2548,14 @@ impl<'a> CheckEliminator<'a> {
                         .union(self.range_of(func, else_value, depth)),
                 }
             }
-            _ => kind.evm_opcode().and_then(op::definition).map_or(Range::FULL, |def| {
-                Range::new(U256::ZERO, integer_mask(u32::from(def.result_bits)))
-            }),
+            // Phi inputs are not walked: without a visit budget, nested phis would multiply the
+            // work at each depth, and the recorded facts already bound loop counters.
+            InstKind::Phi(_) => Range::FULL,
+            // The shared transformers, applied to the flow-sensitive ranges of the operands.
+            _ => {
+                let mut operand = |value, depth: u32| self.facts_of(func, value, depth as usize);
+                derive_facts(func, kind, bits, depth as u32, &mut operand).into()
+            }
         };
         // Both bounds are sound, so their intersection is too. An empty
         // intersection means this point is dynamically unreachable; keep the
@@ -2604,11 +2563,49 @@ impl<'a> CheckEliminator<'a> {
         if let Some(intersection) = range.intersect(derived) {
             range = intersection;
         }
+        let mut operand = |value, depth: u32| self.facts_of(func, value, depth as usize);
+        if let Some(composite) = composite_facts(func, kind, bits, depth as u32, &mut operand)
+            && let Some(intersection) = range.intersect(composite.into())
+        {
+            range = intersection;
+        }
         range
+    }
+
+    /// The range of `value` as shared integer facts.
+    fn facts_of(&mut self, func: &Function, value: ValueId, depth: usize) -> IntFacts {
+        let range = self.range_of(func, value, depth);
+        IntFacts::range(integer_bits(func, value).min(256), range.lo, range.hi)
+    }
+
+    /// The flow-sensitive range recorded for `value`, for the fact profile.
+    fn profile_fact(&self, value: ValueId) -> Option<(U256, U256)> {
+        let range = match (self.ranges.get(&value), self.trip_bounds.get(&value)) {
+            (Some(a), Some(b)) => a.intersect(*b).unwrap_or(*a),
+            (Some(a), None) | (None, Some(a)) => *a,
+            (None, None) => return None,
+        };
+        Some((range.lo, range.hi))
     }
 
     /// Evaluates the truthiness (`!= 0`) of `value`, if provable.
     fn eval_truth(&mut self, func: &Function, value: ValueId, depth: usize) -> Option<bool> {
+        if let Some(_outer) = fact_profile::outermost() {
+            let answer = self.eval_truth(func, value, depth);
+            let facts = |value| self.profile_fact(value);
+            let pred = fact_profile::Pred::Truth;
+            fact_profile::log(
+                func,
+                &"check_elim::eval_truth",
+                &[value],
+                depth as u32,
+                pred,
+                answer,
+                None,
+                &facts,
+            );
+            return answer;
+        }
         if let Some(constant) = func.value_u256(value) {
             return Some(!constant.is_zero());
         }
@@ -2687,6 +2684,22 @@ impl<'a> CheckEliminator<'a> {
 
     /// Evaluates `a < b` (unsigned), if provable.
     fn eval_lt(&mut self, func: &Function, a: ValueId, b: ValueId, depth: usize) -> Option<bool> {
+        if let Some(_outer) = fact_profile::outermost() {
+            let answer = self.eval_lt(func, a, b, depth);
+            let facts = |value| self.profile_fact(value);
+            let pred = fact_profile::Pred::Lt;
+            fact_profile::log(
+                func,
+                &"check_elim::eval_lt",
+                &[a, b],
+                depth as u32,
+                pred,
+                answer,
+                None,
+                &facts,
+            );
+            return answer;
+        }
         if a == b {
             return Some(false);
         }
@@ -2698,6 +2711,10 @@ impl<'a> CheckEliminator<'a> {
         if let Some(&InstKind::Add(x, y)) = func.value_inst_kind(a)
             && (b == x || b == y)
         {
+            // `(p & q) + ((p ^ q) >> 1)` is the average of `p` and `q`, which never wraps.
+            if average(func, x, y).or_else(|| average(func, y, x)).is_some() {
+                return Some(false);
+            }
             let rx = self.range_of(func, x, depth);
             let ry = self.range_of(func, y, depth);
             if rx.hi.checked_add(ry.hi).is_some_and(|hi| hi <= integer_max(func, a)) {
@@ -2720,6 +2737,36 @@ impl<'a> CheckEliminator<'a> {
             if rx.lo.checked_add(U256::from(63)).is_none_or(|lo| lo > integer_max(func, a)) {
                 return Some(true);
             }
+        }
+
+        // A sum compares with its own summand: `x < x + y` holds exactly when `y` is nonzero and
+        // the sum does not wrap.
+        if let Some(&InstKind::Add(p, q)) = func.value_inst_kind(b)
+            && (a == p || a == q)
+        {
+            let y = if a == p { q } else { p };
+            let (rx, ry) = (self.range_of(func, a, depth), self.range_of(func, y, depth));
+            if rx.hi.checked_add(ry.hi).is_some_and(|hi| hi <= integer_max(func, b)) {
+                if !ry.lo.is_zero() {
+                    return Some(true);
+                }
+                if ry.hi.is_zero() {
+                    return Some(false);
+                }
+            }
+        }
+
+        // Two constant offsets from one base keep the order of the offsets when neither sum
+        // wraps: `x + 0x20 < (x + 0x60) + 0x24`.
+        if let (Some((x, c)), Some((y, d))) = (offset_chain(func, a), offset_chain(func, b))
+            && x == y
+            && self
+                .range_of(func, x, depth)
+                .hi
+                .checked_add(c.max(d))
+                .is_some_and(|hi| hi <= integer_max(func, a).min(integer_max(func, b)))
+        {
+            return Some(c < d);
         }
 
         // Underflow check variant `lt x, (sub x, y)`: equivalent to
@@ -3471,17 +3518,6 @@ fn dominating_edge_fact(func: &Function, block: BlockId) -> Option<(ValueId, boo
     } else {
         None
     }
-}
-
-/// The constant shift count of a shift operand below the word width, if known.
-fn shift_amount(
-    eliminator: &mut CheckEliminator<'_>,
-    func: &Function,
-    shift: ValueId,
-    depth: usize,
-) -> Option<usize> {
-    let range = eliminator.range_of(func, shift, depth);
-    (range.is_singleton() && range.lo < U256::from(256)).then(|| range.lo.to::<usize>())
 }
 
 /// Recognizes `x + x` and `x + x + 1`, the shapes a checked multiplication by

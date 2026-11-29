@@ -2831,7 +2831,7 @@ impl AliasAnalysis {
     fn bounded_offset(func: &Function, offset: ValueId, user: InstId) -> bool {
         const BUDGET: usize = 1024;
         let below_half = |bounds: (U256, U256)| bounds.1 <= U256::MAX >> 1;
-        if below_half(super::integers::unsigned_bounds_with_opcodes(func, offset)) {
+        if below_half(super::integers::unsigned_bounds(func, offset)) {
             return true;
         }
         let mut sizes = SmallVec::<[ValueId; 8]>::new();
@@ -2850,9 +2850,7 @@ impl AliasAnalysis {
                 }
                 let known =
                     |value| sizes.contains(&value).then_some((U256::ZERO, U256::from(u64::MAX)));
-                return below_half(super::integers::unsigned_bounds_with_opcodes_and(
-                    func, offset, known,
-                ));
+                return below_half(super::integers::unsigned_bounds_with(func, offset, &known));
             }
             budget -= searched.len();
             if budget == 0 {

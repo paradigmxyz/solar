@@ -76,7 +76,10 @@ use crate::{
     mir::{
         BlockId, Callee, EffectKind, Function, FunctionId, Immediate, InstKind, MirType, Module,
         Terminator, Value, ValueId,
-        analysis::{CfgInfo, aborts},
+        analysis::{
+            CfgInfo, aborts,
+            integers::{FACTS_BUDGET, FACTS_DEPTH, IntFacts, int_facts_with, integer_bits},
+        },
         pass::{MirPass, run_function_pass},
         utils::{append_value_inst, rebuild_predecessors, replace_terminator},
     },
@@ -541,57 +544,34 @@ fn fused_wrap(
         Some(&wrap) => wrap,
         None => {
             let &InstKind::Lt(sum, base) = func.value_inst_kind(first)? else { return None };
-            Wrap { sum, base, bound: upper_bound(func, addend(func, sum, base)?, 8)? }
+            Wrap { sum, base, bound: upper_bound(func, addend(func, sum, base)?) }
         }
     };
     let &InstKind::Lt(next, sum) = func.value_inst_kind(second)? else { return None };
     if sum != wrap.sum {
         return None;
     }
-    let bound = wrap.bound.checked_add(upper_bound(func, addend(func, next, sum)?, 8)?)?;
+    let bound = wrap.bound.checked_add(upper_bound(func, addend(func, next, sum)?))?;
     Some(Wrap { sum: next, base: wrap.base, bound })
 }
 
-/// The largest value a word can take: literals, sums of bounded words, comparisons, masks,
-/// right shifts, and loop counters that start at a literal and add a literal step, which the
-/// target's trip-count limit bounds.
-fn upper_bound(func: &Function, value: ValueId, depth: usize) -> Option<U256> {
-    if let Some(constant) = func.value_u256(value) {
-        return Some(constant);
-    }
-    let depth = depth.checked_sub(1)?;
-    match *func.value_inst_kind(value)? {
-        InstKind::Add(a, b) => {
-            upper_bound(func, a, depth)?.checked_add(upper_bound(func, b, depth)?)
-        }
-        InstKind::Lt(..)
-        | InstKind::Gt(..)
-        | InstKind::SLt(..)
-        | InstKind::SGt(..)
-        | InstKind::Eq(..)
-        | InstKind::Ne(..) => Some(U256::ONE),
-        InstKind::Zext(source, ..) => upper_bound(func, source, depth),
-        InstKind::And(a, b) => match (upper_bound(func, a, depth), upper_bound(func, b, depth)) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (bound, None) | (None, bound) => bound,
-        },
-        InstKind::Shr(shift, source) => {
-            let shift = usize::try_from(func.value_u256(shift)?).ok()?;
-            Some(upper_bound(func, source, depth)?.checked_shr(shift).unwrap_or(U256::ZERO))
-        }
-        InstKind::Phi(ref incoming) => {
-            // counter = phi [entry: start], [latch: counter + c1 + ... + ck]
-            let &[(_, first), (_, second)] = incoming.as_slice() else { return None };
-            let (start, next) = match (func.value_u256(first), func.value_u256(second)) {
-                (Some(start), None) => (start, second),
-                (None, Some(start)) => (start, first),
-                _ => return None,
-            };
-            let step = counter_step(func, value, next)?;
-            start.checked_add(step.checked_shl(Target::MAX_TRIP_COUNT_BITS)?)
-        }
-        _ => None,
-    }
+/// The largest value a word can take, from the shared integer facts, with loop counters that
+/// start at a literal and add a literal step bounded by the target's trip-count limit.
+fn upper_bound(func: &Function, value: ValueId) -> U256 {
+    let counter = |value| {
+        // counter = phi [entry: start], [latch: counter + c1 + ... + ck]
+        let InstKind::Phi(incoming) = func.value_inst_kind(value)? else { return None };
+        let &[(_, first), (_, second)] = incoming.as_slice() else { return None };
+        let (start, next) = match (func.value_u256(first), func.value_u256(second)) {
+            (Some(start), None) => (start, second),
+            (None, Some(start)) => (start, first),
+            _ => return None,
+        };
+        let step = counter_step(func, value, next)?;
+        let hi = start.checked_add(step.checked_shl(Target::MAX_TRIP_COUNT_BITS)?)?;
+        Some(IntFacts::range(integer_bits(func, value).min(256), start, hi))
+    };
+    int_facts_with(func, value, FACTS_DEPTH, &mut { FACTS_BUDGET }, &counter).hi
 }
 
 /// The literal a loop's update adds to its counter phi per iteration, through a chain of
