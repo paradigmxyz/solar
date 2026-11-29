@@ -4,7 +4,7 @@
 
 # Split forms, proved first (before take's last write, which only writes consumed): the credit
 # deltas are take's buyerCreditIncrease / sellerCreditDecrease, and the fee formulas in those terms
-# (the mulDiv definitions are applied in Acct.spec's take steps).
+# (the mulDiv definitions are applied in Acct.spec's take steps; timeToMaturity == ACCT_TTM there).
 == statement Midnight.take /consumed\[offer.maker\]\[offer.group\] = uint128\(newConsumed\);/
 @custom:assert position[id][buyer].credit - acctSnapBVC == buyerCreditIncrease
 @custom:assert position[id][buyer].pendingFee == acctSnapBVP + (buyerCreditIncrease * (marketState[id].continuousFee * timeToMaturity)) / 1000000000000000000
@@ -14,7 +14,9 @@
 # continuousFeeNotOverchargedForBuyer, pendingFeeDecreasesProportionallyForSeller,
 # continuousFeeCreditIncreasesByAccruedFees, takeDoesNotAffectThirdParties.
 == statement Midnight.take /address buyerCallback = /
-@custom:assert position[id][buyer].pendingFee == acctSnapBVP + ((position[id][buyer].credit - acctSnapBVC) * marketState[id].continuousFee * ACCT_TTM(offer.market)) / 1000000000000000000
+# (continuousFeeNotOverchargedForBuyer is the split form above: Certora's creditDelta * fee * ttm
+# with creditDelta = buyerCreditIncrease and ttm = timeToMaturity = ACCT_TTM, each proved; stated
+# with creditDelta substituted, z3 does not match the products, which it flattens.)
 @custom:assert acctSnapSVC == 0 ? position[id][seller].pendingFee == acctSnapSVP : acctSnapSVP == position[id][seller].pendingFee + (acctSnapSVP * (acctSnapSVC - position[id][seller].credit) + acctSnapSVC - 1) / acctSnapSVC
 @custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF + acctSnapSVF
 @custom:assert forall address u :: u != buyer && u != seller ==> position[id][u].credit == aCredit[id][u] && position[id][u].pendingFee == aPending[id][u] && position[id][u].lastLossFactor == aLastLf[id][u] && position[id][u].lastAccrual == aLastAcc[id][u]
