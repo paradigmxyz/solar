@@ -1073,6 +1073,11 @@ fn opaque_unbounded() {
 }
 
 #[test]
+fn infer_cap() {
+    check("tests/cases/infer_cap.sol")
+}
+
+#[test]
 fn spec_import() {
     check("tests/cases/spec_import.sol")
 }
