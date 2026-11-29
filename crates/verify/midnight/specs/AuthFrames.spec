@@ -176,8 +176,11 @@
 # ---------------------------------------------------------------- mulDiv lemmas
 # The credit, pending-fee and loss-factor invariants (Midnight.spec) rest on mulDiv lemmas proved
 # in harness/MulDivLemmas.sol, in scope only where a statement names them (a contract-wide
-# broadcast slows every query). They resolve when the program includes MulDivLemmas.sol: verify
-# these functions through harness/AuthHarness.sol.
+# broadcast slows every query). Midnight spec-imports MulDivLemmas.sol, so they resolve in every
+# run that loads src/Midnight.sol; harness/MulDivLemmas.sol is verified on its own (targets.txt).
+
+== contract Midnight
+@custom:spec-import ../harness/MulDivLemmas.sol
 
 == statement Midnight._updatePosition /Position storage _position = position\[id\]\[user\];/
 @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound MulDivLemmas.axiomMathMulDivDownZeroA
