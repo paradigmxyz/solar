@@ -36,6 +36,9 @@
 @define ACCT_NETF(c, p, llf, lf) (ACCT_PSC(c, llf, lf) - ACCT_PSPF(c, p, ACCT_PSC(c, llf, lf)))
 == statement Midnight.liquidate /address payer = callback/
 # Stated over AcctLemmas.netF (an opaque unbounded spec function whose body is ACCT_NETF), so the
-# proved pointwise lemma AcctLemmas.netFMono triggers on the two applications for every user.
+# proved pointwise lemma AcctLemmas.netFMono triggers on the two applications for every user, and
+# over the mirrors, which equal every position's view inputs here (asserted just above): net credit
+# at the new loss factor <= net credit at the old one. The lemma's preconditions first.
+@custom:assert forall address u :: aLastLf[id][u] <= aLf[id] && aPending[id][u] <= aCredit[id][u]
 @custom:broadcast-use AcctLemmas.netFMono
-@custom:assert forall address u :: AcctLemmas.netF(position[id][u].credit, position[id][u].pendingFee, position[id][u].lastLossFactor, marketState[id].lossFactor) <= AcctLemmas.netF(aCredit[id][u], aPending[id][u], aLastLf[id][u], aLf[id])
+@custom:assert forall address u :: AcctLemmas.netF(aCredit[id][u], aPending[id][u], aLastLf[id][u], marketState[id].lossFactor) <= AcctLemmas.netF(aCredit[id][u], aPending[id][u], aLastLf[id][u], aLf[id])
