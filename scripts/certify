@@ -824,7 +824,7 @@ PYEOF
         # Every module spec_connect.py's probe and output import, built before its probe runs (a
         # clean build directory has none of them).
         sc_build=("$sc_core" "$name.gen.$contract.Spec" Verify.VC.Model Verify.Spec.Tree Verify.Spec.TreeMap
-            Verify.Spec.TreeMapNested Verify.Spec.TreeIn Verify.Spec.TreeSucceeds Verify.VC.KernelIdx
+            Verify.Spec.TreeMapNested Verify.Spec.TreeIn Verify.Spec.TreeSucceeds Verify.Spec.TreeSucceedsTry Verify.VC.KernelIdx
             SolidCore.Refinement.KernelRfl)
         for ((k = 0; k < ${#sc_more[@]}; k++)); do
             if [[ "${sc_more[k]}" == "--import" ]]; then sc_build+=("${sc_more[k+1]}"); fi
