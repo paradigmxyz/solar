@@ -117,6 +117,15 @@ library LiqSpec {
         }
     }
 
+    /// A bitmap that clearing bit k empties had only bit k (or nothing).
+    /// @custom:ensures (k < 128 && cleared == UtilsLib.clearBit(b, k) && cleared == 0 && b != 0) ==> b == (1 << k)
+    function onlyBitIf(uint128 b, uint128 cleared, uint256 k) internal pure {
+        if (k < 128 && cleared == UtilsLib.clearBit(b, k) && cleared == 0 && b != 0) {
+            /// @custom:assert b == (1 << k)
+            return;
+        }
+    }
+
     /// bitOfZero as a broadcast lemma (for the constructor's check of an invariant over bitOf).
     /// @custom:broadcast
     /// @custom:ensures !bitOf(0, k)
@@ -182,6 +191,38 @@ library LiqSpec {
             /// @custom:reveal sum(ps, c, e, j + 1, up)
             /// @custom:use clearBitKeeps(b, e, k, j)
             /// @custom:assert t(ps, c, e, j, up) == (j == k ? 0 : t(ps, c, b, j, up))
+            j = j + 1;
+        }
+    }
+
+    /// Every bit below 128 of the full uint128 bitmap is set.
+    /// @custom:ensures k < 128 ==> bitOf(type(uint128).max, k)
+    function bitOfFull(uint256 k) internal pure {
+        /// @custom:reveal bitOf(type(uint128).max, k)
+        return;
+    }
+
+    /// With a collateral bit set exactly where the collateral is nonzero (CollateralBitmap's
+    /// nonZeroCollateralsAreActivated), the maxDebt sum over the bitmap equals the sum over every
+    /// collateral below n (a zero collateral's term is 0).
+    /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownZeroA
+    /// @custom:requires n <= 128
+    /// @custom:requires forall uint256 j :: j < 128 ==> (c[j] != 0 <==> bitOf(b, j))
+    /// @custom:ensures sum(ps, c, b, n, false) == sum(ps, c, type(uint128).max, n, false)
+    function bitmapSumIsFullSum(CollateralParams[] memory ps, uint128[128] memory c, uint256 b, uint256 n) internal pure {
+        /// @custom:reveal sum(ps, c, b, 0, false)
+        /// @custom:reveal sum(ps, c, type(uint128).max, 0, false)
+        uint256 j = 0;
+        /// @custom:invariant j <= n
+        /// @custom:invariant sum(ps, c, b, j, false) == sum(ps, c, type(uint128).max, j, false)
+        /// @custom:decreases n - j
+        while (j < n) {
+            /// @custom:reveal sum(ps, c, b, j + 1, false)
+            /// @custom:reveal sum(ps, c, type(uint128).max, j + 1, false)
+            /// @custom:use bitOfFull(j)
+            /// @custom:assert c[j] != 0 <==> bitOf(b, j)
+            /// @custom:assert c[j] == 0 ==> term(ps, c, j, false) == 0
+            /// @custom:assert t(ps, c, b, j, false) == t(ps, c, type(uint128).max, j, false)
             j = j + 1;
         }
     }

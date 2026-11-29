@@ -66,4 +66,59 @@ contract MidnightSum is Midnight {
         /// @custom:use LiqSpec.sumNonNeg(market.collateralParams, position[id][borrower].collateral, position[id][borrower].collateralBitmap, 128, true)
         return (healthy, bad);
     }
+
+    /// Certora's MidnightWrapper.isHealthyNoBitmap: maxDebt summed over every collateral parameter,
+    /// without the bitmap. With the prices fixed: healthy iff debt == 0 or debt <= the full sum, and
+    /// a call with debt that returns had at most 128 collateral parameters (it read collateral[len - 1]).
+    /// @custom:ensures LiqSpec.fixedPrices() ==> (result <==> (position[id][borrower].debt == 0 || LiqSpec.sum(market.collateralParams, position[id][borrower].collateral, type(uint128).max, market.collateralParams.length, false) >= position[id][borrower].debt))
+    /// @custom:ensures position[id][borrower].debt > 0 ==> market.collateralParams.length <= 128
+    function isHealthyNoBitmap(Market memory market, bytes32 id, address borrower) public view returns (bool) {
+        Position storage _position = position[id][borrower];
+        uint256 debt = _position.debt;
+        uint256 maxDebt = 0;
+        if (debt > 0) {
+            uint256 len = market.collateralParams.length;
+            /// @custom:reveal LiqSpec.sum(market.collateralParams, _position.collateral, type(uint128).max, len, false)
+            uint256 i = len;
+            /// @custom:invariant i <= len
+            /// @custom:invariant i < len ==> len <= 128
+            /// @custom:invariant LiqSpec.fixedPrices() ==> maxDebt + LiqSpec.sum(market.collateralParams, _position.collateral, type(uint128).max, i, false) == LiqSpec.sum(market.collateralParams, _position.collateral, type(uint128).max, len, false)
+            /// @custom:decreases i
+            while (i > 0) {
+                i--;
+                CollateralParams memory collateralParam = market.collateralParams[i];
+                uint256 price = IOracle(collateralParam.oracle).price();
+                /// @custom:assume LiqSpec.fixedPrices() ==> price == LiqSpec.priceOf(collateralParam.oracle)
+                uint256 prevMax = maxDebt;
+                maxDebt += _position.collateral[i]
+                    .mulDivDown(price, ORACLE_PRICE_SCALE)
+                    .mulDivDown(collateralParam.lltv, WAD);
+                /// @custom:reveal LiqSpec.sum(market.collateralParams, _position.collateral, type(uint128).max, i + 1, false)
+                /// @custom:use LiqSpec.bitOfFull(i)
+                /// @custom:assert LiqSpec.fixedPrices() ==> maxDebt == prevMax + LiqSpec.term(market.collateralParams, _position.collateral, i, false)
+                /// @custom:assert LiqSpec.fixedPrices() ==> LiqSpec.sum(market.collateralParams, _position.collateral, type(uint128).max, i + 1, false) == LiqSpec.sum(market.collateralParams, _position.collateral, type(uint128).max, i, false) + LiqSpec.term(market.collateralParams, _position.collateral, i, false)
+                prevMax;
+            }
+            /// @custom:reveal LiqSpec.sum(market.collateralParams, _position.collateral, type(uint128).max, 0, false)
+            len;
+        }
+        return maxDebt >= debt;
+    }
+
+    /// CollateralBitmap.isHealthyEquivalent, changed form: where both return, isHealthy and the
+    /// bitmap-free isHealthyNoBitmap agree, for any number of collaterals (Certora: at most 3,
+    /// loop_iter 3). Requires the prices fixed and a bit set exactly where the collateral is nonzero
+    /// at every index (nonZeroCollateralsAreActivated, proved for every position and index by
+    /// CollateralBitmapHarness; Certora requires its instances at 0, 1, 2). Certora's second claim,
+    /// that isHealthyNoBitmap does not revert when isHealthy does not, is not ported: it calls the
+    /// oracles of inactive collaterals, which may revert here (Certora's price summary never does).
+    /// @custom:requires LiqSpec.fixedPrices()
+    /// @custom:requires forall uint256 j :: j < 128 ==> (position[id][borrower].collateral[j] != 0 <==> LiqSpec.bitOf(position[id][borrower].collateralBitmap, j))
+    /// @custom:ensures h1 == h2
+    function isHealthyEquivalent(Market memory market, bytes32 id, address borrower) public view returns (bool h1, bool h2) {
+        h1 = isHealthy(market, id, borrower);
+        h2 = isHealthyNoBitmap(market, id, borrower);
+        /// @custom:use LiqSpec.bitmapSumIsFullSum(market.collateralParams, position[id][borrower].collateral, position[id][borrower].collateralBitmap, position[id][borrower].debt > 0 ? market.collateralParams.length : 0)
+        return (h1, h2);
+    }
 }

@@ -13,4 +13,4 @@
 @define NDC_VAL UtilsLib.mulDivUp(UtilsLib.mulDivUp(_position.collateral[collateralIndex], liquidatedCollatPrice, ORACLE_PRICE_SCALE), WAD, NDC_LIF)
 
 == statement Midnight.liquidate /while \(_collateralBitmap != 0\)/
-@custom:invariant _position.collateralBitmap == 2 ** collateralIndex ==> ((_collateralBitmap == _position.collateralBitmap && badDebt == originalDebt) || (_collateralBitmap == 0 && badDebt == (originalDebt > NDC_VAL ? originalDebt - NDC_VAL : 0)))
+@custom:invariant _position.collateralBitmap == (1 << collateralIndex) ==> ((_collateralBitmap == _position.collateralBitmap && badDebt == originalDebt) || (_collateralBitmap == 0 && badDebt == (originalDebt > NDC_VAL ? originalDebt - NDC_VAL : 0)))
