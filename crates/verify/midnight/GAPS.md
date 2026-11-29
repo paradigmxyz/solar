@@ -142,6 +142,15 @@ Open:
   Repro: `library LV { function g(address a, bytes32 id, uint256 x) internal view returns (uint256) { return IV(a).f(id, x) + 1; } }`,
   `contract C { function t(address a, bytes32 id, uint256 x) internal view { uint256 u = LV.g(a, id, x); uint256 v = IV(a).f(id, x); /// @custom:assert u == v + 1 } }` fails.
   Blocks TakeAmountsLibInvertibility (TakeAmountsLib reads midnight.settlementFee this way).
+- **old() across market creation.** touchMarket's IdLib.storeInCode runs create2 with non-constant
+  initcode (the SSTORE2 prefix plus abi.encode(market)), which the verifier treats as an outside call
+  that may change any state, so in liquidate the entry state (old) is not comparable with the state
+  after touchMarket: frame asserts against old() are unknown at 70 s. The liq specs compare with ghost
+  snapshots taken right after touchMarket instead. The initcode only returns its data; modelling a
+  create2 whose initcode is a known prefix followed by data as quiet would restore old().
+- **Quantified frames over storage time out.** `forall bytes32 i, address u :: position[i][u].credit ==
+  old(position[i][u].credit)` in liquidate: unknown at 70 s plus five 25 s splits each; the same
+  claim over ghosts nothing writes (arbitrary, hence universal) proves in seconds.
 
 ## auth (roles, authorization, market invariants; branch verify-midnight-auth)
 

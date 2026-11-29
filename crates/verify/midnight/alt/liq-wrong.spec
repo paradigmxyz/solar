@@ -1,4 +1,5 @@
 #include specs/Math.spec
+#include specs/LiquidationProfitability.spec
 #include specs/Liquidate.spec
 #targets harness/Liq.sol
 # Non-vacuity: deliberately wrong variants of the liq area's liquidate asserts; each must fail
