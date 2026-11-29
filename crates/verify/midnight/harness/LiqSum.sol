@@ -13,8 +13,9 @@ contract MidnightSum is Midnight {
     using UtilsLib for uint256;
     using UtilsLib for uint128;
 
-    /// Certora's MidnightWrapper.realizableBadDebt, verbatim: the bad-debt loop of liquidate.
-    /// It equals debt minus the up-rounded sum (floored at 0); its maxDebt sum is at most that sum.
+    /// Certora's MidnightWrapper.realizableBadDebt: the bad-debt loop of liquidate (its term is
+    /// computed into a local first). It equals debt minus the up-rounded sum, floored at 0, and the
+    /// maxDebt sum over the processed bits is at most the up-rounded one.
     function realizableBadDebtOf(Market memory market, bytes32 id, address borrower) public view returns (uint256) {
         Position storage _position = position[id][borrower];
         uint256 badDebt = _position.debt;
@@ -26,19 +27,31 @@ contract MidnightSum is Midnight {
             /// @custom:reveal LiqSpec.sumUp(market.collateralParams, _position.collateral, _collateralBitmap)
             /// @custom:reveal LiqSpec.sumDown(market.collateralParams, _position.collateral, _collateralBitmap)
             uint256 i = UtilsLib.msb(_collateralBitmap);
+            /// @custom:reveal LiqSpec.msbOf(_collateralBitmap)
             /// @custom:assert i == LiqSpec.msbOf(_collateralBitmap)
             CollateralParams memory _collateralParam = market.collateralParams[i];
             uint256 price = IOracle(_collateralParam.oracle).price();
             /// @custom:assume LiqSpec.fixedPrices() ==> price == LiqSpec.priceOf(_collateralParam.oracle)
             uint256 _collateral = _position.collateral[i];
-            badDebt = badDebt.zeroFloorSub(
-                _collateral.mulDivUp(price, ORACLE_PRICE_SCALE)
-                    .mulDivUp(WAD, maxLif(_collateralParam.lltv, _collateralParam.liquidationCursor))
-            );
+            uint256 term = _collateral.mulDivUp(price, ORACLE_PRICE_SCALE)
+                .mulDivUp(WAD, maxLif(_collateralParam.lltv, _collateralParam.liquidationCursor));
+            /// @custom:assert term == LiqSpec.contribUp(_collateral, price, _collateralParam.lltv, _collateralParam.liquidationCursor)
             /// @custom:use LiqSpec.termLeIf(_collateral, price, _collateralParam.lltv, _collateralParam.liquidationCursor)
+            badDebt = badDebt.zeroFloorSub(term);
             uint128 prev = _collateralBitmap;
             _collateralBitmap = _collateralBitmap.clearBit(i);
             /// @custom:assert _collateralBitmap == prev - (1 << i)
+            /// @custom:assert LiqSpec.sumUp(market.collateralParams, _position.collateral, prev) == LiqSpec.contribUp(_position.collateral[LiqSpec.msbOf(prev)], LiqSpec.priceOf(market.collateralParams[LiqSpec.msbOf(prev)].oracle), market.collateralParams[LiqSpec.msbOf(prev)].lltv, market.collateralParams[LiqSpec.msbOf(prev)].liquidationCursor) + LiqSpec.sumUp(market.collateralParams, _position.collateral, prev - (1 << LiqSpec.msbOf(prev)))
+            /// @custom:assert LiqSpec.sumDown(market.collateralParams, _position.collateral, prev) == LiqSpec.contribDown(_position.collateral[LiqSpec.msbOf(prev)], LiqSpec.priceOf(market.collateralParams[LiqSpec.msbOf(prev)].oracle), market.collateralParams[LiqSpec.msbOf(prev)].lltv) + LiqSpec.sumDown(market.collateralParams, _position.collateral, prev - (1 << LiqSpec.msbOf(prev)))
+            /// @custom:assert LiqSpec.sumUp(market.collateralParams, _position.collateral, prev) == LiqSpec.contribUp(_position.collateral[i], LiqSpec.priceOf(market.collateralParams[i].oracle), market.collateralParams[i].lltv, market.collateralParams[i].liquidationCursor) + LiqSpec.sumUp(market.collateralParams, _position.collateral, prev - (1 << i))
+            /// @custom:assert LiqSpec.sumDown(market.collateralParams, _position.collateral, prev) == LiqSpec.contribDown(_position.collateral[i], LiqSpec.priceOf(market.collateralParams[i].oracle), market.collateralParams[i].lltv) + LiqSpec.sumDown(market.collateralParams, _position.collateral, prev - (1 << i))
+            /// @custom:assert LiqSpec.sumUp(market.collateralParams, _position.collateral, prev - (1 << i)) == LiqSpec.sumUp(market.collateralParams, _position.collateral, _collateralBitmap) && LiqSpec.sumDown(market.collateralParams, _position.collateral, prev - (1 << i)) == LiqSpec.sumDown(market.collateralParams, _position.collateral, _collateralBitmap)
+            /// @custom:assert _position.collateral[i] == _collateral && market.collateralParams[i].oracle == _collateralParam.oracle && market.collateralParams[i].lltv == _collateralParam.lltv && market.collateralParams[i].liquidationCursor == _collateralParam.liquidationCursor
+            /// @custom:assert LiqSpec.sumUp(market.collateralParams, _position.collateral, prev) == LiqSpec.contribUp(_collateral, LiqSpec.priceOf(_collateralParam.oracle), _collateralParam.lltv, _collateralParam.liquidationCursor) + LiqSpec.sumUp(market.collateralParams, _position.collateral, _collateralBitmap)
+            /// @custom:assert LiqSpec.sumDown(market.collateralParams, _position.collateral, prev) == LiqSpec.contribDown(_collateral, LiqSpec.priceOf(_collateralParam.oracle), _collateralParam.lltv) + LiqSpec.sumDown(market.collateralParams, _position.collateral, _collateralBitmap)
+            /// @custom:assert LiqSpec.fixedPrices() ==> LiqSpec.sumUp(market.collateralParams, _position.collateral, prev) == term + LiqSpec.sumUp(market.collateralParams, _position.collateral, _collateralBitmap)
+            /// @custom:assert LiqSpec.fixedPrices() ==> LiqSpec.sumDown(market.collateralParams, _position.collateral, prev) == LiqSpec.contribDown(_collateral, price, _collateralParam.lltv) + LiqSpec.sumDown(market.collateralParams, _position.collateral, _collateralBitmap)
+            /// @custom:assert LiqSpec.fixedPrices() && (forall uint256 k :: k < market.collateralParams.length ==> market.collateralParams[k].lltv <= WAD && market.collateralParams[k].liquidationCursor < WAD) ==> LiqSpec.contribDown(_collateral, price, _collateralParam.lltv) <= term
         }
         /// @custom:reveal LiqSpec.sumUp(market.collateralParams, _position.collateral, 0)
         /// @custom:reveal LiqSpec.sumDown(market.collateralParams, _position.collateral, 0)
