@@ -37,7 +37,7 @@ Open: see the end of this section.
   token called exactly twice" cannot be stated. Asked: frame-local ghosts (not havocked by external calls,
   arbitrary at entry), or built-in per-frame counters `__calls[a]`, `__staticcalls[a]`,
   `__delegatecalls[a]` and a store-after-call flag, the hook equivalents.
-- **A library loop invariant cannot name the host contract's storage.** HashLib.isLeaf's loop needs
+- **A library loop invariant cannot name the host contract's storage** (worked around with an opaque predicate defined at the call; see the quantified-step item). HashLib.isLeaf's loop needs
   `!node(leafHash) ==> !node(currentHash)` over OfferTree's `tree` for membershipSoundness; when the
   library is inlined into OfferTree the spec still resolves names in the library ("unknown identifier
   tree"). Repro: harness/OfferTreeMembership.sol with alt/OfferTree.spec.
@@ -52,6 +52,25 @@ Open: see the end of this section.
   them at liquidate's entry (as Certora's summaries do).
 - **Advisory "no execution can return" check burns the full --timeout** with quantified invariants:
   OfferTree.isEmpty takes 61s at --timeout 60000 and 1.2s at --timeout 1000, same verdict.
+- **keccak256 of a string literal is not one term.** With bytes32 constant OK = keccak256("ok"), an interface
+  ensures result != OK does not refute require(cb() == OK) (counterexample); with OK = bytes32(uint256(7)) it
+  verifies. Midnight's CALLBACK_SUCCESS and LIQUIDATION_LOCK_SLOT are such constants: the Reverts callback rules
+  get counterexamples, and tExchange/tGet slots may not match. Repro: alt/Reverts.spec (repay, flashLoan).
+- **clearBit loop step.** Even at one knob index K, the isHealthy/liquidate loop invariant "bit K of the loop
+  copy implies bit K of the stored bitmap" is unknown at 60 s, with UtilsLib.clearBit inlined or opaque plus the
+  proved lemma CallsBitLemmas.clearBitKeeps (26 s) applied by @custom:use. Same root as the liq section's
+  clearBit item.
+- **old() cannot name a local** ("unknown identifier id" for old(position[id][u].credit)), and a spec cannot
+  evaluate IdLib.toId ("unknown identifier SSTORE2_PREFIX"), so "every user's position" before take cannot be
+  stated; the Reverts gate rules snapshot the buyer's and seller's positions in ghosts instead.
+- **Ghost variables cannot have struct values** (mapping(... => Position)), so storage cannot be snapshotted
+  wholesale; Reentrancy asserts at each write statement instead.
+- **touchMarket's loop reaches ghosts**: ghosts set before touchMarket are unknown after it, though touchMarket
+  writes none of them; ReentrancyView's flags therefore start after touchMarket.
+- **Quantified induction steps over keccak terms**: forall a, b :: node(keccak256(abi.encode(a, b))) ==> ...
+  is "incomplete quantifiers" though each ground instance proves in 1.4 s (OfferTreeMembership.nodeStep vs
+  nodeClosed), and the instance HashLib.isLeaf's loop needs is not found by E-matching.
+
 ## math
 
 - Unchecked int256 negation `-x` is encoded as `(- (mod (+ (- x) 2^255) 2^256) 2^255)` even where
