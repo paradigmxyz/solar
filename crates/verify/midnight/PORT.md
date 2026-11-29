@@ -34,7 +34,7 @@ collateral functions (supplyCollateral and withdrawCollateral share the box with
 take and liquidate runs); verdicts other than supplyCollateral's load-bound unknown are unchanged.
 
 Auth specs alone on the same binary (AuthHarness, one function at a time): every function ✔,
-take 705 s, liquidate 378 s, withdraw 72 s, updatePosition 26 s (see the auth section).
+take 475 s, liquidate 476 s, withdraw 49 s, updatePosition 23 s on 8d740b04 (see the auth section).
 
 Before round 2 (binary 738344c5 plus check_invs): withdraw was unsupported in this run;
 AuthHarness.withdraw ran over 25 min with 16 obligations unknown, updatePosition over 30 min,
@@ -348,14 +348,16 @@ variable == mirror) synced only at annotated points that assert the rule's condi
 each function's own frame at any reentrancy depth, multicall kept (Certora deletes multicall and
 lets no callback reenter).
 
-Status (Nov 29, binary 7a2a3254): 88 of 89 rules ✔, MarketNotReadBeforeCreated not ported. Auth specs
+Status (Nov 29, binary 8d740b04): 88 of 89 rules ✔, MarketNotReadBeforeCreated not ported. Auth specs
 alone (header, Math.spec and the eight auth files; AuthHarness = Midnight plus the wrappers),
-`--jobs 1 --timeout 60000` on the shared box at load 5-10, every function of AuthHarness ✔, one at a
-time: take 705 s (562 obligations, `--timeout 120000`, merged tree at 2e9a686f; 1575 s before
-Math.spec's opaque tickToPrice), liquidate 378 s, withdrawCollateral 440 s, supplyCollateral 120 s,
-repay 88 s, withdraw 72 s, claimContinuousFee 72 s, isHealthy 58 s, flashLoan 41 s,
-authUpdateKeepsView 32 s, updatePosition 26 s, touchMarket 20 s, multicall 10 s, every setter, getter
-and the other wrappers 1-142 s. take needed stepping stones (AuthFrames.spec): timeToMaturity <=
+`--jobs 1 --timeout 60000` on the shared box at load 4-6, all 49 functions of AuthHarness ✔, one at a
+time (tree e76d52a5): take 475 s (567 obligations), liquidate 476 s, withdrawCollateral 354 s,
+supplyCollateral 248 s, flashLoan 63 s, isHealthy 51 s, authUpdateKeepsView 51 s, withdraw 49 s,
+authHealthyUncreated 47 s, repay 46 s, claimContinuousFee 37 s, touchMarket 31 s, updatePosition
+23 s, multicall 17 s, every setter, getter and the other wrappers 1-25 s. On 7a2a3254 the same set
+took: take 705 s (`--timeout 120000`; 1575 s before Math.spec's opaque tickToPrice), liquidate
+378 s, withdrawCollateral 440 s; at `--timeout 60000` on 8d740b04 take left the debt sum at the
+sync unknown until the step after the writes was added. take needed stepping stones (AuthFrames.spec): timeToMaturity <=
 100 y at settlementFee, zero units move no assets, per-party pendingFee <= credit / credit == 0 ==>
 pendingFee == 0 / credit == 0 || debt == 0 after both _updatePosition calls and again at the sync,
 the debt sum before the writes, and the buyer's fee lemma (Guarded form) after its writes, where
