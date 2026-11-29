@@ -15,7 +15,6 @@
 @custom:ghost bool ndLk
 @custom:ghost uint128 ndDebt2
 @custom:ghost uint128 ndBm2
-@custom:ghost bool ndInv2
 
 # setBit opaque with its exact contract (as alt/liq-bits.inc), so LiqSpec.setBitKeepsIf names the
 # stored bitmap (clearBit stays concrete: the liquidate loop invariant computes clearBit(2^k, k)).
@@ -55,15 +54,16 @@
 @custom:ghost ndLk = liquidationLocked(ndId, ndUser)
 @custom:ghost ndDebt2 = position[ndId][ndUser].debt
 @custom:ghost ndBm2 = position[ndId][ndUser].collateralBitmap
-@custom:ghost ndInv2 = ND_INV
 
 == statement Midnight.take /require\(liquidationLocked\(id, seller\) \|\| isHealthy/
 @custom:assert !ND_SELLER ==> liquidationLocked(ndId, ndUser) == ndLk
+@custom:assert position[ndId][ndUser].debt == ndDebt2 && position[ndId][ndUser].collateralBitmap == ndBm2
+@custom:assert !ND_SELLER ==> ND_INV
 
 == statement Midnight.take /return \(buyerAssets, sellerAssets\);/
 @custom:assert ND_SELLER ==> (liquidationLocked(id, seller) || position[id][seller].collateralBitmap != 0 || position[id][seller].debt == 0)
-@custom:assert ndInv2 && position[ndId][ndUser].debt == ndDebt2 && position[ndId][ndUser].collateralBitmap == ndBm2
 @custom:assert !ND_SELLER ==> liquidationLocked(ndId, ndUser) == ndLk
+@custom:assert position[ndId][ndUser].debt == ndDebt2 && position[ndId][ndUser].collateralBitmap == ndBm2
 @custom:assert ND_INV
 
 # supplyCollateral: setting a bit leaves the bitmap nonzero; otherwise the bitmap and debt are as found.

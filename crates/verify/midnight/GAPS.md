@@ -245,6 +245,12 @@ settle, each costing the timeout plus up to two split timeouts.
      src/Midnight.sol but the sum lives in a harness library, so src/Midnight.sol alone stops
      resolving; spec-only libraries visible to every file would fix this. Closed by 611e4dbb
      (`@custom:spec-import`).
+  Round 4: closed for every rule. With LiqSpec.sum and the seizing lemmas of harness/LiqSeize.sol
+  (each proved in isolation in 0.1-2 s, alt/liq-seize.spec), Healthiness, MaxRepaidHealthy,
+  RealizableBadDebt(Liquidate) and PostDropRealizableBadDebt prove on liquidate in 23-54 s and on the
+  other entry points in 1-70 s. What made liquidate tractable: the mulDiv chains moved out of
+  liquidate into lemmas whose requires are exactly the fits liquidate's own calls establish, so
+  liquidate's queries only instantiate them.
 - Pure-call linking: a code call `TickLib.tickToPrice(mid)` returns a term unrelated to the spec
   application `TickLib.tickToPrice(mid)` (an uninterpreted function). PriceToTick needs it: the
   binary search's invariant (`high == 6744 || tickToPrice(high) >= price`,
@@ -317,11 +323,23 @@ settle, each costing the timeout plus up to two split timeouts.
   check (a tautology), failed with "solver returned internal solver error: (error "line 1611 column 7:
   push canceled")"; alone, the function verifies in 6 s. The error looks like a cancelled push in an
   incremental session; it should count as unknown and be retried, not be reported as a failed spec.
-- **NoDebt in take: an assert right after the last callback is unknown** (round 3). In take,
+- **NoDebt in take: an assert right after the last callback is unknown** (round 3; closed in round 4: asserting the invariant before the seller callback and at the end of its block, instead of right after the if, proves; take ✔ in 3 min). Round 3's note: In take,
   `ND_INV` asserted right after the seller callback (where the call's havoc has just re-assumed the
   contract invariant) comes back unknown at 120 s (alt/liq-nodebt.spec; harness/Liq.sol
   MidnightNoDebt.take, 6 min). Every other step of take proves, and which check stays open changes
   from run to run.
+
+- **A failed assert is still assumed after it** (liq, round 4; by design, "proved, then assumed").
+  In a file of several wrong variants, a later one is proved from an earlier failed one (a half-cap
+  variant of liquidateAtCapRestoresHealth proved after "every liquidation restores health" failed).
+  Each wrong variant of this area runs alone (alt/*-wrong*.spec), and reachability probes likewise.
+- **old() of a lock read after take's callbacks** (liq, round 4). In take,
+  `fixedPrices() && seller && !old(liquidationLocked(stId, stUser)) ==> !liquidationLocked(stId, stUser)
+  && (debt == 0 || debt <= S)` at the exit comes back failed without a reason, while
+  `seller ==> wasLocked == old(liquidationLocked(stId, stUser))` at the first callback and the same claim
+  with `!wasLocked` at the exit prove (alt/liq-stay.spec). A 30-line contract with the same shape
+  (keccak-slot tload/tstore in a library, one external call, the old() claim at the exit) verifies,
+  so this is not reduced to a minimal repro; it reads as a solver-budget case of take's queries.
 
 ## auth (roles, authorization, market invariants; branch verify-midnight-auth)
 
