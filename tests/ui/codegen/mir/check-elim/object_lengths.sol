@@ -8,6 +8,8 @@
 //@ run-call-fail: LengthAssembly::total [1, 2], 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff => 0x4e487b710000000000000000000000000000000000000000000000000000000000000011
 //@ run-call: RepointAssembly::total [1, 2], [3] => 4
 //@ run-call-fail: RewindAssembly::total => 0x4e487b710000000000000000000000000000000000000000000000000000000000000011
+//@ run-call-fail: RetypeAssembly::total 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff => 0x4e487b710000000000000000000000000000000000000000000000000000000000000011
+//@ run-call: RetypeAssembly::total 4 => 5
 
 // A dynamic memory object's length is that of an allocation, below `2^64`, so sums of a few
 // lengths cannot overflow while only the compiler writes length words.
@@ -71,5 +73,24 @@ contract RewindAssembly {
         uint256[] memory b = new uint256[](1);
         b[0] = type(uint256).max;
         return a.length + 1;
+    }
+}
+
+// Assembly that copies an internal function into a pointer of another signature lets a caller
+// pass a fixed array where the callee reads a dynamic array's length, so the checks stay.
+contract RetypeAssembly {
+    function next(uint256[] memory a) internal pure returns (uint256) {
+        return a.length + 1;
+    }
+
+    // CHECK-LABEL: fn @total
+    // CHECK: mstore 32, 17
+    function total(uint256 word) external pure returns (uint256) {
+        function(uint256[] memory) internal pure returns (uint256) dynamicNext = next;
+        function(uint256[1] memory) internal pure returns (uint256) fixedNext;
+        assembly ("memory-safe") {
+            fixedNext := dynamicNext
+        }
+        return fixedNext([word]);
     }
 }

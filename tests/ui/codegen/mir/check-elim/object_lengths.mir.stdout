@@ -70,3 +70,35 @@ fn @total() -> i256 [selector=0x2ddbd13a, pure, abi_params=[], abi_returns=[word
     v9 = checked_add uint256, v8, 1
     ret v9
 }
+
+; === ROOT/tests/ui/codegen/mir/check-elim/object_lengths.sol:RetypeAssembly ===
+@module RetypeAssembly
+; function next(uint256[] memory a) internal pure returns (uint256)
+fn @next(arg0: ptr<memory>) -> i256 [pure] {
+  bb0:
+    v0 = mload arg0
+    v1 = checked_add uint256, v0, 1
+    ret v1
+}
+
+; function total(uint256 word) external pure returns (uint256) [selector 0xb119ebfe]
+fn @total(arg0: i256) -> i256 [selector=0xb119ebfe, pure, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = alloc 32
+    mstore v0, arg0
+    v1 = icall @internal_dispatcher_asm_p_memoryfixedarray_r_uint256, 1, v0
+    ret v1
+}
+
+fn @internal_dispatcher_asm_p_memoryfixedarray_r_uint256(arg0: i256, arg1: ptr<memory>) -> i256 [function_pointer_dispatcher] {
+  bb0:
+    v0 = eq arg0, 1
+    jumpi v0, bb1, bb2
+  bb2:                                            ; preds = bb0
+    icall panic_if<0x51>, true
+    invalid
+  bb1:                                            ; preds = bb0
+    v1 = ptrtoint ptr<memory> arg1 to i256
+    v2 = icall @next, arg1
+    ret v2
+}
