@@ -26,8 +26,8 @@ fn @entry() [entry] {
 ; function sizes(bytes memory data) external pure returns (uint256) [selector 0xebf5a899]
 fn @sizes() {
   bb0:
-    v10 = icall @decode_calldata_type
-    v0 = mload v10
+    v8 = icall @decode_calldata_type
+    v0 = mload v8
     v1 = ne v0, 32
     jumpi v1, bb1, bb2
   bb2:                                            ; preds = bb0
