@@ -6,7 +6,7 @@
 //! queried value. The slice keeps SSA sharing, stops at the analysis's depth and at operations
 //! without pure integer semantics, and records each leaf's facts as the analysis sees them: its
 //! type width, an opcode's declared result width, or a range the caller supplies. The offline
-//! synthesis in `scripts/evm-rules/facts.py` computes the best outputs for these slices.
+//! checks in `scripts/evm-rules/facts.py` compute the best answers for these slices.
 
 use crate::{
     backend::evm::{op, select::InstKindOpcode},

@@ -181,7 +181,7 @@ rewrites after memory lowering extend live ranges the stack scheduler spills
 and measure as a loss. The pass also merges phis, deletes zero-byte copies,
 rewrites branches on boolean zero tests, and runs again after memory
 lowering. Extend it with rules in `isle/mir/egraph/`, integer facts in
-`mir/analysis/integers.rs`, and stack-traffic terms in `Costs::node`. Opcode
+`mir/analysis/integers/`, and stack-traffic terms in `Costs::node`. Opcode
 prices belong in the gas schedule; the pass never prices or matches
 instructions itself.
 

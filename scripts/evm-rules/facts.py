@@ -5,7 +5,7 @@
 """Offline checks of the compiler's integer facts against the best facts Z3 finds.
 
 The compiler logs each integer-fact query when `SOLAR_FACT_PROFILE=<dir>` is set
-(`crates/codegen/src/mir/analysis/fact_profile.rs`): the consumer, the question
+(`crates/codegen/src/mir/analysis/integers/profile.rs`): the consumer, the question
 and its answer, and the SSA slice the analysis may explore, with the facts it
 has at the slice's leaves. This script follows "A Fistful of Abstract Values"
 (Kennedy et al., POPL 2027):

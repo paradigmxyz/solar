@@ -220,10 +220,10 @@ use crate::{
         FunctionId, Immediate, ImmutableEncoding, ImmutableId, InstId, InstKind, Instruction,
         MirType, Module, Terminator, TypeSize, Value, ValueId, ValueLayout,
         analysis::{
-            CfgInfo, fact_profile,
+            CfgInfo,
             integers::{
                 IntFacts, average, composite_facts, derive_facts, integer_bits, integer_mask,
-                integer_max,
+                integer_max, profile as fact_profile,
             },
         },
         immutable::immutable_push_type_size,

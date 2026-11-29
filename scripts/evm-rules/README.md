@@ -561,7 +561,7 @@ includes its module. See [the module layout](../../crates/codegen/isle/mir/READM
 
 ## Integer facts
 
-`facts.py` checks the compiler's integer facts (`crates/codegen/src/mir/analysis/integers.rs`)
+`facts.py` checks the compiler's integer facts (`crates/codegen/src/mir/analysis/integers/`)
 against the best facts Z3 finds, following
 [A Fistful of Abstract Values](https://users.cs.utah.edu/~blg/publications/xsynth/kpfrdg-popl-2027.pdf)
 (Kennedy et al., POPL 2027). Set `SOLAR_FACT_PROFILE=<dir>` to make the compiler log every

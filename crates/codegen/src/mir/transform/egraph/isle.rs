@@ -15,12 +15,10 @@ use crate::{
     mir::{
         ArgIdx, BlockId, Function, Immediate, InstKind, MirType, Op, ResultKind, Value as MirValue,
         ValueId,
-        analysis::{
-            fact_profile::{self, Pred},
-            integers::{
-                FACTS_BUDGET, FACTS_DEPTH, IntFacts, int_facts, int_facts_with, integer_bits,
-                integer_mask,
-            },
+        analysis::integers::{
+            FACTS_BUDGET, FACTS_DEPTH, IntFacts, int_facts, int_facts_with, integer_bits,
+            integer_mask,
+            profile::{self as fact_profile, Pred},
         },
         transform::commute::{Reading, Spellings, commutative_definition, swappable},
         utils::eval::eval_opcode,
