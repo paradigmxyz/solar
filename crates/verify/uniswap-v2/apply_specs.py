@@ -69,12 +69,14 @@ def parse(path):
         if s.startswith("== "):
             m = HEADER.match(s)
             kind = m and m.group(1)
-            ok = m and (
-                (kind == "contract" and not m.group(3) and not m.group(5))
-                or (kind == "function" and m.group(3) and not m.group(5))
-                or (kind == "statement" and m.group(3) and m.group(5))
-            ) and (
-                not m.group(6) or int(m.group(6)) >= 1
+            ok = (
+                m
+                and (
+                    (kind == "contract" and not m.group(3) and not m.group(5))
+                    or (kind == "function" and m.group(3) and not m.group(5))
+                    or (kind == "statement" and m.group(3) and m.group(5))
+                )
+                and (not m.group(6) or int(m.group(6)) >= 1)
             )
             if not ok:
                 die(f"{path}:{n}: bad header {s!r}")
@@ -127,7 +129,11 @@ def expand_once(text, name, params, body):
         # substituted again
         binding = dict(zip(params, args, strict=True))
         alternatives = "|".join(re.escape(p) for p in params)
-        sub = re.sub(rf"\b({alternatives})\b", lambda pm: binding[pm.group(1)], body)
+        sub = re.sub(
+            rf"\b({alternatives})\b",
+            lambda pm, binding=binding: binding[pm.group(1)],
+            body,
+        )
         out += text[pos : m.start()] + f"({sub})"
         pos = m.end() + end + 1
     return out + text[pos:]
