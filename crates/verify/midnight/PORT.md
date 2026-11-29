@@ -417,12 +417,8 @@ lets no callback reenter).
 | Midnight | noRemainingContinuousFeeWithoutCredit | pending | Midnight.spec invariant (rule as invariant) |  |
 | Midnight | lastLossFactorLeqMarketLossFactor | pending | Midnight.spec invariant |  |
 | Midnight | noCreditAndDebt | pending | Midnight.spec invariant |  |
-<<<<<<< HEAD
 | Midnight | enabledLltvIsLessThanOrEqualToOne | partial: invariant holds in every verified function, open in the 8 listed below | Midnight.spec invariant |  |
 | Midnight | enabledLiquidationCursorsIsLessThanOne | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec invariant (same as liquidationCursorsBelowOne) |  |
-=======
-| Midnight | enabledLltvIsLessThanOrEqualToOne | ✔ | Midnight.spec invariant |  |
-| Midnight | enabledLiquidationCursorsIsLessThanOne | ✔ | Role.spec invariant (same as liquidationCursorsBelowOne) |  |
 ## acct (accounting and fees)
 
 Specs: specs/Acct.spec (mirrors acctW/acctTU/acctCSF, view macros, view snapshots), one
@@ -596,7 +592,6 @@ msb(0) == 0, ...) fails with a counterexample.
 | CollateralBitmap.spec | nonZeroCollateralsAreActivated | ported, not yet run to completion | harness/CollateralBitmapHarness.sol | contract invariant over every Midnight function, multicall kept, checked before every external call. A full run (--jobs 1, every area's specs applied) did not finish in 90 min on the loaded box; it is the next run to do |
 | CollateralBitmap.spec | atMostMaxCollateralsBitsSet | not ported yet | | the lemma it needs (clearing a set bit lowers countBits by one) is PopLemmas.addBit, proved; the contract-level run is as expensive as the invariant above |
 | CollateralBitmap.spec | isHealthyEquivalent | not ported | | relational loop equivalence with a bitmap-free isHealthy (MidnightWrapper); needs the bitmap-sum spec function agent 5 asked for (GAPS.md) |
->>>>>>> origin/verify-midnight
 
 Auth results (4-CPU box shared by six agents; official binary of 23:48 unless noted, the
 verify-midnight-gaps binary of 23:32 for the array-literal functions, touchMarket, repay and
