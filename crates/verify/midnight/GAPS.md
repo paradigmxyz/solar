@@ -233,3 +233,8 @@ Open:
   and prove succeeds-if through the recursion. PriceToTick's 4 rules now prove. Remaining quirk: a
   @custom:use of a no-argument lemma that calls tickToPrice (tickToPriceAtMax) after an inlined
   priceToTick was refused as cyclic; the rules call tickToPrice(6744) instead.
+- With the batched invariant check (verify-midnight-gaps binary of 03:20, a39d2aa4) on the merged
+  tree (435 tags on Midnight.sol), AuthHarness.updatePosition still gives no result in 30 min at
+  --timeout 30000 (box at load ~9). The credit getter takes 3.2 s. The other heavy functions
+  (withdraw, take, liquidate, supplyCollateral, withdrawCollateral, flashLoan, multicall) were not
+  reached.
