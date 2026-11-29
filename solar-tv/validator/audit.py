@@ -1374,7 +1374,10 @@ def record(
             {
                 "whole_pass": False,
                 "region": {
-                    "kind": "function",
+                    "kind": "module"
+                    if program.scope == "mir-dead-arguments"
+                    and program.selector is None
+                    else "function",
                     "name": program.selector,
                     "proof": program.import_evidence["kind"],
                 },

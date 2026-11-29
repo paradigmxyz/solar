@@ -141,14 +141,31 @@ class MirCallsTests(unittest.TestCase):
                 optimized,
                 "--solar",
                 SOLAR,
-                "--function=f",
                 "--report",
                 report,
             ]
+            module = subprocess.run(
+                [*command, "--prune"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            self.assertEqual(module.returncode, 0, module.stderr)
+            module_record = json.loads(report.read_text())
+            self.assertEqual(
+                module_record["region"]["proof"],
+                "kernel-checked-mir-argument-projection",
+            )
+            self.assertEqual(module_record["region"]["kind"], "module")
             for text, status in ((after, 0), (changed, 1)):
                 optimized.write_text(text)
                 result = subprocess.run(
-                    command, check=False, capture_output=True, text=True, timeout=90
+                    [*command, "--function=f"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
                 )
                 record = json.loads(report.read_text())
                 if status == 0:

@@ -269,6 +269,20 @@ def covers_region(record, region):
     )
 
 
+def covers_outline(record, region):
+    if (
+        record["status"] != "verified"
+        or record.get("region", {}).get("proof") != "kernel-checked-outlined-prefix"
+        or region["kind"] != "region"
+        or region["stack_height"] is not None
+    ):
+        return False
+    sides = record.get("import_correspondence", [])
+    return len(sides) == 2 and all(
+        region["name"] in side.get("checked_labels", ()) for side in sides
+    )
+
+
 def evaluate_case(
     case,
     solar,
@@ -300,9 +314,10 @@ def evaluate_case(
     ]
     chosen = select(eligible, limit, seed)
     results = []
-    dispatch_reports = {}
+    prune_reports = {}
     entry_reports = {}
     inline_reports = {}
+    outline_reports = {}
     removed = "function was removed or its identity changed"
     inline_pairs = {
         (*row["paths"], row["target"])
@@ -329,9 +344,10 @@ def evaluate_case(
         )
         dispatch = row["layer"] == "mir" and row["pass"] == "lower-dispatch"
         debug_reverts = dispatch and row.get("debug_reverts", False)
-        dispatch_key = (*row["paths"], row["target"], debug_reverts)
+        prune_key = (*row["paths"], row["target"], debug_reverts)
         prune = row["layer"] == "mir" and (
             dispatch
+            or row["pass"] == "dead-arg-elim"
             or row["pass"] in {"lower-checks", "lower-alloc", "lower-builtins"}
             and row["rejection"]
             == "functions were added; interprocedural edits are not modeled"
@@ -341,7 +357,15 @@ def evaluate_case(
                 "shared MIR declarations or phase changed; no function-local claim",
             }
         )
+        outline = row["layer"] == "evmir" and row["pass"] == "outline" and region
+        outline_key = (*row["paths"], row["target"])
         entry = None
+        if (
+            outline
+            and (candidate := outline_reports.get(outline_key))
+            and covers_outline(candidate[1], region)
+        ):
+            entry = candidate
         if row["layer"] == "mir" and row["pass"] == "inline":
             inline_key = (*row["paths"], row["target"])
             if inline_key in inline_pairs:
@@ -360,7 +384,13 @@ def evaluate_case(
         if (
             row["layer"] == "evmir"
             and row["pass"]
-            in {"block-layout", "loop-layout", "compact-pushes", "cfg-simplify-early"}
+            in {
+                "block-layout",
+                "loop-layout",
+                "compact-pushes",
+                "cfg-simplify-early",
+                "tail-merge",
+            }
             and region
         ):
             candidate = cached_entry(
@@ -370,8 +400,8 @@ def evaluate_case(
                 entry = candidate
         if entry is not None:
             target, record = entry
-        elif dispatch and dispatch_key in dispatch_reports:
-            target, record = dispatch_reports[dispatch_key]
+        elif prune and prune_key in prune_reports:
+            target, record = prune_reports[prune_key]
         elif row["rejection"] and not (prefix or universal_region or prune):
             record = {
                 "version": 1,
@@ -472,7 +502,7 @@ def evaluate_case(
                 target, record = scoped, candidate
         if (
             row["layer"] == "evmir"
-            and row["pass"] in {"reorder-pushes", "stack-reschedule"}
+            and row["pass"] in {"reorder-pushes", "stack-normalize", "stack-reschedule"}
             and region
             and record["status"] in {"unsupported", "timeout", "inconclusive"}
         ):
@@ -490,8 +520,12 @@ def evaluate_case(
                 f"--stack-schedule={region['name']}",
                 *flags,
             )
-        if dispatch:
-            dispatch_reports[dispatch_key] = (target, record)
+        if prune:
+            # The module checker receives no region selector. All captures
+            # of this exact pair and mode share its whole-module result.
+            prune_reports[prune_key] = (target, record)
+        if outline and covers_outline(record, region):
+            outline_reports[outline_key] = (target, record)
         default_status = record["status"]
         if (
             funded_calls

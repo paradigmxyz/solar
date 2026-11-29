@@ -831,7 +831,7 @@ def main() -> int:
     selection.add_argument(
         "--prune",
         action="store_true",
-        help="prove a structural MIR module change (pruning, phase advance, or empty dispatch)",
+        help="prove a structural MIR module change (pruning, phase advance, or dispatch)",
     )
     parser.add_argument(
         "--stack-height",

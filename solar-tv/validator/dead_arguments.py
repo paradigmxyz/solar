@@ -211,7 +211,10 @@ def certificate(models, declarations, function):
                 old["params"], new["params"], argument_uses(old["blocks"])
             )
             changes[name] = {"before_arity": len(old["params"]), "kept": kept[index]}
-    if not kept or function not in {body["return_buffer"] for body in before.values()}:
+    if not kept or (
+        function is not None
+        and function not in {body["return_buffer"] for body in before.values()}
+    ):
         raise Unsupported("no internal parameter projection for the selected module")
 
     cases = "".join(f"\n  | {index} => some {args}" for index, args in kept.items())

@@ -10,7 +10,7 @@ from pathlib import Path
 from test_cli import CLI, ROOT, SOLAR
 
 sys.path.insert(0, str(ROOT))
-from validator import heap_entry, native, world
+from validator import evaluate, heap_entry, native, world
 
 PREFIX = """  push 3
   push 32
@@ -78,9 +78,16 @@ class OutlineTests(unittest.TestCase):
                 command, capture_output=True, text=True, timeout=120, check=False
             )
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            record = json.loads(report.read_bytes())
             self.assertEqual(
-                json.loads(report.read_text())["region"]["proof"],
+                record["region"]["proof"],
                 "kernel-checked-outlined-prefix",
+            )
+            region = {"kind": "region", "name": "bb0", "stack_height": None}
+            self.assertTrue(evaluate.covers_outline(record, region))
+            self.assertFalse(evaluate.covers_outline(record, {**region, "name": "bb1"}))
+            self.assertFalse(
+                evaluate.covers_outline(record, {**region, "stack_height": 0})
             )
 
             def image(path):

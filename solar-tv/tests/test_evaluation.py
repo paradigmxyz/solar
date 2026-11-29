@@ -90,3 +90,21 @@ class EvaluationTests(unittest.TestCase):
                 self.assertEqual(value["settings"]["evmVersion"], "cancun")
                 with self.assertRaisesRegex(ValueError, "fingerprint changed"):
                     evaluate.inputs({**case, "sha256": "0" * 64})
+
+    def test_function_pruning_captures_share_the_module_proof(self):
+        manifest = json.loads((ROOT / "evaluation.json").read_text())
+        case = next(case for case in manifest["cases"] if case["name"] == "solady-weth")
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "weth"
+            result = evaluate.evaluate_case(
+                case, SOLAR, output, None, "0", 60, passes=("function-dce",)
+            )
+            checks = result["checks"]
+            self.assertGreater(len(checks), 1)
+            self.assertEqual({check["status"] for check in checks}, {"verified"})
+            (proof,) = {check["report"] for check in checks}
+            record = json.loads((output.parent / proof).read_text())
+            self.assertEqual(record["region"]["kind"], "module")
+            self.assertEqual(
+                record["region"]["proof"], "rooted-function-table-correspondence"
+            )

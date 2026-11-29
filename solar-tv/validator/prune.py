@@ -157,6 +157,14 @@ def check(paths, solar, version, timeout, *, executable=None, debug_reverts=Fals
         # drop an arbitrary header, phase change or changed executable body.
         return type_prune.check(texts, version, timeout, replay)
     removed = sorted(before.keys() - after.keys())
+    if before.keys() == after.keys():
+        from . import dead_arguments, native
+
+        proof = dead_arguments.check(
+            paths, solar, executable or native.default(solar), version, timeout, None
+        )
+        if proof is not None:
+            return proof
     if not removed or after.keys() - before.keys():
         raise Unsupported("function pruning requires deletion-only table changes")
     if not any(body["root"] for body in before.values()):
