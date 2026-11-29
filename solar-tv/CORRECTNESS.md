@@ -7454,5 +7454,8 @@ Six focused validator regressions, four subtests and three compiler-hook
 tests passed serially. The repository Python check also passed, including
 its 104 EVM rule tests on one worker.
 
-The separately reproduced ABI compiler artifacts and Lean consumer for
-Troy are in the [backend handoff](BACKEND_HANDOFF.md).
+The backend handoff for Troy records the ABI compiler artifacts, the
+independent replay evidence, and the joint Lean 4.35.0 proofs. The proofs
+connect pinned `solidity-lean` lowered MIR and EthLib execution through
+the local backend theorem for 11 symbolic Cancun paths in `Entry` and
+`Routes`. [Backend handoff](BACKEND_HANDOFF.md)

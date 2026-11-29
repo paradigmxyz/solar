@@ -36,32 +36,36 @@ and 125 for true.
 
 ## Composition with solidity-lean and EthLib
 
-The Lean consumer imports the generated theorem and composes it with two explicit observation
-equalities. It can be checked using either fixture's generated module, in
-isolation. This supplies a backend input for Troy's source-to-bytecode
-composition, which continued from #2666 to #2764.
-[`AbiBackendConsumer.lean`](tools/proofs/AbiBackendConsumer.lean)
+The joint certificate for each fixture is generated as `ModelSteps.lean`,
+`ModelPaths.lean`, and `ModelAdapters.lean`. It imports the pinned
+`solidity-lean` lowered MIR interpreter, EthLib's Cancun frame interpreter,
+and the existing `SymbolicAbi` certificate. It supplies a backend theorem
+for Troy's source-to-bytecode composition in #2764.
 [Solar #2764](https://github.com/paradigmxyz/solar/pull/2764)
 
-1. Map the external call and starting state to `World.Environment` and
-   `Journal`. Bind the actual first-lowered function table and dispatcher
-   to `functions` and `entry` and relate the resulting execution to
-   `BackendEntry.metered`. The source equality uses the checked debit list
-   when the observation retains gas. The source proof in `solidity-lean`
-   can then feed the MIR side in the selected call domain.
-2. Bind EthLib's input byte array to `code.bytes` and prove the runtime
-   observation equality for its Cancun frame. Match the initial call
-   context, PC, stack, memory, returndata, journal and frame gas. The
-   byte conversion sends each `BitVec 8` to the `UInt8` with the same
-   value in the same position. Relate journal accounts and storage by
-   lookup and preserve log order.
-   The result adapter must agree on return and revert data, rollback, and
-   exhaustion wherever the composed statement observes them. Relate
-   interpreter work bounds separately from EVM gas.
-3. Instantiate `compose` with the common observation. Its proof preserves
-   whatever the observation retains. A final source-specification theorem
-   supplies its own admitted callers, source correspondence, and spec
-   proof. Both external semantic equalities are premises of this package.
+- `stage_bound` checks the translation of the captured first-lowered MIR
+  function table and entry ID to a `SolarTV.MIR.Lowered.Module` from
+  `solidity-lean`. `mir_adapter` checks its fuel-free result via
+  `moduleLayer.result`, including preservation of storage, transient storage
+  and the event history.
+- `runtime_bound` checks the precise byte image. `eth_adapter` proves the
+  outcome of EthLib's `runFrame` by checking the native steps, their exact
+  gas charges, and exhaustion at the first unpaid step. The proofs also
+  preserve EthLib's transaction state and substate.
+- `bytecode_to_mir` gives both observation equalities via `SymbolicAbi.backend`.
+  `full_composition` gives the resulting equality between EthLib and the
+  metered `solidity-lean` result. Their common observation includes exit
+  status, return or revert bytes, and remaining frame gas.
+
+The theorem takes the same message calldata and value on both sides and
+requires its code to equal the captured runtime. It quantifies over all
+starting gas, the incoming state and substate, and the two models'
+arbitrary external-call handlers. These fixtures perform no external calls
+or state writes. The common observation can therefore be used with
+independently specified initial state mappings for these fixtures. MIR is
+unpriced and `meterSource` uses the path's kernel-checked bytecode debit list.
+`AbiBackendConsumer.lean` remains the abstract interface for other adapters.
+[`AbiBackendConsumer.lean`](tools/proofs/AbiBackendConsumer.lean)
 
 The certification driver defines its published statement separately from
 its proof module. Keep the
@@ -80,6 +84,30 @@ sources with a common toolchain for a joint import.
 [Driver pin](https://github.com/paradigmxyz/solar/blob/7622792/tools/certify/solidity-lean.rev)
 [solidity-lean package](https://github.com/paradigmxyz/solidity-lean/blob/16728c1ade1dd0733a358dcf874dd12ef193b11f/lakefile.lean)
 [Toolchain](https://github.com/paradigmxyz/solidity-lean/blob/16728c1ade1dd0733a358dcf874dd12ef193b11f/lean-toolchain)
+
+### Reproduce the joint certificate
+
+Check out the pinned `solidity-lean` revision and provision its Lake
+dependencies. Run from the compiler checkout with the recorded compiler and
+replay binaries. The driver stages the local Lean sources under
+`SolarTVBackend` and `BackendRules` so the two packages can share a kernel
+without colliding. It checks both fixtures serially under Lean 4.35.0.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+base="$PWD/target/tv-model-adapters"
+PYTHONPATH=solar-tv uv run --locked --all-packages python \
+  solar-tv/tools/check_model_adapters.py \
+  --solar "$pin/solar" --replay "$pin/solar-tv-replay" \
+  --solidity-lean "$base/solidity-lean" --backend-cache "$base/backend" \
+  --output "$base/joint"
+```
+
+Choose a fresh output directory. Import `ModelAdapters` from the selected
+fixture's output directory. Each fixture's report records its compiler,
+replay, first-lowered MIR and runtime fingerprints, path count, and kernel
+axiom checks. The driver compares the ABI, creation bytecode, and runtime
+bytecode with capture enabled and disabled.
 
 ## Reproduce the certificate
 
@@ -160,5 +188,20 @@ copy of the model and `EvmRules` also built the 98-job `SymbolicEntry`
 closure on Lean 4.35.0. That kernel rechecked both `SymbolicAbi.lean`
 modules, all six pass modules, and the two consumer instantiations from
 their sources with the same axiom allowlist. The receipt is
-`target/tv-m5-lean435.log`. The external model adapters and Troy's
-independent review remain open.
+`target/tv-m5-lean435.log`.
+
+### Joint certificate receipt
+
+Lean 4.35.0 checked `BackendAdapter.full_composition` for all five `Entry`
+paths and all six `Routes` paths. Both captures match the first-lowered
+MIR and runtime hashes above. The kernel accepted `propext`,
+`Classical.choice`, and `Quot.sound` for each composition. After the
+`Routes` guard proof was generalized, the driver regenerated all three
+checked `Entry` modules byte for byte.
+
+| Fixture | Receipt | `report.json` SHA-256 |
+| --- | --- | --- |
+| `Entry` | `target/tv-model-adapters/twentieth/Entry/report.json` | `d98069ea053a8982a7319613177a18504f626cb217bac92d5bc6023ccebe56e9` |
+| `Routes` | `target/tv-model-adapters/verified/Routes/report.json` | `e217d1fe14c55e77da4bfd072c2fd493531895e2d47004fc4cece45199a44fb7` |
+
+Troy's independent reproduction and review remain open.

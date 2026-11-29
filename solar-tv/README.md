@@ -2449,8 +2449,9 @@ including 11 initialized-heap or funded-call certificates. The coverage
 join includes different checker revisions, proof budgets and proof scopes.
 [Cumulative audit](CORRECTNESS.md#complete-pinned-evm-ir-capture-coverage)
 
-The ABI-to-bytecode handoff gives the generated Lean theorem, a checked
-consumer and the explicit model equalities for source-to-runtime composition.
+The ABI-to-bytecode handoff gives the generated Lean theorem and the
+checked adapters to `solidity-lean` lowered MIR and EthLib's Cancun runtime
+interpreter. The joint certificate uses Lean 4.35.0.
 [Backend handoff](BACKEND_HANDOFF.md)
 
 All 368 pinned EVM IR `block-layout` captures have proofs. Eight
