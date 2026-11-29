@@ -1061,28 +1061,6 @@ fn run_solver(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn nobv_keeps_guards() {
-        let s = "(declare-const |x#bv256| (_ BitVec 256))\n(assert (= |x| (bv2nat |x#bv256|)))\n(assert (= |g@3| (and |g@2| (= (bv2nat |x#bv256|) 1))))\n(assert (= |y| (+ |x| 1)))\n";
-        assert_eq!(
-            super::without_bv_facts(s).unwrap(),
-            "(declare-const |x#bv256| (_ BitVec 256))\n(assert (= |g@3| (and |g@2| (= (bv2nat |x#bv256|) 1))))\n(assert (= |y| (+ |x| 1)))\n"
-        );
-        assert_eq!(super::without_bv_facts("(assert (= |y| 1))\n"), None);
-    }
-
-    #[test]
-    fn cvc5_const_arrays() {
-        let s = "(declare-const |z| S)\n(assert (= |@a| ((as const (Array Int S)) |z|)))\n(assert (= b ((as const (Array Int Int)) 0)))\n";
-        assert_eq!(
-            super::cvc5_script(s),
-            "(declare-const |z| S)\n(declare-const |cvc5.const@0| (Array Int S))\n(assert (forall ((|cvc5.i| Int)) (= (select |cvc5.const@0| |cvc5.i|) |z|)))\n(assert (= |at@a| |cvc5.const@0|))\n(assert (= b ((as const (Array Int Int)) 0)))\n"
-        );
-    }
-}
-
 /// Runs a closed script on a fresh z3 within `timeout_ms` and returns its responses.
 pub(crate) fn run_script(script: &str, timeout_ms: u64) -> Option<Vec<Sexp>> {
     let bin = std::env::var("SOLAR_VERIFY_Z3").unwrap_or_else(|_| "z3".into());
@@ -1120,4 +1098,26 @@ pub(crate) fn run_script(script: &str, timeout_ms: u64) -> Option<Vec<Sexp>> {
     let _ = w.join();
     let text = reader.join().ok()?;
     Some(sexp::parse(&text).filter_map(Result::ok).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nobv_keeps_guards() {
+        let s = "(declare-const |x#bv256| (_ BitVec 256))\n(assert (= |x| (bv2nat |x#bv256|)))\n(assert (= |g@3| (and |g@2| (= (bv2nat |x#bv256|) 1))))\n(assert (= |y| (+ |x| 1)))\n";
+        assert_eq!(
+            super::without_bv_facts(s).unwrap(),
+            "(declare-const |x#bv256| (_ BitVec 256))\n(assert (= |g@3| (and |g@2| (= (bv2nat |x#bv256|) 1))))\n(assert (= |y| (+ |x| 1)))\n"
+        );
+        assert_eq!(super::without_bv_facts("(assert (= |y| 1))\n"), None);
+    }
+
+    #[test]
+    fn cvc5_const_arrays() {
+        let s = "(declare-const |z| S)\n(assert (= |@a| ((as const (Array Int S)) |z|)))\n(assert (= b ((as const (Array Int Int)) 0)))\n";
+        assert_eq!(
+            super::cvc5_script(s),
+            "(declare-const |z| S)\n(declare-const |cvc5.const@0| (Array Int S))\n(assert (forall ((|cvc5.i| Int)) (= (select |cvc5.const@0| |cvc5.i|) |z|)))\n(assert (= |at@a| |cvc5.const@0|))\n(assert (= b ((as const (Array Int Int)) 0)))\n"
+        );
+    }
 }
