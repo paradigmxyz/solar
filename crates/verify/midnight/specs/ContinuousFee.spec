@@ -17,7 +17,9 @@
 # (continuousFeeNotOverchargedForBuyer is the split form above: Certora's creditDelta * fee * ttm
 # with creditDelta = buyerCreditIncrease and ttm = timeToMaturity = ACCT_TTM, each proved; stated
 # with creditDelta substituted, z3 does not match the products, which it flattens.)
-@custom:assert acctSnapSVC == 0 ? position[id][seller].pendingFee == acctSnapSVP : acctSnapSVP == position[id][seller].pendingFee + (acctSnapSVP * (acctSnapSVC - position[id][seller].credit) + acctSnapSVC - 1) / acctSnapSVC
+# (pendingFeeDecreasesProportionallyForSeller likewise: the split form above, with creditDelta =
+# sellerCreditDecrease proved; the literal form proved in one run (21 s) and timed out at 180 s in
+# the next, so it is not kept.)
 @custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF + acctSnapSVF
 @custom:assert forall address u :: u != buyer && u != seller ==> position[id][u].credit == aCredit[id][u] && position[id][u].pendingFee == aPending[id][u] && position[id][u].lastLossFactor == aLastLf[id][u] && position[id][u].lastAccrual == aLastAcc[id][u]
 @custom:assert marketState[id].lossFactor == aLf[id]
