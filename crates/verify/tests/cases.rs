@@ -1038,6 +1038,11 @@ fn struct_len() {
 }
 
 #[test]
+fn spec_import() {
+    check("tests/cases/spec_import.sol")
+}
+
+#[test]
 fn pure_link() {
     check("tests/cases/pure_link.sol")
 }
