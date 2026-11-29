@@ -59,7 +59,7 @@ Open:
   `!node(leafHash) ==> !node(currentHash)` over OfferTree's `tree` for membershipSoundness; when the
   library is inlined into OfferTree the spec still resolves names in the library ("unknown identifier
   tree"). Repro: harness/OfferTreeMembership.sol with alt/OfferTree.spec.
-- **CLOSED (8dd35436): newLeaf is modelled; wf(id) for the new leaf is unknown at 60 s.** **HashLib.hashMarket is not modelled**: "write through memory reference collateralParamsHashes, which may
+- **CLOSED (8dd35436): newLeaf is modelled. Two calls of a pure function with a loop (hashMarket) are not known to agree after their loop cuts; alt/OfferTree.spec states hashMarket's determinism as a trusted contract over an opaque function.** **HashLib.hashMarket is not modelled**: "write through memory reference collateralParamsHashes, which may
   share its memory with another reference" (HashLib.sol:156: a fresh `new bytes32[](n)` written in a loop,
   then hashed by assembly keccak256 over the array's memory). Blocks HashLib.hashOffer, OfferTree.newLeaf
   and hashOffer.
