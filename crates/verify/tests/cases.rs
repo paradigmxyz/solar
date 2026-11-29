@@ -971,3 +971,225 @@ fn storageptr() {
 fn infer_newton() {
     check("tests/cases/infer_newton.sol");
 }
+
+#[test]
+fn memalias_writes() {
+    check("tests/cases/memalias_writes.sol")
+}
+
+#[test]
+fn clz() {
+    check("tests/cases/clz.sol")
+}
+
+#[test]
+fn widen() {
+    check("tests/cases/widen.sol")
+}
+
+#[test]
+fn arraylit() {
+    check("tests/cases/arraylit.sol")
+}
+
+#[test]
+fn recursion() {
+    check("tests/cases/recursion.sol")
+}
+
+#[test]
+fn reveal_range() {
+    check("tests/cases/reveal_range.sol")
+}
+
+#[test]
+fn create_quiet() {
+    check("tests/cases/create_quiet.sol")
+}
+
+#[test]
+fn shl_spec() {
+    check("tests/cases/shl_spec.sol")
+}
+
+/// apply_specs.py (the spec files of crates/verify/uniswap-v2 and midnight): bare tags, the
+/// n-th matching statement, macro parameters bound at once. Skipped without python3.
+#[test]
+fn apply_specs_features() {
+    let out = std::env::temp_dir().join(format!("solar-verify-apply-specs-{}", std::process::id()));
+    let Ok(run) = Command::new("python3")
+        .args(["uniswap-v2/apply_specs.py", "--src", "tests/apply_specs/src", "--out"])
+        .arg(&out)
+        .args(["--spec", "tests/apply_specs/features.spec"])
+        .output()
+    else {
+        eprintln!("skipped: python3 not found");
+        return;
+    };
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let got = std::fs::read_to_string(out.join("A.sol")).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
+    assert_data_eq!(got, file!["apply_specs/A.expected.sol"]);
+}
+
+#[test]
+fn struct_len() {
+    check("tests/cases/struct_len.sol")
+}
+
+#[test]
+fn houdini_quantified() {
+    check("tests/cases/houdini_quantified.sol")
+}
+
+#[test]
+fn neg_wrap() {
+    check("tests/cases/neg_wrap.sol")
+}
+
+#[test]
+fn pure_contract() {
+    check("tests/cases/pure_contract.sol")
+}
+
+#[test]
+fn call_stable() {
+    check("tests/cases/call_stable.sol")
+}
+
+#[test]
+fn ground() {
+    check("tests/cases/ground.sol")
+}
+
+#[test]
+fn member_vs_library() {
+    check("tests/cases/member_vs_library.sol")
+}
+
+#[test]
+fn opaque_unbounded() {
+    check("tests/cases/opaque_unbounded.sol")
+}
+
+#[test]
+fn infer_cap() {
+    check("tests/cases/infer_cap.sol")
+}
+
+#[test]
+fn loop_error_ctor() {
+    check("tests/cases/loop_error_ctor.sol")
+}
+
+#[test]
+fn spec_import() {
+    check("tests/cases/spec_import.sol")
+}
+
+#[test]
+fn pure_link() {
+    check("tests/cases/pure_link.sol")
+}
+
+#[test]
+fn memalias_new() {
+    check("tests/cases/memalias_new.sol")
+}
+
+#[test]
+fn hash_const() {
+    check("tests/cases/hash_const.sol")
+}
+
+#[test]
+fn host_state_spec() {
+    check("tests/cases/host_state_spec.sol")
+}
+
+#[test]
+fn frame_ghost() {
+    check("tests/cases/frame_ghost.sol")
+}
+
+#[test]
+fn opaque_recursion() {
+    check("tests/cases/opaque_recursion.sol")
+}
+
+#[test]
+fn view_from_lib() {
+    check("tests/cases/view_from_lib.sol")
+}
+
+#[test]
+fn fn_decreases() {
+    check("tests/cases/fn_decreases.sol")
+}
+
+#[test]
+fn pure_link_error() {
+    check("tests/cases/pure_link_error.sol")
+}
+
+#[test]
+fn use_range() {
+    check("tests/cases/use_range.sol")
+}
+
+#[test]
+fn refute() {
+    check("tests/cases/refute.sol")
+}
+
+#[test]
+fn refute_frame() {
+    check("tests/cases/refute_frame.sol")
+}
+
+#[test]
+fn call_counters() {
+    check("tests/cases/call_counters.sol")
+}
+
+#[test]
+fn hash_array() {
+    check("tests/cases/hash_array.sol")
+}
+
+#[test]
+fn entry_call_invs() {
+    check("tests/cases/entry_call_invs.sol")
+}
+
+#[test]
+fn narrow_cast() {
+    check("tests/cases/narrow_cast.sol")
+}
+
+/// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
+/// settle is named, with its in-range equation.
+#[test]
+fn narrow_cast_encoding() {
+    let dump = |f: &str| {
+        let out = std::env::temp_dir()
+            .join(format!("solar-verify-narrow-{f}-{}.smt2", std::process::id()));
+        run_verifier(&[
+            "--dry-run",
+            "--only",
+            &format!("NarrowCast.{f}"),
+            "--dump-smt",
+            out.to_str().unwrap(),
+            "tests/cases/narrow_cast.sol",
+        ]);
+        let smt = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        smt
+    };
+    let smt = dump("ok_toUint128");
+    assert!(
+        smt.lines().any(|l| l.starts_with("(assert (=> (and (<= 0 ")
+            && l.contains("340282366920938463463374607431768211455)) (= |cast@")),
+        "{smt}"
+    );
+}

@@ -81,6 +81,7 @@ NatSpec tag names are lowercase letters and `-`.
 | function | `@custom:trusted` | the body is not verified; callers use its contract (`--spec-check` tests it) |
 | function | `@custom:spec` | a single-`return` function usable in specs (pure and view ones are by default) |
 | function | `@custom:opaque` | a spec function seen as uninterpreted, except through `@custom:reveal` |
+| function | `@custom:unbounded` | on an opaque spec function: its applications are mathematical integers rather than values of its return type, so `@custom:reveal` equates body and application everywhere; code may not call it |
 | function | `@custom:broadcast` | a lemma whose requires ==> ensures, for all values of its parameters, is an axiom where `@custom:broadcast-use` names it (see Broadcast lemmas) |
 | function | `@custom:trigger e1, e2` | on a broadcast lemma: terms whose instances make the solver apply it, as one multi-pattern; each tag adds a pattern |
 | function | `@custom:broadcast-use L G` | this function's proof assumes broadcast lemmas `L` and the lemmas of group `G` (`C.L` names another contract's) |
@@ -88,9 +89,12 @@ NatSpec tag names are lowercase letters and `-`.
 | contract | `@custom:invariant e` | assumed on entry to public and external functions, checked at each exit, after the constructor, and before every external call |
 | contract | `@custom:group G L1 G2` | a named group of broadcast lemmas and groups; groups nest, and a group that contains itself is an error |
 | contract | `@custom:broadcast-use L G` | as on a function, for every function of the contract except broadcast lemmas |
+| contract | `@custom:spec-import PATH` | loads the file at PATH (resolved as an import path, so `./x.sol` is relative to this file) and what it imports for specs only: specs, lemmas and `@custom:broadcast-use` may name what it defines, real code may not (solc would not compile it). Its contracts are not verified in this run, as an imported file's are not, and its broadcast lemmas are assumed only once proved |
 | contract | `@custom:ghost T name` | ghost state variable, zero at deployment |
+| contract | `@custom:frame-ghost T name` | a ghost of one call frame: arbitrary at entry, kept across external calls (reentrant frames have their own), so it can count what one call does; contract invariants cannot name it |
 | contract | `@custom:reentrancy-guard v` | `v` (a variable or a boolean expression) is a lock: entry points that use it must revert while it holds |
 | contract | `@custom:lock-stable P` | every entry point callable under the lock keeps `P` |
+| contract | `@custom:call-stable R` | a two-state relation over the contract's own state (`old(e)` is the earlier state) that every entry point keeps from entry to exit, so every external call that may reenter keeps it from before the call to after; R must be reflexive and transitive (both checked), and may not name `msg` or balances |
 | struct | `@custom:invariant P` | holds of every value of the struct stored, constructed or read from storage |
 | interface | `@custom:requires` / `ensures` | the contract of an external call: callers prove the requires, the callee's ensures are trusted |
 | statement | `@custom:invariant e` | loop invariant (optional: invariants are inferred, see Loops) |
@@ -155,7 +159,8 @@ library L {
     function f(uint256 x) internal pure returns (uint256) { return x + 1; }
 
     /// @custom:broadcast
-    /// @custom:ensures f(x) > x
+    /// @custom:requires x < 2 ** 255
+    /// @custom:ensures f(x) == x + 1
     function f_grows(uint256 x) internal pure {
         /// @custom:reveal f(x)
         return;
@@ -164,6 +169,7 @@ library L {
 
 /// @custom:broadcast-use L.f_grows
 contract C {
+    /// @custom:requires a < 2 ** 254
     /// @custom:ensures L.f(L.f(a)) > a + 1
     function twice(uint256 a) public pure {}
 }
@@ -173,7 +179,9 @@ contract C {
   own like any function; its axiom, `forall` parameters in their ranges, requires `==>` ensures, is
   assumed only where `@custom:broadcast-use` names it or a group containing it, and only once its
   proof succeeded. A lemma that fails, is `@custom:trusted` or has no body is never assumed, and its
-  users are told so.
+  users are told so. A revealed body equals the opaque application only where the body lies in
+  the return type's range (`f(2^256 - 1)` above is a uint256, never 2^256), so a lemma about an
+  opaque function needs the requires that keep its body in range.
 - The solver instantiates the axiom at the terms its triggers match: the `@custom:trigger` terms,
   else the innermost applications of uninterpreted functions (opaque spec functions, and pure
   functions with more than a `return`) in its ensures that mention every parameter. A trigger must
@@ -215,6 +223,37 @@ it, so an invariant such as `getPair[a][b] != address(0) ==> __created[getPair[a
 new pair differ from every pair stored. Under a `@custom:reentrancy-guard` lock, only what the entry
 points that stay callable under the lock can write is havocked. View and pure calls and
 `.transfer` havoc nothing.
+
+A pure function with a `@custom:succeeds-if` and ensures carries its contract into specs: where its
+requires and succeeds-if hold, its application (the value a call returns, see pure-call linking)
+satisfies its ensures, since such a call returns and every value it returns satisfies them. Proofs
+the function's own proof rests on do not assume it.
+
+Quantified facts (contract invariants and other assumed `forall`s) are tried grounded first: each
+query is first asked with every quantified fact on its path replaced by its instances at the mapping
+keys the goal reaches (and at fresh constants for the goal's own `forall`s), a quantifier-free
+weakening whose unsat proves the goal; otherwise the query runs with the quantifiers. A satisfiable
+grounded query is refined rather than given up (model-based instantiation): its model is checked
+against every quantified fact switched on, a universal statement it violates is instantiated where
+it fails (at an index term of the query, else at the violating values) and the query asked again,
+and a statement that keeps failing at fresh values joins the query whole, for the solver's own
+instantiation. A model that satisfies every fact is a counterexample to the query with the
+quantifiers, so wrong claims under quantified invariants get counterexamples rather than unknowns
+(`SOLAR_VERIFY_REFUTE=off` restores the plain grounded query).
+
+Built-in call counters: a contract that names `__calls`, `__staticcalls`, `__delegatecalls`,
+`__valuecalls` or `__callcodes` gets all five as frame ghosts (`mapping(address => uint256)`, arbitrary
+at entry, kept across external calls). Every CALL, STATICCALL and DELEGATECALL the frame executes
+(high-level calls, `.call`/`.staticcall`/`.delegatecall`, `transfer` and `send`, assembly `call`
+and `staticcall`) adds 1 at its callee, and a CALL whose value may be nonzero adds 1 to
+`__valuecalls` (Certora's opcode hooks, per frame):
+`forall address a :: __valuecalls[a] == old(__valuecalls[a])` states that a function sends no value.
+
+A deterministic pure function of memory structs and arrays (no bytes or strings inside) returns
+equal values for equal arguments, even with loops: new memory arrays, and assembly that reads a
+memory array only as a whole (`mload(p)`, `keccak256(add(p, 32), mul(mload(p), 32))`), keep it
+deterministic. That assembly hash of a memory array of value types is
+`keccak256(abi.encodePacked(p))`.
 
 If no execution of a function can return normally, solar-verify warns, so contradictory specs cannot
 verify everything silently.

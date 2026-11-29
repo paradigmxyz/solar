@@ -57,6 +57,8 @@ pub(crate) enum Shape<'p, 'a> {
     /// An SMT term over placeholders: `|$v:x|` is the value of `x` in the state, `|$l:x|` its
     /// length, `|$e:x|` and `|$el:x|` the value and length at loop entry.
     Term(String),
+    /// A `@custom:call-stable` relation from the loop's entry (its `old`) to the state.
+    Stable(&'p Spec<'a>),
 }
 
 /// A candidate invariant.
@@ -158,6 +160,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         let (entry_guard, entry_env) = (self.guard.clone(), self.env.clone());
         self.mem_call_writes.borrow_mut().clear();
         let targets = self.loop_targets(body, next);
+        if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() && self.trial == 0 {
+            eprintln!("infer: loop writes {targets:?}");
+        }
         // NOTE: a call in the body that writes a memory array passed to it havocs that array at
         // the head, but the frame of what the call leaves unchanged is then quantified, and the
         // solver answers unknown where a concrete counterexample exists. Refuse such loops until
@@ -384,10 +389,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             let v = self.eval_spec(inv.expr)?;
             self.assume(&v.t);
         }
+        let mut head_terms = vec![];
         for c in cands {
-            if let Some(t) = self.cand_term(c, &head_env, entry_env) {
-                self.assume(&t);
+            let t = self.cand_term(c, &head_env, entry_env);
+            if let Some(t) = &t {
+                self.assume(t);
             }
+            head_terms.push(t);
         }
         let c = match cond {
             Some(c) => self.eval(c)?.t,
@@ -409,6 +417,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         let post = self.env.clone();
         let terms: Vec<Option<String>> =
             cands.iter().map(|c| self.cand_term(c, &post, entry_env)).collect();
+        // a candidate whose term the body leaves as it was at the head holds: it was assumed there
+        let terms: Vec<Option<String>> = terms
+            .into_iter()
+            .zip(&head_terms)
+            .map(|(t, h)| match (t, h) {
+                (Some(t), Some(h)) if t == *h => Some("true".to_string()),
+                (t, _) => t,
+            })
+            .collect();
         let dead = self.failing(&terms);
         if !dead.is_empty() {
             return Ok((dead, None));
@@ -440,8 +457,18 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn failing(&mut self, terms: &[Option<String>]) -> BTreeSet<usize> {
         let mut dead: BTreeSet<usize> =
             terms.iter().enumerate().filter(|(_, t)| t.is_none()).map(|(i, _)| i).collect();
-        let live: Vec<(usize, &String)> =
-            terms.iter().enumerate().filter_map(|(i, t)| t.as_ref().map(|t| (i, t))).collect();
+        // a term without free symbols is decided by evaluating it
+        let mut live: Vec<(usize, &String)> = vec![];
+        for (i, t) in terms.iter().enumerate() {
+            let Some(t) = t else { continue };
+            match eval_closed(t) {
+                Some(Closed::B(true)) => {}
+                Some(_) => {
+                    dead.insert(i);
+                }
+                None => live.push((i, t)),
+            }
+        }
         if live.is_empty() || self.guard == "false" {
             return dead;
         }
@@ -453,11 +480,37 @@ impl<'p, 'a> Vc<'p, 'a> {
             return dead;
         }
         for (i, t) in live {
-            if !self.valid(t) {
-                dead.insert(i);
+            if !self.refuted_quickly(t) {
+                continue;
             }
+            dead.insert(i);
         }
         dead
+    }
+
+    /// Whether candidate term `phi` is not proved under the current guard within the
+    /// per-candidate budget (0.5 s, no racing solvers). Answers are memoized per query (a rerun of
+    /// inference, such as the Horn fallback's, asks the same queries again).
+    fn refuted_quickly(&mut self, phi: &str) -> bool {
+        if self.guard == "false" || phi == "true" {
+            return false;
+        }
+        // the whole query: every command of the function's scope so far, the guard and the term
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.smt.transcript_from(self.fn_transcript_at).hash(&mut h);
+            format!("{:x}\0{}\0{phi}", h.finish(), self.guard)
+        };
+        if let Some(&r) = self.houdini_memo.get(&key) {
+            return r;
+        }
+        let guard = self.guard.clone();
+        let ms = self.smt.timeout_ms().min(500);
+        let r = !self.ground_proves(&guard, phi, ms)
+            && !matches!(self.smt.check_side(&guard, phi, ms), super::Res::Unsat);
+        self.houdini_memo.insert(key, r);
+        r
     }
 
     /// Is `phi` proved under the current guard? Unknown counts as no.
@@ -466,8 +519,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             return true;
         }
         let guard = self.guard.clone();
-        let ms = self.smt.timeout_ms().min(3000);
-        matches!(self.smt.check_with_timeout(&guard, phi, ms), super::Res::Unsat)
+        // a side query: z3 alone, so a conjunction it cannot settle costs its budget only
+        let ms = self.smt.timeout_ms().min(1500);
+        self.ground_proves(&guard, phi, ms)
+            || matches!(self.smt.check_side(&guard, phi, ms), super::Res::Unsat)
     }
 
     /// The term of candidate `c` in the state `env`, or None where it cannot be built there.
@@ -513,6 +568,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
             }
             Shape::Term(t) => instantiate(t, env, entry),
+            Shape::Stable(spec) => {
+                let saved = std::mem::replace(&mut self.env, env.clone());
+                let saved_old = self.old.replace(entry.clone());
+                self.trial += 1;
+                let r = self.eval_spec(spec.expr);
+                self.trial -= 1;
+                self.env = saved;
+                self.old = saved_old;
+                r.ok().map(|v| v.t)
+            }
         }
     }
 
@@ -703,6 +768,21 @@ impl<'p, 'a> Vc<'p, 'a> {
             specs.extend(f.requires.iter());
         }
         specs.extend(self.c.invariants.iter());
+        // The call-stable relations since loop entry: they hold there (reflexive), and a body
+        // whose writes to their state are external calls keeps them (transitive).
+        if !self.in_library() {
+            for rel in &self.c.call_stable {
+                // first, ahead of the cap on candidates
+                cands.insert(
+                    0,
+                    Cand {
+                        shape: Shape::Stable(rel),
+                        text: format!("call-stable since loop entry: {}", rel.text),
+                        origin: "spec",
+                    },
+                );
+            }
+        }
         // Bounds the loop reads: array lengths, and value-type variables it does not write.
         let mut bounds: Vec<(String, bool)> = entry
             .iter()
@@ -786,7 +866,13 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         cands.extend(self.absint_candidates(s));
         cands.extend(self.horn_candidates(s.span));
-        cands.truncate(MAX_CANDIDATES);
+        // Past the cap, the specs (contract invariants above all) come first: a loop that writes
+        // much state (a delegatecall in multicall) has more pairwise relations than the cap,
+        // and dropping the invariants leaves its external calls without them.
+        if cands.len() > MAX_CANDIDATES {
+            cands.sort_by_key(|c| c.origin != "spec");
+            cands.truncate(MAX_CANDIDATES);
+        }
         cands
     }
 
@@ -994,5 +1080,103 @@ pub(crate) fn expr_text(e: &Expr<'_>) -> String {
         }
         ExprKind::Unary(op, x) if op.kind == UnOpKind::Neg => format!("-{}", expr_text(x)),
         _ => "<expr>".into(),
+    }
+}
+
+/// The value of a term without free symbols.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Closed {
+    I(num_bigint::BigInt),
+    B(bool),
+}
+
+/// Evaluates an SMT-LIB term over integers and booleans that mentions no symbol (numerals,
+/// arithmetic, comparisons, connectives, `ite`); None for anything else.
+pub(crate) fn eval_closed(t: &str) -> Option<Closed> {
+    let mut p = crate::sexp::parse(t);
+    let s = p.next()?.ok()?;
+    if p.next().is_some() {
+        return None;
+    }
+    eval_sexp(&s)
+}
+
+fn eval_sexp(s: &crate::sexp::Sexp) -> Option<Closed> {
+    use Closed::{B, I};
+    use num_bigint::BigInt;
+    if let Some(a) = s.as_atom() {
+        return match a {
+            "true" => Some(B(true)),
+            "false" => Some(B(false)),
+            _ if a.bytes().all(|b| b.is_ascii_digit()) => a.parse::<BigInt>().ok().map(I),
+            _ => None,
+        };
+    }
+    let items = s.as_list()?;
+    let op = items.first()?.as_atom()?;
+    let args: Vec<Closed> = items[1..].iter().map(eval_sexp).collect::<Option<_>>()?;
+    let ints = || -> Option<Vec<&BigInt>> {
+        args.iter().map(|a| if let I(i) = a { Some(i) } else { None }).collect()
+    };
+    let bools = || -> Option<Vec<bool>> {
+        args.iter().map(|a| if let B(b) = a { Some(*b) } else { None }).collect()
+    };
+    let zero = BigInt::from(0);
+    Some(match (op, args.len()) {
+        ("+", _) => I(ints()?.into_iter().sum()),
+        ("*", _) => I(ints()?.into_iter().product()),
+        ("-", 1) => I(-ints()?[0].clone()),
+        ("-", n) if n >= 2 => {
+            let xs = ints()?;
+            I(xs[1..].iter().fold(xs[0].clone(), |a, b| a - *b))
+        }
+        ("div" | "mod", 2) => {
+            let xs = ints()?;
+            if *xs[0] < zero || *xs[1] <= zero {
+                return None;
+            }
+            I(if op == "div" { xs[0] / xs[1] } else { xs[0] % xs[1] })
+        }
+        ("<" | "<=" | ">" | ">=", 2) => {
+            let xs = ints()?;
+            B(match op {
+                "<" => xs[0] < xs[1],
+                "<=" => xs[0] <= xs[1],
+                ">" => xs[0] > xs[1],
+                _ => xs[0] >= xs[1],
+            })
+        }
+        ("=", 2) => B(args[0] == args[1]),
+        ("and", _) => B(bools()?.into_iter().all(|b| b)),
+        ("or", _) => B(bools()?.into_iter().any(|b| b)),
+        ("not", 1) => B(!bools()?[0]),
+        ("=>", 2) => {
+            let b = bools()?;
+            B(!b[0] || b[1])
+        }
+        ("ite", 3) => {
+            let mut a = args;
+            let B(c) = a[0] else { return None };
+            let e = a.pop()?;
+            let t = a.pop()?;
+            if c { t } else { e }
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Closed, eval_closed};
+
+    #[test]
+    fn closed_terms() {
+        assert_eq!(eval_closed("(<= 0 (+ 1 2))"), Some(Closed::B(true)));
+        assert_eq!(eval_closed("(and true (< 5 (div 9 2)))"), Some(Closed::B(false)));
+        assert_eq!(eval_closed("(ite (= 1 1) (- 3) 4)"), Some(Closed::I((-3).into())));
+        assert_eq!(eval_closed("(=> false (< 2 1))"), Some(Closed::B(true)));
+        // free symbols and negative division are left to the solver
+        assert_eq!(eval_closed("(<= 0 |i@3|)"), None);
+        assert_eq!(eval_closed("(div (- 1) 2)"), None);
     }
 }

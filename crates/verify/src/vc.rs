@@ -24,6 +24,7 @@ use solar_parse::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod ground;
 mod horn;
 mod infer;
 mod sample;
@@ -40,6 +41,18 @@ pub(crate) struct Var {
 pub(crate) type Val = Var;
 type Env = BTreeMap<String, Var>;
 type R<T> = Result<T, (Span, String)>;
+
+/// The first budget of an obligation's grounded query; the rest of its budget comes after the
+/// full query (see `Enc::check`).
+const GROUND_FIRST_MS: u64 = 3000;
+
+/// The answer of a grounded query (`Enc::ground_query`).
+pub(crate) enum Ground {
+    Proved,
+    /// A model of the query that satisfies every quantified fact: a counterexample.
+    Refuted(Vec<(String, String)>),
+    Open,
+}
 
 pub(crate) struct Failure {
     pub kind: String,
@@ -117,6 +130,8 @@ pub(crate) struct Vc<'p, 'a> {
     lock_modset: std::cell::Cell<bool>,
     /// Calls `loop_targets` found writing a memory reference argument: (callee, argument root).
     mem_call_writes: std::cell::RefCell<Vec<(String, String)>>,
+    /// The (function, parameter) pairs `mem_param_written` is deciding, to stop at cycles.
+    mem_written_stack: std::cell::RefCell<FxHashSet<String>>,
     pub split_wins: usize,
     ranges: FxHashMap<String, crate::interval::Interval>,
     defs: FxHashMap<String, String>,
@@ -127,6 +142,21 @@ pub(crate) struct Vc<'p, 'a> {
     zero_checked: FxHashSet<String>,
     /// the function being verified (lemma cycles)
     cur_fn: Option<(String, String)>,
+    /// The functions whose bodies are being inlined, innermost last: (contract, name).
+    unfolding: Vec<(String, String)>,
+    /// Houdini's per-candidate answers (refuted or not) by guard and term, for the function
+    /// being verified.
+    houdini_memo: FxHashMap<String, bool>,
+    /// Every symbol `def` named in the function's scope, with its term (for grounded queries).
+    all_defs: FxHashMap<String, String>,
+    /// The quantified facts assumed in the function's scope, by their activation symbol: each
+    /// is asserted as `(=> (and |qon| q) phi)` and the guard holds `q` (see `ground`).
+    qfacts: FxHashMap<String, crate::sexp::Sexp>,
+    /// The contracts of pure functions' spec applications, by function symbol: binder symbols
+    /// and the body over them (see `pure_contract_axiom`).
+    pure_axioms: FxHashMap<String, Option<(Vec<String>, crate::sexp::Sexp)>>,
+    /// Where the function being verified starts in the solver transcript.
+    fn_transcript_at: usize,
     rets: Vec<String>,
     aliases: FxHashMap<String, &'a Expr<'a>>,
     storage_param_out: Vec<Val>,
@@ -181,6 +211,10 @@ pub(crate) struct Vc<'p, 'a> {
     failed_goals: Vec<(String, String)>,
     /// `type(C).creationCode` values of this VC: the term and `C`.
     creation_code: FxHashMap<String, String>,
+    /// Bytes terms that are `abi.encodePacked(P, ..)` with `P` a constant initcode prefix
+    /// that runs straight to a halt without calling out (`quiet_initcode`): creating a
+    /// contract from them runs no outside code.
+    quiet_initcode: FxHashSet<String>,
     /// Addresses this VC created with the code of a contract of the program (`new C`, or
     /// `create2` of `type(C).creationCode`), whose constructors run no outside code: each holds
     /// C's code or, where creation failed, none. Forgotten at any call that may run outside code.
@@ -200,8 +234,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                 .structs
                 .iter()
                 .map(|(n, fs)| {
-                    let fields: Vec<String> =
+                    let mut fields: Vec<String> =
                         fs.iter().map(|(f, t)| format!("(|{n}.{f}| {})", t.sort())).collect();
+                    // a dynamic array field's length is part of the value too (hidden fields
+                    // after the declared ones), so equal struct values have equal lengths
+                    for f in dyn_fields(fs) {
+                        fields.push(format!("(|{n}.{f}.length| Int)"));
+                    }
                     format!("((|mk.{n}| {}))", fields.join(" "))
                 })
                 .collect();
@@ -219,6 +258,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                 ));
             }
             for (n, fs) in &prog.structs {
+                for f in dyn_fields(fs) {
+                    pre.push_str(&format!(
+                        "(assert (= (|{n}.{f}.length| |S.{n}.zero|) 0))
+"
+                    ));
+                }
                 for (f, t) in fs {
                     pre.push_str(&format!(
                         "(assert (= (|{n}.{f}| |S.{n}.zero|) {}))
@@ -257,12 +302,19 @@ impl<'p, 'a> Vc<'p, 'a> {
             try_call: None,
             lock_modset: std::cell::Cell::new(false),
             mem_call_writes: Default::default(),
+            mem_written_stack: Default::default(),
             ranges: Default::default(),
             defs: Default::default(),
             warnings: vec![],
             reveal: None,
             zero_checked: FxHashSet::default(),
             cur_fn: None,
+            unfolding: vec![],
+            houdini_memo: FxHashMap::default(),
+            all_defs: FxHashMap::default(),
+            qfacts: FxHashMap::default(),
+            pure_axioms: FxHashMap::default(),
+            fn_transcript_at: 0,
             rets: vec![],
             aliases: Default::default(),
             storage_param_out: vec![],
@@ -289,6 +341,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             cur_func: None,
             failed_goals: vec![],
             creation_code: FxHashMap::default(),
+            quiet_initcode: FxHashSet::default(),
             known_code: vec![],
         }
     }
@@ -325,6 +378,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.keccak_in.clear();
         self.raw_enums.clear();
         self.creation_code.clear();
+        self.quiet_initcode.clear();
         self.known_code.clear();
     }
 
@@ -359,13 +413,14 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         let mut out = false;
+        let quiet = self.quiet_initcode_locals(c, &stmts);
         for s in stmts {
             walk::all_stmts(s, &mut |s| {
                 match &s.kind {
                     StmtKind::Assembly(a) => {
                         let mut w = BTreeSet::new();
                         let mut all = false;
-                        yul::asm_effects(&a.block, &mut w, &mut all, false);
+                        yul::asm_effects(&a.block, &mut w, &mut all, false, &quiet);
                         out |= all;
                     }
                     StmtKind::Try(_) => out = true,
@@ -628,6 +683,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let x = self.fresh(base);
         self.smt.send(&format!("(declare-const {x} {sort})\n(assert (= {x} {term}))\n"));
+        if term.len() < 20_000 {
+            self.all_defs.insert(x.clone(), term.to_string());
+        }
         if sort == "Int" {
             if term.len() < 4000 {
                 self.defs.insert(x.clone(), term.to_string());
@@ -725,25 +783,59 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.smt.send(&format!("(declare-fun {name} ({args}) {ret})\n"));
         }
     }
-    /// Collision resistance of a hash, as injectivity per arity (the usual verifier assumption).
-    fn injective(&mut self, f: &str, arity: usize) {
-        if arity == 0 || !self.declared_funs.insert(format!("{f}/{arity}/inj")) {
+    /// Collision resistance of a hash, as injectivity per arity (the usual verifier assumption):
+    /// an inverse per argument. A term free of quantifier binders gets ground facts
+    /// `(= (f_inv_i app) arg_i)`, which give injectivity among every term of the query without a
+    /// quantifier (one stops the solver from building models, so every satisfiable side query
+    /// ran to its timeout). A term that mentions binders, whose instances the solver makes,
+    /// keeps the quantified axiom.
+    fn injective(&mut self, f: &str, args: &[String]) {
+        let arity = args.len();
+        if arity == 0 {
+            return;
+        }
+        let inv = |i: usize| format!("{f}_inv{arity}_{i}");
+        if self.declared_funs.insert(format!("{f}/{arity}/inv")) {
+            let mut s = String::new();
+            for i in 0..arity {
+                s.push_str(&format!(
+                    "(declare-fun {} (Int) Int)
+",
+                    inv(i)
+                ));
+            }
+            self.smt.send(&s);
+        }
+        let app = format!("({f} {})", args.join(" "));
+        // binder symbols are `|name!k|`
+        let closed = self.bound.is_empty() || !app.contains('!');
+        if closed {
+            if self.declared_funs.insert(format!("{app}/inj")) {
+                let mut s = String::new();
+                for (i, a) in args.iter().enumerate() {
+                    s.push_str(&format!(
+                        "(assert (= ({} {app}) {a}))
+",
+                        inv(i)
+                    ));
+                }
+                self.smt.send(&s);
+            }
+            return;
+        }
+        if !self.declared_funs.insert(format!("{f}/{arity}/inj")) {
             return;
         }
         let xs: Vec<String> = (0..arity).map(|i| format!("x{i}")).collect();
         let binders: Vec<String> = xs.iter().map(|x| format!("({x} Int)")).collect();
-        let app = format!("({f} {})", xs.join(" "));
+        let papp = format!("({f} {})", xs.join(" "));
         let mut s = String::new();
         for (i, x) in xs.iter().enumerate() {
-            let inv = format!("{f}_inv{arity}_{i}");
             s.push_str(&format!(
-                "(declare-fun {inv} (Int) Int)
-"
-            ));
-            s.push_str(&format!(
-                "(assert (forall ({}) (! (= ({inv} {app}) {x}) :pattern ({app}))))
+                "(assert (forall ({}) (! (= ({} {papp}) {x}) :pattern ({papp}))))
 ",
-                binders.join(" ")
+                binders.join(" "),
+                inv(i)
             ));
         }
         self.smt.send(&s);
@@ -770,6 +862,20 @@ impl<'p, 'a> Vc<'p, 'a> {
         if phi == "true" || self.guard == "false" {
             return;
         }
+        // A quantified fact goes behind an activation symbol, asserted one way only: queries
+        // switch it on with |qon|, and a grounded query replaces it by its instances.
+        let mut phi = phi.to_string();
+        if self.smt.qon
+            && self.bound.is_empty()
+            && phi.contains("(forall")
+            && let Some(sx) = ground::parse1(&phi)
+        {
+            let q = self.fresh("q");
+            self.smt
+                .send(&format!("(declare-const {q} Bool)\n(assert (=> (and |qon| {q}) {phi}))\n"));
+            self.qfacts.insert(q.clone(), sx);
+            phi = q;
+        }
         let g = format!("(and {} {phi})", self.guard);
         self.guard = self.def("g", "Bool", &g);
     }
@@ -790,23 +896,93 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.smt.settled(&guard, phi, role, why);
             return;
         }
-        let cex = self.cex_terms.clone();
         let guard = self.guard.clone();
+        // The grounded query proves nearly every obligation it proves within a few seconds
+        // (take: 588 of 593 under 3 s), while one it cannot prove costs its whole budget: it
+        // first gets GROUND_FIRST_MS, and the rest of its budget only after the full query
+        // left the obligation unknown.
+        let ms = (self.smt.timeout_ms() / 6).clamp(500, 10_000);
+        let first = ms.min(GROUND_FIRST_MS);
+        let refuted = match self.ground_query(&guard, phi, first, true) {
+            Ground::Proved => {
+                self.smt.settled(&guard, phi, role, "proved by a grounded query");
+                return;
+            }
+            Ground::Refuted(cex) => Some(cex),
+            Ground::Open => None,
+        };
+        if let Some(cex) = refuted {
+            self.failed_goals.push((guard, phi.to_string()));
+            self.fails.push(Failure {
+                kind: kind.into(),
+                span,
+                spec: spec.map(|s| (s.text.clone(), s.span)),
+                cex,
+                note: None,
+            });
+            return;
+        }
+        let cex = self.cex_terms.clone();
         let parent = self.smt.next_query();
         self.smt.role = Some(role);
-        let (cex, note) = match self.smt.check(&guard, phi, &cex) {
+        let nonlinear = self.nonlinear(phi);
+        self.smt.early_race = nonlinear;
+        // While the race runs, the grounded query gets the rest of its budget on the main z3.
+        let res = match self.smt.check_begin(&guard, phi, &cex) {
+            Ok(r) => r,
+            Err(mut p) => {
+                // a race that has proved the goal already needs no second grounded try
+                let again = if first < ms && !self.smt.race_proved(&mut p) {
+                    self.smt.watch(&mut p);
+                    let g = self.ground_query(&guard, phi, ms, true);
+                    self.smt.unwatch(&mut p);
+                    g
+                } else {
+                    Ground::Open
+                };
+                match again {
+                    Ground::Proved => {
+                        self.smt.check_abort(p);
+                        let role = Role::Obligation {
+                            kind: kind.into(),
+                            span,
+                            spec: spec.map(|s| (s.text.clone(), s.span)),
+                        };
+                        self.smt.settled(&guard, phi, role, "proved by a grounded query");
+                        return;
+                    }
+                    Ground::Refuted(cex) => {
+                        self.smt.check_abort(p);
+                        self.failed_goals.push((guard, phi.to_string()));
+                        self.fails.push(Failure {
+                            kind: kind.into(),
+                            span,
+                            spec: spec.map(|s| (s.text.clone(), s.span)),
+                            cex,
+                            note: None,
+                        });
+                        return;
+                    }
+                    Ground::Open => self.smt.check_end(p),
+                }
+            }
+        };
+        let (cex, note) = match res {
             Res::Unsat => return,
             Res::Sat(cex) => (cex, None),
             Res::Unknown(why) => {
                 // Case split on the branch conditions seen so far: each case is a smaller query,
                 // and together the cases cover every path, so proving all of them proves phi.
-                // Bounded by sub-check count and by wall time (2x the per-query timeout), so a
+                // Bounded by sub-check count and by wall time (the per-query timeout), so a
                 // hopeless query costs a bounded amount and the rest of the file still runs.
                 let mut budget = 12usize;
+                let wide = std::env::var("SOLAR_VERIFY_SPLIT").as_deref() == Ok("wide");
                 let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_millis(2 * self.smt.timeout_ms());
+                    + std::time::Duration::from_millis(
+                        if wide { 2 } else { 1 } * self.smt.timeout_ms(),
+                    );
                 if !self.splits.is_empty()
-                    && self.split_prove(&guard, phi, 0, &mut budget, deadline, parent)
+                    && self.split_prove(&guard, phi, nonlinear, 0, &mut budget, deadline, parent)
                 {
                     self.split_wins += 1;
                     self.smt.split(parent);
@@ -824,10 +1000,445 @@ impl<'p, 'a> Vc<'p, 'a> {
             note,
         });
     }
+    /// Whether the grounded weakening of the query (see `ground`) is unsat within `ms`, which
+    /// proves `goal` under `guard`.
+    pub(super) fn ground_proves(&mut self, guard: &str, goal: &str, ms: u64) -> bool {
+        matches!(self.ground_query(guard, goal, ms, false), Ground::Proved)
+    }
+
+    /// The grounded query of `goal` under `guard`: proved when its quantifier-free weakening is
+    /// unsat. With `refute`, a model of the weakening is checked against every quantified fact it
+    /// switches on (model-based instantiation): a fact the model violates is instantiated at the
+    /// violating keys and the query asked again, and a model that satisfies all of them is a
+    /// counterexample to the query with the quantifiers.
+    pub(super) fn ground_query(
+        &mut self,
+        guard: &str,
+        goal: &str,
+        ms: u64,
+        refute: bool,
+    ) -> Ground {
+        if self.qfacts.is_empty() || guard == "false" {
+            return Ground::Open;
+        }
+        let facts = ground::path_facts(guard, &self.all_defs, &self.qfacts);
+        if facts.is_empty() {
+            return Ground::Open;
+        }
+        let Some(g0) = ground::parse1(goal) else { return Ground::Open };
+        let bound_free = |idx: ground::Indices| -> ground::Indices {
+            idx.into_iter()
+                .map(|(k, v)| (k, v.into_iter().filter(|t| !t.contains('!')).collect()))
+                .collect()
+        };
+        let idx0 = bound_free(ground::indices(&g0, &self.all_defs, 200_000));
+        let mut n = self.n;
+        let mut decls = vec![];
+        let g1 = ground::skolemize(&g0, &idx0, &mut |sort| {
+            n += 1;
+            let c = format!("|sk@{n}|");
+            decls.push(format!("(declare-const {c} {sort})\n"));
+            c
+        });
+        self.n = n;
+        let Some(g1) = g1 else { return Ground::Open };
+        let idx = bound_free(ground::indices(&g1, &self.all_defs, 200_000));
+        let mut parts = vec![guard.to_string()];
+        for q in &facts {
+            let w = ground::weaken(&self.qfacts[q], true, &idx);
+            if w.as_atom() != Some("true") {
+                parts.push(format!("(=> {q} {w})"));
+            }
+        }
+        for d in decls {
+            self.smt.send(&d);
+        }
+        let goal = g1.to_string();
+        if std::env::var_os("SOLAR_VERIFY_DEBUG_GROUND").is_some() {
+            eprintln!(
+                "ground: goal {goal}\n  {} facts on the path, {} grounded; indices {:?}\n  {}",
+                facts.len(),
+                parts.len() - 1,
+                idx,
+                parts[1..].join("\n  ")
+            );
+        }
+        if !refute || std::env::var("SOLAR_VERIFY_REFUTE").as_deref() == Ok("off") {
+            let g = format!("(and {})", parts.join(" "));
+            return if matches!(self.smt.check_ground(&g, &goal, ms), Res::Unsat) {
+                Ground::Proved
+            } else {
+                Ground::Open
+            };
+        }
+        self.refine(parts, &goal, &idx, ms)
+    }
+
+    /// The model-based instantiation loop of `ground_query`.
+    fn refine(
+        &mut self,
+        mut parts: Vec<String>,
+        goal: &str,
+        idx: &ground::Indices,
+        ms: u64,
+    ) -> Ground {
+        use crate::sexp::Sexp;
+        let debug = std::env::var_os("SOLAR_VERIFY_DEBUG_GROUND").is_some();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3 * ms);
+        let mut facts: Vec<(String, Sexp)> =
+            self.qfacts.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        facts.sort_by(|a, b| a.0.cmp(&b.0));
+        let names: Vec<String> = facts.iter().map(|(q, _)| q.clone()).collect();
+        let mut terms: Vec<String> = idx.values().flatten().cloned().collect();
+        terms.sort();
+        terms.dedup();
+        terms.truncate(200);
+        let mut seen: FxHashSet<String> = parts.iter().cloned().collect();
+        let mut mbqi = false;
+        let mut whole_in: FxHashSet<usize> = FxHashSet::default();
+        // facts instantiated at a value no term of the query has
+        let mut at_values: FxHashSet<usize> = FxHashSet::default();
+        // facts in the query as their frame strengthening (`ground::frame_strengthening`): a
+        // model then satisfies them, but unsat proves nothing
+        let mut strong: Vec<(usize, String)> = vec![];
+        let mut round = 0;
+        while round < 8 {
+            let left =
+                deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
+            // a race on the same obligation has proved it meanwhile (`Smt::watch`)
+            if (round > 0 && left < 300) || self.smt.watch_proved() {
+                return Ground::Open;
+            }
+            let g = format!("(and {})", parts.join(" "));
+            // MBQI on a grounded query either finds a model at once or not at all: a short
+            // budget, so a true obligation the grounded query cannot prove loses little
+            let t = if round == 0 && !mbqi { ms } else { ms.min(2500).min(left.max(300)) };
+            match self.smt.open_model(&g, goal, t, mbqi) {
+                // too strong: the facts join the query whole instead
+                Some(true) if !strong.is_empty() => {
+                    let drop: FxHashSet<String> = strong.iter().map(|(_, p)| p.clone()).collect();
+                    parts.retain(|p| !drop.contains(p));
+                    for (k, _) in std::mem::take(&mut strong) {
+                        let (q, phi) = &facts[k];
+                        let part = format!("(=> {q} {phi})");
+                        if seen.insert(part.clone()) {
+                            parts.push(part);
+                            whole_in.insert(k);
+                        }
+                    }
+                    mbqi = true;
+                    round += 1;
+                    continue;
+                }
+                Some(true) => return Ground::Proved,
+                // E-matching saturated (the quantified facts stay asserted behind |qon|, and
+                // lemma axioms keep their quantifiers): ask again with MBQI, which can build a
+                // model of them
+                None if !mbqi => {
+                    mbqi = true;
+                    continue;
+                }
+                None => return Ground::Open,
+                Some(false) => {}
+            }
+            round += 1;
+            // In the model's scope: the quantified facts switched on that it violates, and for
+            // each violated universal statement, the query's index terms where it is false.
+            // a fact asserted in a scope since closed (an inference trial) is not in the
+            // solver: its switch is not declared, and it constrains nothing
+            let on = match self.smt.model_values(&names) {
+                Some(v) => v,
+                None => names
+                    .iter()
+                    .map(|n| {
+                        self.smt
+                            .model_values(std::slice::from_ref(n))
+                            .and_then(|v| v.into_iter().next())
+                            .unwrap_or_else(|| "false".into())
+                    })
+                    .collect(),
+            };
+            // a fact the model cannot be shown to satisfy or violate
+            let mut undecided = on.len() != names.len();
+            // (fact, path to the universal statement, its residual in the model)
+            let mut residuals: Vec<(usize, Vec<usize>, Sexp)> = vec![];
+            // instances at index terms, as (fact, path, binder terms)
+            let mut found: Vec<(usize, Vec<usize>, Vec<Sexp>)> = vec![];
+            let mut evals = 0usize;
+            for (k, (_, phi)) in facts.iter().enumerate() {
+                // a fact in the query whole holds in the model: z3 answers sat over
+                // quantifiers only for a model its instantiation checked
+                if undecided || on[k] != "true" || whole_in.contains(&k) {
+                    continue;
+                }
+                let whole = self.smt.model_eval(&phi.to_string());
+                if whole.as_ref().and_then(|w| w.as_atom()) == Some("true") {
+                    continue;
+                }
+                let paths = ground::outer_foralls(phi);
+                // its quantifiers must all be universal statements the loop can instantiate
+                let rest = ground::only_forall(phi, &paths, usize::MAX);
+                if whole.is_none() || ground::has_quant(&rest) {
+                    undecided = true;
+                    break;
+                }
+                for j in 0..paths.len() {
+                    let part = ground::only_forall(phi, &paths, j);
+                    let r = match self.smt.model_eval(&part.to_string()) {
+                        Some(r) if r.as_atom() == Some("true") => continue,
+                        Some(r) => r,
+                        None => {
+                            undecided = true;
+                            continue;
+                        }
+                    };
+                    let Some((binders, body)) =
+                        ground::node_at(phi, &paths[j]).and_then(ground::forall_parts)
+                    else {
+                        undecided = true;
+                        continue;
+                    };
+                    let cands = ground::candidates(body, &binders, idx);
+                    let per: Vec<Vec<String>> = binders
+                        .iter()
+                        .enumerate()
+                        .map(|(b, (_, sort))| match () {
+                            _ if sort != "Int" => vec![],
+                            _ if !cands[b].is_empty() => cands[b].clone(),
+                            _ => terms.iter().take(8).cloned().collect(),
+                        })
+                        .collect();
+                    let n: usize = per.iter().map(Vec::len).product();
+                    let mut hits = 0;
+                    if n > 0 && n <= 64 {
+                        let mut pick = vec![0usize; per.len()];
+                        'combos: loop {
+                            if evals >= 400 || hits >= 4 {
+                                break;
+                            }
+                            let to: Vec<Sexp> = per
+                                .iter()
+                                .zip(&pick)
+                                .map(|(c, &i)| {
+                                    ground::parse1(&c[i])
+                                        .unwrap_or_else(|| Sexp::Atom(c[i].clone()))
+                                })
+                                .collect();
+                            let inst = ground::replace_at(
+                                &part,
+                                &paths[j],
+                                ground::instantiate(body, &binders, &to),
+                            );
+                            evals += 1;
+                            if self
+                                .smt
+                                .model_eval(&inst.to_string())
+                                .and_then(|v| v.as_atom().map(String::from))
+                                .as_deref()
+                                == Some("false")
+                            {
+                                found.push((k, paths[j].clone(), to));
+                                hits += 1;
+                            }
+                            let mut b = 0;
+                            loop {
+                                if b == pick.len() {
+                                    break 'combos;
+                                }
+                                pick[b] += 1;
+                                if pick[b] < per[b].len() {
+                                    break;
+                                }
+                                pick[b] = 0;
+                                b += 1;
+                            }
+                        }
+                    }
+                    if hits == 0 {
+                        residuals.push((k, paths[j].clone(), r));
+                    }
+                }
+            }
+            let cex = if !undecided && found.is_empty() {
+                let cex = self.cex_terms.clone();
+                self.smt.model_cex(&cex)
+            } else {
+                vec![]
+            };
+            let tvals = self.smt.model_values(&terms).unwrap_or_default();
+            self.smt.close_model();
+            // the residuals over the model's values, decided by a fresh solver: a statement
+            // that holds there is satisfied, one that does not gives its violating values
+            let answers = if residuals.is_empty() || !found.is_empty() || undecided {
+                vec![Residual::Unknown; residuals.len()]
+            } else {
+                decide_residuals(&residuals, left.clamp(1000, 10_000))
+            };
+            if debug {
+                eprintln!(
+                    "refine: round {round}: {} instances at index terms, residuals {answers:?}, undecided {undecided}",
+                    found.len(),
+                );
+            }
+            if !undecided
+                && found.is_empty()
+                && answers.iter().all(|a| matches!(a, Residual::Holds))
+            {
+                return Ground::Refuted(cex);
+            }
+            let mut added = false;
+            let mut whole = vec![];
+            for ((k, path, _), ans) in residuals.iter().zip(&answers) {
+                match ans {
+                    Residual::Holds => {}
+                    Residual::Witness(wit) => {
+                        let Some((binders, _)) =
+                            ground::node_at(&facts[*k].1, path).and_then(ground::forall_parts)
+                        else {
+                            continue;
+                        };
+                        let mut to = vec![];
+                        for (name, sort) in &binders {
+                            let v = wit
+                                .iter()
+                                .find(|(n, _)| n.trim_matches('|') == name.trim_matches('|'))
+                                .map(|(_, v)| v.clone());
+                            let term = match v {
+                                // a term of the query with the witness's value, else the value
+                                Some(v) => terms
+                                    .iter()
+                                    .zip(&tvals)
+                                    .find(|(_, tv)| **tv == v)
+                                    .map(|(t, _)| t.clone())
+                                    .unwrap_or(v),
+                                None if sort == "Int" => "0".into(),
+                                None if sort == "Bool" => "false".into(),
+                                None => break,
+                            };
+                            to.push(
+                                ground::parse1(&term).unwrap_or_else(|| Sexp::Atom(term.clone())),
+                            );
+                        }
+                        // a statement violated at a fresh value again: the model keeps
+                        // moving its violation to new keys, which instances never end
+                        let fresh = to.iter().any(|t| !terms.contains(&t.to_string()));
+                        let again = fresh && !at_values.insert(*k);
+                        if to.len() == binders.len() && !again {
+                            found.push((*k, path.clone(), to));
+                        } else if again
+                            && !strong.iter().any(|(j, _)| j == k)
+                            && let Some(st) = ground::node_at(&facts[*k].1, path)
+                                .and_then(ground::forall_parts)
+                                .and_then(|(b, body)| ground::frame_strengthening(&b, body))
+                        {
+                            // a frame condition over a havocked array: its strengthening
+                            // gives z3 a model that satisfies it at every key
+                            let (q, phi) = &facts[*k];
+                            let w = ground::weaken(&ground::replace_at(phi, path, st), true, idx);
+                            let part = format!("(=> {q} {w})");
+                            if seen.insert(part.clone()) {
+                                parts.push(part.clone());
+                                strong.push((*k, part));
+                                added = true;
+                            } else {
+                                whole.push(*k);
+                            }
+                        } else {
+                            whole.push(*k);
+                        }
+                    }
+                    Residual::Unknown => whole.push(*k),
+                }
+            }
+            for (k, path, to) in found {
+                let (q, phi) = &facts[k];
+                let Some((binders, body)) =
+                    ground::node_at(phi, &path).and_then(ground::forall_parts)
+                else {
+                    continue;
+                };
+                let inst = ground::replace_at(phi, &path, ground::instantiate(body, &binders, &to));
+                let w = ground::weaken(&inst, true, idx);
+                let part = format!("(=> {q} {w})");
+                if seen.insert(part.clone()) {
+                    parts.push(part);
+                    added = true;
+                } else {
+                    whole.push(k);
+                }
+            }
+            // a statement no instance settles joins the query whole: z3's own model-based
+            // instantiation then handles it, with the few facts that need it rather than all
+            for k in whole {
+                let (q, phi) = &facts[k];
+                let part = format!("(=> {q} {phi})");
+                if seen.insert(part.clone()) {
+                    parts.push(part);
+                    whole_in.insert(k);
+                    added = true;
+                    mbqi = true;
+                }
+            }
+            if !added {
+                return Ground::Open;
+            }
+        }
+        Ground::Open
+    }
+    /// Whether `goal` multiplies two non-constant terms or divides by one, itself or in a
+    /// definition it reaches (bounded): such goals race the bitvector lowering early.
+    pub(super) fn nonlinear(&self, goal: &str) -> bool {
+        use crate::sexp::Sexp;
+        let Some(g) = ground::parse1(goal) else { return false };
+        let numeral = |s: &Sexp| {
+            s.as_atom().is_some_and(|a| a.bytes().all(|b| b.is_ascii_digit()))
+                || (s.head() == Some("-")
+                    && s.as_list().is_some_and(|l| {
+                        l.len() == 2
+                            && l[1].as_atom().is_some_and(|a| a.bytes().all(|b| b.is_ascii_digit()))
+                    }))
+        };
+        let mut stack = vec![g];
+        let mut seen: FxHashSet<String> = FxHashSet::default();
+        let mut budget = 20_000usize;
+        while let Some(t) = stack.pop() {
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
+            match &t {
+                Sexp::Atom(a) => {
+                    if let Some(d) = self.all_defs.get(a)
+                        && seen.insert(a.clone())
+                        && let Some(d) = ground::parse1(d)
+                    {
+                        stack.push(d);
+                    }
+                }
+                Sexp::List(items) => {
+                    let args = items.get(1..).unwrap_or(&[]);
+                    match t.head() {
+                        Some("*") if args.iter().filter(|x| !numeral(x)).count() >= 2 => {
+                            return true;
+                        }
+                        Some("div" | "mod") if args.get(1).is_some_and(|d| !numeral(d)) => {
+                            return true;
+                        }
+                        _ => {}
+                    }
+                    stack.extend(items.iter().cloned());
+                }
+            }
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn split_prove(
         &mut self,
         guard: &str,
         phi: &str,
+        nonlinear: bool,
         i: usize,
         budget: &mut usize,
         deadline: std::time::Instant,
@@ -837,7 +1448,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             return false;
         }
         let c = self.splits[i].clone();
-        let sub = (self.smt.timeout_ms() / 3).max(2000);
+        let wide = std::env::var("SOLAR_VERIFY_SPLIT").as_deref() == Ok("wide");
+        let sub = (self.smt.timeout_ms() / if wide { 3 } else { 4 }).max(2000);
         for lit in [c.clone(), format!("(not {c})")] {
             let left =
                 deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
@@ -847,16 +1459,63 @@ impl<'p, 'a> Vc<'p, 'a> {
             *budget -= 1;
             let g = format!("(and {guard} {lit})");
             self.smt.role = Some(Role::Split { parent });
+            self.smt.early_race = nonlinear;
             let r = self.smt.check_with_timeout(&g, phi, sub.min(left));
             if !matches!(r, Res::Unsat)
                 && (matches!(r, Res::Sat(_))
-                    || !self.split_prove(&g, phi, i + 1, budget, deadline, parent))
+                    || !self.split_prove(&g, phi, nonlinear, i + 1, budget, deadline, parent))
             {
                 return false;
             }
         }
         true
     }
+    /// The contract invariants owed at one point, checked together: their conjunction in one
+    /// query (z3 alone, bounded), and one query per invariant only where that does not prove
+    /// it, so a passing check point costs one query rather than one per invariant.
+    fn check_invs(&mut self, items: Vec<(String, &'p Spec<'a>)>, kind: &str, span: Span) {
+        let open: Vec<&(String, &'p Spec<'a>)> =
+            items.iter().filter(|(t, _)| !self.inv_entry.contains(t) && t != "true").collect();
+        if self.trial == 0 && self.guard != "false" && open.len() >= 2 && !self.smt.recording() {
+            let all = format!(
+                "(and {})",
+                open.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ")
+            );
+            let guard = self.guard.clone();
+            let ms = (self.smt.timeout_ms() / 2).min(10_000);
+            let gms = (self.smt.timeout_ms() / 6).clamp(500, GROUND_FIRST_MS);
+            let proved = match self.ground_query(&guard, &all, gms, true) {
+                Ground::Proved => true,
+                // one of them fails: each is asked on its own below
+                Ground::Refuted(_) => false,
+                Ground::Open => {
+                    self.smt.role = Some(Role::Side);
+                    matches!(self.smt.check_quick(&guard, &all, ms), Res::Unsat)
+                }
+            };
+            if proved {
+                for (t, inv) in &items {
+                    self.checks += 1;
+                    let role = Role::Obligation {
+                        kind: kind.into(),
+                        span,
+                        spec: Some((inv.text.clone(), inv.span)),
+                    };
+                    self.smt.settled(
+                        &guard,
+                        t,
+                        role,
+                        "proved with the other invariants in one query",
+                    );
+                }
+                return;
+            }
+        }
+        for (t, inv) in items {
+            self.check_inv(&t, kind, span, inv);
+        }
+    }
+
     fn check_inv(&mut self, t: &str, kind: &str, span: Span, inv: &'p Spec<'a>) {
         if self.inv_entry.contains(t) {
             self.checks += 1;
@@ -1097,6 +1756,20 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
         }
         let r = (|| -> R<()> {
+            // the lemma was proved for parameter values in their types' ranges only
+            for ((n, ty), a) in lf.params.iter().zip(&vals) {
+                if let Some(range) = ty.range(&a.t) {
+                    self.check(
+                        &range,
+                        &format!(
+                            "argument `{n}` of lemma `{}` is out of its type's range",
+                            lf.name
+                        ),
+                        sp.span,
+                        None,
+                    );
+                }
+            }
             for rq in &lf.requires {
                 let v = self.eval_spec(rq.expr)?;
                 self.check(
@@ -1240,6 +1913,74 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok(format!("(forall ({}) (! {body} {}))", decls.join(" "), pats.join(" ")))
     }
 
+    /// The contract of pure function `f` as a fact about its spec-level application `fname`:
+    /// for all arguments in range where its requires and succeeds-if hold, the application
+    /// satisfies its ensures. Sound because such a call returns normally (succeeds-if, which
+    /// includes termination) and every value it returns satisfies the ensures; a function
+    /// without a succeeds-if carries nothing, since the application of an input on which it
+    /// reverts is arbitrary. Left out of the proofs the function's own proof rests on.
+    fn pure_contract_axiom(
+        &mut self,
+        c: &'p Contract<'a>,
+        f: &'p Func<'a>,
+        fname: &str,
+    ) -> R<Option<(Vec<String>, crate::sexp::Sexp)>> {
+        if f.ensures.is_empty() || f.succeeds.is_empty() || f.rets.len() != 1 {
+            return Ok(None);
+        }
+        let k = broadcast::key(f);
+        if let Some(cur) = &self.cur_key
+            && (*cur == k || broadcast::reaches(self.prog, (c, f), cur))
+        {
+            return Ok(None);
+        }
+        let home = self.prog.contract(&f.contract).unwrap_or(c);
+        let saved_env = std::mem::take(&mut self.env);
+        let saved_old = self.old.take();
+        let saved_c = std::mem::replace(&mut self.c, home);
+        let saved_rets = std::mem::take(&mut self.rets);
+        let nbound = self.bound.len();
+        let mut decls = vec![];
+        let mut syms = vec![];
+        let r = (|| -> R<_> {
+            let mut pre = vec![];
+            for (n, ty) in &f.params {
+                self.n += 1;
+                let sym = format!("|{n}!{}|", self.n);
+                decls.push(format!("({sym} {})", ty.sort()));
+                pre.extend(ty.range(&sym));
+                self.env.insert(n.clone(), Var { ty: ty.clone(), t: sym.clone(), len: None });
+                self.bound.push(n.clone());
+                syms.push(sym);
+            }
+            let app = if syms.is_empty() {
+                fname.to_string()
+            } else {
+                format!("({fname} {})", syms.join(" "))
+            };
+            let (rn, rty) = &f.rets[0];
+            self.env.insert(rn.clone(), Var { ty: rty.clone(), t: app.clone(), len: None });
+            self.rets = vec![rn.clone()];
+            for rq in f.requires.iter().chain(&f.succeeds) {
+                pre.push(self.eval_spec(rq.expr)?.t);
+            }
+            let mut post = vec![];
+            for en in &f.ensures {
+                post.push(self.eval_spec(en.expr)?.t);
+            }
+            Ok((pre, post, app))
+        })();
+        self.env = saved_env;
+        self.old = saved_old;
+        self.c = saved_c;
+        self.rets = saved_rets;
+        self.bound.truncate(nbound);
+        let (pre, post, _app) = r?;
+        let _ = decls;
+        let body = format!("(=> (and true {}) (and true {}))", pre.join(" "), post.join(" "));
+        Ok(ground::parse1(&body).map(|b| (syms, b)))
+    }
+
     fn resolve_lemma(
         &self,
         callee: &'a Expr<'a>,
@@ -1338,12 +2079,203 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Member(_, m) => m.as_str().to_string(),
             _ => return Err((sp.span, "unsupported reveal".into())),
         };
+        let owner = match &callee.kind {
+            ExprKind::Member(b, _) => match &b.peel_parens().kind {
+                ExprKind::Ident(c) => Some(c.as_str().to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let opaque: Vec<&Func<'a>> = self
+            .prog
+            .contracts
+            .iter()
+            .filter(|c| owner.as_ref().is_none_or(|o| *o == c.name))
+            .flat_map(|c| c.funcs.iter())
+            .filter(|f| f.opaque && f.name == name)
+            .collect();
+        if !opaque.is_empty() && opaque.iter().all(|f| f.spec_body.is_none()) {
+            return Err((
+                sp.span,
+                format!(
+                    "@custom:reveal of `{name}`, whose body is not a spec body (a single `return e;` outside `unchecked`)"
+                ),
+            ));
+        }
+        for f in &opaque {
+            match self.spec_recursion(f) {
+                Recursion::None => {}
+                Recursion::Direct if f.decreases.is_some() => {
+                    // the measure's obligations, for all arguments: the function is inlined
+                    // where it calls itself, so it is not verified on its own
+                    let (dec, body) = (f.decreases.as_ref().unwrap(), f.spec_body.unwrap());
+                    let owner = self.contract_named(&f.contract).unwrap_or(self.c);
+                    let saved_c = std::mem::replace(&mut self.c, owner);
+                    let saved_env = std::mem::take(&mut self.env);
+                    let saved_guard = std::mem::replace(&mut self.guard, "true".into());
+                    for (n, ty) in &f.params {
+                        let v = self.fresh_var(n, ty);
+                        self.env.insert(n.clone(), v);
+                    }
+                    let r = self.check_decreases(f, dec, body);
+                    self.guard = saved_guard;
+                    self.env = saved_env;
+                    self.c = saved_c;
+                    r?;
+                }
+                Recursion::Direct => {
+                    return Err((
+                        sp.span,
+                        format!(
+                            "@custom:reveal of recursive `{name}` needs a `@custom:decreases` measure on it, so that its definition is well founded"
+                        ),
+                    ));
+                }
+                Recursion::Mutual => {
+                    return Err((
+                        sp.span,
+                        format!(
+                            "@custom:reveal of `{name}`, which reaches itself through other spec functions: mutual recursion is not supported"
+                        ),
+                    ));
+                }
+            }
+        }
         let a = self.eval_spec(sp.expr)?;
         self.reveal = Some(name);
         let b = self.eval_spec(sp.expr);
         self.reveal = None;
         let b = b?;
-        self.assume(&format!("(= {} {})", a.t, b.t));
+        // The application lies in its return type's range while the body is evaluated over the
+        // integers: they are equal only where the body lies in that range.
+        let eq = format!("(= {} {})", a.t, b.t);
+        let unbounded = !opaque.is_empty() && opaque.iter().all(|f| f.unbounded);
+        match a.ty.range(&b.t).filter(|_| !unbounded) {
+            Some(r) => self.assume(&format!("(=> {r} {eq})")),
+            None => self.assume(&eq),
+        }
+        Ok(())
+    }
+
+    /// Whether spec function `f`'s body applies `f`: directly, or only through other spec
+    /// functions' bodies.
+    fn spec_recursion(&self, f: &Func<'a>) -> Recursion {
+        let Some(body) = f.spec_body else { return Recursion::None };
+        let called = |e: &'a Expr<'a>| -> Vec<(String, usize)> {
+            let mut out = vec![];
+            walk::sub_exprs(e, &mut |x| {
+                if let ExprKind::Call(c, args) = &x.kind {
+                    match &c.peel_parens().kind {
+                        ExprKind::Ident(i) => out.push((i.as_str().to_string(), args.len())),
+                        ExprKind::Member(_, m) => out.push((m.as_str().to_string(), args.len())),
+                        _ => {}
+                    }
+                }
+            });
+            out
+        };
+        let me = (f.name.clone(), f.params.len());
+        let direct = called(body);
+        if direct.contains(&me) {
+            return Recursion::Direct;
+        }
+        let mut seen: FxHashSet<(String, usize)> = FxHashSet::default();
+        let mut work = direct;
+        while let Some(k) = work.pop() {
+            if !seen.insert(k.clone()) {
+                continue;
+            }
+            for g in self.prog.contracts.iter().flat_map(|c| c.funcs.iter()) {
+                if g.name == k.0
+                    && g.params.len() == k.1
+                    && let Some(b) = g.spec_body
+                {
+                    let next = called(b);
+                    if next.contains(&me) {
+                        return Recursion::Mutual;
+                    }
+                    work.extend(next);
+                }
+            }
+        }
+        Recursion::None
+    }
+
+    /// The well-foundedness of a recursive opaque spec function: at each application of itself
+    /// in its body, under the conditions that guard it there, its measure is `>= 0` and the
+    /// measure of the application's arguments is smaller.
+    fn check_decreases(&mut self, f: &'p Func<'a>, dec: &'p Spec<'a>, body: &'a Expr<'a>) -> R<()> {
+        type Site<'a> = (Vec<(&'a Expr<'a>, bool)>, Vec<&'a Expr<'a>>);
+        fn collect<'a>(
+            f: &Func<'a>,
+            e: &'a Expr<'a>,
+            conds: &[(&'a Expr<'a>, bool)],
+            out: &mut Vec<Site<'a>>,
+        ) {
+            match &e.peel_parens().kind {
+                ExprKind::Ternary(c, a, b) => {
+                    collect(f, c, conds, out);
+                    let mut t = conds.to_vec();
+                    t.push((c, true));
+                    collect(f, a, &t, out);
+                    let mut el = conds.to_vec();
+                    el.push((c, false));
+                    collect(f, b, &el, out);
+                }
+                ExprKind::Binary(l, op, r) if matches!(op.kind, BinOpKind::And | BinOpKind::Or) => {
+                    collect(f, l, conds, out);
+                    let mut c2 = conds.to_vec();
+                    c2.push((l, op.kind == BinOpKind::And));
+                    collect(f, r, &c2, out);
+                }
+                ExprKind::Call(callee, args) => {
+                    let name = match &callee.peel_parens().kind {
+                        ExprKind::Ident(i) => Some(i.as_str()),
+                        ExprKind::Member(_, m) => Some(m.as_str()),
+                        _ => None,
+                    };
+                    if name == Some(f.name.as_str()) && args.len() == f.params.len() {
+                        out.push((conds.to_vec(), args.exprs().collect()));
+                    }
+                    for a in args.exprs() {
+                        collect(f, a, conds, out);
+                    }
+                }
+                _ => walk::sub_exprs_direct(e, &mut |x| collect(f, x, conds, out)),
+            }
+        }
+        let mut sites = vec![];
+        collect(f, body, &[], &mut sites);
+        let d0 = self.eval_spec(dec.expr)?.t;
+        for (conds, args) in sites {
+            let mut cs = vec!["true".to_string()];
+            for (c, pol) in conds {
+                let v = self.eval_spec(c)?.t;
+                cs.push(if pol { v } else { format!("(not {v})") });
+            }
+            let mut vals = vec![];
+            for a in &args {
+                vals.push(self.eval_spec(a)?);
+            }
+            let mut saved = vec![];
+            for ((n, ty), v) in f.params.iter().zip(vals) {
+                saved.push((n.clone(), self.env.insert(n.clone(), Var { ty: ty.clone(), ..v })));
+            }
+            let d1 = self.eval_spec(dec.expr);
+            for (n, old) in saved {
+                match old {
+                    Some(v) => self.env.insert(n, v),
+                    None => self.env.remove(&n),
+                };
+            }
+            let d1 = d1?.t;
+            self.check(
+                &format!("(=> (and {}) (and (<= 0 {d0}) (< {d1} {d0})))", cs.join(" ")),
+                &format!("the decreases measure of recursive `{}` must stay >= 0 and decrease at each recursive application", f.name),
+                dec.span,
+                Some(dec),
+            );
+        }
         Ok(())
     }
 
@@ -1458,6 +2390,17 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.warnings.clear();
         self.zero_checked.clear();
         self.cur_fn = Some((f.contract.clone(), f.name.clone()));
+        self.houdini_memo.clear();
+        self.all_defs.clear();
+        self.qfacts.clear();
+        self.pure_axioms.clear();
+        // the switch of the quantified facts: on in every query but grounded ones (only where
+        // specs quantify, so other programs' queries read as before)
+        self.smt.qon = !self.smt.recording() && !self.prog.quants.is_empty();
+        if self.smt.qon {
+            self.smt.send("(declare-const |qon| Bool)\n");
+        }
+        self.fn_transcript_at = self.smt.transcript_len();
         self.cur_key = Some(broadcast::key(f));
         self.broadcast_on.clear();
         self.checks = 0;
@@ -1752,6 +2695,11 @@ impl<'p, 'a> Vc<'p, 'a> {
         if f.trusted || (f.item.body.is_none() && !f.synthetic) {
             return Ok(());
         }
+        if f.opaque
+            && let (Some(dec), Some(body)) = (&f.decreases, f.spec_body)
+        {
+            self.check_decreases(f, dec, body)?;
+        }
         self.frames.push(Frame { rets: f.rets.clone(), exits: vec![] });
         self.exec_fn_body(f, 0)?;
         let fr = self.frames.pop().unwrap();
@@ -1764,8 +2712,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.check_raw_enum(n, f.item.header.span)?;
         }
         if self.guard == "false" || {
+            // satisfiable as a rule, which a solver may not show under quantified assumptions:
+            // a bounded query of z3 alone, whose unknown means no warning
             self.smt.role = Some(Role::Advisory);
-            matches!(self.smt.check(&self.guard.clone(), "false", &[]), Res::Unsat)
+            let ms = self.smt.timeout_ms().min(2_000);
+            matches!(self.smt.check_quick(&self.guard.clone(), "false", ms), Res::Unsat)
         } {
             self.warnings.push("no execution of this function can return normally (contradictory requires/invariants, or it always reverts); its postconditions hold vacuously".into());
         }
@@ -1804,14 +2755,27 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.check(&v.t, "postcondition not satisfied", en.span, Some(en));
         }
         if f.is_entry() {
+            let kind = if ctor {
+                "contract invariant not established by constructor"
+            } else {
+                "contract invariant not preserved"
+            };
+            let mut items = vec![];
             for inv in &c.invariants {
-                let v = self.eval_spec(inv.expr)?;
-                let kind = if ctor {
-                    "contract invariant not established by constructor"
-                } else {
-                    "contract invariant not preserved"
-                };
-                self.check_inv(&v.t, kind, f.item.header.span, inv);
+                items.push((self.eval_spec(inv.expr)?.t, inv));
+            }
+            self.check_invs(items, kind, f.item.header.span);
+            if !ctor && !c.call_stable.is_empty() {
+                for rel in &c.call_stable {
+                    let v = self.eval_spec(rel.expr)?;
+                    self.check(
+                        &v.t,
+                        "call-stable relation not kept from entry to exit",
+                        f.item.header.span,
+                        Some(rel),
+                    );
+                }
+                self.check_call_stable_preorder(f.item.header.span)?;
             }
             // Transient storage is cleared when the transaction ends, and the next one starts
             // from that state: invariants over it must also hold with it cleared.
@@ -2281,7 +3245,13 @@ impl<'p, 'a> Vc<'p, 'a> {
         walk::all_stmts(body, &mut |s| {
             walk::stmt_exprs(s, &mut |e| visit(e, &mut out, &mut all_state));
             if let StmtKind::Assembly(a) = &s.kind {
-                yul::asm_effects(&a.block, &mut out, &mut all_state, self.lock_modset.get());
+                yul::asm_effects(
+                    &a.block,
+                    &mut out,
+                    &mut all_state,
+                    self.lock_modset.get(),
+                    &FxHashSet::default(),
+                );
                 if out.contains("__raw") {
                     out.extend(self.slot_taken.iter().cloned());
                 }
@@ -2451,6 +3421,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             || self.prog.contract(n).is_some()
             || self.prog.enums.contains_key(n)
             || self.prog.udvts.contains_key(n)
+            || self.prog.error_names.contains(n)
     }
 
     /// What a call through a function pointer may write: what any internal function of its
@@ -2711,6 +3682,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 stmts.extend(b.stmts.iter());
             }
         }
+        let quiet = match self.prog.contract(&f.contract) {
+            Some(owner) => self.quiet_initcode_locals(owner, &stmts),
+            None => FxHashSet::default(),
+        };
         for s in &stmts {
             walk::all_stmts(s, &mut |s| {
                 walk::stmt_exprs(s, &mut |e| {
@@ -2721,7 +3696,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     walk::sub_exprs(g.expr, &mut |x| self.effects(x, &mut out, &mut all, seen));
                 }
                 if let StmtKind::Assembly(a) = &s.kind {
-                    yul::asm_effects(&a.block, &mut out, &mut all, self.lock_modset.get());
+                    yul::asm_effects(&a.block, &mut out, &mut all, self.lock_modset.get(), &quiet);
                     if out.contains("__raw") {
                         out.extend(self.slot_taken.iter().cloned());
                     }
@@ -2772,6 +3747,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     // memory bytes written in place: another name may share them, and their
                     // contents (not tracked) become unknown
                     self.creation_code.clear();
+                    self.quiet_initcode.clear();
                     let t = self.decl("bytes", &Ty::Opaque);
                     return self.assign(base, Self::val(Ty::Opaque, t));
                 }
@@ -2815,12 +3791,23 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if !fields.iter().any(|(f, _)| f == m.as_str()) {
                     return Err((l.span, format!("struct `{sn}` has no field `{m}`")));
                 }
-                let args: Vec<String> = fields
+                let mut args: Vec<String> = fields
                     .iter()
                     .map(|(f, _)| {
                         if f == m.as_str() { v.t.clone() } else { format!("(|{sn}.{f}| {})", b.t) }
                     })
                     .collect();
+                for f in dyn_fields(&fields) {
+                    let len = if f == m.as_str() {
+                        match &v.len {
+                            Some(l) => l.clone(),
+                            None => self.decl("len", &Ty::Uint(256)),
+                        }
+                    } else {
+                        format!("(|{sn}.{f}.length| {})", b.t)
+                    };
+                    args.push(len);
+                }
                 let nb = Var {
                     ty: b.ty.clone(),
                     t: format!("(|mk.{sn}| {})", args.join(" ")),
@@ -2954,6 +3941,97 @@ impl<'p, 'a> Vc<'p, 'a> {
         Some(v.map(|v| Var { ty, ..v }))
     }
 
+    /// The bytes of a constant bytes expression: a string or hex literal, or a constant
+    /// initialized with one (`P`, `L.P`, a file-level constant).
+    fn const_bytes(&self, e: &'a Expr<'a>, depth: usize) -> Option<Vec<u8>> {
+        self.const_bytes_in(self.c, e, depth)
+    }
+
+    fn const_bytes_in(
+        &self,
+        owner: &Contract<'a>,
+        e: &'a Expr<'a>,
+        depth: usize,
+    ) -> Option<Vec<u8>> {
+        if depth > 8 {
+            return None;
+        }
+        let lookup = |c: &Contract<'a>, n: &str| {
+            c.state.iter().find(|s| s.constant && s.name == n).and_then(|s| s.init)
+        };
+        let init = match &e.peel_parens().kind {
+            ExprKind::Lit(l, _) => {
+                return match &l.kind {
+                    LitKind::Str(_, b, _) => Some(b.as_byte_str().to_vec()),
+                    _ => None,
+                };
+            }
+            ExprKind::Ident(i) if !self.env.contains_key(i.as_str()) => {
+                let n = i.as_str();
+                lookup(owner, n).or_else(|| self.prog.contract(FREE).and_then(|c| lookup(c, n)))?
+            }
+            ExprKind::Member(b, m) => match &b.peel_parens().kind {
+                ExprKind::Ident(c) if !self.env.contains_key(c.as_str()) => {
+                    lookup(self.prog.contract(c.as_str())?, m.as_str())?
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.const_bytes_in(owner, init, depth + 1)
+    }
+
+    /// The memory bytes locals of these statements that hold quiet initcode
+    /// (`bytes memory p = abi.encodePacked(P, ..)`, `P` passing `quiet_initcode`) and are
+    /// never assigned again: an assembly `create` of `p` runs no outside code.
+    fn quiet_initcode_locals(
+        &self,
+        owner: &Contract<'a>,
+        stmts: &[&'a Stmt<'a>],
+    ) -> FxHashSet<String> {
+        let mut quiet = FxHashSet::default();
+        let mut assigned: FxHashMap<String, usize> = FxHashMap::default();
+        for s in stmts {
+            walk::all_stmts(s, &mut |s| {
+                if let StmtKind::DeclSingle(v) = &s.kind
+                    && let Some(n) = v.name
+                    && let Some(i) = v.initializer.as_deref()
+                    && let ExprKind::Call(callee, args) = &i.peel_parens().kind
+                    && let ExprKind::Member(b, m) = &callee.peel_parens().kind
+                    && matches!(&b.peel_parens().kind, ExprKind::Ident(a) if a.as_str() == "abi")
+                    && m.as_str() == "encodePacked"
+                    && args
+                        .exprs()
+                        .next()
+                        .and_then(|a| self.const_bytes_in(owner, a, 0))
+                        .is_some_and(|p| quiet_initcode(&p))
+                {
+                    quiet.insert(n.as_str().to_string());
+                }
+                walk::stmt_exprs(s, &mut |e| {
+                    walk::sub_exprs(e, &mut |x| match &x.kind {
+                        ExprKind::Assign(l, _, _) | ExprKind::Delete(l) => {
+                            for r in walk::root(l) {
+                                *assigned.entry(r).or_default() += 1;
+                            }
+                        }
+                        _ => {}
+                    })
+                });
+                if let StmtKind::Assembly(a) = &s.kind {
+                    let mut w = BTreeSet::new();
+                    let mut all = false;
+                    yul::asm_effects(&a.block, &mut w, &mut all, false, &FxHashSet::default());
+                    for r in w {
+                        *assigned.entry(r).or_default() += 1;
+                    }
+                }
+            });
+        }
+        quiet.retain(|n| !assigned.contains_key(n));
+        quiet
+    }
+
     /// A contract (or library, interface) named `n`.
     fn contract_named(&self, n: &str) -> Option<&'p Contract<'a>> {
         self.prog.contracts.iter().find(|c| c.name == n)
@@ -2989,12 +4067,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                         .iter()
                         .find(|na| na.name.as_str() == f)
                         .ok_or((span, format!("missing field `{f}`")))?;
-                    vals.push(self.eval(a.value)?.t);
+                    vals.push(self.eval(a.value)?);
                 }
             }
             ast::CallArgsKind::Unnamed(_) => {
                 for a in args.exprs() {
-                    vals.push(self.eval(a)?.t);
+                    vals.push(self.eval(a)?);
                 }
             }
         }
@@ -3004,7 +4082,17 @@ impl<'p, 'a> Vc<'p, 'a> {
         if vals.is_empty() {
             return Ok(Self::val(Ty::Struct(n.into()), format!("|S.{n}.zero|")));
         }
-        let v = Self::val(Ty::Struct(n.into()), format!("(|mk.{n}| {})", vals.join(" ")));
+        let mut ts: Vec<String> = vals.iter().map(|v| v.t.clone()).collect();
+        for ((_, t), v) in fields.iter().zip(&vals) {
+            if matches!(t, Ty::Arr(_, None)) {
+                let len = match &v.len {
+                    Some(l) => l.clone(),
+                    None => self.decl("len", &Ty::Uint(256)),
+                };
+                ts.push(len);
+            }
+        }
+        let v = Self::val(Ty::Struct(n.into()), format!("(|mk.{n}| {})", ts.join(" ")));
         if !self.spec
             && let Some(i) = self.struct_inv(n, &v.t)?
         {
@@ -3091,6 +4179,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 if let Some(v) = self.fn_ref(None, n, e.span)? {
                     return Ok(v);
+                }
+                // a spec of a library function inlined into a contract (a loop invariant of
+                // the library's loop) may name the host contract's state
+                if self.spec
+                    && let Some(v) = self.env.get(&format!("@host.{n}"))
+                {
+                    return Ok(v.clone());
                 }
                 Err((e.span, format!("unknown identifier `{n}`")))
             }
@@ -3199,7 +4294,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let (g, en) = self.merge(vec![s1, s2]);
                 self.guard = g;
                 self.env = en;
-                let ty = if av.ty == Ty::Lit { bv.ty.clone() } else { av.ty.clone() };
+                let ty = Self::common_ty(&av.ty, &bv.ty);
                 Ok(Var { ty, t: format!("(ite {} {} {})", cv.t, av.t, bv.t), len: None })
             }
             ExprKind::Index(base, IndexKind::Index(Some(idx))) => {
@@ -3309,6 +4404,46 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.assign(x, z)?;
                 Ok(Self::val(Ty::Bool, "true"))
             }
+            ExprKind::Array(xs) => {
+                // an inline array literal: a fresh memory T[n], T the elements' common type (a
+                // literal's smallest type), as solc types it
+                let mut vals = vec![];
+                for x in xs.iter() {
+                    vals.push(self.eval(x)?);
+                }
+                let mobile = |v: &Val| -> Ty {
+                    if v.ty != Ty::Lit {
+                        return v.ty.clone();
+                    }
+                    let k: Option<BigInt> = v.t.parse().ok().or_else(|| {
+                        v.t.strip_prefix("(- ")?
+                            .strip_suffix(')')?
+                            .parse::<BigInt>()
+                            .ok()
+                            .map(|k| -k)
+                    });
+                    match k {
+                        Some(k) if k < BigInt::from(0) => {
+                            let bits = (-k - 1u32).bits() + 1;
+                            Ty::Int((bits.div_ceil(8) * 8).max(8) as u16)
+                        }
+                        Some(k) => Ty::Uint((k.bits().div_ceil(8) * 8).max(8) as u16),
+                        None => Ty::Uint(256),
+                    }
+                };
+                let Some(first) = vals.first() else {
+                    return Err((e.span, "empty array literal".into()));
+                };
+                let el = vals.iter().fold(mobile(first), |t, v| Self::common_ty(&t, &mobile(v)));
+                let n = vals.len();
+                let ty = Ty::Arr(Box::new(el.clone()), Some(n as u64));
+                let mut t = ty.zero();
+                for (i, v) in vals.into_iter().enumerate() {
+                    let v = Self::coerce(&el, v);
+                    t = format!("(store {t} {i} {})", v.t);
+                }
+                Ok(Var { ty, t, len: Some(n.to_string()) })
+            }
             _ => Err((e.span, "unsupported expression".into())),
         }
     }
@@ -3328,8 +4463,20 @@ impl<'p, 'a> Vc<'p, 'a> {
                     .unwrap_or_default();
                 Ok(Self::val(Ty::Addr, num(&b)))
             }
-            LitKind::Str(..) => {
-                let t = self.decl("str", &Ty::Opaque);
+            LitKind::Str(_, b, _) => {
+                // one term per literal content, so every evaluation (code and specs) agrees
+                let bytes = b.as_byte_str();
+                let hex: String = bytes.iter().map(|x| format!("{x:02x}")).collect();
+                let t = format!("|str.0x{hex}|");
+                if self.declared_funs.insert(t.clone()) {
+                    self.declare_fun("sv_blen", 1, "Int");
+                    self.smt.send(&format!(
+                        "(declare-const {t} Int)
+(assert (= (sv_blen {t}) {}))
+",
+                        bytes.len()
+                    ));
+                }
                 Ok(Self::val(Ty::Opaque, t))
             }
             _ => Err((span, "unsupported literal".into())),
@@ -3341,6 +4488,20 @@ impl<'p, 'a> Vc<'p, 'a> {
         match op {
             UnOpKind::Not => Ok(Self::val(Ty::Bool, format!("(not {})", v.t))),
             UnOpKind::Neg => {
+                // Unchecked `-x` wraps only at the type's minimum, where it is the minimum
+                // again: an `ite` on that one value, rather than a `mod` over the type's
+                // range, lets path facts that bound x settle it.
+                if self.unchecked
+                    && !self.spec
+                    && let Ty::Int(_) = v.ty
+                    && let Some((lo, _)) = v.ty.bounds()
+                {
+                    let t = match self.iv(&v.t) {
+                        Some((l, _)) if l > lo => format!("(- {})", v.t),
+                        _ => format!("(ite (= {} {}) {} (- {}))", v.t, num(&lo), num(&lo), v.t),
+                    };
+                    return Ok(Self::val(v.ty, t));
+                }
                 let r = Self::val(v.ty.clone(), format!("(- {})", v.t));
                 self.fit(r, e.span)
             }
@@ -3457,11 +4618,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 (Ty::Lit, _) => Ty::Uint(256),
                 _ => a.ty.clone(),
             }
-        } else if a.ty == Ty::Lit {
-            b.ty.clone()
         } else {
-            a.ty.clone()
+            Self::common_ty(&a.ty, &b.ty)
         };
+        // the type code would compute in, which a spec's << still wraps at
+        let code_ty = if ty == Ty::Lit { Ty::Uint(256) } else { ty.clone() };
         let ty = if self.spec { Ty::Lit } else { ty };
         // exponent / shift amount small enough for the pow2 table even in (unbounded) spec math
         let small = |scale: u64| {
@@ -3545,40 +4706,30 @@ impl<'p, 'a> Vc<'p, 'a> {
                     Some(k) => {
                         let p = num(&pow2(k));
                         if op == Shl {
-                            let (lo, hi) = ty.bounds().unwrap_or((BigInt::from(0), pow2(256) - 1));
+                            let (lo, hi) =
+                                code_ty.bounds().unwrap_or((BigInt::from(0), pow2(256) - 1));
                             return Ok(Self::val(
-                                ty.clone(),
-                                self.wrapr(&ty, &format!("(* {x} {p})"), &lo, &hi),
+                                ty,
+                                self.wrapr(&code_ty, &format!("(* {x} {p})"), &lo, &hi),
                             ));
                         }
                         return Ok(Self::val(ty, format!("(div {x} {p})")));
                     }
-                    // >> is floor(x / 2^y) in specs too (exact, no wrap to worry about); << wraps,
-                    // so specs keep it exact only for small shift amounts
-                    None if !self.spec || small(1) || op != Shl => {
-                        // exact: x << y = x * 2^y (wrapped), x >> y = floor(x / 2^y); 2^y for
-                        // y >= 256 reads 2^256, which gives 0 (or -1 for negative x) as the EVM
-                        // does
+                    // exact: x << y = x * 2^y wrapped as code wraps it (at the operand's width,
+                    // 256 bits for a spec's integer), x >> y = floor(x / 2^y); 2^y for y >= 256
+                    // reads 2^256, which gives 0 (or -1 for negative x) as the EVM does
+                    None => {
                         self.ensure_pow2();
                         let p = format!("(|pow2| {y})");
                         if op == Shl {
-                            let (lo, hi) = ty.bounds().unwrap_or((BigInt::from(0), pow2(256) - 1));
+                            let (lo, hi) =
+                                code_ty.bounds().unwrap_or((BigInt::from(0), pow2(256) - 1));
                             return Ok(Self::val(
-                                ty.clone(),
-                                self.wrapr(&ty, &format!("(* {x} {p})"), &lo, &hi),
+                                ty,
+                                self.wrapr(&code_ty, &format!("(* {x} {p})"), &lo, &hi),
                             ));
                         }
                         return Ok(Self::val(ty, format!("(div {x} {p})")));
-                    }
-                    None => {
-                        let f = format!("sv_{}", if op == Shl { "shl" } else { "shr" });
-                        self.declare_fun(&f, 2, "Int");
-                        self.ret_bound(&f, &ty);
-                        let t = format!("({f} {x} {y})");
-                        if let Some(r) = ty.range(&t) {
-                            self.smt.send(&format!("(assert {r})\n"));
-                        }
-                        return Ok(Self::val(ty, t));
                     }
                 }
             }
@@ -3695,11 +4846,24 @@ impl<'p, 'a> Vc<'p, 'a> {
 "
                     ));
                 }
-                return Ok(Var {
-                    len: if let Ty::Arr(_, Some(n)) = fty { Some(n.to_string()) } else { None },
-                    ty: fty,
-                    t,
-                });
+                let len = match fty {
+                    Ty::Arr(_, Some(n)) => Some(n.to_string()),
+                    // the struct value's own length of its dynamic array field: read twice
+                    // (in code and in a spec) from one value, it is the same
+                    Ty::Arr(_, None) => {
+                        let l = format!("(|{sn}.{m}.length| {})", b.t);
+                        if self.bound.is_empty() {
+                            self.smt.send(&format!(
+                                "(assert {})
+",
+                                Ty::Uint(256).range(&l).unwrap()
+                            ));
+                        }
+                        Some(l)
+                    }
+                    _ => None,
+                };
+                return Ok(Var { len, ty: fty, t });
             }
             return Err((e.span, format!("unsupported member access `.{m}` on {}", b.ty.name())));
         }
@@ -4070,9 +5234,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     let fields =
                                         self.prog.struct_fields(sn).cloned().unwrap_or_default();
                                     let mut ts = vec![];
+                                    let mut lens = vec![];
                                     for (f, fty) in &fields {
-                                        ts.push(self.fresh_var(f, fty).t);
+                                        let v = self.fresh_var(f, fty);
+                                        if matches!(fty, Ty::Arr(_, None)) {
+                                            lens.push(v.len.clone().unwrap_or_else(|| "0".into()));
+                                        }
+                                        ts.push(v.t);
                                     }
+                                    ts.extend(lens);
                                     let t = if ts.is_empty() {
                                         format!("|S.{sn}.zero|")
                                     } else {
@@ -4115,6 +5285,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                             return Ok(out);
                         }
                         let t = self.decl("abi", &Ty::Opaque);
+                        if m == "encodePacked"
+                            && argv
+                                .first()
+                                .and_then(|a| self.const_bytes(a, 0))
+                                .is_some_and(|p| quiet_initcode(&p))
+                        {
+                            self.quiet_initcode.insert(t.clone());
+                        }
                         return Ok(vec![Self::val(Ty::Opaque, t)]);
                     }
                     if let Some(fields) =
@@ -4221,6 +5399,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                         // A low-level call may fail (returning false, moving nothing); on success
                         // its value leaves this contract before the callee runs.
                         let ok = self.decl("call_ok", &Ty::Bool);
+                        let counter = match m {
+                            "delegatecall" => "__delegatecalls",
+                            "staticcall" => "__staticcalls",
+                            _ => "__calls",
+                        };
+                        self.count_call(counter, &bv.t, value.as_deref());
                         if let Some(v) = value {
                             self.send_value(&v, Some(&ok));
                         }
@@ -4248,6 +5432,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             None => (vec![Ty::Opaque], false),
                         };
                         // a high-level call with value reverts unless the value is sent
+                        let value_t = value.clone();
                         if let Some(v) = value {
                             self.send_value(&v, None);
                         }
@@ -4277,6 +5462,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 None => self.reverts_if("true"),
                             }
                         }
+                        let counter = if st { "__staticcalls" } else { "__calls" };
+                        self.count_call(counter, &bv.t, value_t.as_deref());
                         // a contract this VC created whose code here runs nothing outside
                         let quiet = !st && self.quiet_target(&bv.t, m, target);
                         let mut out = self.external_call(rets, st || quiet, e.span)?;
@@ -4551,15 +5738,16 @@ impl<'p, 'a> Vc<'p, 'a> {
         let Some(body) = &f.item.body else {
             return Ok(());
         };
-        let mut mem: FxHashSet<String> = FxHashSet::default();
+        // memory reference names and their types
+        let mut mem: FxHashMap<String, Ty> = FxHashMap::default();
         for (p, (n, ty)) in f.item.header.parameters.iter().zip(&f.params) {
             if Self::mem_ref_param(p, ty) {
-                mem.insert(n.clone());
+                mem.insert(n.clone(), ty.clone());
             }
         }
         for (p, (n, ty)) in f.item.header.returns().iter().zip(&f.rets) {
             if Self::mem_ref_param(p, ty) {
-                mem.insert(n.clone());
+                mem.insert(n.clone(), ty.clone());
             }
         }
         for s in body.stmts.iter() {
@@ -4568,33 +5756,75 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && v.data_location == Some(ast::DataLocation::Memory)
                     && let Some(n) = v.name
                 {
-                    mem.insert(n.as_str().to_string());
+                    mem.insert(n.as_str().to_string(), ty_of(self.prog, &v.ty));
                 }
             });
         }
+        // The type of an access path rooted at a memory reference, where it is known.
+        fn path_ty<'a>(
+            vc: &Vc<'_, 'a>,
+            mem: &FxHashMap<String, Ty>,
+            e: &'a Expr<'a>,
+        ) -> Option<Ty> {
+            match &e.peel_parens().kind {
+                ExprKind::Ident(i) => mem.get(i.as_str()).cloned(),
+                ExprKind::Member(b, m) => match path_ty(vc, mem, b)? {
+                    Ty::Struct(sn) => vc
+                        .prog
+                        .struct_fields(&sn)?
+                        .iter()
+                        .find(|(f, _)| f == m.as_str())
+                        .map(|(_, t)| t.clone()),
+                    Ty::Arr(..) | Ty::Opaque if m.as_str() == "length" => Some(Ty::Uint(256)),
+                    _ => None,
+                },
+                ExprKind::Index(b, IndexKind::Index(_)) => match path_ty(vc, mem, b)? {
+                    Ty::Arr(el, _) => Some(*el),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
         // the memory names an expression's value may share an object with
-        let sources = |e: &'a Expr<'a>| -> Vec<String> {
+        fn sources<'a>(
+            vc: &Vc<'_, 'a>,
+            mem: &FxHashMap<String, Ty>,
+            e: &'a Expr<'a>,
+        ) -> Vec<String> {
             match &e.peel_parens().kind {
                 ExprKind::Ident(_) | ExprKind::Member(..) | ExprKind::Index(..) => {
-                    walk::root(e).into_iter().filter(|r| mem.contains(r)).collect()
+                    // a value read out of a memory object shares nothing
+                    if path_ty(vc, mem, e)
+                        .is_some_and(|t| !matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque))
+                    {
+                        return vec![];
+                    }
+                    walk::root(e).into_iter().filter(|r| mem.contains_key(r)).collect()
                 }
-                ExprKind::Call(callee, args) if self.user_call(callee) => {
-                    args.exprs().flat_map(walk::root).filter(|r| mem.contains(r)).collect()
+                ExprKind::Call(callee, args) if vc.user_call(callee) => {
+                    args.exprs().flat_map(walk::root).filter(|r| mem.contains_key(r)).collect()
                 }
-                ExprKind::Ternary(_, a, b) => walk::root(a)
-                    .into_iter()
-                    .chain(walk::root(b))
-                    .filter(|r| mem.contains(r))
-                    .collect(),
+                // a struct constructor or an array literal holds references to its members' objects
+                ExprKind::Call(callee, args)
+                    if matches!(&callee.peel_parens().kind, ExprKind::Ident(i)
+                        if vc.prog.struct_fields(i.as_str()).is_some()) =>
+                {
+                    args.exprs().flat_map(|a| sources(vc, mem, a)).collect()
+                }
+                ExprKind::Array(xs) => xs.iter().flat_map(|a| sources(vc, mem, a)).collect(),
+                ExprKind::Ternary(_, a, b) => {
+                    sources(vc, mem, a).into_iter().chain(sources(vc, mem, b)).collect()
+                }
                 _ => vec![],
             }
-        };
+        }
+        let sources = |e: &'a Expr<'a>| sources(self, &mem, e);
         let mut pairs: Vec<(String, String, Span)> = vec![];
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 if let StmtKind::DeclSingle(v) = &s.kind
                     && let Some(n) = v.name
-                    && mem.contains(n.as_str())
+                    && mem.contains_key(n.as_str())
                     && let Some(i) = v.initializer.as_deref()
                 {
                     for r in sources(i) {
@@ -4603,12 +5833,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| {
-                        if let ExprKind::Assign(l, None, r) = &x.kind
-                            && let ExprKind::Ident(n) = &l.peel_parens().kind
-                            && mem.contains(n.as_str())
-                        {
-                            for src in sources(r) {
-                                pairs.push((n.as_str().to_string(), src, x.span));
+                        if let ExprKind::Assign(l, None, r) = &x.kind {
+                            // `n = r`; or bytes stored into a memory object (`n.f = r`,
+                            // `n[i] = r`), which then shares them (`crate::memalias` follows
+                            // struct and array references stored into containers)
+                            let into_bytes = !matches!(l.peel_parens().kind, ExprKind::Ident(_))
+                                && path_ty(self, &mem, l).is_none_or(|t| t == Ty::Opaque);
+                            if matches!(l.peel_parens().kind, ExprKind::Ident(_)) || into_bytes {
+                                for n in walk::root(l).into_iter().filter(|n| mem.contains_key(n)) {
+                                    for src in sources(r) {
+                                        pairs.push((n.clone(), src, x.span));
+                                    }
+                                }
                             }
                         }
                     })
@@ -4620,7 +5856,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 continue;
             }
             for n in [&a, &b] {
-                if self.name_written(body, n) {
+                if self.name_written(body, n, span) {
                     return Err((
                         span,
                         format!(
@@ -4633,42 +5869,52 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok(())
     }
 
-    /// Is the object `n` names written in `body`: a write rooted at it, or any assembly?
-    /// Passing it to a call counts too (the callee may write it), unless the call is
-    /// the alias-creating one itself, which `mem_alias_check` already records.
-    fn name_written(&self, body: &'a ast::Block<'a>, n: &str) -> bool {
-        let mut out = BTreeSet::new();
+    /// Is the object `n` names written in `body`? A write is an assignment to a field or
+    /// element rooted at `n` (also `++`, `--` and `delete` of one), assembly that names `n`,
+    /// or an internal call whose callee writes the memory parameter `n` is passed as. Rebinding
+    /// `n` itself writes no object, and a value read out of `n` (`n.f` of a value type), an
+    /// external call (which ABI-copies its arguments) and a builtin write nothing.
+    /// The assignment at `except` (the one that made the alias) does not count.
+    fn name_written(&self, body: &'a ast::Block<'a>, n: &str, except: Span) -> bool {
         let mut hit = false;
+        // an access path into `n`, not `n` itself
+        let into = |l: &'a Expr<'a>| {
+            !matches!(l.peel_parens().kind, ExprKind::Ident(_))
+                && walk::root(l).iter().any(|r| r == n)
+        };
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
-                if matches!(s.kind, StmtKind::Assembly(_)) {
-                    hit = true;
+                if let StmtKind::Assembly(a) = &s.kind {
+                    hit |= yul::asm_names(&a.block).contains(n);
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| match &x.kind {
-                        ExprKind::Assign(l, _, _) => out.extend(walk::root(l)),
-                        ExprKind::Unary(op, y) if op.kind.has_side_effects() => {
-                            out.extend(walk::root(y))
-                        }
-                        ExprKind::Delete(y) => out.extend(walk::root(y)),
-                        ExprKind::Call(callee, args) if self.user_call(callee) => {
-                            for a in args.exprs() {
-                                if walk::root(a).iter().any(|r| r == n) {
-                                    hit = true;
+                        ExprKind::Assign(..) if x.span == except => {}
+                        ExprKind::Assign(l, _, _) => match &l.peel_parens().kind {
+                            ExprKind::Tuple(xs) => {
+                                for x in xs.iter().filter_map(|x| x.as_ref().unspan()) {
+                                    hit |= into(x);
                                 }
                             }
-                            if let ExprKind::Member(b, _) = &callee.peel_parens().kind
-                                && walk::root(b).iter().any(|r| r == n)
-                            {
-                                hit = true;
-                            }
+                            _ => hit |= into(l),
+                        },
+                        ExprKind::Unary(op, y) if op.kind.has_side_effects() => hit |= into(y),
+                        ExprKind::Delete(y) => hit |= into(y),
+                        ExprKind::Call(..) => {
+                            // the memory arguments a callee writes through its parameter
+                            let saved = std::mem::take(&mut *self.mem_call_writes.borrow_mut());
+                            let (mut out, mut all) = (BTreeSet::new(), false);
+                            self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
+                            let w =
+                                std::mem::replace(&mut *self.mem_call_writes.borrow_mut(), saved);
+                            hit |= w.iter().any(|(_, r)| r == n);
                         }
                         _ => {}
                     })
                 });
             });
         }
-        hit || out.contains(n)
+        hit
     }
 
     /// A call that may run user code with a memory argument (not a builtin such as
@@ -4700,8 +5946,87 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// conservative: a write rooted at `n`, passing it on to a call, any assembly, or copying the
     /// reference into another variable (which may then write it) all count.
     fn mem_param_written(&self, f: &'p Func<'a>, n: &str) -> bool {
-        let Some(body) = &f.item.body else {
+        // a cycle of calls passing the reference on: assume it written
+        let key = format!("{}.{}.{n}", f.contract, f.name);
+        if !self.mem_written_stack.borrow_mut().insert(key.clone()) {
             return true;
+        }
+        let r = self.mem_param_written_inner(f, n);
+        self.mem_written_stack.borrow_mut().remove(&key);
+        r
+    }
+
+    /// Whether a call through `callee` with `nargs` arguments may return a memory reference
+    /// one of its arguments shares: an internal or library function (or one a pointer may hold)
+    /// that returns a reference type, or a struct constructor. An external call, a type
+    /// conversion and a builtin return none.
+    fn may_return_ref(&self, callee: &'a Expr<'a>, nargs: usize) -> bool {
+        let refty = |f: &Func<'_>| {
+            f.rets.iter().any(|(_, t)| matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque))
+        };
+        let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
+        match &callee.peel_parens().kind {
+            ExprKind::Ident(i) => {
+                let n = i.as_str();
+                if self.prog.struct_fields(n).is_some() {
+                    return true;
+                }
+                let named: Vec<&Func<'a>> = self
+                    .c
+                    .funcs
+                    .iter()
+                    .chain(free)
+                    .filter(|f| f.name == n && f.params.len() == nargs)
+                    .collect();
+                if named.is_empty() {
+                    // a builtin or conversion returns no reference; else a pointer
+                    return !self.names_no_pointer(n);
+                }
+                named.into_iter().any(refty)
+            }
+            ExprKind::Member(base, m) => {
+                let m = m.as_str();
+                if let ExprKind::Ident(b) = &base.peel_parens().kind {
+                    let b = b.as_str();
+                    if b == "abi" {
+                        return false;
+                    }
+                    if b == "super" {
+                        return self
+                            .c
+                            .funcs
+                            .iter()
+                            .chain(self.c.overridden.iter())
+                            .any(|f| f.name == m && refty(f));
+                    }
+                    if let Some(lib) =
+                        self.prog.contract(b).filter(|c| c.kind == ast::ContractKind::Library)
+                    {
+                        return lib
+                            .funcs
+                            .iter()
+                            .any(|f| f.name == m && f.params.len() == nargs && refty(f));
+                    }
+                }
+                let using = self.prog.using_fns(m, nargs);
+                if !using.is_empty() {
+                    return using.into_iter().any(|(_, f)| refty(f));
+                }
+                // `T(addr).f(..)`, `addr.call(..)` and the like: external, ABI-copied
+                false
+            }
+            ExprKind::New(_) | ExprKind::Type(_) => false,
+            _ => true,
+        }
+    }
+
+    fn mem_param_written_inner(&self, f: &'p Func<'a>, n: &str) -> bool {
+        let Some(body) = &f.item.body else {
+            // an interface's function runs only as an external call, which copies its arguments
+            return !self
+                .prog
+                .contract(&f.contract)
+                .is_some_and(|c| c.kind == ast::ContractKind::Interface);
         };
         let is_n =
             |e: &Expr<'_>| matches!(&e.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == n);
@@ -4711,25 +6036,40 @@ impl<'p, 'a> Vc<'p, 'a> {
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 match &s.kind {
-                    StmtKind::Assembly(_) => hit = true,
+                    StmtKind::Assembly(a) => hit |= yul::asm_names(&a.block).contains(n),
                     StmtKind::DeclSingle(v) if v.initializer.as_deref().is_some_and(is_n) => {
                         hit = true
                     }
                     StmtKind::DeclMulti(_, e) if walk::root(e).iter().any(|r| r == n) => hit = true,
-                    StmtKind::Return(Some(e)) if walk::root(e).iter().any(|r| r == n) => hit = true,
+                    // returning a reference into it makes the caller's result an alias; a
+                    // function returning only value types returns copies
+                    StmtKind::Return(Some(e))
+                        if walk::root(e).iter().any(|r| r == n)
+                            && f.rets.iter().any(|(_, t)| {
+                                matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque)
+                            }) =>
+                    {
+                        hit = true
+                    }
                     _ => {}
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| {
+                        // what a callee writes through the parameter `n` is passed as lands in
+                        // `out` (`call_effects`)
                         self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
                         match &x.kind {
                             ExprKind::Call(callee, args) => {
-                                if args.exprs().any(is_n) {
-                                    hit = true;
-                                }
+                                let mut passed = args.exprs().any(is_n);
                                 if let ExprKind::Member(b, _) = &callee.peel_parens().kind
                                     && is_n(b)
                                 {
+                                    passed = true;
+                                }
+                                // passed on to a call that may hand the reference back (a
+                                // struct constructor, a callee returning a reference, a call
+                                // through a pointer); an external call copies its arguments
+                                if passed && self.may_return_ref(callee, args.len()) {
                                     hit = true;
                                 }
                             }
@@ -4766,7 +6106,24 @@ impl<'p, 'a> Vc<'p, 'a> {
             (Ty::Uint(_) | Ty::Int(_), Ty::Uint(_) | Ty::Int(_) | Ty::Lit) => {
                 let (lo, hi) = ty.bounds().unwrap();
                 let t = self.wrapr(&ty, &v.t, &lo, &hi);
-                Self::val(ty, t)
+                if t == v.t || !self.bound.is_empty() {
+                    return Self::val(ty, t);
+                }
+                // A narrowing conversion the interval analysis cannot settle (`uint128(x)` after
+                // a `require(x <= type(uint128).max)`, as in a toUint128) is named, with the
+                // equation that it is `x` itself when `x` is in range. Solvers then take the
+                // path's bound on `x` straight to the value instead of reasoning about `mod`,
+                // which stalls integer queries with nonlinear terms on the path.
+                let x = self.def("cast", "Int", &t);
+                self.smt.send(&format!(
+                    "(assert (=> (and (<= {} {}) (<= {} {})) (= {x} {})))\n",
+                    num(&lo),
+                    v.t,
+                    v.t,
+                    num(&hi),
+                    v.t
+                ));
+                Self::val(ty, x)
             }
             _ => Self::val(ty, v.t),
         }
@@ -4921,6 +6278,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.fails.clear();
         self.checks = 1;
         self.broadcast_on.clear();
+        // no grounded queries here: quantified facts are assumed as they are
+        self.smt.qon = false;
+        self.qfacts.clear();
         let r = (|| -> R<()> {
             let lemmas = broadcast::active(self.prog, self.c, f)?;
             self.broadcast(lemmas, true)?;
@@ -5078,7 +6438,33 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// addr.transfer(v) / addr.send(v): moves v wei out of this contract (2300 gas: no reentry).
+    /// Counts a call this frame makes in the built-in counters (`prog::CALL_COUNTERS`) the
+    /// contract declares: `kind` is the opcode's counter, `value` the value a CALL or CALLCODE
+    /// carries.
+    fn count_call(&mut self, kind: &str, target: &str, value: Option<&str>) {
+        if self.spec {
+            return;
+        }
+        if self.in_library() {
+            return self.with_host(|s| s.count_call(kind, target, value));
+        }
+        let bump = |s: &mut Self, name: &str, by: &str| {
+            if let Some(m) = s.env.get(name).cloned() {
+                let t = format!("(store {0} {target} (+ (select {0} {target}) {by}))", m.t);
+                let t = s.def(name, &m.ty.sort(), &t);
+                s.env.insert(name.to_string(), Var { ty: m.ty, t, len: None });
+            }
+        };
+        bump(self, kind, "1");
+        if let Some(v) = value
+            && v != "0"
+        {
+            bump(self, "__valuecalls", &format!("(ite (= {v} 0) 0 1)"));
+        }
+    }
+
     fn transfer_send(&mut self, m: &str, to: &str, v: Val) -> R<Vec<Val>> {
+        self.count_call("__calls", to, Some(&v.t));
         let (Some(bal), Some(this)) =
             (self.env.get("__balance").cloned(), self.env.get("this").cloned())
         else {
@@ -5181,10 +6567,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             for p in &c.lock_stable {
                 stable_pre.push(self.eval_spec(p.expr)?.t);
             }
+            let mut items = vec![];
             for inv in &c.invariants {
-                let v = self.eval_spec(inv.expr)?;
-                self.check_inv(&v.t, "contract invariant must hold before an external call (entry points without the reentrancy lock can still run)", span, inv);
+                items.push((self.eval_spec(inv.expr)?.t, inv));
             }
+            self.check_invs(items, "contract invariant must hold before an external call (entry points without the reentrancy lock can still run)", span);
         }
         if locked {
             // Under a reentrancy lock the callee cannot run our code, but it can still force ETH
@@ -5201,6 +6588,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.bind("__balance", bal.ty.clone(), nb);
             }
             if !open.is_empty() {
+                let pre_call = self.env.clone();
                 let mut seen = FxHashSet::default();
                 let mut names: Option<BTreeSet<String>> = Some(BTreeSet::new());
                 self.lock_modset.set(true);
@@ -5212,9 +6600,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 self.lock_modset.set(false);
                 let c = self.c;
-                for sv in
-                    c.state.iter().filter(|s| !s.constant && !s.immutable && s.name != "__time")
-                {
+                for sv in c.state.iter().filter(|s| {
+                    !s.constant
+                        && !s.immutable
+                        && s.name != "__time"
+                        && !c.frame_ghosts.contains(&s.name)
+                }) {
                     if names.as_ref().is_none_or(|n| n.contains(&sv.name)) {
                         let v = self.fresh_var(&sv.name, &sv.ty);
                         self.env.insert(sv.name.clone(), v);
@@ -5228,21 +6619,29 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let v = self.eval_spec(p.expr)?;
                     self.assume(&format!("(=> {pre} {})", v.t));
                 }
+                self.assume_call_stable(pre_call)?;
             }
         }
         if !self.spec && !is_static && !locked {
             let c = self.c;
+            let mut items = vec![];
             for inv in &c.invariants {
-                let v = self.eval_spec(inv.expr)?;
-                self.check_inv(
-                    &v.t,
-                    "contract invariant must hold before an external call (reentrancy)",
-                    span,
-                    inv,
-                );
+                items.push((self.eval_spec(inv.expr)?.t, inv));
             }
-            // reentrant calls run in this transaction, at this block.timestamp: __time is unchanged
-            for sv in c.state.iter().filter(|s| !s.constant && !s.immutable && s.name != "__time") {
+            self.check_invs(
+                items,
+                "contract invariant must hold before an external call (reentrancy)",
+                span,
+            );
+            let pre_call = self.env.clone();
+            // reentrant calls run in this transaction, at this block.timestamp: __time is
+            // unchanged; they run in frames of their own, so this frame's ghosts are unchanged too
+            for sv in c.state.iter().filter(|s| {
+                !s.constant
+                    && !s.immutable
+                    && s.name != "__time"
+                    && !c.frame_ghosts.contains(&s.name)
+            }) {
                 let v = self.fresh_var(&sv.name, &sv.ty);
                 self.env.insert(sv.name.clone(), v);
             }
@@ -5250,8 +6649,73 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let v = self.eval_spec(inv.expr)?;
                 self.assume(&v.t);
             }
+            self.assume_call_stable(pre_call)?;
         }
         Ok(rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect())
+    }
+
+    /// After an external call that may reenter, from the state `pre` before it: every
+    /// `@custom:call-stable` relation holds between `pre` (its `old`) and the state now. The
+    /// callee changes this contract's state only through whole runs of its entry points, each
+    /// of which keeps the relation (proved at its exit, by induction on the reentrancy depth),
+    /// and the relation is reflexive (no run) and transitive (several runs).
+    fn assume_call_stable(&mut self, pre: Env) -> R<()> {
+        let c = self.c;
+        if c.call_stable.is_empty() {
+            return Ok(());
+        }
+        let saved = self.old.replace(pre);
+        let r = (|| -> R<()> {
+            for rel in &c.call_stable {
+                let v = self.eval_spec(rel.expr)?;
+                self.assume(&v.t);
+            }
+            Ok(())
+        })();
+        self.old = saved;
+        r
+    }
+
+    /// The `@custom:call-stable` relations are preorders: reflexive and transitive over any
+    /// states of the contract (checked from the exit of every entry point).
+    fn check_call_stable_preorder(&mut self, span: Span) -> R<()> {
+        let c = self.c;
+        let saved_env = self.env.clone();
+        let saved_old = self.old.take();
+        let saved_guard = std::mem::replace(&mut self.guard, "true".into());
+        let r = (|| -> R<()> {
+            let mut states = vec![];
+            for _ in 0..3 {
+                let mut e = saved_env.clone();
+                for sv in c.state.iter().filter(|s| !s.constant && !s.immutable) {
+                    let v = self.fresh_var(&sv.name, &sv.ty);
+                    e.insert(sv.name.clone(), v);
+                }
+                states.push(e);
+            }
+            let at = |s: &mut Self, from: usize, to: usize, rel: &'p Spec<'a>| -> R<String> {
+                s.old = Some(states[from].clone());
+                s.env = states[to].clone();
+                Ok(s.eval_spec(rel.expr)?.t)
+            };
+            for rel in &c.call_stable {
+                let refl = at(self, 0, 0, rel)?;
+                let (r01, r12, r02) =
+                    (at(self, 0, 1, rel)?, at(self, 1, 2, rel)?, at(self, 0, 2, rel)?);
+                self.check(&refl, "call-stable relation must be reflexive", span, Some(rel));
+                self.check(
+                    &format!("(=> (and {r01} {r12}) {r02})"),
+                    "call-stable relation must be transitive",
+                    span,
+                    Some(rel),
+                );
+            }
+            Ok(())
+        })();
+        self.env = saved_env;
+        self.old = saved_old;
+        self.guard = saved_guard;
+        r
     }
 
     /// A view call's results as a function of the call (contract, function, target and
@@ -5272,16 +6736,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                 Ty::Uint(_) | Ty::Bytes(_) | Ty::Int(_) | Ty::Bool | Ty::Addr | Ty::Contract(_)
             )
         };
-        if self.in_library()
-            || !self.bound.is_empty()
+        if !self.bound.is_empty()
             || !scalar(&target.ty)
             || !args.iter().all(|a| scalar(&a.ty))
             || !out.iter().all(|o| scalar(&o.ty))
         {
             return;
         }
-        let mut names: Vec<String> = self
-            .c
+        // library code inlined into the verified contract runs in its context: the world is the
+        // host's state, which the library holds as `@host.` names
+        let (owner, prefix) = if self.in_library() { (self.host, "@host.") } else { (self.c, "") };
+        let mut names: Vec<String> = owner
             .state
             .iter()
             .filter(|s| {
@@ -5293,8 +6758,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             .collect();
         names.push("__raw".into());
         names.push("__traw".into());
-        let world: Vec<Var> = names.iter().filter_map(|n| self.env.get(n).cloned()).collect();
-        if !self.env.contains_key("__code_epoch") {
+        let world: Vec<Var> =
+            names.iter().filter_map(|n| self.env.get(&format!("{prefix}{n}")).cloned()).collect();
+        if !self.env.contains_key(&format!("{prefix}__code_epoch")) {
             return;
         }
         let sorts: Vec<String> = world.iter().map(|v| v.ty.sort()).collect();
@@ -5381,6 +6847,23 @@ impl<'p, 'a> Vc<'p, 'a> {
         if cands.is_empty() {
             return Ok(None);
         }
+        // A member of the receiver's contract type is that member (an attached library
+        // function of the same name would make the call ambiguous, which solc rejects), never a
+        // library function that happens to share its name.
+        let receiver = match &base.peel_parens().kind {
+            ExprKind::Ident(i) => match self.env.get(i.as_str()).map(|v| &v.ty) {
+                Some(Ty::Contract(n)) => Some(n.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(n) = receiver.or_else(|| self.nominal(base))
+            && self.prog.contract(&n).is_some_and(|c| {
+                c.kind != ast::ContractKind::Library && c.funcs.iter().any(|g| g.name == m)
+            })
+        {
+            return Ok(None);
+        }
         let mut all: Vec<&'a Expr<'a>> = vec![base];
         all.extend(argv.iter().copied());
         let vals = all.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
@@ -5423,6 +6906,46 @@ impl<'p, 'a> Vc<'p, 'a> {
         span: Span,
         library: bool,
     ) -> R<Vec<Val>> {
+        // A recursive call of a function with a termination measure, made from its own body:
+        // the measure is >= 0 here and smaller at the call's arguments.
+        let mut measured = false;
+        if !self.spec
+            && let Some(dec) = &f.decreases
+            && f.spec_body.is_none()
+        {
+            let key = (f.contract.clone(), f.name.clone());
+            let inside = match self.unfolding.last() {
+                Some(k) => *k == key,
+                None => self.cur_fn.as_ref() == Some(&key),
+            };
+            if inside {
+                measured = true;
+                let d0 = self.eval_spec(dec.expr)?.t;
+                let mut saved = vec![];
+                for ((n, ty), a) in f.params.iter().zip(&args) {
+                    let v = Var {
+                        ty: ty.clone(),
+                        t: Self::coerce(ty, a.clone()).t,
+                        len: a.len.clone(),
+                    };
+                    saved.push((n.clone(), self.env.insert(n.clone(), v)));
+                }
+                let d1 = self.eval_spec(dec.expr);
+                for (n, old) in saved {
+                    match old {
+                        Some(v) => self.env.insert(n, v),
+                        None => self.env.remove(&n),
+                    };
+                }
+                let d1 = d1?.t;
+                self.check(
+                    &format!("(and (<= 0 {d0}) (< {d1} {d0}))"),
+                    &format!("the decreases measure of recursive `{}` must stay >= 0 and decrease at each recursive call", f.name),
+                    span,
+                    Some(dec),
+                );
+            }
+        }
         if self.spec && f.opaque && self.reveal.as_deref() != Some(f.name.as_str()) {
             let ret = f
                 .rets
@@ -5438,7 +6961,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     a.join(" "),
                     ret.sort()
                 ));
-                self.ret_bound(&fname, &ret);
+                if !f.unbounded {
+                    self.ret_bound(&fname, &ret);
+                }
             }
             let t = if args.is_empty() {
                 fname
@@ -5449,6 +6974,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 )
             };
             if self.bound.is_empty()
+                && !f.unbounded
                 && let Some(r) = ret.range(&t)
             {
                 self.smt.send(&format!(
@@ -5456,6 +6982,8 @@ impl<'p, 'a> Vc<'p, 'a> {
 "
                 ));
             }
+            // an unbounded application is a mathematical integer, of no machine type
+            let ret = if f.unbounded && ret.sort() == "Int" { Ty::Lit } else { ret };
             return Ok(vec![Self::val(ret, t)]);
         }
         if self.spec && f.opaque {
@@ -5486,15 +7014,45 @@ impl<'p, 'a> Vc<'p, 'a> {
                             ret.sort()
                         ));
                         self.ret_bound(&fname, &ret);
+                        let ax = self.pure_contract_axiom(c, f, &fname)?;
+                        self.pure_axioms.insert(fname.clone(), ax);
                     }
                     let t = if args.is_empty() {
-                        fname
+                        fname.clone()
                     } else {
                         format!(
                             "({fname} {})",
                             args.iter().map(|a| a.t.clone()).collect::<Vec<_>>().join(" ")
                         )
                     };
+                    // its contract, at these arguments (quantifier-free), or for all arguments
+                    // where they mention a quantifier's variables
+                    if let Some(Some((syms, body))) = self.pure_axioms.get(&fname) {
+                        let fact = if self.bound.is_empty() {
+                            let to: Vec<String> = args.iter().map(|a| a.t.clone()).collect();
+                            Some(ground::subst_atoms(body, syms, &to).to_string())
+                        } else if self.declared_funs.insert(format!("{fname}/contract")) {
+                            let decls: Vec<String> = syms
+                                .iter()
+                                .zip(&f.params)
+                                .map(|(s, p)| format!("({s} {})", p.1.sort()))
+                                .collect();
+                            Some(if syms.is_empty() {
+                                body.to_string()
+                            } else {
+                                format!(
+                                    "(forall ({}) (! {body} :pattern (({fname} {}))))",
+                                    decls.join(" "),
+                                    syms.join(" ")
+                                )
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(fact) = fact {
+                            self.smt.send(&format!("(assert {fact})\n"));
+                        }
+                    }
                     if self.bound.is_empty()
                         && let Some(r) = ret.range(&t)
                     {
@@ -5509,7 +7067,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.env
                     .insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
             }
+            // the body's names are the callee's: its contract's functions and constants
+            let saved_c = std::mem::replace(&mut self.c, c);
             let r = self.eval(body);
+            self.c = saved_c;
             self.env = saved;
             let mut v = r?;
             if let Some((_, ty)) = f.rets.first() {
@@ -5549,11 +7110,27 @@ impl<'p, 'a> Vc<'p, 'a> {
                         Some(r),
                     );
                 }
+                // an entry point's contract was proved from a state satisfying the contract
+                // invariants: an internal call of it owes them too
+                if f.is_entry() && !library {
+                    let c = self.c;
+                    let mut items = vec![];
+                    for inv in &c.invariants {
+                        items.push((self.eval_spec(inv.expr)?.t, inv));
+                    }
+                    let kind = format!(
+                        "contract invariant must hold at an internal call of entry point `{}` (its contract assumes it)",
+                        f.name
+                    );
+                    self.check_invs(items, &kind, span);
+                }
                 // Its body is not executed here, so whether it reverts is known only through
                 // its succeeds-if: without one, the call may revert. A callee that can call back
                 // into the function being proved would make that proof rest on itself (and the
                 // recursion need not end), so such a call may revert too.
-                if f.succeeds.is_empty() || self.reaches_current(f) {
+                // A recursive call whose measure is proved to decrease (`measured`) may take
+                // the callee's succeeds-if: by induction on the measure, it holds there.
+                if f.succeeds.is_empty() || (self.reaches_current(f) && !measured) {
                     self.reverts_if("true");
                 } else {
                     let mut ps = vec![];
@@ -5615,12 +7192,44 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let keys: Vec<(String, Ty)> = self
                         .env
                         .iter()
-                        .filter(|(k, _)| k.starts_with("@host.") && *k != "@host.__time")
+                        .filter(|(k, _)| {
+                            k.starts_with("@host.")
+                                && *k != "@host.__time"
+                                && !self.host.frame_ghosts.iter().any(|g| k[6..] == *g)
+                        })
                         .map(|(k, v)| (k.clone(), v.ty.clone()))
                         .collect();
+                    // Where its own writes (external calls aside) miss the state of the host's
+                    // call-stable relations, only reentrant entry points change that state, and
+                    // each keeps them.
+                    let stable = !self.host.call_stable.is_empty() && {
+                        self.lock_modset.set(true);
+                        let own = self.modset(f, &mut FxHashSet::default());
+                        self.lock_modset.set(false);
+                        own.is_some_and(|own| {
+                            let host = self.host;
+                            host.call_stable.iter().all(|r| {
+                                // a spec function R calls may read any state: then no own
+                                // write at all
+                                let mut calls = false;
+                                walk::sub_exprs(r.expr, &mut |x| {
+                                    calls |= matches!(x.kind, ExprKind::Call(..))
+                                });
+                                if calls {
+                                    own.is_empty()
+                                } else {
+                                    self.spec_state_names(r.expr).iter().all(|n| !own.contains(n))
+                                }
+                            })
+                        })
+                    };
+                    let pre = stable.then(|| self.with_host(|s| s.env.clone()));
                     for (k, ty) in keys {
                         let v = self.fresh_var(&k[6..], &ty);
                         self.env.insert(k, v);
+                    }
+                    if let Some(pre) = pre {
+                        self.with_host(|s| s.assume_call_stable(pre))?;
                     }
                 }
                 if !f.is_static() {
@@ -5659,6 +7268,23 @@ impl<'p, 'a> Vc<'p, 'a> {
                     self.assume(&v.t);
                 }
                 self.rets = saved_rets;
+            } else if self.unfoldings(f) >= 2 {
+                // Recursion without a contract is unfolded twice; a third nested call must be
+                // unreachable, so the path ends here once that is proved.
+                self.check(
+                    "false",
+                    &format!(
+                        "a third nested call of recursive `{}` may be reached; recursion without @custom:requires/ensures is unfolded twice, so it is not modelled",
+                        f.name
+                    ),
+                    span,
+                    None,
+                );
+                self.assume("false");
+                for (n, ty) in &f.rets {
+                    let z = self.zero_var(ty);
+                    self.env.insert(n.clone(), z);
+                }
             } else {
                 if self.depth > 8 {
                     return Err((
@@ -5667,6 +7293,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ));
                 }
                 self.depth += 1;
+                self.unfolding.push((f.contract.clone(), f.name.clone()));
                 self.old = Some(self.env.clone());
                 for (n, ty) in &f.rets {
                     let z = self.zero_var(ty);
@@ -5687,6 +7314,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.ph = saved_ph;
                 self.loops = saved_loops;
                 let fr = self.frames.pop().unwrap();
+                self.unfolding.pop();
                 self.depth -= 1;
                 r?;
                 let mut st = fr.exits;
@@ -5760,6 +7388,19 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut rets = result?;
         self.ret_alias = self.ret_alias_out.take();
         self.storage_param_out = rets.split_off(f.rets.len());
+        // A deterministic pure function's result is its spec-level application: specs and loop
+        // invariants that name f(args) see what this call returned (on the paths it returned).
+        if !self.spec
+            && rets.len() == 1
+            && let Some(uf) = self.pure_app(c, f, &args)
+        {
+            self.assume(&format!("(= {} {uf})", rets[0].t));
+        } else if !self.spec
+            && rets.len() == 1
+            && let Some(uf) = self.det_app(c, f, &args)
+        {
+            self.assume(&format!("(= {} {uf})", rets[0].t));
+        }
         for (k, v) in callee_env {
             if let Some(n) = k.strip_prefix("@host.").filter(|_| !caller_lib) {
                 if self.env.contains_key(n) {
@@ -5772,6 +7413,363 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         Ok(rets)
+    }
+
+    /// The spec-level application `|fn.C.f(T..)|(args)` of a deterministic pure function with
+    /// scalar parameters and one scalar result (what specs see of a pure function without a
+    /// single `return`), declared on first use.
+    fn pure_app(&mut self, c: &'p Contract<'a>, f: &'p Func<'a>, args: &[Val]) -> Option<String> {
+        let scalar = |t: &Ty| t.sort() == "Int" || t.sort() == "Bool";
+        if f.spec_body.is_some()
+            || f.opaque
+            || f.rets.len() != 1
+            || !scalar(&f.rets[0].1)
+            || !f.params.iter().all(|p| scalar(&p.1))
+            || args.len() != f.params.len()
+            || !self.deterministic(f, &mut FxHashSet::default())
+        {
+            return None;
+        }
+        let ret = f.rets[0].1.clone();
+        let sig: Vec<String> = f.params.iter().map(|p| p.1.name()).collect();
+        let fname = format!("|fn.{}.{}({})|", c.name, f.name, sig.join(","));
+        if self.declared_funs.insert(format!("{fname}/{}", args.len())) {
+            let a: Vec<String> = f.params.iter().map(|p| p.1.sort()).collect();
+            self.smt.send(&format!(
+                "(declare-fun {fname} ({}) {})
+",
+                a.join(" "),
+                ret.sort()
+            ));
+            self.ret_bound(&fname, &ret);
+        }
+        Some(if args.is_empty() {
+            fname
+        } else {
+            let ts: Vec<String> = f
+                .params
+                .iter()
+                .zip(args)
+                .map(|((_, ty), a)| Self::coerce(ty, a.clone()).t)
+                .collect();
+            format!("({fname} {})", ts.join(" "))
+        })
+    }
+
+    /// For a deterministic pure function with one scalar result and reference parameters
+    /// (memory structs and arrays whose values hold all they contain), an uninterpreted function
+    /// of the parameter values (and the lengths of dynamic arrays): two calls with equal
+    /// arguments return the same value. Specs do not name it (`pure_app` covers scalar ones).
+    fn det_app(&mut self, c: &'p Contract<'a>, f: &'p Func<'a>, args: &[Val]) -> Option<String> {
+        if f.spec_body.is_some()
+            || f.opaque
+            || f.rets.len() != 1
+            || !matches!(f.rets[0].1.sort().as_str(), "Int" | "Bool")
+            || args.len() != f.params.len()
+            || !f.params.iter().all(|(_, t)| self.whole_value(t, 0))
+            || !self.deterministic(f, &mut FxHashSet::default())
+        {
+            return None;
+        }
+        let mut sorts = vec![];
+        let mut ts = vec![];
+        for ((_, ty), a) in f.params.iter().zip(args) {
+            sorts.push(ty.sort());
+            ts.push(Self::coerce(ty, a.clone()).t);
+            if matches!(ty, Ty::Arr(_, None)) {
+                sorts.push("Int".into());
+                ts.push(a.len.clone()?);
+            }
+        }
+        let ret = f.rets[0].1.clone();
+        let sig: Vec<String> = f.params.iter().map(|p| p.1.name()).collect();
+        let fname = format!("|det.{}.{}({})|", c.name, f.name, sig.join(","));
+        if self.declared_funs.insert(fname.clone()) {
+            self.smt.send(&format!(
+                "(declare-fun {fname} ({}) {})
+",
+                sorts.join(" "),
+                ret.sort()
+            ));
+            self.ret_bound(&fname, &ret);
+        }
+        Some(format!("({fname} {})", ts.join(" ")))
+    }
+
+    /// Whether a memory value of type `t` is all in its term: scalars, structs (whose dynamic
+    /// array fields carry their lengths) and arrays of such values, but not bytes, strings or
+    /// function pointers (no term holds their contents) nor an array of dynamic arrays (whose
+    /// inner lengths no term holds).
+    fn whole_value(&self, t: &Ty, depth: usize) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        match t {
+            Ty::Opaque | Ty::Fn(_) | Ty::Map(..) | Ty::Lit => false,
+            Ty::Arr(e, _) => !matches!(**e, Ty::Arr(_, None)) && self.whole_value(e, depth + 1),
+            Ty::Struct(n) => self
+                .prog
+                .struct_fields(n)
+                .is_some_and(|fs| fs.iter().all(|(_, ft)| self.whole_value(ft, depth + 1))),
+            _ => true,
+        }
+    }
+
+    /// Whether `f` computes a function of its arguments alone: pure, no modifier, no external
+    /// call, creation or call through a pointer, no environment read (`msg`, `block`, `tx`,
+    /// `this`, `gasleft`), assembly of arithmetic only, and the same of every function it calls.
+    fn deterministic(&self, f: &'p Func<'a>, seen: &mut FxHashSet<String>) -> bool {
+        if !seen.insert(format!("{}.{}/{}", f.contract, f.name, f.params.len())) {
+            return true;
+        }
+        let Some(body) = &f.item.body else { return false };
+        if !matches!(f.item.header.state_mutability(), ast::StateMutability::Pure)
+            || !f.item.header.modifiers.is_empty()
+        {
+            return false;
+        }
+        const ARITH: &[&str] = &[
+            "add",
+            "sub",
+            "mul",
+            "div",
+            "sdiv",
+            "mod",
+            "smod",
+            "exp",
+            "not",
+            "lt",
+            "gt",
+            "slt",
+            "sgt",
+            "eq",
+            "iszero",
+            "and",
+            "or",
+            "xor",
+            "byte",
+            "shl",
+            "shr",
+            "sar",
+            "addmod",
+            "mulmod",
+            "signextend",
+            "clz",
+        ];
+        // Assembly of arithmetic, and reads of a memory array `p` (a Solidity memory variable)
+        // as a whole: its length `mload(p)` and the hash of its words
+        // `keccak256(add(p, 32), mul(mload(p), 32))`. A memory variable anywhere else could read
+        // its pointer, which depends on what was allocated before.
+        fn asm_arith(b: &ast::yul::Block<'_>, mem: &FxHashSet<String>, ok: &mut bool) {
+            use ast::yul::ExprKind as E;
+            fn path(e: &ast::yul::Expr<'_>) -> Option<String> {
+                match &e.kind {
+                    E::Path(p) if p.segments().len() == 1 => {
+                        Some(p.segments()[0].as_str().to_string())
+                    }
+                    _ => None,
+                }
+            }
+            fn lit(e: &ast::yul::Expr<'_>, k: u64) -> bool {
+                matches!(&e.kind, E::Lit(l) if matches!(&l.kind, LitKind::Number(n) if *n == k))
+            }
+            fn call<'e, 'x>(
+                e: &'e ast::yul::Expr<'x>,
+                name: &str,
+                n: usize,
+            ) -> Option<&'e [ast::yul::Expr<'x>]> {
+                match &e.kind {
+                    E::Call(c) if c.name.as_str() == name && c.arguments.len() == n => {
+                        Some(&c.arguments[..])
+                    }
+                    _ => None,
+                }
+            }
+            // mload(p) for a memory variable p
+            fn len_of(e: &ast::yul::Expr<'_>, mem: &FxHashSet<String>) -> Option<String> {
+                call(e, "mload", 1).and_then(|a| path(&a[0])).filter(|p| mem.contains(p))
+            }
+            fn words(e: &ast::yul::Expr<'_>, mem: &FxHashSet<String>) -> bool {
+                let Some(a) = call(e, "keccak256", 2) else { return false };
+                let Some(off) = call(&a[0], "add", 2) else { return false };
+                let p = match (path(&off[0]), path(&off[1])) {
+                    (Some(p), None) if lit(&off[1], 32) => p,
+                    (None, Some(p)) if lit(&off[0], 32) => p,
+                    _ => return false,
+                };
+                let n = call(&a[1], "mul", 2)
+                    .and_then(|m| match (len_of(&m[0], mem), len_of(&m[1], mem)) {
+                        (Some(q), None) if lit(&m[1], 32) => Some(q),
+                        (None, Some(q)) if lit(&m[0], 32) => Some(q),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        call(&a[1], "shl", 2)
+                            .and_then(|m| len_of(&m[1], mem).filter(|_| lit(&m[0], 5)))
+                    });
+                mem.contains(&p) && n.as_deref() == Some(p.as_str())
+            }
+            fn ex(e: &ast::yul::Expr<'_>, mem: &FxHashSet<String>, ok: &mut bool) {
+                if len_of(e, mem).is_some() || words(e, mem) {
+                    return;
+                }
+                match &e.kind {
+                    E::Call(c) => {
+                        *ok &= ARITH.contains(&c.name.as_str());
+                        for a in c.arguments.iter() {
+                            ex(a, mem, ok);
+                        }
+                    }
+                    E::Path(p) => {
+                        if p.segments().iter().any(|s| mem.contains(s.as_str())) {
+                            *ok = false;
+                        }
+                    }
+                    E::Lit(_) => {}
+                }
+            }
+            for s in b.stmts.iter() {
+                use ast::yul::StmtKind as K;
+                match &s.kind {
+                    K::Block(b) => asm_arith(b, mem, ok),
+                    K::AssignSingle(_, e) | K::AssignMulti(_, e) | K::Expr(e) => ex(e, mem, ok),
+                    K::VarDecl(_, Some(e)) => ex(e, mem, ok),
+                    K::VarDecl(_, None) => {}
+                    K::If(c, b) => {
+                        ex(c, mem, ok);
+                        asm_arith(b, mem, ok);
+                    }
+                    K::Switch(sw) => {
+                        ex(&sw.selector, mem, ok);
+                        for c in sw.cases.iter() {
+                            asm_arith(&c.body, mem, ok);
+                        }
+                    }
+                    _ => *ok = false,
+                }
+            }
+        }
+        let mut ok = true;
+        let mut callees: Vec<&'p Func<'a>> = vec![];
+        let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
+        let owner = self.prog.contract(&f.contract);
+        let mut locals: FxHashSet<String> = FxHashSet::default();
+        // the variables that hold memory pointers (reference-type parameters and locals)
+        let mut mem: FxHashSet<String> = f
+            .params
+            .iter()
+            .chain(&f.rets)
+            .filter(|(_, t)| !matches!(t.sort().as_str(), "Int" | "Bool"))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let reference = |v: &ast::VariableDefinition<'_>| {
+            v.data_location.is_some()
+                || matches!(
+                    v.ty.kind,
+                    ast::TypeKind::Array(_) | ast::TypeKind::Custom(_) | ast::TypeKind::Mapping(_)
+                )
+        };
+        for s in body.stmts.iter() {
+            walk::all_stmts(s, &mut |s| match &s.kind {
+                StmtKind::DeclSingle(v) => {
+                    if let Some(n) = v.name {
+                        locals.insert(n.as_str().to_string());
+                        if reference(v) {
+                            mem.insert(n.as_str().to_string());
+                        }
+                    }
+                }
+                StmtKind::DeclMulti(vs, _) => {
+                    for v in vs.iter().filter_map(|v| v.as_ref().unspan()) {
+                        if let Some(n) = v.name {
+                            locals.insert(n.as_str().to_string());
+                            if reference(v) {
+                                mem.insert(n.as_str().to_string());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            });
+        }
+        for s in body.stmts.iter() {
+            walk::all_stmts(s, &mut |s| {
+                match &s.kind {
+                    StmtKind::Assembly(a) => asm_arith(&a.block, &mem, &mut ok),
+                    StmtKind::Try(_) | StmtKind::Emit(..) => ok = false,
+                    _ => {}
+                }
+                walk::stmt_exprs(s, &mut |e| {
+                    walk::sub_exprs(e, &mut |x| match &x.kind {
+                        ExprKind::Ident(i)
+                            if matches!(
+                                i.as_str(),
+                                "msg" | "block" | "tx" | "this" | "gasleft"
+                            ) =>
+                        {
+                            ok = false
+                        }
+                        // a new memory array or bytes is fresh memory; a contract creation
+                        // runs outside code
+                        ExprKind::New(t) if matches!(t.kind, ast::TypeKind::Custom(_)) => {
+                            ok = false
+                        }
+                        ExprKind::New(_) => {}
+                        ExprKind::Call(callee, args) => {
+                            let n = args.len();
+                            match &callee.peel_parens().kind {
+                                ExprKind::Ident(i) => {
+                                    let named: Vec<&'p Func<'a>> = owner
+                                        .map(|c| &c.funcs[..])
+                                        .unwrap_or(&[])
+                                        .iter()
+                                        .chain(free)
+                                        .filter(|g| g.name == i.as_str() && g.params.len() == n)
+                                        .collect();
+                                    // with no function of that name, a call through a variable
+                                    // (a function pointer) is not deterministic; an error,
+                                    // event or conversion is
+                                    let n = i.as_str();
+                                    let variable = f.params.iter().any(|(p, _)| p == n)
+                                        || owner
+                                            .is_some_and(|c| c.state.iter().any(|s| s.name == n))
+                                        || locals.contains(n);
+                                    if named.is_empty() && !self.names_no_pointer(n) && variable {
+                                        ok = false;
+                                    }
+                                    callees.extend(named);
+                                }
+                                ExprKind::Member(b, m) => {
+                                    let lib = match &b.peel_parens().kind {
+                                        ExprKind::Ident(l) => self
+                                            .prog
+                                            .contract(l.as_str())
+                                            .filter(|c| c.kind == ast::ContractKind::Library),
+                                        _ => None,
+                                    };
+                                    let abi = matches!(&b.peel_parens().kind, ExprKind::Ident(l) if l.as_str() == "abi");
+                                    if let Some(lib) = lib {
+                                        callees.extend(lib.funcs.iter().filter(|g| {
+                                            g.name == m.as_str() && g.params.len() == n
+                                        }));
+                                    } else if !abi {
+                                        let using = self.prog.using_fns(m.as_str(), n);
+                                        if using.is_empty() {
+                                            ok = false;
+                                        }
+                                        callees.extend(using.into_iter().map(|(_, g)| g));
+                                    }
+                                }
+                                ExprKind::Type(_) | ExprKind::New(_) => {}
+                                _ => ok = false,
+                            }
+                        }
+                        _ => {}
+                    })
+                });
+            });
+        }
+        ok && callees.into_iter().all(|g| self.deterministic(g, seen))
     }
 
     /// The length of untracked bytes t: a function of the value, as .length reads it.
@@ -5791,6 +7789,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         let ok = format!("(<= (* {size} {n}) {})", num(&limit));
         self.reverts_if(&format!("(not {ok})"));
         self.assume(&ok);
+    }
+
+    /// How many unfoldings of `f` the current path is inside: the inlined calls of it on the
+    /// stack, and the function being verified when it is `f` (a callee of the same name counts,
+    /// as overloads may call each other).
+    fn unfoldings(&self, f: &'p Func<'a>) -> usize {
+        let key = (f.contract.clone(), f.name.clone());
+        let on_stack = self.unfolding.iter().filter(|k| **k == key).count();
+        on_stack + usize::from(self.cur_fn.as_ref().is_some_and(|(_, n)| *n == f.name))
     }
 
     /// Whether internal function f is, or can call back into, the function being verified.
@@ -5843,6 +7850,17 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// An implicit conversion of v to type ty: a `bytesM` widens to a wider `bytesN` by padding
     /// on the right. Every other implicit conversion keeps the value.
+    /// The type two operands convert to: the wider of two integer types of one signedness (a
+    /// `uint16 * uint256` is computed at 256 bits); a literal takes the other's type.
+    fn common_ty(a: &Ty, b: &Ty) -> Ty {
+        match (a, b) {
+            (Ty::Lit, t) => t.clone(),
+            (Ty::Uint(n), Ty::Uint(m)) => Ty::Uint(*n.max(m)),
+            (Ty::Int(n), Ty::Int(m)) => Ty::Int(*n.max(m)),
+            (t, _) => t.clone(),
+        }
+    }
+
     fn coerce(ty: &Ty, v: Val) -> Val {
         match (ty, &v.ty) {
             (Ty::Bytes(n), Ty::Bytes(m)) if n > m => Var {
@@ -6151,3 +8169,127 @@ fn bv_view(
 
 /// Modifier lists with the parameter bindings they run under.
 type ModifierSources<'a> = Vec<(&'a [ast::Modifier<'a>], Vec<(String, Ty, Val)>)>;
+
+/// Whether EVM code whose first bytes are `code` (initcode, followed by data), run from its
+/// start, goes straight to a halt (STOP, RETURN, REVERT, INVALID) within those bytes through
+/// stack, arithmetic, environment-reading, memory and code-copying operations only: no jump,
+/// call, creation, log, storage write or self-destruct, so the creation runs no other code and
+/// writes nothing outside the new account. SSTORE2's prefix (`600b380380600b5f395ff3`:
+/// CODECOPY the data, RETURN it) is one.
+pub(crate) fn quiet_initcode(code: &[u8]) -> bool {
+    let mut pc = 0;
+    while pc < code.len() {
+        let op = code[pc];
+        match op {
+            0x00 | 0xf3 | 0xfd | 0xfe => return true,
+            // PUSH1..PUSH32: the immediate must lie within the prefix
+            0x60..=0x7f => {
+                pc += 1 + (op - 0x5f) as usize;
+                continue;
+            }
+            0x01..=0x0b
+            | 0x10..=0x1e
+            | 0x20
+            | 0x30..=0x3a
+            | 0x3d
+            | 0x40..=0x4a
+            | 0x50..=0x53
+            | 0x58..=0x5a
+            | 0x5e
+            | 0x5f
+            | 0x80..=0x9f => {}
+            _ => return false,
+        }
+        pc += 1;
+    }
+    false
+}
+
+/// The fields of a struct that are dynamic arrays, whose lengths the struct's datatype keeps in
+/// hidden fields `|S.f.length|` after the declared ones.
+fn dyn_fields(fields: &[(String, Ty)]) -> Vec<String> {
+    fields.iter().filter(|(_, t)| matches!(t, Ty::Arr(_, None))).map(|(f, _)| f.clone()).collect()
+}
+
+/// How a spec function's body reaches the function itself.
+enum Recursion {
+    None,
+    Direct,
+    Mutual,
+}
+
+/// What a fresh solver found of a universal statement over a model's values.
+#[derive(Clone, Debug)]
+enum Residual {
+    Holds,
+    /// binder values where it is false
+    Witness(Vec<(String, String)>),
+    Unknown,
+}
+
+/// Decides each residual (a universal statement over a model's values, as z3's evaluator left
+/// it, or `false`) with one fresh z3 run.
+fn decide_residuals(rs: &[(usize, Vec<usize>, crate::sexp::Sexp)], ms: u64) -> Vec<Residual> {
+    use crate::sexp::Sexp;
+    let mut out = vec![Residual::Unknown; rs.len()];
+    let mut script = String::from("(set-option :timeout 2000)\n");
+    let mut asked = vec![];
+    for (i, (_, _, r)) in rs.iter().enumerate() {
+        if r.as_atom() == Some("false") {
+            out[i] = Residual::Witness(vec![]);
+            continue;
+        }
+        let Some((binders, body)) = ground::forall_parts(r) else { continue };
+        let ws: Vec<String> = (0..binders.len()).map(|j| format!("|w!{j}|")).collect();
+        let to: Vec<Sexp> = ws.iter().map(|w| Sexp::Atom(w.clone())).collect();
+        let body = ground::instantiate(body, &binders, &to);
+        script.push_str(&format!("(echo \"@{i}\")\n(push 1)\n"));
+        for (w, (_, sort)) in ws.iter().zip(&binders) {
+            script.push_str(&format!("(declare-const {w} {sort})\n"));
+        }
+        script.push_str(&format!(
+            "(assert (not {body}))\n(check-sat)\n(get-value ({}))\n(pop 1)\n",
+            ws.join(" ")
+        ));
+        asked.push((i, binders));
+    }
+    if asked.is_empty() {
+        return out;
+    }
+    let Some(resp) = crate::smt::run_script(&script, ms) else { return out };
+    // the responses after each marker: any errors, the answer, the values
+    let mut segs: FxHashMap<usize, Vec<Sexp>> = FxHashMap::default();
+    let mut cur = None;
+    for r in resp {
+        if let Some(i) = r
+            .as_atom()
+            .and_then(|a| a.trim_matches('"').strip_prefix('@'))
+            .and_then(|i| i.parse().ok())
+        {
+            cur = Some(i);
+            continue;
+        }
+        if let Some(i) = cur {
+            segs.entry(i).or_default().push(r);
+        }
+    }
+    for (i, binders) in asked {
+        let Some(seg) = segs.get(&i) else { continue };
+        match seg.as_slice() {
+            [ans, _] if ans.as_atom() == Some("unsat") => out[i] = Residual::Holds,
+            [ans, vals] if ans.as_atom() == Some("sat") && vals.head() != Some("error") => {
+                let Some(pairs) = vals.as_list() else { continue };
+                let wit: Option<Vec<(String, String)>> = binders
+                    .iter()
+                    .zip(pairs)
+                    .map(|((n, _), p)| Some((n.clone(), p.as_list()?.get(1)?.to_string())))
+                    .collect();
+                if let Some(w) = wit.filter(|w| w.len() == binders.len()) {
+                    out[i] = Residual::Witness(w);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}

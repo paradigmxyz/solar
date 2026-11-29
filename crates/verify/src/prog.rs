@@ -46,6 +46,10 @@ pub(crate) struct Func<'a> {
     /// `@custom:opaque` on a spec function: specs see an uninterpreted function; its body is
     /// available only through `@custom:reveal f(args)`.
     pub opaque: bool,
+    /// `@custom:unbounded` on an opaque spec function: its applications are mathematical
+    /// integers, not values of its return type, so a reveal always equates them with the body;
+    /// code may not call it.
+    pub unbounded: bool,
     pub trusted: bool,
     pub synthetic: bool,
     /// `@custom:` statement specs in the body that no statement carries (a doc comment with no
@@ -63,6 +67,9 @@ pub(crate) struct Func<'a> {
     pub broadcast_use: Vec<(String, Span)>,
     /// Trusted at a built-in summary (`Math.mulDiv`) rather than at specs of its own.
     pub summary: bool,
+    /// `@custom:decreases e` on a recursive opaque spec function: a measure that stays `>= 0`
+    /// and decreases at each recursive application, so its definition is well founded.
+    pub decreases: Option<Spec<'a>>,
 }
 
 impl Func<'_> {
@@ -109,6 +116,12 @@ pub(crate) struct Contract<'a> {
     pub invariants: Vec<Spec<'a>>,
     /// `@custom:lock-stable P`: entry points callable under the reentrancy lock keep P true.
     pub lock_stable: Vec<Spec<'a>>,
+    /// `@custom:call-stable R`: a two-state relation (old() is the state before) that every
+    /// entry point keeps from entry to exit, so every external call that may reenter keeps it.
+    pub call_stable: Vec<Spec<'a>>,
+    /// `@custom:frame-ghost T name`: ghosts of one call frame, which reentrant frames do not
+    /// see or write, so an external call keeps them.
+    pub frame_ghosts: Vec<String>,
     pub lock: Option<(String, Span)>,
     /// `@custom:reentrancy-guard` given as a boolean expression (such as a transient slot):
     /// the lock holds when it is true.
@@ -142,6 +155,8 @@ pub(crate) struct Group {
 
 pub(crate) struct Program<'a> {
     pub contracts: Vec<Contract<'a>>,
+    /// Declared errors and events: calling one constructs a value, never a function pointer.
+    pub error_names: FxHashSet<String>,
     pub quants: Vec<QInfo>,
     /// statement span -> (tag, spec) for `@custom:invariant|decreases|assert|ghost`
     pub stmt_specs: FxHashMap<Span, Vec<(String, Spec<'a>)>>,
@@ -205,6 +220,7 @@ struct Builder<'s, 'a> {
     arena: &'a ast::Arena,
     quants: Vec<QInfo>,
     errors: Vec<(Span, String)>,
+    error_names: FxHashSet<String>,
     enums: FxHashMap<String, usize>,
     enum_variants: FxHashMap<String, usize>,
     udvts: FxHashMap<String, &'a Type<'a>>,
@@ -432,12 +448,15 @@ impl<'s, 'a> Builder<'s, 'a> {
         let mut is_spec = false;
         let mut checks = vec![];
         let mut opaque = false;
+        let mut unbounded = false;
         let mut broadcast = false;
         let mut triggers = vec![];
         let mut broadcast_use = vec![];
         let mut summary = false;
+        let mut decreases = None;
         for (tag, content, span) in custom_tags(&item.docs) {
             match tag.as_str() {
+                "decreases" => decreases = self.parse_spec(&content, span),
                 "broadcast" => broadcast = true,
                 "trigger" => {
                     let terms: Vec<Spec<'a>> = crate::spec::split_top(&content, ",")
@@ -463,6 +482,7 @@ impl<'s, 'a> Builder<'s, 'a> {
                     }
                 }
                 "opaque" => opaque = true,
+                "unbounded" => unbounded = true,
                 "spec" => is_spec = true,
                 _ => {}
             }
@@ -551,6 +571,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             spec_body,
             checks,
             opaque,
+            unbounded,
             trusted,
             synthetic: false,
             orphans,
@@ -559,6 +580,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             triggers,
             broadcast_use,
             summary,
+            decreases,
         }
     }
 
@@ -590,6 +612,13 @@ impl<'s, 'a> Builder<'s, 'a> {
 
 /// The program of the verified file, the last of `units`, and of the files it imports, which come
 /// before it.
+/// The built-in per-frame call counters, each a mapping from the callee's address: CALLs
+/// (high-level calls, `.call`, transfer and send, assembly `call`), STATICCALLs (view and pure
+/// calls, `.staticcall`), DELEGATECALLs, the CALLs and CALLCODEs that may carry value (by 1 where
+/// the value is not 0), and CALLCODEs.
+pub(crate) const CALL_COUNTERS: [&str; 5] =
+    ["__calls", "__staticcalls", "__delegatecalls", "__valuecalls", "__callcodes"];
+
 pub(crate) fn build<'a>(
     sess: &Session,
     arena: &'a ast::Arena,
@@ -612,6 +641,7 @@ pub(crate) fn build<'a>(
         block_tail: FxHashMap::default(),
         const_sizes: FxHashMap::default(),
         seen_docs: vec![],
+        error_names: FxHashSet::default(),
     };
     let mut items: FxHashMap<String, (&'a ast::Item<'a>, &'a ast::ItemContract<'a>)> =
         FxHashMap::default();
@@ -624,6 +654,12 @@ pub(crate) fn build<'a>(
     // file-level functions, and whether each comes from an imported file
     let mut free_fns: Vec<(&'a ast::Item<'a>, &'a ItemFunction<'a>, bool)> = vec![];
     let collect_names = |b: &mut Builder<'_, 'a>, it: &'a ast::Item<'a>| match &it.kind {
+        ItemKind::Error(e) => {
+            b.error_names.insert(e.name.as_str().to_string());
+        }
+        ItemKind::Event(e) => {
+            b.error_names.insert(e.name.as_str().to_string());
+        }
         ItemKind::Enum(e) => {
             b.enums.insert(e.name.as_str().to_string(), e.variants.len());
             for (i, v) in e.variants.iter().enumerate() {
@@ -750,6 +786,8 @@ pub(crate) fn build<'a>(
             modifiers: FxHashMap::default(),
             invariants: vec![],
             lock_stable: vec![],
+            call_stable: vec![],
+            frame_ghosts: vec![],
             lock: None,
             lock_expr: None,
             groups: vec![],
@@ -801,6 +839,21 @@ pub(crate) fn build<'a>(
                     "lock-stable" | "lock_stable" => {
                         con.lock_stable.extend(b.parse_spec(&content, span))
                     }
+                    "call-stable" | "call_stable" => {
+                        // only this contract's own state: other accounts move ETH balances and
+                        // code, and each frame has its own msg
+                        let words: Vec<&str> =
+                            content.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+                        let outside = ["msg", "balance", "__balance", "__code_epoch", "gasleft"];
+                        if let Some(w) = outside.iter().find(|w| words.contains(w)) {
+                            b.errors.push((
+                                span,
+                                format!("@custom:call-stable may name only the contract's own state, not `{w}`"),
+                            ));
+                        } else {
+                            con.call_stable.extend(b.parse_spec(&content, span))
+                        }
+                    }
                     "reentrancy-guard" | "reentrancy_guard" => {
                         let t = content.trim().to_string();
                         let simple =
@@ -808,8 +861,13 @@ pub(crate) fn build<'a>(
                         con.lock_expr = if simple { None } else { b.parse_spec(&t, span) };
                         con.lock = Some((t, span))
                     }
-                    "ghost" => {
+                    "ghost" | "frame-ghost" | "frame_ghost" => {
                         let content = content.trim().trim_end_matches(';');
+                        if tag != "ghost"
+                            && let Some((_, n)) = content.rsplit_once(char::is_whitespace)
+                        {
+                            con.frame_ghosts.push(n.to_string());
+                        }
                         match content
                             .rsplit_once(char::is_whitespace)
                             .and_then(|(t, n)| Some((parse_ty_text(t)?, n)))
@@ -935,6 +993,46 @@ pub(crate) fn build<'a>(
                 transient: false,
             });
         }
+        // Built-in call counters, frame ghosts the verifier updates at every call this frame
+        // makes (Certora's CALL/STATICCALL/DELEGATECALL/CALLCODE hooks): declared where the
+        // contract's source names one.
+        let names_counter = lin.iter().any(|cn| {
+            b.sess
+                .source_map()
+                .span_to_snippet(items[cn].0.span)
+                .is_ok_and(|t| CALL_COUNTERS.iter().any(|k| t.contains(k)))
+        });
+        if names_counter {
+            for k in CALL_COUNTERS {
+                if con.state.iter().any(|s| s.name == k) {
+                    continue;
+                }
+                con.frame_ghosts.push(k.to_string());
+                con.state.push(StateVar {
+                    name: k.into(),
+                    ty: Ty::Map(Box::new(Ty::Addr), Box::new(Ty::Uint(256))),
+                    init: None,
+                    constant: false,
+                    immutable: false,
+                    ghost: true,
+                    ghost_decl: None,
+                    transient: false,
+                });
+            }
+        }
+        // an invariant holds across frames, a frame ghost is one frame's own
+        for inv in con.invariants.iter().chain(&con.lock_stable).chain(&con.call_stable) {
+            let words: Vec<&str> =
+                inv.text.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+            for g in &con.frame_ghosts {
+                if words.contains(&g.as_str()) {
+                    b.errors.push((
+                        inv.span,
+                        format!("a contract invariant cannot name frame ghost `{g}`: each call frame has its own"),
+                    ));
+                }
+            }
+        }
         let uses_time = con.invariants.iter().any(|s| s.text.contains("__time"))
             || con
                 .funcs
@@ -1018,6 +1116,7 @@ pub(crate) fn build<'a>(
                     spec_body: None,
                     checks: vec![],
                     opaque: false,
+                    unbounded: false,
                     trusted: false,
                     synthetic: true,
                     orphans: vec![],
@@ -1026,6 +1125,7 @@ pub(crate) fn build<'a>(
                     triggers: vec![],
                     broadcast_use: vec![],
                     summary: false,
+                    decreases: None,
                 });
             }
         }
@@ -1098,6 +1198,8 @@ pub(crate) fn build<'a>(
             modifiers: FxHashMap::default(),
             invariants: vec![],
             lock_stable: vec![],
+            call_stable: vec![],
+            frame_ghosts: vec![],
             lock: None,
             lock_expr: None,
             groups: vec![],
@@ -1129,6 +1231,64 @@ pub(crate) fn build<'a>(
         }
         contracts.push(con);
     }
+    // An unbounded spec function's applications are mathematical integers: code that called it
+    // would compute a machine word instead.
+    for c in &contracts {
+        for f in c.funcs.iter().filter(|f| f.unbounded) {
+            if !f.opaque || f.spec_body.is_none() {
+                b.errors.push((
+                    f.item.header.span,
+                    format!("@custom:unbounded `{}` must be an opaque spec function (a single `return e;`)", f.name),
+                ));
+            }
+        }
+    }
+    let unbounded: Vec<(String, String)> = contracts
+        .iter()
+        .flat_map(|c| c.funcs.iter().filter(|f| f.unbounded))
+        .map(|f| (f.contract.clone(), f.name.clone()))
+        .collect();
+    if !unbounded.is_empty() {
+        for c in &contracts {
+            for f in &c.funcs {
+                let own = unbounded.iter().any(|(oc, on)| *oc == f.contract && *on == f.name);
+                if own {
+                    continue;
+                }
+                for st in f.item.body.iter().flat_map(|b| b.stmts.iter()) {
+                    crate::walk::all_stmts(st, &mut |s| {
+                        crate::walk::stmt_exprs(s, &mut |e| {
+                            crate::walk::sub_exprs(e, &mut |x| {
+                                let ast::ExprKind::Call(callee, _) = &x.kind else { return };
+                                let hit = match &callee.peel_parens().kind {
+                                    ast::ExprKind::Ident(i) => unbounded
+                                        .iter()
+                                        .any(|(oc, on)| *oc == c.name && on == i.as_str()),
+                                    ast::ExprKind::Member(base, m) => {
+                                        match &base.peel_parens().kind {
+                                            ast::ExprKind::Ident(l) => {
+                                                unbounded.iter().any(|(oc, on)| {
+                                                    oc == l.as_str() && on == m.as_str()
+                                                })
+                                            }
+                                            _ => false,
+                                        }
+                                    }
+                                    _ => false,
+                                };
+                                if hit && !b.errors.iter().any(|(sp, _)| *sp == x.span) {
+                                    b.errors.push((
+                                        x.span,
+                                        "a @custom:unbounded spec function is for specs only: code may not call it".into(),
+                                    ));
+                                }
+                            })
+                        })
+                    });
+                }
+            }
+        }
+    }
     let mut program = Program {
         contracts,
         quants: b.quants,
@@ -1144,6 +1304,7 @@ pub(crate) fn build<'a>(
         const_sizes: b.const_sizes.clone(),
         errors: b.errors,
         ghost_errors: vec![],
+        error_names: b.error_names.clone(),
         absint: b.absint,
     };
     let (ghost_errors, lemmas) = crate::ghost::check(&program);

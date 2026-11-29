@@ -232,8 +232,40 @@ impl<'s, 'a> Load<'_, 's, 'a> {
             if !self.check_flattenable(import, item.span) {
                 continue;
             }
-            if let Some(imported) = self.resolve(import, parent) {
+            let span = import.path.span;
+            let (bytes, any_error) = unescape::parse_string_literal(
+                import.path.value.as_str(),
+                StrKind::Str,
+                span,
+                sess,
+            );
+            let path = (!any_error).then(|| std::str::from_utf8(&bytes).ok()).flatten();
+            let Some(path) = path else {
+                sess.dcx.err("import path is not a valid UTF-8 string").span(span).emit();
+                self.ok = false;
+                continue;
+            };
+            if let Some(imported) = self.resolve(path, span, parent) {
                 self.visit(imported);
+            }
+        }
+        // `@custom:spec-import PATH` on a contract: the file, and what it imports, join the
+        // program for specs only (the spec functions, lemmas and broadcast lemmas specs name), as
+        // if imported. Its contracts are not verified here, as an imported file's are not.
+        for item in unit.items.iter() {
+            for (tag, content, span) in crate::prog::custom_tags(&item.docs) {
+                if tag != "spec-import" {
+                    continue;
+                }
+                let path = content.trim().trim_matches('"');
+                if path.is_empty() {
+                    sess.dcx.err("@custom:spec-import needs a path").span(span).emit();
+                    self.ok = false;
+                    continue;
+                }
+                if let Some(imported) = self.resolve(path, span, parent) {
+                    self.visit(imported);
+                }
             }
         }
         self.units.push((file, unit));
@@ -259,21 +291,8 @@ impl<'s, 'a> Load<'_, 's, 'a> {
         !renamed
     }
 
-    fn resolve(
-        &mut self,
-        import: &ast::ImportDirective<'_>,
-        parent: &Path,
-    ) -> Option<Arc<SourceFile>> {
+    fn resolve(&mut self, path: &str, span: Span, parent: &Path) -> Option<Arc<SourceFile>> {
         let sess = self.loader.sess;
-        let span = import.path.span;
-        let (bytes, any_error) =
-            unescape::parse_string_literal(import.path.value.as_str(), StrKind::Str, span, sess);
-        let path = (!any_error).then(|| std::str::from_utf8(&bytes).ok()).flatten();
-        let Some(path) = path else {
-            sess.dcx.err("import path is not a valid UTF-8 string").span(span).emit();
-            self.ok = false;
-            return None;
-        };
         match self.loader.resolver.resolve_file(Path::new(path), Some(parent)) {
             Ok(file) => Some(file),
             Err(error) => {

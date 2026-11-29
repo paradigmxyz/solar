@@ -19,8 +19,10 @@ library L {
         return x;
     }
 
+    // f(2^256 - 1) is a uint256, so f grows only below that
     /// @custom:broadcast
-    /// @custom:ensures f(x) > x
+    /// @custom:requires x < 2 ** 128
+    /// @custom:ensures f(x) == x + 1
     function ok_lemma_f(uint256 x) internal pure {
         /// @custom:reveal f(x)
         return;
@@ -28,8 +30,8 @@ library L {
 
     /// @custom:broadcast
     /// @custom:trigger g(x)
-    /// @custom:requires x > 0
-    /// @custom:ensures g(x) > x
+    /// @custom:requires x < 2 ** 128
+    /// @custom:ensures g(x) == 2 * x
     function ok_lemma_g(uint256 x) internal pure {
         /// @custom:reveal g(x)
         return;
@@ -38,6 +40,7 @@ library L {
     /// A lemma proved with another broadcast lemma.
     /// @custom:broadcast
     /// @custom:broadcast-use ok_lemma_f
+    /// @custom:requires x < 2 ** 127
     /// @custom:ensures f(f(x)) > x + 1
     function ok_lemma_ff(uint256 x) internal pure {}
 
@@ -98,9 +101,11 @@ contract Scopes {
     function bad_without_broadcast(uint256 a) public pure {}
 
     /// @custom:broadcast-use L.ok_lemma_f
+    /// @custom:requires a < 2 ** 128
     /// @custom:ensures L.f(a) > a
     function ok_function_scope(uint256 a) public pure {}
 
+    /// @custom:requires a < 2 ** 128
     /// @custom:ensures L.f(a) > a
     function ok_statement_scope(uint256 a) public pure {
         /// @custom:broadcast-use L.ok_lemma_f
@@ -118,12 +123,12 @@ contract Scopes {
     }
 
     /// @custom:broadcast-use FG
-    /// @custom:requires a > 0
+    /// @custom:requires a > 0 && a < 2 ** 128
     /// @custom:ensures L.f(a) > a && L.g(a) > a
     function ok_group(uint256 a) public pure {}
 
     /// @custom:broadcast-use Outer
-    /// @custom:requires a > 0
+    /// @custom:requires a > 0 && a < 2 ** 100
     /// @custom:ensures L.f(L.g(a)) > L.g(a) && L.g(a) > a
     function ok_nested_group(uint256 a) public pure {}
 
@@ -156,15 +161,18 @@ contract Scopes {
     function bad_uses_trusted(uint256 a) public pure {}
 
     /// @custom:broadcast-use L.ok_lemma_ff
+    /// @custom:requires a < 2 ** 127
     /// @custom:ensures L.f(L.f(a)) > a + 1
     function ok_uses_lemma_chain(uint256 a) public pure {}
 }
 
 /// @custom:broadcast-use L.ok_lemma_f
 contract ContractScope {
+    /// @custom:requires a < 2 ** 128
     /// @custom:ensures L.f(a) > a
     function ok_contract_scope(uint256 a) public pure {}
 
+    /// @custom:requires a < 2 ** 127
     /// @custom:ensures L.f(L.f(a)) > a + 1
     function ok_contract_scope_twice(uint256 a) public pure {}
 }

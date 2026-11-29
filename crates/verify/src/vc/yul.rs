@@ -25,7 +25,11 @@ use num_bigint::BigInt;
 use num_traits::{One, Signed, Zero};
 use solar_parse::{
     ast::{self, Expr, ExprKind, LitKind, StmtKind, yul},
-    interface::{Span, data_structures::map::FxHashMap, sym},
+    interface::{
+        Span,
+        data_structures::map::{FxHashMap, FxHashSet},
+        sym,
+    },
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -810,14 +814,32 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.declare_fun(&f, flat.len(), "Int");
         self.ret_bound(&f, &Ty::Uint(256));
         if !(kind == "encodePacked" && tags.iter().any(|t| t == "dyn")) {
-            self.injective(&f, flat.len());
+            self.injective(&f, &flat);
         }
         if flat.is_empty() { f } else { format!("({f} {})", flat.join(" ")) }
     }
 
     pub(super) fn keccak_solidity(&mut self, argv: &[&'a Expr<'a>]) -> R<Var> {
+        // the hash of a constant byte string (a literal, or a constant holding one) is a constant
+        if let [a] = argv
+            && let Some(bytes) = self.const_bytes(a, 0)
+        {
+            let h = alloy_primitives::keccak256(&bytes);
+            return Ok(Var {
+                ty: Ty::Uint(256),
+                t: BigInt::from_bytes_be(num_bigint::Sign::Plus, h.as_slice()).to_string(),
+                len: None,
+            });
+        }
         let (kind, vals) = self.hash_args(argv)?;
         let ty = Ty::Uint(256);
+        // the words of one dynamic array, as assembly hashes them
+        if kind == "encodePacked"
+            && let [v] = &vals[..]
+            && let Some(t) = self.keccak_array(v)
+        {
+            return Ok(Var { ty, t, len: None });
+        }
         // abi.encode of static values goes through the keccak that assembly shares.
         if kind == "encode" && argv.len() == 1 && !vals.is_empty() {
             let mut ws = vec![];
@@ -1707,6 +1729,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 _ => raw,
             });
         }
+        if let Some(fields) = self.prog.struct_fields(&sn) {
+            for f in super::dyn_fields(fields) {
+                args.push(format!("(|{sn}.{f}.length| {})", cur.t));
+            }
+        }
         let nb = Var { ty: cur.ty, t: format!("(|mk.{sn}| {})", args.join(" ")), len: None };
         self.with_alias(&ptr, |s, t| s.assign(t, nb))?;
         Ok(Some(vec![]))
@@ -1715,6 +1742,11 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// The contract whose `type(C).creationCode` a `create`/`create2` deploys, when its code
     /// arguments are `add(p, 32)` and `mload(p)` of a Solidity variable `p` holding that value.
     fn y_creation_code(&self, cx: &Yc<'a>, c: &'a yul::ExprCall<'a>) -> Option<String> {
+        self.creation_code.get(&self.y_creation_term(cx, c)?).cloned()
+    }
+
+    /// The bytes term of `p` when a create's code is `add(p, 32)` and `mload(p)` long.
+    fn y_creation_term(&self, cx: &Yc<'a>, c: &'a yul::ExprCall<'a>) -> Option<String> {
         let k = c.arguments.len();
         let (off, len) = (&c.arguments[k - 3], &c.arguments[k - 2]);
         let path = |e: &yul::Expr<'_>| match &e.kind {
@@ -1738,8 +1770,81 @@ impl<'p, 'a> Vc<'p, 'a> {
         if path(&ml.arguments[0]).as_deref() != Some(p.as_str()) || Self::is_local(cx, &p) {
             return None;
         }
-        let v = self.env.get(&p)?;
-        self.creation_code.get(&v.t).cloned()
+        Some(self.env.get(&p)?.t.clone())
+    }
+
+    /// The Solidity memory array `p` when a keccak256's arguments are `add(p, 32)` and
+    /// `mul(mload(p), 32)` (or `shl(5, mload(p))`): the hash of its words.
+    fn y_words_of(&self, cx: &Yc<'a>, c: &'a yul::ExprCall<'a>) -> Option<String> {
+        let [off, len] = &c.arguments[..] else { return None };
+        let path = |e: &yul::Expr<'_>| match &e.kind {
+            yul::ExprKind::Path(p) if p.segments().len() == 1 => {
+                Some(p.segments()[0].as_str().to_string())
+            }
+            _ => None,
+        };
+        let lit = |e: &yul::Expr<'_>, k: u64| matches!(&e.kind, yul::ExprKind::Lit(l) if matches!(&l.kind, LitKind::Number(n) if *n == k));
+        let call = |e: &'a yul::Expr<'a>, name: &str| match &e.kind {
+            yul::ExprKind::Call(c) if c.name.as_str() == name && c.arguments.len() == 2 => {
+                Some(&c.arguments[..])
+            }
+            yul::ExprKind::Call(c) if c.name.as_str() == name && c.arguments.len() == 1 => {
+                Some(&c.arguments[..])
+            }
+            _ => None,
+        };
+        let add = call(off, "add")?;
+        let p = match (path(&add[0]), path(&add[1])) {
+            (Some(p), None) if lit(&add[1], 32) => p,
+            (None, Some(p)) if lit(&add[0], 32) => p,
+            _ => return None,
+        };
+        let mload_p = |e: &'a yul::Expr<'a>| {
+            call(e, "mload").is_some_and(|m| m.len() == 1 && path(&m[0]).as_deref() == Some(&p))
+        };
+        let n_ok = match (call(len, "mul"), call(len, "shl")) {
+            (Some(m), _) if m.len() == 2 => {
+                (mload_p(&m[0]) && lit(&m[1], 32)) || (mload_p(&m[1]) && lit(&m[0], 32))
+            }
+            (_, Some(m)) if m.len() == 2 => lit(&m[0], 5) && mload_p(&m[1]),
+            _ => false,
+        };
+        (n_ok && !Self::is_local(cx, &p)).then_some(p)
+    }
+
+    /// keccak256 of the words of memory array `v` (abi.encodePacked of a dynamic array of value
+    /// types, each element padded to a word, as memory holds it): an uninterpreted function of the
+    /// array and its length, one per element type. None for other types.
+    pub(super) fn keccak_array(&mut self, v: &Var) -> Option<String> {
+        let Ty::Arr(e, None) = &v.ty else { return None };
+        if !matches!(
+            **e,
+            Ty::Uint(_)
+                | Ty::Int(_)
+                | Ty::Bytes(_)
+                | Ty::Addr
+                | Ty::Contract(_)
+                | Ty::Enum(..)
+                | Ty::Bool
+        ) {
+            return None;
+        }
+        let len = v.len.clone()?;
+        let tag = match &**e {
+            Ty::Contract(_) => "address".to_string(),
+            Ty::Enum(..) => "uint8".to_string(),
+            t => t.name(),
+        };
+        let f = format!("|sv_keccak.words.{tag}|");
+        if self.declared_funs.insert(f.clone()) {
+            self.smt.send(&format!(
+                "(declare-fun {f} ({} Int) Int)
+",
+                v.ty.sort()
+            ));
+            self.ret_bound(&f, &Ty::Uint(256));
+        }
+        Some(format!("({f} {} {len})", v.t))
     }
 
     fn y_call(&mut self, cx: &mut Yc<'a>, span: Span, c: &'a yul::ExprCall<'a>) -> R<Vec<String>> {
@@ -2032,6 +2137,36 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                 }
             }
+            // EIP-7939: the number of leading zero bits, 256 for 0. One case per bit length the
+            // word's known range allows: clz(x) = 256 - k for the least k with x < 2^k.
+            "clz" => {
+                want(1)?;
+                let (lo, hi) = self
+                    .iv(&a[0])
+                    .map(|(l, h)| (l.max(BigInt::zero()), h.min(w256() - 1)))
+                    .unwrap_or((BigInt::zero(), w256() - 1));
+                if let Some(k) = self.y_konst(&a[0])
+                    && !k.is_negative()
+                    && k < w256()
+                {
+                    return one((256 - k.bits()).to_string());
+                }
+                let (kmin, kmax) = (lo.bits(), hi.bits());
+                let mut acc = (256 - kmax).to_string();
+                for k in (kmin..kmax).rev() {
+                    acc = format!("(ite (< {} {}) {} {acc})", a[0], num(&pow2(k as u32)), 256 - k);
+                }
+                if self.spec {
+                    return one(acc);
+                }
+                let x = self.y_fresh(span, "clz")?;
+                self.smt.send(&format!(
+                    "(assert (= {x} {acc}))
+"
+                ));
+                self.ranges.insert(x.clone(), (BigInt::from(256 - kmax), BigInt::from(256 - kmin)));
+                one(x)
+            }
             "caller" | "address" | "callvalue" | "timestamp" | "number" | "chainid" | "origin" => {
                 want(0)?;
                 let k = match name {
@@ -2146,6 +2281,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             "keccak256" => {
                 want(2)?;
+                // the words of a Solidity memory array: keccak256(abi.encodePacked(p))
+                if let Some(p) = self.y_words_of(cx, c)
+                    && let Some(v) = self.env.get(&p).cloned()
+                    && let Some(t) = self.keccak_array(&v)
+                {
+                    return one(t);
+                }
                 let (Some(off), Some(len)) = (self.y_addr(cx, &a[0]), self.y_konst(&a[1])) else {
                     // hash of memory we do not track: an arbitrary word
                     return one(self.y_fresh(span, "keccak")?);
@@ -2205,6 +2347,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // this contract on success; the output buffer becomes unknown
                 self.y_clobber(cx, span, &a[5], &a[6])?;
                 let ok = self.decl("call_ok", &Ty::Bool);
+                let value =
+                    if self.y_konst(&a[2]).is_some_and(|v| v.is_zero()) { "0" } else { &a[2] };
+                self.count_call("__calls", &a[1], Some(value));
                 if self.y_konst(&a[2]).is_none_or(|v| !v.is_zero()) {
                     let v = a[2].clone();
                     self.send_value(&v, Some(&ok));
@@ -2229,8 +2374,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                     self.send_value(&v, Some(&ok));
                 }
                 let known = self.y_creation_code(cx, c);
+                // initcode that copies out its data and returns it (SSTORE2) runs no other code
+                let quiet_data = known.is_none()
+                    && self
+                        .y_creation_term(cx, c)
+                        .is_some_and(|t| self.quiet_initcode.contains(&t));
                 match &known {
                     Some(cn) if self.deploys_quietly(cn) => self.bump_code_epoch(),
+                    None if quiet_data => self.bump_code_epoch(),
                     _ => {
                         self.external_call(vec![], false, span)?;
                     }
@@ -2259,6 +2410,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 // the output buffer becomes unknown; the result is an arbitrary success flag
                 self.y_clobber(cx, span, &a[4], &a[5])?;
+                self.count_call("__staticcalls", &a[1], None);
                 let ok = self.decl("staticcall", &Ty::Bool);
                 one(Self::y_flagt(&ok))
             }
@@ -2410,13 +2562,49 @@ fn reverts<'a>(e: &'a Expr<'a>) -> bool {
 
 /// Write effects of an assembly block: Solidity variables it assigns, `__raw` when it may
 /// sstore; `all` when it may call out (call, delegatecall, create...).
+/// `quiet`: memory bytes locals holding initcode that runs no outside code
+/// (`Vc::quiet_initcode_locals`): a `create` of `add(p, 0x20)` with `p` among them only
+/// deploys.
 pub(super) fn asm_effects(
     b: &yul::Block<'_>,
     out: &mut BTreeSet<String>,
     all: &mut bool,
     lock: bool,
+    quiet: &FxHashSet<String>,
 ) {
-    fn ex(e: &yul::Expr<'_>, out: &mut BTreeSet<String>, all: &mut bool, lock: bool) {
+    fn quiet_code(c: &yul::ExprCall<'_>, quiet: &FxHashSet<String>) -> bool {
+        let k = c.arguments.len();
+        if k < 3 {
+            return false;
+        }
+        let yul::ExprKind::Call(add) = &c.arguments[k - 3].kind else { return false };
+        let yul::ExprKind::Call(ml) = &c.arguments[k - 2].kind else { return false };
+        let name = |e: &yul::Expr<'_>| match &e.kind {
+            yul::ExprKind::Path(p) if p.segments().len() == 1 => {
+                Some(p.segments()[0].as_str().to_string())
+            }
+            _ => None,
+        };
+        let lit32 = |e: &yul::Expr<'_>| matches!(&e.kind, yul::ExprKind::Lit(l) if matches!(&l.kind, LitKind::Number(n) if *n == 32u64));
+        if add.name.as_str() != "add" || ml.name.as_str() != "mload" || add.arguments.len() != 2 {
+            return false;
+        }
+        let p = match (name(&add.arguments[0]), name(&add.arguments[1])) {
+            (Some(p), None) if lit32(&add.arguments[1]) => p,
+            (None, Some(p)) if lit32(&add.arguments[0]) => p,
+            _ => return false,
+        };
+        ml.arguments.len() == 1
+            && name(&ml.arguments[0]).as_deref() == Some(p.as_str())
+            && quiet.contains(&p)
+    }
+    fn ex(
+        e: &yul::Expr<'_>,
+        out: &mut BTreeSet<String>,
+        all: &mut bool,
+        lock: bool,
+        quiet: &FxHashSet<String>,
+    ) {
         if let yul::ExprKind::Call(c) = &e.kind {
             match c.name.as_str() {
                 "sstore" => {
@@ -2424,7 +2612,9 @@ pub(super) fn asm_effects(
                 }
                 "create" | "create2" => {
                     out.insert("__created".into());
-                    if !lock {
+                    if quiet_code(c, quiet) {
+                        out.insert("__code_epoch".into());
+                    } else if !lock {
                         *all = true
                     }
                 }
@@ -2438,46 +2628,104 @@ pub(super) fn asm_effects(
                 _ => {}
             }
             for a in c.arguments.iter() {
-                ex(a, out, all, lock);
+                ex(a, out, all, lock, quiet);
             }
         }
     }
     for s in b.stmts.iter() {
         use yul::StmtKind as K;
         match &s.kind {
-            K::Block(b) => asm_effects(b, out, all, lock),
+            K::Block(b) => asm_effects(b, out, all, lock, quiet),
             K::AssignSingle(p, e) => {
                 out.insert(p.segments()[0].as_str().to_string());
-                ex(e, out, all, lock);
+                ex(e, out, all, lock, quiet);
             }
             K::AssignMulti(ps, e) => {
                 for p in ps.iter() {
                     out.insert(p.segments()[0].as_str().to_string());
                 }
-                ex(e, out, all, lock);
+                ex(e, out, all, lock, quiet);
             }
-            K::Expr(e) => ex(e, out, all, lock),
-            K::VarDecl(_, Some(e)) => ex(e, out, all, lock),
+            K::Expr(e) => ex(e, out, all, lock, quiet),
+            K::VarDecl(_, Some(e)) => ex(e, out, all, lock, quiet),
             K::If(c, b) => {
-                ex(c, out, all, lock);
-                asm_effects(b, out, all, lock);
+                ex(c, out, all, lock, quiet);
+                asm_effects(b, out, all, lock, quiet);
             }
             K::Switch(sw) => {
-                ex(&sw.selector, out, all, lock);
+                ex(&sw.selector, out, all, lock, quiet);
                 for c in sw.cases.iter() {
-                    asm_effects(&c.body, out, all, lock);
+                    asm_effects(&c.body, out, all, lock, quiet);
                 }
             }
             K::For(f) => {
-                asm_effects(&f.init, out, all, lock);
-                ex(&f.cond, out, all, lock);
-                asm_effects(&f.step, out, all, lock);
-                asm_effects(&f.body, out, all, lock);
+                asm_effects(&f.init, out, all, lock, quiet);
+                ex(&f.cond, out, all, lock, quiet);
+                asm_effects(&f.step, out, all, lock, quiet);
+                asm_effects(&f.body, out, all, lock, quiet);
             }
-            K::FunctionDef(f) => asm_effects(&f.body, out, all, lock),
+            K::FunctionDef(f) => asm_effects(&f.body, out, all, lock, quiet),
             _ => {}
         }
     }
+}
+
+/// The Solidity names an assembly block mentions: the first segment of every path it reads or
+/// assigns (`x`, `x.slot`, `x.offset`), its own locals included.
+pub(super) fn asm_names(b: &yul::Block<'_>) -> BTreeSet<String> {
+    fn ex(e: &yul::Expr<'_>, out: &mut BTreeSet<String>) {
+        match &e.kind {
+            yul::ExprKind::Path(p) => {
+                out.insert(p.segments()[0].as_str().to_string());
+            }
+            yul::ExprKind::Call(c) => {
+                for a in c.arguments.iter() {
+                    ex(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn blk(b: &yul::Block<'_>, out: &mut BTreeSet<String>) {
+        use yul::StmtKind as K;
+        for s in b.stmts.iter() {
+            match &s.kind {
+                K::Block(b) => blk(b, out),
+                K::AssignSingle(p, e) => {
+                    out.insert(p.segments()[0].as_str().to_string());
+                    ex(e, out);
+                }
+                K::AssignMulti(ps, e) => {
+                    for p in ps.iter() {
+                        out.insert(p.segments()[0].as_str().to_string());
+                    }
+                    ex(e, out);
+                }
+                K::Expr(e) | K::VarDecl(_, Some(e)) => ex(e, out),
+                K::If(c, b) => {
+                    ex(c, out);
+                    blk(b, out);
+                }
+                K::Switch(sw) => {
+                    ex(&sw.selector, out);
+                    for c in sw.cases.iter() {
+                        blk(&c.body, out);
+                    }
+                }
+                K::For(f) => {
+                    blk(&f.init, out);
+                    ex(&f.cond, out);
+                    blk(&f.step, out);
+                    blk(&f.body, out);
+                }
+                K::FunctionDef(f) => blk(&f.body, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    blk(b, &mut out);
+    out
 }
 
 /// State variables whose `.slot` some assembly in the program reads.
