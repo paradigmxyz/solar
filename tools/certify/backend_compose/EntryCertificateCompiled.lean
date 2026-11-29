@@ -27,7 +27,7 @@ set_option autoImplicit false
 /-- The oracle the driver's source stage is stated under (any oracle suits the backend). -/
 abbrev oracle := SolidCore.Refinement.Shapes.oracle
 /-- A journal for the backend's MIR view; `Entry` neither reads nor writes it. -/
-def journal0 : Journal := ⟨[], [], [], []⟩
+def journal0 : Journal := { accounts := [], original := [], warmAddresses := [], warmSlots := [] }
 
 set_option maxRecDepth 100000 in
 /-- The backend's runtime bytes are the bytes the driver's statement binds. -/
@@ -44,9 +44,9 @@ theorem observe_of_view (call : SolarTV.Call) {r r' : SolarTV.Machine.Halt × So
   simp only [mirStateView, Prod.mk.injEq] at h
   obtain ⟨hc, hs, -, hw⟩ := h
   have hl : SolarTV.Machine.logs s = SolarTV.Machine.logs t := by
-    simp only [SolarTV.Machine.logs, hw]
+    first | (unfold SolarTV.Machine.logs; rw [hw]) | simp [SolarTV.Machine.logs, hw]
   have ho : SolarTV.Machine.storageOf s = SolarTV.Machine.storageOf t := by
-    simp only [SolarTV.Machine.storageOf, hs]
+    first | (unfold SolarTV.Machine.storageOf; rw [hs]) | (funext slot; simp [SolarTV.Machine.storageOf, hs])
   cases a <;> cases b <;> simp_all [completion, SolarTV.Machine.observe]
 
 /-- The backend's completion of a MIR result and its observable agree on status and data. -/
@@ -103,7 +103,7 @@ theorem source_to_bytecode
   obtain ⟨hs, ho⟩ := completion_observe (callOf msg storage) r
   rw [hobs] at hs ho
   simp only [h, ite_false]
-  exact ⟨hs, ho, rfl⟩
+  exact ⟨hs, ho, by first | rfl | trivial⟩
 
 #print axioms runtime_bytes
 #print axioms source_to_bytecode
