@@ -189,7 +189,7 @@ fn graph(module: &Module, entry: BlockId, labels: bool, from_entry: bool) -> Res
                     .filter(|&index| index < targets.len())
                     .ok_or("literal indexed jump is outside its table")?;
                 let targets: Vec<_> = targets.iter().map(|&target| edge(target, 0)).collect();
-                let growth = term.kind.lowering_stack_growth(module.next_block(id));
+                let growth = term.kind.lowering_stack_growth(module, id);
                 json!({"kind":"indexed_literal","index":selector,"growth":growth,"targets":targets})
             } else if let Some(target) = inst.pushed_block() {
                 let next = block.instructions.get(offset + 1).map(|i| i.opcode).or_else(|| {

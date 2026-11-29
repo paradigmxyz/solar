@@ -3,11 +3,10 @@
 //! The engine owns account/storage journals, child rollback and creation rules.
 
 use super::super::{Input, Request, address, context, database, spec, word};
-use alloy_primitives::{Address, Bytes, Log as EvmLog, LogData, U256};
+use alloy_primitives::{Address, Bytes, U256};
 use evm2::{
     BaseEvmTypes, Evm, EvmFeatures, Precompiles,
     bytecode::Bytecode,
-    env::TxEnv,
     evm::{JournalEntry, StateCheckpoint, inspector::Inspector, registry::TxRegistry},
     interpreter::{
         Host as EvmHost, InstrStop, Interpreter, Message, MessageKind, MessageResult,
@@ -19,6 +18,7 @@ use serde_json::{Value, json};
 use solar_evmir::op;
 use solar_mir_interpreter::{ExternalMessage, MessageError, MessageOutput, PendingChanges};
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
@@ -28,7 +28,6 @@ pub(super) struct Native<'a> {
     request: &'a Request,
     input: &'a Input,
     engine: Evm<'static, BaseEvmTypes>,
-    environment: TxEnv,
     owner: Address,
     creation_index: usize,
     builtin_index: usize,
@@ -91,6 +90,7 @@ impl<'a> Native<'a> {
             Precompiles::base(spec),
         );
         engine.overlay_db_mut().cache = initial;
+        *engine.tx_env_mut() = context::transaction(request, input)?;
         let mut warm = vec![owner, address(request, &input.caller)?];
         warm.extend(
             input
@@ -135,7 +135,6 @@ impl<'a> Native<'a> {
             input,
             engine,
             checkpoint,
-            environment: context::transaction(request, input)?,
             owner,
             creation_index: 0,
             builtin_index: 0,
@@ -199,13 +198,9 @@ impl<'a> Native<'a> {
         for log in pending.logs {
             EvmHost::log(
                 &mut self.engine,
-                EvmLog {
-                    address: self.owner,
-                    data: LogData::new_unchecked(
-                        log.topics.iter().map(|v| v.to_be_bytes::<32>().into()).collect(),
-                        Bytes::copy_from_slice(&log.data),
-                    ),
-                },
+                &self.owner,
+                Cow::Owned(log.topics.iter().map(|v| v.to_be_bytes::<32>().into()).collect()),
+                Cow::Borrowed(&log.data),
             );
         }
     }
@@ -234,7 +229,6 @@ impl<'a> Native<'a> {
             })
             .transpose()?;
         let params = self.engine.version().gas_params;
-        let features = self.engine.version().features;
         let mut charge = params.memory_cost((memory.1 / 32) as usize)
             - params.memory_cost((memory.0 / 32) as usize);
         let mut retained = 0;
@@ -272,12 +266,7 @@ impl<'a> Native<'a> {
                 }
                 if opcode == op::CALL
                     && (!self.engine.feature(EvmFeatures::EIP161) || transfers)
-                    && EvmHost::target_is_empty_for_new_account_gas(
-                        &mut self.engine,
-                        &target,
-                        features,
-                    )
-                    .expect("in-memory account")
+                    && account.is_empty_for_new_account_gas
                 {
                     charge += u64::from(params.get(GasId::NewAccountCost));
                 }
@@ -297,7 +286,6 @@ impl<'a> Native<'a> {
                         };
                     code = delegated_account.code;
                     code_address = delegated;
-                    native.disable_precompiles = true;
                 }
                 let direct = matches!(opcode, op::CALL | op::STATICCALL);
                 native.kind = match opcode {
@@ -307,6 +295,7 @@ impl<'a> Native<'a> {
                     _ => MessageKind::StaticCall,
                 };
                 native.destination = if direct { target } else { self.owner };
+                native.call_target = target;
                 native.code_address = code_address;
                 native.caller = if opcode == op::DELEGATECALL {
                     super::super::address(self.request, &self.input.caller)
@@ -316,7 +305,7 @@ impl<'a> Native<'a> {
                 };
                 native.value = value;
                 native.code = code;
-                native.input = Bytes::copy_from_slice(input);
+                native.input = Bytes::copy_from_slice(input).into();
                 let mut forwarded = gas.map(|gas| gas.to::<u64>()).unwrap_or_default();
                 if let Some(available) = available {
                     let remaining = available.checked_sub(charge).ok_or(MessageError::OutOfGas)?;
@@ -366,7 +355,7 @@ impl<'a> Native<'a> {
                 native.value = value;
                 native.salt = salt.unwrap_or_default().into();
                 native.code = Bytecode::new_legacy(Bytes::copy_from_slice(initcode));
-                native.input = Bytes::copy_from_slice(initcode);
+                native.input = Bytes::copy_from_slice(initcode).into();
                 native.gas_limit = gas;
                 let nonce = self
                     .engine
@@ -382,13 +371,16 @@ impl<'a> Native<'a> {
                     initcode,
                     nonce,
                 );
+                native.call_target = native.destination;
                 native.code_address = native.destination;
             }
         }
-        let result = EvmHost::execute_message(&mut self.engine, &self.environment, &mut native);
+        let result = EvmHost::execute_message(&mut self.engine, &mut native);
         if let Some(reason) = *self.unsupported.borrow() {
             return Err(MessageError::Unsupported(reason));
         }
+        let result =
+            result.map_err(|_| MessageError::Unsupported("native MIR child execution failed"))?;
         self.child_gas_spent = self
             .child_gas_spent
             .saturating_add(native.gas_limit.saturating_sub(result.gas.remaining()));
@@ -480,8 +472,7 @@ impl<'a> Native<'a> {
         addresses.insert(Address::from_word(U256::from(256).into()));
         addresses.insert(address(self.request, &self.input.block.coinbase)?);
         for owner in addresses {
-            let mut handle =
-                self.engine.state_mut().account(&owner, false).expect("in-memory account");
+            let mut handle = self.engine.state_mut().account(&owner).expect("in-memory account");
             if handle.is_warm() {
                 warm_addresses.insert(owner);
             }
@@ -556,7 +547,7 @@ impl<'a> Native<'a> {
             warm_slots
                 .into_iter()
                 .filter(|(a, k)| {
-                    self.engine.state_mut().storage(a).is_warm(k)
+                    self.engine.state_mut().storage(a).expect("in-memory storage").is_warm(k)
                         || self.engine.state().prewarm_set().is_storage_warm(a, k)
                 })
                 .map(|(a, k)| [super::super::number(a), k.to_string()])

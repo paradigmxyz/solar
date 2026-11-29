@@ -14,7 +14,7 @@ use evm2::{
     ethereum::{TxEnvelope, execute_initial_frame, prepare_initial_frame, warm_base_accounts},
     evm::{AccountInfo, InMemoryDB, inspector::Inspector},
     interpreter::{Gas, GasTracker, InstrStop, Interpreter},
-    registry::{TxRegistry, TxRequest},
+    registry::{TxRegistry, TxRequest, handler},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -328,37 +328,37 @@ pub(super) fn replay(request: &Request, input: &Input) -> Result<[String; 2], St
                 TxEnvelope::Legacy(tx) => Some(tx),
                 _ => None,
             },
-            move |request: TxRequest<'_, '_, BaseEvmTypes, TxLegacy>| {
-                warm_base_accounts(request.host, caller, TxKind::Call(root));
-                let mut gas = GasTracker::new_with_execution_gas_and_reservoir(budget, reservoir);
-                let frame = prepare_initial_frame(
-                    request.host,
-                    caller,
-                    0,
-                    TxKind::Call(root),
-                    &data,
-                    U256::ZERO,
-                    &mut gas,
-                )?;
-                let result = execute_initial_frame(
-                    request.host,
-                    &environment,
-                    frame,
-                    &mut gas,
-                    budget,
-                    reservoir,
-                );
-                if let Some(settled) = &settled {
-                    *settled.lock().expect("the replay owns the settlement meter") =
-                        Some(result.gas);
-                }
-                Ok(TxResult::<BaseEvmTypes> {
-                    status: result.stop.is_success(),
-                    stop: result.stop,
-                    output: result.output,
-                    ..Default::default()
-                })
-            },
+            handler(
+                |_| Ok(()),
+                move |request: TxRequest<'_, '_, BaseEvmTypes, TxLegacy>, ()| {
+                    *request.host.tx_env_mut() = environment.clone();
+                    request.host.state_mut().prewarm(&caller);
+                    warm_base_accounts(request.host, TxKind::Call(root));
+                    let mut gas =
+                        GasTracker::new_with_execution_gas_and_reservoir(budget, reservoir);
+                    let frame = prepare_initial_frame(
+                        request.host,
+                        caller,
+                        0,
+                        TxKind::Call(root),
+                        &data,
+                        U256::ZERO,
+                        &mut gas,
+                    )?;
+                    let result =
+                        execute_initial_frame(request.host, frame, &mut gas, budget, reservoir)?;
+                    if let Some(settled) = &settled {
+                        *settled.lock().expect("the replay owns the settlement meter") =
+                            Some(result.gas);
+                    }
+                    Ok(TxResult::<BaseEvmTypes> {
+                        status: result.stop.is_success(),
+                        stop: result.stop,
+                        output: result.output,
+                        ..Default::default()
+                    })
+                },
+            ),
         );
         let mut evm =
             Evm::<BaseEvmTypes>::new(spec, block, registry, database, Precompiles::base(spec));

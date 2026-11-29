@@ -200,8 +200,7 @@ pub(super) fn replay() -> Result<Value, String> {
             let mut evm =
                 transaction_evm(spec, block_gas_limit, base_fee, U256::ONE, beneficiary, accounts);
             let tx = LazyTxEip7702::from_signed_authorizations(*tx);
-            let recovered =
-                tx.authorization_list.iter().map(|auth| auth.authority()).collect::<Vec<_>>();
+            let recovered = tx.authorizations().map(|auth| auth.authority()).collect::<Vec<_>>();
             let tx = Recovered::new_unchecked(TxEnvelope::Eip7702(tx), sender);
             let result = match evm.transact(&tx) {
                 Ok(executed) => executed.commit(),
@@ -669,7 +668,7 @@ fn transact_amsterdam(
             HandlerError::InvalidNonce { .. }
             | HandlerError::InvalidChainId { .. }
             | HandlerError::IntrinsicGasTooLow { .. }
-            | HandlerError::InsufficientFunds
+            | HandlerError::InsufficientFunds { .. }
             | HandlerError::RejectCallerWithCode
             | HandlerError::NonceOverflow
             | HandlerError::GasLimitMoreThanBlock { .. }

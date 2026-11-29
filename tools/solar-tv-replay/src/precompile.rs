@@ -70,8 +70,9 @@ pub(super) fn replay() -> Result<Vec<Value>, String> {
             ));
             let message = Message::<BaseEvmTypes> {
                 destination: address,
+                call_target: address,
                 code_address: address,
-                input: Bytes::from(case.input),
+                input: Bytes::from(case.input).into(),
                 gas_limit: case.gas,
                 ..Default::default()
             };
