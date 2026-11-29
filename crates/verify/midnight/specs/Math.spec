@@ -73,11 +73,27 @@
 @define MATH_TARG(t) int256(4987541511039073 * int256(3372 - int256(t)))
 @define MATH_PRICEOFW(w) ((1000000000000000000000000000000000000 + (1000000000000000000 + w - 1) / 2) / (1000000000000000000 + w) + (100000000000 - 1) / 2) / 100000000000 * 100000000000
 
+# The contract states the price as TickPriceSpec.priceOf(tick), an opaque (unbounded) spec function
+# whose body is the formula MATH_PRICEOFW(MATH_W(MATH_TARG(tick))), revealed in the proof below.
+# Callers see priceOf uninterpreted: the formula itself (a term of megabytes once its macros expand)
+# made every query of Midnight.take carry it (an acct query proved in 0.7 s without it took 14 s
+# with it, and many of take's obligations timed out). Proofs that need the formula reveal priceOf
+# (TickToPriceRules.tickToPriceOf / tickToPriceIn); the endpoint values and the rounding step, which
+# other proofs read off the formula, are ensures of their own.
+== contract TickLib
+@custom:spec-import ../../harness/TickPriceSpec.sol
+
 == function TickLib.tickToPrice
 @custom:ensures tick <= 6744
-@custom:ensures result == MATH_PRICEOFW(MATH_W(MATH_TARG(tick)))
+@custom:ensures result == TickPriceSpec.priceOf(tick)
 @custom:ensures result <= 1000000000000000000
+@custom:ensures result % 100000000000 == 0
+@custom:ensures tick == 0 ==> result == 0
+@custom:ensures tick == 6744 ==> result == 1000000000000000000
 @custom:succeeds-if tick <= 6744
+
+== statement TickLib.tickToPrice /return uint256\(1e36\)/
+@custom:reveal TickPriceSpec.priceOf(tick)
 
 # priceToTick's binary search, proved for any number of iterations (Certora unrolls it 14
 # times): tickToPrice(t) in these specs is the spec application a returning call equals.
