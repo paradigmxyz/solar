@@ -169,3 +169,11 @@ Open: see the end of this section.
   TickLib.tickToPrice (with its contract, reaching the recursive wExp) is not linked to its spec
   application, and ghost code (a lemma) may not call the recursive wExp; a function-level
   termination measure would unblock both.
+- Performance (acct): with the shared binary at 39475208, MidnightAcct.claimContinuousFee in the
+  trimmed alt tree (alt/acct.spec: math, auth, acct specs) ran 87 min at --timeout 60000 and returned
+  unknown on nearly every obligation, including trivial ones (msg.sender == old(feeClaimer), role
+  mirror invariants); in the full tree 47 min, 56 of 169 unknown. The same function with only the
+  acct specs (first pass, ~10 invariants) verified in 3.5 min. Every function that runs touchMarket
+  (its collateral loop) carries ~40 quantified contract invariants into each obligation; this blocks
+  every contract-level acct rule (take, withdraw, repay, liquidate, claims, collateral). Box load was
+  7-13 on 4 CPUs throughout.
