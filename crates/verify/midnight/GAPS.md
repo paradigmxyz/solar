@@ -90,7 +90,71 @@ settle, each costing the timeout plus up to two split timeouts.
   (z3 gives no model, so wrong variants stay unknown); grounded queries prove but cannot refute.
   Built-in per-frame call counters (__calls / __staticcalls / __delegatecalls), the
   HashLib.hashMarket alias check and assembly keccak over a dynamic array (calls area) are not
-  done.
+  done. (All closed in round 3 below, except refutation where a havocked array's frame fact
+  must hold at every key.)
+
+### gaps round 3 (verifier, branch verify-midnight-gaps)
+
+- Closed by 3160064f: refutation under quantified invariants. A satisfiable grounded query is
+  refined instead of given up: its model is checked against every quantified fact switched on
+  (z3's evaluator; a residual it leaves undecided goes to a fresh z3 over the model's values), a
+  violated universal statement is instantiated at the query's index terms where it fails, else at
+  the violating values, and one that keeps failing at fresh values joins the query whole (MBQI,
+  2.5 s). A model that satisfies every fact is reported as the counterexample, without the full
+  query and its splits. refute.sol (wrong claims under quantified invariants, including nonlinear
+  ones, now get counterexamples; ok_read is proved by refinement round 2). Still open: a frame
+  fact over a havocked array that must hold at every key (multicall's loop exit,
+  `forall a :: a != this ==> __delegatecalls[a] == old(__delegatecalls[a])`) keeps moving its
+  violation to fresh keys and z3's MBQI times out on it whole: the two multicall wrong variants
+  in alt/WrongExternalCalls.spec stay unknown (withdraw's fail).
+- Closed by 3160064f: built-in per-frame call counters `__calls`, `__staticcalls`,
+  `__delegatecalls`, `__valuecalls` (CALLs whose value may be nonzero) and `__callcodes`
+  (mapping(address => uint256) frame ghosts, declared where a contract names one), updated at
+  every high-level call, `.call`/`.staticcall`/`.delegatecall`, transfer/send and assembly
+  call/staticcall. ExternalCalls.noOtherCall is now stated in full (alt/ExternalCalls.spec).
+  call_counters.sol.
+- Closed by 3160064f: determinism of pure functions of memory values (HashLib.hashMarket): a
+  deterministic pure function whose parameters are memory structs and arrays (values that hold
+  all they contain: no bytes, strings or arrays of dynamic arrays) returns equal values for
+  equal arguments; `new` memory arrays and assembly that reads a memory array only as a whole
+  (`mload(p)`, `keccak256(add(p, 32), mul(mload(p), 32))`) keep it deterministic (a pointer
+  read elsewhere does not). That assembly hash is keccak256(abi.encodePacked(p)) for arrays of
+  value types. OfferTree.newLeaf verifies without the trusted hashMarket contract (14f02c10).
+  hash_array.sol.
+- Closed by 3160064f (reported by acct): an `@custom:use L(args)` now checks that each argument
+  lies in its parameter's type (a use at `0 - 1` assumed L's ensures at -1). use_range.sol.
+- Closed by 3160064f (reported by acct): an internal call of a public function with a contract
+  checks the contract invariants, which that contract's proof assumed at entry. entry_call_invs.sol.
+- Perf, 607de47a: an obligation the full query leaves unknown is split for at most one timeout
+  (was two), each case within a quarter of it (was a third). Profile of Midnight.take with every
+  spec at --timeout 20000 (SOLAR_VERIFY_PROFILE, loaded box, stopped at 45 min): 58 split
+  queries cost 651 s and returned 6 unsat, 15 asserts unknown at 25 s each (382 s), refinement
+  98 s. Verdicts of Midnight and AuthHarness touchMarket, multicall and updatePosition at
+  --timeout 60000 are unchanged by every change of this round (one unknown in updatePosition,
+  lastLossFactor == MAX ==> credit == 0, as before).
+
+| --timeout 60000, merged tree, loaded box | 3160064f, SOLAR_VERIFY_REFUTE=off | 607de47a |
+|---|---|---|
+| Midnight.touchMarket | 37-42 s ✔ | 20-28 s ✔ |
+| Midnight.multicall | 28-35 s ✔ | 17-31 s ✔ |
+| Midnight.updatePosition | 150-154 s, 1 unknown | 136-154 s, 1 unknown |
+| AuthHarness.touchMarket | 21-25 s ✔ | 22-30 s ✔ |
+| AuthHarness.multicall | 11-20 s ✔ | 17-22 s ✔ |
+| AuthHarness.updatePosition | 146-151 s, 1 unknown | 136-139 s, 1 unknown |
+
+- Found (calls area): CallsMidnight.liquidate's liquidateCalls ensures "every address whose
+  ecStatic changed is the liquidator gate or one of the market's oracles" fails in
+  run-alt.sh ExternalCalls: unknown after 201 s on the shared binary at 68db8d83 (16c2e74f's
+  spec), and on 607de47a z3's integer race finds a model of the full query in 29 s (a
+  counterexample, not a refinement artefact). PORT.md lists it as verified (liquidate 49 s, binary
+  of 23:48): a later spec or verifier change broke it; not investigated further here.
+- Open: sharing a function's path prefix incrementally across its obligations (each query
+  still re-sends its guard), and racing the bitvector lowering earlier for nonlinear goals.
+- Open (acct asks): Real/rational ghosts and a ghost constant with divisibility assumptions
+  (SumOfCredits), transaction-boundary invariants (zero at the end of the outermost call), and
+  liveness up to a program point (succeeds-if before SafeTransferLib's final call).
+- Open: direct popcount bit-blasting (the stage lemmas in BitmapHarness still carry it) and
+  storage-read hooks (MarketNotReadBeforeCreated).
 ## calls
 
 - **CLOSED (frame ghosts, 8dd35436): ExternalCalls counts per frame.** **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
