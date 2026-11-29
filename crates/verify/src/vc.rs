@@ -922,11 +922,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             Res::Unknown(why) => {
                 // Case split on the branch conditions seen so far: each case is a smaller query,
                 // and together the cases cover every path, so proving all of them proves phi.
-                // Bounded by sub-check count and by wall time (2x the per-query timeout), so a
+                // Bounded by sub-check count and by wall time (the per-query timeout), so a
                 // hopeless query costs a bounded amount and the rest of the file still runs.
                 let mut budget = 12usize;
                 let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_millis(2 * self.smt.timeout_ms());
+                    + std::time::Duration::from_millis(self.smt.timeout_ms());
                 if !self.splits.is_empty()
                     && self.split_prove(&guard, phi, 0, &mut budget, deadline, parent)
                 {
@@ -1052,7 +1052,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 return Ground::Open;
             }
             let g = format!("(and {})", parts.join(" "));
-            let t = if round == 0 && !mbqi { ms } else { ms.min(left.max(300)) };
+            // MBQI on a grounded query either finds a model at once or not at all: a short
+            // budget, so a true obligation the grounded query cannot prove loses little
+            let t = if round == 0 && !mbqi { ms } else { ms.min(2500).min(left.max(300)) };
             match self.smt.open_model(&g, goal, t, mbqi) {
                 Some(true) => return Ground::Proved,
                 // E-matching saturated (the quantified facts stay asserted behind |qon|, and
@@ -1303,7 +1305,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             return false;
         }
         let c = self.splits[i].clone();
-        let sub = (self.smt.timeout_ms() / 3).max(2000);
+        let sub = (self.smt.timeout_ms() / 4).max(2000);
         for lit in [c.clone(), format!("(not {c})")] {
             let left =
                 deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
