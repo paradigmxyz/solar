@@ -109,7 +109,10 @@ steps are proved lemmas applied with `@custom:use`.
   `MATH_W` etc. in specs/Math.spec) and `result <= 2^206`.
 - `TickLib.tickToPrice(tick)` has an exact contract (proved in the run of src/libraries/TickLib.sol):
   returns only for `tick <= 6744`, `result == MATH_PRICEOFW(MATH_W(MATH_TARG(tick)))` and
-  `result <= 1e18` (Certora's tickToPriceAtMostWad, which TakeAmountsLibInvertibility assumes).
+  `result <= 1e18` (Certora's tickToPriceAtMostWad, which TakeAmountsLibInvertibility assumes), and
+  succeeds-if `tick <= 6744`; wExp has `@custom:decreases x < 0 ? 1 : 0` and succeeds-if `|x| <= 1e20`.
+- `TickToPriceRules.tickToPriceMonoB(t1, t2)` (broadcast): `t1 <= t2 <= 6744 ==> TickLib.tickToPrice(t1) <= TickLib.tickToPrice(t2)`
+  over the spec application, for other areas' tickToPrice reasoning.
 - UtilsLib.min and zeroFloorSub get their contracts in specs/LiquidationProfitability.spec (liq area).
 
 ### Rules
@@ -193,10 +196,10 @@ steps are proved lemmas applied with `@custom:use`.
 | TickToPrice | tickToPriceUsesPriceRoundingStep | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPrice | tickToPriceAtMostWad | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPriceIsMonotonic | tickToPriceIsMonotonic | ✔ proved (stronger) | harness/TickToPriceRules.sol | Certora summarizes wExp by a ghost with a monotonicity axiom (and requires wExp(maxInput) == maxOutput); here tickToPrice's code runs with wExp's proved contract, and monotonicity comes from wMono (proved) and divHalfDownAntitone/priceOfWAntitone (rounding half down is monotone) |
-| PriceToTick | priceToTickIsMonotonic | ✘ open | harness/PriceToTickRules.sol (not in targets) | needs pure-call linking (GAPS.md, math). The rules' post-loop reasoning is proved once the loop invariants hold (tried: only the loop's preservation stayed unknown); Certora also summarizes tickToPrice by a monotone ghost and unrolls the loop 14 times |
-| PriceToTick | priceToTickReturnsATickWithGreaterThanOrEqualPrice | ✘ open | | as above |
-| PriceToTick | priceToTickReturnsLowestMultipleOfSpacing | ✘ open | | as above |
-| PriceToTick | priceToTickRoundTrip | ✘ open | | as above |
+| PriceToTick | priceToTickIsMonotonic | ✔ proved (stronger) | harness/PriceToTickRules.sol | priceToTick's code runs with its binary search proved for any number of iterations (loop invariants over tickToPrice(t) in specs/Math.spec; Certora unrolls 14 times); tickToPrice through its proved contract. Certora's two ghost axioms (monotone, 1e18 at MAX_TICK) are the proved broadcast lemma tickToPriceMonoB and a call tickToPrice(6744), both over tickToPrice's spec application, which every returning call equals (pure-call linking). Needs verifier 3cd0b21c (linking through custom errors, function-level decreases on wExp). Wrong variant (strict) has a counterexample |
+| PriceToTick | priceToTickReturnsATickWithGreaterThanOrEqualPrice | ✔ proved (stronger) | harness/PriceToTickRules.sol | as above; wrong variant (p > price) has a counterexample |
+| PriceToTick | priceToTickReturnsLowestMultipleOfSpacing | ✔ proved (stronger) | harness/PriceToTickRules.sol | as above; Certora's assert_uint256(tick - spacing) is asserted (tick >= spacing) |
+| PriceToTick | priceToTickRoundTrip | ✔ proved (stronger) | harness/PriceToTickRules.sol | as above; wrong variant (recovered < tick) has a counterexample |
 | TakeAmountsLibInvertibility | buyerAssetsReachable | ✔ proved (changed form) | harness/TakeAmountsRules.sol | runs TakeAmountsLib.buyerAssetsToUnits, reads the same settlement fee through the same view call (now tied to the library's own call, verifier c120ec91) and tickToPrice through its contract, then replays take's price and asset computation (Midnight.take lines 347-353) on the returned units: buyerAssets == target. Changed form: the replay is a copy of take's lines, not take's code (Certora runs take, assumes the fee match with DISPATCHER and mulDiv as ghost axioms). 47 s at --timeout 120000. Wrong variant (target + 1) not proved |
 | TakeAmountsLibInvertibility | sellerAssetsReachable | ✔ proved (changed form) | harness/TakeAmountsRules.sol | as above, sellerAssets == target; 4 min in the full-file run at --timeout 60000 |
 | EcrecoverAuthorizer | effects | ✔ proved (changed form) | specs/Math.spec, EcrecoverAuthorizer.setIsAuthorized | nonce[authorizer] == old + 1 and every other nonce unchanged, asserted just before the call to Midnight.setIsAuthorized, where this frame's effects are complete: that call may reenter (Certora links Midnight's code, which does not) |
@@ -486,3 +489,7 @@ msb(0) == 0, ...) fails with a counterexample.
 | CollateralBitmap.spec | nonZeroCollateralsAreActivated | ported as a contract invariant (run pending) | harness/CollateralBitmapHarness.sol | every Midnight function, multicall kept, checked before every external call; first run was cut by the machine restart |
 | CollateralBitmap.spec | atMostMaxCollateralsBitsSet | not ported | | needs countBits(clearBit(b, i)) <= countBits(b) for withdrawCollateral and liquidate: the same open popcount lemma |
 | CollateralBitmap.spec | isHealthyEquivalent | not ported | | relational loop equivalence with a bitmap-free isHealthy (MidnightWrapper); needs the bitmap-sum spec function agent 5 asked for (GAPS.md) |
+
+Re-run on the gaps binary 3cd0b21c (02:23, Nov 29), all green: src/libraries/TickLib.sol 62 s, TickToPriceRules
+(43) 99 s, PriceToTickRules (4) 289 s, TakeAmountsRules (4) 178 s at --timeout 120000. Certora's PriceToTick conf:
+loop_iter 14, -timeout 3600.
