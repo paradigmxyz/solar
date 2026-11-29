@@ -1078,6 +1078,11 @@ fn infer_cap() {
 }
 
 #[test]
+fn loop_error_ctor() {
+    check("tests/cases/loop_error_ctor.sol")
+}
+
+#[test]
 fn spec_import() {
     check("tests/cases/spec_import.sol")
 }

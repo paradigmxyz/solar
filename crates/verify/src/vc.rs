@@ -963,6 +963,20 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let g = format!("(and {})", parts.join(" "));
         let goal = g1.to_string();
+        if std::env::var_os("SOLAR_VERIFY_DEBUG_GROUND").is_some() {
+            eprintln!(
+                "ground: goal {goal}
+  {} facts on the path, {} grounded; indices {:?}
+  {}",
+                facts.len(),
+                parts.len() - 1,
+                idx,
+                parts[1..].join(
+                    "
+  "
+                )
+            );
+        }
         matches!(self.smt.check_ground(&g, &goal, ms), Res::Unsat)
     }
     fn split_prove(
@@ -2929,6 +2943,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             || self.prog.contract(n).is_some()
             || self.prog.enums.contains_key(n)
             || self.prog.udvts.contains_key(n)
+            || self.prog.error_names.contains(n)
     }
 
     /// What a call through a function pointer may write: what any internal function of its

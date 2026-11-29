@@ -155,6 +155,8 @@ pub(crate) struct Group {
 
 pub(crate) struct Program<'a> {
     pub contracts: Vec<Contract<'a>>,
+    /// Declared errors and events: calling one constructs a value, never a function pointer.
+    pub error_names: FxHashSet<String>,
     pub quants: Vec<QInfo>,
     /// statement span -> (tag, spec) for `@custom:invariant|decreases|assert|ghost`
     pub stmt_specs: FxHashMap<Span, Vec<(String, Spec<'a>)>>,
@@ -218,6 +220,7 @@ struct Builder<'s, 'a> {
     arena: &'a ast::Arena,
     quants: Vec<QInfo>,
     errors: Vec<(Span, String)>,
+    error_names: FxHashSet<String>,
     enums: FxHashMap<String, usize>,
     enum_variants: FxHashMap<String, usize>,
     udvts: FxHashMap<String, &'a Type<'a>>,
@@ -631,6 +634,7 @@ pub(crate) fn build<'a>(
         block_tail: FxHashMap::default(),
         const_sizes: FxHashMap::default(),
         seen_docs: vec![],
+        error_names: FxHashSet::default(),
     };
     let mut items: FxHashMap<String, (&'a ast::Item<'a>, &'a ast::ItemContract<'a>)> =
         FxHashMap::default();
@@ -643,6 +647,12 @@ pub(crate) fn build<'a>(
     // file-level functions, and whether each comes from an imported file
     let mut free_fns: Vec<(&'a ast::Item<'a>, &'a ItemFunction<'a>, bool)> = vec![];
     let collect_names = |b: &mut Builder<'_, 'a>, it: &'a ast::Item<'a>| match &it.kind {
+        ItemKind::Error(e) => {
+            b.error_names.insert(e.name.as_str().to_string());
+        }
+        ItemKind::Event(e) => {
+            b.error_names.insert(e.name.as_str().to_string());
+        }
         ItemKind::Enum(e) => {
             b.enums.insert(e.name.as_str().to_string(), e.variants.len());
             for (i, v) in e.variants.iter().enumerate() {
@@ -1260,6 +1270,7 @@ pub(crate) fn build<'a>(
         const_sizes: b.const_sizes.clone(),
         errors: b.errors,
         ghost_errors: vec![],
+        error_names: b.error_names.clone(),
         absint: b.absint,
     };
     let (ghost_errors, lemmas) = crate::ghost::check(&program);

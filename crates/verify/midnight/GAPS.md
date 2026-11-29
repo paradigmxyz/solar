@@ -41,11 +41,42 @@ Open:
 
 - Popcount relations do not close by bit-blasting the whole SWAR (z3 300 s on the lowered
   query); they close through the stage lemmas in harness/BitmapHarness.sol (PopLemmas).
-- A spec-level UF of a pure function with a contract does not carry its ensures (sound only with
-  a succeeds-if covering the requires); ghost code calling W.price sees only the UF.
-- call-stable two-state relations across external calls (liq), and a bitmap-sum spec function
-  with fixed-array parameters (liq blocker 2) are not implemented.
-- The unchecked negation wrap takes its interval from the type, not path facts (math).
+- Closed by 6cb0f4a0: a spec application of a pure function with a succeeds-if and ensures
+  carries its contract (requires and succeeds-if imply the ensures; ground per application,
+  quantified under binders; not in the proofs its own proof rests on). pure_contract.sol.
+- Closed by 6cb0f4a0 and a8823b60: @custom:call-stable R (see the liq section). call_stable.sol.
+- Closed by 6cb0f4a0: unchecked int negation wraps only at the type's minimum, as an ite, so
+  path facts bound it. neg_wrap.sol.
+- Open: a bitmap-sum spec function with fixed-array parameters (liq blocker 2): not retested.
+
+### gaps round 2 (verifier, branch verify-midnight-gaps)
+
+- Closed by 611e4dbb: the merged tree reported Midnight.withdraw (and every function with
+  AuthFrames' statement broadcasts) unsupported, because src/Midnight.sol named MulDivLemmas
+  without importing it. A contract's @custom:spec-import PATH loads a file for specs only;
+  Midnight spec-imports harness/MulDivLemmas.sol. This also gives spec-only libraries visible to
+  every file (liq blocker 4). spec_import.sol.
+- Closed by d9eed327: Houdini side queries run without MBQI (a false candidate is dropped when
+  E-matching saturates instead of after its 0.5 s budget). houdini_quantified.sol.
+- Closed by 6cb0f4a0: grounded queries. Quantified facts sit behind activation literals; every
+  query is first asked with each quantified fact on its path replaced by its instances at the
+  mapping keys the goal reaches (and fresh constants for the goal's own foralls), a sound
+  quantifier-free weakening, then with the quantifiers. Lemma axioms keep their triggers.
+  ground.sol.
+- Closed by 4d935d3e: multicall's delegatecall loop filled the 400-candidate inference cap with
+  pairwise relations and lost every contract invariant (each check before the next delegatecall
+  then failed; > 67 min). Specs now come first past the cap: 17 s. infer_cap.sol.
+- SOUNDNESS, closed by a8823b60: c.f() on an interface-typed value was resolved to any library
+  function f whose first parameter has that type, without a using directive; the library's
+  summary havocked nothing, dropping the external call's reentrancy. member_vs_library.sol.
+- Closed by 40d344ea (liq report): @custom:unbounded on an opaque spec function makes its
+  applications mathematical integers, so a reveal equates body and application everywhere
+  (a recursive sum of unconstrained terms had no equation past uint256). opaque_unbounded.sol.
+- Open: failing obligations under quantified invariants still cost the full timeout plus splits
+  (z3 gives no model, so wrong variants stay unknown); grounded queries prove but cannot refute.
+  Built-in per-frame call counters (__calls / __staticcalls / __delegatecalls), the
+  HashLib.hashMarket alias check and assembly keccak over a dynamic array (calls area) are not
+  done.
 ## calls
 
 - **CLOSED (frame ghosts, 8dd35436): ExternalCalls counts per frame.** **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
@@ -95,7 +126,7 @@ Open:
   the requires bound x: wrapr takes its interval from the type, not from path facts. A recursive call
   `wExp(-x)` then instantiates the callee's contract at the mod term, and an ensures over `-x`
   was unknown at 60 s. Workaround: specs/Math.spec writes `int256(0 - x)` (the same wrap form);
-  proves in 1.5 s. Repro: a library fn with `requires -1e20 <= x && x <= 1e20`,
+  proves in 1.5 s. Closed by 6cb0f4a0 (the wrap is an ite at the minimum). Repro: a library fn with `requires -1e20 <= x && x <= 1e20`,
   `ensures x < 0 ==> result == 1e36 / F(-x)`, body `unchecked { if (x < 0) return 1e36 / g(-x); return g(x); }`,
   g with contract `result == F(x)`, F TickLib.wExp's formula.
 - A call argument written `x + 1` and the spec `x + 1` of a lemma did not meet (w1 == wOf(x + 1)
@@ -112,6 +143,10 @@ Open:
   such as `@custom:call-stable R` (R two-state, a preorder such as `old(e) == e`): every public
   function proves R(entry, exit), and each non-static external call assumes R(before, after).
   `@custom:lock-stable` does this only under a reentrancy guard, which Midnight does not have.
+  Closed by 6cb0f4a0 and a8823b60: `@custom:call-stable R` as asked (reflexivity and
+  transitivity checked; R may not name msg or balances), carried into loops whose bodies call out
+  (R from loop entry is a candidate invariant) and across summarized library calls whose own
+  writes miss R's state. MidnightLock.touchMarket, flashLoan, repay, claimContinuousFee verify.
 - **Spec-level sums over the collateral bitmap (Healthiness, RealizableBadDebt,
   RealizableBadDebtLiquidate, MaxRepaidHealthy, PostDropRealizableBadDebt, and isHealthy in
   Liquidate).** Health and realizable bad debt are sums over the set bits of a borrower's bitmap.
@@ -130,7 +165,8 @@ Open:
      Not retried in the sum setting for lack of time.
   4. The loop invariants that tie isHealthy's and liquidate's loops to the sum are statement specs in
      src/Midnight.sol but the sum lives in a harness library, so src/Midnight.sol alone stops
-     resolving; spec-only libraries visible to every file would fix this.
+     resolving; spec-only libraries visible to every file would fix this. Closed by 611e4dbb
+     (`@custom:spec-import`).
 - Pure-call linking: a code call `TickLib.tickToPrice(mid)` returns a term unrelated to the spec
   application `TickLib.tickToPrice(mid)` (an uninterpreted function). PriceToTick needs it: the
   binary search's invariant (`high == 6744 || tickToPrice(high) >= price`,
