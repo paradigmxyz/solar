@@ -18,8 +18,10 @@
 # sorted after it.
 
 @define ACCT_MAX128 340282366920938463463374607431768211455
+@define ACCT_TTM(m) (m.maturity > block.timestamp ? m.maturity - block.timestamp : 0)
 
 == contract Midnight
+@custom:spec-import ../harness/AcctLemmas.sol
 @custom:ghost mapping(bytes32 => uint256) acctW
 @custom:ghost mapping(bytes32 => uint256) acctTU
 @custom:ghost mapping(address => uint256) acctCSF
@@ -118,19 +120,45 @@
 @custom:use AcctLemmas.mulDivDownIdentityGuarded(ACCT_G(ACCT_P_PSPF(id, seller)), ACCT_FB(offer.market, id, seller), ACCT_FD(offer.market, id, seller))
 @custom:use AcctLemmas.mulDivUpZeroAGuarded(position[id][seller].pendingFee, ACCT_PSUB(id, seller), position[id][seller].credit)
 
-# After both (conditional) updates: each position is its snapshot view, with pending fee <= credit,
-# continuousFeeCredit grew by both accrued fees, and after maturity a position whose pending fee
-# was 0 past maturity or that accrues up to maturity now has view pending fee 0.
-== statement Midnight.take /uint256 buyerCreditIncrease = UtilsLib.zeroFloorSub/
+# After the buyer's (conditional) update, then after the seller's: each position is its snapshot
+# view (split by whether take updated it: an updated position was synced by _updatePosition, one
+# not updated has credit 0 and a zero view), with pending fee <= credit; continuousFeeCredit grew
+# by the accrued fees; after maturity a position whose pending fee was 0 past maturity, or that
+# accrues up to maturity, has view pending fee 0. Asserting the buyer's facts before the seller's
+# update keeps each query's path short.
+@define ACCT_BUPD (acctSnapBC > 0 || units > aDebt[id][buyer])
+@define ACCT_SUPD (acctSnapSC > 0)
+@define ACCT_MAT offer.market.maturity
+
+== statement Midnight.take /if \(hasCredit\(id, seller\)\) _updatePosition/
+@custom:assert ACCT_BUPD ==> position[id][buyer].credit == acctSnapBVC
+@custom:assert ACCT_BUPD ==> position[id][buyer].pendingFee == acctSnapBVP
+@custom:assert !ACCT_BUPD ==> acctSnapBVC == 0
+@custom:assert !ACCT_BUPD ==> acctSnapBVP == 0
+@custom:assert !ACCT_BUPD ==> acctSnapBVF == 0
 @custom:assert position[id][buyer].credit == acctSnapBVC
 @custom:assert position[id][buyer].pendingFee == acctSnapBVP
+@custom:assert acctSnapBVP <= acctSnapBVC
+@custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF
+@custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][buyer] < ACCT_MAT) ==> acctSnapBVP == 0
+@custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][buyer] >= ACCT_MAT && aPending[id][buyer] == 0) ==> acctSnapBVP == 0
+
+== statement Midnight.take /uint256 buyerCreditIncrease = UtilsLib.zeroFloorSub/
+@custom:assert ACCT_SUPD ==> position[id][seller].credit == acctSnapSVC
+@custom:assert ACCT_SUPD ==> position[id][seller].pendingFee == acctSnapSVP
+@custom:assert !ACCT_SUPD ==> acctSnapSVC == 0
+@custom:assert !ACCT_SUPD ==> acctSnapSVP == 0
+@custom:assert !ACCT_SUPD ==> acctSnapSVF == 0
 @custom:assert position[id][seller].credit == acctSnapSVC
 @custom:assert position[id][seller].pendingFee == acctSnapSVP
-@custom:assert acctSnapBVP <= acctSnapBVC
 @custom:assert acctSnapSVP <= acctSnapSVC
+@custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][seller] < ACCT_MAT) ==> acctSnapSVP == 0
+@custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][seller] >= ACCT_MAT && aPending[id][seller] == 0) ==> acctSnapSVP == 0
+@custom:assert position[id][buyer].credit == acctSnapBVC
+@custom:assert position[id][buyer].pendingFee == acctSnapBVP
 @custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF + acctSnapSVF
-@custom:assert (block.timestamp >= offer.market.maturity && (aLastAcc[id][buyer] < offer.market.maturity || aPending[id][buyer] == 0)) ==> acctSnapBVP == 0
-@custom:assert (block.timestamp >= offer.market.maturity && (aLastAcc[id][seller] < offer.market.maturity || aPending[id][seller] == 0)) ==> acctSnapSVP == 0
+@custom:assert (block.timestamp >= ACCT_MAT && (aLastAcc[id][buyer] < ACCT_MAT || aPending[id][buyer] == 0)) ==> acctSnapBVP == 0
+@custom:assert (block.timestamp >= ACCT_MAT && (aLastAcc[id][seller] < ACCT_MAT || aPending[id][seller] == 0)) ==> acctSnapSVP == 0
 
 # The buyer's pending fee increase is mulDivDown(increase, fee * ttm, WAD): its definition, and 0
 # when ttm is 0 (both proved). The arguments are the call's, which returned.
@@ -143,3 +171,23 @@
 == statement Midnight.take /require\(block.timestamp <= offer.market.maturity \|\| sellerDebtIncrease == 0/
 @custom:use AcctLemmas.mulDivUpDefGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
 @custom:use AcctLemmas.mulDivUpArgLeDenomAGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
+
+# The fee amounts as plain arithmetic, after the requires and before take's writes (the lemma
+# uses above are on earlier statements): the buyer's increase and the seller's decrease, each
+# bounded by the credit change; the time to maturity in spec form.
+== statement Midnight.take /buyerPos.debt -= UtilsLib.toUint128\(units - buyerCreditIncrease\);/
+@custom:assert timeToMaturity == ACCT_TTM(offer.market)
+@custom:assert buyerPendingFeeIncrease == (buyerCreditIncrease * (marketState[id].continuousFee * timeToMaturity)) / 1000000000000000000
+@custom:assert buyerPendingFeeIncrease <= buyerCreditIncrease
+@custom:assert sellerCreditDecrease <= position[id][seller].credit
+@custom:assert position[id][seller].credit == 0 ==> sellerPendingFeeDecrease == 0
+@custom:assert position[id][seller].credit > 0 ==> sellerPendingFeeDecrease == (position[id][seller].pendingFee * sellerCreditDecrease + position[id][seller].credit - 1) / position[id][seller].credit
+@custom:assert sellerPendingFeeDecrease <= sellerCreditDecrease
+
+# take's return for units == 0 (Midnight.spec's takeInputOutputConsistency): both asset amounts
+# are mulDiv(0, price, WAD) = 0 (ZeroA, proved).
+== statement Midnight.take /uint256 sellerAssets = offer.buy/
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(units, buyerPrice, 1000000000000000000)
+@custom:use AcctLemmas.mulDivUpZeroAGuarded(units, buyerPrice, 1000000000000000000)
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(units, sellerPrice, 1000000000000000000)
+@custom:use AcctLemmas.mulDivUpZeroAGuarded(units, sellerPrice, 1000000000000000000)

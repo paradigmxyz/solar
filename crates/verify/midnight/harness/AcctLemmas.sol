@@ -50,4 +50,13 @@ library AcctLemmas {
     /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB
     /// @custom:ensures d == 0 || b > d || a * b > type(uint256).max || UtilsLib.mulDivDown(a, b, d) <= a
     function mulDivDownArgLeDenomBGuarded(uint256 a, uint256 b, uint256 d) internal pure {}
+
+    /// b <= d => mulDivUp(a, b, d) <= a where it returns (ArgumentLesserThanDenominatorB).
+    /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivUpArgumentLesserThanDenominatorB
+    /// @custom:ensures d == 0 || b > d || a * b + (d - 1) > type(uint256).max || UtilsLib.mulDivUp(a, b, d) <= a
+    function mulDivUpArgLeDenomBGuarded(uint256 a, uint256 b, uint256 d) internal pure {}
+
+    /// a * (b + c) == a * b + a * c (distributivity, for the settlement fee spread).
+    /// @custom:ensures a * (b + c) == a * b + a * c
+    function mulAddDistrib(uint256 a, uint256 b, uint256 c) internal pure {}
 }

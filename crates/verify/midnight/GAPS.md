@@ -334,3 +334,32 @@ settle, each costing the timeout plus up to two split timeouts.
 - a8823b60 (shared binary): AuthHarness.touchMarket still unknown on 46/144 (906 s, auth specs
   alone, --timeout 10000). A bisect run with the 23:32 binary on today's auth tree was stopped
   unfinished at the lead's request (contract-level runs paused).
+
+- SOUNDNESS (verifier, reported to the verifier owner): `@custom:use L(args)` binds each argument to
+  L's parameter without checking that it lies in the parameter type's range (vc.rs use_lemma), while
+  L was proved only for in-range values. A use whose argument is negative or >= 2^256 on some path
+  assumes L's ensures where they may be false and makes that path vacuous; only a function whose
+  every path dies gets the vacuity warning. Repro (verifies, with only that warning):
+
+  ```solidity
+  library L {
+      /// @custom:ensures x >= 0
+      function nonneg(uint256 x) internal pure {}
+  }
+  contract C {
+      /// @custom:ensures false
+      function f() public pure {
+          /// @custom:use L.nonneg(0 - 1)
+          return;
+      }
+  }
+  ```
+
+  Fix: prove each argument in range as one more precondition of the use. The acct uses
+  (AcctLemmas) guard every argument that can leave uint256 (`c ? x : 0`), or sit after the checked
+  code that computed it, so they stay sound on the current binary.
+- LossFactor liveness (withdrawDoesNotRevert, liquidateLossFactorDoesNotRevert) is now stated per
+  operation (specs/LossFactor.spec): every reverting operation on the path up to the token transfers
+  is asserted not to revert under Certora's precondition. A verifier form of "succeeds up to this
+  statement" (or a trusted non-reverting SafeTransferLib summary for one property) would state it
+  directly.

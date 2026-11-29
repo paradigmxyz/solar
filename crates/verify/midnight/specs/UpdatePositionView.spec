@@ -10,7 +10,6 @@
 # checked uint128(postSlashCredit) - fee leaves 0.
 == contract Midnight
 @custom:invariant forall bytes32 i, address u :: position[i][u].lastLossFactor == ACCT_MAX128 ==> position[i][u].credit == 0
-@custom:spec-import ../harness/AcctLemmas.sol
 
 == statement Midnight.updatePositionView /uint128 _pendingFee = _position.pendingFee;/
 @custom:use AcctLemmas.mulDivDownZeroBGuarded(_credit, type(uint128).max - marketState[id].lossFactor, type(uint128).max - _lastLossFactor)
