@@ -69,13 +69,18 @@ contract AuthHarness is Midnight {
     /// leaves the credit and pending fee that updatePositionView returns unchanged.
     /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownIdentity MulDivLemmas.axiomMathMulDivDownZeroA MulDivLemmas.axiomMathMulDivDownZeroB MulDivLemmas.axiomMathMulDivUpZeroB MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound
     function authUpdateKeepsView(Market memory market, address user) external {
+        // _updatePosition stores uint128(block.timestamp) as lastAccrual (Midnight's comment there:
+        // "block.timestamp < 2**128"); past 2^128 the stored value wraps and the second view would
+        // accrue a fee. Real block timestamps are far below 2^128 (clients keep them in 64 bits).
+        /// @custom:assume block.timestamp < 2 ** 128
         bytes32 id = touchMarket(market);
         (uint128 c0, uint128 p0,) = updatePositionView(market, id, user);
         _updatePosition(market, id, user);
         // Stepping stones: the update stored the viewed values and moved lastLossFactor and
         // lastAccrual to now, so the second view slashes by a factor of 1 and accrues no fee.
         /// @custom:assert position[id][user].credit == c0 && position[id][user].pendingFee == p0
-        /// @custom:assert position[id][user].lastLossFactor == marketState[id].lossFactor && position[id][user].lastAccrual == block.timestamp
+        /// @custom:assert position[id][user].lastLossFactor == marketState[id].lossFactor
+        /// @custom:assert position[id][user].lastAccrual == block.timestamp
         /// @custom:assert p0 <= c0
         /// @custom:assert marketState[id].lossFactor == type(uint128).max ==> c0 == 0
         /// @custom:use MulDivLemmas.axiomMathMulDivDownIdentity(c0, marketState[id].lossFactor < type(uint128).max ? type(uint128).max - marketState[id].lossFactor : 1)
