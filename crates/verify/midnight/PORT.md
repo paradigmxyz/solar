@@ -300,6 +300,11 @@ smt_timeout 60; LiquidationBoundedByLIF.conf 100 seeds, smt_timeout 150). UtilsL
 zeroFloorSub get arithmetic contracts (LiquidationProfitability.spec, each proved in under 1 s):
 their inlined assembly made a copy of liquidate's amount computation take 12 min with 5 unknowns,
 against 22 s with the contracts. LiqLemmas.wadSquaredOverAtMostWad and scaleUpAtLeast: ✔ 0.4 s.
+Non-vacuity: alt/liq-wrong.spec (liquidationLif without the one-unit slack, the LIF bound with WAD
+for maxLif, the frame without the liquidated position's exception, totalUnits unchanged) fails all
+five, as unknown at 60 s (no model found in time; none proved, 27 min); the two LiqLemmas variants
+weakened by one fail with counterexamples. In that run one true conjunct (debt > 0 and unlocked
+for the liquidated position) also came back unknown under load; it proved in the 350 s run.
 
 "Frame form": an assert at the function's first non-view external call, where all of its own
 storage writes are done (Midnight writes before calling out), comparing against ghost snapshots
