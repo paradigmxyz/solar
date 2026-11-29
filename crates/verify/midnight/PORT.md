@@ -569,3 +569,9 @@ NotCreatedMarket wrappers.
 Re-run on the gaps binary 3cd0b21c (02:23, Nov 29), all green: src/libraries/TickLib.sol 62 s, TickToPriceRules
 (43) 99 s, PriceToTickRules (4) 289 s, TakeAmountsRules (4) 178 s at --timeout 120000. Certora's PriceToTick conf:
 loop_iter 14, -timeout 3600.
+
+Auth reruns, shared binary at 40d344ea (plus 4d935d3e/3a1a1670 on origin), auth specs alone,
+--timeout 30000, all ✔: constructor 0 s, setConfigurator 1 s, setMarketSettlementFee 5 s,
+setDefaultSettlementFee 5 s, claimSettlementFee 5 s, setIsAuthorized 4 s, setConsumed 3 s,
+settlementFeeCbps 3 s, authSettlementFee 4 s, authViewUncreated 3 s, authHealthyUncreated 46 s.
+Contract-level runs through touchMarket are paused until the verifier regression is fixed.
