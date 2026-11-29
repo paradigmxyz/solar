@@ -105,6 +105,8 @@ contract MidnightAcct is Midnight {
     /// @custom:ensures p <= position[id][user].pendingFee
     /// @custom:ensures marketState[id].lossFactor == type(uint128).max ==> c == 0 && f == 0
     /// @custom:ensures position[id][user].lastLossFactor == marketState[id].lossFactor && position[id][user].lastAccrual == block.timestamp ==> c == position[id][user].credit
+    /// @custom:ensures position[id][user].lastAccrual == block.timestamp ==> f == 0
+    /// @custom:ensures position[id][user].credit == 0 ==> c == 0 && p == 0 && f == 0
     function acctView(Market memory market, bytes32 id, address user)
         external
         view
@@ -112,4 +114,50 @@ contract MidnightAcct is Midnight {
     {
         (c, p, f) = updatePositionView(market, id, user);
     }
+
+    function acctMin(uint256 x, uint256 y) internal pure returns (uint256) {
+        return x < y ? x : y;
+    }
+
+    function acctZfs(uint256 x, uint256 y) internal pure returns (uint256) {
+        return x > y ? x - y : 0;
+    }
+
+    /// SplitPreservesAccounting, composition step. take's accounting, asserted per frame in
+    /// specs/SplitPreservesAccounting.spec from the up-to-date credits (vb buyer, vs seller), the
+    /// debts (d buyer, e seller) and totalUnits: buyer debt d - min(u, d), buyer credit
+    /// vb + zfs(u, d), seller credit vs - min(u, vs), seller debt e + u - min(u, vs), totalUnits
+    /// + zfs(u, d) - min(u, vs); the buyer is updated iff it had credit or u > d, the seller iff it
+    /// had credit. Taking a then b (the second take sees the first's results: in sync with the
+    /// view, AcctHarness.acctView) gives what taking a + b gives.
+    /// @custom:requires cb > 0 || vb == 0
+    /// @custom:requires cs > 0 || vs == 0
+    /// @custom:requires a + b <= type(uint256).max
+    /// @custom:ensures (d - acctMin(a, d)) - acctMin(b, d - acctMin(a, d)) == d - acctMin(a + b, d)
+    /// @custom:ensures vb + acctZfs(a, d) + acctZfs(b, d - acctMin(a, d)) == vb + acctZfs(a + b, d)
+    /// @custom:ensures (vs - acctMin(a, vs)) - acctMin(b, vs - acctMin(a, vs)) == vs - acctMin(a + b, vs)
+    /// @custom:ensures e + a - acctMin(a, vs) + b - acctMin(b, vs - acctMin(a, vs)) == e + (a + b) - acctMin(a + b, vs)
+    /// @custom:ensures ((cb > 0 || a > d) || (vb + acctZfs(a, d) > 0 || b > d - acctMin(a, d))) == (cb > 0 || a + b > d)
+    /// @custom:ensures (cs > 0 || vs - acctMin(a, vs) > 0) == (cs > 0)
+    function acctSplitAccounting(uint256 a, uint256 b, uint256 d, uint256 e, uint256 cb, uint256 vb, uint256 cs, uint256 vs)
+        public
+        pure
+    {}
+
+    /// SplitDoesNotPunishMakerOrFavorTaker: assets of a take of a + b units against a then b at the
+    /// same buyer and seller prices (one block, no fee write in between). A buy offer rounds both
+    /// down, a sell offer both up: the maker pays at most and receives at least what the split
+    /// gives, within one wei, and so do consumed (assets mode) and the claimable settlement fee.
+    /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivAddDownDown MulDivLemmas.axiomMathMulDivAddDownDownTight MulDivLemmas.axiomMathMulDivAddUpUp MulDivLemmas.axiomMathMulDivAddUpUpTight
+    /// @custom:requires a + b <= type(uint256).max
+    /// @custom:requires (a + b) * bp + 999999999999999999 <= type(uint256).max && (a + b) * sp + 999999999999999999 <= type(uint256).max
+    /// @custom:ensures UtilsLib.mulDivDown(a, bp, 1000000000000000000) + UtilsLib.mulDivDown(b, bp, 1000000000000000000) <= UtilsLib.mulDivDown(a + b, bp, 1000000000000000000)
+    /// @custom:ensures UtilsLib.mulDivDown(a + b, bp, 1000000000000000000) <= UtilsLib.mulDivDown(a, bp, 1000000000000000000) + UtilsLib.mulDivDown(b, bp, 1000000000000000000) + 1
+    /// @custom:ensures UtilsLib.mulDivDown(a, sp, 1000000000000000000) + UtilsLib.mulDivDown(b, sp, 1000000000000000000) <= UtilsLib.mulDivDown(a + b, sp, 1000000000000000000)
+    /// @custom:ensures UtilsLib.mulDivDown(a + b, sp, 1000000000000000000) <= UtilsLib.mulDivDown(a, sp, 1000000000000000000) + UtilsLib.mulDivDown(b, sp, 1000000000000000000) + 1
+    /// @custom:ensures UtilsLib.mulDivUp(a + b, bp, 1000000000000000000) <= UtilsLib.mulDivUp(a, bp, 1000000000000000000) + UtilsLib.mulDivUp(b, bp, 1000000000000000000)
+    /// @custom:ensures UtilsLib.mulDivUp(a, bp, 1000000000000000000) + UtilsLib.mulDivUp(b, bp, 1000000000000000000) <= UtilsLib.mulDivUp(a + b, bp, 1000000000000000000) + 1
+    /// @custom:ensures UtilsLib.mulDivUp(a + b, sp, 1000000000000000000) <= UtilsLib.mulDivUp(a, sp, 1000000000000000000) + UtilsLib.mulDivUp(b, sp, 1000000000000000000)
+    /// @custom:ensures UtilsLib.mulDivUp(a, sp, 1000000000000000000) + UtilsLib.mulDivUp(b, sp, 1000000000000000000) <= UtilsLib.mulDivUp(a + b, sp, 1000000000000000000) + 1
+    function acctSplitAssets(uint256 a, uint256 b, uint256 bp, uint256 sp) public pure {}
 }
