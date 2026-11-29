@@ -90,7 +90,71 @@ settle, each costing the timeout plus up to two split timeouts.
   (z3 gives no model, so wrong variants stay unknown); grounded queries prove but cannot refute.
   Built-in per-frame call counters (__calls / __staticcalls / __delegatecalls), the
   HashLib.hashMarket alias check and assembly keccak over a dynamic array (calls area) are not
-  done.
+  done. (All closed in round 3 below, except refutation where a havocked array's frame fact
+  must hold at every key.)
+
+### gaps round 3 (verifier, branch verify-midnight-gaps)
+
+- Closed by 3160064f: refutation under quantified invariants. A satisfiable grounded query is
+  refined instead of given up: its model is checked against every quantified fact switched on
+  (z3's evaluator; a residual it leaves undecided goes to a fresh z3 over the model's values), a
+  violated universal statement is instantiated at the query's index terms where it fails, else at
+  the violating values, and one that keeps failing at fresh values joins the query whole (MBQI,
+  2.5 s). A model that satisfies every fact is reported as the counterexample, without the full
+  query and its splits. refute.sol (wrong claims under quantified invariants, including nonlinear
+  ones, now get counterexamples; ok_read is proved by refinement round 2). Still open: a frame
+  fact over a havocked array that must hold at every key (multicall's loop exit,
+  `forall a :: a != this ==> __delegatecalls[a] == old(__delegatecalls[a])`) keeps moving its
+  violation to fresh keys and z3's MBQI times out on it whole: the two multicall wrong variants
+  in alt/WrongExternalCalls.spec stay unknown (withdraw's fail).
+- Closed by 3160064f: built-in per-frame call counters `__calls`, `__staticcalls`,
+  `__delegatecalls`, `__valuecalls` (CALLs whose value may be nonzero) and `__callcodes`
+  (mapping(address => uint256) frame ghosts, declared where a contract names one), updated at
+  every high-level call, `.call`/`.staticcall`/`.delegatecall`, transfer/send and assembly
+  call/staticcall. ExternalCalls.noOtherCall is now stated in full (alt/ExternalCalls.spec).
+  call_counters.sol.
+- Closed by 3160064f: determinism of pure functions of memory values (HashLib.hashMarket): a
+  deterministic pure function whose parameters are memory structs and arrays (values that hold
+  all they contain: no bytes, strings or arrays of dynamic arrays) returns equal values for
+  equal arguments; `new` memory arrays and assembly that reads a memory array only as a whole
+  (`mload(p)`, `keccak256(add(p, 32), mul(mload(p), 32))`) keep it deterministic (a pointer
+  read elsewhere does not). That assembly hash is keccak256(abi.encodePacked(p)) for arrays of
+  value types. OfferTree.newLeaf verifies without the trusted hashMarket contract (14f02c10).
+  hash_array.sol.
+- Closed by 3160064f (reported by acct): an `@custom:use L(args)` now checks that each argument
+  lies in its parameter's type (a use at `0 - 1` assumed L's ensures at -1). use_range.sol.
+- Closed by 3160064f (reported by acct): an internal call of a public function with a contract
+  checks the contract invariants, which that contract's proof assumed at entry. entry_call_invs.sol.
+- Perf, 607de47a: an obligation the full query leaves unknown is split for at most one timeout
+  (was two), each case within a quarter of it (was a third). SOLAR_VERIFY_SPLIT=wide restores the old bound. Profile of Midnight.take with every
+  spec at --timeout 20000 (SOLAR_VERIFY_PROFILE, loaded box, stopped at 45 min): 58 split
+  queries cost 651 s and returned 6 unsat, 15 asserts unknown at 25 s each (382 s), refinement
+  98 s. Verdicts of Midnight and AuthHarness touchMarket, multicall and updatePosition at
+  --timeout 60000 are unchanged by every change of this round (one unknown in updatePosition,
+  lastLossFactor == MAX ==> credit == 0, as before). In the full run supplyCollateral came back unknown at 731 s on a loaded box; alone it verifies with both bounds (one timeout: 225 s, two: 164 s, run side by side).
+
+| --timeout 60000, merged tree, loaded box | 3160064f, SOLAR_VERIFY_REFUTE=off | 607de47a |
+|---|---|---|
+| Midnight.touchMarket | 37-42 s ✔ | 20-28 s ✔ |
+| Midnight.multicall | 28-35 s ✔ | 17-31 s ✔ |
+| Midnight.updatePosition | 150-154 s, 1 unknown | 136-154 s, 1 unknown |
+| AuthHarness.touchMarket | 21-25 s ✔ | 22-30 s ✔ |
+| AuthHarness.multicall | 11-20 s ✔ | 17-22 s ✔ |
+| AuthHarness.updatePosition | 146-151 s, 1 unknown | 136-139 s, 1 unknown |
+
+- Found (calls area): CallsMidnight.liquidate's liquidateCalls ensures "every address whose
+  ecStatic changed is the liquidator gate or one of the market's oracles" fails in
+  run-alt.sh ExternalCalls: unknown after 201 s on the shared binary at 68db8d83 (16c2e74f's
+  spec), and on 607de47a z3's integer race finds a model of the full query in 29 s (a
+  counterexample, not a refinement artefact). PORT.md lists it as verified (liquidate 49 s, binary
+  of 23:48): a later spec or verifier change broke it; not investigated further here.
+- Open: sharing a function's path prefix incrementally across its obligations (each query
+  still re-sends its guard), and racing the bitvector lowering earlier for nonlinear goals.
+- Open (acct asks): Real/rational ghosts and a ghost constant with divisibility assumptions
+  (SumOfCredits), transaction-boundary invariants (zero at the end of the outermost call), and
+  liveness up to a program point (succeeds-if before SafeTransferLib's final call).
+- Open: direct popcount bit-blasting (the stage lemmas in BitmapHarness still carry it) and
+  storage-read hooks (MarketNotReadBeforeCreated).
 ## calls
 
 - **CLOSED (frame ghosts, 8dd35436): ExternalCalls counts per frame.** **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
@@ -206,7 +270,12 @@ settle, each costing the timeout plus up to two split timeouts.
   after touchMarket: frame asserts against old() are unknown at 70 s. The liq specs compare with ghost
   snapshots taken right after touchMarket instead. The initcode only returns its data; modelling a
   create2 whose initcode is a known prefix followed by data as quiet would restore old().
-- **Invariants that read the liquidation lock are slow.** MidnightNoDebt's invariant
+- Round 3: old() is comparable across touchMarket now (quiet create2): take's NoDebt step asserts
+  `position[ndId][ndUser].debt <= old(position[ndId][ndUser].debt)` and the lock against its old()
+  prove. The ghost-snapshot frame form in Liquidate.spec is no longer needed for that reason.
+- **Invariants that read the liquidation lock are slow.** (Round 3: on 7a2a3254 the frame-trivial
+  checks prove in seconds, e.g. claimContinuousFee 4 s, and multicall in 7 s with the invariant as its
+  loop invariant; take and liquidate stay open, see PORT.) MidnightNoDebt's invariant
   `liquidationLocked(i, u) || (bitmap == 0 ==> debt == 0)` (lock = tload at keccak256(abi.encode(id,
   user, slot))) is unknown at 60 s before the external call in functions that never touch positions
   or locks (multicall, claimContinuousFee, withdraw), both quantified and over ghost indices, while
@@ -214,6 +283,45 @@ settle, each costing the timeout plus up to two split timeouts.
 - **Quantified frames over storage time out.** `forall bytes32 i, address u :: position[i][u].credit ==
   old(position[i][u].credit)` in liquidate: unknown at 70 s plus five 25 s splits each; the same
   claim over ghosts nothing writes (arbitrary, hence universal) proves in seconds.
+
+- **Recursive lemmas cannot be used** (liq, round 3). A lemma proved by recursion (function-level
+  @custom:decreases, calling itself on a smaller argument) is rejected at every @custom:use:
+  "lemma `lem` is used by a function it reaches: a cyclic proof is not allowed". Repro:
+  `library S { /// @custom:opaque /// @custom:unbounded /// @custom:decreases n
+  function sum(uint256 n) internal pure returns (uint256) { return n == 0 ? 0 : sum(n - 1) + n; }
+  /// @custom:ensures sum(n) >= n /// @custom:decreases n
+  function lem(uint256 n) internal pure { /// @custom:reveal sum(n)
+  if (n == 0) return; lem(n - 1); } }` and `contract C { function f(uint256 n) public pure {
+  /// @custom:use S.lem(n)
+  n; } }`. The measure makes the recursion well-founded, so the use could be allowed. Worked
+  around: the sum lemmas (LiqSpec.bitPoint, collPoint, zeroSum, sumNonNeg) are proved by a loop
+  from 0 to n with the induction step as the loop invariant (each 1-25 s).
+- **A stored clearBit value vs the spec's UtilsLib.clearBit** (liq, round 3). In withdrawCollateral,
+  right after `_position.collateralBitmap = _position.collateralBitmap.clearBit(collateralIndex)`
+  with a ghost `cbPrevBm` taken before it, `_position.collateralBitmap == UtilsLib.clearBit(cbPrevBm,
+  collateralIndex)` is unknown at 30 and 60 s (so is every bit fact that needs it); the same
+  equality for a code local (`e = UtilsLib.clearBit(b, k)`, then assert) proves at once. With
+  clearBit opaque by its exact contract (alt/liq-bitmap.spec, as alt/Reverts.spec does) both sides
+  are one term and withdrawCollateral verifies in 1 s.
+- **countBits' SWAR slows every later query on its path** (liq, round 3). supplyCollateral calls
+  `UtilsLib.countBits(newCollateralBitmap)` in a require; inlined, its 128-bit multiply makes
+  trivial asserts after it (`position[id][onBehalf].collateral[collateralIndex] == oldCollateral +
+  assets` right after that write) unknown at 30-60 s. A contract with only its zero case
+  (`@custom:succeeds-if true`, `@custom:ensures x == 0 ==> result == 0`; callers keep pure-call
+  linking) brings supplyCollateral to 1 s. Such a contract cannot also say `result == countBits(x)`
+  (in its own proof the application is uninterpreted: z3(bv) finds a model), and `old(x)` in it is
+  refused once succeeds-if carries it into specs ("old() is only allowed in postconditions").
+
+- **Internal solver error reported as a failed check** (liq, round 3, rebuilt binary). In a full
+  MidnightLock run on the loaded box, supplyCollateral's call-stable checks, including the reflexivity
+  check (a tautology), failed with "solver returned internal solver error: (error "line 1611 column 7:
+  push canceled")"; alone, the function verifies in 6 s. The error looks like a cancelled push in an
+  incremental session; it should count as unknown and be retried, not be reported as a failed spec.
+- **NoDebt in take: an assert right after the last callback is unknown** (round 3). In take,
+  `ND_INV` asserted right after the seller callback (where the call's havoc has just re-assumed the
+  contract invariant) comes back unknown at 120 s (alt/liq-nodebt.spec; harness/Liq.sol
+  MidnightNoDebt.take, 6 min). Every other step of take proves, and which check stays open changes
+  from run to run.
 
 ## auth (roles, authorization, market invariants; branch verify-midnight-auth)
 
@@ -224,17 +332,22 @@ settle, each costing the timeout plus up to two split timeouts.
   `function f(Market memory a, Market memory b) external pure returns (bool s) { s = IdLib.toId(a)
   == IdLib.toId(b); /// @custom:assert s ==> a.maturity == b.maturity }`. Midnight.spec therefore
   keeps one `@custom:assume mdMat[id] == market.maturity` at touchMarket's return (Certora's
-  summaryToId requires the same).
+  summaryToId requires the same). Re-tried on 7a2a3254 (after the ground hash-injectivity change):
+  the repro now gets a counterexample (abi.encode of a struct with a dynamic array is not injective
+  in the model), and without the assume `touchMarket(m); assert m.maturity <= block.timestamp +
+  3153600000` (a Probe contract inheriting AuthHarness) is unknown, while with it it proves in 19 s;
+  take's `timeToMaturity <= 3153600000` step rests on it. Asked: injectivity of keccak256 over
+  `abi.encodePacked(constant prefix, abi.encode(struct with dynamic arrays))`.
 - No quantification over structs with dynamic arrays: CreatedMarkets' invariants over every
   Market are proved at creation, per visited collateral entry (see PORT.md).
 - No storage-read hooks: MarketNotReadBeforeCreated is not ported.
 - Two-state properties across an external call are not expressible (every call havocs all
   state, ghosts included, keeping only the invariants): monotonicity and "after f returns" rules
   are proved per frame, with ghost mirrors.
-- Perf: with the merged specs (~60 quantified contract invariants), the "can this function return
+- **CLOSED (capped vacuity check; setters 11-25 s with auth specs alone on 7a2a3254).** Perf: with the merged specs (~60 quantified contract invariants), the "can this function return
   at all" query of every function runs to --timeout (unknown under quantifiers): a setter takes
   64 s at --timeout 60000 and 7 s at 5000 (binary of 22:16, before 9a944e4b's vacuity bound).
-- Perf: Midnight.multicall (a loop around delegatecall) does not finish in 13 min with
+- **CLOSED (7a2a3254: AuthHarness.multicall 10 s).** Perf: Midnight.multicall (a loop around delegatecall) does not finish in 13 min with
   inference: Houdini checks the contract invariants as loop-invariant candidates, and failing
   candidates under quantifiers burn the full timeout.
 ## acct (accounting and fees)

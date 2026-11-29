@@ -134,7 +134,11 @@ fn binders(q: &[Sexp]) -> Option<Vec<(String, String)>> {
 }
 
 /// For each binder, the index terms its direct select positions take in `idx`.
-fn candidates(body: &Sexp, names: &[(String, String)], idx: &Indices) -> Vec<Vec<String>> {
+pub(crate) fn candidates(
+    body: &Sexp,
+    names: &[(String, String)],
+    idx: &Indices,
+) -> Vec<Vec<String>> {
     fn walk(s: &Sexp, names: &[(String, String)], idx: &Indices, found: &mut [Vec<String>]) {
         let Sexp::List(items) = s else { return };
         if let Some("select" | "store") = items.first().and_then(|h| h.as_atom())
@@ -298,9 +302,235 @@ pub(crate) fn path_facts<V>(
     out
 }
 
+/// The paths (child indices) to the universal statements of `s` in positive positions reached
+/// through and, or and the right of =>: the quantifiers a model check can instantiate.
+pub(crate) fn outer_foralls(s: &Sexp) -> Vec<Vec<usize>> {
+    fn go(s: &Sexp, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        let Sexp::List(items) = s else { return };
+        if !has_quant(s) {
+            return;
+        }
+        match items.first().and_then(|h| h.as_atom()) {
+            Some("forall") if items.len() == 3 => out.push(path.clone()),
+            Some("and" | "or") => {
+                for (k, x) in items.iter().enumerate().skip(1) {
+                    path.push(k);
+                    go(x, path, out);
+                    path.pop();
+                }
+            }
+            Some("=>") if items.len() == 3 => {
+                path.push(2);
+                go(&items[2], path, out);
+                path.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut out = vec![];
+    go(s, &mut vec![], &mut out);
+    out
+}
+
+/// The subterm of `s` at `path`.
+pub(crate) fn node_at<'s>(s: &'s Sexp, path: &[usize]) -> Option<&'s Sexp> {
+    path.iter().try_fold(s, |n, &k| n.as_list()?.get(k))
+}
+
+/// `s` with the subterm at `path` replaced by `new`.
+pub(crate) fn replace_at(s: &Sexp, path: &[usize], new: Sexp) -> Sexp {
+    match (path.split_first(), s) {
+        (None, _) => new,
+        (Some((&k, rest)), Sexp::List(items)) if k < items.len() => {
+            let mut v = items.clone();
+            v[k] = replace_at(&items[k], rest, new);
+            Sexp::List(v)
+        }
+        _ => s.clone(),
+    }
+}
+
+/// `s` with every positive universal statement but the one at `keep` replaced by true: the
+/// part of a fact one quantifier is responsible for.
+pub(crate) fn only_forall(s: &Sexp, paths: &[Vec<usize>], keep: usize) -> Sexp {
+    let mut out = s.clone();
+    for (k, p) in paths.iter().enumerate() {
+        if k != keep {
+            out = replace_at(&out, p, atom("true"));
+        }
+    }
+    out
+}
+
+/// The binders of universal statement `q` (as (name, sort)) and its body without attributes.
+pub(crate) fn forall_parts(q: &Sexp) -> Option<(Vec<(String, String)>, &Sexp)> {
+    let items = q.as_list()?;
+    if items.first()?.as_atom()? != "forall" || items.len() != 3 {
+        return None;
+    }
+    let names = binders(items)?;
+    let mut body = &items[2];
+    if body.head() == Some("!") {
+        body = body.as_list()?.get(1)?;
+    }
+    Some((names, body))
+}
+
+/// `body` with binder `names` replaced by the terms `to`.
+pub(crate) fn instantiate(body: &Sexp, names: &[(String, String)], to: &[Sexp]) -> Sexp {
+    let m: FxHashMap<&str, &Sexp> = names.iter().map(|(n, _)| n.as_str()).zip(to).collect();
+    subst(body, &m)
+}
+
+/// A quantifier-free formula that implies the universal statement `binders`/`body` when it is
+/// a frame condition: `forall a.. :: H ==> F(A[a]..) == F(B[a]..)` (conjunctions of such
+/// equalities, A and B free of the binders). Its strengthening equates the arrays except at the
+/// keys H excludes for the first binder (`a != t`), `A == store(B, t, A[t])`, and drops the
+/// rest of H. A model of a query with it in place of the statement satisfies the statement,
+/// which instances never settle when a havocked array differs from the old one at fresh keys.
+pub(crate) fn frame_strengthening(binders: &[(String, String)], body: &Sexp) -> Option<Sexp> {
+    let names: Vec<&str> = binders.iter().map(|(n, _)| n.as_str()).collect();
+    let mentions = |s: &Sexp| {
+        let mut v = vec![];
+        collect_atoms(s, &mut v);
+        v.iter().any(|a| names.contains(&a.as_str()))
+    };
+    let mut hyps = vec![];
+    let mut concl = body;
+    while concl.head() == Some("=>") {
+        let items = concl.as_list()?;
+        if items.len() != 3 {
+            return None;
+        }
+        hyps.push(&items[1]);
+        concl = &items[2];
+    }
+    fn conjuncts<'s>(s: &'s Sexp, out: &mut Vec<&'s Sexp>) {
+        if s.head() == Some("and") {
+            s.as_list().unwrap()[1..].iter().for_each(|x| conjuncts(x, out));
+        } else if s.as_atom() != Some("true") {
+            out.push(s);
+        }
+    }
+    let mut hs = vec![];
+    hyps.iter().for_each(|h| conjuncts(h, &mut hs));
+    // keys of the first binder the statement excludes
+    let mut except = vec![];
+    for h in hs {
+        if h.head() != Some("not") {
+            continue;
+        }
+        let Some([_, eq]) = h.as_list() else { continue };
+        let Some([op, x, y]) = eq.as_list() else { continue };
+        if op.as_atom() != Some("=") {
+            continue;
+        }
+        for (b, t) in [(x, y), (y, x)] {
+            if b.as_atom() == Some(names[0]) && !mentions(t) {
+                except.push(t.clone());
+            }
+        }
+    }
+    // the array of a select chain over the binders in order
+    let chain = |s: &Sexp| -> Option<Sexp> {
+        let mut cur = s;
+        for n in names.iter().rev() {
+            let items = cur.as_list()?;
+            if items.len() != 3
+                || items[0].as_atom() != Some("select")
+                || items[2].as_atom() != Some(n)
+            {
+                return None;
+            }
+            cur = &items[1];
+        }
+        (!mentions(cur)).then(|| cur.clone())
+    };
+    // l and r equal but for one select chain each: their arrays
+    fn diff(
+        l: &Sexp,
+        r: &Sexp,
+        chain: &dyn Fn(&Sexp) -> Option<Sexp>,
+    ) -> Option<Option<(Sexp, Sexp)>> {
+        if l == r {
+            return Some(None);
+        }
+        if let (Some(a), Some(b)) = (chain(l), chain(r)) {
+            return Some(Some((a, b)));
+        }
+        let (Sexp::List(ls), Sexp::List(rs)) = (l, r) else { return None };
+        if ls.len() != rs.len() {
+            return None;
+        }
+        let mut found = None;
+        for (x, y) in ls.iter().zip(rs) {
+            if let Some(d) = diff(x, y, chain)? {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(d);
+            }
+        }
+        Some(found)
+    }
+    let mut cs = vec![];
+    conjuncts(concl, &mut cs);
+    if cs.is_empty() {
+        return None;
+    }
+    let mut out = vec![atom("and")];
+    for c in cs {
+        let Some([op, l, r]) = c.as_list() else { return None };
+        if op.as_atom() != Some("=") {
+            return None;
+        }
+        let (a, b) = diff(l, r, &chain)??;
+        let mut rhs = b;
+        for t in &except {
+            rhs = Sexp::List(vec![
+                atom("store"),
+                rhs,
+                t.clone(),
+                Sexp::List(vec![atom("select"), a.clone(), t.clone()]),
+            ]);
+        }
+        out.push(Sexp::List(vec![atom("="), a, rhs]));
+    }
+    Some(Sexp::List(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strengthens_frame_conditions() {
+        let q = parse1(
+            "(forall ((|a!1| Int)) (=> (and (<= 0 |a!1|) (<= |a!1| 9)) (=> (not (= |a!1| |t@1|)) (= (select |d@8| |a!1|) (select |d@4| |a!1|)))))",
+        )
+        .unwrap();
+        let (b, body) = forall_parts(&q).unwrap();
+        assert_eq!(
+            frame_strengthening(&b, body).unwrap().to_string(),
+            "(and (= |d@8| (store |d@4| |t@1| (select |d@8| |t@1|))))"
+        );
+        // accessors of nested arrays, two binders, no exception
+        let q = parse1(
+            "(forall ((|i!1| Int) (|u!2| Int)) (and (= (f (select (select |p@8| |i!1|) |u!2|)) (f (select (select |p@4| |i!1|) |u!2|))) (= (select |c@8| |i!1|) (select |c@4| |i!1|))))",
+        );
+        let (b, body) = forall_parts(q.as_ref().unwrap()).unwrap();
+        // the second conjunct is not a chain over both binders
+        assert!(frame_strengthening(&b, body).is_none());
+        let q = parse1(
+            "(forall ((|i!1| Int) (|u!2| Int)) (= (f (select (select |p@8| |i!1|) |u!2|)) (f (select (select |p@4| |i!1|) |u!2|))))",
+        );
+        let (b, body) = forall_parts(q.as_ref().unwrap()).unwrap();
+        assert_eq!(frame_strengthening(&b, body).unwrap().to_string(), "(and (= |p@8| |p@4|))");
+        // not a frame condition
+        let q = parse1("(forall ((|a!1| Int)) (<= (select |d@8| |a!1|) (select |d@4| |a!1|)))");
+        let (b, body) = forall_parts(q.as_ref().unwrap()).unwrap();
+        assert!(frame_strengthening(&b, body).is_none());
+    }
 
     #[test]
     fn grounds_at_reached_keys() {

@@ -12,7 +12,23 @@
 # proves them where touchMarket creates the market, and linking a later call's
 # market to its creation (same id) is GAPS.md "created market facts".
 #include specs/Math.spec
-#targets harness/CallsMidnightMath.sol
+#targets harness/CallsMidnightMath.sol harness/CallsBitLemmas.sol
+
+# The liquidated collateral's price: Certora's getBit is CallsBitLemmas.bitOf (opaque) and
+# UtilsLib.clearBit is opaque with its exact contract, as in alt/Reverts.spec; the price loop
+# keeps "price seen or bit still set" by clearBitKeeps (proved in this run), and bitOfZero
+# closes it at the loop's exit, so liquidatedCollatPrice > 0 past the loop.
+== function UtilsLib.clearBit
+@custom:opaque
+@custom:ensures result == clearBit(bitmap, bit)
+== statement UtilsLib.clearBit /return uint128\(bitmap & ~\(1 << bit\)\);/
+@custom:reveal clearBit(bitmap, bit)
+== statement Midnight.liquidate /_collateralBitmap = _collateralBitmap.clearBit\(i\);/
+@custom:use CallsBitLemmas.clearBitKeeps(_collateralBitmap, i, collateralIndex)
+== statement Midnight.liquidate /^\s*require\($/#2
+@custom:use CallsBitLemmas.bitOfZero(collateralIndex)
+== statement Midnight.liquidate /while \(_collateralBitmap != 0\)/
+@custom:invariant liquidatedCollatPrice > 0 || CallsBitLemmas.bitOf(_collateralBitmap, collateralIndex)
 
 == function UtilsLib.mulDivDown
 @custom:requires d != 0
@@ -28,7 +44,7 @@
 # Created-market facts (CreatedMarkets.spec, per collateral, at creation).
 @custom:assume forall uint256 k :: k < market.collateralParams.length ==> market.collateralParams[k].lltv <= WAD && market.collateralParams[k].liquidationCursor < WAD && (market.collateralParams[k].lltv == WAD || market.collateralParams[k].lltv * maxLif(market.collateralParams[k].lltv, market.collateralParams[k].liquidationCursor) <= 999 * 10 ** 15 * WAD)
 # Certora: the liquidated collateral is activated.
-@custom:assume collateralIndex < 128 && (_position.collateralBitmap / 2 ** collateralIndex) % 2 == 1
+@custom:assume collateralIndex < 128 && CallsBitLemmas.bitOf(_position.collateralBitmap, collateralIndex)
 
 == statement Midnight.liquidate /if \(i == collateralIndex\) liquidatedCollatPrice = price;/
 # Certora: the liquidated collateral's price is nonzero.

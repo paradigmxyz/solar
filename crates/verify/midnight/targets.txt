@@ -13,6 +13,7 @@ harness/AuthHarness.sol
 harness/OfferTree.sol
 # bitmap
 harness/BitmapHarness.sol
+harness/CollateralBitmapLemmas.sol
 harness/CollateralBitmapHarness.sol
 # acct
 harness/AcctHarness.sol
@@ -20,6 +21,7 @@ harness/AcctLemmas.sol
 # liq
 harness/LiqLemmas.sol
 harness/Liq.sol
+harness/LiqLock.sol
 harness/TakeAmountsRules.sol
 src/libraries/TickLib.sol
 harness/PriceToTickRules.sol
