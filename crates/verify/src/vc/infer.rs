@@ -57,6 +57,8 @@ pub(crate) enum Shape<'p, 'a> {
     /// An SMT term over placeholders: `|$v:x|` is the value of `x` in the state, `|$l:x|` its
     /// length, `|$e:x|` and `|$el:x|` the value and length at loop entry.
     Term(String),
+    /// A `@custom:call-stable` relation from the loop's entry (its `old`) to the state.
+    Stable(&'p Spec<'a>),
 }
 
 /// A candidate invariant.
@@ -563,6 +565,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
             }
             Shape::Term(t) => instantiate(t, env, entry),
+            Shape::Stable(spec) => {
+                let saved = std::mem::replace(&mut self.env, env.clone());
+                let saved_old = self.old.replace(entry.clone());
+                self.trial += 1;
+                let r = self.eval_spec(spec.expr);
+                self.trial -= 1;
+                self.env = saved;
+                self.old = saved_old;
+                r.ok().map(|v| v.t)
+            }
         }
     }
 
@@ -753,6 +765,21 @@ impl<'p, 'a> Vc<'p, 'a> {
             specs.extend(f.requires.iter());
         }
         specs.extend(self.c.invariants.iter());
+        // The call-stable relations since loop entry: they hold there (reflexive), and a body
+        // whose writes to their state are external calls keeps them (transitive).
+        if !self.in_library() {
+            for rel in &self.c.call_stable {
+                // first, ahead of the cap on candidates
+                cands.insert(
+                    0,
+                    Cand {
+                        shape: Shape::Stable(rel),
+                        text: format!("call-stable since loop entry: {}", rel.text),
+                        origin: "spec",
+                    },
+                );
+            }
+        }
         // Bounds the loop reads: array lengths, and value-type variables it does not write.
         let mut bounds: Vec<(String, bool)> = entry
             .iter()

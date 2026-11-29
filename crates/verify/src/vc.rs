@@ -954,7 +954,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut parts = vec![guard.to_string()];
         for q in &facts {
             let w = ground::weaken(&self.qfacts[q], true, &idx);
-            if !ground::has_quant(&w) && w.as_atom() != Some("true") {
+            if w.as_atom() != Some("true") {
                 parts.push(format!("(=> {q} {w})"));
             }
         }
@@ -6301,6 +6301,23 @@ impl<'p, 'a> Vc<'p, 'a> {
         if cands.is_empty() {
             return Ok(None);
         }
+        // A member of the receiver's contract type is that member (an attached library
+        // function of the same name would make the call ambiguous, which solc rejects), never a
+        // library function that happens to share its name.
+        let receiver = match &base.peel_parens().kind {
+            ExprKind::Ident(i) => match self.env.get(i.as_str()).map(|v| &v.ty) {
+                Some(Ty::Contract(n)) => Some(n.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(n) = receiver.or_else(|| self.nominal(base))
+            && self.prog.contract(&n).is_some_and(|c| {
+                c.kind != ast::ContractKind::Library && c.funcs.iter().any(|g| g.name == m)
+            })
+        {
+            return Ok(None);
+        }
         let mut all: Vec<&'a Expr<'a>> = vec![base];
         all.extend(argv.iter().copied());
         let vals = all.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
@@ -6617,9 +6634,37 @@ impl<'p, 'a> Vc<'p, 'a> {
                         })
                         .map(|(k, v)| (k.clone(), v.ty.clone()))
                         .collect();
+                    // Where its own writes (external calls aside) miss the state of the host's
+                    // call-stable relations, only reentrant entry points change that state, and
+                    // each keeps them.
+                    let stable = !self.host.call_stable.is_empty() && {
+                        self.lock_modset.set(true);
+                        let own = self.modset(f, &mut FxHashSet::default());
+                        self.lock_modset.set(false);
+                        own.is_some_and(|own| {
+                            let host = self.host;
+                            host.call_stable.iter().all(|r| {
+                                // a spec function R calls may read any state: then no own
+                                // write at all
+                                let mut calls = false;
+                                walk::sub_exprs(r.expr, &mut |x| {
+                                    calls |= matches!(x.kind, ExprKind::Call(..))
+                                });
+                                if calls {
+                                    own.is_empty()
+                                } else {
+                                    self.spec_state_names(r.expr).iter().all(|n| !own.contains(n))
+                                }
+                            })
+                        })
+                    };
+                    let pre = stable.then(|| self.with_host(|s| s.env.clone()));
                     for (k, ty) in keys {
                         let v = self.fresh_var(&k[6..], &ty);
                         self.env.insert(k, v);
+                    }
+                    if let Some(pre) = pre {
+                        self.with_host(|s| s.assume_call_stable(pre))?;
                     }
                 }
                 if !f.is_static() {
