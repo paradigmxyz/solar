@@ -401,3 +401,9 @@ settle, each costing the timeout plus up to two split timeouts.
 - Regression (verifier, math): src/libraries/TickLib.sol's TickLib.wExp fails its x < 0 postcondition
   (unknown) on 7a2a3254 at --timeout 120000 (191 s) and 300000 (474 s), with the origin specs as well;
   PORT.md recorded the file all green in 62 s on 3cd0b21c.
+- Verifier (acct): a broadcast lemma is not applied under a quantified goal's own binder. With
+  AcctLemmas.netFMono proved and in scope, `ensures forall address u :: netF(c[u], p[u], l[u], lf2) <=
+  netF(c[u], p[u], l[u], lf1)` (preconditions included in the body) comes back sat in 2 ms, while the
+  same ensures for a parameter address verifies (repro: a contract with three uint128 mappings and
+  `@custom:broadcast-use AcctLemmas.netFMono`). liquidateNetCreditNonIncreasing is therefore stated for
+  an arbitrary user (a ghost nothing writes) with a ground `@custom:use`, as the liq area does.
