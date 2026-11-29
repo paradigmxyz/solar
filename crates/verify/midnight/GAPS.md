@@ -256,3 +256,11 @@ Open:
   among them: the OA_AUTH assert right after withdraw's own authorization require, and roleTs[id]
   == 0 at touchMarket's creation point. So these are solver unknowns under load, not
   counterexamples. withdraw stays open.
+- Shared binary with d9eed327 (Houdini without MBQI), auth specs alone, --timeout 10000:
+  AuthHarness.multicall now ends in 965 s (it did not finish in 13 min before), but fails 90 of
+  131 obligations (150 unknowns, 7 counterexamples). Every contract invariant fails "must hold
+  before an external call" at the delegatecall: Houdini drops the quantified invariants as loop
+  candidates. They hold trivially at the head, since the loop body writes storage only through the
+  external call, after which the invariants are assumed. Reported to the verifier owner: carry the
+  contract invariants through such loops without Houdini. flashLoan's two loops around token calls
+  are the same shape.
