@@ -1061,3 +1061,8 @@ fn host_state_spec() {
 fn frame_ghost() {
     check("tests/cases/frame_ghost.sol")
 }
+
+#[test]
+fn opaque_recursion() {
+    check("tests/cases/opaque_recursion.sol")
+}
