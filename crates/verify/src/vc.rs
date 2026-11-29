@@ -922,6 +922,43 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         true
     }
+    /// The contract invariants owed at one point, checked together: their conjunction in one
+    /// query (z3 alone, bounded), and one query per invariant only where that does not prove
+    /// it, so a passing check point costs one query rather than one per invariant.
+    fn check_invs(&mut self, items: Vec<(String, &'p Spec<'a>)>, kind: &str, span: Span) {
+        let open: Vec<&(String, &'p Spec<'a>)> =
+            items.iter().filter(|(t, _)| !self.inv_entry.contains(t) && t != "true").collect();
+        if self.trial == 0 && self.guard != "false" && open.len() >= 2 && !self.smt.recording() {
+            let all = format!(
+                "(and {})",
+                open.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ")
+            );
+            let guard = self.guard.clone();
+            let ms = (self.smt.timeout_ms() / 2).min(10_000);
+            self.smt.role = Some(Role::Side);
+            if matches!(self.smt.check_quick(&guard, &all, ms), Res::Unsat) {
+                for (t, inv) in &items {
+                    self.checks += 1;
+                    let role = Role::Obligation {
+                        kind: kind.into(),
+                        span,
+                        spec: Some((inv.text.clone(), inv.span)),
+                    };
+                    self.smt.settled(
+                        &guard,
+                        t,
+                        role,
+                        "proved with the other invariants in one query",
+                    );
+                }
+                return;
+            }
+        }
+        for (t, inv) in items {
+            self.check_inv(&t, kind, span, inv);
+        }
+    }
+
     fn check_inv(&mut self, t: &str, kind: &str, span: Span, inv: &'p Spec<'a>) {
         if self.inv_entry.contains(t) {
             self.checks += 1;
@@ -2069,15 +2106,16 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.check(&v.t, "postcondition not satisfied", en.span, Some(en));
         }
         if f.is_entry() {
+            let kind = if ctor {
+                "contract invariant not established by constructor"
+            } else {
+                "contract invariant not preserved"
+            };
+            let mut items = vec![];
             for inv in &c.invariants {
-                let v = self.eval_spec(inv.expr)?;
-                let kind = if ctor {
-                    "contract invariant not established by constructor"
-                } else {
-                    "contract invariant not preserved"
-                };
-                self.check_inv(&v.t, kind, f.item.header.span, inv);
+                items.push((self.eval_spec(inv.expr)?.t, inv));
             }
+            self.check_invs(items, kind, f.item.header.span);
             // Transient storage is cleared when the transaction ends, and the next one starts
             // from that state: invariants over it must also hold with it cleared.
             let trans: Vec<(String, Ty)> = c
@@ -5798,10 +5836,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             for p in &c.lock_stable {
                 stable_pre.push(self.eval_spec(p.expr)?.t);
             }
+            let mut items = vec![];
             for inv in &c.invariants {
-                let v = self.eval_spec(inv.expr)?;
-                self.check_inv(&v.t, "contract invariant must hold before an external call (entry points without the reentrancy lock can still run)", span, inv);
+                items.push((self.eval_spec(inv.expr)?.t, inv));
             }
+            self.check_invs(items, "contract invariant must hold before an external call (entry points without the reentrancy lock can still run)", span);
         }
         if locked {
             // Under a reentrancy lock the callee cannot run our code, but it can still force ETH
@@ -5852,15 +5891,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         if !self.spec && !is_static && !locked {
             let c = self.c;
+            let mut items = vec![];
             for inv in &c.invariants {
-                let v = self.eval_spec(inv.expr)?;
-                self.check_inv(
-                    &v.t,
-                    "contract invariant must hold before an external call (reentrancy)",
-                    span,
-                    inv,
-                );
+                items.push((self.eval_spec(inv.expr)?.t, inv));
             }
+            self.check_invs(
+                items,
+                "contract invariant must hold before an external call (reentrancy)",
+                span,
+            );
             // reentrant calls run in this transaction, at this block.timestamp: __time is
             // unchanged; they run in frames of their own, so this frame's ghosts are unchanged too
             for sv in c.state.iter().filter(|s| {

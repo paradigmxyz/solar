@@ -172,7 +172,10 @@ steps are proved lemmas applied with `@custom:use`.
   `MATH_W` etc. in specs/Math.spec) and `result <= 2^206`.
 - `TickLib.tickToPrice(tick)` has an exact contract (proved in the run of src/libraries/TickLib.sol):
   returns only for `tick <= 6744`, `result == MATH_PRICEOFW(MATH_W(MATH_TARG(tick)))` and
-  `result <= 1e18` (Certora's tickToPriceAtMostWad, which TakeAmountsLibInvertibility assumes).
+  `result <= 1e18` (Certora's tickToPriceAtMostWad, which TakeAmountsLibInvertibility assumes), and
+  succeeds-if `tick <= 6744`; wExp has `@custom:decreases x < 0 ? 1 : 0` and succeeds-if `|x| <= 1e20`.
+- `TickToPriceRules.tickToPriceMonoB(t1, t2)` (broadcast): `t1 <= t2 <= 6744 ==> TickLib.tickToPrice(t1) <= TickLib.tickToPrice(t2)`
+  over the spec application, for other areas' tickToPrice reasoning.
 - UtilsLib.min and zeroFloorSub get their contracts in specs/LiquidationProfitability.spec (liq area).
 
 ### Rules
@@ -256,10 +259,10 @@ steps are proved lemmas applied with `@custom:use`.
 | TickToPrice | tickToPriceUsesPriceRoundingStep | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPrice | tickToPriceAtMostWad | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPriceIsMonotonic | tickToPriceIsMonotonic | ✔ proved (stronger) | harness/TickToPriceRules.sol | Certora summarizes wExp by a ghost with a monotonicity axiom (and requires wExp(maxInput) == maxOutput); here tickToPrice's code runs with wExp's proved contract, and monotonicity comes from wMono (proved) and divHalfDownAntitone/priceOfWAntitone (rounding half down is monotone) |
-| PriceToTick | priceToTickIsMonotonic | ✘ open | harness/PriceToTickRules.sol (not in targets) | needs pure-call linking (GAPS.md, math). The rules' post-loop reasoning is proved once the loop invariants hold (tried: only the loop's preservation stayed unknown); Certora also summarizes tickToPrice by a monotone ghost and unrolls the loop 14 times |
-| PriceToTick | priceToTickReturnsATickWithGreaterThanOrEqualPrice | ✘ open | | as above |
-| PriceToTick | priceToTickReturnsLowestMultipleOfSpacing | ✘ open | | as above |
-| PriceToTick | priceToTickRoundTrip | ✘ open | | as above |
+| PriceToTick | priceToTickIsMonotonic | ✔ proved (stronger) | harness/PriceToTickRules.sol | priceToTick's code runs with its binary search proved for any number of iterations (loop invariants over tickToPrice(t) in specs/Math.spec; Certora unrolls 14 times); tickToPrice through its proved contract. Certora's two ghost axioms (monotone, 1e18 at MAX_TICK) are the proved broadcast lemma tickToPriceMonoB and a call tickToPrice(6744), both over tickToPrice's spec application, which every returning call equals (pure-call linking). Needs verifier 3cd0b21c (linking through custom errors, function-level decreases on wExp). Wrong variant (strict) has a counterexample |
+| PriceToTick | priceToTickReturnsATickWithGreaterThanOrEqualPrice | ✔ proved (stronger) | harness/PriceToTickRules.sol | as above; wrong variant (p > price) has a counterexample |
+| PriceToTick | priceToTickReturnsLowestMultipleOfSpacing | ✔ proved (stronger) | harness/PriceToTickRules.sol | as above; Certora's assert_uint256(tick - spacing) is asserted (tick >= spacing) |
+| PriceToTick | priceToTickRoundTrip | ✔ proved (stronger) | harness/PriceToTickRules.sol | as above; wrong variant (recovered < tick) has a counterexample |
 | TakeAmountsLibInvertibility | buyerAssetsReachable | ✔ proved (changed form) | harness/TakeAmountsRules.sol | runs TakeAmountsLib.buyerAssetsToUnits, reads the same settlement fee through the same view call (now tied to the library's own call, verifier c120ec91) and tickToPrice through its contract, then replays take's price and asset computation (Midnight.take lines 347-353) on the returned units: buyerAssets == target. Changed form: the replay is a copy of take's lines, not take's code (Certora runs take, assumes the fee match with DISPATCHER and mulDiv as ghost axioms). 47 s at --timeout 120000. Wrong variant (target + 1) not proved |
 | TakeAmountsLibInvertibility | sellerAssetsReachable | ✔ proved (changed form) | harness/TakeAmountsRules.sol | as above, sellerAssets == target; 4 min in the full-file run at --timeout 60000 |
 | EcrecoverAuthorizer | effects | ✔ proved (changed form) | specs/Math.spec, EcrecoverAuthorizer.setIsAuthorized | nonce[authorizer] == old + 1 and every other nonce unchanged, asserted just before the call to Midnight.setIsAuthorized, where this frame's effects are complete: that call may reenter (Certora links Midnight's code, which does not) |
@@ -289,23 +292,36 @@ assumed health). Here: loops unbounded, mulDiv is UtilsLib's own code (opaque wi
 contract, specs/Math.spec) and each axiom used is a proved broadcast lemma
 (harness/MulDivLemmas.sol, harness/LiqLemmas.sol), maxLif is the real function, multicall and
 reentrancy kept. Target: harness/Liq.sol (MidnightLiq: Midnight plus the lemmas; MidnightNoDebt:
-plus the NoDebtWithoutCollateral invariant).
+plus the NoDebtWithoutCollateral invariant). Timed in the alt tree alt/liq.spec (Math.spec plus
+this area's specs; `run-alt.sh liq harness/Liq.sol -- --timeout 60000 --jobs 1`), official binary at
+35c0f52c, shared 4-CPU box at load 7 to 11: **MidnightLiq.liquidate ✔, 102 obligations, 350 s**
+(Certora: Liquidate.conf loop_iter 2, -timeout 3600; LiquidationProfitability.conf 100 z3 seeds,
+smt_timeout 60; LiquidationBoundedByLIF.conf 100 seeds, smt_timeout 150). UtilsLib.min and
+zeroFloorSub get arithmetic contracts (LiquidationProfitability.spec, each proved in under 1 s):
+their inlined assembly made a copy of liquidate's amount computation take 12 min with 5 unknowns,
+against 22 s with the contracts. LiqLemmas.wadSquaredOverAtMostWad and scaleUpAtLeast: ✔ 0.4 s.
+Non-vacuity: alt/liq-wrong.spec (liquidationLif without the one-unit slack, the LIF bound with WAD
+for maxLif, the frame without the liquidated position's exception, totalUnits unchanged) fails all
+five, as unknown at 60 s (no model found in time; none proved, 27 min); the two LiqLemmas variants
+weakened by one fail with counterexamples. In that run one true conjunct (debt > 0 and unlocked
+for the liquidated position) also came back unknown under load; it proved in the 350 s run.
 
 "Frame form": an assert at the function's first non-view external call, where all of its own
-storage writes are done (Midnight writes before calling out), comparing against old(), the state
-on entry. It states the function's own effect at any reentrancy depth; Certora instead models the
+storage writes are done (Midnight writes before calling out), comparing against ghost snapshots
+taken right after touchMarket (see Liquidate.spec for why not old()), over ghost indices nothing
+writes (so for every position, without a quantifier). It states the function's own effect at any reentrancy depth; Certora instead models the
 callbacks as non-reentrant.
 
 | Certora spec | Rule / invariant | Status | Where | Notes |
 |---|---|---|---|---|
-| LiquidationProfitability | liquidationLifRepaidUnits | ported, changed form | specs/LiquidationProfitability.spec | Asserts in liquidate once both amounts are computed. Price: the one liquidate read for collateralIndex (Certora: a per-oracle ghost); maxLif >= WAD proved (LiqLemmas.wadSquaredOverAtMostWad), not assumed. |
-| LiquidationProfitability | liquidationLifSeizedAssets | ported, changed form | same | As above. |
-| LiquidationBoundedByLIF | liquidationProfitBoundedInputRepaidUnits | ported, changed form | specs/LiquidationBoundedByLIF.spec | Same point and price; no data.length == 0 restriction (Certora's, for performance). |
-| LiquidationBoundedByLIF | liquidationProfitBoundedSeizedAssets | ported, changed form | same | Certora needs nonZeroCollateralsAreActivated because its price is the oracle's even for a non-activated collateral; with the price liquidate read (0 then) the bound needs no invariant. |
+| LiquidationProfitability | liquidationLifRepaidUnits | ✔ ported, changed form | specs/LiquidationProfitability.spec | Asserts in liquidate once both amounts are computed. Price: the one liquidate read for collateralIndex (Certora: a per-oracle ghost); maxLif >= WAD proved (LiqLemmas.wadSquaredOverAtMostWad), not assumed. |
+| LiquidationProfitability | liquidationLifSeizedAssets | ✔ ported, changed form | same | As above. |
+| LiquidationBoundedByLIF | liquidationProfitBoundedInputRepaidUnits | ✔ ported, changed form | specs/LiquidationBoundedByLIF.spec | Same point and price; no data.length == 0 restriction (Certora's, for performance). |
+| LiquidationBoundedByLIF | liquidationProfitBoundedSeizedAssets | ✔ ported, changed form | same | Certora needs nonZeroCollateralsAreActivated because its price is the oracle's even for a non-activated collateral; with the price liquidate read (0 then) the bound needs no invariant. |
 | LiquidationBoundedByLIF | nonZeroCollateralsAreActivated (requireInvariant) | not needed | - | Proved in CollateralBitmap.spec; nothing here rests on it. |
-| Liquidate | liquidateOnlyAffectsBalancesWhenLiquidatable | ported, frame form; weakened in one conjunct | specs/Liquidate.spec | Credit unchanged; debt, collateral and bitmap change only for (id, borrower[, collateralIndex]), debt and collateral only down; debt > 0 and unlocked on entry. 'Liquidatable' is 'matured, or debt > maxDebt' with maxDebt liquidate's own loop over the bitmap; Certora's '!isHealthy' (the same loop in isHealthy) needs a spec-level sum over the bitmap (GAPS). |
-| Healthiness | notLiquidatableWhenLocked | ported | specs/Liquidate.spec | liquidate returns only if the borrower was unlocked on entry. |
-| Healthiness | stayHealthyLiquidateOtherBorrower | ported, frame form | specs/Liquidate.spec | Another position's debt, bitmap, collateral and lock are unchanged by liquidate, so with fixed prices its health is unchanged (health is a function of exactly these). |
+| Liquidate | liquidateOnlyAffectsBalancesWhenLiquidatable | ✔ ported, frame form; weakened in one conjunct | specs/Liquidate.spec | Credit unchanged; debt, collateral and bitmap change only for (id, borrower[, collateralIndex]), debt and collateral only down; debt > 0 and unlocked after touchMarket. 'Liquidatable' is 'matured, or debt > maxDebt' with maxDebt liquidate's own loop over the bitmap; Certora's '!isHealthy' (the same loop in isHealthy) needs a spec-level sum over the bitmap (GAPS). |
+| Healthiness | notLiquidatableWhenLocked | ✔ ported | specs/Liquidate.spec | liquidate returns only if the borrower was unlocked (after touchMarket, which writes no lock). |
+| Healthiness | stayHealthyLiquidateOtherBorrower | ✔ ported, frame form | specs/Liquidate.spec | Another position's debt, bitmap, collateral and lock are unchanged by liquidate, so with fixed prices its health is unchanged (health is a function of exactly these). |
 | Healthiness | stayHealthyLiquidateSameBorrower | not ported | GAPS: bitmap sums | Health after seizing is a sum over the bitmap with one term lowered. |
 | Healthiness | stayHealthyOrLocked | not ported | GAPS: bitmap sums | supplyCollateral needs the sum to be monotone in one collateral (the other functions only lower debt, re-check health, or leave the position alone). |
 | Healthiness | liquidationLockedPreserved | not ported | GAPS: two-state across calls | |
@@ -315,10 +331,10 @@ callbacks as non-reentrant.
 | NoDebtWithoutCollateral(NativeECF) | liquidationLockClearedAtBoundary | not ported | GAPS: two-state across calls | |
 | NoDebtWithoutCollateral(NativeECF) | liquidationLockNeutral | not ported | GAPS: two-state across calls | liquidate's own part is in specs/Liquidate.spec (no lock write before its callbacks). |
 | RealizableBadDebt | realizableBadDebtCannotIncrease | not ported | GAPS: bitmap sums | |
-| RealizableBadDebt | liquidateRealizesTotalUnits | ported, changed form | specs/Liquidate.spec | totalUnits drops by exactly liquidate's badDebt (Certora's realizableBadDebt wrapper is a verbatim copy of that loop), and badDebt <= debt. Certora's 'badDebt <= totalUnits' follows under its precondition debt <= totalUnits. |
+| RealizableBadDebt | liquidateRealizesTotalUnits | ✔ ported, changed form | specs/Liquidate.spec | totalUnits drops by exactly liquidate's badDebt (Certora's realizableBadDebt wrapper is a verbatim copy of that loop), and badDebt <= debt. Certora's 'badDebt <= totalUnits' follows under its precondition debt <= totalUnits. |
 | RealizableBadDebt | healthyHasNoRealizableBadDebt | not ported | GAPS: bitmap sums | Relates isHealthy's loop to the bad-debt loop. |
 | RealizableBadDebtLiquidate | liquidateRealizesBadDebt | not ported | GAPS: bitmap sums | |
-| RealizableBadDebtLiquidate | liquidateDoesNotIncreaseOtherRealizableBadDebt | ported, frame form | specs/Liquidate.spec | Another position's debt, bitmap and collateral are unchanged by liquidate; its realizable bad debt is a function of these and the fixed prices. |
+| RealizableBadDebtLiquidate | liquidateDoesNotIncreaseOtherRealizableBadDebt | ✔ ported, frame form | specs/Liquidate.spec | Another position's debt, bitmap and collateral are unchanged by liquidate; its realizable bad debt is a function of these and the fixed prices. |
 | PostDropRealizableBadDebt | postDropRbdLiquidateNonIncrease | not ported | GAPS: bitmap sums | |
 ## auth: Role, OnlyAuthorizedCanChange(UpdatedValues), CreatedMarkets, NotCreatedMarket, SettlementFeeBoundaries, MarketNotReadBeforeCreated, Midnight
 
@@ -607,3 +623,6 @@ fails exactly those two invariants in 133 s). Every ✔ is backed by a wrong var
 setters (succeeds-if true, wrong ensures, dropped or wrong mirror sync, flipped asserts,
 tightened bounds), constructor sync, isolation, settlement fee breakpoints and bounds, the two
 NotCreatedMarket wrappers.
+Re-run on the gaps binary 3cd0b21c (02:23, Nov 29), all green: src/libraries/TickLib.sol 62 s, TickToPriceRules
+(43) 99 s, PriceToTickRules (4) 289 s, TakeAmountsRules (4) 178 s at --timeout 120000. Certora's PriceToTick conf:
+loop_iter 14, -timeout 3600.

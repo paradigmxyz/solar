@@ -176,9 +176,12 @@
 # ---------------------------------------------------------------- mulDiv lemmas
 # The credit, pending-fee and loss-factor invariants (Midnight.spec) rest on mulDiv lemmas proved
 # in harness/MulDivLemmas.sol, each applied once with @custom:use where the fact is needed (a
-# broadcast over a contract-level function instantiates at every mulDiv term and blows up). The
-# uses resolve when the program includes MulDivLemmas.sol: verify these functions through
-# harness/AuthHarness.sol.
+# broadcast over a contract-level function instantiates at every mulDiv term and blows up).
+# Midnight spec-imports MulDivLemmas.sol, so they resolve in every run that loads src/Midnight.sol;
+# harness/MulDivLemmas.sol is verified on its own (targets.txt).
+
+== contract Midnight
+@custom:spec-import ../harness/MulDivLemmas.sol
 
 # Slashing never raises credit (needs lastLossFactor <= lossFactor), and the slashed pending fee
 # stays below the slashed credit (needs pendingFee <= credit).

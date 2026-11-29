@@ -275,6 +275,11 @@ impl Smt {
         }
     }
 
+    /// Whether the queries are recorded for `--emit-lean`, which wants one query per obligation.
+    pub(crate) fn recording(&self) -> bool {
+        self.record.is_some()
+    }
+
     /// The index the next recorded query will have, for naming a case split's parent.
     pub(crate) fn next_query(&self) -> usize {
         self.record.as_ref().map_or(0, |r| r.len())

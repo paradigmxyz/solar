@@ -23,7 +23,7 @@
 # (proved by revealing it) gives the loops' step: bit K survives clearing another bit.
 == statement Midnight.isHealthy /return maxDebt >= _debt;/
 @custom:use CallsBitLemmas.bitOfZero(REV_K)
-== statement Midnight.liquidate /if \(badDebt > 0\) \{/
+== statement Midnight.liquidate /^\s*require\($/#2
 @custom:use CallsBitLemmas.bitOfZero(REV_K)
 == statement Midnight.isHealthy /_collateralBitmap = _collateralBitmap.clearBit\(i\);/
 @custom:use CallsBitLemmas.clearBitKeeps(_collateralBitmap, i, REV_K)
