@@ -5,6 +5,9 @@
 
 # ---------------------------------------------------------------- roles
 
+== statement Midnight.constructor /configurator = msg.sender;/
+@custom:ghost roleCfg = msg.sender
+
 == statement Midnight.setConfigurator /configurator = newConfigurator;/
 @custom:assert msg.sender == configurator
 @custom:ghost roleCfg = newConfigurator

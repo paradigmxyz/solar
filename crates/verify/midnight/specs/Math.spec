@@ -38,11 +38,42 @@
 @define MATH_T(x) (MATH_S(x) * MATH_R(x) / 3000000000000000000)
 @define MATH_EXPR(x) (1000000000000000000 + MATH_R(x) + MATH_S(x) + MATH_T(x))
 @define MATH_WPOS(x) (uint256(MATH_EXPR(x)) * 2 ** uint256(MATH_Q(x)))
-@define MATH_W(x) (x >= 0 ? MATH_WPOS(x) : 1000000000000000000000000000000000000 / MATH_WPOS(-x))
+# int256(0 - x) is -x written as the unchecked negation in wExp's code is encoded,
+# so the recursive call's contract matches syntactically (see GAPS.md, math).
+@define MATH_W(x) (x >= 0 ? MATH_WPOS(x) : 1000000000000000000000000000000000000 / MATH_WPOS(int256(0 - x)))
 
 == function TickLib.wExp
 @custom:requires -100000000000000000000 <= x && x <= 100000000000000000000
-@custom:ensures result == MATH_W(x)
+@custom:ensures x >= 0 ==> result == MATH_WPOS(x) && result >= 500000000000000000
+@custom:ensures x < 0 ==> result == 1000000000000000000000000000000000000 / MATH_WPOS(int256(0 - x))
+@custom:ensures result <= 2 ** 206
+
+# Bounds that show no unchecked operation of the x >= 0 branch wraps.
+== statement TickLib.wExp /int256 r = x - q \* ln2;/
+@custom:assert q == MATH_Q(x) && 0 <= q && q <= 145
+
+== statement TickLib.wExp /int256 secondTerm = r \* r/
+@custom:assert r == MATH_R(x) && -322611214989459870 <= r && r < 370535965570485439
+
+== statement TickLib.wExp /int256 thirdTerm = secondTerm \* r/
+@custom:assert secondTerm == MATH_S(x) && 0 <= secondTerm && secondTerm <= 70000000000000000
+
+== statement TickLib.wExp /int256 expR = 1e18/
+@custom:assert thirdTerm == MATH_T(x) && -10000000000000000 <= thirdTerm && thirdTerm <= 10000000000000000
+
+== statement TickLib.wExp /return uint256\(expR\) << uint256\(q\);/
+@custom:assert expR == MATH_EXPR(x) && 500000000000000000 <= expR && expR <= 2000000000000000000
+
+# tickToPrice's exact contract. Its argument to wExp is written as the unchecked code
+# computes it (MATH_TARG), so wExp's contract instance matches syntactically; the rounding
+# (MATH_PRICEOFW) is in exact arithmetic, as nothing wraps for w <= 2^206.
+@define MATH_TARG(t) int256(4987541511039073 * int256(3372 - int256(t)))
+@define MATH_PRICEOFW(w) ((1000000000000000000000000000000000000 + (1000000000000000000 + w - 1) / 2) / (1000000000000000000 + w) + (100000000000 - 1) / 2) / 100000000000 * 100000000000
+
+== function TickLib.tickToPrice
+@custom:ensures tick <= 6744
+@custom:ensures result == MATH_PRICEOFW(MATH_W(MATH_TARG(tick)))
+@custom:ensures result <= 1000000000000000000
 
 # ---------------------------------------------------------------- math: EcrecoverAuthorizer
 # Certora's EcrecoverAuthorizer.spec. The external call to Midnight may reenter, so

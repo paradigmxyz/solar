@@ -33,6 +33,8 @@ pub(crate) struct Smt {
     record: Option<Box<Recorder>>,
     /// What the next query is for, for `--emit-lean`; a query without one is a side query.
     pub role: Option<Role>,
+    /// Ask z3 alone, with no race on unknown (`check_quick`).
+    no_race: bool,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -111,6 +113,7 @@ impl Smt {
             error: None,
             record: crate::lean::recorder(),
             role: None,
+            no_race: false,
         }
     }
 
@@ -193,12 +196,24 @@ impl Smt {
     }
 
     pub(crate) fn check_with_timeout(&mut self, guard: &str, goal: &str, ms: u64) -> Res {
+        if self.z3.is_none() {
+            return self.check(guard, goal, &[]);
+        }
         let old = self.timeout_ms;
         self.timeout_ms = ms;
         self.raw(&format!("(set-option :timeout {ms})\n"));
         let r = self.check(guard, goal, &[]);
         self.timeout_ms = old;
         self.raw(&format!("(set-option :timeout {old})\n"));
+        r
+    }
+
+    /// Is goal valid under guard, asked of z3 alone within `ms`: for side queries whose unknown
+    /// costs nothing (inference candidates, the vacuity check), so no other solver races it.
+    pub(crate) fn check_quick(&mut self, guard: &str, goal: &str, ms: u64) -> Res {
+        self.no_race = true;
+        let r = self.check_with_timeout(guard, goal, ms);
+        self.no_race = false;
         r
     }
 
@@ -263,16 +278,41 @@ impl Smt {
             self.raw("(pop 1)\n");
             return (Res::Unknown("unknown (--dry-run)".into()), None);
         }
-        let r = self.check_z3(guard, goal, cex);
+        // The incremental Int query gets an eighth of the budget (at least 2 s); what it leaves
+        // undecided then races the bitvector lowering and a fresh Int query for the full budget,
+        // so the race no longer waits out the whole timeout first.
+        let full = self.timeout_ms;
+        let short = if self.no_race { full } else { (full / 8).max(2000).min(full) };
+        let r = if short < full {
+            self.timeout_ms = short;
+            self.raw(&format!(
+                "(set-option :timeout {short})
+"
+            ));
+            let r = self.check_z3(guard, goal, cex);
+            self.timeout_ms = full;
+            self.raw(&format!(
+                "(set-option :timeout {full})
+"
+            ));
+            r
+        } else {
+            self.check_z3(guard, goal, cex)
+        };
         if let Some(e) = &self.error {
             return (Res::Unknown(format!("internal solver error: {e}")), None);
         }
         let Res::Unknown(why) = r else { return (r, Some("z3".into())) };
-        match self.race(guard, goal) {
+        if self.no_race {
+            return (Res::Unknown(why), None);
+        }
+        match self.race(guard, goal, short < full) {
             Some((true, who)) => {
                 *self.stats.wins.entry(who.clone()).or_default() += 1;
                 (Res::Unsat, Some(who))
             }
+            // the same Int query as the incremental one, given the whole budget
+            Some((false, who)) if who == "z3(int)" => (Res::Sat(vec![]), Some(who)),
             Some((false, who)) => {
                 (Res::Unknown(format!("{why}; {who} found a model of the query")), None)
             }
@@ -284,7 +324,7 @@ impl Smt {
     /// same query and take the first definite answer. cvc5 gets the integer query; bitwuzla and z3
     /// get its exact bitvector lowering (bvlower), which settles the bit-twiddling and wide
     /// fixed-point arithmetic integer solvers struggle with.
-    fn race(&mut self, guard: &str, goal: &str) -> Option<(bool, String)> {
+    fn race(&mut self, guard: &str, goal: &str, int_z3: bool) -> Option<(bool, String)> {
         if std::env::var("SOLAR_VERIFY_RACE").as_deref() == Ok("off") {
             return None;
         }
@@ -300,6 +340,14 @@ impl Smt {
                 cvc5.clone(),
                 vec!["--lang=smt2".into(), "--incremental".into(), format!("--tlimit={t}")],
                 int_script,
+            ));
+        }
+        if int_z3 {
+            jobs.push((
+                "z3(int)".into(),
+                std::env::var("SOLAR_VERIFY_Z3").unwrap_or_else(|_| "z3".into()),
+                vec!["-in".into(), "-smt2".into(), format!("-t:{t}")],
+                format!("{}{q}", self.transcript),
             ));
         }
         let lowered = crate::bvlower::lower(&format!("{}{q}", self.transcript));
@@ -360,7 +408,9 @@ impl Smt {
                     answer = Some((true, name));
                     break;
                 }
-                Some(false) if answer.is_none() && (name == "cvc5" || exact) => {
+                Some(false)
+                    if answer.is_none() && (name == "cvc5" || name == "z3(int)" || exact) =>
+                {
                     answer = Some((false, name));
                     break;
                 }
