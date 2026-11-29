@@ -1657,7 +1657,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         // The application lies in its return type's range while the body is evaluated over the
         // integers: they are equal only where the body lies in that range.
         let eq = format!("(= {} {})", a.t, b.t);
-        match a.ty.range(&b.t) {
+        let unbounded = !opaque.is_empty() && opaque.iter().all(|f| f.unbounded);
+        match a.ty.range(&b.t).filter(|_| !unbounded) {
             Some(r) => self.assume(&format!("(=> {r} {eq})")),
             None => self.assume(&eq),
         }
@@ -6415,7 +6416,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     a.join(" "),
                     ret.sort()
                 ));
-                self.ret_bound(&fname, &ret);
+                if !f.unbounded {
+                    self.ret_bound(&fname, &ret);
+                }
             }
             let t = if args.is_empty() {
                 fname
@@ -6426,6 +6429,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 )
             };
             if self.bound.is_empty()
+                && !f.unbounded
                 && let Some(r) = ret.range(&t)
             {
                 self.smt.send(&format!(
@@ -6433,6 +6437,8 @@ impl<'p, 'a> Vc<'p, 'a> {
 "
                 ));
             }
+            // an unbounded application is a mathematical integer, of no machine type
+            let ret = if f.unbounded && ret.sort() == "Int" { Ty::Lit } else { ret };
             return Ok(vec![Self::val(ret, t)]);
         }
         if self.spec && f.opaque {
