@@ -27,7 +27,25 @@ Closed (each with a test under crates/verify/tests/cases):
 - spec `<<` by a symbolic amount is exact (shl_spec.sol).
 - create2 of abi.encodePacked(SSTORE2_PREFIX, data) is no external call (create_quiet.sol).
 
-Open: see the end of this section.
+Also closed since: struct dynamic-array lengths (struct_len.sol), pure-call linking
+(pure_link.sol), keccak256 of constant strings (hash_const.sol), apply_specs features
+(tests/apply_specs), frame ghosts (frame_ghost.sol), library specs naming host state
+(host_state_spec.sol), new arrays own their memory (memalias_new.sol), view calls from inlined
+libraries (view_from_lib.sol), recursive opaque reveal needs a proved measure (SOUNDNESS,
+opaque_recursion.sol), function-level decreases (fn_decreases.sol), abs intervals in the bv
+lowering, Houdini/vacuity bounds. Midnight.withdraw with every area's specs (SOLAR_VERIFY_PROFILE):
+solver time 75 s -> 37 s, now dominated by Houdini side queries that z3 cannot settle under
+quantified invariants (0.5 s each).
+
+Open:
+
+- Popcount relations do not close by bit-blasting the whole SWAR (z3 300 s on the lowered
+  query); they close through the stage lemmas in harness/BitmapHarness.sol (PopLemmas).
+- A spec-level UF of a pure function with a contract does not carry its ensures (sound only with
+  a succeeds-if covering the requires); ghost code calling W.price sees only the UF.
+- call-stable two-state relations across external calls (liq), and a bitmap-sum spec function
+  with fixed-array parameters (liq blocker 2) are not implemented.
+- The unchecked negation wrap takes its interval from the type, not path facts (math).
 ## calls
 
 - **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
