@@ -3,8 +3,8 @@
 # Certora counts the CALLs, STATICCALLs and DELEGATECALLs each entry point
 # executes with opcode hooks (callees unresolved, so per frame). Here:
 #  - frame ghosts (one per call frame, kept across external calls) count them:
-#    ecCalls[a] at the one CALL statement of SafeTransferLib.safeTransfer and
-#    safeTransferFrom and at each callback statement, ecStatic[a] at each view
+#    ecCalls[a] at each statement calling SafeTransferLib.safeTransfer or
+#    safeTransferFrom (one CALL each, to token) and at each callback statement, ecStatic[a] at each view
 #    call (ratifier, enter gate, oracles, liquidator gate), ecDelegate at
 #    multicall's delegatecall. The rules are Certora's asserts relative to the
 #    frame's entry values (frame ghosts are arbitrary at entry).
@@ -30,10 +30,33 @@
 @custom:frame-ghost bool ecActivates
 
 # ---------------------------------------------------------------- counted statements
-== statement SafeTransferLib.safeTransfer /token.call\(abi.encodeCall\(IERC20.transfer,/
+# Each SafeTransferLib.safeTransfer/safeTransferFrom makes one CALL, to token, with no
+# value (its one token.call; library statements cannot update the host's frame
+# ghosts), so the count goes on Midnight's statement that calls it.
+== statement Midnight.claimSettlementFee /SafeTransferLib.safeTransfer\(token, receiver, amount\);/
 @custom:ghost ecCalls[token] = ecCalls[token] + 1
-== statement SafeTransferLib.safeTransferFrom /token.call\(abi.encodeCall\(IERC20.transferFrom/
-@custom:ghost ecCalls[token] = ecCalls[token] + 1
+== statement Midnight.claimContinuousFee /SafeTransferLib.safeTransfer\(market.loanToken, receiver, amount\);/
+@custom:ghost ecCalls[market.loanToken] = ecCalls[market.loanToken] + 1
+== statement Midnight.take /SafeTransferLib.safeTransferFrom\(offer.market.loanToken, payer, address\(this\)/
+@custom:ghost ecCalls[offer.market.loanToken] = ecCalls[offer.market.loanToken] + 1
+== statement Midnight.take /SafeTransferLib.safeTransferFrom\(offer.market.loanToken, payer, receiver, sellerAssets\)/
+@custom:ghost ecCalls[offer.market.loanToken] = ecCalls[offer.market.loanToken] + 1
+== statement Midnight.withdraw /SafeTransferLib.safeTransfer\(market.loanToken, receiver, units\);/
+@custom:ghost ecCalls[market.loanToken] = ecCalls[market.loanToken] + 1
+== statement Midnight.repay /SafeTransferLib.safeTransferFrom\(market.loanToken, payer, address\(this\), units\);/
+@custom:ghost ecCalls[market.loanToken] = ecCalls[market.loanToken] + 1
+== statement Midnight.supplyCollateral /SafeTransferLib.safeTransferFrom\(collateralToken, msg.sender, address\(this\), assets\);/
+@custom:ghost ecCalls[collateralToken] = ecCalls[collateralToken] + 1
+== statement Midnight.withdrawCollateral /SafeTransferLib.safeTransfer\(collateralToken, receiver, assets\);/
+@custom:ghost ecCalls[collateralToken] = ecCalls[collateralToken] + 1
+== statement Midnight.liquidate /SafeTransferLib.safeTransfer\(market.collateralParams\[collateralIndex\].token, receiver, seizedAssets\);/
+@custom:ghost ecCalls[market.collateralParams[collateralIndex].token] = ecCalls[market.collateralParams[collateralIndex].token] + 1
+== statement Midnight.liquidate /SafeTransferLib.safeTransferFrom\(market.loanToken, payer, address\(this\), repaidUnits\);/
+@custom:ghost ecCalls[market.loanToken] = ecCalls[market.loanToken] + 1
+== statement Midnight.flashLoan /SafeTransferLib.safeTransfer\(tokens\[i\], callback, assets\[i\]\);/
+@custom:ghost ecCalls[tokens[i]] = ecCalls[tokens[i]] + 1
+== statement Midnight.flashLoan /SafeTransferLib.safeTransferFrom\(tokens\[i\], callback, address\(this\), assets\[i\]\);/
+@custom:ghost ecCalls[tokens[i]] = ecCalls[tokens[i]] + 1
 == statement Midnight.take /bytes memory buyerCallbackData = /
 @custom:ghost ecCalls[buyerCallback] = ecCalls[buyerCallback] + 1
 == statement Midnight.take /bytes memory sellerCallbackData = /
@@ -65,6 +88,12 @@
 @custom:ghost ecCalls[callback] = ecCalls[callback] + 1
 == statement Midnight.multicall /address\(this\).delegatecall\(calls\[i\]\)/
 @custom:ghost ecDelegate = ecDelegate + 1
+
+== statement Midnight.touchMarket /for \(uint256 i = 0; i < market.collateralParams.length; i\+\+\) \{/
+# The loop calls nothing; without these its havoc reaches the frame ghosts.
+@custom:invariant ecCalls == old(ecCalls)
+@custom:invariant ecStatic == old(ecStatic)
+@custom:invariant ecDelegate == old(ecDelegate)
 
 # ---------------------------------------------------------------- completeness (ecG)
 == statement Midnight.withdraw /SafeTransferLib.safeTransfer\(market.loanToken, receiver, units\);/
@@ -170,6 +199,11 @@
 @custom:ensures ecCalls[market.loanToken] == old(ecCalls[market.loanToken]) + 1
 @custom:ensures EC_SAME_CALLS_BUT(market.loanToken)
 @custom:ensures EC_NO_STATIC
+
+== function Midnight.isHealthy
+# isHealthyCalls
+@custom:ensures EC_NO_CALLS
+@custom:ensures forall address ecA :: ecStatic[ecA] != old(ecStatic[ecA]) ==> EC_IS_ORACLE(market, ecA)
 
 == function Midnight.multicall
 # multicallCalls
