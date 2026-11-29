@@ -281,3 +281,6 @@ Open:
   unknowns (feeSetter == roleFeeSetter preserved, roleTs[id] == 0 in the creation branch), so the
   shared path context is what is expensive. multicall: no result in 25 min (it ended in 965 s with
   d9eed327). Reported to the verifier perf owner.
+- a8823b60 (shared binary): AuthHarness.touchMarket still unknown on 46/144 (906 s, auth specs
+  alone, --timeout 10000). A bisect run with the 23:32 binary on today's auth tree was stopped
+  unfinished at the lead's request (contract-level runs paused).
