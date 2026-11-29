@@ -81,6 +81,7 @@ NatSpec tag names are lowercase letters and `-`.
 | function | `@custom:trusted` | the body is not verified; callers use its contract (`--spec-check` tests it) |
 | function | `@custom:spec` | a single-`return` function usable in specs (pure and view ones are by default) |
 | function | `@custom:opaque` | a spec function seen as uninterpreted, except through `@custom:reveal` |
+| function | `@custom:unbounded` | on an opaque spec function: its applications are mathematical integers rather than values of its return type, so `@custom:reveal` equates body and application everywhere; code may not call it |
 | function | `@custom:broadcast` | a lemma whose requires ==> ensures, for all values of its parameters, is an axiom where `@custom:broadcast-use` names it (see Broadcast lemmas) |
 | function | `@custom:trigger e1, e2` | on a broadcast lemma: terms whose instances make the solver apply it, as one multi-pattern; each tag adds a pattern |
 | function | `@custom:broadcast-use L G` | this function's proof assumes broadcast lemmas `L` and the lemmas of group `G` (`C.L` names another contract's) |
