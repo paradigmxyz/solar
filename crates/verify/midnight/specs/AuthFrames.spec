@@ -151,9 +151,12 @@
 @custom:assert OA_TAKE(buyer) && OA_TAKE(seller)
 @custom:assert MD_MAXED_OK(id, buyer) && MD_MAXED_OK(id, seller)
 @custom:assert claimableSettlementFee[offer.market.loanToken] == old(claimableSettlementFee[offer.market.loanToken]) + buyerAssets - sellerAssets
-@custom:assert position[id][buyer].pendingFee <= position[id][buyer].credit && position[id][seller].pendingFee <= position[id][seller].credit
-@custom:assert (position[id][buyer].credit == 0 ==> position[id][buyer].pendingFee == 0) && (position[id][seller].credit == 0 ==> position[id][seller].pendingFee == 0)
-@custom:assert (position[id][buyer].credit == 0 || position[id][buyer].debt == 0) && (position[id][seller].credit == 0 || position[id][seller].debt == 0)
+@custom:assert position[id][buyer].pendingFee <= position[id][buyer].credit
+@custom:assert position[id][seller].pendingFee <= position[id][seller].credit
+@custom:assert position[id][buyer].credit == 0 ==> position[id][buyer].pendingFee == 0
+@custom:assert position[id][seller].credit == 0 ==> position[id][seller].pendingFee == 0
+@custom:assert position[id][buyer].credit == 0 || position[id][buyer].debt == 0
+@custom:assert position[id][seller].credit == 0 || position[id][seller].debt == 0
 @custom:assert marketState[id].totalUnits == mdSumDebt[id] - aDebt[id][buyer] - aDebt[id][seller] + position[id][buyer].debt + position[id][seller].debt + marketState[id].withdrawable
 @custom:ghost mdSumDebt[id] = mdSumDebt[id] - aDebt[id][buyer] + position[id][buyer].debt
 @custom:ghost aDebt[id][buyer] = position[id][buyer].debt

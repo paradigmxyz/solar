@@ -72,7 +72,17 @@ contract AuthHarness is Midnight {
         bytes32 id = touchMarket(market);
         (uint128 c0, uint128 p0,) = updatePositionView(market, id, user);
         _updatePosition(market, id, user);
+        // Stepping stones: the update stored the viewed values and moved lastLossFactor and
+        // lastAccrual to now, so the second view slashes by a factor of 1 and accrues no fee.
+        /// @custom:assert position[id][user].credit == c0 && position[id][user].pendingFee == p0
+        /// @custom:assert position[id][user].lastLossFactor == marketState[id].lossFactor && position[id][user].lastAccrual == block.timestamp
+        /// @custom:assert p0 <= c0
+        /// @custom:assert marketState[id].lossFactor == type(uint128).max ==> c0 == 0
+        /// @custom:use MulDivLemmas.axiomMathMulDivDownIdentity(c0, marketState[id].lossFactor < type(uint128).max ? type(uint128).max - marketState[id].lossFactor : 1)
+        /// @custom:use MulDivLemmas.axiomMathMulDivUpZeroB(p0, c0 > 0 ? c0 : 1)
+        /// @custom:use MulDivLemmas.axiomMathMulDivDownZeroB(p0, market.maturity > block.timestamp ? market.maturity - block.timestamp : 1)
         (uint128 c1, uint128 p1,) = updatePositionView(market, id, user);
-        /// @custom:assert c1 == c0 && p1 == p0
+        /// @custom:assert c1 == c0
+        /// @custom:assert p1 == p0
     }
 }
