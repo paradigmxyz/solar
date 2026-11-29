@@ -7459,3 +7459,143 @@ independent replay evidence, and the joint Lean 4.35.0 proofs. The proofs
 connect pinned `solidity-lean` lowered MIR and EthLib execution through
 the local backend theorem for 11 symbolic Cancun paths in `Entry` and
 `Routes`. [Backend handoff](BACKEND_HANDOFF.md)
+
+## Rebased pinned corpus verification
+
+The replay port at `4c1597a6be31fe592793957f6636c87395a42489` was
+checked on `origin/main` at `ded14175dc356dade2a9d232c1532377242fd799`.
+The compiler and replay binaries were built together with Rust 1.100.0
+and the workspace `evm2` revision
+`7c9f3b6deb23005fc84596ba1b13a6492d942014`. Builds, proof checks, and
+replays ran serially using the existing target directory.
+
+A clean Lean 4.34.1 build completed all 267 jobs. The regenerated backend
+certificates checked 11 symbolic Cancun paths and six lowered MIR
+pass compositions against the rebased compiler, and both consumer
+instantiations checked. Lean 4.35.0 checked both
+`BackendAdapter.full_composition` theorems with the pinned solidity-lean
+and EthLib models. Both fixtures retained the recorded first-lowered
+MIR and creation and runtime bytecode fingerprints. Independent Rust
+replay matched 47 concrete runtime observations. The changed `Routes`
+runtime failed the Lean result proof and reverted on the sampled call
+in Rust. The [backend handoff](BACKEND_HANDOFF.md) states the quantifiers
+and runtime frame boundary.
+
+### Fingerprints
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Compiler `0.8.36+commit.00b0c5b6.solar.0.3.1-dev` | `63db1d912b34cdd984d8acbe22e67bae7021db00ee7a5ff98ae1ee4b16d0a7b7` |
+| Rust replay | `fa6d3b5a2a90a44c75e6889ca01e752fed083ba6144bb6188457f351c763bb07` |
+| Census checker | `fce88612c8ff56e5000ae4d10dc75e5382a599ef07ac9c5440f6c10b00505a7f` |
+| Retry checker | `e09038907415ffb2bf80b4fc94072a6c07f164dc3881e065ed938f904bb5b25b` |
+| Contract manifest | `b08af7eb00ac67a5ef1200d50273beedc48d5517838ed67504bd1a76ba96b7b7` |
+| Stateful manifest | `3193db94999b3c2378199626e15bda339217fd8c138c819b63cf451f2cb76c2f` |
+| Sorted contract capture IDs | `1dbe226425c61e15c1e67c82418b7e24704e9cabbfc5a5bddf7d401cec3b67e0` |
+| `target/tv-rebase-corpus/results.json` | `10347070b0619ac65548e40b47d895486cac7aab6a623e3ea117c254bba5bb09` |
+| `target/tv-rebase-retries/results.json` | `560ad8358173e4feea00cf3e175c73ff103fa6dbd433d61f63c359e81700911a` |
+| `target/tv-rebase-stateful/results.json` | `a554353c8e0205dffd39ce36118a69956a32e024d3d06a68988cfc760bc62ab5` |
+| `target/tv-rebase-stateful-retry/results.json` | `5c2ca0c5fdaee8251d8fcf6d509b9f7551379eda3d77ecb6f4ee4542da5543c3` |
+
+The archived Solidity sources and Standard JSON fingerprints match the
+M5 inputs for all three contracts. Each manifest case emitted identical
+ABI, creation bytecode, and runtime bytecode with capture enabled and
+disabled. WETH and Morpho also retained the M5 output hashes. ERC20Mock
+retained its ABI, and upstream `1d7a16ded4` shortened the runtime from
+1,035 to 1,029 bytes. Its new output SHA-256 is
+`cc08afe22ffb773671fc282b4b60a515b7ffc822b6fd8fff80779954ba235984`.
+The rebased corpus shares 500 exact capture IDs with M5 and has 1,728
+new IDs. The 73 StatefulRoutes IDs and its output hash match M5.
+
+### Default census and exact retries
+
+The default census selected every capture at seed zero with three
+seconds per prover invocation. The initial contract totals were 1,547
+verified, 369 unsupported, 311 timed out, and one tool error. macOS
+returned `EPERM` when cleaning up a group whose processes had already
+exited. Commit `4481d18db` preserves timeout status after confirming
+the group leader has exited. The regression checks also exercise
+termination of a live child.
+
+The 15-second retry recovered all seven previously verified captures
+that lost verification on identical IDs. The retry checked 18 captures
+in all because the ERC20Mock ABI root proof needs its function-local
+premises. The stateful run initially verified 44 captures. Its only
+timeout verified at 15 seconds. Neither run produced a counterexample.
+All verified results retain the model and caller assumptions in their
+individual reports. Default MIR proofs can leave physical gas and
+placement outside their observations.
+
+| Contract | Captured | Verified | Unsupported | Timed out | Failed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Solady WETH | 330 | 284 | 20 | 26 | 0 |
+| OpenZeppelin ERC20Mock | 373 | 308 | 26 | 39 | 0 |
+| Morpho Blue | 1,525 | 962 | 321 | 242 | 0 |
+| **Contract total** | **2,228** | **1,554** | **367** | **307** | **0** |
+| StatefulRoutes | 73 | 45 | 28 | 0 | 0 |
+
+The per-pass table includes the recovered exact retries.
+
+| Layer | Pass | Captured | Verified | Unsupported | Timed out | Failed |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| EVM IR | `block-cse` | 10 | 7 | 1 | 2 | 0 |
+| EVM IR | `block-layout` | 368 | 286 | 68 | 14 | 0 |
+| EVM IR | `cfg-simplify` | 7 | 5 | 2 | 0 | 0 |
+| EVM IR | `cfg-simplify-early` | 291 | 125 | 151 | 15 | 0 |
+| EVM IR | `compact-pushes` | 118 | 68 | 44 | 6 | 0 |
+| EVM IR | `copy-loop-blocks` | 2 | 2 | 0 | 0 | 0 |
+| EVM IR | `dce` | 2 | 0 | 0 | 2 | 0 |
+| EVM IR | `inline-returns` | 14 | 5 | 6 | 3 | 0 |
+| EVM IR | `late-word` | 19 | 16 | 2 | 1 | 0 |
+| EVM IR | `loop-layout` | 29 | 24 | 2 | 3 | 0 |
+| EVM IR | `outline` | 7 | 1 | 0 | 6 | 0 |
+| EVM IR | `peephole-early` | 35 | 32 | 1 | 2 | 0 |
+| EVM IR | `reorder-expressions` | 1 | 1 | 0 | 0 | 0 |
+| EVM IR | `reorder-pushes` | 5 | 3 | 0 | 2 | 0 |
+| EVM IR | `stack-normalize` | 5 | 2 | 2 | 1 | 0 |
+| EVM IR | `stack-reschedule` | 17 | 11 | 0 | 6 | 0 |
+| EVM IR | `tail-merge` | 49 | 44 | 3 | 2 | 0 |
+| EVM IR | `terminal-dedup` | 124 | 105 | 18 | 1 | 0 |
+| MIR | `byte-run-loads` | 14 | 12 | 0 | 2 | 0 |
+| MIR | `call-cleanup` | 1 | 1 | 0 | 0 | 0 |
+| MIR | `cfg-simplify` | 144 | 117 | 2 | 25 | 0 |
+| MIR | `check-elim` | 8 | 6 | 1 | 1 | 0 |
+| MIR | `coalesce-allocs` | 1 | 1 | 0 | 0 | 0 |
+| MIR | `cse` | 48 | 34 | 3 | 11 | 0 |
+| MIR | `dce` | 86 | 62 | 0 | 24 | 0 |
+| MIR | `dead-arg-elim` | 11 | 0 | 0 | 11 | 0 |
+| MIR | `egraph` | 116 | 88 | 8 | 20 | 0 |
+| MIR | `evm-inst-schedule` | 31 | 29 | 1 | 1 | 0 |
+| MIR | `function-dce` | 3 | 0 | 0 | 3 | 0 |
+| MIR | `indvar-simplify` | 2 | 2 | 0 | 0 | 0 |
+| MIR | `inline` | 58 | 29 | 12 | 17 | 0 |
+| MIR | `integer-cleanup` | 35 | 26 | 0 | 9 | 0 |
+| MIR | `jump-threading` | 52 | 42 | 0 | 10 | 0 |
+| MIR | `licm` | 1 | 1 | 0 | 0 | 0 |
+| MIR | `lower-abi` | 65 | 55 | 2 | 8 | 0 |
+| MIR | `lower-abi-encode` | 16 | 14 | 0 | 2 | 0 |
+| MIR | `lower-alloc` | 19 | 10 | 8 | 1 | 0 |
+| MIR | `lower-arithmetic` | 16 | 9 | 7 | 0 | 0 |
+| MIR | `lower-builtins` | 6 | 5 | 1 | 0 | 0 |
+| MIR | `lower-checks` | 31 | 30 | 0 | 1 | 0 |
+| MIR | `lower-dispatch` | 73 | 0 | 0 | 73 | 0 |
+| MIR | `lower-evm-shaped` | 3 | 2 | 0 | 1 | 0 |
+| MIR | `lower-immutables` | 1 | 1 | 0 | 0 | 0 |
+| MIR | `lower-integers` | 55 | 50 | 4 | 1 | 0 |
+| MIR | `lower-mapping-slots` | 32 | 21 | 10 | 1 | 0 |
+| MIR | `lower-memory-objects` | 27 | 25 | 2 | 0 | 0 |
+| MIR | `lower-memory-zero` | 1 | 1 | 0 | 0 | 0 |
+| MIR | `lower-slices` | 1 | 1 | 0 | 0 | 0 |
+| MIR | `lower-structs` | 1 | 0 | 0 | 1 | 0 |
+| MIR | `memory-dse` | 10 | 4 | 5 | 1 | 0 |
+| MIR | `memory-dse-unread` | 1 | 1 | 0 | 0 | 0 |
+| MIR | `merge-aborts` | 42 | 41 | 0 | 1 | 0 |
+| MIR | `place-reads` | 33 | 29 | 0 | 4 | 0 |
+| MIR | `sccp` | 12 | 12 | 0 | 0 | 0 |
+| MIR | `simplify-phis` | 1 | 0 | 1 | 0 | 0 |
+| MIR | `specialize` | 1 | 1 | 0 | 0 | 0 |
+| MIR | `spell-width-tests` | 38 | 30 | 0 | 8 | 0 |
+| MIR | `storage-dse` | 10 | 10 | 0 | 0 | 0 |
+| MIR | `storage-promotion` | 12 | 11 | 0 | 1 | 0 |
+| MIR | `word-sequence` | 6 | 3 | 0 | 3 | 0 |
+| MIR | `word-sequence-early` | 1 | 1 | 0 | 0 | 0 |
