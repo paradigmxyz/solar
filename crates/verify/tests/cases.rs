@@ -1051,3 +1051,8 @@ fn memalias_new() {
 fn hash_const() {
     check("tests/cases/hash_const.sol")
 }
+
+#[test]
+fn host_state_spec() {
+    check("tests/cases/host_state_spec.sol")
+}
