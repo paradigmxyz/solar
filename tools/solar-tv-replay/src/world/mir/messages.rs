@@ -253,7 +253,7 @@ impl<'a> Native<'a> {
                 // evm2's owning gas schedule prices memory, account access and forwarding.
                 // Legacy CALL base prices precede Berlin's warm/cold schedule (EIP-150/2929).
                 charge += if self.engine.feature(EvmFeatures::EIP2929) {
-                    u64::from(params.get(GasId::WarmStorageReadCost))
+                    params.get(GasId::WarmStorageReadCost)
                         + if account.is_cold { params.cold_account_additional_cost() } else { 0 }
                 } else if self.engine.feature(EvmFeatures::EIP150) {
                     700
@@ -262,13 +262,13 @@ impl<'a> Native<'a> {
                 };
                 let transfers = matches!(opcode, op::CALL | op::CALLCODE) && !value.is_zero();
                 if transfers {
-                    charge += u64::from(params.get(GasId::TransferValueCost));
+                    charge += params.get(GasId::TransferValueCost);
                 }
                 if opcode == op::CALL
                     && (!self.engine.feature(EvmFeatures::EIP161) || transfers)
                     && account.is_empty_for_new_account_gas
                 {
-                    charge += u64::from(params.get(GasId::NewAccountCost));
+                    charge += params.get(GasId::NewAccountCost);
                 }
                 let mut code = account.code;
                 let mut code_address = target;
@@ -278,7 +278,7 @@ impl<'a> Native<'a> {
                     let delegated_account =
                         EvmHost::load_account(&mut self.engine, &delegated, true, false)
                             .expect("in-memory delegated account");
-                    charge += u64::from(params.get(GasId::WarmStorageReadCost))
+                    charge += params.get(GasId::WarmStorageReadCost)
                         + if delegated_account.is_cold {
                             params.cold_account_additional_cost()
                         } else {
@@ -320,15 +320,15 @@ impl<'a> Native<'a> {
                 if code_address == self.owner {
                     return Err(MessageError::Unsupported("MIR root runtime code is unknown"));
                 }
-                native.gas_limit = forwarded
-                    + if transfers { u64::from(params.get(GasId::CallStipend)) } else { 0 };
+                native.gas_limit =
+                    forwarded + if transfers { params.get(GasId::CallStipend) } else { 0 };
             }
             ExternalMessage::Create { value, salt, initcode } => {
                 let gas = if let Some(available) = available {
                     charge += if salt.is_some() {
                         params.create2_cost(initcode.len())
                     } else {
-                        u64::from(params.get(GasId::Create))
+                        params.get(GasId::Create)
                     };
                     if self.engine.feature(EvmFeatures::EIP3860) {
                         charge += params.initcode_cost(initcode.len());
