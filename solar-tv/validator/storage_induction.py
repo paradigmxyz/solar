@@ -126,13 +126,7 @@ def capture_region(body, *, pointer):
                 result[key] = labels[result[key]]
         return result
 
-    # The dead temporary on the clear edge still runs. Its layout entry is
-    # keyed by an instruction ID that is different in the original two bodies.
-    alloc = blocks[clear]["instructions"][0]["operation"]
-    require(
-        alloc["kind"] == "deferred_allocate", "storage loop lost the clear allocation"
-    )
-    return [rename(blocks[i]) for i in order[:-1]], alloc["site"]
+    return [rename(blocks[i]) for i in order[:-1]]
 
 
 def check(paths, solar, executable, version, timeout, function, *, replay, verbose):
@@ -148,7 +142,7 @@ def check(paths, solar, executable, version, timeout, function, *, replay, verbo
             capture_region(builtin_lowering.functions(model)[function], pointer=pointer)
             for pointer, model in zip((False, True), models, strict=True)
         ]
-        recovery = cuts[1][0][4]["instructions"][1]["operation"]
+        recovery = cuts[1][4]["instructions"][1]["operation"]
         amount = recovery["args"][0]
         if recovery.get("name") != "shr" or amount["kind"] != "constant":
             raise Unsupported("storage loop has no constant recovery shift")
@@ -161,7 +155,7 @@ def check(paths, solar, executable, version, timeout, function, *, replay, verbo
         ) from error
     catalog = {row["name"]: row for row in native.catalog(executable, timeout)["evmir"]}
     regions = []
-    for blocks, _ in cuts:
+    for blocks in cuts:
         for block in blocks:
             for inst in block["instructions"]:
                 op = inst["operation"]
@@ -179,8 +173,8 @@ set_option maxRecDepth 8192
 def before : List MIR.State.Block := {regions[0]}
 def after : List MIR.State.Block := {regions[1]}
 theorem captured :
-    before = indexBlocks {cuts[0][1]} ∧
-    after = pointerBlocks {cuts[1][1]} {recovery_shift} := ⟨rfl,rfl⟩
+    before = indexBlocks ∧
+    after = pointerBlocks {recovery_shift} := ⟨rfl,rfl⟩
 #print axioms captured
 """
     if recovery_shift == "1#256":
@@ -207,7 +201,6 @@ theorem contextual (base needle : Word) :
             return replay_handoff(
                 folder,
                 texts,
-                cuts,
                 solar,
                 executable,
                 version,
@@ -233,12 +226,12 @@ theorem contextual (base needle : Word) :
                 ).hexdigest(),
                 "boundary": (
                     "Unpriced typed CFG projection from the search preheader to the packing "
-                    "continuation or common failure. Equal base, needle, world, memory and "
-                    "deferred allocation placement. Ordered SLOAD and SSTORE slots and words."
+                    "continuation or common failure. Equal base, needle, world and memory. "
+                    "Ordered SLOAD and SSTORE slots and words."
                 ),
             },
         )
-        for text, (blocks, _) in zip(texts, cuts, strict=True)
+        for text, blocks in zip(texts, cuts, strict=True)
     )
     return audit.Result("verified", "verified\n", program=pair[0], pair=pair)
 
@@ -247,22 +240,8 @@ def call_data(key, needle):
     return "0x9dfa4e94" + f"{key:064x}{needle:064x}"
 
 
-def call_world(folder, cuts, solar, needle):
-    # Use the same deferred allocation placement even though the two site IDs
-    # differ. The returned pointer is dead in both captures.
-    fixture = {
-        "version": 1,
-        "fuel": 1024,
-        "calldata": call_data(7, needle),
-        "mir_layout": {
-            "allocations": {
-                "remove": {
-                    str(site): {"kind": "static", "address": 1024, "size": 64}
-                    for _, site in cuts
-                }
-            }
-        },
-    }
+def call_world(folder, solar, needle):
+    fixture = {"version": 1, "fuel": 1024, "calldata": call_data(7, needle)}
     path = folder / "storage-loop-world.json"
     path.write_text(json.dumps(fixture))
     return world.read(path, solar, None, kind="mir")
@@ -284,12 +263,10 @@ def trace_pair(folder, texts, fixture, solar, executable, version, timeout):
     )
 
 
-def replay_handoff(
-    folder, texts, cuts, solar, executable, version, timeout, replay, verbose
-):
+def replay_handoff(folder, texts, solar, executable, version, timeout, replay, verbose):
     from . import report
 
-    fixture = call_world(folder, cuts, solar, 3)
+    fixture = call_world(folder, solar, 3)
     pair, observations, native_observations, traces = trace_pair(
         folder, texts, fixture, solar, executable, version, timeout
     )

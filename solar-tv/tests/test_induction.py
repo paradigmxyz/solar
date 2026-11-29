@@ -339,21 +339,17 @@ class StorageInductionTests(InductionFixture):
         texts, models, _ = builtin_lowering.load_pair(
             (self.before, self.after), SOLAR, self.replay, VERSION, 45
         )
-        cuts = [
+        for pointer, model in zip((False, True), models, strict=True):
             storage_induction.capture_region(
                 builtin_lowering.functions(model)[self.function], pointer=pointer
             )
-            for pointer, model in zip((False, True), models, strict=True)
-        ]
         for needle, expected, clear_count in [
             (1, 23450, 10),
             (5, 12340, 2),
             (9, 12345, 0),
         ]:
             with self.subTest(needle=needle):
-                fixture = storage_induction.call_world(
-                    self.directory, cuts, SOLAR, needle
-                )
+                fixture = storage_induction.call_world(self.directory, SOLAR, needle)
                 _, observations, _, traces = storage_induction.trace_pair(
                     self.directory, texts, fixture, SOLAR, self.replay, VERSION, 60
                 )
@@ -381,7 +377,7 @@ class StorageInductionTests(InductionFixture):
             )
             self.assertEqual(changes, 1)
             wrapped.append(prefix + body + suffix)
-        fixture = storage_induction.call_world(self.directory, cuts, SOLAR, 3)
+        fixture = storage_induction.call_world(self.directory, SOLAR, 3)
         _, observations, _, traces = storage_induction.trace_pair(
             self.directory, wrapped, fixture, SOLAR, self.replay, VERSION, 60
         )
