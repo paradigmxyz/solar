@@ -2029,7 +2029,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             // satisfiable as a rule, which a solver may not show under quantified assumptions:
             // a bounded query of z3 alone, whose unknown means no warning
             self.smt.role = Some(Role::Advisory);
-            let ms = self.smt.timeout_ms().min(10_000);
+            let ms = self.smt.timeout_ms().min(2_000);
             matches!(self.smt.check_quick(&self.guard.clone(), "false", ms), Res::Unsat)
         } {
             self.warnings.push("no execution of this function can return normally (contradictory requires/invariants, or it always reverts); its postconditions hold vacuously".into());
