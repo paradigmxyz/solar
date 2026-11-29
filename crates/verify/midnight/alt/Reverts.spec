@@ -181,6 +181,11 @@
 == function Midnight.claimContinuousFee
 @custom:ensures !CallsKnobs.transferReverts()
 
+== statement Midnight.flashLoan /for \(uint256 i = 0; i < tokens.length; i\+\+\) \{/#1
+@custom:invariant i == 0 || !CallsKnobs.transferReverts()
+== statement Midnight.flashLoan /for \(uint256 i = 0; i < tokens.length; i\+\+\) \{/#2
+@custom:invariant tokens.length == 0 || !CallsKnobs.transferReverts()
+@custom:invariant i == 0 || !CallsKnobs.transferFromReverts()
 == function Midnight.flashLoan
 # transferRevertPropagationFlashLoan, transferFromRevertPropagationFlashLoan
 @custom:ensures tokens.length > 0 ==> !CallsKnobs.transferReverts()
