@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/multi_return
 // A call of a function that returns several words binds the further results to the values that
 // read them, as stack scheduling returns them on the stack, and leaves out MIR's reads of the
 // multi-return buffer.

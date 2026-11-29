@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime --evm-version osaka -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime --evm-version osaka -Zemit-lean-stages=../../target/ui-lean-stages/copy
 // `calldatacopy` and `mcopy` write memory in the semantics, so their stages export.
 
 contract LeanStagesCopy {

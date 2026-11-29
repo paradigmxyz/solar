@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/mapping_event
 // A mapping update hashes its slot with `keccak256` and an event logs it, both exported.
 
 contract LeanStagesMappingEvent {

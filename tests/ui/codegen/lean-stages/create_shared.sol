@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/create_shared
 // Final assembly packs the program data again once it links the creation code in:
 // `SharedChild` and `SharedTwin` compile to the same creation code, which the runtime code then
 // holds once. The stages name data by what it holds, not by its number, so both creates copy
