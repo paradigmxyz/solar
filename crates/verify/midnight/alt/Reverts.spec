@@ -9,7 +9,7 @@
 # made where the state they speak of is last written (see PORT.md).
 #targets harness/CallsMidnight.sol
 
-@define REV_BIT(b, k) ((b / 2**k) % 2 == 1)
+@define REV_BIT(b, k) (((b >> k) & 1) == 1)
 # Every activated collateral of bitmap b has a market entry whose oracle is not o.
 @define REV_ALL_NOT(b, m, o) forall uint256 k :: k < 128 && REV_BIT(b, k) ==> k < m.collateralParams.length && m.collateralParams[k].oracle != o
 
@@ -69,12 +69,17 @@
 # transferFromRevertPropagation (supplyCollateral, for any assets)
 @custom:ensures !CallsKnobs.transferFromReverts()
 
+== contract Midnight
+@custom:ghost uint128 revBitmap0
+== statement Midnight.withdrawCollateral /uint256 newCollateral = _position.collateral\[collateralIndex\] - assets;/
+# the bitmap before withdrawCollateral changes it (no non-view call before the emit)
+@custom:ghost revBitmap0 = _position.collateralBitmap
 == statement Midnight.withdrawCollateral /emit EventsLib.WithdrawCollateral\(/
 # oracleRevertCausesWithdrawCollateralRevert: with debt, past the health check
 # no activated collateral uses the reverting oracle (the bitmap now is the old
 # one with at most collateralIndex cleared).
 @custom:assert _position.debt > 0 ==> REV_ALL_NOT(_position.collateralBitmap, market, CallsKnobs.revertingOracle())
-@custom:assert forall uint256 k :: k < 128 && k != collateralIndex && REV_BIT(old(position[id][onBehalf].collateralBitmap), k) ==> REV_BIT(_position.collateralBitmap, k)
+@custom:assert forall uint256 k :: k < 128 && k != collateralIndex && REV_BIT(revBitmap0, k) ==> REV_BIT(_position.collateralBitmap, k)
 # oracleZeroPreventsWithdrawCollateralWhenBorrowerHasDebt
 @custom:assert CallsKnobs.allOraclesZero() ==> _position.debt == 0
 
@@ -84,12 +89,25 @@
 
 # ---------------------------------------------------------------- take
 
+== contract Midnight
+@custom:ghost uint128 revCreditB
+@custom:ghost uint128 revCreditS
+@custom:ghost uint128 revDebtB
+@custom:ghost uint128 revDebtS
+== statement Midnight.take /Position storage buyerPos = position\[id\]\[buyer\];/
+# buyer's and seller's positions as take found them (touchMarket and the view
+# calls before this point leave positions alone); take writes no other position.
+@custom:ghost revCreditB = position[id][buyer].credit
+@custom:ghost revCreditS = position[id][seller].credit
+@custom:ghost revDebtB = position[id][buyer].debt
+@custom:ghost revDebtS = position[id][seller].debt
 == statement Midnight.take /bool wasLocked = UtilsLib.tExchange\(/
 # enterGateBlocksCreditIncrease, enterGateBlocksDebtIncrease: when the enter
-# gate refuses, no position of the market gained credit (debt) in this frame,
+# gate refuses, neither the buyer's nor the seller's position (the only ones
+# take writes) gained credit (debt) in this frame,
 # checked after take's last position write and before its callbacks.
-@custom:assert CallsKnobs.creditGateBlocks() && offer.market.enterGate != address(0) ==> forall address u :: position[id][u].credit <= old(position[id][u].credit)
-@custom:assert CallsKnobs.debtGateBlocks() && offer.market.enterGate != address(0) ==> forall address u :: position[id][u].debt <= old(position[id][u].debt)
+@custom:assert CallsKnobs.creditGateBlocks() && offer.market.enterGate != address(0) ==> position[id][buyer].credit <= revCreditB && position[id][seller].credit <= revCreditS
+@custom:assert CallsKnobs.debtGateBlocks() && offer.market.enterGate != address(0) ==> position[id][buyer].debt <= revDebtB && position[id][seller].debt <= revDebtS
 
 == statement Midnight.take /return \(buyerAssets, sellerAssets\);/
 # oracleRevertPreventsTakeWhenSellerHasDebt, oracleZeroPreventsTakeWhenSellerHasDebt
