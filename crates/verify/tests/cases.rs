@@ -1143,6 +1143,11 @@ fn refute() {
 }
 
 #[test]
+fn refute_frame() {
+    check("tests/cases/refute_frame.sol")
+}
+
+#[test]
 fn call_counters() {
     check("tests/cases/call_counters.sol")
 }

@@ -1047,6 +1047,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut whole_in: FxHashSet<usize> = FxHashSet::default();
         // facts instantiated at a value no term of the query has
         let mut at_values: FxHashSet<usize> = FxHashSet::default();
+        // facts in the query as their frame strengthening (`ground::frame_strengthening`): a
+        // model then satisfies them, but unsat proves nothing
+        let mut strong: Vec<(usize, String)> = vec![];
         let mut round = 0;
         while round < 8 {
             let left =
@@ -1059,6 +1062,22 @@ impl<'p, 'a> Vc<'p, 'a> {
             // budget, so a true obligation the grounded query cannot prove loses little
             let t = if round == 0 && !mbqi { ms } else { ms.min(2500).min(left.max(300)) };
             match self.smt.open_model(&g, goal, t, mbqi) {
+                // too strong: the facts join the query whole instead
+                Some(true) if !strong.is_empty() => {
+                    let drop: FxHashSet<String> = strong.iter().map(|(_, p)| p.clone()).collect();
+                    parts.retain(|p| !drop.contains(p));
+                    for (k, _) in std::mem::take(&mut strong) {
+                        let (q, phi) = &facts[k];
+                        let part = format!("(=> {q} {phi})");
+                        if seen.insert(part.clone()) {
+                            parts.push(part);
+                            whole_in.insert(k);
+                        }
+                    }
+                    mbqi = true;
+                    round += 1;
+                    continue;
+                }
                 Some(true) => return Ground::Proved,
                 // E-matching saturated (the quantified facts stay asserted behind |qon|, and
                 // lemma axioms keep their quantifiers): ask again with MBQI, which can build a
@@ -1251,8 +1270,27 @@ impl<'p, 'a> Vc<'p, 'a> {
                         // a statement violated at a fresh value again: the model keeps
                         // moving its violation to new keys, which instances never end
                         let fresh = to.iter().any(|t| !terms.contains(&t.to_string()));
-                        if to.len() == binders.len() && !(fresh && !at_values.insert(*k)) {
+                        let again = fresh && !at_values.insert(*k);
+                        if to.len() == binders.len() && !again {
                             found.push((*k, path.clone(), to));
+                        } else if again
+                            && !strong.iter().any(|(j, _)| j == k)
+                            && let Some(st) = ground::node_at(&facts[*k].1, path)
+                                .and_then(ground::forall_parts)
+                                .and_then(|(b, body)| ground::frame_strengthening(&b, body))
+                        {
+                            // a frame condition over a havocked array: its strengthening
+                            // gives z3 a model that satisfies it at every key
+                            let (q, phi) = &facts[*k];
+                            let w = ground::weaken(&ground::replace_at(phi, path, st), true, idx);
+                            let part = format!("(=> {q} {w})");
+                            if seen.insert(part.clone()) {
+                                parts.push(part.clone());
+                                strong.push((*k, part));
+                                added = true;
+                            } else {
+                                whole.push(*k);
+                            }
                         } else {
                             whole.push(*k);
                         }
