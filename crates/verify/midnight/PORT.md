@@ -2,30 +2,32 @@
 
 ## Summary: merged tree, src/Midnight.sol with every area's specs
 
-Binary 607de47a (verify-midnight-gaps, round 3: refutation under quantified facts, one-timeout
-splits), `run.sh src/Midnight.sol -- --jobs 2 --timeout 60000` on the tree of 16c2e74f (437 tags
-on Midnight.sol), shared 4-CPU box at load 6-10 (three porters running), 63 min wall (3783 s), 96
-min summed function time. 40 of 44 reported functions verified, none refuted, none unsupported.
-take gave no result: its worker was killed from outside the run (an earlier take profile on this
-box died of SIGTERM the same way), so take is open as before.
+Binary 9f6b343c (verify-midnight-gaps, round 4: early race for nonlinear goals, 3 s grounded
+first try with the rest beside the race, frame strengthening in refutation), `run.sh
+src/Midnight.sol -- --jobs 2 --timeout 60000` on the tree of bbd9b14b (578 tags on Midnight.sol),
+shared 4-CPU box at load 1-4, z3 only (no cvc5 or bitwuzla on PATH): 26.4 min wall (1585 s), 40
+min summed function time. 43 of 45 functions verified, none refuted, none unsupported.
 
 | Function | Status | Wall | Open obligations |
 |---|---|---|---|
-| take | no result (worker killed) | n/a | before: > 69 min, 14 acct/liq asserts at --timeout 10000 |
-| liquidate | unknown | 41 min | 13: the bitmap loop invariant (934), lif bounds (1006), the liq mulDiv rounding asserts (1012-1020), the acct loss-factor asserts (1035, 1038, 1045) |
-| supplyCollateral | unknown | 12.2 min | 1 contract invariant before the external call (reentrancy); verifies alone at the same timeout in 164-225 s (load) |
-| withdraw | unknown | 11.3 min | acct asserts at the credit update (774, 777, 780, 781) and lastLossFactor == MAX ==> credit == 0 before the transfer |
-| updatePosition | unknown | 2.6 min | 1: lastLossFactor == MAX ==> credit == 0 at exit |
-| withdrawCollateral | ✔ | 17 min | |
-| flashLoan | ✔ | 117 s | |
-| isHealthy | ✔ | 100 s | |
-| repay | ✔ | 88 s | |
-| claimContinuousFee | ✔ | 61 s | |
-| touchMarket | ✔ | 40 s | |
-| multicall | ✔ | 25 s | |
-| settlementFee, setters, updatePositionView, claimSettlementFee | ✔ | 3-28 s each | |
-| 18 getters | ✔ | 5-8 s each | |
+| liquidate | unknown | 20.1 min | 5: the bitmap loop invariant (1042), withdrawable == acctW + repaidUnits (1155), lossFactor >= aLf (1158), the loss-factor iff total-units drop (1165), liqFrameId == id ==> totalUnits == liqSnapTotal - badDebt (1207) |
+| supplyCollateral | unknown | 3.6 min | 1: collateral == aColl + assets (956), unknown at 60 s; it verifies in other runs (250-293 s) and its checks swing with z3's seed and the load (GAPS round 4) |
+| withdrawCollateral | ✔ | 5.1 min | |
+| take | ✔ | 3.4 min | |
+| flashLoan, isHealthy, enableLiquidationCursor, repay, withdraw | ✔ | 30-43 s each | |
+| claimContinuousFee, updatePosition, touchMarket, multicall | ✔ | 15-27 s each | |
+| setters, claimSettlementFee, updatePositionView, getters | ✔ | 4-19 s each | |
 | constructor | ✔ | 0.1 s | |
+
+The same binary on the tree of 5a1d59ce (before 911c0663 gave Midnight.liquidate the liq mulDiv
+lemmas), load 4-9: 46.9 min wall, 43 of 45 verified; liquidate unknown 39.7 min with 14
+obligations (the lif bound and 8 rounding asserts its lemmas now close, and the 5 above at
+lines 1041-1205), supplyCollateral unknown 4.4 min (the same assert), withdrawCollateral ✔
+8.3 min, take ✔ 4.8 min, withdraw ✔ 34 s, updatePosition ✔ 26 s.
+
+Round 3 (binary 607de47a, tree of 16c2e74f, load 6-10): 63 min wall, 40 of 44 verified: take no
+result (> 45 min), liquidate unknown 41 min (13 open), supplyCollateral unknown 12.2 min,
+withdraw unknown 11.3 min, updatePosition unknown 2.6 min, withdrawCollateral ✔ 17 min.
 
 Round 2 (binary 7a2a3254, same command): 69.5 min wall, 41 of 45 verified; take stopped at 69
 min, liquidate unknown 41.5 min, withdraw unknown 7.5 min, updatePosition 1 unknown 2.1 min,

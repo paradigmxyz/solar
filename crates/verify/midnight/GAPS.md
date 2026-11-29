@@ -150,11 +150,62 @@ settle, each costing the timeout plus up to two split timeouts.
   of 23:48): a later spec or verifier change broke it; not investigated further here.
 - Open: sharing a function's path prefix incrementally across its obligations (each query
   still re-sends its guard), and racing the bitvector lowering earlier for nonlinear goals.
+  (Both addressed in round 4 below.)
 - Open (acct asks): Real/rational ghosts and a ghost constant with divisibility assumptions
   (SumOfCredits), transaction-boundary invariants (zero at the end of the outermost call), and
   liveness up to a program point (succeeds-if before SafeTransferLib's final call).
 - Open: direct popcount bit-blasting (the stage lemmas in BitmapHarness still carry it) and
   storage-read hooks (MarketNotReadBeforeCreated).
+
+### gaps round 4 (verifier, branch verify-midnight-gaps)
+
+- Closed by 6c9bcde7: refutation of claims over an array a loop havocs and frames at every key
+  but a few (`forall a :: a != this ==> d[a] == old(d[a])`). A model that violates such a fact
+  at a fresh key again is refined with its strengthening `d == store(old(d), this, d[this])`
+  (`ground::frame_strengthening`) rather than the whole quantifier; its models are checked
+  against every fact as before, and unsat under a strengthening proves nothing (the facts come
+  back whole). multicall's two wrong variants in alt/WrongExternalCalls.spec now fail with
+  counterexamples in 5 s (unknown after 79 s before). refute_frame.sol.
+- Perf, 9f6b343c: nonlinear goals (a product of two non-constant terms or a division by one,
+  through the definitions they reach) start the race after 1 s with its full budget instead of
+  after the incremental z3's eighth. The grounded query first gets 3 s (take: 588 of 593 grounded
+  proofs under 3 s; each of its 16 unprovable grounded queries cost the whole 10 s plus 2.5 s of
+  MBQI); the rest of its budget, refinement included, runs on the main z3 while the race runs
+  (`Smt::check_begin` / `check_end`), only for obligations the incremental z3 leaves unknown.
+- Fixed in 9f6b343c: the racers. This box has no cvc5 or bitwuzla on PATH, so every race so far
+  was z3 alone (int and bitvector). With them installed (SOLAR_VERIFY_CVC5,
+  SOLAR_VERIFY_BITWUZLA), cvc5 rejected every Midnight transcript (a constant array of a struct's
+  zero constant, symbols starting with `@`, constant arrays without --arrays-exp); it now gets a
+  rewritten script. bitwuzla, which takes no quantifiers, now gets quantified lowerings without
+  their quantified assertions (a weakening: its unsat proves, its sat is ignored). On the hard
+  supplyCollateral invariant check below cvc5 is unknown at 60 s, so the full run still uses z3
+  only.
+- Measured, not changed: sharing the path prefix. The incremental z3 already holds each
+  function's definitions and path conditions; a query asserts one guard literal and the goal.
+  What is re-sent is the transcript to each racer process: 0.72 MB for take, 0.09 s for z3 to
+  read. Racing on the transcript without its scopes (one solver per path, no push) is worse:
+  supplyCollateral's settlement-fee invariant before the transfer is unsat in 17.5 s with the
+  scopes and unknown at 60 s without (z3's non-incremental preprocessing). That check is costly
+  by itself, not by its prefix: 271k equalities from array and datatype theory combination, 386
+  quantifier instances; its grounded form takes 40-45 s; its time over z3 seeds 0-3 is 17.5,
+  3.2, 15.3, 12.7 s (another check: 14.3, 26.5, > 60 s), so supplyCollateral's verdict at
+  --timeout 60000 depends on the box's load.
+- Found: updatePosition's and withdraw's `lastLossFactor == MAX ==> credit == 0` and take's
+  unknown asserts were closed by the acct and auth spec changes merged since round 3 (AcctLemmas
+  uses at updatePositionView, take's per-party split asserts): on the tree of 2e9a686f with the
+  round-3 binary, updatePosition verifies in 43 s, withdraw in 56 s, take in 448 s (805
+  obligations; 134 s of it grounded queries that time out). No verifier change was needed.
+- Found: liquidate's LiquidationProfitability / LiquidationBoundedByLIF asserts (lif bounds, the
+  mulDiv rounding steps) were missing their lemmas in the merged tree (LiqLemmas.LiqMulDiv reached
+  only the liq harnesses; the goals named opaque mulDivDown/Up applications with no definition).
+  Closed spec-side by 911c0663. Still open in liquidate (full run on bbd9b14b, 20 min): the
+  bitmap loop invariant and four acct asserts after the seizing branch (withdrawable, lossFactor
+  >= aLf, the loss-factor iff total-units drop, the liqFrameId totalUnits frame), each unknown
+  after the full race and splits; not diagnosed further here.
+- Not reproduced: the round-3 liquidateCalls failure (CallsMidnight.liquidate in run-alt.sh
+  ExternalCalls). On the tree of 2e9a686f it verifies with the round-3 binary (45 s) and with
+  9f6b343c (51 s), as does Midnight.liquidate there (47-48 s): no spec bug.
+
 ## calls
 
 - **CLOSED (frame ghosts, 8dd35436): ExternalCalls counts per frame.** **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
