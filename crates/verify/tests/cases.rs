@@ -1071,3 +1071,8 @@ fn opaque_recursion() {
 fn view_from_lib() {
     check("tests/cases/view_from_lib.sol")
 }
+
+#[test]
+fn fn_decreases() {
+    check("tests/cases/fn_decreases.sol")
+}

@@ -6051,6 +6051,44 @@ impl<'p, 'a> Vc<'p, 'a> {
         span: Span,
         library: bool,
     ) -> R<Vec<Val>> {
+        // A recursive call of a function with a termination measure, made from its own body:
+        // the measure is >= 0 here and smaller at the call's arguments.
+        if !self.spec
+            && let Some(dec) = &f.decreases
+            && f.spec_body.is_none()
+        {
+            let key = (f.contract.clone(), f.name.clone());
+            let inside = match self.unfolding.last() {
+                Some(k) => *k == key,
+                None => self.cur_fn.as_ref() == Some(&key),
+            };
+            if inside {
+                let d0 = self.eval_spec(dec.expr)?.t;
+                let mut saved = vec![];
+                for ((n, ty), a) in f.params.iter().zip(&args) {
+                    let v = Var {
+                        ty: ty.clone(),
+                        t: Self::coerce(ty, a.clone()).t,
+                        len: a.len.clone(),
+                    };
+                    saved.push((n.clone(), self.env.insert(n.clone(), v)));
+                }
+                let d1 = self.eval_spec(dec.expr);
+                for (n, old) in saved {
+                    match old {
+                        Some(v) => self.env.insert(n, v),
+                        None => self.env.remove(&n),
+                    };
+                }
+                let d1 = d1?.t;
+                self.check(
+                    &format!("(and (<= 0 {d0}) (< {d1} {d0}))"),
+                    &format!("the decreases measure of recursive `{}` must stay >= 0 and decrease at each recursive call", f.name),
+                    span,
+                    Some(dec),
+                );
+            }
+        }
         if self.spec && f.opaque && self.reveal.as_deref() != Some(f.name.as_str()) {
             let ret = f
                 .rets
