@@ -1,7 +1,15 @@
 # ======================================================================== acct: ContinuousFee
 # certora/specs/ContinuousFee.spec, against the view snapshots of Acct.spec (taken before the
 # function's own _updatePosition calls) at the end of its own writes.
-@define ACCT_TTM(m) (m.maturity > block.timestamp ? m.maturity - block.timestamp : 0)
+
+# Split forms, proved first (before take's last write, which only writes consumed): the credit
+# deltas are take's buyerCreditIncrease / sellerCreditDecrease, and the fee formulas in those terms
+# (the mulDiv definitions are applied in Acct.spec's take steps).
+== statement Midnight.take /consumed\[offer.maker\]\[offer.group\] = uint128\(newConsumed\);/
+@custom:assert position[id][buyer].credit - acctSnapBVC == buyerCreditIncrease
+@custom:assert position[id][buyer].pendingFee == acctSnapBVP + (buyerCreditIncrease * (marketState[id].continuousFee * timeToMaturity)) / 1000000000000000000
+@custom:assert acctSnapSVC - position[id][seller].credit == sellerCreditDecrease
+@custom:assert acctSnapSVC == 0 ? position[id][seller].pendingFee == acctSnapSVP : acctSnapSVP == position[id][seller].pendingFee + (acctSnapSVP * sellerCreditDecrease + acctSnapSVC - 1) / acctSnapSVC
 
 # continuousFeeNotOverchargedForBuyer, pendingFeeDecreasesProportionallyForSeller,
 # continuousFeeCreditIncreasesByAccruedFees, takeDoesNotAffectThirdParties.

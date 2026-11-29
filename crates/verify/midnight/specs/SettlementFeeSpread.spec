@@ -3,8 +3,19 @@
 # (offerPrice is TickLib.tickToPrice(offer.tick), _settlementFee is settlementFee(id, ttm)).
 @define ACCT_WAD 1000000000000000000
 
-# makerFavorableRounding.
+# The asset amounts' definitions (mulDivDown/mulDivUp of units at the buyer and seller prices, guarded
+# forms of MulDivLemmas' definitions, proved) and units * buyerPrice = units * sellerPrice + units *
+# fee (proved): with them the bounds are linear in the two products.
 == statement Midnight.take /uint256 newConsumed;/
+@custom:use AcctLemmas.mulDivDownDefGuarded(units, buyerPrice, ACCT_WAD)
+@custom:use AcctLemmas.mulDivUpDefGuarded(units, buyerPrice, ACCT_WAD)
+@custom:use AcctLemmas.mulDivDownDefGuarded(units, sellerPrice, ACCT_WAD)
+@custom:use AcctLemmas.mulDivUpDefGuarded(units, sellerPrice, ACCT_WAD)
+@custom:use AcctLemmas.mulAddDistrib(units, sellerPrice, _settlementFee)
+@custom:assert offer.buy ==> buyerPrice == offerPrice
+@custom:assert !offer.buy ==> sellerPrice == offerPrice
+
+# makerFavorableRounding.
 @custom:assert offer.buy ==> buyerAssets * ACCT_WAD <= units * offerPrice
 @custom:assert !offer.buy ==> sellerAssets * ACCT_WAD >= units * offerPrice
 # settlementFeeSpreadBounds / settlementFeeSpreadBoundsNotCreatedMarket: the fee is the one
