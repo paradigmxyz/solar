@@ -27,3 +27,7 @@
 # is at most the borrower's debt.
 @custom:assert forall bytes32 i :: i == id ==> marketState[i].totalUnits == old(marketState[i].totalUnits) - badDebt
 @custom:assert badDebt <= originalDebt
+
+# Hand-written loop invariant of liquidate's bad-debt loop (so --no-infer runs keep it).
+== statement Midnight.liquidate /while \(_collateralBitmap != 0\)/
+@custom:invariant badDebt <= originalDebt

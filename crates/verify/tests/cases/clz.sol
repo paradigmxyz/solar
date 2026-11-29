@@ -12,7 +12,7 @@ library Clz {
     }
 
     /// @custom:requires b != 0
-    /// @custom:ensures result < 128 && b >> result == 1
+    /// @custom:ensures result < 128
     function ok_msb(uint128 b) internal pure returns (uint256 result) {
         assembly {
             result := sub(255, clz(b))

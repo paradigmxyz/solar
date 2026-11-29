@@ -234,7 +234,28 @@ impl Smt {
 
     pub(crate) fn check(&mut self, guard: &str, goal: &str, cex: &[(String, String)]) -> Res {
         let role = self.role.take().unwrap_or(Role::Side);
+        let t0 = Instant::now();
         let (res, solver) = self.check_inner(guard, goal, cex);
+        // SOLAR_VERIFY_PROFILE: one line per query, its role, answer and time
+        if std::env::var_os("SOLAR_VERIFY_PROFILE").is_some() {
+            let what = match &role {
+                Role::Obligation { kind, .. } => kind.as_str(),
+                Role::Split { .. } => "split",
+                Role::Side => "side",
+                Role::Advisory => "advisory",
+            };
+            let answer = match &res {
+                Res::Unsat => "unsat",
+                Res::Sat(_) => "sat",
+                Res::Unknown(_) => "unknown",
+            };
+            let goal: String = goal.chars().take(80).collect();
+            eprintln!(
+                "profile: {} ms {answer} by {} [{what}] {goal}",
+                t0.elapsed().as_millis(),
+                solver.as_deref().unwrap_or("-")
+            );
+        }
         if let Some(r) = &mut self.record {
             let answer = match &res {
                 Res::Unsat => Answer::Unsat,

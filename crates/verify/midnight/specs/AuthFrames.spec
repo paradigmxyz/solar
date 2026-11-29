@@ -172,3 +172,21 @@
 
 == statement Midnight.setIsAuthorized /emit EventsLib\.SetIsAuthorized/
 @custom:ghost aAuth[onBehalf][authorized] = newIsAuthorized
+
+# ---------------------------------------------------------------- mulDiv lemmas
+# The credit, pending-fee and loss-factor invariants (Midnight.spec) rest on mulDiv lemmas proved
+# in harness/MulDivLemmas.sol, in scope only where a statement names them (a contract-wide
+# broadcast slows every query). They resolve when the program includes MulDivLemmas.sol: verify
+# these functions through harness/AuthHarness.sol.
+
+== statement Midnight._updatePosition /Position storage _position = position\[id\]\[user\];/
+@custom:broadcast-use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound MulDivLemmas.axiomMathMulDivDownZeroA
+
+== statement Midnight.take /uint128 buyerPendingFeeIncrease =/
+@custom:broadcast-use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound
+
+== statement Midnight.withdraw /pendingFeeDecrease = UtilsLib\.toUint128/
+@custom:broadcast-use MulDivLemmas.axiomMathMulDivUpResidualBound
+
+== statement Midnight.liquidate /_marketState\.lossFactor = UtilsLib\.toUint128\(/
+@custom:broadcast-use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB

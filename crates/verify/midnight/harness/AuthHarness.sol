@@ -2,12 +2,14 @@
 pragma solidity 0.8.34;
 
 import "../src/Midnight.sol";
+import {MulDivLemmas} from "./MulDivLemmas.sol";
 
 /// Wrappers that let specs state properties of Midnight's public view functions and of
 /// _updatePosition. A contract (ensures) on Midnight's own functions would replace their bodies
 /// at every internal call, so the properties are ensures and asserts of these wrappers instead.
 /// AuthHarness inherits Midnight's invariants and ghosts, so it is verified as Midnight plus these
-/// functions.
+/// functions. It imports MulDivLemmas.sol, which the statement-level broadcasts of AuthFrames.spec
+/// name, so Midnight's functions that rest on mulDiv lemmas are verified here.
 contract AuthHarness is Midnight {
     /// NotCreatedMarket.updatePositionViewIsZeroIfMarketNotCreated
     /// @custom:ensures marketState[id].tickSpacing == 0 ==> c == 0 && p == 0 && f == 0
@@ -65,6 +67,7 @@ contract AuthHarness is Midnight {
 
     /// OnlyAuthorizedCanChangeUpdatedValues: updatePosition (touchMarket, then _updatePosition)
     /// leaves the credit and pending fee that updatePositionView returns unchanged.
+    /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownIdentity MulDivLemmas.axiomMathMulDivDownZeroA MulDivLemmas.axiomMathMulDivDownZeroB MulDivLemmas.axiomMathMulDivUpZeroB MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivUpResidualBound
     function authUpdateKeepsView(Market memory market, address user) external {
         bytes32 id = touchMarket(market);
         (uint128 c0, uint128 p0,) = updatePositionView(market, id, user);

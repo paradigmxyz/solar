@@ -1036,3 +1036,43 @@ fn apply_specs_features() {
 fn struct_len() {
     check("tests/cases/struct_len.sol")
 }
+
+#[test]
+fn pure_link() {
+    check("tests/cases/pure_link.sol")
+}
+
+#[test]
+fn memalias_new() {
+    check("tests/cases/memalias_new.sol")
+}
+
+#[test]
+fn hash_const() {
+    check("tests/cases/hash_const.sol")
+}
+
+#[test]
+fn host_state_spec() {
+    check("tests/cases/host_state_spec.sol")
+}
+
+#[test]
+fn frame_ghost() {
+    check("tests/cases/frame_ghost.sol")
+}
+
+#[test]
+fn opaque_recursion() {
+    check("tests/cases/opaque_recursion.sol")
+}
+
+#[test]
+fn view_from_lib() {
+    check("tests/cases/view_from_lib.sol")
+}
+
+#[test]
+fn fn_decreases() {
+    check("tests/cases/fn_decreases.sol")
+}
