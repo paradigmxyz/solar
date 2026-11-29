@@ -35,6 +35,9 @@ pub(crate) struct Smt {
     pub role: Option<Role>,
     /// Ask z3 alone, with no race on unknown (`check_quick`).
     no_race: bool,
+    /// Switch on the quantified facts (`|qon|`) in every query but grounded ones.
+    pub qon: bool,
+    ground: bool,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -114,6 +117,8 @@ impl Smt {
             record: crate::lean::recorder(),
             role: None,
             no_race: false,
+            qon: false,
+            ground: false,
         }
     }
 
@@ -231,6 +236,15 @@ impl Smt {
         r
     }
 
+    /// A grounded query (quantified facts switched off, their instances in `guard`): z3 alone,
+    /// without MBQI, within `ms`.
+    pub(crate) fn check_ground(&mut self, guard: &str, goal: &str, ms: u64) -> Res {
+        self.ground = true;
+        let r = self.check_side(guard, goal, ms);
+        self.ground = false;
+        r
+    }
+
     /// The length of the persistent transcript, to slice it later with `transcript_from`.
     pub(crate) fn transcript_len(&self) -> usize {
         self.transcript.len()
@@ -247,6 +261,13 @@ impl Smt {
     }
 
     pub(crate) fn check(&mut self, guard: &str, goal: &str, cex: &[(String, String)]) -> Res {
+        let on;
+        let guard = if self.qon && !self.ground {
+            on = format!("(and |qon| {guard})");
+            on.as_str()
+        } else {
+            guard
+        };
         let role = self.role.take().unwrap_or(Role::Side);
         let t0 = Instant::now();
         let (res, solver) = self.check_inner(guard, goal, cex);
