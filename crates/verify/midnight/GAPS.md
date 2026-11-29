@@ -480,3 +480,21 @@ settle, each costing the timeout plus up to two split timeouts.
   The acct specs put no contract on a public function that Midnight calls internally
   (updatePositionView, touchMarket, isHealthy, settlementFee stay inlined); the calls area's alt
   specs do (isHealthy, updatePositionView).
+- Perf (verifier, take): checked arithmetic the interval analysis cannot bound gets a fresh name
+  (vc.rs `fit`, `def("arith", ...)`), while the same expression in a spec stays a term, and z3
+  flattens nested products (`a * (b * c)` becomes `a * b * c`). So a spec fact over
+  `buyerCreditIncrease * (fee * ttm)` never meets the code's `buyerCreditIncrease * arith`, and the
+  call's own numerator fact cannot discharge a lemma precondition stated on the product (AuthFrames'
+  take use of DownArgumentLesserThanDenominatorB stayed unknown in every run; it now takes the guarded
+  form). Sums and differences are unaffected (both sides normalize alike).
+- Perf (verifier, take): queries after take's second _updatePosition that z3 proves standalone on the
+  query --dump-smt writes (extracted: 6.7 s and 45 s) come back unknown in the verifier's session at
+  --timeout 60000, some at 180000; take needs --timeout 180000 (22 min). Each grounded query asserts
+  the instances of every quantified fact at each key the goal reaches; in take these lines reach
+  2.7 MB each (164 lines over 100 KB in one dump).
+- Closed in the spec tree (round 3): tickToPrice's contract named the full price formula, megabytes
+  once Math.spec's macros expand, in every query of take; it now names an opaque unbounded
+  TickPriceSpec.priceOf (Math.spec), revealed where the formula is needed.
+- Regression (verifier, math): src/libraries/TickLib.sol's TickLib.wExp fails its x < 0 postcondition
+  (unknown) on 7a2a3254 at --timeout 120000 (191 s) and 300000 (474 s), with the origin specs as well;
+  PORT.md recorded the file all green in 62 s on 3cd0b21c.
