@@ -7617,3 +7617,43 @@ delegatecall restores 47,920 units of spilled execution gas, leaving
 matches these traces and the success, revert, and halt journal outcomes.
 The final Lean 4.34.1 build completed all 267 jobs and all 11 targeted
 transaction tests passed with the Rust 1.100 replay binary.
+
+## Rebased coverage recovery
+
+The serial recovery starts from the 2,228 captures in the rebased census.
+It uses the same Rust 1.100 compiler and replay binaries and the same
+archive, compiler input, compiler output, and capture ID fingerprints.
+The 15-second evaluator retries include the public entry premises needed
+for the selected ABI module proofs. Subsequent retries use 60 seconds for
+the remaining MIR function proofs and 120 seconds for Morpho dispatch
+and the remaining EVM IR checks.
+
+| Original timeout group | Captures | Recovered | Unsupported after retries |
+| --- | ---: | ---: | ---: |
+| Solady WETH | 26 | 24 | 2 |
+| OpenZeppelin ERC20Mock | 39 | 39 | 0 |
+| Morpho Blue | 242 | 237 | 5 |
+| **Total** | **307** | **300** | **7** |
+
+The first retry verified 223 of the original timeout IDs. The longer
+retries verified another 77. The join then contained 1,854 verified
+captures, 374 unsupported captures, zero timeouts, and zero failed checks.
+The seven originally timed-out captures still open have diagnostics for
+ABI entry, allocation lowering, storage scheduling, and effects with
+`GAS`.
+
+The evaluator shares a module result only for the same raw capture pair,
+target fork, and debug-revert mode. The Rust typed exporter and Lean
+dead-argument certificate check every supplied function and its call
+projection once. An outlined-prefix proof covers another site only when
+both verified exports list that site's label and the capture uses the
+proof's stack domain. The strict Morpho outline run checks all seven
+captures and shares one receipt across the six outlined sites. The
+changed-return regression loses the proof and the Rust replay observes
+the altered exit.
+
+The proof receipts are under `target/tv-rebase-recovery/`. The
+`remaining-after-timeouts.json` index records the audit hashes, exact
+capture IDs, and diagnostics for the 374 open captures.
+Its SHA-256 is
+`fc2477126b0cfdda359acfdbd9fce839cbb99732cdeef6ede8c77c6b49c62427`.
