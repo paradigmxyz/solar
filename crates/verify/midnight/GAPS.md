@@ -126,12 +126,12 @@ settle, each costing the timeout plus up to two split timeouts.
 - Closed by 3160064f (reported by acct): an internal call of a public function with a contract
   checks the contract invariants, which that contract's proof assumed at entry. entry_call_invs.sol.
 - Perf, 607de47a: an obligation the full query leaves unknown is split for at most one timeout
-  (was two), each case within a quarter of it (was a third). Profile of Midnight.take with every
+  (was two), each case within a quarter of it (was a third). SOLAR_VERIFY_SPLIT=wide restores the old bound. Profile of Midnight.take with every
   spec at --timeout 20000 (SOLAR_VERIFY_PROFILE, loaded box, stopped at 45 min): 58 split
   queries cost 651 s and returned 6 unsat, 15 asserts unknown at 25 s each (382 s), refinement
   98 s. Verdicts of Midnight and AuthHarness touchMarket, multicall and updatePosition at
   --timeout 60000 are unchanged by every change of this round (one unknown in updatePosition,
-  lastLossFactor == MAX ==> credit == 0, as before).
+  lastLossFactor == MAX ==> credit == 0, as before). In the full run supplyCollateral came back unknown at 731 s on a loaded box; alone it verifies with both bounds (one timeout: 225 s, two: 164 s, run side by side).
 
 | --timeout 60000, merged tree, loaded box | 3160064f, SOLAR_VERIFY_REFUTE=off | 607de47a |
 |---|---|---|

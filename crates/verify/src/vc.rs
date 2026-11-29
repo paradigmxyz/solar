@@ -925,8 +925,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // Bounded by sub-check count and by wall time (the per-query timeout), so a
                 // hopeless query costs a bounded amount and the rest of the file still runs.
                 let mut budget = 12usize;
+                let wide = std::env::var("SOLAR_VERIFY_SPLIT").as_deref() == Ok("wide");
                 let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_millis(self.smt.timeout_ms());
+                    + std::time::Duration::from_millis(
+                        if wide { 2 } else { 1 } * self.smt.timeout_ms(),
+                    );
                 if !self.splits.is_empty()
                     && self.split_prove(&guard, phi, 0, &mut budget, deadline, parent)
                 {
@@ -1305,7 +1308,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             return false;
         }
         let c = self.splits[i].clone();
-        let sub = (self.smt.timeout_ms() / 4).max(2000);
+        let wide = std::env::var("SOLAR_VERIFY_SPLIT").as_deref() == Ok("wide");
+        let sub = (self.smt.timeout_ms() / if wide { 3 } else { 4 }).max(2000);
         for lit in [c.clone(), format!("(not {c})")] {
             let left =
                 deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
