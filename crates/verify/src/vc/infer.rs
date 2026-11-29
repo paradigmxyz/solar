@@ -866,8 +866,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         // Past the cap, the specs (contract invariants above all) come first: a loop that writes
         // much state (a delegatecall in multicall) has more pairwise relations than the cap,
         // and dropping the invariants leaves its external calls without them.
-        cands.sort_by_key(|c| c.origin != "spec");
-        cands.truncate(MAX_CANDIDATES);
+        if cands.len() > MAX_CANDIDATES {
+            cands.sort_by_key(|c| c.origin != "spec");
+            cands.truncate(MAX_CANDIDATES);
+        }
         cands
     }
 
