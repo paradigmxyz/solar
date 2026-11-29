@@ -66,6 +66,7 @@ contract OfferTree {
         l.maxAssets = offer.maxAssets;
         l.continuousFeeCap = offer.continuousFeeCap;
         n.hash = id;
+        /// @custom:assert wf(id)
     }
 
     // Create an internal node or return its existing hash ID.
