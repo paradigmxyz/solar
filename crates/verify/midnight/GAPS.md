@@ -153,3 +153,14 @@ Open: see the end of this section.
   as non-reverting NONDET). Needs liveness up to a program point, or a trusted non-reverting
   summary for SafeTransferLib.
 
+- PriceToTick, what was tried (harness/PriceToTickRules.sol is ready, not in targets): with the
+  loop invariants `low <= high && high <= 6744`, `high == 6744 || TickToPriceRules.priceAt(high) >= price`,
+  `low == 0 || TickToPriceRules.priceAt(low - 1) < price` on TickLib.priceToTick's `while`, and the
+  `@custom:use`s argOfValue/wLink/wBound at its `if` and ceilMul at its `return`, the rules' own
+  assertions proved and only loop preservation stayed unknown (code value of tickToPrice(mid) vs
+  priceAt(mid)). Naming harness functions in src specs is not viable anyway: a `@custom:use` of a
+  contract the run does not load counts as ghost code making an external call, which stops every
+  run importing TickLib. With pure-call linking the invariants can name `tickToPrice(t)` itself.
+- A spec function's body inlined from another contract's specs is evaluated in the caller's scope:
+  `TickToPriceRules.priceAt(t)` named from TickLib needed its body to qualify `TickToPriceRules.wOf`.
+  And `C.f(...)` in a spec resolves for a library C but not for a contract C ("unknown identifier").
