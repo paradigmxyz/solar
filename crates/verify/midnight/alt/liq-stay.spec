@@ -67,8 +67,9 @@
 @custom:assert LiqSpec.fixedPrices() && stId == id && stUser == onBehalf ==> ST_H(market.collateralParams)
 
 # take: before the first callback the buyer's debt only went down and the seller is locked; every
-# other position is untouched. At the exit the seller is locked or healthy (the code's require), its
-# lock is as on entry, and a seller unlocked on entry ends healthy (so without realizable bad debt).
+# other position is untouched. At the exit the seller is locked or healthy (the code's require), and
+# a seller unlocked on entry ends unlocked and healthy (so without realizable bad debt). (That every
+# lock is as on entry is MidnightLock's call-stable relation.)
 @define ST_BUYER (stId == id && stUser == buyer)
 @define ST_SELLER (stId == id && stUser == seller)
 @define ST_TPS offer.market.collateralParams
@@ -79,8 +80,12 @@
 @custom:assert LiqSpec.fixedPrices() && ST_BUYER ==> ST_SD(ST_TPS) == old(ST_SD(ST_TPS)) && ST_SU(ST_TPS) == old(ST_SU(ST_TPS))
 @custom:assert LiqSpec.fixedPrices() && ST_BUYER ==> (old(ST_H(ST_TPS)) ==> ST_H(ST_TPS)) && ST_R(ST_TPS) <= old(ST_R(ST_TPS))
 @custom:assert ST_SELLER ==> ST_H(ST_TPS)
+@custom:assert ST_SELLER ==> wasLocked == old(liquidationLocked(stId, stUser))
 
 == statement Midnight.take /return \(buyerAssets, sellerAssets\);/
-@custom:assert ST_SELLER ==> ST_LOCK_KEPT
+@custom:assert ST_SELLER && !wasLocked ==> !liquidationLocked(stId, stUser)
+@custom:assert LiqSpec.fixedPrices() && ST_SELLER && !wasLocked ==> ST_P.debt == 0 || ST_P.debt <= ST_SD(ST_TPS)
 @custom:assert LiqSpec.fixedPrices() && ST_SELLER ==> ST_H(ST_TPS)
-@custom:assert LiqSpec.fixedPrices() && ST_SELLER && !old(liquidationLocked(stId, stUser)) ==> !liquidationLocked(stId, stUser) && (ST_P.debt == 0 || ST_P.debt <= ST_SD(ST_TPS))
+# wasLocked is the seller's lock on entry (asserted at the first callback), so a seller unlocked on
+# entry ends unlocked and healthy. (Stated with old() at the exit, the same claim comes back without
+# a reason from the solver; see GAPS.)
