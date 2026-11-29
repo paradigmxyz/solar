@@ -312,6 +312,17 @@ settle, each costing the timeout plus up to two split timeouts.
   (in its own proof the application is uninterpreted: z3(bv) finds a model), and `old(x)` in it is
   refused once succeeds-if carries it into specs ("old() is only allowed in postconditions").
 
+- **Internal solver error reported as a failed check** (liq, round 3, rebuilt binary). In a full
+  MidnightLock run on the loaded box, supplyCollateral's call-stable checks, including the reflexivity
+  check (a tautology), failed with "solver returned internal solver error: (error "line 1611 column 7:
+  push canceled")"; alone, the function verifies in 6 s. The error looks like a cancelled push in an
+  incremental session; it should count as unknown and be retried, not be reported as a failed spec.
+- **NoDebt in take: an assert right after the last callback is unknown** (round 3). In take,
+  \`ND_INV\` asserted right after the seller callback (where the call's havoc has just re-assumed the
+  contract invariant) comes back unknown at 120 s (alt/liq-nodebt.spec; harness/Liq.sol
+  MidnightNoDebt.take, 6 min). Every other step of take proves, and which check stays open changes
+  from run to run.
+
 ## auth (roles, authorization, market invariants; branch verify-midnight-auth)
 
 - Market-level hash injectivity is out of reach: `toId(a) == toId(b) ==> a.maturity == b.maturity`
