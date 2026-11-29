@@ -95,6 +95,11 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             return self.cx.report_unsupported(span, "Yul member");
         };
         let ty = self.cx.gcx.type_of_item(id.into());
+        if ty.has_internal_function(self.cx.gcx) {
+            // A moved slot may hold an internal function of another signature, which then reads
+            // whatever its caller passes as a dynamic object's length.
+            self.cx.module.set_assembly_writes_objects(true);
+        }
         let storage =
             self.cx.gcx.hir.variable(id).is_state_variable() || ty.is_ref_at(DataLocation::Storage);
         let calldata = ty.is_ref_at(DataLocation::Calldata);
@@ -317,8 +322,15 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         }
         if self.in_inline_assembly {
             let ty = self.cx.gcx.type_of_item(id.into());
+            if ty.has_internal_function(self.cx.gcx) {
+                // The variable may now hold an internal function of another signature, whose
+                // length loads then read whatever its caller passes in place of an object.
+                self.cx.module.set_assembly_writes_objects(true);
+            }
             if ty.is_ref_at(DataLocation::Memory) {
                 self.assembly_writes_memory = true;
+                // The variable may now point anywhere, so its length word may not be one.
+                self.cx.module.set_assembly_writes_objects(true);
                 // ptr = inttoptr word to ptr<memory>
                 if self.builder.func().value_ty(value).is_some_and(|ty| ty.integer_bits().is_some())
                 {

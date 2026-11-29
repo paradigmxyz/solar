@@ -212,7 +212,7 @@ use crate::{
     mir::{
         ArithmeticKind, BlockId, Builtin, Callee, CheckedOp, EffectKind, Function, FunctionBuilder,
         FunctionId, Immediate, ImmutableEncoding, ImmutableId, InstId, InstKind, Instruction,
-        MirType, Module, Terminator, TypeSize, Value, ValueId, ValueLayout,
+        MirType, Module, PtrLocation, Terminator, TypeSize, Value, ValueId, ValueLayout,
         analysis::{
             CfgInfo,
             integers::{heap_floor_bounds, integer_bits, integer_mask, integer_max},
@@ -249,9 +249,11 @@ impl MirPass for CheckElim {
         module: &mut Module,
         analyses: &mut crate::mir::pass::ModuleAnalyses,
     ) -> bool {
+        let object_lens_bounded = object_lens_bounded(module);
         run_function_pass(module, analyses, |func, analyses| {
             let eliminator = CheckEliminator {
                 propagate_equalities: Some(analyses.runtime_target(gcx)),
+                object_lens_bounded,
                 ..Default::default()
             };
             let cfg = CfgInfo::new(func);
@@ -277,6 +279,7 @@ impl MirPass for IntegerCleanup {
     ) -> bool {
         let bounds = runtime_immutable_bounds(module, gcx);
         let runtime = (!bounds.is_empty()).then(|| runtime_only_functions(module));
+        let object_lens_bounded = object_lens_bounded(module);
         let cleanup = |func: &mut Function, analyses: &FunctionAnalyses| {
             let immutable_ranges = runtime
                 .as_ref()
@@ -309,6 +312,7 @@ impl MirPass for IntegerCleanup {
                 shifted_high_masks,
                 propagate_equalities: Some(target),
                 immutable_ranges,
+                object_lens_bounded,
                 ..Default::default()
             };
             let facts = index_vec![Facts::default(); func.blocks.len()];
@@ -354,6 +358,7 @@ impl MirPass for LateCheckElim {
         module: &mut Module,
         analyses: &mut crate::mir::pass::ModuleAnalyses,
     ) -> bool {
+        let object_lens_bounded = object_lens_bounded(module);
         run_function_pass_with_cfg(module, analyses, |func, analyses| {
             let gas = analyses.runtime_target(gcx).optimization().is_gas();
             let selected = gas.then(|| analyses.cfg().cyclic_blocks());
@@ -377,7 +382,8 @@ impl MirPass for LateCheckElim {
             {
                 return false;
             }
-            let changed = CheckEliminator::default().run(func, analyses.cfg(), selected) != 0;
+            let eliminator = CheckEliminator { object_lens_bounded, ..Default::default() };
+            let changed = eliminator.run(func, analyses.cfg(), selected) != 0;
             if changed {
                 // branch proven_condition, checked, panic => jump checked
                 // Remove unreachable panic blocks and merge the successful continuation.
@@ -932,6 +938,9 @@ struct Equality {
 /// Range-based overflow-check eliminator.
 #[derive(Default)]
 struct CheckEliminator<'a> {
+    /// Whether the length word a dynamic memory object's length load reads lies below `2^64`,
+    /// as [`object_lens_bounded`] decides for the module.
+    object_lens_bounded: bool,
     /// Context-independent bounds for runtime-only immutable loads.
     immutable_ranges: Option<&'a FxHashMap<ImmutableId, Range>>,
     collect_masks: bool,
@@ -2434,6 +2443,15 @@ impl<'a> CheckEliminator<'a> {
                 let (lo, hi) = heap_floor_bounds();
                 Range::new(lo, hi)
             }
+            // Only the compiler writes length words here, each the length of an object it
+            // allocated, which fits in memory.
+            InstKind::Load(_, PtrLocation::Memory)
+                if self.object_lens_bounded
+                    && matches!(func.value(value), Value::Inst(inst)
+                        if func.inst(*inst).metadata.object_len()) =>
+            {
+                Range::new(U256::ZERO, U256::from(u64::MAX))
+            }
             InstKind::LoadImmutable(id) => self
                 .immutable_ranges
                 .and_then(|ranges| ranges.get(&id))
@@ -3703,6 +3721,16 @@ fn values_equal(func: &Function, a: ValueId, b: ValueId) -> bool {
         (Some(a), Some(b)) => a == b,
         _ => false,
     }
+}
+
+/// Whether every dynamic memory object's length word in `module` holds a length the compiler
+/// wrote, which lies below `2^64`: a dynamic object's length is that of an allocation, and
+/// allocation fails before the free memory pointer passes `2^64`. Inline assembly that may
+/// write those words, move the free memory pointer below a live object, or point a memory
+/// variable at memory that is not such an object, breaks this, and so does assembly that does
+/// not promise memory safety.
+fn object_lens_bounded(module: &Module) -> bool {
+    !module.assembly_writes_objects() && !module.has_unsafe_assembly()
 }
 
 /// The operation, width, and operands of a semantic unsigned checked operation that

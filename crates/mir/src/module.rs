@@ -137,6 +137,13 @@ pub struct Module {
     /// Textual MIR may hold raw memory operations, so it counts as having assembly. Lowering
     /// Solidity clears the bit and sets it again for every assembly block.
     assembly: bool,
+    /// Whether inline assembly may write memory that holds memory objects or the free memory
+    /// pointer, or point a memory variable anywhere, so that a dynamic object's length word may
+    /// hold a value the compiler did not write.
+    ///
+    /// Textual MIR may hold raw memory operations, so it counts as writing them. Lowering
+    /// Solidity clears the bit and sets it again for every assembly write that may reach them.
+    assembly_writes_objects: bool,
     /// The lowering phase this module is in.
     pub(crate) phase: MirPhase,
     /// Whether passes must account for every instruction's source debug information.
@@ -218,6 +225,7 @@ impl Module {
             is_library: false,
             unsafe_assembly: true,
             assembly: true,
+            assembly_writes_objects: true,
             phase: MirPhase::Semantic,
             debug_info_tracked: false,
             backend_memory: None,
@@ -247,6 +255,21 @@ impl Module {
     /// Records whether the module may contain inline assembly.
     pub fn set_assembly(&mut self, assembly: bool) {
         self.assembly = assembly;
+    }
+
+    /// Returns whether inline assembly may write a dynamic memory object's length word, or point
+    /// a memory variable at memory the compiler did not allocate as that object.
+    ///
+    /// Otherwise only the compiler writes length words, each the length of an object it
+    /// allocated, which fits in memory and so lies below `2^64`.
+    #[must_use]
+    pub const fn assembly_writes_objects(&self) -> bool {
+        self.assembly_writes_objects
+    }
+
+    /// Records whether inline assembly may write memory objects' length words.
+    pub fn set_assembly_writes_objects(&mut self, writes: bool) {
+        self.assembly_writes_objects = writes;
     }
 
     /// Returns the objective `func`'s code is optimized for: its own tag's, else the contract's.

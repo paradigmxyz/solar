@@ -22,6 +22,15 @@ pub(super) fn lower(gcx: Gcx<'_>, contract_id: ContractId) -> Module {
     module.contract_span = contract.span;
     module.set_unsafe_assembly(false);
     module.set_assembly(false);
+    // Assembly or delegated code may store an internal function of another signature in a state
+    // variable, so a call through it may pass any word where the callee expects an object.
+    let stores_internal_functions = contract.linearized_bases.iter().any(|&base| {
+        gcx.hir
+            .contract(base)
+            .variables()
+            .any(|id| gcx.type_of_item(id.into()).has_internal_function(gcx))
+    });
+    module.set_assembly_writes_objects(stores_internal_functions);
     // Every decision about the contract's code reads the objective its tag selects.
     module.optimization = gcx
         .sess

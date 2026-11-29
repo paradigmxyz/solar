@@ -26,18 +26,15 @@ pragma solidity ^0.8.0;
 contract Bounds {
     // A heap's sift loop runs up to the queue's size `e`, while every access checks its index
     // against the length of the array that holds the queue. The copy runs behind
-    // `e <= values.length`, after the pointer and loaded length pass the non-wrapping guard.
+    // `e <= values.length`. The pointer lies below the heap floor's bound and the loaded length
+    // is that of an allocation, so neither needs the non-wrapping guard.
     // The fast copy reuses that length; its stores cannot reach the header and change it.
     // CHECK-LABEL: fn @siftValues(
     // CHECK: [[ARRAY:v[0-9]+]] = heap_floor
     // CHECK: [[END:v[0-9]+]] = calldataload 36
-    // CHECK: [[BITS:v[0-9]+]] = or [[ARRAY]], [[LENGTH:v[0-9]+]]
-    // CHECK-NEXT: [[HIGH:v[0-9]+]] = shr [[BITS]], 64
-    // CHECK-NEXT: [[SMALL:v[0-9]+]] = eq [[HIGH]], 0
-    // CHECK-NEXT: jumpi [[SMALL]], [[BOUNDS:bb[0-9]+]], [[SLOW:bb[0-9]+]]
-    // CHECK: [[BOUNDS]]:
-    // CHECK-NEXT: [[SHORT:v[0-9]+]] = lt [[LENGTH]], [[END]]
-    // CHECK-NEXT: jumpi [[SHORT]], [[SLOW]], [[FAST:bb[0-9]+]]
+    // CHECK-NOT: shr {{v[0-9]+}}, 64
+    // CHECK: [[SHORT:v[0-9]+]] = lt [[LENGTH:v[0-9]+]], [[END]]
+    // CHECK-NEXT: jumpi [[SHORT]], [[SLOW:bb[0-9]+]], [[FAST:bb[0-9]+]]
     // CHECK-NEXT: [[FAST]]:
     // CHECK-NOT: mload [[ARRAY]]
     // CHECK-NOT: lt {{v[0-9]+}}, [[LENGTH]]

@@ -26,13 +26,13 @@ fn @siftValues() {
   bb0:
     v143 = calldatasize
     v144 = lt v143, 68
-    jumpi v144, bb34, bb35
-  bb35:                                           ; preds = bb0
+    jumpi v144, bb33, bb34
+  bb34:                                           ; preds = bb0
     v145 = calldataload 4
     v7 = add v145, 1
     v8 = eq v7, 0
-    jumpi v8, bb24, bb25
-  bb25:                                           ; preds = bb35
+    jumpi v8, bb23, bb24
+  bb24:                                           ; preds = bb34
     v9 = shl v7, 5
     v208 = shr v7, 251
     v192 = heap_floor !metadata(alloc_ptr)
@@ -43,21 +43,21 @@ fn @siftValues() {
     v213 = or v210, v212
     v215 = or v208, v213
     v206 = ne v215, 0
-    jumpi v206, bb24, bb36
-  bb36:                                           ; preds = bb25
+    jumpi v206, bb23, bb35
+  bb35:                                           ; preds = bb24
     mstore 64, v193 !metadata(memory=scratch)
     calldatacopy v192, v143, v9
     mstore v192, v145
     v132 = or v192, v145
-    v219 = shr v132, 64
-    v136 = eq v219, 0
-    jumpi v136, bb23, bb22
-  bb22:                                           ; preds = bb36
+    v217 = shr v132, 64
+    v136 = eq v217, 0
+    jumpi v136, bb22, bb21
+  bb21:                                           ; preds = bb35
     v200 = add v192, 32
     jump bb1
-  bb1:                                            ; preds = bb22, bb28
-    v15 = phi [bb22: 0], [bb28: v25]
-    v201 = phi [bb22: v200], [bb28: v202]
+  bb1:                                            ; preds = bb21, bb27
+    v15 = phi [bb21: 0], [bb27: v25]
+    v201 = phi [bb21: v200], [bb27: v202]
     v16 = lt v15, v145
     jumpi v16, bb3, bb2
   bb3:                                            ; preds = bb1
@@ -65,36 +65,31 @@ fn @siftValues() {
     v18 = mod v17, 11
     v19 = mload v192
     v20 = lt v15, v19
-    jumpi v20, bb28, bb26
-  bb28:                                           ; preds = bb3
+    jumpi v20, bb27, bb25
+  bb27:                                           ; preds = bb3
     mstore v201, v18
     v25 = add v15, 1
     v202 = add v201, 32
     jump bb1
-  bb23:                                           ; preds = bb36
+  bb22:                                           ; preds = bb35
     v203 = add v192, 32
-    jump bb20
-  bb20:                                           ; preds = bb21, bb23
-    v119 = phi [bb23: 0], [bb21: v128]
-    v204 = phi [bb23: v203], [bb21: v205]
+    jump bb19
+  bb19:                                           ; preds = bb20, bb22
+    v119 = phi [bb22: 0], [bb20: v128]
+    v204 = phi [bb22: v203], [bb20: v205]
     v120 = lt v119, v145
-    jumpi v120, bb21, bb2
-  bb2:                                            ; preds = bb1, bb20
+    jumpi v120, bb20, bb2
+  bb2:                                            ; preds = bb1, bb19
     v26 = mload v192
     v27 = ne v26, 0
-    jumpi v27, bb27, bb26
-  bb27:                                           ; preds = bb2
+    jumpi v27, bb26, bb25
+  bb26:                                           ; preds = bb2
     v207 = calldataload 36
     v171 = add v192, 32
     mstore v171, 100
-    v109 = or v192, v26
-    v217 = shr v109, 64
-    v113 = eq v217, 0
-    jumpi v113, bb19, bb18
-  bb19:                                           ; preds = bb27
     v117 = lt v26, v207
     jumpi v117, bb18, bb17
-  bb17:                                           ; preds = bb19
+  bb17:                                           ; preds = bb26
     v199 = add v192, 32
     jump bb11
   bb11:                                           ; preds = bb14, bb17
@@ -131,7 +126,7 @@ fn @siftValues() {
     v101 = add v95, v95
     v102 = or v101, 1
     jump bb11
-  bb18:                                           ; preds = bb19, bb27
+  bb18:                                           ; preds = bb26
     jump bb4
   bb4:                                            ; preds = bb8, bb18
     v34 = phi [bb18: 0], [bb8: v59]
@@ -142,12 +137,12 @@ fn @siftValues() {
     v118 = phi [bb4: v34], [bb11: v76]
     v141 = add v118, 100
     v142 = lt v141, 100
-    jumpi v142, bb32, bb33
-  bb33:                                           ; preds = bb5
+    jumpi v142, bb31, bb32
+  bb32:                                           ; preds = bb5
     v70 = mload v192
     v71 = lt v118, v70
-    jumpi v71, bb29, bb26
-  bb29:                                           ; preds = bb33
+    jumpi v71, bb28, bb25
+  bb28:                                           ; preds = bb32
     v73 = shl v118, 5
     v176 = add v192, v73
     v177 = add v176, 32
@@ -158,7 +153,7 @@ fn @siftValues() {
     mstore v179, 32
     v153 = add v151, 64
     returndata v179, v153
-  bb32 [cold]:                                    ; preds = bb5
+  bb31 [cold]:                                    ; preds = bb5
     mstore 32, 17 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
     revert 28, 36
@@ -166,8 +161,8 @@ fn @siftValues() {
     v37 = shr v35, 1
     v38 = mload v192
     v39 = lt v35, v38
-    jumpi v39, bb30, bb26
-  bb30:                                           ; preds = bb6
+    jumpi v39, bb29, bb25
+  bb29:                                           ; preds = bb6
     v41 = shl v35, 5
     v181 = add v192, v41
     v182 = add v181, 32
@@ -175,29 +170,29 @@ fn @siftValues() {
     v45 = add v35, 1
     v46 = lt v45, v207
     jumpi v46, bb7, bb8
-  bb7:                                            ; preds = bb30
+  bb7:                                            ; preds = bb29
     v49 = lt v45, v38
-    jumpi v49, bb31, bb26
-  bb26 [cold]:                                    ; preds = bb2, bb3, bb6, bb7, bb33
+    jumpi v49, bb30, bb25
+  bb25 [cold]:                                    ; preds = bb2, bb3, bb6, bb7, bb32
     mstore 32, 50 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
     revert 28, 36
-  bb31:                                           ; preds = bb7
+  bb30:                                           ; preds = bb7
     v51 = shl v45, 5
     v184 = add v192, v51
     v185 = add v184, 32
     v54 = mload v185
     v55 = lt v54, v44
     jumpi v55, bb9, bb10
-  bb9:                                            ; preds = bb31
+  bb9:                                            ; preds = bb30
     jump bb10
-  bb10:                                           ; preds = bb9, bb31
-    v57 = phi [bb9: v45], [bb31: v35]
-    v58 = phi [bb9: v54], [bb31: v44]
+  bb10:                                           ; preds = bb9, bb30
+    v57 = phi [bb9: v45], [bb30: v35]
+    v58 = phi [bb9: v54], [bb30: v44]
     jump bb8
-  bb8:                                            ; preds = bb10, bb30
-    v59 = phi [bb10: v57], [bb30: v35]
-    v60 = phi [bb10: v58], [bb30: v44]
+  bb8:                                            ; preds = bb10, bb29
+    v59 = phi [bb10: v57], [bb29: v35]
+    v60 = phi [bb10: v58], [bb29: v44]
     v64 = shl v37, 5
     v156 = add v192, v64
     v157 = add v156, 32
@@ -205,18 +200,18 @@ fn @siftValues() {
     v67 = add v59, v59
     v68 = or v67, 1
     jump bb4
-  bb21:                                           ; preds = bb20
+  bb20:                                           ; preds = bb19
     v121 = mul v119, 7
     v122 = mod v121, 11
     mstore v204, v122
     v128 = add v119, 1
     v205 = add v204, 32
-    jump bb20
-  bb24 [cold]:                                    ; preds = bb25, bb35
+    jump bb19
+  bb23 [cold]:                                    ; preds = bb24, bb34
     mstore 32, 65 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
     revert 28, 36
-  bb34 [cold]:                                    ; preds = bb0
+  bb33 [cold]:                                    ; preds = bb0
     revert 0, 0
 }
 
@@ -248,11 +243,11 @@ fn @siftUp() {
     calldatacopy v338, v242, v9
     mstore v338, v244
     v345 = add v339, v9 !metadata(alloc_ptr)
-    v383 = shr v345, 64
+    v378 = shr v345, 64
     v346 = lt v345, v339
-    v385 = zext i1 v346 to i256
-    v386 = or v383, v385
-    v348 = ne v386, 0
+    v380 = zext i1 v346 to i256
+    v381 = or v378, v380
+    v348 = ne v381, 0
     jumpi v348, bb23, bb46
   bb46:                                           ; preds = bb45
     mstore 64, v345 !metadata(memory=scratch)
@@ -271,12 +266,12 @@ fn @siftUp() {
     v226 = add v224, 31
     v225 = add v339, 1
     v228 = sub v338, v225
-    v388 = shr v223, 64
+    v383 = shr v223, 64
     v229 = lt v228, v226
     v238 = or v218, v229
-    v390 = zext i1 v238 to i256
-    v391 = or v388, v390
-    v234 = eq v391, 0
+    v385 = zext i1 v238 to i256
+    v386 = or v383, v385
+    v234 = eq v386, 0
     jumpi v234, bb21, bb22
   bb22:                                           ; preds = bb46
     v355 = add v338, 32
@@ -329,10 +324,6 @@ fn @siftUp() {
     v368 = calldataload 36
     v281 = add v339, 32
     v53 = mload v281
-    v169 = or v338, v45
-    v179 = or v169, v339
-    v180 = or v179, v49
-    v378 = shr v180, 64
     v170 = shl v45, 5
     v172 = add v170, 31
     v175 = lt v217, v172
@@ -340,10 +331,8 @@ fn @siftUp() {
     v183 = add v181, 31
     v186 = lt v228, v183
     v240 = or v175, v186
-    v380 = zext i1 v240 to i256
-    v381 = or v378, v380
-    v191 = eq v381, 0
-    jumpi v191, bb17, bb18
+    v190 = eq v240, false
+    jumpi v190, bb17, bb18
   bb18:                                           ; preds = bb27
     jump bb4
   bb4:                                            ; preds = bb18, bb35

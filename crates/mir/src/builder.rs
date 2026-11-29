@@ -1147,7 +1147,13 @@ impl<'a> FunctionBuilder<'a> {
             return self.slice_len(value);
         }
         // len = mload object
-        self.load(value, PtrLocation::Memory)
+        let len = self.load(value, PtrLocation::Memory);
+        if let Value::Inst(inst) = *self.func.value(len)
+            && matches!(self.func.inst(inst).kind, InstKind::Load(..))
+        {
+            self.func.inst_mut(inst).metadata.set_object_len();
+        }
+        len
     }
 
     /// Writes the length word of a fresh dynamic memory object.

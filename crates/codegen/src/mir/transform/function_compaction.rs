@@ -946,6 +946,8 @@ fn equivalent_functions(
                 || lhs_inst.metadata.deferred_alloc() != rhs_inst.metadata.deferred_alloc()
                 || lhs_inst.metadata.preserves_fmp() != rhs_inst.metadata.preserves_fmp()
                 || lhs_inst.metadata.disjoint() != rhs_inst.metadata.disjoint()
+                // A length load's bound would cover a load of any other word.
+                || lhs_inst.metadata.object_len() != rhs_inst.metadata.object_len()
                 || !equivalent_storage_aliases(
                     &lhs_values,
                     lhs_inst.metadata.storage_alias(),
@@ -1083,5 +1085,53 @@ fn redirect_calls(module: &mut Module, replacements: &FxHashMap<FunctionId, Func
                 *function = replacement;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::{BlockId, parser::parse_module};
+    use solar_interface::{ColorChoice, Session};
+
+    /// A load of an array's length and a load of a struct's first word are the same instruction,
+    /// but only the first has the length's bound, so their functions must not merge.
+    #[test]
+    fn object_len_loads_do_not_merge_with_other_loads() {
+        let text = "@module Loads
+
+fn @length(arg0: ptr<memory>) -> i256 {
+  bb0:
+    v0 = mload arg0
+    ret v0
+}
+
+fn @first(arg0: ptr<memory>) -> i256 {
+  bb0:
+    v0 = mload arg0
+    ret v0
+}
+";
+        let sess = Session::builder().with_buffer_emitter(ColorChoice::Never).build();
+        sess.enter(|| {
+            let mut module = parse_module(&sess, text).expect("the loads parse");
+            let ids: Vec<_> = module.functions.indices().collect();
+            let (length, first) = (ids[0], ids[1]);
+            assert!(equivalent_functions(
+                length,
+                &module.functions[length],
+                first,
+                &module.functions[first],
+            ));
+            let func = &mut module.functions[length];
+            let load = func.blocks[BlockId::ENTRY].instructions[0];
+            func.inst_mut(load).metadata.set_object_len();
+            assert!(!equivalent_functions(
+                length,
+                &module.functions[length],
+                first,
+                &module.functions[first],
+            ));
+        });
     }
 }

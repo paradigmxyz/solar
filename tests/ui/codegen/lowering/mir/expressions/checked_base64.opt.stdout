@@ -110,52 +110,47 @@ fn @encode.4(arg0: i256, arg1: i1, arg2: i1) -> i256 [may_return_memory] {
   bb0:
     v0 = mload arg0
     v1 = mod v0, 3
-    v180 = ne v1, 0
-    v181 = zext i1 v180 to i256
+    v168 = ne v1, 0
+    v169 = zext i1 v168 to i256
     v4 = sub 3, v1
-    v182 = mul v4, v181
-    v166 = add v0, 2
-    v167 = lt v166, v0
-    v7 = div v166, 3
-    v168 = shl v7, 2
-    v169 = gt v166, 0xbfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    v231 = or v167, v169
-    jumpi v231, bb56, bb57
-  bb57:                                           ; preds = bb0
+    v170 = mul v4, v169
+    v6 = add v0, 2
+    v7 = div v6, 3
+    v8 = shl v7, 2
     jumpi arg2, bb1, bb2
-  bb1:                                            ; preds = bb57
-    v170 = sub v168, v182
-    v171 = lt v168, v182
-    jumpi v171, bb56, bb2
-  bb2:                                            ; preds = bb1, bb57
-    v10 = phi [bb1: v170], [bb57: v168]
-    v226 = add v10, 63
-    v13 = and v226, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+  bb1:                                            ; preds = bb0
+    v166 = sub v8, v170
+    v167 = lt v8, v170
+    jumpi v167, bb56, bb2
+  bb2:                                            ; preds = bb0, bb1
+    v10 = phi [bb1: v166], [bb0: v8]
+    v214 = add v10, 63
+    v13 = and v214, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
     v14 = lt v13, v10
     jumpi v14, bb46, bb47
   bb47:                                           ; preds = bb2
-    v223 = icall @alloc, v13
-    v225 = calldatasize
-    calldatacopy v223, v225, v13
-    mstore v223, v10
-    v228 = add v223, 32
+    v211 = icall @alloc, v13
+    v213 = calldatasize
+    calldatacopy v211, v213, v13
+    mstore v211, v10
+    v216 = add v211, 32
     jump bb3
   bb3:                                            ; preds = bb15, bb47
-    v24 = phi [bb47: 0], [bb15: v176]
-    v25 = phi [bb47: 0], [bb15: v178]
-    v229 = phi [bb47: v228], [bb15: v230]
+    v24 = phi [bb47: 0], [bb15: v120]
+    v25 = phi [bb47: 0], [bb15: v121]
+    v217 = phi [bb47: v216], [bb15: v218]
     v26 = lt v25, v0
     jumpi v26, bb5, bb4
   bb4:                                            ; preds = bb3
-    ret v223
+    ret v211
   bb5:                                            ; preds = bb3
     v27 = mload arg0
     v28 = lt v25, v27
     jumpi v28, bb49, bb48
   bb49:                                           ; preds = bb5
-    v196 = add arg0, v25
-    v197 = add v196, 32
-    v32 = mload v197
+    v184 = add arg0, v25
+    v185 = add v184, 32
+    v32 = mload v185
     v33 = byte 0, v32
     v38 = shl v33, 16
     v39 = add v25, 1
@@ -165,25 +160,25 @@ fn @encode.4(arg0: i256, arg1: i1, arg2: i1) -> i256 [may_return_memory] {
     v43 = lt v39, v27
     jumpi v43, bb50, bb48
   bb50:                                           ; preds = bb6
-    v199 = add v39, arg0
-    v200 = add v199, 32
-    v47 = mload v200
+    v187 = add v39, arg0
+    v188 = add v187, 32
+    v47 = mload v188
     v48 = byte 0, v47
     v53 = shl v48, 8
     v54 = or v38, v53
     jump bb7
   bb7:                                            ; preds = bb49, bb50
     v55 = phi [bb50: v54], [bb49: v38]
-    v172 = add v25, 2
-    v57 = lt v172, v0
+    v56 = add v25, 2
+    v57 = lt v56, v0
     jumpi v57, bb8, bb9
   bb8:                                            ; preds = bb7
-    v60 = lt v172, v27
+    v60 = lt v56, v27
     jumpi v60, bb51, bb48
   bb51:                                           ; preds = bb8
-    v202 = add v172, arg0
-    v203 = add v202, 32
-    v64 = mload v203
+    v190 = add v56, arg0
+    v191 = add v190, 32
+    v64 = mload v191
     v65 = byte 0, v64
     v70 = or v65, v55
     jump bb9
@@ -211,18 +206,18 @@ fn @encode.4(arg0: i256, arg1: i1, arg2: i1) -> i256 [may_return_memory] {
     jump bb18
   bb20:                                           ; preds = bb19
     v123 = eq v72, 62
-    v183 = zext i1 v123 to i256
-    v184 = mul v183, 0xce00000000000000000000000000000000000000000000000000000000000000
-    v185 = add v184, 0x5f00000000000000000000000000000000000000000000000000000000000000
+    v171 = zext i1 v123 to i256
+    v172 = mul v171, 0xce00000000000000000000000000000000000000000000000000000000000000
+    v173 = add v172, 0x5f00000000000000000000000000000000000000000000000000000000000000
     jump bb18
   bb18:                                           ; preds = bb20, bb24
-    v132 = phi [bb20: v185], [bb24: v131]
-    v75 = mload v223
+    v132 = phi [bb20: v173], [bb24: v131]
+    v75 = mload v211
     v76 = lt v24, v75
     jumpi v76, bb54, bb48
   bb54:                                           ; preds = bb18
     v78 = byte 0, v132
-    mstore8 v229, v78
+    mstore8 v217, v78
     v81 = shr v71, 12
     v82 = and v81, 63
     jumpi arg1, bb40, bb42
@@ -246,20 +241,20 @@ fn @encode.4(arg0: i256, arg1: i1, arg2: i1) -> i256 [may_return_memory] {
     jump bb39
   bb41:                                           ; preds = bb40
     v156 = eq v82, 62
-    v192 = zext i1 v156 to i256
-    v193 = mul v192, 0xce00000000000000000000000000000000000000000000000000000000000000
-    v194 = add v193, 0x5f00000000000000000000000000000000000000000000000000000000000000
+    v180 = zext i1 v156 to i256
+    v181 = mul v180, 0xce00000000000000000000000000000000000000000000000000000000000000
+    v182 = add v181, 0x5f00000000000000000000000000000000000000000000000000000000000000
     jump bb39
   bb39:                                           ; preds = bb41, bb45
-    v165 = phi [bb41: v194], [bb45: v164]
+    v165 = phi [bb41: v182], [bb45: v164]
     v84 = add v24, 1
-    v85 = mload v223
+    v85 = mload v211
     v86 = lt v84, v85
     jumpi v86, bb55, bb48
   bb55:                                           ; preds = bb39
     v88 = byte 0, v165
-    v215 = add v229, 1
-    mstore8 v215, v88
+    v203 = add v217, 1
+    mstore8 v203, v88
     v91 = add v24, 2
     v92 = lt v91, v10
     jumpi v92, bb10, bb11
@@ -289,26 +284,26 @@ fn @encode.4(arg0: i256, arg1: i1, arg2: i1) -> i256 [may_return_memory] {
     jump bb25
   bb27:                                           ; preds = bb26
     v134 = eq v96, 62
-    v186 = zext i1 v134 to i256
-    v187 = mul v186, 0xce00000000000000000000000000000000000000000000000000000000000000
-    v188 = add v187, 0x5f00000000000000000000000000000000000000000000000000000000000000
+    v174 = zext i1 v134 to i256
+    v175 = mul v174, 0xce00000000000000000000000000000000000000000000000000000000000000
+    v176 = add v175, 0x5f00000000000000000000000000000000000000000000000000000000000000
     jump bb25
   bb25:                                           ; preds = bb27, bb31
-    v143 = phi [bb27: v188], [bb31: v142]
+    v143 = phi [bb27: v176], [bb31: v142]
     jump bb13
   bb13:                                           ; preds = bb10, bb25
     v98 = phi [bb25: v143], [bb10: 0x3d00000000000000000000000000000000000000000000000000000000000000]
-    v100 = mload v223
+    v100 = mload v211
     v101 = lt v91, v100
     jumpi v101, bb52, bb48
   bb52:                                           ; preds = bb13
     v103 = byte 0, v98
-    v206 = add v229, 2
-    mstore8 v206, v103
+    v194 = add v217, 2
+    mstore8 v194, v103
     jump bb11
   bb11:                                           ; preds = bb52, bb55
-    v174 = add v24, 3
-    v107 = lt v174, v10
+    v106 = add v24, 3
+    v107 = lt v106, v10
     jumpi v107, bb14, bb15
   bb14:                                           ; preds = bb11
     jumpi v57, bb16, bb17
@@ -335,17 +330,17 @@ fn @encode.4(arg0: i256, arg1: i1, arg2: i1) -> i256 [may_return_memory] {
     jump bb32
   bb34:                                           ; preds = bb33
     v145 = eq v110, 62
-    v189 = zext i1 v145 to i256
-    v190 = mul v189, 0xce00000000000000000000000000000000000000000000000000000000000000
-    v191 = add v190, 0x5f00000000000000000000000000000000000000000000000000000000000000
+    v177 = zext i1 v145 to i256
+    v178 = mul v177, 0xce00000000000000000000000000000000000000000000000000000000000000
+    v179 = add v178, 0x5f00000000000000000000000000000000000000000000000000000000000000
     jump bb32
   bb32:                                           ; preds = bb34, bb38
-    v154 = phi [bb34: v191], [bb38: v153]
+    v154 = phi [bb34: v179], [bb38: v153]
     jump bb17
   bb17:                                           ; preds = bb14, bb32
     v112 = phi [bb32: v154], [bb14: 0x3d00000000000000000000000000000000000000000000000000000000000000]
-    v114 = mload v223
-    v115 = lt v174, v114
+    v114 = mload v211
+    v115 = lt v106, v114
     jumpi v115, bb53, bb48
   bb48 [cold]:                                    ; preds = bb5, bb6, bb8, bb13, bb17, bb18, bb39
     mstore 32, 50 !metadata(memory=scratch)
@@ -353,19 +348,19 @@ fn @encode.4(arg0: i256, arg1: i1, arg2: i1) -> i256 [may_return_memory] {
     revert 28, 36
   bb53:                                           ; preds = bb17
     v117 = byte 0, v112
-    v209 = add v229, 3
-    mstore8 v209, v117
+    v197 = add v217, 3
+    mstore8 v197, v117
     jump bb15
   bb15:                                           ; preds = bb11, bb53
-    v176 = add v24, 4
-    v178 = add v25, 3
-    v230 = add v229, 4
+    v120 = add v24, 4
+    v121 = add v25, 3
+    v218 = add v217, 4
     jump bb3
   bb46 [cold]:                                    ; preds = bb2
     mstore 32, 65 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
     revert 28, 36
-  bb56 [cold]:                                    ; preds = bb1, bb0
+  bb56 [cold]:                                    ; preds = bb1
     mstore 32, 17 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
     revert 28, 36
@@ -385,9 +380,9 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     jumpi v6, bb3, bb4
   bb4:                                            ; preds = bb2
     v9 = sub v0, 1
-    v239 = add v9, arg0
-    v240 = add v239, 32
-    v15 = mload v240
+    v233 = add v9, arg0
+    v234 = add v233, 32
+    v15 = mload v234
     v16 = byte 0, v15
     v18 = eq v16, 61
     jumpi v18, bb6, bb7
@@ -401,9 +396,9 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     v199 = lt v0, 2
     jumpi v199, bb45, bb46
   bb46:                                           ; preds = bb7
-    v263 = add v198, arg0
-    v264 = add v263, 32
-    v27 = mload v264
+    v257 = add v198, arg0
+    v258 = add v257, 32
+    v27 = mload v258
     v28 = byte 0, v27
     v30 = eq v28, 61
     jumpi v30, bb8, bb9
@@ -424,28 +419,28 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     jump bb5
   bb5:                                            ; preds = bb3, bb9
     v33 = phi [bb3: v8], [bb9: v32]
-    v279 = add v33, 63
-    v36 = and v279, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
-    v273 = icall @alloc, v36
-    v275 = calldatasize
-    calldatacopy v273, v275, v36
-    mstore v273, v33
-    v281 = add arg0, 32
+    v273 = add v33, 63
+    v36 = and v273, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v267 = icall @alloc, v36
+    v269 = calldatasize
+    calldatacopy v267, v269, v36
+    mstore v267, v33
+    v275 = add arg0, 32
     jump bb10
   bb10:                                           ; preds = bb5, bb24
-    v45 = phi [bb5: 0], [bb24: v210]
-    v46 = phi [bb5: 0], [bb24: v212]
-    v282 = phi [bb5: v281], [bb24: v283]
+    v45 = phi [bb5: 0], [bb24: v206]
+    v46 = phi [bb5: 0], [bb24: v139]
+    v276 = phi [bb5: v275], [bb24: v277]
     v47 = lt v46, v0
     jumpi v47, bb12, bb11
   bb11:                                           ; preds = bb10
-    ret v273
+    ret v267
   bb12:                                           ; preds = bb10
     v48 = mload arg0
     v49 = lt v46, v48
     jumpi v49, bb38, bb37
   bb38:                                           ; preds = bb12
-    v53 = mload v282
+    v53 = mload v276
     v54 = byte 0, v53
     v143 = lt v54, 32
     jumpi v143, bb25, bb26
@@ -454,15 +449,15 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     jumpi v144, bb25, bb27
   bb27:                                           ; preds = bb26
     v146 = lt v54, 96
-    v214 = zext i1 v146 to i256
-    v215 = mul v214, 0xffe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e6000000003f
-    v216 = add v215, 0x1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132330000000000
+    v208 = zext i1 v146 to i256
+    v209 = mul v208, 0xffe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e6000000003f
+    v210 = add v209, 0x1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132330000000000
     v145 = lt v54, 64
-    v226 = zext i1 v145 to i256
-    v227 = mul v226, 0xfffffefdfcfbfaf9f8f7f7343431f33125252525252525252524e6ffffffffc1
-    v228 = add v216, v227
+    v220 = zext i1 v145 to i256
+    v221 = mul v220, 0xfffffefdfcfbfaf9f8f7f7343431f33125252525252525252524e6ffffffffc1
+    v222 = add v210, v221
     v148 = and v54, 31
-    v149 = byte v148, v228
+    v149 = byte v148, v222
     jump bb25
   bb25:                                           ; preds = bb26, bb27, bb38
     v153 = phi [bb38: 0], [bb26: 0], [bb27: v149]
@@ -474,8 +469,8 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     v62 = lt v58, v48
     jumpi v62, bb39, bb37
   bb39:                                           ; preds = bb13
-    v246 = add v282, 1
-    v66 = mload v246
+    v240 = add v276, 1
+    v66 = mload v240
     v67 = byte 0, v66
     v157 = lt v67, 32
     jumpi v157, bb28, bb29
@@ -484,15 +479,15 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     jumpi v158, bb28, bb30
   bb30:                                           ; preds = bb29
     v160 = lt v67, 96
-    v217 = zext i1 v160 to i256
-    v218 = mul v217, 0xffe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e6000000003f
-    v219 = add v218, 0x1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132330000000000
+    v211 = zext i1 v160 to i256
+    v212 = mul v211, 0xffe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e6000000003f
+    v213 = add v212, 0x1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132330000000000
     v159 = lt v67, 64
-    v229 = zext i1 v159 to i256
-    v230 = mul v229, 0xfffffefdfcfbfaf9f8f7f7343431f33125252525252525252524e6ffffffffc1
-    v231 = add v219, v230
+    v223 = zext i1 v159 to i256
+    v224 = mul v223, 0xfffffefdfcfbfaf9f8f7f7343431f33125252525252525252524e6ffffffffc1
+    v225 = add v213, v224
     v162 = and v67, 31
-    v163 = byte v162, v231
+    v163 = byte v162, v225
     jump bb28
   bb28:                                           ; preds = bb29, bb30, bb39
     v167 = phi [bb39: 0], [bb29: 0], [bb30: v163]
@@ -501,15 +496,15 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     jump bb14
   bb14:                                           ; preds = bb25, bb28
     v72 = phi [bb28: v71], [bb25: v57]
-    v202 = add v46, 2
-    v74 = lt v202, v0
+    v73 = add v46, 2
+    v74 = lt v73, v0
     jumpi v74, bb15, bb16
   bb15:                                           ; preds = bb14
-    v77 = lt v202, v48
+    v77 = lt v73, v48
     jumpi v77, bb40, bb37
   bb40:                                           ; preds = bb15
-    v249 = add v282, 2
-    v81 = mload v249
+    v243 = add v276, 2
+    v81 = mload v243
     v82 = byte 0, v81
     v171 = lt v82, 32
     jumpi v171, bb31, bb32
@@ -518,15 +513,15 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     jumpi v172, bb31, bb33
   bb33:                                           ; preds = bb32
     v174 = lt v82, 96
-    v220 = zext i1 v174 to i256
-    v221 = mul v220, 0xffe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e6000000003f
-    v222 = add v221, 0x1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132330000000000
+    v214 = zext i1 v174 to i256
+    v215 = mul v214, 0xffe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e6000000003f
+    v216 = add v215, 0x1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132330000000000
     v173 = lt v82, 64
-    v232 = zext i1 v173 to i256
-    v233 = mul v232, 0xfffffefdfcfbfaf9f8f7f7343431f33125252525252525252524e6ffffffffc1
-    v234 = add v222, v233
+    v226 = zext i1 v173 to i256
+    v227 = mul v226, 0xfffffefdfcfbfaf9f8f7f7343431f33125252525252525252524e6ffffffffc1
+    v228 = add v216, v227
     v176 = and v82, 31
-    v177 = byte v176, v234
+    v177 = byte v176, v228
     jump bb31
   bb31:                                           ; preds = bb32, bb33, bb40
     v181 = phi [bb40: 0], [bb32: 0], [bb33: v177]
@@ -535,15 +530,15 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     jump bb16
   bb16:                                           ; preds = bb14, bb31
     v87 = phi [bb31: v86], [bb14: v72]
-    v204 = add v46, 3
-    v89 = lt v204, v0
+    v88 = add v46, 3
+    v89 = lt v88, v0
     jumpi v89, bb17, bb18
   bb17:                                           ; preds = bb16
-    v92 = lt v204, v48
+    v92 = lt v88, v48
     jumpi v92, bb41, bb37
   bb41:                                           ; preds = bb17
-    v252 = add v282, 3
-    v96 = mload v252
+    v246 = add v276, 3
+    v96 = mload v246
     v97 = byte 0, v96
     v185 = lt v97, 32
     jumpi v185, bb34, bb35
@@ -552,15 +547,15 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     jumpi v186, bb34, bb36
   bb36:                                           ; preds = bb35
     v188 = lt v97, 96
-    v223 = zext i1 v188 to i256
-    v224 = mul v223, 0xffe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e6000000003f
-    v225 = add v224, 0x1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132330000000000
+    v217 = zext i1 v188 to i256
+    v218 = mul v217, 0xffe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e6000000003f
+    v219 = add v218, 0x1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132330000000000
     v187 = lt v97, 64
-    v235 = zext i1 v187 to i256
-    v236 = mul v235, 0xfffffefdfcfbfaf9f8f7f7343431f33125252525252525252524e6ffffffffc1
-    v237 = add v225, v236
+    v229 = zext i1 v187 to i256
+    v230 = mul v229, 0xfffffefdfcfbfaf9f8f7f7343431f33125252525252525252524e6ffffffffc1
+    v231 = add v219, v230
     v190 = and v97, 31
-    v191 = byte v190, v237
+    v191 = byte v190, v231
     jump bb34
   bb34:                                           ; preds = bb35, bb36, bb41
     v195 = phi [bb41: 0], [bb35: 0], [bb36: v191]
@@ -571,56 +566,56 @@ fn @decode.8(arg0: i256) -> i256 [may_return_memory] {
     v102 = lt v45, v33
     jumpi v102, bb19, bb20
   bb19:                                           ; preds = bb18
-    v276 = byte 29, v101
-    v107 = mload v273
+    v270 = byte 29, v101
+    v107 = mload v267
     v108 = lt v45, v107
     jumpi v108, bb42, bb37
   bb42:                                           ; preds = bb19
-    v254 = add v273, v45
-    v255 = add v254, 32
-    mstore8 v255, v276
+    v248 = add v267, v45
+    v249 = add v248, 32
+    mstore8 v249, v270
     jump bb20
   bb20:                                           ; preds = bb18, bb42
-    v206 = add v45, 1
-    v114 = lt v206, v33
+    v202 = add v45, 1
+    v114 = lt v202, v33
     jumpi v114, bb21, bb22
   bb21:                                           ; preds = bb20
-    v277 = byte 30, v101
-    v120 = mload v273
-    v121 = lt v206, v120
+    v271 = byte 30, v101
+    v120 = mload v267
+    v121 = lt v202, v120
     jumpi v121, bb43, bb37
   bb43:                                           ; preds = bb21
-    v257 = add v273, v206
-    v258 = add v257, 32
-    mstore8 v258, v277
+    v251 = add v267, v202
+    v252 = add v251, 32
+    mstore8 v252, v271
     jump bb22
   bb22:                                           ; preds = bb20, bb43
-    v208 = add v45, 2
-    v127 = lt v208, v33
+    v204 = add v45, 2
+    v127 = lt v204, v33
     jumpi v127, bb23, bb24
   bb23:                                           ; preds = bb22
-    v278 = and v101, 255
-    v132 = mload v273
-    v133 = lt v208, v132
+    v272 = and v101, 255
+    v132 = mload v267
+    v133 = lt v204, v132
     jumpi v133, bb44, bb37
   bb37 [cold]:                                    ; preds = bb12, bb13, bb15, bb17, bb19, bb21, bb23
     mstore 32, 50 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
     revert 28, 36
   bb44:                                           ; preds = bb23
-    v260 = add v273, v208
-    v261 = add v260, 32
-    mstore8 v261, v278
+    v254 = add v267, v204
+    v255 = add v254, 32
+    mstore8 v255, v272
     jump bb24
   bb24:                                           ; preds = bb22, bb44
-    v210 = add v45, 3
-    v212 = add v46, 4
-    v283 = add v282, 4
+    v206 = add v45, 3
+    v139 = add v46, 4
+    v277 = add v276, 4
     jump bb10
   bb1:                                            ; preds = bb0
-    v272 = icall @alloc, 32
-    mstore v272, 0
-    ret v272
+    v266 = icall @alloc, 32
+    mstore v266, 0
+    ret v266
 }
 
 fn @decode_calldata_type() -> i256 [may_return_memory] {

@@ -35,11 +35,11 @@ bb6 [cold]:
   revert
 bb16 [cold]:
   push 65
-  jump bb32
-bb31 [cold]:
+  jump bb24
+bb15 [cold]:
   push 17
-  jump bb32
-bb32 [cold]:
+  jump bb24
+bb24 [cold]:
   push 32
   mstore
   push 0x4e487b71
@@ -134,7 +134,7 @@ bb13 [loop]:
   swap 3
   dup 4
   lt
-  push bb31
+  push bb15
   jumpi
   push 32
   add
@@ -279,79 +279,68 @@ bb23 [entry]:                                     ; function viaStructLiteral(ui
   dup 4
   push 5
   shl
-  dup 3
-  dup 2
+  dup 1
+  dup 4
   add
   calldatasize
   lt
   push bb6
   jumpi
-  dup 1
   push 32
+  dup 2
   add
-  dup 1
   push 32
-  gt
+  dup 2
+  lt
   push bb16
   jumpi
-  push 64
-  mload
-  dup 1
-  dup 1
-  push 32
-  add
-  swap 3
-  add
-  swap 7
-  dup 2
-  mstore
-  swap 4
-  swap 1
-  calldatacopy
-  dup 3
-  dup 5
-  push 32
-  add
-  swap 5
-  mstore
-  dup 3
-  swap 2
-  swap 4
-  calldatacopy
-  swap 1
-  mload
-  dup 2
-  dup 2
-  push 0x1999999999999999999999999999999999999999999999999999999999999999
-  lt
-  push bb31
-  jumpi
-  push 10
   push 4
   calldataload
+  push 64
+  mload
   swap 3
+  swap 2
+  dup 4
+  add
+  swap 7
+  dup 4
+  mstore
+  push 32
+  dup 4
+  add
+  swap 5
+  swap 1
+  swap 5
+  calldatacopy
+  dup 4
+  dup 6
+  mstore
+  swap 4
+  push 32
+  add
+  dup 4
+  swap 2
+  swap 1
+  calldatacopy
+  swap 2
+  mload
+  push 10
   mul
   dup 3
   add
   swap 2
   dup 3
   lt
-  push bb31
-  jumpi
+  swap 1
   push 100
   mul
-  swap 2
-  push 0x28f5c28f5c28f5c28f5c28f5c28f5c28f5c28f5c28f5c28f5c28f5c28f5c28f
-  lt
-  push bb31
-  jumpi
-  swap 1
-  dup 2
+  dup 3
   add
-  swap 1
-  dup 2
+  swap 2
+  dup 3
   lt
-  push bb31
+  or
+  push bb15
   jumpi
   push 0
   mstore

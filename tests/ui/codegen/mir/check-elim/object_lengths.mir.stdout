@@ -1,0 +1,104 @@
+; === ROOT/tests/ui/codegen/mir/check-elim/object_lengths.sol:ObjectLengths ===
+@module ObjectLengths
+; function total(uint256[] memory a, uint256[] memory b) external pure returns (uint256) [selector 0x27a69525]
+fn @total(arg0: ptr<memory>, arg1: ptr<memory>) -> i256 [selector=0x27a69525, pure, abi_params=[array<_, uint256>, array<_, uint256>], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = mload arg0
+    v1 = mload arg1
+    v2 = checked_add uint256, v0, v1
+    v3 = checked_add uint256, v2, 1
+    ret v3
+}
+
+; === ROOT/tests/ui/codegen/mir/check-elim/object_lengths.sol:ScratchAssembly ===
+@module ScratchAssembly
+; function total(uint256[] memory a, uint256[] memory b) external pure returns (uint256 sum) [selector 0x27a69525]
+fn @total(arg0: ptr<memory>, arg1: ptr<memory>) -> i256 [selector=0x27a69525, pure, abi_params=[array<_, uint256>, array<_, uint256>], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    mstore 0, 1 !metadata(memory=scratch)
+    v0 = mload arg0
+    v1 = mload arg1
+    v2 = checked_add uint256, v0, v1
+    v3 = checked_add uint256, v2, 1
+    ret v3
+}
+
+; === ROOT/tests/ui/codegen/mir/check-elim/object_lengths.sol:LengthAssembly ===
+@module LengthAssembly
+; function total(uint256[] memory a, uint256 length) external pure returns (uint256) [selector 0x46d3940b]
+fn @total(arg0: ptr<memory>, arg1: i256) -> i256 [selector=0x46d3940b, pure, abi_params=[array<_, uint256>, uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = ptrtoint ptr<memory> arg0 to i256
+    mstore arg0, arg1
+    v1 = mload arg0
+    v2 = checked_add uint256, v1, 1
+    ret v2
+}
+
+; === ROOT/tests/ui/codegen/mir/check-elim/object_lengths.sol:RepointAssembly ===
+@module RepointAssembly
+; function total(uint256[] memory a, uint256[] memory b) external pure returns (uint256) [selector 0x27a69525]
+fn @total(arg0: ptr<memory>, arg1: ptr<memory>) -> i256 [selector=0x27a69525, pure, abi_params=[array<_, uint256>, array<_, uint256>], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = ptrtoint ptr<memory> arg1 to i256
+    v1 = mload arg0
+    v2 = mload arg1
+    v3 = checked_add uint256, v1, v2
+    v4 = checked_add uint256, v3, 1
+    ret v4
+}
+
+; === ROOT/tests/ui/codegen/mir/check-elim/object_lengths.sol:RewindAssembly ===
+@module RewindAssembly
+; function total() external pure returns (uint256) [selector 0x2ddbd13a]
+fn @total() -> i256 [selector=0x2ddbd13a, pure, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = alloc zeroed checked 64
+    mstore v0, 1
+    v1 = ptrtoint ptr<memory> v0 to i256
+    v2 = sub v1, 32
+    mstore 64, v2 !metadata(memory=scratch)
+    v3 = alloc zeroed checked 64
+    mstore v3, 1
+    v4 = mload v3
+    v5 = gt v4, 0
+    v6 = eq v5, false
+    icall panic_if<0x32>, v6
+    v7 = ptradd v3, 32
+    mstore v7, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    v8 = mload v0
+    v9 = checked_add uint256, v8, 1
+    ret v9
+}
+
+; === ROOT/tests/ui/codegen/mir/check-elim/object_lengths.sol:RetypeAssembly ===
+@module RetypeAssembly
+; function next(uint256[] memory a) internal pure returns (uint256)
+fn @next(arg0: ptr<memory>) -> i256 [pure] {
+  bb0:
+    v0 = mload arg0
+    v1 = checked_add uint256, v0, 1
+    ret v1
+}
+
+; function total(uint256 word) external pure returns (uint256) [selector 0xb119ebfe]
+fn @total(arg0: i256) -> i256 [selector=0xb119ebfe, pure, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = alloc 32
+    mstore v0, arg0
+    v1 = icall @internal_dispatcher_asm_p_memoryfixedarray_r_uint256, 1, v0
+    ret v1
+}
+
+fn @internal_dispatcher_asm_p_memoryfixedarray_r_uint256(arg0: i256, arg1: ptr<memory>) -> i256 [function_pointer_dispatcher] {
+  bb0:
+    v0 = eq arg0, 1
+    jumpi v0, bb1, bb2
+  bb2:                                            ; preds = bb0
+    icall panic_if<0x51>, true
+    invalid
+  bb1:                                            ; preds = bb0
+    v1 = ptrtoint ptr<memory> arg1 to i256
+    v2 = icall @next, arg1
+    ret v2
+}
