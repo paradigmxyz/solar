@@ -217,7 +217,7 @@ def check(
   match MIR.State.withinReplayMemory (before {concrete_zero}),
         MIR.State.withinReplayMemory (after {concrete_zero}) with
   | .error reason,_ | _,.error reason => "unsupported: " ++ reason
-  | old,new => if decide (MIR.State.equivalent old new) then "equivalent" else "different")
+  | old,new => if decide ({mir_relation} old new) then "equivalent" else "different")
 """
         else:
             probe_source = (
