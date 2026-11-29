@@ -304,6 +304,8 @@ EcrecoverAuthorizer loop_iter 2, optimistic hashing, smt_timeout 7200 x 5 seeds.
 | alt/liq-stay.spec (stayHealthyOrLocked, realizableBadDebtCannotIncrease): take, repay, supplyCollateral, withdrawCollateral | all ✔ | 70 s, 2 s, 1.5 s, 1.2 s |
 | alt/liq-nodebt-liq.spec, MidnightNoDebt.liquidate | ✔ 171 obligations | 2 min 30 s |
 | alt/liq-nodebt.spec, MidnightNoDebt.take | ✔ 43 obligations | 3 min |
+
+Re-run on the rebuilt binary at 9f6b343c (14:24 build), same flags: LiqSeize 16/16; sumliq liquidate ✔ 22 s; postdrop liquidate ✔ 22 s; stay repay 1 s, supplyCollateral 1.3 s, withdrawCollateral 1 s, take 53 s; MidnightNoDebt.liquidate ✔ 1 min 45 s; MidnightNoDebt.take ✔ at --timeout 300000 (6 min 9 s). At 120000, two runs of take each left the non-seller ND_INV step at the lock restore unknown (it proved at 120000 on the 13:13 build).
 | wrong variants (one per file: alt/liq-sumliq-wrong{1,2,3}, liq-postdrop-wrong, liq-stay-wrong-{repay,supply,withdraw,take}, liq-nodebt-liq-wrong; harness/LiqSeizeWrong.sol) | all fail: counterexamples but for take's and NoDebt liquidate's (unknown) | 3 s - 5 min each |
 
 Round 3 (binary 7a2a3254): 17 of 24 ✔. Harness runs, --jobs 1 --timeout 60000 on the shared box:
