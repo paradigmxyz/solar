@@ -1,7 +1,7 @@
 import Verify.Spec.Contract
 
 /-!
-Specs of `tests/snapshots/lean_both_modes/ghost_ctor_base_args.sol`, exported by solar-verify 0.3.0 with `--emit-lean-spec`.
+Specs of `tests/snapshots/lean_both_modes/ghost_ctor_base_args.sol`, exported by solar-verify 0.3.1 with `--emit-lean-spec`.
 Generated: do not edit.
 -/
 
