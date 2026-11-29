@@ -13,6 +13,7 @@ harness/AuthHarness.sol
 harness/OfferTree.sol
 # bitmap
 harness/BitmapHarness.sol
+harness/CollateralBitmapLemmas.sol
 harness/CollateralBitmapHarness.sol
 # acct
 harness/AcctHarness.sol
