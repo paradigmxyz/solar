@@ -1,4 +1,5 @@
 # Wrong variants of the Reverts oracle rules (non-vacuity): each function must FAIL.
+#include specs/Math.spec
 #include alt/Reverts.spec
 #targets harness/CallsMidnightReverts.sol
 
