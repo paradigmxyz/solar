@@ -240,21 +240,21 @@ lets no callback reenter).
 | Role | configuratorCanChangeFeeClaimer | ✔ | Role.spec setFeeClaimer | as above |
 | Role | configuratorCanChangeTickSpacingSetter | ✔ | Role.spec setTickSpacingSetter | as above |
 | Role | configuratorCanEnableLltv | ✔ | Role.spec enableLltv |  |
-| Role | onlyConfiguratorCanChangeConfigurator | ✔ (per frame) | Role.spec invariant configurator == roleCfg; AuthFrames syncs in setConfigurator and the constructor | mirror: every write is synced at an asserted point before the next exit/external call, at any reentrancy depth, multicall kept; non-vacuity: dropped sync and wrong constructor sync fail |
-| Role | onlyConfiguratorCanChangeFeeSetter | ✔ (per frame) | Role.spec mirror roleFeeSetter | non-vacuity: assert msg.sender != configurator fails |
-| Role | onlyConfiguratorCanChangeFeeClaimer | ✔ (per frame) | Role.spec mirror roleFeeClaimer |  |
-| Role | onlyConfiguratorCanChangeTickSpacingSetter | ✔ (per frame) | Role.spec mirror roleTss |  |
-| Role | onlyConfiguratorCanEnableLltv | ✔ (per frame) | Role.spec mirror roleLltv | mirror only set to true, so a change is false->true; non-vacuity: sync to false fails |
+| Role | onlyConfiguratorCanChangeConfigurator | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec invariant configurator == roleCfg; AuthFrames syncs in setConfigurator and the constructor | mirror: every write is synced at an asserted point before the next exit/external call, at any reentrancy depth, multicall kept; non-vacuity: dropped sync and wrong constructor sync fail |
+| Role | onlyConfiguratorCanChangeFeeSetter | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleFeeSetter | non-vacuity: assert msg.sender != configurator fails |
+| Role | onlyConfiguratorCanChangeFeeClaimer | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleFeeClaimer |  |
+| Role | onlyConfiguratorCanChangeTickSpacingSetter | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleTss |  |
+| Role | onlyConfiguratorCanEnableLltv | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleLltv | mirror only set to true, so a change is false->true; non-vacuity: sync to false fails |
 | Role | configuratorCanEnableLiquidationCursor | ✔ | Role.spec enableLiquidationCursor |  |
-| Role | onlyConfiguratorCanEnableLiquidationCursor | ✔ (per frame) | Role.spec mirror roleCursor |  |
-| Role | liquidationCursorsOnlyGrow | ✔ (per frame) | Role.spec mirror roleCursor | mirror only set to true |
-| Role | liquidationCursorsBelowOne | ✔ | Role.spec invariant | non-vacuity: < WAD - 1 fails |
+| Role | onlyConfiguratorCanEnableLiquidationCursor | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleCursor |  |
+| Role | liquidationCursorsOnlyGrow | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleCursor | mirror only set to true |
+| Role | liquidationCursorsBelowOne | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec invariant | non-vacuity: < WAD - 1 fails |
 | Role | feeSetterCanSetMarketSettlementFee | ✔ | Role.spec setMarketSettlementFee | needed the array-literal fix (verify-midnight-gaps binary, 14 s) |
 | Role | feeSetterCanSetDefaultSettlementFee | ✔ | Role.spec setDefaultSettlementFee | 12 s with the verify-midnight-gaps binary |
 | Role | feeSetterCanSetMarketContinuousFee | ✔ | Role.spec setMarketContinuousFee | non-vacuity: succeeds-if without created fails |
 | Role | feeSetterCanSetDefaultContinuousFee | ✔ | Role.spec setDefaultContinuousFee |  |
 | Role | onlyFeeSetterCanChangeMarketContinuousFeePostCreation | pending | Role.spec mirror roleCf; syncs in setMarketContinuousFee and touchMarket (asserts roleTs[id] == 0) | setter ✔; touchMarket and its callers wait for the perf fix |
-| Role | onlyFeeSetterCanChangeDefaultContinuousFee | ✔ (per frame) | Role.spec mirror roleDefCf |  |
+| Role | onlyFeeSetterCanChangeDefaultContinuousFee | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec mirror roleDefCf |  |
 | Role | tickSpacingSetterCanSetMarketTickSpacing | ✔ | Role.spec setMarketTickSpacing |  |
 | Role | onlyTickSpacingSetterCanChangeMarketTickSpacingPostCreation | pending | Role.spec mirror roleTs | setter ✔; touchMarket waits for the perf fix |
 | Role | onlyFeeClaimerCanClaimSettlementFee | ✔ (changed) | Role.spec claimSettlementFee | msg.sender == old(feeClaimer): the token may reenter and change feeClaimer after the check (Certora's tokens cannot) |
@@ -263,8 +263,8 @@ lets no callback reenter).
 | Role | feeClaimerCanClaimContinuousFee | ✔ (weakened) | AuthFrames claimContinuousFee | => and effects asserted at the transfer against values captured after touchMarket; <= not provable (the token call may revert); token balances not ported |
 | OnlyAuthorizedCanChange | onlyAuthorizedCanChangeCreditAndDebtExceptLiquidateAndUpdatePosition | pending | OnlyAuthorizedCanChange.spec mirrors aCredit/aDebt; AuthFrames syncs in take, withdraw, repay, liquidate, _updatePosition | per frame, reentrancy kept (Certora: no reentrancy); maker consent is isAuthorized[maker][ratifier] plus the isRatified require; repay waits for perf fix |
 | OnlyAuthorizedCanChange | onlyAuthorizedCanChangeCollateralExceptLiquidate | pending | mirror aColl; syncs in supplyCollateral, withdrawCollateral, liquidate |  |
-| OnlyAuthorizedCanChange | onlyAuthorizedCanChangeConsumedExceptTake | ✔ setConsumed; take pending | mirror aConsumed | non-vacuity: assert onBehalf == msg.sender fails |
-| OnlyAuthorizedCanChange | onlyAuthorizedCanChangeIsAuthorized | ✔ (per frame) | mirror aAuth; assert before the write (pre-state authorization, as Certora) | non-vacuity: sync of the wrong key fails |
+| OnlyAuthorizedCanChange | onlyAuthorizedCanChangeConsumedExceptTake | partial: invariant holds in every verified function, open in the 8 listed below | mirror aConsumed | non-vacuity: assert onBehalf == msg.sender fails |
+| OnlyAuthorizedCanChange | onlyAuthorizedCanChangeIsAuthorized | partial: invariant holds in every verified function, open in the 8 listed below | mirror aAuth; assert before the write (pre-state authorization, as Certora) | non-vacuity: sync of the wrong key fails |
 | OnlyAuthorizedCanChange | unauthorizedTakeFails | pending | OnlyAuthorizedCanChange.spec take ensures | old(isAuthorized), as Certora reads it before the call |
 | OnlyAuthorizedCanChange | setIsAuthorizedIsolation | ✔ | OnlyAuthorizedCanChange.spec setIsAuthorized | non-vacuity: dropping the authorized key from the frame condition fails |
 | OnlyAuthorizedCanChangeUpdatedValues | onlyAuthorizedCanChangeUpdatedValuesExceptLiquidate | pending (changed) | mirrors aPending/aLastLf/aLastAcc + aLf; AuthHarness.authUpdateKeepsView | split: writes to the view's inputs only at asserted points or in _updatePosition, which keeps the view (harness); Certora's requires are proved invariants |
@@ -275,7 +275,7 @@ lets no callback reenter).
 | CreatedMarkets | createdMarketsHaveEnabledLiquidationCursor | ✔ (changed: at creation) | CreatedMarkets.spec | asserted in touchMarket (95 s) per visited entry; the invariant over all later states rests on cmWf (mirror-style, open in the functions below), keccak id injectivity and Role's never-disabled flags |
 | CreatedMarkets | createdMarketsHaveMaxLifAtMostTwoWad | ✔ (changed: at creation) | CreatedMarkets.spec | asserted in touchMarket (95 s) per visited entry; the invariant over all later states rests on cmWf (mirror-style, open in the functions below), keccak id injectivity and Role's never-disabled flags |
 | CreatedMarkets | createdMarketsRespectMaxLifBound | ✔ (changed: at creation) | CreatedMarkets.spec | asserted in touchMarket (95 s) per visited entry; the invariant over all later states rests on cmWf (mirror-style, open in the functions below), keccak id injectivity and Role's never-disabled flags |
-| CreatedMarkets | marketCannotBeDeleted | ✔ setMarketTickSpacing; touchMarket pending | roleTs mirror + nonzero-write asserts | non-vacuity: newTickSpacing > 1 fails |
+| CreatedMarkets | marketCannotBeDeleted | partial: invariant holds in every verified function, open in the 8 listed below | roleTs mirror + nonzero-write asserts | non-vacuity: newTickSpacing > 1 fails |
 | CreatedMarkets | marketIsCreatedAfterTouchMarket | ✔ | CreatedMarkets.spec touchMarket return | touchMarket 95 s |
 | CreatedMarkets | marketIsCreatedAfterTake | pending (per frame) | assert after touchMarket | with marketCannotBeDeleted |
 | CreatedMarkets | marketIsCreatedAfterWithdraw | pending (per frame) |  |  |
@@ -315,15 +315,15 @@ lets no callback reenter).
 | Midnight | lastLossFactorMonotonicallyIncreases | pending (per frame) | mirror aLastLf, asserted at _updatePosition's sync |  |
 | Midnight | creditAndDebtCannotIncreaseWhenLossFactorIsMaxed | pending (per frame) | MD_MAXED_OK at every credit/debt sync | loss factor as of the frame's last consistent state |
 | Midnight | totalUnitsEqualsSumNegativeDebtPlusWithdrawable | pending | ghost mdSumDebt updated at each debt sync |  |
-| Midnight | defaultContinuousFeeBoundedAll | ✔ setters | Midnight.spec invariant | non-vacuity: strict bound fails |
+| Midnight | defaultContinuousFeeBoundedAll | partial: invariant holds in every verified function, open in the 8 listed below | Midnight.spec invariant | non-vacuity: strict bound fails |
 | Midnight | continuousFeeBounded | pending | Midnight.spec invariant | no preserved block needed |
 | Midnight | maturityBoundedById | pending | ghost mdMat, __time | mdMat linked to each market by one @custom:assume at touchMarket's return, as Certora's summaryToId require: toId injectivity is not provable in solar-verify (GAPS.md) |
 | Midnight | pendingContinuousFeeBoundedByCredit | pending | Midnight.spec invariant |  |
 | Midnight | noRemainingContinuousFeeWithoutCredit | pending | Midnight.spec invariant (rule as invariant) |  |
 | Midnight | lastLossFactorLeqMarketLossFactor | pending | Midnight.spec invariant |  |
 | Midnight | noCreditAndDebt | pending | Midnight.spec invariant |  |
-| Midnight | enabledLltvIsLessThanOrEqualToOne | ✔ | Midnight.spec invariant |  |
-| Midnight | enabledLiquidationCursorsIsLessThanOne | ✔ | Role.spec invariant (same as liquidationCursorsBelowOne) |  |
+| Midnight | enabledLltvIsLessThanOrEqualToOne | partial: invariant holds in every verified function, open in the 8 listed below | Midnight.spec invariant |  |
+| Midnight | enabledLiquidationCursorsIsLessThanOne | partial: invariant holds in every verified function, open in the 8 listed below | Role.spec invariant (same as liquidationCursorsBelowOne) |  |
 
 Auth results (4-CPU box shared by six agents; official binary of 23:48 unless noted, the
 verify-midnight-gaps binary of 23:32 for the array-literal functions, touchMarket, repay and
