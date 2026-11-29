@@ -12,6 +12,18 @@
 @custom:assert forall address u :: u != buyer && u != seller ==> position[id][u].credit == aCredit[id][u] && position[id][u].pendingFee == aPending[id][u] && position[id][u].lastLossFactor == aLastLf[id][u] && position[id][u].lastAccrual == aLastAcc[id][u]
 @custom:assert marketState[id].lossFactor == aLf[id]
 
-# pendingFeeDecreasesProportionallyOnWithdraw.
+# pendingFeeDecreasesProportionallyOnWithdraw. Steps: right after the update the position is the
+# snapshot view (pending fee <= credit); the decrease is mulDivUp(pending, units, credit), whose
+# definition and bound (<= units, as pending <= credit) are MulDivLemmas' (proved).
+== statement Midnight.withdraw /Position storage _position = position\[id\]\[onBehalf\];/
+@custom:assert position[id][onBehalf].credit == acctSnapVC
+@custom:assert position[id][onBehalf].pendingFee == acctSnapVP
+@custom:assert acctSnapVP <= acctSnapVC
+
+== statement Midnight.withdraw /_position.pendingFee -= pendingFeeDecrease;/
+@custom:use MulDivLemmas.mulDivUpDef(position[id][onBehalf].pendingFee, units, position[id][onBehalf].credit)
+@custom:use MulDivLemmas.axiomMathMulDivUpArgumentLesserThanDenominatorA(position[id][onBehalf].pendingFee, units, position[id][onBehalf].credit)
+
+== statement Midnight.withdraw /emit EventsLib.Withdraw/
 == statement Midnight.withdraw /emit EventsLib.Withdraw/
 @custom:assert acctSnapVC == 0 ? position[id][onBehalf].pendingFee == acctSnapVP : position[id][onBehalf].pendingFee == acctSnapVP - (acctSnapVP * units + acctSnapVC - 1) / acctSnapVC

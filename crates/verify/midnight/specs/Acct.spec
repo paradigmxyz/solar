@@ -93,3 +93,53 @@
 @custom:ghost acctSnapSVP = ACCT_VP(offer.market, id, seller)
 @custom:ghost acctSnapSVF = ACCT_VF(offer.market, id, seller)
 @custom:ghost acctSnapCFC = marketState[id].continuousFeeCredit
+
+# ---------------------------------------------------------------- steps: take
+# Facts the per-frame take asserts rest on, each proved where it is stated (an assert is proved,
+# then assumed). At the snapshot point, zero and identity facts of the snapshotted views (both
+# positions), from AcctLemmas (proved; the lemma arguments are guarded so they stay in uint256 on
+# every path, since a @custom:use binds them unchecked, and equal the snapshot's terms wherever
+# those are evaluated): a position take does not update has credit 0 and a view of 0 (ZeroA on the
+# slashed credit and on the fee); after maturity the fee is the whole slashed pending fee (Identity)
+# or, when the last accrual is past maturity, the pending fee is 0 and stays 0 (UpZeroA).
+@define ACCT_MAX256W 115792089237316195423570985008687907853269984665640564039457584007913129639935
+@define ACCT_G(x) (((x) >= 0 && (x) <= ACCT_MAX256W) ? (x) : 0)
+@define ACCT_FB(m, id, u) ((position[id][u].lastAccrual < m.maturity && block.timestamp >= position[id][u].lastAccrual) ? (block.timestamp < m.maturity ? block.timestamp : m.maturity) - position[id][u].lastAccrual : 0)
+@define ACCT_FD(m, id, u) (position[id][u].lastAccrual < m.maturity ? m.maturity - position[id][u].lastAccrual : 0)
+@define ACCT_PSUB(id, u) (position[id][u].credit >= ACCT_P_PSC(id, u) ? position[id][u].credit - ACCT_P_PSC(id, u) : 0)
+
+== statement Midnight.take /if \(hasCredit\(id, buyer\) \|\| units > buyerPos.debt\)/
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(position[id][buyer].credit, type(uint128).max - marketState[id].lossFactor, type(uint128).max - position[id][buyer].lastLossFactor)
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(ACCT_G(ACCT_P_PSPF(id, buyer)), ACCT_FB(offer.market, id, buyer), ACCT_FD(offer.market, id, buyer))
+@custom:use AcctLemmas.mulDivDownIdentityGuarded(ACCT_G(ACCT_P_PSPF(id, buyer)), ACCT_FB(offer.market, id, buyer), ACCT_FD(offer.market, id, buyer))
+@custom:use AcctLemmas.mulDivUpZeroAGuarded(position[id][buyer].pendingFee, ACCT_PSUB(id, buyer), position[id][buyer].credit)
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(position[id][seller].credit, type(uint128).max - marketState[id].lossFactor, type(uint128).max - position[id][seller].lastLossFactor)
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(ACCT_G(ACCT_P_PSPF(id, seller)), ACCT_FB(offer.market, id, seller), ACCT_FD(offer.market, id, seller))
+@custom:use AcctLemmas.mulDivDownIdentityGuarded(ACCT_G(ACCT_P_PSPF(id, seller)), ACCT_FB(offer.market, id, seller), ACCT_FD(offer.market, id, seller))
+@custom:use AcctLemmas.mulDivUpZeroAGuarded(position[id][seller].pendingFee, ACCT_PSUB(id, seller), position[id][seller].credit)
+
+# After both (conditional) updates: each position is its snapshot view, with pending fee <= credit,
+# continuousFeeCredit grew by both accrued fees, and after maturity a position whose pending fee
+# was 0 past maturity or that accrues up to maturity now has view pending fee 0.
+== statement Midnight.take /uint256 buyerCreditIncrease = UtilsLib.zeroFloorSub/
+@custom:assert position[id][buyer].credit == acctSnapBVC
+@custom:assert position[id][buyer].pendingFee == acctSnapBVP
+@custom:assert position[id][seller].credit == acctSnapSVC
+@custom:assert position[id][seller].pendingFee == acctSnapSVP
+@custom:assert acctSnapBVP <= acctSnapBVC
+@custom:assert acctSnapSVP <= acctSnapSVC
+@custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF + acctSnapSVF
+@custom:assert (block.timestamp >= offer.market.maturity && (aLastAcc[id][buyer] < offer.market.maturity || aPending[id][buyer] == 0)) ==> acctSnapBVP == 0
+@custom:assert (block.timestamp >= offer.market.maturity && (aLastAcc[id][seller] < offer.market.maturity || aPending[id][seller] == 0)) ==> acctSnapSVP == 0
+
+# The buyer's pending fee increase is mulDivDown(increase, fee * ttm, WAD): its definition, and 0
+# when ttm is 0 (both proved). The arguments are the call's, which returned.
+== statement Midnight.take /uint128 sellerPendingFeeDecrease = sellerPos\.credit > 0/
+@custom:use AcctLemmas.mulDivDownDefGuarded(buyerCreditIncrease, marketState[id].continuousFee * timeToMaturity, 1000000000000000000)
+@custom:use AcctLemmas.mulDivDownZeroBGuarded(buyerCreditIncrease, marketState[id].continuousFee * timeToMaturity, 1000000000000000000)
+
+# The seller's pending fee decrease is mulDivUp(pending, decrease, credit) when credit > 0: its
+# definition, and at most the decrease since pending <= credit (both proved).
+== statement Midnight.take /require\(block.timestamp <= offer.market.maturity \|\| sellerDebtIncrease == 0/
+@custom:use AcctLemmas.mulDivUpDefGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
+@custom:use AcctLemmas.mulDivUpArgLeDenomAGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
