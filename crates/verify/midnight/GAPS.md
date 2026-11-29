@@ -245,6 +245,12 @@ settle, each costing the timeout plus up to two split timeouts.
      src/Midnight.sol but the sum lives in a harness library, so src/Midnight.sol alone stops
      resolving; spec-only libraries visible to every file would fix this. Closed by 611e4dbb
      (`@custom:spec-import`).
+  Round 4: closed for every rule. With LiqSpec.sum and the seizing lemmas of harness/LiqSeize.sol
+  (each proved in isolation in 0.1-2 s, alt/liq-seize.spec), Healthiness, MaxRepaidHealthy,
+  RealizableBadDebt(Liquidate) and PostDropRealizableBadDebt prove on liquidate in 23-54 s and on the
+  other entry points in 1-70 s. What made liquidate tractable: the mulDiv chains moved out of
+  liquidate into lemmas whose requires are exactly the fits liquidate's own calls establish, so
+  liquidate's queries only instantiate them.
 - Pure-call linking: a code call `TickLib.tickToPrice(mid)` returns a term unrelated to the spec
   application `TickLib.tickToPrice(mid)` (an uninterpreted function). PriceToTick needs it: the
   binary search's invariant (`high == 6744 || tickToPrice(high) >= price`,
@@ -312,6 +318,29 @@ settle, each costing the timeout plus up to two split timeouts.
   (in its own proof the application is uninterpreted: z3(bv) finds a model), and `old(x)` in it is
   refused once succeeds-if carries it into specs ("old() is only allowed in postconditions").
 
+- **Internal solver error reported as a failed check** (liq, round 3, rebuilt binary). In a full
+  MidnightLock run on the loaded box, supplyCollateral's call-stable checks, including the reflexivity
+  check (a tautology), failed with "solver returned internal solver error: (error "line 1611 column 7:
+  push canceled")"; alone, the function verifies in 6 s. The error looks like a cancelled push in an
+  incremental session; it should count as unknown and be retried, not be reported as a failed spec.
+- **NoDebt in take: an assert right after the last callback is unknown** (round 3; closed in round 4: asserting the invariant before the seller callback and at the end of its block, instead of right after the if, proves; take ✔ in 3 min). Round 3's note: In take,
+  `ND_INV` asserted right after the seller callback (where the call's havoc has just re-assumed the
+  contract invariant) comes back unknown at 120 s (alt/liq-nodebt.spec; harness/Liq.sol
+  MidnightNoDebt.take, 6 min). Every other step of take proves, and which check stays open changes
+  from run to run.
+
+- **A failed assert is still assumed after it** (liq, round 4; by design, "proved, then assumed").
+  In a file of several wrong variants, a later one is proved from an earlier failed one (a half-cap
+  variant of liquidateAtCapRestoresHealth proved after "every liquidation restores health" failed).
+  Each wrong variant of this area runs alone (alt/*-wrong*.spec), and reachability probes likewise.
+- **old() of a lock read after take's callbacks** (liq, round 4). In take,
+  `fixedPrices() && seller && !old(liquidationLocked(stId, stUser)) ==> !liquidationLocked(stId, stUser)
+  && (debt == 0 || debt <= S)` at the exit comes back failed without a reason, while
+  `seller ==> wasLocked == old(liquidationLocked(stId, stUser))` at the first callback and the same claim
+  with `!wasLocked` at the exit prove (alt/liq-stay.spec). A 30-line contract with the same shape
+  (keccak-slot tload/tstore in a library, one external call, the old() claim at the exit) verifies,
+  so this is not reduced to a minimal repro; it reads as a solver-budget case of take's queries.
+
 ## auth (roles, authorization, market invariants; branch verify-midnight-auth)
 
 - Market-level hash injectivity is out of reach: `toId(a) == toId(b) ==> a.maturity == b.maturity`
@@ -333,10 +362,10 @@ settle, each costing the timeout plus up to two split timeouts.
 - Two-state properties across an external call are not expressible (every call havocs all
   state, ghosts included, keeping only the invariants): monotonicity and "after f returns" rules
   are proved per frame, with ghost mirrors.
-- Perf: with the merged specs (~60 quantified contract invariants), the "can this function return
+- **CLOSED (capped vacuity check; setters 11-25 s with auth specs alone on 7a2a3254).** Perf: with the merged specs (~60 quantified contract invariants), the "can this function return
   at all" query of every function runs to --timeout (unknown under quantifiers): a setter takes
   64 s at --timeout 60000 and 7 s at 5000 (binary of 22:16, before 9a944e4b's vacuity bound).
-- Perf: Midnight.multicall (a loop around delegatecall) does not finish in 13 min with
+- **CLOSED (7a2a3254: AuthHarness.multicall 10 s).** Perf: Midnight.multicall (a loop around delegatecall) does not finish in 13 min with
   inference: Houdini checks the contract invariants as loop-invariant candidates, and failing
   candidates under quantifiers burn the full timeout.
 ## acct (accounting and fees)
@@ -437,7 +466,7 @@ settle, each costing the timeout plus up to two split timeouts.
   alone, --timeout 10000). A bisect run with the 23:32 binary on today's auth tree was stopped
   unfinished at the lead's request (contract-level runs paused).
 
-- SOUNDNESS (verifier, reported to the verifier owner): `@custom:use L(args)` binds each argument to
+- Closed by 3160064f (use_range.sol): SOUNDNESS (verifier): `@custom:use L(args)` bound each argument to
   L's parameter without checking that it lies in the parameter type's range (vc.rs use_lemma), while
   L was proved only for in-range values. A use whose argument is negative or >= 2^256 on some path
   assumes L's ensures where they may be false and makes that path vacuous; only a function whose
@@ -465,7 +494,7 @@ settle, each costing the timeout plus up to two split timeouts.
   is asserted not to revert under Certora's precondition. A verifier form of "succeeds up to this
   statement" (or a trusted non-reverting SafeTransferLib summary for one property) would state it
   directly.
-- SOUNDNESS (verifier, reported to the verifier owner): a public function with a contract that is
+- Closed by 3160064f (entry_call_invs.sol): SOUNDNESS (verifier): a public function with a contract that is
   called internally contributes its ensures, which its own proof established with the contract
   invariants assumed at entry, while the call site checks only its requires. Called from a state
   that breaks an invariant, the ensures may be false. Repro (C.f verifies; assert(b) fails at
@@ -500,6 +529,13 @@ settle, each costing the timeout plus up to two split timeouts.
 - Closed in the spec tree (round 3): tickToPrice's contract named the full price formula, megabytes
   once Math.spec's macros expand, in every query of take; it now names an opaque unbounded
   TickPriceSpec.priceOf (Math.spec), revealed where the formula is needed.
-- Regression (verifier, math): src/libraries/TickLib.sol's TickLib.wExp fails its x < 0 postcondition
-  (unknown) on 7a2a3254 at --timeout 120000 (191 s) and 300000 (474 s), with the origin specs as well;
-  PORT.md recorded the file all green in 62 s on 3cd0b21c.
+- Open regression (verifier, math), to bisect between 3cd0b21c and 7a2a3254: src/libraries/TickLib.sol's
+  TickLib.wExp fails its x < 0 postcondition (unknown) on 7a2a3254 at --timeout 120000 (191 s) and
+  300000 (474 s), with the origin specs as well; PORT.md recorded the file all green in 62 s on
+  3cd0b21c. Repro: `run.sh src/libraries/TickLib.sol -- --only TickLib.wExp --timeout 120000`.
+- Verifier (acct): a broadcast lemma is not applied under a quantified goal's own binder. With
+  AcctLemmas.netFMono proved and in scope, `ensures forall address u :: netF(c[u], p[u], l[u], lf2) <=
+  netF(c[u], p[u], l[u], lf1)` (preconditions included in the body) comes back sat in 2 ms, while the
+  same ensures for a parameter address verifies (repro: a contract with three uint128 mappings and
+  `@custom:broadcast-use AcctLemmas.netFMono`). liquidateNetCreditNonIncreasing is therefore stated for
+  an arbitrary user (a ghost nothing writes) with a ground `@custom:use`, as the liq area does.
