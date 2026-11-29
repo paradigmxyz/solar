@@ -3590,8 +3590,20 @@ impl<'p, 'a> Vc<'p, 'a> {
                     .unwrap_or_default();
                 Ok(Self::val(Ty::Addr, num(&b)))
             }
-            LitKind::Str(..) => {
-                let t = self.decl("str", &Ty::Opaque);
+            LitKind::Str(_, b, _) => {
+                // one term per literal content, so every evaluation (code and specs) agrees
+                let bytes = b.as_byte_str();
+                let hex: String = bytes.iter().map(|x| format!("{x:02x}")).collect();
+                let t = format!("|str.0x{hex}|");
+                if self.declared_funs.insert(t.clone()) {
+                    self.declare_fun("sv_blen", 1, "Int");
+                    self.smt.send(&format!(
+                        "(declare-const {t} Int)
+(assert (= (sv_blen {t}) {}))
+",
+                        bytes.len()
+                    ));
+                }
                 Ok(Self::val(Ty::Opaque, t))
             }
             _ => Err((span, "unsupported literal".into())),

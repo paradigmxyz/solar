@@ -17,3 +17,6 @@ harness/AcctHarness.sol
 harness/LiqLemmas.sol
 harness/Liq.sol
 harness/TakeAmountsRules.sol
+# bitmap
+harness/BitmapHarness.sol
+harness/CollateralBitmapHarness.sol
