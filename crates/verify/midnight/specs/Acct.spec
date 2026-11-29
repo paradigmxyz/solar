@@ -118,9 +118,9 @@
 # After the buyer's (conditional) update, then after the seller's: each position is its snapshot
 # view (split by whether take updated it: an updated position was synced by _updatePosition, one
 # not updated has credit 0 and a zero view), with pending fee <= credit; continuousFeeCredit grew
-# by the accrued fees; after maturity a position whose pending fee was 0 past maturity, or that
-# accrues up to maturity, has view pending fee 0. Asserting the buyer's facts before the seller's
-# update keeps each query's path short.
+# by the accrued fees. Asserting the buyer's facts before the seller's update keeps each query's
+# path short. (The post-maturity facts of an update are asserted in _updatePosition against the
+# mirrors before their sync, UpdatePositionView.spec; after it the mirrors hold the updated values.)
 @define ACCT_BUPD (acctSnapBC > 0 || units > aDebt[id][buyer])
 @define ACCT_SUPD (acctSnapSC > 0)
 @define ACCT_MAT offer.market.maturity
@@ -135,10 +135,6 @@
 @custom:assert position[id][buyer].pendingFee == acctSnapBVP
 @custom:assert acctSnapBVP <= acctSnapBVC
 @custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF
-@custom:assert (ACCT_BUPD && block.timestamp >= ACCT_MAT && aLastAcc[id][buyer] < ACCT_MAT) ==> position[id][buyer].pendingFee == 0
-@custom:assert (ACCT_BUPD && aLastAcc[id][buyer] >= ACCT_MAT && aPending[id][buyer] == 0) ==> position[id][buyer].pendingFee == 0
-@custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][buyer] < ACCT_MAT) ==> acctSnapBVP == 0
-@custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][buyer] >= ACCT_MAT && aPending[id][buyer] == 0) ==> acctSnapBVP == 0
 
 == statement Midnight.take /uint256 buyerCreditIncrease = UtilsLib.zeroFloorSub/
 @custom:assert ACCT_SUPD ==> position[id][seller].credit == acctSnapSVC
@@ -149,15 +145,9 @@
 @custom:assert position[id][seller].credit == acctSnapSVC
 @custom:assert position[id][seller].pendingFee == acctSnapSVP
 @custom:assert acctSnapSVP <= acctSnapSVC
-@custom:assert (ACCT_SUPD && block.timestamp >= ACCT_MAT && aLastAcc[id][seller] < ACCT_MAT) ==> position[id][seller].pendingFee == 0
-@custom:assert (ACCT_SUPD && aLastAcc[id][seller] >= ACCT_MAT && aPending[id][seller] == 0) ==> position[id][seller].pendingFee == 0
-@custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][seller] < ACCT_MAT) ==> acctSnapSVP == 0
-@custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][seller] >= ACCT_MAT && aPending[id][seller] == 0) ==> acctSnapSVP == 0
 @custom:assert position[id][buyer].credit == acctSnapBVC
 @custom:assert position[id][buyer].pendingFee == acctSnapBVP
 @custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF + acctSnapSVF
-@custom:assert (block.timestamp >= ACCT_MAT && (aLastAcc[id][buyer] < ACCT_MAT || aPending[id][buyer] == 0)) ==> acctSnapBVP == 0
-@custom:assert (block.timestamp >= ACCT_MAT && (aLastAcc[id][seller] < ACCT_MAT || aPending[id][seller] == 0)) ==> acctSnapSVP == 0
 
 # The buyer's pending fee increase is mulDivDown(increase, fee * ttm, WAD): its definition, and 0
 # when ttm is 0 (both proved). The arguments are the call's, which returned.
