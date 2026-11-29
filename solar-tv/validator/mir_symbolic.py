@@ -363,15 +363,19 @@ def prove_direct(a, b, timeout, *, preserve_memory_terms=False):
             f"  all_goals try simp_all [{unfold}, Nat.add_comm]\n"
             f"  all_goals try simp (disch := omega) [*, {unfold}]\n"
         )
+    # The replay memory bound compares the final memory length, which may only
+    # become arithmetic after the last normalization. Split it once when the
+    # direct finish fails; the caller bound closes the exceeding branch.
+    finish = f"first | ({finish}) | (split_mir_guard <;> first | omega | ({finish}))"
     # Normalize bounds in the reached path before another split. Observation
     # stays behind a completed-run guard, so pending continuations do not expand
     # into a product of duplicated result projections.
     theorem = f"""
 theorem pair_correct (environment : World.Environment) (context : Execution.Block)
  (debug : Bool) (frame : MIR.State.Frame) {binders}
- (valid : MIR.Universal.MemoryValid frame) :
- MIR.State.equivalent (before environment context debug frame {args})
-   (after environment context debug frame {args}) := by
+ (valid : MIR.Universal.MemoryValid frame) (replay : frame.memory.length ≤ 65536) :
+ MIR.State.equivalent (MIR.State.withinReplayMemory (before environment context debug frame {args}))
+   (MIR.State.withinReplayMemory (after environment context debug frame {args})) := by
   rcases valid with ⟨bounded, aligned⟩
   have alignment : 32 * (frame.memory.length / 32) = frame.memory.length := by omega
   unfold before after
