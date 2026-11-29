@@ -2431,18 +2431,27 @@ by IR layer, pass and EVM target. It preserves the separate checker statuses,
 including unsupported inputs and timeouts. The counts cover the captured
 corpus; a pass that never changes that corpus needs other inputs.
 
+Use `--capture-ids FILE` with a JSON array of capture hashes to repeat exact
+checks from an earlier evaluation. Recheck the whole `lower-abi` pass when
+reproducing a module certificate that composes its function certificates.
+The scheduled and manually dispatched CI run checks all default captures
+serially and then evaluates the separate stateful fixture manifest.
+
 The latest full serial audit checks all 2,228 pinned captures at three
-seconds per prover invocation. It verifies 1,492 and records
-502 unsupported checks, 234 timeouts and 0 failed checks.
+seconds per prover invocation. It verifies 1,539 and records
+389 unsupported checks, 300 timeouts and zero failed checks.
 The normal and capture compilations agree on ABI, creation bytecode and
 runtime bytecode. The per-pass counts and fingerprints are in
-[CORRECTNESS.md](CORRECTNESS.md#full-corpus-after-guarded-mir-effect-proofs).
+[CORRECTNESS.md](CORRECTNESS.md#m5-pinned-corpus-reproduction).
 
-Across saved audits and targeted retries, 2,153 of the same 2,228 capture
-IDs have proofs. The 75 open IDs include cases beyond the automatic
-checker's logical gas and state domains. The coverage join includes
-different checker revisions, proof budgets and proof scopes.
-[Cumulative audit](CORRECTNESS.md#mir-redundant-and-terminal-word-stores)
+Across saved audits and targeted retries, all 2,228 IDs have proofs,
+including 11 initialized-heap or funded-call certificates. The coverage
+join includes different checker revisions, proof budgets and proof scopes.
+[Cumulative audit](CORRECTNESS.md#complete-pinned-evm-ir-capture-coverage)
+
+The ABI-to-bytecode handoff gives the generated Lean theorem, a checked
+consumer and the explicit model equalities for source-to-runtime composition.
+[Backend handoff](BACKEND_HANDOFF.md)
 
 All 368 pinned EVM IR `block-layout` captures have proofs. Eight
 module-entry certificates with a 120-second per-stage budget cover the

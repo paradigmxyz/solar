@@ -7218,7 +7218,7 @@ token revert and a false result.
 | Importer correctness | Checked typed source tables for the ABI, call, placement and loop certificates, checked exact scheduled EVM graphs, and checked emitted relocation operands | Additional canonical source forms and opcode semantics outside the admitted proofs. Capture provenance, the independent text decoders and fork price tables remain within the trust boundary. |
 | Physical code and resource correspondence | Generated ABI-to-bytecode certificates for supplied inputs, with all-budget gas results and exact physical cuts. | Symbolic MIR-to-physical placement, general caller work pricing and gas-sensitive transfers. |
 | Fork and transaction completeness | Signed set-code authorization and fee settlement through Osaka. Amsterdam split-gas pairs in the explicit-world CLI and compiler hooks, EIP-8024 stack operations, nested calls and creation, and all five signed EIP-2718 envelope types. Header-bound blocks also check system calls, execution requests and the exact block access list. | Larger states, blocks and execution bounds and cases outside the admitted fork and transaction inventory. |
-| Practical evaluation and review | Pinned three-contract sampling plus regression pairs | Wider published corpus, stronger pass coverage, independently reproduced results and external soundness review. |
+| Practical evaluation and review | Full pinned census, scoped rechecks, a serial stateful corpus, and a locally reproduced backend handoff. | Wider corpus coverage, faster default proofs, and external soundness review. |
 
 In the initial sample, the largest blockers were unknown EVM entry heights and
 MIR functions outside the single integer-result fragment. Automatic typed source
@@ -7227,3 +7227,232 @@ continue to limit the selected real-contract checks. Removed function
 identities, shared declaration/phase changes, internal calls, dynamic return
 jumps and local calldata reads also remained unsupported. Lowering a status to
 `verified` without addressing its obligation would hide a gap, not close it.
+
+## M5 pinned corpus reproduction
+
+The serial census used the frozen capture compiler and Rust replay binary
+with the checker at `f82a7f6f9e3addab98031dfb45f014df5d4a42e3`. It selected
+all 2,228 captures at seed zero with a three-second per-invocation budget.
+Every capture ID matches the earlier frozen audit. The ID binds the region
+descriptor and both raw snapshots. Plain and capture compilations emitted
+identical ABI, creation bytecode, and runtime bytecode for all three cases.
+The timing column sums elapsed capture checks. Shared proofs are charged to
+the check that first ran them.
+
+```sh
+pin=target/tv-pinned-corpus.wa91PI
+LEAN_NUM_THREADS=1 uv run --locked --all-packages python solar-tv/evaluate \
+  --solar "$pin/solar" --all --timeout 3 --seed 0 \
+  --output target/tv-m5-pinned
+```
+
+The census reports default certificate modes. Verified means the kernel
+checked the claim under the assumptions in that check's report. The
+optional initialized-heap and funded-call policies are reported separately.
+Rust independently parses the supported IR and supplies replay evidence
+for recorded counterexamples and the explicit regressions. Per-pass
+certificates retain their logical effect, gas, ABI, and placement boundaries.
+
+### Fingerprints
+
+The capture compiler reports
+`0.8.36+commit.f1707e10.solar.0.3.0-dev`. The audit used
+`leanprover/lean4:v4.34.1` and the Rust EVM pin
+`9b037449c846515624ff6afde739f2b764851446`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Capture compiler | `f996616dcf2ebacf05fc5cc439f4814dc38fe953fad90b698754281c59ef139c` |
+| Rust replay executable | `1c08fa6d66c19b52b661c4db7c93fc1d257948cb592d9856d09a237c174bca0c` |
+| Census checker | `e4c2704723cc9b8505e9171d3a6f507b98eccbc9a255139a5fc5e9f9c7352c4f` |
+| Input manifest | `b08af7eb00ac67a5ef1200d50273beedc48d5517838ed67504bd1a76ba96b7b7` |
+
+| Contract | Archive SHA-256 | Standard JSON SHA-256 | ABI and bytecode outputs SHA-256 |
+| --- | --- | --- | --- |
+| Solady WETH | `c11acaeeacb1e3b2fbf8d30751a8a1ed946ba5dd2bc83c59fdc987418e70da1a` | `b751f0da2642fba80d176248ff576b06d45601fda253d9de32f9a78e3b70a4c0` | `671d642b2c47309ccd86125a4b1e35b281d4d2c367df2b88acacfcffb1c3c978` |
+| OpenZeppelin ERC20Mock | `32e09e2f7476ae918a7a576c7f3c70e50dca5ba630e656846d00ace3666a8093` | `c85c24c264a2ae9a97b32050f93426376c8cb20e15f6e5ad5dc1414ee46ce2c4` | `5e5fb3a0613c6ec21d8b61be398fc1ee325fcce75b144d13107356276d288213` |
+| Morpho Blue | `00c2209827e5d5c705847cccdbb10e36101b2d800f2cb30fe3ee5773dcc26a00` | `01f4aaf9db4940ea9a62aba808ba1655ef399c671b6ed29875f8a91c3efeba53` | `8ef2219d25d2b256dad76949a880ba655074bee6eb7f53bdf38e14381f43d8a0` |
+
+The sorted capture IDs, joined with newlines and a final newline, hash to
+`50e6a2e387eec2fe5fefdef2f8dca85cac568bf1bdd051d9650dbf44b1a3e95a`.
+The full `target/tv-m5-pinned/results.json` hashes to
+`02d3f4dda97d0901441a5efd853e337df9fafdba8b327b351c1e46d34a3334e6`.
+
+### Full census by contract and pass
+
+| Contract | Captured | Verified | Unsupported | Timed out | Failed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Solady WETH | 330 | 283 | 20 | 27 | 0 |
+| OpenZeppelin ERC20Mock | 372 | 314 | 25 | 33 | 0 |
+| Morpho Blue | 1,526 | 942 | 344 | 240 | 0 |
+| **Total** | **2,228** | **1,539** | **389** | **300** | **0** |
+
+Failed combines counterexamples, inconclusive outcomes and tool errors.
+The first run spent 5,099.3 seconds inside capture checks. A host sleep
+interrupted the wall clock during Morpho. The longest passes by recorded
+check time were MIR `cfg-simplify` at 671.0 seconds, EVM IR `block-layout`
+at 513.1 seconds, and MIR `egraph` at 427.3 seconds.
+
+| Layer | Pass | Captured | Verified | Unsupported | Timed out | Failed | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| evmir | `block-cse` | 10 | 5 | 3 | 2 | 0 | 18.5 |
+| evmir | `block-layout` | 368 | 290 | 68 | 10 | 0 | 513.1 |
+| evmir | `cfg-simplify` | 7 | 5 | 2 | 0 | 0 | 8.6 |
+| evmir | `cfg-simplify-early` | 291 | 124 | 151 | 16 | 0 | 349.6 |
+| evmir | `compact-pushes` | 118 | 69 | 44 | 5 | 0 | 254.0 |
+| evmir | `copy-loop-blocks` | 2 | 2 | 0 | 0 | 0 | 2.8 |
+| evmir | `dce` | 2 | 0 | 0 | 2 | 0 | 8.8 |
+| evmir | `inline-returns` | 14 | 7 | 6 | 1 | 0 | 26.2 |
+| evmir | `late-word` | 19 | 16 | 2 | 1 | 0 | 30.6 |
+| evmir | `loop-layout` | 29 | 27 | 2 | 0 | 0 | 46.3 |
+| evmir | `outline` | 7 | 1 | 0 | 6 | 0 | 23.3 |
+| evmir | `peephole-early` | 35 | 33 | 2 | 0 | 0 | 52.3 |
+| evmir | `reorder-expressions` | 1 | 1 | 0 | 0 | 0 | 2.3 |
+| evmir | `reorder-pushes` | 5 | 1 | 4 | 0 | 0 | 4.8 |
+| evmir | `stack-normalize` | 5 | 3 | 2 | 0 | 0 | 8.5 |
+| evmir | `stack-reschedule` | 17 | 6 | 11 | 0 | 0 | 36.1 |
+| evmir | `tail-merge` | 49 | 45 | 3 | 1 | 0 | 70.0 |
+| evmir | `terminal-dedup` | 124 | 103 | 17 | 4 | 0 | 211.6 |
+| mir | `byte-run-loads` | 14 | 13 | 0 | 1 | 0 | 39.9 |
+| mir | `call-cleanup` | 1 | 1 | 0 | 0 | 0 | 5.8 |
+| mir | `cfg-simplify` | 144 | 116 | 2 | 26 | 0 | 671.0 |
+| mir | `check-elim` | 7 | 7 | 0 | 0 | 0 | 15.6 |
+| mir | `coalesce-allocs` | 1 | 1 | 0 | 0 | 0 | 1.2 |
+| mir | `cse` | 48 | 34 | 3 | 11 | 0 | 168.5 |
+| mir | `dce` | 86 | 62 | 0 | 24 | 0 | 326.7 |
+| mir | `dead-arg-elim` | 11 | 0 | 0 | 11 | 0 | 39.6 |
+| mir | `egraph` | 116 | 82 | 8 | 26 | 0 | 427.3 |
+| mir | `evm-inst-schedule` | 32 | 31 | 0 | 1 | 0 | 69.2 |
+| mir | `function-dce` | 3 | 0 | 0 | 3 | 0 | 10.0 |
+| mir | `indvar-simplify` | 2 | 2 | 0 | 0 | 0 | 3.5 |
+| mir | `inline` | 58 | 29 | 11 | 18 | 0 | 35.0 |
+| mir | `integer-cleanup` | 35 | 27 | 0 | 8 | 0 | 80.6 |
+| mir | `jump-threading` | 52 | 40 | 0 | 12 | 0 | 240.6 |
+| mir | `licm` | 1 | 1 | 0 | 0 | 0 | 3.3 |
+| mir | `lower-abi` | 65 | 53 | 2 | 10 | 0 | 244.5 |
+| mir | `lower-abi-encode` | 16 | 13 | 0 | 3 | 0 | 49.5 |
+| mir | `lower-alloc` | 19 | 10 | 8 | 1 | 0 | 79.2 |
+| mir | `lower-arithmetic` | 16 | 8 | 8 | 0 | 0 | 47.4 |
+| mir | `lower-builtins` | 6 | 5 | 1 | 0 | 0 | 12.3 |
+| mir | `lower-checks` | 31 | 28 | 1 | 2 | 0 | 56.2 |
+| mir | `lower-dispatch` | 73 | 0 | 0 | 73 | 0 | 10.6 |
+| mir | `lower-evm-shaped` | 3 | 2 | 0 | 1 | 0 | 6.6 |
+| mir | `lower-immutables` | 1 | 1 | 0 | 0 | 0 | 2.0 |
+| mir | `lower-integers` | 55 | 49 | 6 | 0 | 0 | 122.8 |
+| mir | `lower-mapping-slots` | 32 | 22 | 10 | 0 | 0 | 83.5 |
+| mir | `lower-memory-objects` | 27 | 21 | 5 | 1 | 0 | 80.7 |
+| mir | `lower-memory-zero` | 1 | 1 | 0 | 0 | 0 | 2.6 |
+| mir | `lower-slices` | 1 | 1 | 0 | 0 | 0 | 2.4 |
+| mir | `lower-structs` | 1 | 0 | 0 | 1 | 0 | 3.7 |
+| mir | `memory-dse` | 10 | 3 | 5 | 2 | 0 | 28.2 |
+| mir | `memory-dse-unread` | 1 | 1 | 0 | 0 | 0 | 2.4 |
+| mir | `merge-aborts` | 42 | 42 | 0 | 0 | 0 | 69.0 |
+| mir | `place-reads` | 33 | 27 | 1 | 5 | 0 | 158.2 |
+| mir | `sccp` | 12 | 12 | 0 | 0 | 0 | 39.9 |
+| mir | `simplify-phis` | 1 | 0 | 1 | 0 | 0 | 2.2 |
+| mir | `specialize` | 1 | 1 | 0 | 0 | 0 | 8.1 |
+| mir | `spell-width-tests` | 38 | 28 | 0 | 10 | 0 | 89.2 |
+| mir | `storage-dse` | 10 | 10 | 0 | 0 | 0 | 30.0 |
+| mir | `storage-promotion` | 12 | 12 | 0 | 0 | 0 | 40.3 |
+| mir | `word-sequence` | 6 | 4 | 0 | 2 | 0 | 20.8 |
+| mir | `word-sequence-early` | 1 | 1 | 0 | 0 | 0 | 2.0 |
+
+### Exact capture retries
+
+The evaluator takes a JSON list of capture IDs for targeted retries. It
+recompiles the input both ways and rejects requested IDs it cannot find.
+At 40 seconds per prover invocation, both WETH `compact-pushes` windows
+and Morpho `block-layout` `bb452` verified through shared module-entry
+proofs. These checks recover three unsupported census rows. A targeted
+eight-second run verified WETH `bb89` through the ordinary evaluator's
+new regional fallback. The kernel checked its caller height bound from
+both physical entries before checking the local recipe. WETH `bb78`
+uses the whole-entry shared-interaction proof at 40 seconds. The regional
+retry at eight seconds declined its `STATICCALL` context.
+
+The three-second repeat of the two open checks next to the host sleep
+verified the Morpho `setFeeRecipient` CFG rewrite. The `repay`
+`lower-integers` region remained unsupported. These runs preserve the
+original census and its proof budgets.
+
+The largest group of open default checks at this budget is EVM IR
+`cfg-simplify-early`, with 151 unsupported and 16 timed out. MIR
+`lower-dispatch` reuses the results of its grouped proofs across all
+73 capture rows, so per-invocation time and per-capture counts have
+different denominators. The saved full coverage join retains proofs
+from longer or scoped runs.
+
+### Scoped certificates
+
+All 11 previously scoped captures reproduced at 60 seconds per prover
+invocation. The selected retries matched the census IDs, input fingerprints
+and compiler outputs. The other four fresh additions use default proof
+modes. Whole-entry proofs cover three of those rows, and the CFG retry
+covers `setFeeRecipient`. The fresh evidence covers 1,554 distinct captures.
+The historical join covers 2,228 under its recorded scopes and budgets.
+
+| Layer and pass | Scoped verified | Unsupported | Timed out | Failed |
+| --- | ---: | ---: | ---: | ---: |
+| MIR `cse` | 3 | 0 | 0 | 0 |
+| MIR `memory-dse` | 5 | 0 | 0 | 0 |
+| EVM IR `late-word` | 2 | 0 | 0 | 0 |
+| EVM IR `peephole-early` | 1 | 0 | 0 | 0 |
+
+`--valid-heap` retains the initialized cursor, aligned active memory, and
+caller assumptions of the CSE and DSE certificates. The `_accrueInterest`
+certificate hit Lean's 2 GiB worker limit even though the two Rust exporter
+builds generated identical Lean source. Splitting the procedures still hit
+that limit during kernel checking. The checker now gives the certificates
+that use cursor reasoning a 4 GiB worker budget. All eight heap-policy
+checks then verified using the original pinned replay binary. The scoped
+regressions still exercise wrong cursor writes and observable erased stores
+in Lean and Rust.
+
+`--funded-calls` keeps the three call windows under their explicit
+stable-child budget and reply policy. The corresponding default checks
+remain unsupported in this retry. The kernel checks the request and the
+parent's gas, memory, returndata and journal at resume under the stated
+child policy. A gas-observing child may distinguish the windows outside
+that domain. [Funded call scope](#complete-pinned-evm-ir-capture-coverage)
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Checker for exact entry, funded and expanded runs | `3503d562091b1ab4e6fe8eb94b58924677bc72e58263fc97520582071ef15854` |
+| Checker for 4 GiB heap runs | `fce88612c8ff56e5000ae4d10dc75e5382a599ef07ac9c5440f6c10b00505a7f` |
+| `target/tv-m5-auto/results.json` | `8def0829f70528ff9b8492ee2b40a32034c9e37e612d9d9f77f17b15922f781c` |
+| `target/tv-m5-caller-fallback/results.json` | `e80872322891373a6d10c3b5576bc587adddea3a53fc73b087abf5c1ceaa65e8` |
+| `target/tv-m5-heap-4g/results.json` | `8c9f20b838ac6c588cd34d2f6e92b415da00ef47fb6a940b4bfcdb441ab64699` |
+| `target/tv-m5-funded/results.json` | `1303d831c0ffa8a5c24c44ea1934872cd76db0176b65676e3e6cbdd95e831286` |
+| `target/tv-m5-sleep-repeat/results.json` | `e497a25f7067b3fda8589e7fc0b2c977dd7795e5c9865355d71ea885f896e5d3` |
+
+### Expanded stateful corpus
+
+The separate `evaluation-stateful.json` manifest pins `StatefulRoutes`.
+Its loop copies a dynamic ABI array, writes through a memory alias, updates
+storage and invokes an observer that reenters and writes the same slot.
+The full three-second run verified 45 of 73 captures, with 28 unsupported
+and zero timeouts or failures. Capture preserved ABI and both bytecode
+outputs. Rust replay with the emitted observer verifies that the call
+returns `[2,4]` and commits a total of 19. A second run with a reverting
+observer restores the initial total of 7 after both the loop and reentrant
+write. These are concrete runtime observations.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Stateful manifest | `3193db94999b3c2378199626e15bda339217fd8c138c819b63cf451f2cb76c2f` |
+| Stateful source | `c238959957f733376ea73430c7974aae53da4ca7abea20885bb6f7dd91ebe94d` |
+| Stateful Standard JSON | `f5345069cad40e42e410d0b1557b1acd3acf51e0e1102e22ab8b475cbe25615e` |
+| Stateful ABI and bytecode outputs | `5322eaf19402b77fbc90275c989c2a1e3786cf7995209af38dd54fb9c32f778f` |
+| `target/tv-m5-stateful/results.json` | `0e92bf449176ed5131959fa4601ec1352059405bbd88531a8fd0ec4e214c035c` |
+
+Scheduled and manually dispatched CI run both manifests serially and
+retain the full capture pairs, timing, fingerprints and check logs.
+The `StatefulRoutes` replay is part of the validator regression suite.
+The workflow was parsed locally and the pinned evaluator invocations
+were exercised in the worktree. A hosted CI run remains pending.
+Six focused validator regressions, four subtests and three compiler-hook
+tests passed serially. The repository Python check also passed, including
+its 104 EVM rule tests on one worker.
+
+The separately reproduced ABI compiler artifacts and Lean consumer for
+Troy are in the [backend handoff](BACKEND_HANDOFF.md).

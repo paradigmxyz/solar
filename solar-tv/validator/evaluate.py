@@ -35,27 +35,34 @@ def stable(value):
 
 
 def inputs(case):
-    # Reuse the benchmark's import/remapping resolver and pinned archives.
-    name = "solar_tv_runtime_inputs"
-    spec = importlib.util.spec_from_file_location(
-        name, ROOT / "benches/runtime/common.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    archive = ROOT / case["archive"]
-    if digest(archive.read_bytes()) != case["sha256"]:
-        raise ValueError(f"archive fingerprint changed: {archive}")
-    project = module.load_project(archive)
+    path = ROOT / case.get("archive", case["source"])
+    data = path.read_bytes()
+    if digest(data) != case["sha256"]:
+        raise ValueError(f"source fingerprint changed: {path}")
+    if "archive" in case:
+        # Reuse the benchmark's import/remapping resolver for pinned archives.
+        name = "solar_tv_runtime_inputs"
+        spec = importlib.util.spec_from_file_location(
+            name, ROOT / "benches/runtime/common.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        project = module.load_project(path)
+        sources = module.project_slice(project, case["source"])
+        remappings = project["settings"].get("remappings", [])
+    else:
+        sources = {case["source"]: {"content": data.decode()}}
+        remappings = []
     return {
         "language": "Solidity",
-        "sources": module.project_slice(project, case["source"]),
+        "sources": sources,
         "settings": {
             "optimizer": {"enabled": True, "runs": 200},
             "evmVersion": "cancun",
             "viaIR": True,
             "metadata": {"appendCBOR": False, "bytecodeHash": "none"},
-            "remappings": project["settings"].get("remappings", []),
+            "remappings": remappings,
             "outputSelection": {
                 case["source"]: {
                     case["contract"]: [
@@ -271,6 +278,7 @@ def evaluate_case(
     timeout,
     *,
     passes=(),
+    capture_ids=(),
     valid_heap=False,
     funded_calls=False,
 ):
@@ -284,7 +292,12 @@ def evaluate_case(
     rows = captures(folder)
     if not rows:
         raise ValueError("no changed pass pairs captured")
-    eligible = [row for row in rows if not passes or row["pass"] in passes]
+    eligible = [
+        row
+        for row in rows
+        if (not passes or row["pass"] in passes)
+        and (not capture_ids or row["id"] in capture_ids)
+    ]
     chosen = select(eligible, limit, seed)
     results = []
     dispatch_reports = {}
@@ -293,7 +306,7 @@ def evaluate_case(
     removed = "function was removed or its identity changed"
     inline_pairs = {
         (*row["paths"], row["target"])
-        for row in eligible
+        for row in rows
         if row["layer"] == "mir"
         and row["pass"] == "inline"
         and row["rejection"] == removed
@@ -393,6 +406,10 @@ def evaluate_case(
                     "call-budget",
                     "--solar",
                     solar,
+                    "--replay",
+                    Path(solar).with_name(
+                        "solar-tv-replay" + (".exe" if os.name == "nt" else "")
+                    ),
                     "--output",
                     bundle,
                     "--timeout",
@@ -432,7 +449,7 @@ def evaluate_case(
                 audit.write(target, record)
         if (
             row["layer"] == "evmir"
-            and row["pass"] in {"terminal-dedup", "inline-returns"}
+            and row["pass"] in {"cfg-simplify", "terminal-dedup", "inline-returns"}
             and region
             and record["status"] in {"unsupported", "timeout", "inconclusive"}
         ):
@@ -441,6 +458,18 @@ def evaluate_case(
             )
             if covers_region(candidate[1], region):
                 target, record = candidate
+        if (
+            row["layer"] == "evmir"
+            and row["pass"] in {"block-layout", "loop-layout", "compact-pushes"}
+            and region
+            and record["status"] == "unsupported"
+        ):
+            scoped = folder / f"entry-stack-{index:03}.json"
+            candidate = check_entry(
+                solar, row, scoped, timeout, "--region", region["name"], "--entry-stack"
+            )
+            if candidate["status"] in {"verified", "counterexample"}:
+                target, record = scoped, candidate
         if (
             row["layer"] == "evmir"
             and row["pass"] in {"reorder-pushes", "stack-reschedule"}
@@ -527,7 +556,7 @@ def evaluate_case(
             result["default_status"] = record["status"]
     return {
         "case": case["name"],
-        "archive_sha256": case["sha256"],
+        ("archive_sha256" if "archive" in case else "source_sha256"): case["sha256"],
         "input_sha256": digest(stable(source)),
         "output_sha256": baseline,
         "output_identical": True,
@@ -561,6 +590,11 @@ def main():
         const=None,
         help="check every captured region for each selected contract",
     )
+    selection.add_argument(
+        "--capture-ids",
+        type=Path,
+        help="check just the capture IDs in a JSON array from a previous evaluation",
+    )
     parser.add_argument(
         "--require-verified",
         action="store_true",
@@ -589,6 +623,23 @@ def main():
         help="select a pass (repeatable)",
     )
     args = parser.parse_args()
+    capture_ids = set()
+    if args.capture_ids is not None:
+        try:
+            supplied = json.loads(args.capture_ids.read_text())
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        if (
+            not isinstance(supplied, list)
+            or not supplied
+            or any(
+                not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                for value in supplied
+            )
+        ):
+            parser.error("capture IDs must be a nonempty JSON array of SHA-256 strings")
+        capture_ids.update(supplied)
+        args.limit = None
     if os.environ.get("SOLAR_TV_GAS"):
         parser.error("unset SOLAR_TV_GAS for the pinned sufficient-gas evaluation")
     if (
@@ -596,7 +647,7 @@ def main():
     ) or not 1 <= args.timeout <= 120:
         parser.error("limit must be 1..128 and timeout 1..120")
     if args.require_verified and args.limit is not None:
-        parser.error("--require-verified needs --all")
+        parser.error("--require-verified needs --all or --capture-ids")
     if args.output.exists():
         parser.error("output must be a fresh directory")
     args.output = args.output.resolve()
@@ -634,10 +685,13 @@ def main():
         "valid_heap": args.valid_heap,
         "funded_calls": args.funded_calls,
         "selected_passes": sorted(set(args.passes)),
+        **({"selected_capture_ids": sorted(capture_ids)} if capture_ids else {}),
         "cases": [],
         "expected_cases": len(cases),
         "sampling": (
-            "all eligible captured regions, including rejected and unsupported regions"
+            "explicit capture IDs"
+            if capture_ids
+            else "all eligible captured regions, including rejected and unsupported regions"
             if args.limit is None
             else "round-robin across layers and passes, stable hash order within groups; includes rejected and unsupported regions"
         ),
@@ -654,6 +708,7 @@ def main():
                     args.seed,
                     args.timeout,
                     passes=args.passes,
+                    capture_ids=capture_ids,
                     valid_heap=args.valid_heap,
                     funded_calls=args.funded_calls,
                 )
@@ -668,6 +723,11 @@ def main():
         report["errors"].append(
             {"error": "no captures for passes: " + ", ".join(sorted(missing))}
         )
+    missing_ids = capture_ids - {
+        check["id"] for case in report["cases"] for check in case["checks"]
+    }
+    if missing_ids:
+        report["errors"].append({"missing_capture_ids": sorted(missing_ids)})
     counts = {status: 0 for status in audit.STATUSES}
     default_counts = dict(counts)
     for case in report["cases"]:

@@ -1854,6 +1854,8 @@ set_option maxHeartbeats 2000000
                     }
                 caller_heaps.append(evidence_side)
     sources = proof_sources(prefix, setup, bodies, composition) + caller_proofs
+    # Kernel cursor reductions can exhaust a 2 GiB worker even in a short module.
+    memory = 4096 if heap_used else 2048
     entry_proof.success(build_model(timeout), "MIR CFG proof model")
     with tempfile.TemporaryDirectory(prefix="solar-tv-mir-cfg-") as folder:
         for name, code in sources:
@@ -1864,6 +1866,7 @@ set_option maxHeartbeats 2000000
                     code,
                     timeout,
                     module=name.startswith("CfgProcedures"),
+                    memory=memory,
                 ),
                 f"MIR CFG certificate {name}",
             )

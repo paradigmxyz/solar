@@ -78,7 +78,9 @@ jobs:
   solar-tv:
     name: MIR and EVM IR translation validation
     runs-on: depot-ubuntu-latest-8
-    timeout-minutes: 60
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 180 || 60 }}
+    env:
+      LEAN_NUM_THREADS: '1'
     permissions:
       id-token: write
       contents: read
@@ -122,18 +124,29 @@ jobs:
         working-directory: solar-tv
         run: lake build
       - name: Evaluate pinned real-contract pass samples
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         run: uv run --locked python solar-tv/evaluate --limit 24 --timeout 15 --output target/tv-evaluation
+      - name: Evaluate all pinned real-contract captures serially
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: uv run --locked python solar-tv/evaluate --all --timeout 3 --seed 0 --output target/tv-evaluation
+      - name: Evaluate stateful routes serially
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: >-
+          uv run --locked python solar-tv/evaluate --manifest solar-tv/evaluation-stateful.json
+          --all --timeout 3 --seed 0 --output target/tv-evaluation-stateful
       - name: Retain translation-validation evaluation
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: solar-tv-evaluation
-          path: target/tv-evaluation
+          path: |
+            target/tv-evaluation
+            target/tv-evaluation-stateful
           if-no-files-found: ignore
       - name: Check real pass outputs and counterexamples
         run: uv run --locked --all-packages pytest -n 2 --dist worksteal solar-tv/tests -v
       - name: Check counterexample stops and replay
-        run: cargo nextest run --locked -p solar-compiler --test it --run-ignored all -E 'test(solar_tv::)'
+        run: uv run --locked cargo nextest run --locked -p solar-compiler --test it --run-ignored all -E 'test(solar_tv::)'
         env:
           SOLAR: ${{ github.workspace }}/target/debug/solar
           SOLAR_TV: ${{ github.workspace }}/solar-tv/solar-tv
