@@ -5,46 +5,78 @@
 
 ## calls (Reentrancy, ReentrancyView, ExternalCalls, Reverts, OnlyExplicitPayerCanLoseTokens, Ratification, EmptyOffer, OfferTreeMembership, OfferTreeWellFormed, NoDivisionByZero, NoMultiplicationOverflow)
 
-Specs: specs/Ratification.spec, specs/EmptyOffer.spec, specs/OnlyExplicitPayer.spec (shared tree);
-alt/Reverts.spec, alt/NoDivisionByZero.spec, alt/OfferTree.spec (own trees, run-alt.sh: Certora gives
-these confs their own summaries and ghost knobs, which must not reach the shared tree). Knobs are the
-opaque functions of harness/CallsKnobs.sol: every proof holds for all their values, and unlike contract
-ghosts they keep their value across external calls. Harnesses: harness/OfferTree.sol (Certora's, imports
-rebased), harness/OfferTreeMembership.sol, harness/CallsMidnight.sol, harness/CallsMidnightMath.sol.
+Specs: specs/Ratification.spec, specs/EmptyOffer.spec, specs/OnlyExplicitPayer.spec (shared tree); alt/Reverts.spec,
+alt/ExternalCalls.spec, alt/Reentrancy.spec, alt/NoDivisionByZero.spec, alt/NoMultiplicationOverflow.spec,
+alt/OfferTree.spec, alt/Wrong.spec (own trees, run with run-alt.sh NAME -- --only C.fn: Certora gives these confs
+their own summaries and ghost knobs, which must not reach the shared tree). Knobs are the opaque functions of
+harness/CallsKnobs.sol: every proof holds for all their values, and unlike contract ghosts they keep their
+value across external calls. Harnesses: harness/OfferTree.sol (Certora's, imports rebased),
+harness/OfferTreeMembership.sol, harness/CallsMidnight.sol, harness/CallsMidnightMath.sol, harness/CallsBitLemmas.sol.
+
+Times are solar-verify wall times on the shared 4-CPU box (six agents running), --timeout 30000-60000 per
+obligation, one function per run, binary of 23:48. Certora: optimistic_loop with loop_iter 2 (Reverts,
+ExternalCalls, payer, Ratification, EmptyOffer, NoMultiplicationOverflow), 3 (NoDivisionByZero), 4 (OfferTree),
+5 (Reentrancy); smt_timeout 7200 for ReentrancyView, Ratification, NoDivisionByZero. solar-verify's loops are
+unbounded and multicall is kept (its delegatecall is a reentrant external call).
+
+Non-vacuity (alt/Wrong.spec, each must fail): withdraw "pulls nothing => survives a reverting transferFrom" and
+"no CALL at all" fail (the second with a counterexample); repay "never sends" and "payer is msg.sender" fail with
+counterexamples; flashLoan "transfer revert stops it for any tokens length" fails (empty tokens); claimContinuousFee
+"pulls" fails; supplyCollateral's activation assert without its guard is unknown (weak). Ratification: wrong
+invariant (nobody authorizes address 0) fails on setIsAuthorized with a counterexample.
 
 | Certora spec | Rule / invariant | Status | Where | Notes |
 |---|---|---|---|---|
-| Ratification | addressZeroCantAuthorize | ported | specs/Ratification.spec (contract invariant) | Checked at every exit and before every external call of every function, multicall kept. Wrong variant (forall a :: !isAuthorized[a][0]) fails on setIsAuthorized with a counterexample. setIsAuthorized 0.04s. |
-| Ratification | takeRequiresMakerConsent | ported | specs/Ratification.spec (take ensures) | old(isAuthorized[maker][ratifier]). |
-| Ratification | takeRequiresNonZeroMaker | ported | specs/Ratification.spec (take ensures) | From the invariant (proved, not required). |
-| EmptyOffer | emptyOfferCantBeTaken | ported | specs/EmptyOffer.spec (take ensures) | No normal return when every field of the offer is zero; without Certora's block.timestamp > 0. |
-| OfferTreeWellFormed | zeroIsEmpty | ported | harness/OfferTree.sol (contract invariant) | Holds in every function but newLeaf, which solar-verify does not model yet (GAPS: hashMarket). |
-| OfferTreeWellFormed | wellFormed | changed form | harness/OfferTree.sol (contract invariant forall id :: wf(id)) | wf is isWellFormed as one expression; isWellFormed is proved to return wf(id). Unbounded (Certora: loop_iter 4, optimistic). newLeaf not modelled (GAPS: hashMarket), so preservation by newLeaf is open. |
-| OfferTreeMembership | membershipSoundness | changed form | harness/OfferTreeMembership.sol, alt/OfferTree.spec | Stated over HashLib.hashOffer's 15-word pre-image (hashOffer = keccak256(abi.encode(OFFER_TYPEHASH, ...)), so it implies Certora's rule) because hashMarket is not modelled. Proof by induction in HashLib.isLeaf's loop, for proofs of any length; blocked: a library loop invariant cannot name the host contract's storage (GAPS). |
-| OnlyExplicitPayerCanLoseTokens | takeOnlyExplicitPayer | ported | specs/OnlyExplicitPayer.spec | Allowlist asserted at both safeTransferFrom statements of take: msg.sender when !buy and no buyer callback, the buyer callback (past the require on its CALLBACK_SUCCESS), the maker when buy and no buyer callback. |
-| OnlyExplicitPayerCanLoseTokens | otherEntryPointsOnlyPullFromCaller | ported | specs/OnlyExplicitPayer.spec | repay and liquidate pull from payer = callback (past the require on its answer) or msg.sender: asserted. supplyCollateral pulls from msg.sender and flashLoan from callback after the require on its answer: the from argument is syntactically that. Certora's "callbacks only called by their function": each callback interface is called at one statement of its function (onBuy in take, onRepay in repay, onLiquidate in liquidate, onFlashLoan in flashLoan). |
-| Reverts | oracleRevertCausesLiquidateRevert | changed form | alt/Reverts.spec | Reverting oracle = assumption after each price() that the oracle is not CallsKnobs.revertingOracle(). Asserted past the price loop: every activated collateral (any of the 128 bits, Certora: loop_iter 2) has a market entry whose oracle is not it. |
-| Reverts | oracleRevertCausesCollatActivationRevert | ported | alt/Reverts.spec (supplyCollateral assert) | |
-| Reverts | oracleRevertCausesWithdrawCollateralRevert | ported | alt/Reverts.spec (withdrawCollateral asserts) | With debt, past the health check no activated collateral uses the reverting oracle, and every activated collateral but collateralIndex is still activated. |
-| Reverts | oracleRevertCausesIsHealthyRevert | ported | alt/Reverts.spec (isHealthy ensures) | |
-| Reverts | oracleRevertPreventsTakeWhenSellerHasDebt | changed form | alt/Reverts.spec (take assert at return) | Certora's callbacks are pure; here they reenter anything, so the claim is about the seller's bitmap at the final health check (the post-state). Certora's !liquidationLocked(id, seller) is !wasLocked. |
-| Reverts | oracleZeroCausesLiquidateWithRepaidRevert | ported | alt/Reverts.spec (liquidate ensures) | |
-| Reverts | oracleZeroCausesIsHealthyReturnFalse | ported | alt/Reverts.spec (isHealthy ensures) | Without Certora's bitmap != 0. |
-| Reverts | oracleZeroPreventsWithdrawCollateralWhenBorrowerHasDebt | ported | alt/Reverts.spec (withdrawCollateral assert) | Without Certora's bitmap != 0. |
-| Reverts | oracleZeroPreventsTakeWhenSellerHasDebt | changed form | alt/Reverts.spec (take assert at return) | As oracleRevertPreventsTakeWhenSellerHasDebt. |
-| Reverts | enterGateBlocksCreditIncrease | changed form | alt/Reverts.spec (take assert before callbacks) | Gate refusal = IEnterGate interface ensures under the knob. Certora asserts after take with pure callbacks; here callbacks reenter, so the claim is per frame: no position of the market gained credit when take's writes are done, before its callbacks. |
-| Reverts | enterGateBlocksDebtIncrease | changed form | alt/Reverts.spec (take assert before callbacks) | As above, for debt. |
-| Reverts | liquidatorGateBlocksLiquidation | ported | alt/Reverts.spec (liquidate ensures) | |
-| Reverts | transferFromRevertPropagation | ported | alt/Reverts.spec (take, repay, supplyCollateral, liquidate ensures) | Reverting transferFrom = assumption at SafeTransferLib.safeTransferFrom's call. |
-| Reverts | transferFromRevertPropagationFlashLoan | ported | alt/Reverts.spec (flashLoan ensures) | |
-| Reverts | transferRevertPropagation | ported | alt/Reverts.spec (withdraw, withdrawCollateral, claimSettlementFee, claimContinuousFee, liquidate ensures) | claimSettlementFee verified 0.04s. |
-| Reverts | transferRevertPropagationFlashLoan | ported | alt/Reverts.spec (flashLoan ensures) | |
-| Reverts | callbackRevertOrBadReturnCausesRepayRevert | ported | alt/Reverts.spec | Bad answer = callback interface ensures under the knob; a reverting callback reverts the caller by the language's semantics (no try). |
-| Reverts | callbackRevertOrBadReturnCausesLiquidateRevert | ported | alt/Reverts.spec | |
-| Reverts | callbackRevertOrBadReturnCausesFlashLoanRevert | ported | alt/Reverts.spec | For any tokens length (Certora: nonempty). |
-| Reverts | callbackRevertOrBadReturnCausesTakeRevert | ported | alt/Reverts.spec | Unconditional: the ratifier is always called (Certora: some callback or ratifier nonzero). |
-| NoDivisionByZero | noDivisionByZero | ported | alt/NoDivisionByZero.spec | requires d != 0 on UtilsLib.mulDivDown/mulDivUp, proved at every call site of every function but liquidate. |
-| NoDivisionByZero | noDivisionByZeroLiquidate | weakened | alt/NoDivisionByZero.spec | Same obligation; as Certora assumes the liquidated collateral activated with a nonzero price. The created market's per-collateral facts (lltv <= WAD, cursor < WAD, lltv * maxLif bound) are assumed at entry, as Certora's summaries do: CreatedMarkets.spec proves them at creation, the link from a later call's market to its creation is GAPS "created market facts". maxLif >= WAD is proved, not assumed. |
+| Ratification | addressZeroCantAuthorize | ✔ | specs/Ratification.spec (contract invariant) | setIsAuthorized, the only writer of isAuthorized, 0.04 s; checked at every exit and before every external call of every function in shared-tree runs (repay 109 s with all areas' specs). Certora assumes msg.sender != 0; solar-verify's model has it. |
+| Ratification | takeRequiresMakerConsent | TAKE_SHARED | specs/Ratification.spec (take ensures) | old(isAuthorized[maker][ratifier]). |
+| Ratification | takeRequiresNonZeroMaker | TAKE_SHARED | specs/Ratification.spec (take ensures) | From the invariant (proved, not required). |
+| EmptyOffer | emptyOfferCantBeTaken | TAKE_SHARED | specs/EmptyOffer.spec (take ensures) | No normal return when every field of the offer is zero; without Certora's block.timestamp > 0. |
+| OfferTreeWellFormed | zeroIsEmpty | open | harness/OfferTree.sol (contract invariant) | Holds in every function (newInternalNode 63 s, isWellFormed, wellFormedPath, isLeaf...) but newLeaf, which solar-verify does not model (GAPS: hashMarket). |
+| OfferTreeWellFormed | wellFormed | open (changed form) | harness/OfferTree.sol (forall id :: wf(id)) | wf is isWellFormed as one expression; isWellFormed proved to return wf(id). Unbounded (Certora: loop_iter 4). Preservation by newLeaf open (GAPS: hashMarket). |
+| OfferTreeMembership | membershipSoundness | open (changed form) | harness/OfferTreeMembership.sol, alt/OfferTree.spec | Over HashLib.hashOffer's 15-word pre-image (implies Certora's rule). Induction in HashLib.isLeaf's loop through an opaque node predicate defined at the call (conservative definition, @custom:assume). The step nodeStep(a, b) is proved on ground terms (1.4 s); its quantified form is "incomplete quantifiers" for Z3, so membershipSoundness assumes it (justified by nodeStep) and still gets unknown on the loop step (E-matching of hashNode's keccak term). |
+| OnlyExplicitPayerCanLoseTokens | takeOnlyExplicitPayer | TAKE_SHARED | specs/OnlyExplicitPayer.spec | Allowlist asserted at both safeTransferFrom statements of take: msg.sender when !buy and no buyer callback, the buyer callback (past the require on its CALLBACK_SUCCESS), the maker when buy and no buyer callback. |
+| OnlyExplicitPayerCanLoseTokens | otherEntryPointsOnlyPullFromCaller | LIQ_SHARED | specs/OnlyExplicitPayer.spec | repay ✔ (109 s, shared tree) and liquidate assert the pull is from msg.sender or the callback past the require on its answer; supplyCollateral pulls from msg.sender and flashLoan from callback after the require on its answer (syntactic). Each callback interface is called at one statement of its own function (Certora's "callbacks only called by their function"). |
+| Reverts | oracleRevertCausesLiquidateRevert | open | alt/Reverts.spec | Reverting oracle = assumption after each price() that the oracle is not CallsKnobs.revertingOracle(); claim at a knob index K (Certora's revertingCollateralIndex). The loop step needs bit K of clearBit(b, i) (CallsBitLemmas.clearBitKeeps, proved 26 s, applied with @custom:use); the loop invariant is still unknown at 60 s (GAPS "clearBit loop step"). |
+| Reverts | oracleRevertCausesCollatActivationRevert | ✔ | alt/Reverts.spec (supplyCollateral assert) | supplyCollateral 12 s. |
+| Reverts | oracleRevertCausesWithdrawCollateralRevert | open | alt/Reverts.spec (withdrawCollateral asserts) | Rests on isHealthy's loop (as above). |
+| Reverts | oracleRevertCausesIsHealthyRevert | open | alt/Reverts.spec (isHealthy ensures) | As above. |
+| Reverts | oracleRevertPreventsTakeWhenSellerHasDebt | open (changed form) | alt/Reverts.spec (take assert at return) | Certora's callbacks are pure; here they reenter, so the claim is about the seller's bitmap at the final health check. Rests on isHealthy's loop. |
+| Reverts | oracleZeroCausesLiquidateWithRepaidRevert | open | alt/Reverts.spec (liquidate ensures) | Its obligation and loop invariants pass; liquidate keeps the two open bit invariants above. |
+| Reverts | oracleZeroCausesIsHealthyReturnFalse | open | alt/Reverts.spec (isHealthy ensures) | Loop invariant maxDebt == 0 unknown with clearBit opaque. Without Certora's bitmap != 0. |
+| Reverts | oracleZeroPreventsWithdrawCollateralWhenBorrowerHasDebt | open | alt/Reverts.spec | Its assert passes from isHealthy's contract, which is open. |
+| Reverts | oracleZeroPreventsTakeWhenSellerHasDebt | open (changed form) | alt/Reverts.spec | As above. |
+| Reverts | enterGateBlocksCreditIncrease | open (changed form) | alt/Reverts.spec (take assert before callbacks) | Gate refusal = IEnterGate interface ensures under the knob. Per frame: the buyer's and seller's credit (the only positions take writes) did not grow when take's writes are done, before its callbacks (Certora: after take, callbacks pure). Unknown at 60 s (needs _updatePosition's credit decrease). |
+| Reverts | enterGateBlocksDebtIncrease | open (changed form) | alt/Reverts.spec | As above, for debt; unknown at 60 s. |
+| Reverts | liquidatorGateBlocksLiquidation | open | alt/Reverts.spec (liquidate ensures) | Obligation passes; liquidate keeps the open bit invariants. |
+| Reverts | transferFromRevertPropagation | partial | alt/Reverts.spec | Reverting transferFrom = assumption at SafeTransferLib.safeTransferFrom's call. ✔ supplyCollateral (12 s), repay (5 s; the obligation is independent of repay's failing callback ensures); take and liquidate obligations pass but those functions keep open obligations. |
+| Reverts | transferFromRevertPropagationFlashLoan | ✔ | alt/Reverts.spec | flashLoan 6 s (its callback ensures fails independently, see below). |
+| Reverts | transferRevertPropagation | partial | alt/Reverts.spec | ✔ withdraw (12 s), claimSettlementFee (0.06 s), claimContinuousFee (1.7 s); withdrawCollateral, liquidate obligations pass, functions keep open obligations. |
+| Reverts | transferRevertPropagationFlashLoan | ✔ | alt/Reverts.spec | flashLoan 6 s. |
+| Reverts | callbackRevertOrBadReturnCausesRepayRevert | open | alt/Reverts.spec | Counterexample: keccak256 of a string literal (CALLBACK_SUCCESS) is not one term in the model (GAPS). A reverting callback reverts the caller by the language (no try). |
+| Reverts | callbackRevertOrBadReturnCausesLiquidateRevert | open | alt/Reverts.spec | As above. |
+| Reverts | callbackRevertOrBadReturnCausesFlashLoanRevert | open | alt/Reverts.spec | As above (counterexample). For any tokens length (Certora: nonempty). |
+| Reverts | callbackRevertOrBadReturnCausesTakeRevert | open | alt/Reverts.spec | As above. Unconditional: the ratifier is always called. |
+| ExternalCalls | withdrawCalls | ✔ changed form | alt/ExternalCalls.spec | Proved: no CALL before the final transfer (ecG, a ghost every non-view external call havocs, is unchanged), 10.5 s. Structural: SafeTransferLib.safeTransfer makes one CALL, to token, with no value; withdraw makes no view call. |
+| ExternalCalls | takeCalls | ✔ changed form | alt/ExternalCalls.spec | Proved: no CALL before the buyer callback, none after the seller callback (the final health check view-calls only), 60 s. Structural: in between, onBuy (iff buyerCallback != 0), two safeTransferFrom of the loan token, onSell (iff sellerCallback != 0); view calls: ratifier, enter gate, oracles of the seller's activated collaterals. |
+| ExternalCalls | repayCalls | ✔ changed form | alt/ExternalCalls.spec | Proved: no CALL before the callback statement; the transferFrom follows it directly. 4.9 s. |
+| ExternalCalls | supplyCollateralCalls | ✔ changed form | alt/ExternalCalls.spec | Proved: no CALL before the final transferFrom, 15 s. Structural: the oracle view call is under oldCollateral == 0 && assets > 0. |
+| ExternalCalls | withdrawCollateralCalls | ✔ changed form | alt/ExternalCalls.spec | Proved: no CALL before the final transfer, 66 s. Structural: view calls only in isHealthy's oracle loop. |
+| ExternalCalls | liquidateCalls | ✔ changed form | alt/ExternalCalls.spec | Proved: no CALL before the collateral transfer; callback and transferFrom follow it directly. 76 s. |
+| ExternalCalls | flashLoanCalls | not ported | | Counting CALLs per token needs per-frame counters (GAPS: ghosts havocked). Structural: one transfer per token, the callback once, one transferFrom per token. |
+| ExternalCalls | claimSettlementFeeCalls | ✔ changed form | alt/ExternalCalls.spec | Proved: no CALL before the final transfer, 0.4 s. |
+| ExternalCalls | claimContinuousFeeCalls | ✔ changed form | alt/ExternalCalls.spec | Proved: no CALL before the final transfer, 10 s. |
+| ExternalCalls | isHealthyCalls | changed form (structural) | | isHealthy is view: no CALL by the type system; its view calls are its loop's oracle calls. |
+| ExternalCalls | noExternalCall | ✔ changed form | alt/ExternalCalls.spec | Proved for every remaining non-view function: the 13 setters (0.25-0.8 s each), updatePosition (14 s), touchMarket (2.6 s, at its return). View functions make no CALL by the type system; no view call in them (structural). |
+| ExternalCalls | multicallCalls | not ported | | Delegatecall count needs per-frame counters (GAPS). Each delegatecall to self is modelled as a reentrant external call. |
+| ExternalCalls | noOtherCall | changed form (structural) | | No call with value, no callcode, the only delegatecall is address(this).delegatecall in multicall (src/Midnight.sol and its libraries). |
+| Reentrancy | reentrancySafe | ✔ changed form | alt/Reentrancy.spec | Every storage write statement of the entry points that CALL, and of touchMarket and _updatePosition (Certora excludes both), asserts no CALL ran before it in the frame (ecG). tExchange excluded as by Certora. Write statements listed by hand (each assignment to a state variable in those functions). claimSettlementFee 0.1 s, claimContinuousFee 2 s, withdraw 9 s, repay 0.6 s, supplyCollateral 15 s, withdrawCollateral 54 s, liquidate 66 s, take 64 s (flashLoan writes nothing). |
+| ReentrancyView | reentrancyViewSafe | ✔ changed form | alt/Reentrancy.spec | rvStore/rvStatic track a store and a view call after one at the listed view-call statements (ratifier, enter gate whenever set, oracles, liquidator gate); every write asserts !rvStatic; flags start after touchMarket (excluded as by Certora). After take's callbacks rvStatic is restored (only CALLs ran; their callees' frames are not Midnight's). Same runs as reentrancySafe. |
+| NoDivisionByZero | noDivisionByZero | partial | alt/NoDivisionByZero.spec | requires d != 0 on UtilsLib.mulDivDown/mulDivUp (opaque, Math.spec's exact contract), proved at every call site of withdraw (33 s), updatePosition (36 s), touchMarket (26 s), claimContinuousFee (32 s), updatePositionView (10 s), take (116 s); not run: isHealthy, withdrawCollateral, supplyCollateral (constant denominators and touchMarket's). |
+| NoDivisionByZero | noDivisionByZeroLiquidate | open | alt/NoDivisionByZero.spec | Two call sites unknown at 30 s (391 s total). As Certora: liquidated collateral activated with a nonzero price; created-market facts assumed at entry (GAPS "created market facts"); maxLif >= WAD proved, not assumed. |
+| NoMultiplicationOverflow | noMultiplicationOverflow | not run | alt/NoMultiplicationOverflow.spec | Written: Certora's model (mulDiv summaries that do not revert when d != 0, exact when the numerator fits; a flag at each call site whose numerator overflows; collateral * price sites revert); flag asserted false at the end of functions without CALLs and before the first CALL otherwise. As Certora, maturities fit in uint64 and created markets have lltv <= WAD, cursor < WAD (GAPS). |
+| NoMultiplicationOverflow | noMultiplicationOverflowIsHealthy | not run | alt/NoMultiplicationOverflow.spec | requires lltv <= WAD for the market (Certora: id == toId(market)). |
+| NoMultiplicationOverflow | noMultiplicationOverflowUpdatePositionView | not run | alt/NoMultiplicationOverflow.spec | |
+
 ## math
 
 Specs: specs/Math.spec (UtilsLib.mulDivDown/mulDivUp, TickLib.wExp, EcrecoverAuthorizer), harnesses
