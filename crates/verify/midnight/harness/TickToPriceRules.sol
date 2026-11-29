@@ -8,8 +8,9 @@ import {TickLib, MAX_TICK, LN_ONE_PLUS_DELTA, PRICE_ROUNDING_STEP} from "../src/
 ///
 /// TickLib.wExp has an exact contract (specs/Math.spec): on |x| <= 1e20 it returns wOf(x)
 /// below. qOf, rOf, sOf, tOf and expROf are Certora's qOnPositiveRange and expR, in unbounded
-/// spec arithmetic with Solidity's rounding towards zero.
-contract TickToPriceRules {
+/// spec arithmetic with Solidity's rounding towards zero. A library, so that specs elsewhere
+/// (TickLib.priceToTick's loop) can name its functions.
+library TickToPriceRules {
     int256 internal constant M = 16817989975223754156;
 
     function qOf(int256 x) internal pure returns (int256) {
@@ -393,9 +394,10 @@ contract TickToPriceRules {
 
     // ------------------------------------------------------------ PriceToTick.spec support
 
-    /// tickToPrice(t) for 0 <= t <= 6744, in terms of wOf (tickToPriceOf proves it).
+    /// tickToPrice(t) for 0 <= t <= 6744, in terms of wOf (tickToPriceOf proves it). The names
+    /// are qualified: specs in TickLib inline this body in TickLib's scope (GAPS.md, math).
     function priceAt(int256 t) internal pure returns (uint256) {
-        return priceOfW(wOf(4987541511039073 * (3372 - t)));
+        return TickToPriceRules.priceOfW(TickToPriceRules.wOf(4987541511039073 * (3372 - t)));
     }
 
     /// wOf is non-decreasing and tickToPrice's rounding of it non-increasing, wherever two wOf

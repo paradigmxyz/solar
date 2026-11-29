@@ -3314,6 +3314,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if let Some(v) = self.fn_ref(None, n, e.span)? {
                     return Ok(v);
                 }
+                // a spec of a library function inlined into a contract (a loop invariant of
+                // the library's loop) may name the host contract's state
+                if self.spec
+                    && let Some(v) = self.env.get(&format!("@host.{n}"))
+                {
+                    return Ok(v.clone());
+                }
                 Err((e.span, format!("unknown identifier `{n}`")))
             }
             ExprKind::Tuple(xs) => match &xs[..] {
