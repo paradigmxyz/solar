@@ -240,9 +240,6 @@
 # take: the seller's pending fee decrease keeps it below its decreased credit (the buyer's lemma is
 # applied after its writes, in the positions section above).
 == statement Midnight.take /uint128 sellerPendingFeeDecrease = sellerPos\.credit > 0/
-# (guarded form: the call names the product fee * ttm, so the unguarded lemma's numerator precondition
-# on the product itself does not close; acct, see GAPS.md)
-@custom:use AcctLemmas.mulDivDownArgLeDenomBGuarded(buyerCreditIncrease, marketState[id].continuousFee * timeToMaturity, WAD)
 @custom:use MulDivLemmas.axiomMathMulDivUpResidualBoundGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
 
 # withdraw: after the credit write, against the values before it.
