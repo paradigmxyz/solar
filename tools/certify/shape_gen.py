@@ -726,22 +726,80 @@ def main():
         # theorem holds for every argument list (its binders), and final.py applies it to the claim's.
         nv_bind = f" ({' '.join(ctor['args'])} : Nat)" if ctor is not None else ""
         nv_app = f" {' '.join(ctor['args'])}" if ctor is not None else ""
-        nonvac_main = f"""
-/-- **Non-vacuity**: `{wit}` on zero words with no value, from the constructor's slots written with 0,
-meets its precondition and its succeeds-if conditions, so the spec requires it to succeed: the same call
-reverting is rejected by the exported postcondition and by the exported allowed statuses. -/
+        # The witness call is on zero words. Zero words can fail the succeeds-if conditions (a bool
+        # argument that must be true), so without constructor arguments the proof falls back to the
+        # same call on words 1, which every bool, uint, int and address parameter decodes; a
+        # witness the kernel does not accept fails the theorem, and with it the run.
+        words_alt, words_thm = "", ""
+        wsel, wn = fnd[wit]
+        efn = next(
+            (e["fn"] for e in shape.get("entries", []) if e.get("sel") == wsel), None
+        )
+        if ctor is None and efn is not None:
+            W = "[" + ", ".join(["1"] * wn) + "]"
+            scope = f"⟨{efn}, by simp [{g['fns']}], {W}, rfl, by decide, rfl⟩"
+            vcall = (
+                f"⟨_, 0, {S}.covers_zeros _, (SolidCore.Refinement.Generic.fullScopeValue_zero _ _ _).2 {scope}⟩"
+                if value
+                else f"⟨_, {S}.covers_zeros _, {scope}⟩"
+            )
+            words_alt = f"""
+  | exact {S}.nonvacuous_of_succeeds
+      (call := ⟨SolidCore.Refinement.Abi.calldata {wsel} {W}, 0, {S}.zeros ({storage})⟩)
+      (fs := ({B}).spec.specs[{idx[wit]}]'(by decide)) (args := {W})
+      (pre := ⟨fun _ => 0, SolidCore.Spec.Ghost.zero, 0⟩)
+      {vcall}
+      (List.getElem_mem _)
+      (by
+        refine ⟨decodes_words {W} (by decide) (by decide) (by rfl)
+          (by first | rfl | decide | simp [{B}, SolidCore.Spec.decodeWords, SolidCore.Spec.Ty.ofWord]) 0 _,
+          ({S}.slotValue_zeros _).symm, by simp [{S}.ctxOfCall], ?_, ?_⟩ <;>
+        spec_sat [{B}])
+      (by simp [{B}]) (by spec_sat [{B}])"""
+            words_thm = f"""
+/-- The precondition's decoding of the stage's call data on any words below §2 ^ 256§. -/
+theorem decodes_words {{fs : SolidCore.Spec.FnSpec}} {{sel : Nat}} (ws : List Nat)
+    (hws : ∀ a ∈ ws, a < 2 ^ 256) (hsel : sel < 2 ^ 32) (hfs : fs.selector = sel)
+    {{args : List Int}} (hd : SolidCore.Spec.decodeWords fs.params ws = some args)
+    (v : Nat) (σ : List (Nat × Nat)) :
+    SolidCore.Spec.Decodes fs {{ calldata := SolidCore.Refinement.Abi.calldata sel ws, callvalue := v, storage := σ }} args := by
+  refine ⟨?_, by rw [{S}.selectorOf_calldata hsel, hfs], ?_⟩
+  · show 4 ≤ (SolidCore.Refinement.Abi.calldata sel ws).size
+    have := congrArg List.length (SolidCore.Refinement.Dirty.bytes_calldata sel ws)
+    simp only [List.length_map, Array.length_toList, List.length_append, EthLib.Base.natToBytes_length] at this
+    rw [ByteArray.size, this]
+    omega
+  · show SolidCore.Spec.decodeWords fs.params (SolidCore.Spec.words
+      (((SolidCore.Refinement.Abi.calldata sel ws).data.toList.map (·.toNat)).drop 4)) = some args
+    rw [SolidCore.Spec.words_calldata _ hws]
+    exact hd
+
+/-- info: 'Certified.{a.name}.Shape.decodes_words' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms decodes_words
+""".replace("§", "\u0060")
+        nonvac_main = (
+            words_thm
+            + f"""
+/-- **Non-vacuity**: `{wit}` with no value, from the constructor's slots written with 0, on zero
+words (or, failing that, on words 1), meets its precondition and its succeeds-if conditions, so the
+spec requires it to succeed: the same call reverting is rejected by the exported postcondition and
+by the exported allowed statuses. -/
 theorem nonvacuous{nv_bind} :
     (∃ (call : SolarTV.Call) (obs : SolarTV.Observable), ({valid}) call ∧ ¬ {post_t} call obs) ∧
       (∃ (call : SolarTV.Call) (obs : SolarTV.Observable), ({valid}) call ∧ obs.success = false ∧
         ¬ {allowed_t} call obs) := by
-  refine {S}.nonvacuous_of_succeeds ({S}.valid{"" if value else "0"}_of_find ({S}.covers_zeros _) (by decide))
-    (List.getElem_mem _) (pre_sat_{wit}{nv_app}) (by simp [{B}]) ?_
-  spec_sat [{B}]
+  first
+  | (refine {S}.nonvacuous_of_succeeds ({S}.valid{"" if value else "0"}_of_find ({S}.covers_zeros _) (by decide))
+      (List.getElem_mem _) (pre_sat_{wit}{nv_app}) (by simp [{B}]) ?_
+     spec_sat [{B}]
+     done){words_alt}
 
 /-- info: 'Certified.{a.name}.Shape.nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms nonvacuous
 """
+        )
         if shape.get("nonvacuous") != f"Certified.{a.name}.Shape.nonvacuous":
             fail(f"shape.json: nonvacuous must be Certified.{a.name}.Shape.nonvacuous")
         g.setdefault("imports", [])
