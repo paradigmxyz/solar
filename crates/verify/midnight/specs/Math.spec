@@ -64,6 +64,23 @@
 == statement TickLib.wExp /return uint256\(expR\) << uint256\(q\);/
 @custom:assert expR == MATH_EXPR(x) && 500000000000000000 <= expR && expR <= 2000000000000000000
 
+# priceToTick's binary search, proved for any number of iterations where a harness inlines it
+# (harness/PriceToTickRules.sol): these specs name harness/TickToPriceRules.sol, so a run of
+# TickLib.sol alone reports priceToTick as naming an unknown contract (nothing in src calls it).
+# TickToPriceRules.priceAt(t) is tickToPrice(t) in terms of wExp's contract.
+== statement TickLib.priceToTick /while \(low != high\)/
+@custom:invariant low <= high && high <= 6744
+@custom:invariant high == 6744 || TickToPriceRules.priceAt(high) >= price
+@custom:invariant low == 0 || TickToPriceRules.priceAt(low - 1) < price
+
+== statement TickLib.priceToTick /if \(tickToPrice\(mid\) < price\)/
+@custom:use TickToPriceRules.argOfValue(mid)
+@custom:use TickToPriceRules.wLink(TickToPriceRules.argOf(mid))
+@custom:use TickToPriceRules.wBound(TickToPriceRules.argOf(mid))
+
+== statement TickLib.priceToTick /return \(low \+ spacing - 1\) \/ spacing \* spacing;/
+@custom:use TickToPriceRules.ceilMul(low, spacing)
+
 # ---------------------------------------------------------------- math: EcrecoverAuthorizer
 # Certora's EcrecoverAuthorizer.spec. The external call to Midnight may reenter, so
 # the effect on nonces is asserted where this frame's effects are complete: just
