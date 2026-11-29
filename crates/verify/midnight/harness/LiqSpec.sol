@@ -83,9 +83,44 @@ library LiqSpec {
         return;
     }
 
+    /// clearBitKeeps where its requires hold (for a use after a write that only some paths make).
+    /// @custom:ensures (bit < 128 && cleared == UtilsLib.clearBit(bitmap, bit) && k < 128) ==> (bitOf(cleared, k) == (bitOf(bitmap, k) && k != bit))
+    function clearBitKeepsIf(uint128 bitmap, uint128 cleared, uint256 bit, uint256 k) internal pure {
+        if (bit < 128 && cleared == UtilsLib.clearBit(bitmap, bit)) {
+            /// @custom:use clearBitKeeps(bitmap, cleared, bit, k)
+            return;
+        }
+    }
+
+    /// setBit(b, i) keeps every bit k of b and sets bit i.
+    /// @custom:requires bit < 128 && set == UtilsLib.setBit(bitmap, bit)
+    /// @custom:ensures k < 128 ==> (bitOf(set, k) == (bitOf(bitmap, k) || k == bit))
+    function setBitKeeps(uint128 bitmap, uint128 set, uint256 bit, uint256 k) internal pure {
+        /// @custom:reveal bitOf(set, k)
+        /// @custom:reveal bitOf(bitmap, k)
+        return;
+    }
+
     /// The zero bitmap has no bit set.
     /// @custom:ensures !bitOf(0, k)
     function bitOfZero(uint256 k) internal pure {
+        /// @custom:reveal bitOf(0, k)
+        return;
+    }
+
+    /// setBitKeeps where its requires hold.
+    /// @custom:ensures (bit < 128 && set == UtilsLib.setBit(bitmap, bit) && k < 128) ==> (bitOf(set, k) == (bitOf(bitmap, k) || k == bit))
+    function setBitKeepsIf(uint128 bitmap, uint128 set, uint256 bit, uint256 k) internal pure {
+        if (bit < 128 && set == UtilsLib.setBit(bitmap, bit)) {
+            /// @custom:use setBitKeeps(bitmap, set, bit, k)
+            return;
+        }
+    }
+
+    /// bitOfZero as a broadcast lemma (for the constructor's check of an invariant over bitOf).
+    /// @custom:broadcast
+    /// @custom:ensures !bitOf(0, k)
+    function bitOfZeroAll(uint256 k) internal pure {
         /// @custom:reveal bitOf(0, k)
         return;
     }
