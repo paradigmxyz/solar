@@ -1066,3 +1066,8 @@ fn frame_ghost() {
 fn opaque_recursion() {
     check("tests/cases/opaque_recursion.sol")
 }
+
+#[test]
+fn view_from_lib() {
+    check("tests/cases/view_from_lib.sol")
+}
