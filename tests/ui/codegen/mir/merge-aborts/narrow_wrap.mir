@@ -1,0 +1,22 @@
+//@ compile-flags: -Zmir-pipeline=merge-aborts
+//@ filecheck:
+@module NarrowWrap
+
+// Two `i64` addends can sum past `2^64`, so the sums may wrap twice and both tests stay.
+// CHECK-LABEL: fn @narrow_sum
+// CHECK: v3 = lt v2, v0
+// CHECK: v4 = or v1, v3
+fn @narrow_sum(arg0: i64, arg1: i64, arg2: i64) -> i64 {
+  bb0:
+    v1 = add arg0, arg1
+    v2 = lt v1, arg0
+    jumpi v2, bb3, bb1
+  bb1:
+    v5 = add v1, arg2
+    v6 = lt v5, v1
+    jumpi v6, bb3, bb2
+  bb2:
+    ret v5
+  bb3:
+    revert 0, 0
+}

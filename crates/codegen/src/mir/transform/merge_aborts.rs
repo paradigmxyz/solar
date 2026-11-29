@@ -27,7 +27,7 @@
 //!
 //! Two tests that an addition wrapped, `s1 < s0` for `s1 = s0 + a1` and then
 //! `s2 < s1` for `s2 = s1 + a2`, combine into `s2 < s0` instead when `a1 + a2`
-//! cannot reach `2^256`, as for loop counters the target's trip-count limit
+//! cannot reach `2^N` at the sums' width `N`, as for loop counters the target's trip-count limit
 //! bounds: the sum then wraps at most once, and exactly when it falls below
 //! `s0`. The overflow checks of an unrolled accumulation of counters become a
 //! single comparison.
@@ -76,7 +76,10 @@ use crate::{
     mir::{
         BlockId, Callee, EffectKind, Function, FunctionId, Immediate, InstKind, MirType, Module,
         Terminator, Value, ValueId,
-        analysis::{CfgInfo, aborts, integers::unsigned_bounds_with},
+        analysis::{
+            CfgInfo, aborts,
+            integers::{integer_max, unsigned_bounds_with},
+        },
         pass::{MirPass, run_function_pass},
         utils::{append_value_inst, rebuild_predecessors, replace_terminator},
     },
@@ -529,8 +532,8 @@ fn addend(func: &Function, sum: ValueId, base: ValueId) -> Option<ValueId> {
 }
 
 /// The wrap test that stands for both a wrap test of `s1 = s0 + a1` and the following one of
-/// `s2 = s1 + a2`, when `a1 + a2` cannot reach `2^256`: then the sum wraps at most once, exactly
-/// when `s2 < s0`, as either test reports.
+/// `s2 = s1 + a2`, when `a1 + a2` cannot reach `2^N` at the sums' width `N`: then the sum wraps at
+/// most once, exactly when `s2 < s0`, as either test reports.
 fn fused_wrap(
     func: &Function,
     first: ValueId,
@@ -549,7 +552,8 @@ fn fused_wrap(
         return None;
     }
     let bound = wrap.bound.checked_add(upper_bound(func, addend(func, next, sum)?))?;
-    Some(Wrap { sum: next, base: wrap.base, bound })
+    // The sums wrap at their own width, which may be narrower than a word.
+    (bound <= integer_max(func, next)).then_some(Wrap { sum: next, base: wrap.base, bound })
 }
 
 /// The largest value a word can take, from the shared integer facts, with loop counters that
