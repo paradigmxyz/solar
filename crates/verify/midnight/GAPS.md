@@ -206,3 +206,8 @@ Open:
   TickLib.tickToPrice (with its contract, reaching the recursive wExp) is not linked to its spec
   application, and ghost code (a lemma) may not call the recursive wExp; a function-level
   termination measure would unblock both.
+- Closed by 3cd0b21c: tickToPrice's calls link to its spec application (its custom-error require
+  made it look like a pointer call), and wExp's function-level decreases lets ghost code call it
+  and prove succeeds-if through the recursion. PriceToTick's 4 rules now prove. Remaining quirk: a
+  @custom:use of a no-argument lemma that calls tickToPrice (tickToPriceAtMax) after an inlined
+  priceToTick was refused as cyclic; the rules call tickToPrice(6744) instead.
