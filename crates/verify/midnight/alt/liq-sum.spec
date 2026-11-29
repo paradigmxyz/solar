@@ -18,6 +18,7 @@
 @custom:reveal LiqSpec.sumDown(market.collateralParams, _position.collateral, _collateralBitmap)
 
 == statement Midnight.isHealthy /CollateralParams memory collateralParam = market\.collateralParams\[i\];/
+@custom:reveal LiqSpec.msbOf(_collateralBitmap)
 @custom:assert i == LiqSpec.msbOf(_collateralBitmap)
 
 == statement Midnight.isHealthy /maxDebt \+= _position\.collateral\[i\]/
