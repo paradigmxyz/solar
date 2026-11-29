@@ -134,7 +134,11 @@ fn binders(q: &[Sexp]) -> Option<Vec<(String, String)>> {
 }
 
 /// For each binder, the index terms its direct select positions take in `idx`.
-fn candidates(body: &Sexp, names: &[(String, String)], idx: &Indices) -> Vec<Vec<String>> {
+pub(crate) fn candidates(
+    body: &Sexp,
+    names: &[(String, String)],
+    idx: &Indices,
+) -> Vec<Vec<String>> {
     fn walk(s: &Sexp, names: &[(String, String)], idx: &Indices, found: &mut [Vec<String>]) {
         let Sexp::List(items) = s else { return };
         if let Some("select" | "store") = items.first().and_then(|h| h.as_atom())
@@ -296,6 +300,86 @@ pub(crate) fn path_facts<V>(
     }
     out.sort();
     out
+}
+
+/// The paths (child indices) to the universal statements of `s` in positive positions reached
+/// through and, or and the right of =>: the quantifiers a model check can instantiate.
+pub(crate) fn outer_foralls(s: &Sexp) -> Vec<Vec<usize>> {
+    fn go(s: &Sexp, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        let Sexp::List(items) = s else { return };
+        if !has_quant(s) {
+            return;
+        }
+        match items.first().and_then(|h| h.as_atom()) {
+            Some("forall") if items.len() == 3 => out.push(path.clone()),
+            Some("and" | "or") => {
+                for (k, x) in items.iter().enumerate().skip(1) {
+                    path.push(k);
+                    go(x, path, out);
+                    path.pop();
+                }
+            }
+            Some("=>") if items.len() == 3 => {
+                path.push(2);
+                go(&items[2], path, out);
+                path.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut out = vec![];
+    go(s, &mut vec![], &mut out);
+    out
+}
+
+/// The subterm of `s` at `path`.
+pub(crate) fn node_at<'s>(s: &'s Sexp, path: &[usize]) -> Option<&'s Sexp> {
+    path.iter().try_fold(s, |n, &k| n.as_list()?.get(k))
+}
+
+/// `s` with the subterm at `path` replaced by `new`.
+pub(crate) fn replace_at(s: &Sexp, path: &[usize], new: Sexp) -> Sexp {
+    match (path.split_first(), s) {
+        (None, _) => new,
+        (Some((&k, rest)), Sexp::List(items)) if k < items.len() => {
+            let mut v = items.clone();
+            v[k] = replace_at(&items[k], rest, new);
+            Sexp::List(v)
+        }
+        _ => s.clone(),
+    }
+}
+
+/// `s` with every positive universal statement but the one at `keep` replaced by true: the
+/// part of a fact one quantifier is responsible for.
+pub(crate) fn only_forall(s: &Sexp, paths: &[Vec<usize>], keep: usize) -> Sexp {
+    let mut out = s.clone();
+    for (k, p) in paths.iter().enumerate() {
+        if k != keep {
+            out = replace_at(&out, p, atom("true"));
+        }
+    }
+    out
+}
+
+/// The binders of universal statement `q` (as (name, sort)) and its body without attributes.
+pub(crate) fn forall_parts(q: &Sexp) -> Option<(Vec<(String, String)>, &Sexp)> {
+    let items = q.as_list()?;
+    if items.first()?.as_atom()? != "forall" || items.len() != 3 {
+        return None;
+    }
+    let names = binders(items)?;
+    let mut body = &items[2];
+    if body.head() == Some("!") {
+        body = body.as_list()?.get(1)?;
+    }
+    Some((names, body))
+}
+
+/// `body` with binder `names` replaced by the terms `to`.
+pub(crate) fn instantiate(body: &Sexp, names: &[(String, String)], to: &[Sexp]) -> Sexp {
+    let m: FxHashMap<&str, &Sexp> = names.iter().map(|(n, _)| n.as_str()).zip(to).collect();
+    subst(body, &m)
 }
 
 #[cfg(test)]

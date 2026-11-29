@@ -252,3 +252,99 @@ EC_NONE
 EC_NONE
 == function Midnight.updatePosition
 EC_NONE
+
+# ---------------------------------------------------------------- noOtherCall
+# With the verifier's built-in frame counters (__valuecalls: CALLs that may carry
+# value, by 1 where the value is not 0; __callcodes; __delegatecalls), which count
+# every such call the frame executes, assembly included, not only the statements
+# listed above: no entry point sends value or runs CALLCODE, and only multicall
+# delegatecalls, to Midnight itself.
+@define EC_NO_OTHER (forall address ecA :: __valuecalls[ecA] == old(__valuecalls[ecA]) && __callcodes[ecA] == old(__callcodes[ecA]))
+@define EC_NO_DELEGATE (forall address ecA :: __delegatecalls[ecA] == old(__delegatecalls[ecA]))
+== function Midnight.withdraw
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.take
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.repay
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.supplyCollateral
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.withdrawCollateral
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.liquidate
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.flashLoan
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.claimSettlementFee
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.claimContinuousFee
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.isHealthy
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.touchMarket
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setConfigurator
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setFeeSetter
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setFeeClaimer
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setTickSpacingSetter
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.enableLltv
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.enableLiquidationCursor
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setMarketTickSpacing
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setMarketSettlementFee
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setDefaultSettlementFee
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setMarketContinuousFee
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setDefaultContinuousFee
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setConsumed
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.setIsAuthorized
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.updatePosition
+@custom:ensures EC_NO_OTHER
+@custom:ensures EC_NO_DELEGATE
+== function Midnight.multicall
+@custom:ensures EC_NO_OTHER
+@custom:ensures forall address ecA :: ecA != address(this) ==> __delegatecalls[ecA] == old(__delegatecalls[ecA])
+@custom:ensures __delegatecalls[address(this)] == old(__delegatecalls[address(this)]) + calls.length
+== statement Midnight.multicall /for \(uint256 i = 0; i < calls.length; i\+\+\) \{/
+@custom:invariant EC_NO_OTHER
+@custom:invariant forall address ecA :: ecA != address(this) ==> __delegatecalls[ecA] == old(__delegatecalls[ecA])
+@custom:invariant __delegatecalls[address(this)] == old(__delegatecalls[address(this)]) + i
+# withdrawCalls again, with the built-in CALL counter in place of the statement specs.
+== function Midnight.withdraw
+@custom:ensures __calls[market.loanToken] == old(__calls[market.loanToken]) + 1
+@custom:ensures forall address ecA :: ecA != market.loanToken ==> __calls[ecA] == old(__calls[ecA])
