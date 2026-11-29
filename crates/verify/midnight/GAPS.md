@@ -206,6 +206,55 @@ settle, each costing the timeout plus up to two split timeouts.
   ExternalCalls). On the tree of 2e9a686f it verifies with the round-3 binary (45 s) and with
   9f6b343c (51 s), as does Midnight.liquidate there (47-48 s): no spec bug.
 
+### liquidate and supplyCollateral in the merged tree (branch verify-midnight-liqfix)
+
+Diagnosis, on SMT dumps of the merged tree (`--dry-run --dump-smt`, each query cut out with its
+persistent context and run with z3 seeds 0-3): the five open liquidate obligations and
+supplyCollateral's flipping assert did not lack facts. Every one is unsat; what stalled z3 was
+context the goal never needed, which the area trees have less of.
+
+- **Narrowing casts as `mod`.** `toUint128(x)` is `require(x <= max)` then `uint128(x)`, which
+  was `(mod x 2^128)` whenever the interval analysis (path-insensitive) could not bound x.
+  supplyCollateral's `collateral == aColl + assets` (the cast of `oldCollateral + assets`):
+  seeds 0-3 gave 41.7 s, >60 s, >60 s, 11.2 s. liquidate's `withdrawable == acctW + repaidUnits`
+  (the cast of repaidUnits): 14 s / 13 s / >60 s / >60 s; the same query with that one `mod`
+  replaced by its argument: 0.5 s. Fixed in the verifier (c39c8fa4): such a cast is named, with
+  `lo <= x <= hi ==> cast == x`. After it: supplyCollateral's assert 0.5-0.8 s on every seed,
+  withdrawable 0.5 s, the liqFrameId total-units frame 0.3-0.7 s (was unknown).
+- **`int2bv` of an integer term in the loop.** clearBit's `~(1 << i)` is encoded `-x - 1`, and
+  the bitvector view had no case for unary minus, so the mask became `int2bv` of an integer
+  term; every later query in the loop body (the invariant's preservation, its steps) then ran
+  60 s unknown, and the same queries without those lines were unsat at once. Fixed: unary minus
+  lowers to `bvneg` (interval.rs).
+- **Bitvector facts poison integer goals after the loop.** The loop leaves twins (`x =
+  bv2nat(x#bv)`, for collateralIndex too) and the cleared-bit definitions in the context; z3
+  bridges each to integers in every later query. liquidate's rounding asserts (LiquidationProfitability)
+  took 7 s to over 60 s by seed with them and 1.7-2.2 s without. Fixed in the race: z3(int,nobv)
+  gets the integer query without asserted facts that mention bitvectors (never a path guard),
+  a weakening whose unsat proves and whose sat is ignored. Also: a raced obligation cost a fixed
+  ~20 s (3 s grounded try, the incremental z3's 7.5 s, a second 10 s grounded try, only then the
+  race's answer); the main z3 now stops as soon as a racer has proved the obligation (its check
+  is interrupted with SIGINT; the second grounded try watches the race), so such obligations cost
+  what the fastest solver takes (8-13 s on the loaded box instead of 20 s).
+- **Spec stepping stones** (8bc924eb), for the queries that stayed slow: the loss factor and total
+  units are final before the seizing branch, so `lossFactor >= aLf` and the iff are asserted
+  there (0.4-2 s on every seed; at the end they were 6 s to unknown and unknown on every seed),
+  and the NoDebt loop invariant gets one fact per step of the single-bit iteration (`i ==
+  collateralIndex`, `clearBit(_collateralBitmap, i) == 0`, the bad debt value): its preservation
+  then takes 0.2 s (15-30 s standalone and 46-70 s in runs without them).
+
+Not a missing lemma or an interference between areas' specs: each area tree proves these
+obligations because its context is smaller (acct tree: 20-30 s each through the race; liq tree:
+the loop invariant 40 s), i.e. they were marginal there too.
+
+liquidate alone (`--only Midnight.liquidate --timeout 60000`, 5-CPU hosted box, two runs at once):
+bbd9b14b's tree and binary: unknown (5 open, 20 min); casts and bvneg only: verified, 1077 s;
+with the steps: 977 s; with z3(int,nobv) and the race watching as well: 617 s without the steps,
+546 s with them. Wrong variants (each in its own tree, mx copies of the specs): `i ==
+collateralIndex + 1`, the bad debt without its floor, `clearBit(...) == 1`, `lossFactor > aLf`
+before the branch, `withdrawable == acctW + repaidUnits + 1`, and supplyCollateral's `collateral
+== aColl + assets + 1`: see PORT.
+
 ## calls
 
 - **CLOSED (frame ghosts, 8dd35436): ExternalCalls counts per frame.** **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**

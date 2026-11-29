@@ -2,6 +2,33 @@
 
 ## Summary: merged tree, src/Midnight.sol with every area's specs
 
+Branch verify-midnight-liqfix (verifier c39c8fa4: narrowing casts named with their in-range
+equation, bvneg in bitvector views, the race's z3(int,nobv) and the main z3 stopping once a racer
+has proved; specs 8bc924eb: liquidate stepping stones; see GAPS, "liquidate and supplyCollateral
+in the merged tree"), `run.sh src/Midnight.sol -- --jobs 2 --timeout 60000` (583 tags on
+Midnight.sol), shared 32-CPU box at load 10-18, z3 only: **45 of 45 functions verified**, 8.7 min
+wall (524 s), 17 min summed function time; a second run: 45 of 45, 7.7 min wall (462 s).
+
+| Function | Status | Wall (run 1) | Notes |
+|---|---|---|---|
+| withdrawCollateral | ✔ | 3.9 min | |
+| liquidate | ✔ | 3.4 min | was unknown after 20 min with 5 open (the bitmap loop invariant, withdrawable == acctW + repaidUnits, lossFactor >= aLf, the loss-factor iff total-units drop, the liqFrameId total-units frame) |
+| supplyCollateral | ✔ | 2.2 min | collateral == aColl + assets now 0.5-0.8 s on every z3 seed (was 11 s to over 60 s by seed) |
+| take | ✔ | 2.1 min | |
+| flashLoan, withdraw, isHealthy, repay, updatePosition | ✔ | 17-28 s each | |
+| claimContinuousFee, touchMarket, setters, claimSettlementFee, multicall | ✔ | 8-15 s each | |
+| getters, updatePositionView, the rest | ✔ | under 13 s each | |
+
+Alt trees on the same binary and specs: alt/acct MidnightAcct.liquidate ✔ 164 s (was 244 s),
+alt/liq MidnightLiq.liquidate ✔ 96 s (was 133 s), alt/liq-nodebt-liq MidnightNoDebt.liquidate ✔
+70 s. Wrong variants, each alone in a copy of the tree (one fails, nothing else does): the loop
+steps `i == collateralIndex + 1`, the bad debt without its floor, `clearBit(...) == 1`;
+`lossFactor > aLf` before the seizing branch; `withdrawable == acctW + repaidUnits + 1`; and
+supplyCollateral's `collateral == aColl + assets + 1`: each the only failed obligation of its
+function (unknown, never proved).
+
+### Before: round 4
+
 Binary 9f6b343c (verify-midnight-gaps, round 4: early race for nonlinear goals, 3 s grounded
 first try with the rest beside the race, frame strengthening in refutation), `run.sh
 src/Midnight.sol -- --jobs 2 --timeout 60000` on the tree of bbd9b14b (578 tags on Midnight.sol),
