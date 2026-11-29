@@ -1063,6 +1063,11 @@ fn ground() {
 }
 
 #[test]
+fn member_vs_library() {
+    check("tests/cases/member_vs_library.sol")
+}
+
+#[test]
 fn spec_import() {
     check("tests/cases/spec_import.sol")
 }

@@ -8,7 +8,7 @@
 //! constants that stand for the goal's own quantified variables. Facts are only weakened
 //! (instances of a true universal statement are true, and a fact that cannot be grounded is
 //! dropped), so an unsat grounded query proves the obligation; anything else falls back to the
-//! query with the quantifiers.
+//! query with the quantifiers. Lemma axioms, which carry their own triggers, stay as they are.
 use crate::sexp::Sexp;
 use solar_parse::interface::data_structures::map::{FxHashMap, FxHashSet};
 
@@ -183,8 +183,12 @@ pub(crate) fn weaken(s: &Sexp, pos: bool, idx: &Indices) -> Sexp {
         ]),
         Some("forall") if pos && items.len() == 3 => {
             let Some(names) = binders(items) else { return give_up() };
-            // spec quantifiers carry no patterns; a pattern means an axiom with its own triggers
-            if items[2].head() == Some("!") || names.iter().any(|(_, s)| s != "Int") {
+            // spec quantifiers carry no patterns; a pattern means a lemma's axiom with its own
+            // triggers, which E-matching instantiates cheaply: kept as it is
+            if items[2].head() == Some("!") {
+                return s.clone();
+            }
+            if names.iter().any(|(_, s)| s != "Int") {
                 return give_up();
             }
             let body = &items[2];
@@ -312,6 +316,9 @@ mod tests {
         // a quantifier under a negation in a fact is dropped, not grounded
         let neg = parse1("(not (forall ((|x!1| Int)) (= (select |m@1| |x!1|) 0)))").unwrap();
         assert_eq!(weaken(&neg, true, &idx).to_string(), "(not false)");
+        // a lemma's axiom keeps its quantifier and triggers
+        let ax = "(forall ((|x!1| Int)) (! (<= 0 (f |x!1|)) :pattern ((f |x!1|))))";
+        assert_eq!(weaken(&parse1(ax).unwrap(), true, &idx).to_string(), ax);
     }
 
     #[test]
