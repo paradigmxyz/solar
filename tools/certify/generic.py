@@ -4313,13 +4313,21 @@ def lifecycle_loop_resources(
 
 
 def admit_lake_jobs():
-    """Refuse the run unless CERTIFY_LAKE_JOBS Lean processes of LEAN_MEMORY MB at once fit the
-    memory limit of the driver's cgroup (tools/certify/admit.sh, which scripts/certify runs too):
-    above one job, an unreadable or unlimited memory.max refuses."""
+    """Refuse the run unless CERTIFY_LAKE_JOBS Lean processes of LEAN_MEMORY MB at once, and
+    CERTIFY_REPLAY_SHARDS replay processes of CERTIFY_REPLAY_MEMORY MB at once, fit the memory limit
+    of the driver's cgroup (tools/certify/admit.sh, which scripts/certify runs too): above one
+    process, an unreadable or unlimited memory.max refuses."""
     jobs = os.environ.get("CERTIFY_LAKE_JOBS", "1")
     rc, _, err = run(["bash", str(HERE / "admit.sh"), jobs, LEAN_MEMORY])
     if rc != 0:
         sys.exit(err.strip() or "certify: error: CERTIFY_LAKE_JOBS is not admitted")
+    # The kernel replay's shards, each capped at CERTIFY_REPLAY_MEMORY MB (LEAN_MEMORY by default),
+    # are admitted the same way before any work, as scripts/certify admits them again.
+    shards = os.environ.get("CERTIFY_REPLAY_SHARDS", "1")
+    mb = os.environ.get("CERTIFY_REPLAY_MEMORY", LEAN_MEMORY)
+    rc, _, err = run(["bash", str(HERE / "admit.sh"), shards, mb])
+    if rc != 0:
+        sys.exit(err.strip() or "certify: error: the kernel replay's shards are not admitted")
 
 
 def lake_jobs_env(lean_dir, env):
@@ -7293,7 +7301,10 @@ def main():
                     "SOLC",
                     "CERTIFY_SOLAR_SHA256",
                     "LEAN_MEMORY",
+                    "CERTIFY_REPLAY_SHARDS",
+                    "CERTIFY_REPLAY_MEMORY",
                 )
+                if k in env
             },
         }
         logf = rec_dir / "certify.log"
@@ -7321,6 +7332,7 @@ def main():
                     "first": hit[:3],
                     "exit": rc,
                     "lean_memory": LEAN_MEMORY,
+                    "replay_memory": env.get("CERTIFY_REPLAY_MEMORY", LEAN_MEMORY),
                 }
                 finish(
                     "REJECTED",
