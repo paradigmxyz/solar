@@ -27,7 +27,25 @@ Closed (each with a test under crates/verify/tests/cases):
 - spec `<<` by a symbolic amount is exact (shl_spec.sol).
 - create2 of abi.encodePacked(SSTORE2_PREFIX, data) is no external call (create_quiet.sol).
 
-Open: see the end of this section.
+Also closed since: struct dynamic-array lengths (struct_len.sol), pure-call linking
+(pure_link.sol), keccak256 of constant strings (hash_const.sol), apply_specs features
+(tests/apply_specs), frame ghosts (frame_ghost.sol), library specs naming host state
+(host_state_spec.sol), new arrays own their memory (memalias_new.sol), view calls from inlined
+libraries (view_from_lib.sol), recursive opaque reveal needs a proved measure (SOUNDNESS,
+opaque_recursion.sol), function-level decreases (fn_decreases.sol), abs intervals in the bv
+lowering, Houdini/vacuity bounds. Midnight.withdraw with every area's specs (SOLAR_VERIFY_PROFILE):
+solver time 75 s -> 37 s, now dominated by Houdini side queries that z3 cannot settle under
+quantified invariants (0.5 s each).
+
+Open:
+
+- Popcount relations do not close by bit-blasting the whole SWAR (z3 300 s on the lowered
+  query); they close through the stage lemmas in harness/BitmapHarness.sol (PopLemmas).
+- A spec-level UF of a pure function with a contract does not carry its ensures (sound only with
+  a succeeds-if covering the requires); ghost code calling W.price sees only the UF.
+- call-stable two-state relations across external calls (liq), and a bitmap-sum spec function
+  with fixed-array parameters (liq blocker 2) are not implemented.
+- The unchecked negation wrap takes its interval from the type, not path facts (math).
 ## calls
 
 - **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
@@ -37,7 +55,7 @@ Open: see the end of this section.
   token called exactly twice" cannot be stated. Asked: frame-local ghosts (not havocked by external calls,
   arbitrary at entry), or built-in per-frame counters `__calls[a]`, `__staticcalls[a]`,
   `__delegatecalls[a]` and a store-after-call flag, the hook equivalents.
-- **A library loop invariant cannot name the host contract's storage.** HashLib.isLeaf's loop needs
+- **A library loop invariant cannot name the host contract's storage** (worked around with an opaque predicate defined at the call; see the quantified-step item). HashLib.isLeaf's loop needs
   `!node(leafHash) ==> !node(currentHash)` over OfferTree's `tree` for membershipSoundness; when the
   library is inlined into OfferTree the spec still resolves names in the library ("unknown identifier
   tree"). Repro: harness/OfferTreeMembership.sol with alt/OfferTree.spec.
@@ -52,6 +70,25 @@ Open: see the end of this section.
   them at liquidate's entry (as Certora's summaries do).
 - **Advisory "no execution can return" check burns the full --timeout** with quantified invariants:
   OfferTree.isEmpty takes 61s at --timeout 60000 and 1.2s at --timeout 1000, same verdict.
+- **keccak256 of a string literal is not one term.** With bytes32 constant OK = keccak256("ok"), an interface
+  ensures result != OK does not refute require(cb() == OK) (counterexample); with OK = bytes32(uint256(7)) it
+  verifies. Midnight's CALLBACK_SUCCESS and LIQUIDATION_LOCK_SLOT are such constants: the Reverts callback rules
+  get counterexamples, and tExchange/tGet slots may not match. Repro: alt/Reverts.spec (repay, flashLoan).
+- **clearBit loop step.** Even at one knob index K, the isHealthy/liquidate loop invariant "bit K of the loop
+  copy implies bit K of the stored bitmap" is unknown at 60 s, with UtilsLib.clearBit inlined or opaque plus the
+  proved lemma CallsBitLemmas.clearBitKeeps (26 s) applied by @custom:use. Same root as the liq section's
+  clearBit item.
+- **old() cannot name a local** ("unknown identifier id" for old(position[id][u].credit)), and a spec cannot
+  evaluate IdLib.toId ("unknown identifier SSTORE2_PREFIX"), so "every user's position" before take cannot be
+  stated; the Reverts gate rules snapshot the buyer's and seller's positions in ghosts instead.
+- **Ghost variables cannot have struct values** (mapping(... => Position)), so storage cannot be snapshotted
+  wholesale; Reentrancy asserts at each write statement instead.
+- **touchMarket's loop reaches ghosts**: ghosts set before touchMarket are unknown after it, though touchMarket
+  writes none of them; ReentrancyView's flags therefore start after touchMarket.
+- **Quantified induction steps over keccak terms**: forall a, b :: node(keccak256(abi.encode(a, b))) ==> ...
+  is "incomplete quantifiers" though each ground instance proves in 1.4 s (OfferTreeMembership.nodeStep vs
+  nodeClosed), and the instance HashLib.isLeaf's loop needs is not found by E-matching.
+
 ## math
 
 - Unchecked int256 negation `-x` is encoded as `(- (mod (+ (- x) 2^255) 2^256) 2^255)` even where
@@ -128,4 +165,44 @@ Open: see the end of this section.
 - Perf: Midnight.multicall (a loop around delegatecall) does not finish in 13 min with
   inference: Houdini checks the contract invariants as loop-invariant candidates, and failing
   candidates under quantifiers burn the full timeout.
+## acct (accounting and fees)
 
+- SumOfCreditsAxiomatic (all six rules): the invariant sums each lender's credit rescaled to the
+  current loss factor, credit * (MAX - lossFactor) / (MAX - lastLossFactor), a rational per user.
+  Certora keeps credit * PRECISION / (MAX - lastLossFactor) exactly in a ghost, with PRECISION a
+  free ghost assumed divisible by every factor it meets (sound per finite trace: PRECISION = lcm).
+  solar-verify ghosts are integers and start at zero, so neither an exact rational per-user ghost
+  nor a ghost constant chosen per execution exists; an integer upper bound loses up to
+  (MAX - lossFactor - 1) / PRECISION per update and the sum invariant no longer closes. Needs a
+  Real/rational ghost sort, or an uninterpreted ghost constant with an @custom:assume per factor.
+- Solvency (all four): needs (1) a token model: Certora replaces transfer/transferFrom by a CVL
+  ERC20; here it would be ghost balance updates at each SafeTransferLib call site (exact-transfer
+  assumption, as in Midnight's token requirements); (2) per-token sums over market ids, which
+  attribute each withdrawable/collateral write to the market's loan/collateral token: needs the
+  id-to-market link across transactions (Market-level hash injectivity; the auth area assumes it
+  for maturity, mdMat); (3) transaction-boundary (weak) invariants for the pending fee receipt and
+  the flash-loaned amounts (repay credits withdrawable before its callback and transferFrom):
+  solar-verify's contract invariants hold before every external call, and nothing expresses "zero
+  at the end of the outermost call".
+- LossFactor.withdrawDoesNotRevert, LossFactor.liquidateLossFactorDoesNotRevert: liveness of a
+  function that ends with SafeTransferLib's low-level token call; succeeds-if covers the whole
+  function and a low-level call to another account may revert (Certora summarizes the transfers
+  as non-reverting NONDET). Needs liveness up to a program point, or a trusted non-reverting
+  summary for SafeTransferLib.
+
+- PriceToTick, what was tried (harness/PriceToTickRules.sol is ready, not in targets): with the
+  loop invariants `low <= high && high <= 6744`, `high == 6744 || TickToPriceRules.priceAt(high) >= price`,
+  `low == 0 || TickToPriceRules.priceAt(low - 1) < price` on TickLib.priceToTick's `while`, and the
+  `@custom:use`s argOfValue/wLink/wBound at its `if` and ceilMul at its `return`, the rules' own
+  assertions proved and only loop preservation stayed unknown (code value of tickToPrice(mid) vs
+  priceAt(mid)). Naming harness functions in src specs is not viable anyway: a `@custom:use` of a
+  contract the run does not load counts as ghost code making an external call, which stops every
+  run importing TickLib. With pure-call linking the invariants can name `tickToPrice(t)` itself.
+- A spec function's body inlined from another contract's specs is evaluated in the caller's scope:
+  `TickToPriceRules.priceAt(t)` named from TickLib needed its body to qualify `TickToPriceRules.wOf`.
+  And `C.f(...)` in a spec resolves for a library C but not for a contract C ("unknown identifier").
+- Closed by c120ec91: view calls from inlined library code (TakeAmountsLibInvertibility now proves,
+  in its split form, on a binary with that fix). Still open for PriceToTick: a call of
+  TickLib.tickToPrice (with its contract, reaching the recursive wExp) is not linked to its spec
+  application, and ghost code (a lemma) may not call the recursive wExp; a function-level
+  termination measure would unblock both.

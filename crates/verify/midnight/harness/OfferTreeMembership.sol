@@ -12,7 +12,8 @@ contract OfferTreeMembership is OfferTree {
     /// The offer is given by HashLib.hashOffer's pre-image (l.marketHash for
     /// hashMarket(offer.market), l.callbackDataHash for keccak256(offer.callbackData)):
     /// hashOffer(offer) is keccak256(abi.encode(OFFER_TYPEHASH, <these 15 words>)).
-    /// Proved for proofs of any length (Certora: loop_iter 4).
+    /// Proved for proofs of any length (Certora: loop_iter 4); the induction is
+    /// HashLib.isLeaf's loop invariant (alt/OfferTree.spec).
     function membershipSoundness(Leaf memory l, bytes32 root, uint256 leafIndex, bytes32[] memory proof)
         external
         view
@@ -40,6 +41,7 @@ contract OfferTreeMembership is OfferTree {
             )
         );
         require(isLeaf(root, leafId, leafIndex, proof), "Merkle proof verifies the offer");
+        /// @custom:assert wf(leafId)
         assert(isLeafNode(leafId));
     }
 }

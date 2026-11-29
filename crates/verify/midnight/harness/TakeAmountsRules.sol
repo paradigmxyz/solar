@@ -50,11 +50,13 @@ contract TakeAmountsRules {
         uint256 buyerPrice = sellerPrice + fee;
         if (offer.buy) {
             uint256 buyerAssets = UtilsLib.mulDivDown(units, buyerPrice, WAD);
+            /// @custom:assert units == UtilsLib.mulDivUp(targetBuyerAssets, 10 ** 18, buyerPrice)
             /// @custom:use invUpThenDown(targetBuyerAssets, buyerPrice)
             /// @custom:assert buyerAssets == targetBuyerAssets
             units;
         } else {
             uint256 buyerAssets = UtilsLib.mulDivUp(units, buyerPrice, WAD);
+            /// @custom:assert units == UtilsLib.mulDivDown(targetBuyerAssets, 10 ** 18, buyerPrice)
             /// @custom:use invDownThenUp(targetBuyerAssets, buyerPrice)
             /// @custom:assert buyerAssets == targetBuyerAssets
             units;

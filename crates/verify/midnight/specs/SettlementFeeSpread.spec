@@ -13,6 +13,5 @@
 @custom:assert buyerAssets - sellerAssets <= (units * _settlementFee + ACCT_WAD - 1) / ACCT_WAD
 
 # settlementFee does not revert on a created market (the "assert !lastReverted" of
-# settlementFeeSpreadBounds).
-== function Midnight.settlementFee
-@custom:succeeds-if marketState[id].tickSpacing > 0
+# settlementFeeSpreadBounds): succeeds-if of harness/AcctHarness.sol acctSettlementFee (a contract on
+# settlementFee itself would replace its body at every internal call).

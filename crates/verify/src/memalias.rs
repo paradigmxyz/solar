@@ -223,6 +223,12 @@ impl<'p, 'a> Pass<'p, 'a> {
     /// Whether a value of a struct or array type is freshly allocated: what a variable it
     /// initializes then owns.
     fn fresh(&self, e: &'a Expr<'a>) -> bool {
+        // `new T[](n)` allocates whatever its length expression reads (`xs.length`)
+        if let ExprKind::Call(callee, _) = &e.peel_parens().kind
+            && matches!(callee.peel_parens().kind, ExprKind::New(_))
+        {
+            return true;
+        }
         let mut inner_ref = false;
         crate::walk::sub_exprs(e, &mut |x| inner_ref |= self.ref_root(x).is_some());
         if inner_ref {
