@@ -263,11 +263,12 @@ class Encoder:
                     result = z3.If(byte == k, z3.SignExt(256 - bits, low), result)
                 return result
             case "clz":
-                value = fit(z3, args[0], 256)
-                result = z3.BitVecVal(256, 256)
-                for k in range(256):
+                # A narrow `clz` counts within its own width, as integer lowering computes it.
+                value = fit(z3, args[0], width)
+                result = z3.BitVecVal(width, width)
+                for k in range(width):
                     bit = z3.Extract(k, k, value) == 1
-                    result = z3.If(bit, z3.BitVecVal(255 - k, 256), result)
+                    result = z3.If(bit, z3.BitVecVal(width - 1 - k, width), result)
                 return result
             case "addmod" | "mulmod":
                 a, b, n = (fit(z3, t, 512) for t in args)
@@ -334,7 +335,8 @@ def decide_one(item):
                 verdict["can_ge"] = possible(z3.UGE(a, b))
             case "nowrap":
                 node = query["n"][query["r"][0]]
-                a, b = (fit(z3, encoder.term(i), width) for i in node["a"][:2])
+                raw = [encoder.term(i) for i in node["a"][:2]]
+                a, b = (fit(z3, term, width) for term in raw)
                 wraps = {
                     "add": lambda: z3.UGT(
                         z3.ZeroExt(1, a) + z3.ZeroExt(1, b), mask(width)
@@ -343,7 +345,9 @@ def decide_one(item):
                     "mul": lambda: z3.UGT(
                         z3.ZeroExt(width, a) * z3.ZeroExt(width, b), mask(width)
                     ),
-                    "shl": lambda: z3.Or(z3.UGE(a, width), z3.LShR(b << a, a) != b),
+                    "shl": lambda: z3.Or(
+                        z3.UGE(fit(z3, raw[0], 256), width), z3.LShR(b << a, a) != b
+                    ),
                 }.get(node["o"])
                 if wraps is None:
                     return key, ("unsupported", f"no-wrap of {node['o']}")

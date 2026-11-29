@@ -11,12 +11,18 @@
 use crate::{
     backend::evm::{op, select::InstKindOpcode},
     mir::{
-        ArithmeticKind, CheckedOp, Function, Semantics, Value, ValueId,
-        analysis::integers::{int_facts_with, integer_bits, integer_mask},
+        ArithmeticKind, BlockId, CheckedOp, Function, InstId, InstKind, Semantics, Value, ValueId,
+        analysis::{
+            CfgInfo,
+            integers::{int_facts_with, integer_bits, integer_mask},
+        },
     },
 };
 use alloy_primitives::U256;
-use solar_data_structures::map::{FxBuildHasher, FxHashMap, FxHashSet};
+use solar_data_structures::{
+    index::IndexVec,
+    map::{FxBuildHasher, FxHashMap, FxHashSet},
+};
 use std::{
     fmt::Write as _,
     hash::BuildHasher as _,
@@ -99,6 +105,7 @@ pub(crate) fn log(
         index: FxHashMap::default(),
         depths: FxHashMap::default(),
         cycles: FxHashMap::default(),
+        dominance: None,
     };
     // The slice may explore more than the analysis did, never less, so a missing leaf fact
     // cannot pass for a precise answer.
@@ -146,6 +153,8 @@ struct Slicer<'a> {
     index: FxHashMap<ValueId, usize>,
     depths: FxHashMap<ValueId, u32>,
     cycles: FxHashMap<ValueId, usize>,
+    /// The dominator tree and instruction blocks, built for the first phi.
+    dominance: Option<(CfgInfo, IndexVec<InstId, Option<BlockId>>)>,
 }
 
 impl Slicer<'_> {
@@ -237,11 +246,17 @@ impl Slicer<'_> {
         };
         match interior {
             Some((name, operands, extra)) => {
+                let back_edges = self.back_edges(value);
                 let operands = operands
                     .into_iter()
-                    .map(|operand| {
-                        // A cycle through a phi leaves an unknown leaf.
+                    .enumerate()
+                    .map(|(position, operand)| {
+                        // A cycle through a phi, or a value a back edge carries from the previous
+                        // iteration, leaves an unknown leaf.
                         match self.index.get(&operand) {
+                            _ if back_edges.get(position).copied().unwrap_or(false) => {
+                                self.leaf(operand)
+                            }
                             Some(&i) if self.nodes[i].is_empty() => self.leaf(operand),
                             _ => self.visit(operand),
                         }
@@ -268,6 +283,21 @@ impl Slicer<'_> {
         }
         self.nodes[index] = node;
         index
+    }
+
+    /// For a phi, whether each incoming value arrives over a back edge, from a block the phi's
+    /// block dominates; empty for other values.
+    fn back_edges(&mut self, value: ValueId) -> Vec<bool> {
+        let func = self.func;
+        let (Value::Inst(inst), Some(InstKind::Phi(incoming))) =
+            (func.value(value), func.value_inst_kind(value))
+        else {
+            return Vec::new();
+        };
+        let (cfg, blocks) =
+            self.dominance.get_or_insert_with(|| (CfgInfo::new(func), func.inst_block_table()));
+        let Some(header) = blocks[*inst] else { return vec![false; incoming.len()] };
+        incoming.iter().map(|&(pred, _)| cfg.dominators().dominates(header, pred)).collect()
     }
 
     /// An unknown leaf for the previous iteration's value of a value already on the slicing
