@@ -46,6 +46,10 @@ pub(crate) struct Func<'a> {
     /// `@custom:opaque` on a spec function: specs see an uninterpreted function; its body is
     /// available only through `@custom:reveal f(args)`.
     pub opaque: bool,
+    /// `@custom:unbounded` on an opaque spec function: its applications are mathematical
+    /// integers, not values of its return type, so a reveal always equates them with the body;
+    /// code may not call it.
+    pub unbounded: bool,
     pub trusted: bool,
     pub synthetic: bool,
     /// `@custom:` statement specs in the body that no statement carries (a doc comment with no
@@ -441,6 +445,7 @@ impl<'s, 'a> Builder<'s, 'a> {
         let mut is_spec = false;
         let mut checks = vec![];
         let mut opaque = false;
+        let mut unbounded = false;
         let mut broadcast = false;
         let mut triggers = vec![];
         let mut broadcast_use = vec![];
@@ -474,6 +479,7 @@ impl<'s, 'a> Builder<'s, 'a> {
                     }
                 }
                 "opaque" => opaque = true,
+                "unbounded" => unbounded = true,
                 "spec" => is_spec = true,
                 _ => {}
             }
@@ -562,6 +568,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             spec_body,
             checks,
             opaque,
+            unbounded,
             trusted,
             synthetic: false,
             orphans,
@@ -1065,6 +1072,7 @@ pub(crate) fn build<'a>(
                     spec_body: None,
                     checks: vec![],
                     opaque: false,
+                    unbounded: false,
                     trusted: false,
                     synthetic: true,
                     orphans: vec![],
@@ -1178,6 +1186,64 @@ pub(crate) fn build<'a>(
             }
         }
         contracts.push(con);
+    }
+    // An unbounded spec function's applications are mathematical integers: code that called it
+    // would compute a machine word instead.
+    for c in &contracts {
+        for f in c.funcs.iter().filter(|f| f.unbounded) {
+            if !f.opaque || f.spec_body.is_none() {
+                b.errors.push((
+                    f.item.header.span,
+                    format!("@custom:unbounded `{}` must be an opaque spec function (a single `return e;`)", f.name),
+                ));
+            }
+        }
+    }
+    let unbounded: Vec<(String, String)> = contracts
+        .iter()
+        .flat_map(|c| c.funcs.iter().filter(|f| f.unbounded))
+        .map(|f| (f.contract.clone(), f.name.clone()))
+        .collect();
+    if !unbounded.is_empty() {
+        for c in &contracts {
+            for f in &c.funcs {
+                let own = unbounded.iter().any(|(oc, on)| *oc == f.contract && *on == f.name);
+                if own {
+                    continue;
+                }
+                for st in f.item.body.iter().flat_map(|b| b.stmts.iter()) {
+                    crate::walk::all_stmts(st, &mut |s| {
+                        crate::walk::stmt_exprs(s, &mut |e| {
+                            crate::walk::sub_exprs(e, &mut |x| {
+                                let ast::ExprKind::Call(callee, _) = &x.kind else { return };
+                                let hit = match &callee.peel_parens().kind {
+                                    ast::ExprKind::Ident(i) => unbounded
+                                        .iter()
+                                        .any(|(oc, on)| *oc == c.name && on == i.as_str()),
+                                    ast::ExprKind::Member(base, m) => {
+                                        match &base.peel_parens().kind {
+                                            ast::ExprKind::Ident(l) => {
+                                                unbounded.iter().any(|(oc, on)| {
+                                                    oc == l.as_str() && on == m.as_str()
+                                                })
+                                            }
+                                            _ => false,
+                                        }
+                                    }
+                                    _ => false,
+                                };
+                                if hit && !b.errors.iter().any(|(sp, _)| *sp == x.span) {
+                                    b.errors.push((
+                                        x.span,
+                                        "a @custom:unbounded spec function is for specs only: code may not call it".into(),
+                                    ));
+                                }
+                            })
+                        })
+                    });
+                }
+            }
+        }
     }
     let mut program = Program {
         contracts,

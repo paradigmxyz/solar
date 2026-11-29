@@ -142,6 +142,14 @@ Open:
   Repro: `library LV { function g(address a, bytes32 id, uint256 x) internal view returns (uint256) { return IV(a).f(id, x) + 1; } }`,
   `contract C { function t(address a, bytes32 id, uint256 x) internal view { uint256 u = LV.g(a, id, x); uint256 v = IV(a).f(id, x); /// @custom:assert u == v + 1 } }` fails.
   Blocks TakeAmountsLibInvertibility (TakeAmountsLib reads midnight.settlementFee this way).
+- **Reveal of a recursive opaque sum only in range.** Since 34efb932 a reveal equates an opaque
+  function's body with its application only when the body's value fits the return type. For a sum
+  (sumUp(ps, c, b) = b == 0 ? 0 : contribUp(...) + sumUp(ps, c, b - (1 << msbOf(b))), returning
+  uint256) the model can always make the body exceed 2^256 - 1, so no reveal yields the recursion
+  equation: right after '@custom:reveal LiqSpec.sumUp(ps, coll, prev)' the equation itself has a
+  counterexample (alt tree liq-sum, MidnightSum.realizableBadDebtOf). Agent 7 is adding
+  @custom:unbounded (applications are mathematical integers; code may not call the function).
+- **Call-stable through library calls and loops** (MidnightLock): fixed by agent 7 in a8823b60.
 - **old() across market creation.** touchMarket's IdLib.storeInCode runs create2 with non-constant
   initcode (the SSTORE2 prefix plus abi.encode(market)), which the verifier treats as an outside call
   that may change any state, so in liquidate the entry state (old) is not comparable with the state
@@ -246,6 +254,9 @@ Open:
   and prove succeeds-if through the recursion. PriceToTick's 4 rules now prove. Remaining quirk: a
   @custom:use of a no-argument lemma that calls tickToPrice (tickToPriceAtMax) after an inlined
   priceToTick was refused as cyclic; the rules call tickToPrice(6744) instead.
+- Performance (acct), retried on the shared binary built 03:40 (fixes up to a39d2aa4): the same
+  MidnightAcct.claimContinuousFee run (alt/acct.spec, --timeout 60000) took 85 min, 55 of 167
+  obligations unknown (no counterexample), as before the fixes.
 - With the batched invariant check (verify-midnight-gaps binary of 03:20, a39d2aa4) on the merged
   tree (435 tags on Midnight.sol), AuthHarness.updatePosition still gives no result in 30 min at
   --timeout 30000 (box at load ~9). The credit getter takes 3.2 s. The other heavy functions
