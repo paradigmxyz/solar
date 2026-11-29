@@ -60,12 +60,12 @@
 # pending fee, accrued fee, and the returned credit (VC) and pending fee (VP).
 @define ACCT_PSC(c, llf, lf) (llf < ACCT_MAX128 ? UtilsLib.mulDivDown(c, ACCT_MAX128 - lf, ACCT_MAX128 - llf) : 0)
 @define ACCT_PSPF(c, p, psc) (c > 0 ? p - UtilsLib.mulDivUp(p, c - psc, c) : 0)
-@define ACCT_FEE(pspf, la, mat) (la < mat ? UtilsLib.mulDivDown(pspf, (block.timestamp < mat ? block.timestamp : mat) - la, mat - la) : 0)
+@define ACCT_FEE(pspf, la, mat) (la < mat ? uint128(UtilsLib.mulDivDown(pspf, (block.timestamp < mat ? block.timestamp : mat) - la, mat - la)) : 0)
 @define ACCT_P_PSC(id, u) ACCT_PSC(position[id][u].credit, position[id][u].lastLossFactor, marketState[id].lossFactor)
 @define ACCT_P_PSPF(id, u) ACCT_PSPF(position[id][u].credit, position[id][u].pendingFee, ACCT_P_PSC(id, u))
 @define ACCT_VF(m, id, u) ACCT_FEE(ACCT_P_PSPF(id, u), position[id][u].lastAccrual, m.maturity)
-@define ACCT_VC(m, id, u) (ACCT_P_PSC(id, u) - ACCT_VF(m, id, u))
-@define ACCT_VP(m, id, u) (ACCT_P_PSPF(id, u) - ACCT_VF(m, id, u))
+@define ACCT_VC(m, id, u) (uint128(ACCT_P_PSC(id, u)) - ACCT_VF(m, id, u))
+@define ACCT_VP(m, id, u) (uint128(ACCT_P_PSPF(id, u)) - ACCT_VF(m, id, u))
 
 # Snapshots of the up-to-date view, taken right before the function's own _updatePosition calls
 # (after touchMarket): what Certora reads with updatePositionView before the call.
@@ -135,6 +135,8 @@
 @custom:assert position[id][buyer].pendingFee == acctSnapBVP
 @custom:assert acctSnapBVP <= acctSnapBVC
 @custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF
+@custom:assert (ACCT_BUPD && block.timestamp >= ACCT_MAT && aLastAcc[id][buyer] < ACCT_MAT) ==> position[id][buyer].pendingFee == 0
+@custom:assert (ACCT_BUPD && aLastAcc[id][buyer] >= ACCT_MAT && aPending[id][buyer] == 0) ==> position[id][buyer].pendingFee == 0
 @custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][buyer] < ACCT_MAT) ==> acctSnapBVP == 0
 @custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][buyer] >= ACCT_MAT && aPending[id][buyer] == 0) ==> acctSnapBVP == 0
 
@@ -147,6 +149,8 @@
 @custom:assert position[id][seller].credit == acctSnapSVC
 @custom:assert position[id][seller].pendingFee == acctSnapSVP
 @custom:assert acctSnapSVP <= acctSnapSVC
+@custom:assert (ACCT_SUPD && block.timestamp >= ACCT_MAT && aLastAcc[id][seller] < ACCT_MAT) ==> position[id][seller].pendingFee == 0
+@custom:assert (ACCT_SUPD && aLastAcc[id][seller] >= ACCT_MAT && aPending[id][seller] == 0) ==> position[id][seller].pendingFee == 0
 @custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][seller] < ACCT_MAT) ==> acctSnapSVP == 0
 @custom:assert (block.timestamp >= ACCT_MAT && aLastAcc[id][seller] >= ACCT_MAT && aPending[id][seller] == 0) ==> acctSnapSVP == 0
 @custom:assert position[id][buyer].credit == acctSnapBVC
