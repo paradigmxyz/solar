@@ -238,3 +238,8 @@ Open:
   --timeout 30000 (box at load ~9). The credit getter takes 3.2 s. The other heavy functions
   (withdraw, take, liquidate, supplyCollateral, withdrawCollateral, flashLoan, multicall) were not
   reached.
+- Shared binary of 03:40 (a39d2aa4), auth specs alone, --timeout 10000, load ~12:
+  AuthHarness.withdraw ends in 1412 s with 52 of 204 obligations failing. Trivially true ones are
+  among them: the OA_AUTH assert right after withdraw's own authorization require, and roleTs[id]
+  == 0 at touchMarket's creation point. So these are solver unknowns under load, not
+  counterexamples. withdraw stays open.
