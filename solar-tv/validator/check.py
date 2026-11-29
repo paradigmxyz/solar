@@ -72,6 +72,11 @@ def run(
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                except PermissionError:
+                    # On Darwin, killpg can return EPERM when the group only
+                    # contains processes that have exited but aren't reaped.
+                    if process.poll() is None:
+                        raise
             stdout, stderr = process.communicate()
             if isinstance(error, subprocess.TimeoutExpired):
                 raise subprocess.TimeoutExpired(

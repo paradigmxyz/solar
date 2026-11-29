@@ -6,7 +6,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from subprocess import TimeoutExpired
+from subprocess import Popen, TimeoutExpired
+from unittest.mock import patch
 
 from test_cli import ROOT
 
@@ -43,3 +44,22 @@ class ProcessTests(unittest.TestCase):
             while time.monotonic() < deadline and not marker.exists():
                 time.sleep(0.01)
             self.assertFalse(marker.exists(), "timed-out child survived its invocation")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process-group regression")
+    def test_timeout_during_group_exit_keeps_timeout_status(self):
+        command = [sys.executable, "-c", "print('last output')"]
+        communicate = Popen.communicate
+
+        def expired_at_exit(process, *, timeout=None):
+            if timeout is not None:
+                process.wait(timeout=timeout)
+                raise TimeoutExpired(command, timeout)
+            return communicate(process)
+
+        with (
+            patch.object(Popen, "communicate", expired_at_exit),
+            patch("validator.check.os.killpg", side_effect=PermissionError),
+            self.assertRaises(TimeoutExpired) as error,
+        ):
+            run(command, ROOT, 2)
+        self.assertEqual(error.exception.output, "last output\n")
