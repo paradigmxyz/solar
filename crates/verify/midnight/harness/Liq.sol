@@ -29,5 +29,6 @@ contract MidnightNoDebt is Midnight {}
 /// this holds for every position. It also gives Healthiness.notLiquidationLocked and
 /// liquidationLockClearedAtBoundary: a lock clear before a call is clear after it.
 /// @custom:spec-import ./LiqSpec.sol
+/// @custom:broadcast-use LiqLemmas.LiqMulDiv
 /// @custom:call-stable liquidationLocked(LiqSpec.trackedId(), LiqSpec.trackedUser()) == old(liquidationLocked(LiqSpec.trackedId(), LiqSpec.trackedUser()))
 contract MidnightLock is Midnight {}
