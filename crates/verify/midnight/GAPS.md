@@ -215,6 +215,14 @@ Open:
   TickLib.tickToPrice (with its contract, reaching the recursive wExp) is not linked to its spec
   application, and ghost code (a lemma) may not call the recursive wExp; a function-level
   termination measure would unblock both.
+- Performance (acct): with the shared binary at 39475208, MidnightAcct.claimContinuousFee in the
+  trimmed alt tree (alt/acct.spec: math, auth, acct specs) ran 87 min at --timeout 60000 and returned
+  unknown on nearly every obligation, including trivial ones (msg.sender == old(feeClaimer), role
+  mirror invariants); in the full tree 47 min, 56 of 169 unknown. The same function with only the
+  acct specs (first pass, ~10 invariants) verified in 3.5 min. Every function that runs touchMarket
+  (its collateral loop) carries ~40 quantified contract invariants into each obligation; this blocks
+  every contract-level acct rule (take, withdraw, repay, liquidate, claims, collateral). Box load was
+  7-13 on 4 CPUs throughout.
 
 - Perf (binary of 01:59, box at load ~8): AuthHarness.updatePosition does not finish in 30 min on
   the merged tree at --timeout 30000 (~270 obligations) or in 15 min on the auth specs alone at
@@ -233,3 +241,8 @@ Open:
   and prove succeeds-if through the recursion. PriceToTick's 4 rules now prove. Remaining quirk: a
   @custom:use of a no-argument lemma that calls tickToPrice (tickToPriceAtMax) after an inlined
   priceToTick was refused as cyclic; the rules call tickToPrice(6744) instead.
+- With the batched invariant check (verify-midnight-gaps binary of 03:20, a39d2aa4) on the merged
+  tree (435 tags on Midnight.sol), AuthHarness.updatePosition still gives no result in 30 min at
+  --timeout 30000 (box at load ~9). The credit getter takes 3.2 s. The other heavy functions
+  (withdraw, take, liquidate, supplyCollateral, withdrawCollateral, flashLoan, multicall) were not
+  reached.
