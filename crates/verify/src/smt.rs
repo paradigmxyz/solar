@@ -43,10 +43,16 @@ pub(crate) struct Smt {
     pub early_race: bool,
     /// A race started beside the incremental query (`early_race`).
     pending: Option<Race>,
+    /// The race of an open query (`Pending`) while the main z3 works on the same obligation
+    /// another way (its grounded try): z3's checks stop once that race has proved it.
+    watch: Option<Race>,
 }
 
 /// How long the incremental z3 runs alone on a nonlinear goal before the race joins it.
 const EARLY_RACE_MS: u64 = 1000;
+
+/// How often the incremental z3's wait looks at the race beside it.
+const RACE_POLL: Duration = Duration::from_millis(100);
 
 /// A query whose incremental z3 answer was unknown, with the race that continues it
 /// (`Smt::check_begin`).
@@ -66,6 +72,18 @@ struct Race {
     hs: Vec<std::thread::JoinHandle<()>>,
     exact: bool,
     t0: Instant,
+    /// Answers already taken from `rx` by `proved`, in arrival order.
+    got: Vec<(String, Option<bool>)>,
+}
+
+impl Race {
+    /// Whether a racer has proved the query by now (it answered unsat), without waiting.
+    fn proved(&mut self) -> bool {
+        while let Ok(a) = self.rx.try_recv() {
+            self.got.push(a);
+        }
+        self.got.iter().any(|(_, r)| *r == Some(true))
+    }
 }
 
 #[derive(Default, Clone, Debug)]
@@ -149,6 +167,7 @@ impl Smt {
             ground: false,
             early_race: false,
             pending: None,
+            watch: None,
         }
     }
 
@@ -179,6 +198,20 @@ impl Smt {
             let _ = fresh.inp.write_all(self.transcript.as_bytes());
             *z3 = fresh;
         }
+    }
+
+    /// Cancels the incremental z3's running check (z3 answers it unknown and reads on).
+    #[cfg(unix)]
+    fn interrupt(&mut self) -> bool {
+        let Some(z3) = &self.z3 else { return false };
+        let Ok(pid) = i32::try_from(z3.child.id()) else { return false };
+        // SAFETY: kill(2) on the pid of a child process this Smt owns and has not reaped.
+        unsafe { libc::kill(pid, libc::SIGINT) == 0 }
+    }
+
+    #[cfg(not(unix))]
+    fn interrupt(&mut self) -> bool {
+        false
     }
 
     fn flush(&mut self) {
@@ -223,6 +256,51 @@ impl Smt {
                 }
             }
         }
+    }
+
+    /// `read_answer`, but once a race on the same obligation (the one beside this query, or the
+    /// watched one) has proved it, z3's check is interrupted (SIGINT cancels it and z3 answers
+    /// unknown) rather than left to run out its budget; the race's answer is taken later.
+    fn read_answer_watching(&mut self, deadline: Instant) -> Option<String> {
+        if self.pending.is_none() && self.watch.is_none() {
+            return self.read_answer(deadline);
+        }
+        loop {
+            let first = self.read_answer((Instant::now() + RACE_POLL).min(deadline));
+            if first.is_some() || Instant::now() >= deadline {
+                return first;
+            }
+            if self.race_won() {
+                if self.interrupt() {
+                    return self.read_answer(Instant::now() + Duration::from_secs(5));
+                }
+                return self.read_answer(deadline);
+            }
+        }
+    }
+
+    /// Whether the race beside the current query, or the watched one, has proved it.
+    fn race_won(&mut self) -> bool {
+        self.pending.as_mut().is_some_and(Race::proved)
+            || self.watch.as_mut().is_some_and(Race::proved)
+    }
+
+    /// Lends the race of an open query to the main z3's other tries at the same obligation
+    /// (`read_answer_watching`), until `unwatch`.
+    pub(crate) fn watch(&mut self, p: &mut Pending) {
+        self.watch = p.race.take();
+    }
+
+    /// Gives the watched race back to its query.
+    pub(crate) fn unwatch(&mut self, p: &mut Pending) {
+        if let Some(r) = self.watch.take() {
+            p.race = Some(r);
+        }
+    }
+
+    /// Whether the watched race has proved its query.
+    pub(crate) fn watch_proved(&mut self) -> bool {
+        self.watch.as_mut().is_some_and(Race::proved)
     }
 
     /// Is goal valid under guard (and everything asserted so far)?
@@ -300,7 +378,7 @@ impl Smt {
                 std::fs::write(d, format!("{}(set-option :timeout {ms})\n{q}", self.transcript));
         }
         let deadline = t0 + Duration::from_millis(ms + 2000);
-        let ans = self.read_answer(deadline);
+        let ans = self.read_answer_watching(deadline);
         if std::env::var_os("SOLAR_VERIFY_PROFILE").is_some() {
             let g: String = goal.chars().take(80).collect();
             eprintln!(
@@ -437,6 +515,11 @@ impl Smt {
             None => (Res::Unknown(why), None),
         };
         self.finish(&guard, &goal, role, t0, res, solver)
+    }
+
+    /// Whether the race of a query `check_begin` left open has proved it already.
+    pub(crate) fn race_proved(&mut self, p: &mut Pending) -> bool {
+        p.race.as_mut().is_some_and(Race::proved)
     }
 
     /// Stops the race of a query `check_begin` left open, whose answer is no longer needed.
@@ -609,6 +692,20 @@ impl Smt {
                 format!("{transcript}{q}"),
             ));
         }
+        // The integer query without the bitvector definitions earlier statements left behind
+        // (twins `x = bv2nat(x#bv)`, masks such as a cleared bit): z3 bridges every such term
+        // to integers, which stalls arithmetic goals that never needed them (liquidate's
+        // rounding asserts after its bitmap loop: 2 s without them, 7 s to over 60 s with).
+        // Only definitions and facts are dropped, never a path guard, so this is a weakening:
+        // its unsat proves the goal, its sat is ignored.
+        if let Some(nobv) = without_bv_facts(transcript) {
+            jobs.push((
+                "z3(int,nobv)".into(),
+                std::env::var("SOLAR_VERIFY_Z3").unwrap_or_else(|_| "z3".into()),
+                vec!["-in".into(), "-smt2".into(), format!("-t:{t}")],
+                format!("{nobv}{q}"),
+            ));
+        }
         let lowered = crate::bvlower::lower(&format!("{transcript}{q}"));
         if let Some((bv, dropped, w)) = &lowered {
             if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() {
@@ -666,16 +763,19 @@ impl Smt {
                 let _ = tx.send((name, r));
             }));
         }
-        Some(Race { rx, cancel, hs, exact, t0 })
+        Some(Race { rx, cancel, hs, exact, t0, got: vec![] })
     }
 
     /// Waits for the first definite answer of a started race, then stops the rest.
     fn race_finish(&mut self, race: Race) -> Option<(bool, String)> {
-        let Race { rx, cancel, hs, exact, t0 } = race;
+        let Race { rx, cancel, hs, exact, t0, got } = race;
         let waited = Instant::now();
         let mut answer = None;
+        let mut got = got.into_iter();
         for _ in 0..hs.len() {
-            let Ok((name, r)) = rx.recv() else { break };
+            // the answers `Race::proved` already took, then the rest as they come
+            let next = if let Some(g) = got.next() { Ok(g) } else { rx.recv() };
+            let Ok((name, r)) = next else { break };
             if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() {
                 eprintln!("race: {name} -> {r:?} after {} ms", t0.elapsed().as_millis());
             }
@@ -684,12 +784,12 @@ impl Smt {
                     answer = Some((true, name));
                     break;
                 }
-                // a model of a weakened query (`,qf`) is no model of the query
+                // a model of a weakened query (`,qf`, `,nobv`) is no model of the query
                 Some(false)
                     if answer.is_none()
                         && (name == "cvc5"
                             || name == "z3(int)"
-                            || (exact && !name.ends_with(",qf)"))) =>
+                            || (exact && !name.ends_with(",qf)") && !name.ends_with(",nobv)"))) =>
                 {
                     answer = Some((false, name));
                     break;
@@ -736,7 +836,7 @@ impl Smt {
                 self.pending = self.race_start(guard, goal, true, budget);
             }
         }
-        let Some(ans) = first.or_else(|| self.read_answer(deadline)) else {
+        let Some(ans) = first.or_else(|| self.read_answer_watching(deadline)) else {
             self.restart();
             self.stats.solver_ms += t0.elapsed().as_millis();
             return Res::Unknown(format!("timeout after {} ms (solver killed)", self.timeout_ms));
@@ -786,6 +886,38 @@ fn pretty(v: &str) -> String {
         return format!("-{n}");
     }
     if v.len() > 120 { format!("{}…", &v[..120]) } else { v.to_string() }
+}
+
+/// `script` without its asserted facts that mention bitvectors, other than path-guard
+/// definitions (`(assert (= |g@n| ...))`, which tie a path's conditions together): the
+/// weakened script of the race's `z3(int,nobv)`. None when nothing would be dropped.
+fn without_bv_facts(script: &str) -> Option<String> {
+    let bv = |l: &str| {
+        l.contains("bv2nat") || l.contains("int2bv") || l.contains("(_ bv") || l.contains("#bv")
+    };
+    let balanced = |l: &str| {
+        let mut depth = 0i64;
+        let mut quoted = false;
+        for c in l.chars() {
+            match c {
+                '|' => quoted = !quoted,
+                '(' if !quoted => depth += 1,
+                ')' if !quoted => depth -= 1,
+                _ => {}
+            }
+        }
+        depth == 0 && !quoted
+    };
+    let mut out = String::with_capacity(script.len());
+    let mut dropped = false;
+    for l in script.split_inclusive('\n') {
+        if l.starts_with("(assert ") && !l.starts_with("(assert (= |g@") && bv(l) && balanced(l) {
+            dropped = true;
+            continue;
+        }
+        out.push_str(l);
+    }
+    dropped.then_some(out)
 }
 
 /// `script` as cvc5 accepts it: symbols starting with `@` or `.` are reserved there, even
@@ -931,6 +1063,16 @@ fn run_solver(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nobv_keeps_guards() {
+        let s = "(declare-const |x#bv256| (_ BitVec 256))\n(assert (= |x| (bv2nat |x#bv256|)))\n(assert (= |g@3| (and |g@2| (= (bv2nat |x#bv256|) 1))))\n(assert (= |y| (+ |x| 1)))\n";
+        assert_eq!(
+            super::without_bv_facts(s).unwrap(),
+            "(declare-const |x#bv256| (_ BitVec 256))\n(assert (= |g@3| (and |g@2| (= (bv2nat |x#bv256|) 1))))\n(assert (= |y| (+ |x| 1)))\n"
+        );
+        assert_eq!(super::without_bv_facts("(assert (= |y| 1))\n"), None);
+    }
+
     #[test]
     fn cvc5_const_arrays() {
         let s = "(declare-const |z| S)\n(assert (= |@a| ((as const (Array Int S)) |z|)))\n(assert (= b ((as const (Array Int Int)) 0)))\n";

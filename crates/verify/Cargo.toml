@@ -30,5 +30,8 @@ sha2.workspace = true
 solar-cli.workspace = true
 solar-parse.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 snapbox.workspace = true

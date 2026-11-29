@@ -4723,6 +4723,7 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "evm2",
+ "libc",
  "num-bigint 0.5.1",
  "num-traits",
  "serde_json",

@@ -226,6 +226,9 @@ fn lower_to_bitvector(
         {
             lower(value)
         }
+        // Modulo 2^width, negation is the two's complement (`~x` is encoded `-x - 1`, so a mask
+        // such as `b & ~(1 << i)` stays in bitvectors instead of an `int2bv` of an integer term).
+        (Operator::Sub, [value]) => format!("(bvneg {})", lower(value)),
         // Modulo 2^width, `+`, `-` and `*` are bitvector arithmetic.
         (Operator::Add | Operator::Sub | Operator::Mul, [left, right]) => {
             let operator = match operator {
@@ -269,6 +272,18 @@ mod tests {
         assert_eq!(
             to_bv(&format!("(bv2nat {x})"), 8, &mut |_| None),
             format!("((_ int2bv 8) (bv2nat {x}))")
+        );
+        // `~(1 << i)`: a negation of a shift lowers to bvneg of bvshl
+        assert_eq!(
+            to_bv("(- (- (mod (* 1 (|pow2| |i|)) 2) 1))", 256, &mut |_| Some("|i#bv256|".into())),
+            "(bvneg (bvsub ((_ int2bv 256) (mod (* 1 (|pow2| |i|)) 2)) (_ bv1 256)))"
+        );
+        let m = "115792089237316195423570985008687907853269984665640564039457584007913129639936";
+        assert_eq!(
+            to_bv(&format!("(- (mod (* 1 (|pow2| |i|)) {m}))"), 256, &mut |_| Some(
+                "|i#bv256|".into()
+            )),
+            "(bvneg (bvmul (_ bv1 256) (bvshl (_ bv1 256) |i#bv256|)))"
         );
     }
 }

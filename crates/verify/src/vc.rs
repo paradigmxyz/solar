@@ -930,9 +930,13 @@ impl<'p, 'a> Vc<'p, 'a> {
         // While the race runs, the grounded query gets the rest of its budget on the main z3.
         let res = match self.smt.check_begin(&guard, phi, &cex) {
             Ok(r) => r,
-            Err(p) => {
-                let again = if first < ms {
-                    self.ground_query(&guard, phi, ms, true)
+            Err(mut p) => {
+                // a race that has proved the goal already needs no second grounded try
+                let again = if first < ms && !self.smt.race_proved(&mut p) {
+                    self.smt.watch(&mut p);
+                    let g = self.ground_query(&guard, phi, ms, true);
+                    self.smt.unwatch(&mut p);
+                    g
                 } else {
                     Ground::Open
                 };
@@ -1101,7 +1105,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         while round < 8 {
             let left =
                 deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
-            if round > 0 && left < 300 {
+            // a race on the same obligation has proved it meanwhile (`Smt::watch`)
+            if (round > 0 && left < 300) || self.smt.watch_proved() {
                 return Ground::Open;
             }
             let g = format!("(and {})", parts.join(" "));
@@ -6101,7 +6106,24 @@ impl<'p, 'a> Vc<'p, 'a> {
             (Ty::Uint(_) | Ty::Int(_), Ty::Uint(_) | Ty::Int(_) | Ty::Lit) => {
                 let (lo, hi) = ty.bounds().unwrap();
                 let t = self.wrapr(&ty, &v.t, &lo, &hi);
-                Self::val(ty, t)
+                if t == v.t || !self.bound.is_empty() {
+                    return Self::val(ty, t);
+                }
+                // A narrowing conversion the interval analysis cannot settle (`uint128(x)` after
+                // a `require(x <= type(uint128).max)`, as in a toUint128) is named, with the
+                // equation that it is `x` itself when `x` is in range. Solvers then take the
+                // path's bound on `x` straight to the value instead of reasoning about `mod`,
+                // which stalls integer queries with nonlinear terms on the path.
+                let x = self.def("cast", "Int", &t);
+                self.smt.send(&format!(
+                    "(assert (=> (and (<= {} {}) (<= {} {})) (= {x} {})))\n",
+                    num(&lo),
+                    v.t,
+                    v.t,
+                    num(&hi),
+                    v.t
+                ));
+                Self::val(ty, x)
             }
             _ => Self::val(ty, v.t),
         }
