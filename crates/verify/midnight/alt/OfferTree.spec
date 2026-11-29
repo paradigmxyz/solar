@@ -22,3 +22,10 @@
 @custom:assert OT_WF(currentHash)
 @custom:assert OT_WF(tree[currentHash].left)
 @custom:assert OT_WF(tree[currentHash].right)
+
+# hashMarket is pure, so both of newLeaf's calls (direct and inside hashOffer) give
+# one value; its loop cut alone does not show that. Stated as an uninterpreted
+# function of the market (trusted: determinism of a pure function).
+== function HashLib.hashMarket
+@custom:trusted deterministic: a pure function of market
+@custom:ensures result == OfferTreeSpecs.marketHashOf(market)
