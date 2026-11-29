@@ -2,28 +2,36 @@
 
 ## Summary: merged tree, src/Midnight.sol with every area's specs
 
-Binary 7a2a3254 (verify-midnight-gaps), `run.sh src/Midnight.sol -- --jobs 2 --timeout 60000`,
-shared 4-CPU box at load 6-10 (other porters running), 69.5 min wall. 41 of 45 functions
-verified, none refuted; 4 open, each from obligations the solver leaves unknown (the specs'
-claims, not modelling): no function is unsupported (withdraw was, before 611e4dbb).
+Binary 607de47a (verify-midnight-gaps, round 3: refutation under quantified facts, one-timeout
+splits), `run.sh src/Midnight.sol -- --jobs 2 --timeout 60000` on the tree of 16c2e74f (437 tags
+on Midnight.sol), shared 4-CPU box at load 6-10 (three porters running), 63 min wall (3783 s), 96
+min summed function time. 40 of 44 reported functions verified, none refuted, none unsupported.
+take gave no result: its worker was killed from outside the run (an earlier take profile on this
+box died of SIGTERM the same way), so take is open as before.
 
 | Function | Status | Wall | Open obligations |
 |---|---|---|---|
-| take | unknown (stopped at 69 min) | > 69 min | 14 acct/liq asserts (BalanceEffects, Split, ContinuousFee, NetCredit: nonlinear credit/fee arithmetic) at --timeout 10000 |
-| liquidate | unknown | 41.5 min | |
-| withdraw | unknown | 7.5 min | acct asserts at the credit update (NetCredit, ContinuousFee, BalanceEffects) and lastLossFactor == MAX ==> credit == 0 before the transfer |
-| updatePosition | unknown | 2.1 min | 1: lastLossFactor == MAX ==> credit == 0 at exit |
-| supplyCollateral | ✔ | 4.9 min | |
-| withdrawCollateral | ✔ | 3.8 min | |
-| repay | ✔ | 49 s | |
-| flashLoan | ✔ | 34 s | |
-| claimContinuousFee | ✔ | 29 s | |
-| isHealthy | ✔ | 26 s | |
-| touchMarket | ✔ | 12 s | |
-| multicall | ✔ | 11 s | (did not finish in 67 min before 4d935d3e) |
-| settlementFee, setters, updatePositionView, claimSettlementFee | ✔ | 2-7 s each | |
-| 18 getters | ✔ | 2.3 s each | |
-| setConfigurator, setTickSpacingSetter, setFeeSetter, setFeeClaimer, setIsAuthorized, constructor | ✔ | < 0.5 s each | |
+| take | no result (worker killed) | n/a | before: > 69 min, 14 acct/liq asserts at --timeout 10000 |
+| liquidate | unknown | 41 min | 13: the bitmap loop invariant (934), lif bounds (1006), the liq mulDiv rounding asserts (1012-1020), the acct loss-factor asserts (1035, 1038, 1045) |
+| supplyCollateral | unknown | 12.2 min | 1 contract invariant before the external call (reentrancy); verifies alone at the same timeout in 164-225 s (load) |
+| withdraw | unknown | 11.3 min | acct asserts at the credit update (774, 777, 780, 781) and lastLossFactor == MAX ==> credit == 0 before the transfer |
+| updatePosition | unknown | 2.6 min | 1: lastLossFactor == MAX ==> credit == 0 at exit |
+| withdrawCollateral | ✔ | 17 min | |
+| flashLoan | ✔ | 117 s | |
+| isHealthy | ✔ | 100 s | |
+| repay | ✔ | 88 s | |
+| claimContinuousFee | ✔ | 61 s | |
+| touchMarket | ✔ | 40 s | |
+| multicall | ✔ | 25 s | |
+| settlementFee, setters, updatePositionView, claimSettlementFee | ✔ | 3-28 s each | |
+| 18 getters | ✔ | 5-8 s each | |
+| constructor | ✔ | 0.1 s | |
+
+Round 2 (binary 7a2a3254, same command): 69.5 min wall, 41 of 45 verified; take stopped at 69
+min, liquidate unknown 41.5 min, withdraw unknown 7.5 min, updatePosition 1 unknown 2.1 min,
+supplyCollateral ✔ 4.9 min, withdrawCollateral ✔ 3.8 min. The load was higher this round for the
+collateral functions (supplyCollateral and withdrawCollateral share the box with two porters'
+take and liquidate runs); verdicts other than supplyCollateral's load-bound unknown are unchanged.
 
 Before round 2 (binary 738344c5 plus check_invs): withdraw was unsupported in this run;
 AuthHarness.withdraw ran over 25 min with 16 obligations unknown, updatePosition over 30 min,
