@@ -383,7 +383,7 @@ lets no callback reenter).
 Specs: specs/Acct.spec (mirrors acctW/acctTU/acctCSF, view macros, view snapshots), one
 specs/<Certora spec>.spec per Certora file, harness/AcctHarness.sol (MidnightAcct: wrappers over
 _updatePosition and updatePositionView, with the mulDiv lemmas they use), alt/acct.spec (the acct
-specs alone) and alt/AcctWrong.sol (non-vacuity variants). The position and consumed mirrors are
+specs alone) and alt/AcctWrong.sol and alt/acct-wrong.spec (non-vacuity variants). The position and consumed mirrors are
 the auth area's (aCredit, aDebt, aColl, aConsumed, aPending, aLastLf, aLastAcc, aLf).
 
 Form. Certora's rules on take, withdraw, repay, liquidate and the claims compare the state before
@@ -455,7 +455,7 @@ quantified invariants), while the correct ensures are: the context is not contra
 | NetCredit | takeDoesNotChangeOtherNetCredit | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take | third parties' view inputs unchanged |
 | NetCredit | takeNetCreditChangeForBuyerAndSeller | changed form (per frame), specced, not run yet | NetCredit.spec @ take |  |
 | NetCredit | liquidateWithoutBadDebtDoesNotChangeCredit | changed form (per frame), specced, not run yet | NetCredit.spec @ liquidate | liquidate writes no position view input and no other market's lossFactor |
-| NetCredit | liquidateNetCreditNonIncreasing | not ported yet | | needs a forall-users bound on the view under a lossFactor increase (mulDivUp Lipschitz in b); not written |
+| NetCredit | liquidateNetCreditNonIncreasing | changed form (per frame), specced, not run yet | NetCredit.spec @ liquidate | every user of the market: net credit (slashed credit - slashed pending) after <= before (mirrors); needs MulDivLemmas DownMonotoneB / UpLipschitzB in scope |
 | ContinuousFee | continuousFeeNotOverchargedForBuyer | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take |  |
 | ContinuousFee | pendingFeeDecreasesProportionallyForSeller | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take |  |
 | ContinuousFee | pendingFeeDecreasesProportionallyOnWithdraw | changed form (per frame), specced, not run yet | ContinuousFee.spec @ withdraw |  |
