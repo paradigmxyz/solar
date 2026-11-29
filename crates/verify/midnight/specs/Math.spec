@@ -64,6 +64,17 @@
 == statement TickLib.wExp /return uint256\(expR\) << uint256\(q\);/
 @custom:assert expR == MATH_EXPR(x) && 500000000000000000 <= expR && expR <= 2000000000000000000
 
+# tickToPrice's exact contract. Its argument to wExp is written as the unchecked code
+# computes it (MATH_TARG), so wExp's contract instance matches syntactically; the rounding
+# (MATH_PRICEOFW) is in exact arithmetic, as nothing wraps for w <= 2^206.
+@define MATH_TARG(t) int256(4987541511039073 * int256(3372 - int256(t)))
+@define MATH_PRICEOFW(w) ((1000000000000000000000000000000000000 + (1000000000000000000 + w - 1) / 2) / (1000000000000000000 + w) + (100000000000 - 1) / 2) / 100000000000 * 100000000000
+
+== function TickLib.tickToPrice
+@custom:ensures tick <= 6744
+@custom:ensures result == MATH_PRICEOFW(MATH_W(MATH_TARG(tick)))
+@custom:ensures result <= 1000000000000000000
+
 # ---------------------------------------------------------------- math: EcrecoverAuthorizer
 # Certora's EcrecoverAuthorizer.spec. The external call to Midnight may reenter, so
 # the effect on nonces is asserted where this frame's effects are complete: just

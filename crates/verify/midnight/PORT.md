@@ -80,7 +80,11 @@ steps are proved lemmas applied with `@custom:use`.
   ContinuousFeeReverts (no overflow for a, b < 2^128: UtilsLib's exact contract).
 - `TickLib.wExp(x)` has an exact contract: requires `|x| <= 1e20` (tickToPrice passes `|x| <= 1.69e19`),
   ensures the result is Certora's formula (`expR * 2^q`, or `1e36 / wExp(-x)` for x < 0; macros
-  `MATH_W` etc. in specs/Math.spec) and `result <= 2^206`. tickToPrice is inlined as before.
+  `MATH_W` etc. in specs/Math.spec) and `result <= 2^206`.
+- `TickLib.tickToPrice(tick)` has an exact contract (proved in the run of src/libraries/TickLib.sol):
+  returns only for `tick <= 6744`, `result == MATH_PRICEOFW(MATH_W(MATH_TARG(tick)))` and
+  `result <= 1e18` (Certora's tickToPriceAtMostWad, which TakeAmountsLibInvertibility assumes).
+- UtilsLib.min and zeroFloorSub get their contracts in specs/LiquidationProfitability.spec (liq area).
 
 ### Rules
 
@@ -163,7 +167,7 @@ steps are proved lemmas applied with `@custom:use`.
 | TickToPrice | tickToPriceUsesPriceRoundingStep | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPrice | tickToPriceAtMostWad | ✔ proved | harness/TickToPriceRules.sol | |
 | TickToPriceIsMonotonic | tickToPriceIsMonotonic | ✔ proved (stronger) | harness/TickToPriceRules.sol | Certora summarizes wExp by a ghost with a monotonicity axiom (and requires wExp(maxInput) == maxOutput); here tickToPrice's code runs with wExp's proved contract, and monotonicity comes from wMono (proved) and divHalfDownAntitone/priceOfWAntitone (rounding half down is monotone) |
-| PriceToTick | priceToTickIsMonotonic | ✘ open | | needs pure-call linking (GAPS.md, math): priceToTick's loop invariant is in src and must name tickToPrice(mid) as the code computed it; Certora also summarizes tickToPrice by a monotone ghost |
+| PriceToTick | priceToTickIsMonotonic | ✘ open | harness/PriceToTickRules.sol (not in targets) | needs pure-call linking (GAPS.md, math). The rules' post-loop reasoning is proved once the loop invariants hold (tried: only the loop's preservation stayed unknown); Certora also summarizes tickToPrice by a monotone ghost and unrolls the loop 14 times |
 | PriceToTick | priceToTickReturnsATickWithGreaterThanOrEqualPrice | ✘ open | | as above |
 | PriceToTick | priceToTickReturnsLowestMultipleOfSpacing | ✘ open | | as above |
 | PriceToTick | priceToTickRoundTrip | ✘ open | | as above |
@@ -180,8 +184,8 @@ reversed and the three EcrecoverAuthorizer variants.
 
 Timings (this machine, solar-verify of 23:48 on Nov 28, --jobs 1, --timeout 60000, wall per run.sh
 invocation including apply_specs): UtilsLib.mulDivDown/Up 3 s each; MulDivLemmas 46 lemmas 11 s;
-MulDivRules 59 functions 47 s; ExactMathRules 4 s; TickLib.wExp contract 122 s; TickToPriceRules
-36 functions about 4.5 min (slowest: tickToPriceOf 48 s, wPosStepJumps 23 s with its hints,
+MulDivRules 59 functions 47 s; ExactMathRules 4 s; TickLib.wExp contract 122 s; TickLib.tickToPrice contract 98 s; TickToPriceRules
+40 functions 5.5 min (slowest: tickToPriceOf 48 s, wPosStepJumps 23 s with its hints,
 tickToPriceAtMostWad 22 s); EcrecoverAuthorizer.setIsAuthorized 8 s. Certora confs: MulDiv loop_iter 2,
 -timeout 3600; ExactMath smt_timeout 7200 x 10 seeds; TickToPrice smt_timeout 3600 x 3 seeds;
 EcrecoverAuthorizer loop_iter 2, optimistic hashing, smt_timeout 7200 x 5 seeds.

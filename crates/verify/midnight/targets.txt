@@ -17,3 +17,4 @@ harness/AcctHarness.sol
 harness/LiqLemmas.sol
 harness/Liq.sol
 harness/TakeAmountsRules.sol
+src/libraries/TickLib.sol
