@@ -1041,3 +1041,8 @@ fn struct_len() {
 fn pure_link() {
     check("tests/cases/pure_link.sol")
 }
+
+#[test]
+fn memalias_new() {
+    check("tests/cases/memalias_new.sol")
+}
