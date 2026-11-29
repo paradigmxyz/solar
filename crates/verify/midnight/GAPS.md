@@ -318,7 +318,7 @@ settle, each costing the timeout plus up to two split timeouts.
   push canceled")"; alone, the function verifies in 6 s. The error looks like a cancelled push in an
   incremental session; it should count as unknown and be retried, not be reported as a failed spec.
 - **NoDebt in take: an assert right after the last callback is unknown** (round 3). In take,
-  \`ND_INV\` asserted right after the seller callback (where the call's havoc has just re-assumed the
+  `ND_INV` asserted right after the seller callback (where the call's havoc has just re-assumed the
   contract invariant) comes back unknown at 120 s (alt/liq-nodebt.spec; harness/Liq.sol
   MidnightNoDebt.take, 6 min). Every other step of take proves, and which check stays open changes
   from run to run.
