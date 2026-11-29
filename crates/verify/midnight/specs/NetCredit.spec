@@ -31,7 +31,11 @@
 # liquidateNetCreditNonIncreasing: liquidate changes no position's view inputs but may raise this
 # market's lossFactor (aLf holds it before); every user's net credit (slashed credit - slashed
 # pending fee, the accrued fee cancels) does not grow. Rests on mulDivDown monotone in b and
-# mulDivUp Lipschitz in b (MulDivLemmas.axiomMathMulDivDownMonotoneB, axiomMathMulDivUpLipschitzB).
+# mulDivUp Lipschitz in b (MulDivLemmas.axiomMathMulDivDownMonotoneB, axiomMathMulDivUpLipschitzB),
+# combined in AcctLemmas.netFMono.
 @define ACCT_NETF(c, p, llf, lf) (ACCT_PSC(c, llf, lf) - ACCT_PSPF(c, p, ACCT_PSC(c, llf, lf)))
 == statement Midnight.liquidate /address payer = callback/
-@custom:assert forall address u :: ACCT_NETF(position[id][u].credit, position[id][u].pendingFee, position[id][u].lastLossFactor, marketState[id].lossFactor) <= ACCT_NETF(aCredit[id][u], aPending[id][u], aLastLf[id][u], aLf[id])
+# Stated over AcctLemmas.netF (an opaque unbounded spec function whose body is ACCT_NETF), so the
+# proved pointwise lemma AcctLemmas.netFMono triggers on the two applications for every user.
+@custom:broadcast-use AcctLemmas.netFMono
+@custom:assert forall address u :: AcctLemmas.netF(position[id][u].credit, position[id][u].pendingFee, position[id][u].lastLossFactor, marketState[id].lossFactor) <= AcctLemmas.netF(aCredit[id][u], aPending[id][u], aLastLf[id][u], aLf[id])
