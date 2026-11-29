@@ -93,6 +93,7 @@ NatSpec tag names are lowercase letters and `-`.
 | contract | `@custom:frame-ghost T name` | a ghost of one call frame: arbitrary at entry, kept across external calls (reentrant frames have their own), so it can count what one call does; contract invariants cannot name it |
 | contract | `@custom:reentrancy-guard v` | `v` (a variable or a boolean expression) is a lock: entry points that use it must revert while it holds |
 | contract | `@custom:lock-stable P` | every entry point callable under the lock keeps `P` |
+| contract | `@custom:call-stable R` | a two-state relation over the contract's own state (`old(e)` is the earlier state) that every entry point keeps from entry to exit, so every external call that may reenter keeps it from before the call to after; R must be reflexive and transitive (both checked), and may not name `msg` or balances |
 | struct | `@custom:invariant P` | holds of every value of the struct stored, constructed or read from storage |
 | interface | `@custom:requires` / `ensures` | the contract of an external call: callers prove the requires, the callee's ensures are trusted |
 | statement | `@custom:invariant e` | loop invariant (optional: invariants are inferred, see Loops) |
@@ -221,6 +222,16 @@ it, so an invariant such as `getPair[a][b] != address(0) ==> __created[getPair[a
 new pair differ from every pair stored. Under a `@custom:reentrancy-guard` lock, only what the entry
 points that stay callable under the lock can write is havocked. View and pure calls and
 `.transfer` havoc nothing.
+
+A pure function with a `@custom:succeeds-if` and ensures carries its contract into specs: where its
+requires and succeeds-if hold, its application (the value a call returns, see pure-call linking)
+satisfies its ensures, since such a call returns and every value it returns satisfies them. Proofs
+the function's own proof rests on do not assume it.
+
+Quantified facts (contract invariants and other assumed `forall`s) are tried grounded first: each
+query is first asked with every quantified fact on its path replaced by its instances at the mapping
+keys the goal reaches (and at fresh constants for the goal's own `forall`s), a quantifier-free
+weakening whose unsat proves the goal; otherwise the query runs with the quantifiers.
 
 If no execution of a function can return normally, solar-verify warns, so contradictory specs cannot
 verify everything silently.

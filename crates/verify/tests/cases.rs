@@ -1043,6 +1043,26 @@ fn houdini_quantified() {
 }
 
 #[test]
+fn neg_wrap() {
+    check("tests/cases/neg_wrap.sol")
+}
+
+#[test]
+fn pure_contract() {
+    check("tests/cases/pure_contract.sol")
+}
+
+#[test]
+fn call_stable() {
+    check("tests/cases/call_stable.sol")
+}
+
+#[test]
+fn ground() {
+    check("tests/cases/ground.sol")
+}
+
+#[test]
 fn spec_import() {
     check("tests/cases/spec_import.sol")
 }

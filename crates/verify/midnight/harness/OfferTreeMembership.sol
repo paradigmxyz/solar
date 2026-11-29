@@ -5,6 +5,7 @@ pragma solidity ^0.8.0;
 
 import {OfferTree, Leaf} from "./OfferTree.sol";
 import {HashLib, OFFER_TYPEHASH} from "../src/ratifiers/libraries/HashLib.sol";
+import {OfferTreeSpecs} from "./OfferTreeSpecs.sol";
 
 contract OfferTreeMembership is OfferTree {
     /// membershipSoundness: if a Merkle proof verifies an offer's hash against a

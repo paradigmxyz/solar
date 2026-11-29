@@ -59,7 +59,7 @@ Open:
   `!node(leafHash) ==> !node(currentHash)` over OfferTree's `tree` for membershipSoundness; when the
   library is inlined into OfferTree the spec still resolves names in the library ("unknown identifier
   tree"). Repro: harness/OfferTreeMembership.sol with alt/OfferTree.spec.
-- **CLOSED (8dd35436): newLeaf is modelled; wf(id) for the new leaf is unknown at 60 s.** **HashLib.hashMarket is not modelled**: "write through memory reference collateralParamsHashes, which may
+- **CLOSED (8dd35436): newLeaf is modelled. Two calls of a pure function with a loop (hashMarket) are not known to agree after their loop cuts; alt/OfferTree.spec states hashMarket's determinism as a trusted contract over an opaque function.** **HashLib.hashMarket is not modelled**: "write through memory reference collateralParamsHashes, which may
   share its memory with another reference" (HashLib.sol:156: a fresh `new bytes32[](n)` written in a loop,
   then hashed by assembly keccak256 over the array's memory). Blocks HashLib.hashOffer, OfferTree.newLeaf
   and hashOffer.
@@ -118,16 +118,16 @@ Open:
   An opaque recursive pure spec function over (uint256[128] collateral, bitmap) revealed one step
   per iteration works (repro: an opaque `sum(uint256[8] c, uint256 n)` with a loop invariant
   `t == S.sum(coll, n)` verifies). Blockers:
-  1. Opaque recursion is not checked to be well-founded: `function bad(uint256 n) ... { return
-     S.bad(n) + 1; }` marked `@custom:opaque`, revealed once, proves `1 == 2` (only the
-     "no execution can return normally" warning flags it).
+  1. (Fixed on verify-midnight-gaps 8dd35436.) Opaque recursion was not checked to be well-founded:
+     `function bad(uint256 n) ... { return S.bad(n) + 1; }` marked `@custom:opaque`, revealed once,
+     proved `1 == 2`. A reveal of a recursive opaque function now needs `@custom:decreases`.
   2. An opaque recursive pure function with a fixed-array parameter and `@custom:ensures true`
-     overflows the stack; without the ensures its own row reports "recursive call needs
+     overflows the stack (still open); without the ensures its own row reports "recursive call needs
      requires/ensures".
-  3. The loop step needs `bm & ~(1 << i) == bm - 2 ** i` for the top bit i (UtilsLib.clearBit at
-     UtilsLib.msb): unknown after 60 s inside isHealthy-shaped loops and unfinished after 15 min as a
-     standalone ensures (Int/bitvector mix: `bv2nat (bvand ...)`). The msb half is fine: with clz
-     modelled exactly, `msb(bm) == msbOf(bm)` for a 128-case ternary msbOf proves at once.
+  3. (Fixed on verify-midnight-gaps bb4c86d9 with `1 << i` in specs.) The loop step needs
+     `clearBit(bm, msb(bm)) == bm - (1 << msb(bm))`; it was unknown with `2 ** i` (Int/bitvector mix).
+     With clz modelled exactly, `msb(bm) == msbOf(bm)` for a 128-case ternary msbOf proves at once.
+     Not retried in the sum setting for lack of time.
   4. The loop invariants that tie isHealthy's and liquidate's loops to the sum are statement specs in
      src/Midnight.sol but the sum lives in a harness library, so src/Midnight.sol alone stops
      resolving; spec-only libraries visible to every file would fix this.
@@ -148,6 +148,11 @@ Open:
   after touchMarket: frame asserts against old() are unknown at 70 s. The liq specs compare with ghost
   snapshots taken right after touchMarket instead. The initcode only returns its data; modelling a
   create2 whose initcode is a known prefix followed by data as quiet would restore old().
+- **Invariants that read the liquidation lock are slow.** MidnightNoDebt's invariant
+  `liquidationLocked(i, u) || (bitmap == 0 ==> debt == 0)` (lock = tload at keccak256(abi.encode(id,
+  user, slot))) is unknown at 60 s before the external call in functions that never touch positions
+  or locks (multicall, claimContinuousFee, withdraw), both quantified and over ghost indices, while
+  the 13 functions without such a call prove at once.
 - **Quantified frames over storage time out.** `forall bytes32 i, address u :: position[i][u].credit ==
   old(position[i][u].credit)` in liquidate: unknown at 70 s plus five 25 s splits each; the same
   claim over ghosts nothing writes (arbitrary, hence universal) proves in seconds.
@@ -244,3 +249,21 @@ Open:
 - Performance (acct), retried on the shared binary built 03:40 (fixes up to a39d2aa4): the same
   MidnightAcct.claimContinuousFee run (alt/acct.spec, --timeout 60000) took 85 min, 55 of 167
   obligations unknown (no counterexample), as before the fixes.
+- With the batched invariant check (verify-midnight-gaps binary of 03:20, a39d2aa4) on the merged
+  tree (435 tags on Midnight.sol), AuthHarness.updatePosition still gives no result in 30 min at
+  --timeout 30000 (box at load ~9). The credit getter takes 3.2 s. The other heavy functions
+  (withdraw, take, liquidate, supplyCollateral, withdrawCollateral, flashLoan, multicall) were not
+  reached.
+- Shared binary of 03:40 (a39d2aa4), auth specs alone, --timeout 10000, load ~12:
+  AuthHarness.withdraw ends in 1412 s with 52 of 204 obligations failing. Trivially true ones are
+  among them: the OA_AUTH assert right after withdraw's own authorization require, and roleTs[id]
+  == 0 at touchMarket's creation point. So these are solver unknowns under load, not
+  counterexamples. withdraw stays open.
+- Shared binary with d9eed327 (Houdini without MBQI), auth specs alone, --timeout 10000:
+  AuthHarness.multicall now ends in 965 s (it did not finish in 13 min before), but fails 90 of
+  131 obligations (150 unknowns, 7 counterexamples). Every contract invariant fails "must hold
+  before an external call" at the delegatecall: Houdini drops the quantified invariants as loop
+  candidates. They hold trivially at the head, since the loop body writes storage only through the
+  external call, after which the invariants are assumed. Reported to the verifier owner: carry the
+  contract invariants through such loops without Houdini. flashLoan's two loops around token calls
+  are the same shape.

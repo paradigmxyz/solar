@@ -502,7 +502,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let guard = self.guard.clone();
         let ms = self.smt.timeout_ms().min(500);
-        let r = !matches!(self.smt.check_side(&guard, phi, ms), super::Res::Unsat);
+        let r = !self.ground_proves(&guard, phi, ms)
+            && !matches!(self.smt.check_side(&guard, phi, ms), super::Res::Unsat);
         self.houdini_memo.insert(key, r);
         r
     }
@@ -515,7 +516,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         let guard = self.guard.clone();
         // a side query: z3 alone, so a conjunction it cannot settle costs its budget only
         let ms = self.smt.timeout_ms().min(1500);
-        matches!(self.smt.check_side(&guard, phi, ms), super::Res::Unsat)
+        self.ground_proves(&guard, phi, ms)
+            || matches!(self.smt.check_side(&guard, phi, ms), super::Res::Unsat)
     }
 
     /// The term of candidate `c` in the state `env`, or None where it cannot be built there.

@@ -112,6 +112,9 @@ pub(crate) struct Contract<'a> {
     pub invariants: Vec<Spec<'a>>,
     /// `@custom:lock-stable P`: entry points callable under the reentrancy lock keep P true.
     pub lock_stable: Vec<Spec<'a>>,
+    /// `@custom:call-stable R`: a two-state relation (old() is the state before) that every
+    /// entry point keeps from entry to exit, so every external call that may reenter keeps it.
+    pub call_stable: Vec<Spec<'a>>,
     /// `@custom:frame-ghost T name`: ghosts of one call frame, which reentrant frames do not
     /// see or write, so an external call keeps them.
     pub frame_ghosts: Vec<String>,
@@ -759,6 +762,7 @@ pub(crate) fn build<'a>(
             modifiers: FxHashMap::default(),
             invariants: vec![],
             lock_stable: vec![],
+            call_stable: vec![],
             frame_ghosts: vec![],
             lock: None,
             lock_expr: None,
@@ -810,6 +814,21 @@ pub(crate) fn build<'a>(
                     }
                     "lock-stable" | "lock_stable" => {
                         con.lock_stable.extend(b.parse_spec(&content, span))
+                    }
+                    "call-stable" | "call_stable" => {
+                        // only this contract's own state: other accounts move ETH balances and
+                        // code, and each frame has its own msg
+                        let words: Vec<&str> =
+                            content.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+                        let outside = ["msg", "balance", "__balance", "__code_epoch", "gasleft"];
+                        if let Some(w) = outside.iter().find(|w| words.contains(w)) {
+                            b.errors.push((
+                                span,
+                                format!("@custom:call-stable may name only the contract's own state, not `{w}`"),
+                            ));
+                        } else {
+                            con.call_stable.extend(b.parse_spec(&content, span))
+                        }
                     }
                     "reentrancy-guard" | "reentrancy_guard" => {
                         let t = content.trim().to_string();
@@ -951,7 +970,7 @@ pub(crate) fn build<'a>(
             });
         }
         // an invariant holds across frames, a frame ghost is one frame's own
-        for inv in con.invariants.iter().chain(&con.lock_stable) {
+        for inv in con.invariants.iter().chain(&con.lock_stable).chain(&con.call_stable) {
             let words: Vec<&str> =
                 inv.text.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
             for g in &con.frame_ghosts {
@@ -1127,6 +1146,7 @@ pub(crate) fn build<'a>(
             modifiers: FxHashMap::default(),
             invariants: vec![],
             lock_stable: vec![],
+            call_stable: vec![],
             frame_ghosts: vec![],
             lock: None,
             lock_expr: None,
