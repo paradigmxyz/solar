@@ -206,3 +206,16 @@ Open:
   TickLib.tickToPrice (with its contract, reaching the recursive wExp) is not linked to its spec
   application, and ghost code (a lemma) may not call the recursive wExp; a function-level
   termination measure would unblock both.
+
+- Perf (binary of 01:59, box at load ~8): AuthHarness.updatePosition does not finish in 30 min on
+  the merged tree at --timeout 30000 (~270 obligations) or in 15 min on the auth specs alone at
+  --timeout 10000. On the auth specs alone with the lemma uses removed, at --timeout 5000, it ends in
+  726 s with 48 of 147 obligations unknown. Trivial asserts are among them (roleTs[id] == 0 at
+  touchMarket's creation point), so the time is per-query cost under ~45 quantified invariants, not
+  the lemmas. The 23:48 binary did the same run in 133 s on a lighter box. Suggested to the
+  verifier owner: check all invariants of one exit or call point in one query, and split only
+  when it is not unsat.
+- The mulDiv facts are now one @custom:use each (MulDivLemmas' guarded ResidualBound and
+  ArgumentLesserThanDenominatorB, proved), not broadcasts. Broadcasts over contract-level
+  functions instantiate at every mulDiv term.
+
