@@ -1,5 +1,5 @@
 {
-  "compiler": "0.8.38+commit.00000000.solar.0.0.0",
+  "compiler": "0.8.39+commit.00000000.solar.0.0.0",
   "format": "solar-verify loop heads 1",
   "functions": [
     {

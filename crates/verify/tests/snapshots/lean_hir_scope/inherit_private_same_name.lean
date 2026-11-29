@@ -1,7 +1,7 @@
 import Verify.Spec.Contract
 
 /-!
-Specs of `tests/snapshots/lean_hir_scope/inherit_private_same_name.sol`, exported by solar-verify 0.3.0 with `--emit-lean-spec`.
+Specs of `tests/snapshots/lean_hir_scope/inherit_private_same_name.sol`, exported by solar-verify 0.3.1 with `--emit-lean-spec`.
 Generated: do not edit.
 -/
 
