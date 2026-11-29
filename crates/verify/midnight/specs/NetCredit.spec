@@ -27,3 +27,11 @@
 == statement Midnight.liquidate /address payer = callback/
 @custom:assert forall bytes32 i, address u :: position[i][u].credit == aCredit[i][u] && position[i][u].pendingFee == aPending[i][u] && position[i][u].lastLossFactor == aLastLf[i][u] && position[i][u].lastAccrual == aLastAcc[i][u]
 @custom:assert forall bytes32 i :: i != id ==> marketState[i].lossFactor == aLf[i]
+
+# liquidateNetCreditNonIncreasing: liquidate changes no position's view inputs but may raise this
+# market's lossFactor (aLf holds it before); every user's net credit (slashed credit - slashed
+# pending fee, the accrued fee cancels) does not grow. Rests on mulDivDown monotone in b and
+# mulDivUp Lipschitz in b (MulDivLemmas.axiomMathMulDivDownMonotoneB, axiomMathMulDivUpLipschitzB).
+@define ACCT_NETF(c, p, llf, lf) (ACCT_PSC(c, llf, lf) - ACCT_PSPF(c, p, ACCT_PSC(c, llf, lf)))
+== statement Midnight.liquidate /address payer = callback/
+@custom:assert forall address u :: ACCT_NETF(position[id][u].credit, position[id][u].pendingFee, position[id][u].lastLossFactor, marketState[id].lossFactor) <= ACCT_NETF(aCredit[id][u], aPending[id][u], aLastLf[id][u], aLf[id])
