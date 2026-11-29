@@ -294,6 +294,9 @@ isHealthyNoBitmap 2 s, isHealthyEquivalent 7 s. MidnightNoDebt at --timeout 1200
 invariant right after the last callback, which the call's havoc then re-assumes), liquidate 30 min with 7 unknowns
 (the last-collateral steps and, with 1 << k in place of 2 ** k, the loop invariant, so the shared spec keeps 2 ** k).
 The NoDebt wrong variant (no lock exception) fails only as unknown in take (9 min), not with a counterexample.
+Re-run on the 8d740b04 binary (11:49 build): MidnightLock 45/45 in 2 min 55 s; CollateralBitmapHarness 35 s;
+CollateralCountHarness 68 s; LiqSpec 102 s; MidnightSum.isHealthy 50 s, realizableBadDebtOf 93 s, the three rules
+2-3 s each; MidnightNoDebt.take unchanged (6 min 21 s, the same assert after the last callback unknown at 120 s).
 
 Open: the bitmap-sum rules over liquidate and every function (stayHealthyLiquidateSameBorrower, stayHealthyOrLocked, liquidateAtCapRestoresHealth, realizableBadDebtCannotIncrease, liquidateRealizesBadDebt, postDropRbdLiquidateNonIncrease) now have their tools (LiqSpec.sum with bitPoint for a cleared bit and collPoint for one changed collateral; old() of a position named by ghosts nothing writes is usable: take's NoDebt steps compare with it and prove) but are not written; NoDebtWithoutCollateral in take and liquidate.
 
