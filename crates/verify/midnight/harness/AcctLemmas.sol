@@ -68,4 +68,37 @@ library AcctLemmas {
         /// @custom:assert u * b == u * s + u * f
         return;
     }
+
+    /// b < d and a > 0 => mulDivDown(a, b, d) < a where it returns (the loss factor strictly grows
+    /// when liquidate realizes bad debt).
+    /// @custom:broadcast-use MulDivLemmas.mulDivDownDef
+    /// @custom:ensures d == 0 || b >= d || a == 0 || a * b > type(uint256).max || UtilsLib.mulDivDown(a, b, d) < a
+    function mulDivDownLtGuarded(uint256 a, uint256 b, uint256 d) internal pure {
+        /// @custom:assert d == 0 || b >= d || a == 0 || a * b < a * d
+        return;
+    }
+
+    /// A position's net credit after slashing to loss factor lf (the slashed credit minus the slashed
+    /// pending fee; the accrued fee cancels), as NetCredit.spec's ACCT_NETF states it.
+    /// @custom:opaque uninterpreted in specs, unfolded by reveal
+    /// @custom:unbounded
+    function netF(uint256 c, uint256 p, uint256 llf, uint256 lf) internal pure returns (uint256) {
+        return (llf < 340282366920938463463374607431768211455 ? UtilsLib.mulDivDown(c, 340282366920938463463374607431768211455 - lf, 340282366920938463463374607431768211455 - llf) : 0)
+            - (c > 0 ? p - UtilsLib.mulDivUp(p, c - (llf < 340282366920938463463374607431768211455 ? UtilsLib.mulDivDown(c, 340282366920938463463374607431768211455 - lf, 340282366920938463463374607431768211455 - llf) : 0), c) : 0);
+    }
+
+    /// Net credit does not grow when the loss factor grows: the slashed credit drops (mulDivDown
+    /// monotone in b) by at least what the slashed pending fee drops (mulDivUp 1-Lipschitz in b for
+    /// pending <= credit).
+    /// @custom:broadcast
+    /// @custom:broadcast-use MulDivLemmas.axiomMathMulDivDownMonotoneB MulDivLemmas.axiomMathMulDivUpLipschitzB MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB MulDivLemmas.axiomMathMulDivDownZeroA MulDivLemmas.mulDivDownDef MulDivLemmas.mulDivUpDef
+    /// @custom:trigger netF(c, p, llf, lf1), netF(c, p, llf, lf2)
+    /// @custom:requires llf <= lf1 && lf1 <= lf2 && lf2 <= 340282366920938463463374607431768211455
+    /// @custom:requires p <= c && c < 2 ** 128
+    /// @custom:ensures netF(c, p, llf, lf2) <= netF(c, p, llf, lf1)
+    function netFMono(uint256 c, uint256 p, uint256 llf, uint256 lf1, uint256 lf2) internal pure {
+        /// @custom:reveal netF(c, p, llf, lf1)
+        /// @custom:reveal netF(c, p, llf, lf2)
+        return;
+    }
 }

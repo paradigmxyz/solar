@@ -3,7 +3,12 @@
 # (synced only in liquidate); updatePositionSyncsLastLossFactor and the other updatePosition rules
 # are ensures of harness/AcctHarness.sol (acctUpdatePosition, acctUpdateTwice, acctView).
 
-# lossFactorChangesIffBadDebt.
+# lossFactorChangesIffBadDebt. With bad debt, the new loss factor MAX - mulDivDown(MAX - lf, TU - bad,
+# TU) is strictly above lf (AcctLemmas.mulDivDownLtGuarded, proved; its arguments were computed by
+# the checked code on the path).
+== statement Midnight.liquidate /_marketState.totalUnits -= UtilsLib.toUint128\(badDebt\);/
+@custom:use AcctLemmas.mulDivDownLtGuarded(type(uint128).max - _lossFactor, _totalUnits - badDebt, _totalUnits)
+
 == statement Midnight.liquidate /address payer = callback/
 @custom:assert aLf[id] < ACCT_MAX128 ==> (marketState[id].lossFactor != aLf[id] <==> marketState[id].totalUnits < acctTU[id])
 
