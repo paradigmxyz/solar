@@ -15,17 +15,16 @@ def addressMask : Word := 0xffffffffffffffffffffffffffffffffffffffff
 
 /-- Ordered commands with a continuation for each read and each potentially
 failing effect. Equality permits interpretation in a stateful world, including
-static mode, aliasing, checked memory growth and failed allocation. -/
+static mode, aliasing and checked memory growth. -/
 inductive Action where
   | resume
   | workLimit
   | read (slot : Word) (next : Word → Action)
   | write (slot value : Word) (next : Action)
   | reserve (next : Action)
-  | allocate (next : Action)
 
 def clear (base : Word) : Action :=
-  .allocate (.write (base+8) 0 (.write (base+8+1) 0 .resume))
+  .write (base+8) 0 (.write (base+8+1) 0 .resume)
 
 def indexedShift (base : Word) : Nat → Word → Action
   | 0, _ => .workLimit
@@ -137,7 +136,7 @@ def completes : Action → Prop
   | .resume => True
   | .workLimit => False
   | .read _ next => ∀ word, completes (next word)
-  | .write _ _ next | .reserve next | .allocate next => completes next
+  | .write _ _ next | .reserve next => completes next
 
 private theorem advanceIndex (index : Word) (small : index.toNat ≤ 5) :
     (index+1).toNat = index.toNat+1 := by
@@ -177,8 +176,7 @@ theorem correspondence (base needle : Word) :
   simpa [address] using searchSimulation base needle 0 6 (by decide)
 
 /-! The two typed CFGs for the projection. Block 10 is the common continuation
-outside the cut. The deferred allocation's site is kept in the template and
-paired by its position, with equal placement at the world boundary. -/
+outside the cut. -/
 
 open State in
 section
@@ -220,15 +218,14 @@ private def reserveInstructions (id : Nat) : List Instruction := [
   op (id+3) 0x11 (.comparison .gt 256) [v (id+1),c 0xffffffffffffffff] 1,
   op (id+4) 0x17 (.binary .or 1) [v (id+2) 1,v (id+3) 1] 1]
 
-private def clearBlock (site id : Nat) : State.Block :=
-  ⟨[],[⟨some id,.pointer 0,none,.deferredAllocate "remove" site false false,[c 64]⟩,
-    add (id+1) base (c 8),store (v (id+1)) (c 0),add (id+2) (v (id+1)) (c 1),
-    store (v (id+2)) (c 0)],.jump 10⟩
+private def clearBlock (id : Nat) : State.Block :=
+  ⟨[],[add id base (c 8),store (v id) (c 0),add (id+1) (v id) (c 1),
+    store (v (id+1)) (c 0)],.jump 10⟩
 
 private def panicBlock : State.Block :=
   ⟨[],[mstore 32 (c 65),mstore 0 (c 0x4e487b71)],.reverted (c 28) (c 36)⟩
 
-def indexBlocks (site : Nat) : List State.Block := [
+def indexBlocks : List State.Block := [
   ⟨[],[],.jump 1⟩,
   ⟨[⟨0,.word 256,[(0,c 0),(3,v 7)]⟩],[lt 1 (v 0) (c 5)],br 1 2 10⟩,
   ⟨[],[add 2 (v 0) (v 0),add 3 (v 2) base,load 4 (v 3),mask 5 (v 4),
@@ -240,9 +237,9 @@ def indexBlocks (site : Nat) : List State.Block := [
     add 13 (v 8) (v 8),add 14 (v 13) base] ++ reserveInstructions 15,br 19 9 7⟩,
   ⟨[],[mstore 64 (v 16),load 20 (v 12),mask 21 (v 20),add 22 (v 12) (c 1),
     load 23 (v 22),store (v 14) (v 21),add 24 (v 14) (c 1),store (v 24) (v 23)],.jump 5⟩,
-  clearBlock site 25,panicBlock]
+  clearBlock 25,panicBlock]
 
-def pointerBlocks (site : Nat) (recoveryShift : Word) : List State.Block := [
+def pointerBlocks (recoveryShift : Word) : List State.Block := [
   ⟨[],[add 0 base (c 10)],.jump 1⟩,
   ⟨[⟨1,.word 256,[(0,base),(3,v 6)]⟩],
     [⟨some 2,.word 1,none,.notEqual,[v 0,v 1]⟩],br 2 2 10⟩,
@@ -256,7 +253,7 @@ def pointerBlocks (site : Nat) (recoveryShift : Word) : List State.Block := [
   ⟨[],[mstore 64 (v 17),load 21 (v 15),mask 22 (v 21),add 23 (v 12) (c 3),
     load 24 (v 23),store (v 12) (v 22),add 25 (v 12) (c 1),store (v 25) (v 24),
     add 26 (v 12) (c 2)],.jump 5⟩,
-  clearBlock site 27,panicBlock]
+  clearBlock 27,panicBlock]
 
 end
 
