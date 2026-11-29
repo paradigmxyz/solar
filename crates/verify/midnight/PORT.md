@@ -178,10 +178,11 @@ counterexamples for MulDivLemmas (5), MulDivRules (5), ExactMathRules (4), TickT
 negative-range strict, tickToPriceIsMonotonic strict; unknown (not proved) for tickToPriceAtMostWad strict, expRCore strict, wMono
 reversed and the three EcrecoverAuthorizer variants.
 
-Timings (this machine, --jobs 1, --timeout 60000, wall): UtilsLib.mulDivDown/Up 0.1 s; MulDivLemmas
-46 lemmas 4 s; MulDivRules 59 functions 16 s; ExactMathRules 2 s; TickLib.wExp contract 79 s;
-TickToPriceRules 28 functions about 10 min (slowest: wCode/wOf 30 s each, tickToPriceAtMostWad 38 s,
-wPosStepJumps 25 s); EcrecoverAuthorizer.setIsAuthorized 61 s. Certora confs: MulDiv loop_iter 2,
+Timings (this machine, solar-verify of 23:48 on Nov 28, --jobs 1, --timeout 60000, wall per run.sh
+invocation including apply_specs): UtilsLib.mulDivDown/Up 3 s each; MulDivLemmas 46 lemmas 11 s;
+MulDivRules 59 functions 47 s; ExactMathRules 4 s; TickLib.wExp contract 122 s; TickToPriceRules
+36 functions about 4.5 min (slowest: tickToPriceOf 48 s, wPosStepJumps 23 s with its hints,
+tickToPriceAtMostWad 22 s); EcrecoverAuthorizer.setIsAuthorized 8 s. Certora confs: MulDiv loop_iter 2,
 -timeout 3600; ExactMath smt_timeout 7200 x 10 seeds; TickToPrice smt_timeout 3600 x 3 seeds;
 EcrecoverAuthorizer loop_iter 2, optimistic hashing, smt_timeout 7200 x 5 seeds.
 ## Health and liquidation (area: liq)

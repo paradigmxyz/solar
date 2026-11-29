@@ -8,8 +8,9 @@ import {TickLib, MAX_TICK, LN_ONE_PLUS_DELTA, PRICE_ROUNDING_STEP} from "../src/
 ///
 /// TickLib.wExp has an exact contract (specs/Math.spec): on |x| <= 1e20 it returns wOf(x)
 /// below. qOf, rOf, sOf, tOf and expROf are Certora's qOnPositiveRange and expR, in unbounded
-/// spec arithmetic with Solidity's rounding towards zero.
-contract TickToPriceRules {
+/// spec arithmetic with Solidity's rounding towards zero. A library, so that specs elsewhere
+/// (TickLib.priceToTick's loop) can name its functions.
+library TickToPriceRules {
     int256 internal constant M = 16817989975223754156;
 
     function qOf(int256 x) internal pure returns (int256) {
@@ -229,6 +230,10 @@ contract TickToPriceRules {
     /// @custom:requires qOf(x + 1) == qOf(x) + 1
     /// @custom:ensures wPos(x) <= wPos(x + 1)
     function wPosStepJumps(int256 x) internal pure {
+        /// At a jump r goes from ln2 - offset - 1 to -offset, where expR halves exactly.
+        /// @custom:assert rOf(x) == 370535965570485438 && rOf(x + 1) == -322611214989459870
+        /// @custom:assert expROf(x) == 1447663323139670138 && expROf(x + 1) == 723831661569835069
+        /// @custom:assert 2 ** uint256(qOf(x + 1)) == 2 * 2 ** uint256(qOf(x))
         /// @custom:use wPosRange(x)
         /// @custom:use wPosRange(x + 1)
         /// @custom:reveal wPos(x)
@@ -348,6 +353,7 @@ contract TickToPriceRules {
 
     /// TickLib.tickToPrice, with its value in terms of wOf.
     /// @custom:ensures tick <= 6744 && result == priceOfW(wOf(argOf(tick)))
+    /// @custom:ensures result == priceAt(tick)
     /// @custom:ensures wOf(argOf(tick)) <= 2 ** 206
     function tickToPriceOf(uint256 tick) internal pure returns (uint256) {
         uint256 p = TickLib.tickToPrice(tick);
@@ -385,4 +391,44 @@ contract TickToPriceRules {
             x;
         }
     }
+
+    // ------------------------------------------------------------ PriceToTick.spec support
+
+    /// tickToPrice(t) for 0 <= t <= 6744, in terms of wOf (tickToPriceOf proves it). The names
+    /// are qualified: specs in TickLib inline this body in TickLib's scope (GAPS.md, math).
+    function priceAt(int256 t) internal pure returns (uint256) {
+        return TickToPriceRules.priceOfW(TickToPriceRules.wOf(4987541511039073 * (3372 - t)));
+    }
+
+    /// wOf is non-decreasing and tickToPrice's rounding of it non-increasing, wherever two wOf
+    /// applications meet.
+    /// @custom:broadcast
+    /// @custom:trigger wOf(x), wOf(y)
+    /// @custom:requires -M <= x && x <= y && y <= M
+    /// @custom:ensures wOf(x) <= wOf(y) && priceOfW(wOf(y)) <= priceOfW(wOf(x))
+    function priceMonoB(int256 x, int256 y) internal pure {
+        /// @custom:use wMono(x, y)
+        /// @custom:use wBound(y)
+        /// @custom:use priceOfWAntitone(wOf(y), wOf(x))
+        x;
+    }
+
+    /// @custom:ensures priceAt(6744) == 10 ** 18
+    function maxTickPrice() internal pure {
+        /// @custom:use wLink(-16817989975223754156)
+        /// @custom:use wBound(-16817989975223754156)
+        return;
+    }
+
+    /// The rounding priceToTick returns: the least multiple of s at least low.
+    /// @custom:ensures s > 0 ==> (low + s - 1) / s * s >= low && (low + s - 1) / s * s < low + s
+    /// @custom:ensures s > 0 ==> (low + s - 1) / s * s % s == 0
+    /// @custom:ensures s > 0 ==> (low + s - 1) / s * s == 0 || (low + s - 1) / s * s >= s
+    /// @custom:ensures s > 0 && low == 0 ==> (low + s - 1) / s * s == 0
+    function ceilMul(uint256 low, uint256 s) internal pure {}
+
+    /// Two multiples of s are equal or at least s apart.
+    /// @custom:requires s > 0 && a % s == 0 && b % s == 0 && b < a
+    /// @custom:ensures b <= a - s
+    function multGap(uint256 a, uint256 b, uint256 s) internal pure {}
 }
