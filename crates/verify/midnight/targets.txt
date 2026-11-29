@@ -17,6 +17,7 @@ harness/CollateralBitmapLemmas.sol
 harness/CollateralBitmapHarness.sol
 # acct
 harness/AcctHarness.sol
+harness/AcctLemmas.sol
 # liq
 harness/LiqLemmas.sol
 harness/Liq.sol

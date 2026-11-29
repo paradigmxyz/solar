@@ -18,8 +18,10 @@
 # sorted after it.
 
 @define ACCT_MAX128 340282366920938463463374607431768211455
+@define ACCT_TTM(m) (m.maturity > block.timestamp ? m.maturity - block.timestamp : 0)
 
 == contract Midnight
+@custom:spec-import ../harness/AcctLemmas.sol
 @custom:ghost mapping(bytes32 => uint256) acctW
 @custom:ghost mapping(bytes32 => uint256) acctTU
 @custom:ghost mapping(address => uint256) acctCSF
@@ -58,12 +60,12 @@
 # pending fee, accrued fee, and the returned credit (VC) and pending fee (VP).
 @define ACCT_PSC(c, llf, lf) (llf < ACCT_MAX128 ? UtilsLib.mulDivDown(c, ACCT_MAX128 - lf, ACCT_MAX128 - llf) : 0)
 @define ACCT_PSPF(c, p, psc) (c > 0 ? p - UtilsLib.mulDivUp(p, c - psc, c) : 0)
-@define ACCT_FEE(pspf, la, mat) (la < mat ? UtilsLib.mulDivDown(pspf, (block.timestamp < mat ? block.timestamp : mat) - la, mat - la) : 0)
+@define ACCT_FEE(pspf, la, mat) (la < mat ? uint128(UtilsLib.mulDivDown(pspf, (block.timestamp < mat ? block.timestamp : mat) - la, mat - la)) : 0)
 @define ACCT_P_PSC(id, u) ACCT_PSC(position[id][u].credit, position[id][u].lastLossFactor, marketState[id].lossFactor)
 @define ACCT_P_PSPF(id, u) ACCT_PSPF(position[id][u].credit, position[id][u].pendingFee, ACCT_P_PSC(id, u))
 @define ACCT_VF(m, id, u) ACCT_FEE(ACCT_P_PSPF(id, u), position[id][u].lastAccrual, m.maturity)
-@define ACCT_VC(m, id, u) (ACCT_P_PSC(id, u) - ACCT_VF(m, id, u))
-@define ACCT_VP(m, id, u) (ACCT_P_PSPF(id, u) - ACCT_VF(m, id, u))
+@define ACCT_VC(m, id, u) (uint128(ACCT_P_PSC(id, u)) - ACCT_VF(m, id, u))
+@define ACCT_VP(m, id, u) (uint128(ACCT_P_PSPF(id, u)) - ACCT_VF(m, id, u))
 
 # Snapshots of the up-to-date view, taken right before the function's own _updatePosition calls
 # (after touchMarket): what Certora reads with updatePositionView before the call.
@@ -93,3 +95,92 @@
 @custom:ghost acctSnapSVP = ACCT_VP(offer.market, id, seller)
 @custom:ghost acctSnapSVF = ACCT_VF(offer.market, id, seller)
 @custom:ghost acctSnapCFC = marketState[id].continuousFeeCredit
+
+# ---------------------------------------------------------------- steps: take
+# Facts the per-frame take asserts rest on, each proved where it is stated (an assert is proved,
+# then assumed). At the snapshot point, zero facts of the snapshotted views (both
+# positions), from AcctLemmas (proved; the lemma arguments are guarded so they stay in uint256 on
+# every path, since a @custom:use binds them unchecked, and equal the snapshot's terms wherever
+# those are evaluated): a position take does not update has credit 0 and a view of 0 (ZeroA on the
+# slashed credit and on the fee). The post-maturity facts of an updated position are proved in the
+# view itself (UpdatePositionView.spec).
+@define ACCT_MAX256W 115792089237316195423570985008687907853269984665640564039457584007913129639935
+@define ACCT_G(x) (((x) >= 0 && (x) <= ACCT_MAX256W) ? (x) : 0)
+@define ACCT_FB(m, id, u) ((position[id][u].lastAccrual < m.maturity && block.timestamp >= position[id][u].lastAccrual) ? (block.timestamp < m.maturity ? block.timestamp : m.maturity) - position[id][u].lastAccrual : 0)
+@define ACCT_FD(m, id, u) (position[id][u].lastAccrual < m.maturity ? m.maturity - position[id][u].lastAccrual : 0)
+
+== statement Midnight.take /if \(hasCredit\(id, buyer\) \|\| units > buyerPos.debt\)/
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(position[id][buyer].credit, type(uint128).max - marketState[id].lossFactor, type(uint128).max - position[id][buyer].lastLossFactor)
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(ACCT_G(ACCT_P_PSPF(id, buyer)), ACCT_FB(offer.market, id, buyer), ACCT_FD(offer.market, id, buyer))
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(position[id][seller].credit, type(uint128).max - marketState[id].lossFactor, type(uint128).max - position[id][seller].lastLossFactor)
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(ACCT_G(ACCT_P_PSPF(id, seller)), ACCT_FB(offer.market, id, seller), ACCT_FD(offer.market, id, seller))
+
+# After the buyer's (conditional) update, then after the seller's: each position is its snapshot
+# view (split by whether take updated it: an updated position was synced by _updatePosition, one
+# not updated has credit 0 and a zero view), with pending fee <= credit; continuousFeeCredit grew
+# by the accrued fees. Asserting the buyer's facts before the seller's update keeps each query's
+# path short. (The post-maturity facts of an update are asserted in _updatePosition against the
+# mirrors before their sync, UpdatePositionView.spec; after it the mirrors hold the updated values.)
+@define ACCT_BUPD (acctSnapBC > 0 || units > aDebt[id][buyer])
+@define ACCT_SUPD (acctSnapSC > 0)
+@define ACCT_MAT offer.market.maturity
+
+== statement Midnight.take /if \(hasCredit\(id, seller\)\) _updatePosition/
+@custom:assert ACCT_BUPD ==> position[id][buyer].credit == acctSnapBVC
+@custom:assert ACCT_BUPD ==> position[id][buyer].pendingFee == acctSnapBVP
+@custom:assert !ACCT_BUPD ==> acctSnapBVC == 0
+@custom:assert !ACCT_BUPD ==> acctSnapBVP == 0
+@custom:assert !ACCT_BUPD ==> acctSnapBVF == 0
+@custom:assert position[id][buyer].credit == acctSnapBVC
+@custom:assert position[id][buyer].pendingFee == acctSnapBVP
+@custom:assert acctSnapBVP <= acctSnapBVC
+@custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF
+
+== statement Midnight.take /uint256 buyerCreditIncrease = UtilsLib.zeroFloorSub/
+@custom:assert ACCT_SUPD ==> position[id][seller].credit == acctSnapSVC
+@custom:assert ACCT_SUPD ==> position[id][seller].pendingFee == acctSnapSVP
+@custom:assert !ACCT_SUPD ==> acctSnapSVC == 0
+@custom:assert !ACCT_SUPD ==> acctSnapSVP == 0
+@custom:assert !ACCT_SUPD ==> acctSnapSVF == 0
+@custom:assert position[id][seller].credit == acctSnapSVC
+@custom:assert position[id][seller].pendingFee == acctSnapSVP
+@custom:assert acctSnapSVP <= acctSnapSVC
+@custom:assert position[id][buyer].credit == acctSnapBVC
+@custom:assert position[id][buyer].pendingFee == acctSnapBVP
+@custom:assert marketState[id].continuousFeeCredit == acctSnapCFC + acctSnapBVF + acctSnapSVF
+
+# The buyer's pending fee increase is mulDivDown(increase, fee * ttm, WAD): its definition, and 0
+# when ttm is 0 (both proved). The arguments are the call's, which returned.
+== statement Midnight.take /uint128 sellerPendingFeeDecrease = sellerPos\.credit > 0/
+@custom:use AcctLemmas.mulDivDownDefGuarded(buyerCreditIncrease, marketState[id].continuousFee * timeToMaturity, 1000000000000000000)
+@custom:use AcctLemmas.mulDivDownZeroBGuarded(buyerCreditIncrease, marketState[id].continuousFee * timeToMaturity, 1000000000000000000)
+
+# The seller's pending fee decrease is mulDivUp(pending, decrease, credit) when credit > 0: its
+# definition, and at most the decrease since pending <= credit (both proved).
+== statement Midnight.take /require\(block.timestamp <= offer.market.maturity \|\| sellerDebtIncrease == 0/
+@custom:use AcctLemmas.mulDivUpDefGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
+@custom:use AcctLemmas.mulDivUpArgLeDenomAGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
+
+# The fee amounts as plain arithmetic: the seller's decrease after the requires and before take's
+# writes, the buyer's increase once its credit write has shown buyerCreditIncrease < 2^128 (the
+# numerator bound of its mulDiv in the lemma's form: the code names the product fee * ttm, the
+# lemma's argument is the product itself); each bounded by the credit change.
+== statement Midnight.take /sellerPos.pendingFee -= sellerPendingFeeDecrease;/
+@custom:assert timeToMaturity == ACCT_TTM(offer.market)
+@custom:assert buyerCreditIncrease * (marketState[id].continuousFee * timeToMaturity) <= ACCT_MAX256W
+@custom:assert buyerPendingFeeIncrease == (buyerCreditIncrease * (marketState[id].continuousFee * timeToMaturity)) / 1000000000000000000
+@custom:assert buyerPendingFeeIncrease <= buyerCreditIncrease
+
+== statement Midnight.take /buyerPos.debt -= UtilsLib.toUint128\(units - buyerCreditIncrease\);/
+@custom:assert sellerCreditDecrease <= position[id][seller].credit
+@custom:assert position[id][seller].credit == 0 ==> sellerPendingFeeDecrease == 0
+@custom:assert position[id][seller].credit > 0 ==> sellerPendingFeeDecrease == (position[id][seller].pendingFee * sellerCreditDecrease + position[id][seller].credit - 1) / position[id][seller].credit
+@custom:assert sellerPendingFeeDecrease <= sellerCreditDecrease
+
+# take's return for units == 0 (Midnight.spec's takeInputOutputConsistency): both asset amounts
+# are mulDiv(0, price, WAD) = 0 (ZeroA, proved).
+== statement Midnight.take /uint256 sellerAssets = offer.buy/
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(units, buyerPrice, 1000000000000000000)
+@custom:use AcctLemmas.mulDivUpZeroAGuarded(units, buyerPrice, 1000000000000000000)
+@custom:use AcctLemmas.mulDivDownZeroAGuarded(units, sellerPrice, 1000000000000000000)
+@custom:use AcctLemmas.mulDivUpZeroAGuarded(units, sellerPrice, 1000000000000000000)

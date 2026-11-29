@@ -42,6 +42,14 @@ pub(crate) type Val = Var;
 type Env = BTreeMap<String, Var>;
 type R<T> = Result<T, (Span, String)>;
 
+/// The answer of a grounded query (`Enc::ground_query`).
+pub(crate) enum Ground {
+    Proved,
+    /// A model of the query that satisfies every quantified fact: a counterexample.
+    Refuted(Vec<(String, String)>),
+    Open,
+}
+
 pub(crate) struct Failure {
     pub kind: String,
     pub span: Span,
@@ -886,8 +894,23 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let guard = self.guard.clone();
         let ms = (self.smt.timeout_ms() / 6).clamp(500, 10_000);
-        if self.ground_proves(&guard, phi, ms) {
-            self.smt.settled(&guard, phi, role, "proved by a grounded query");
+        let refuted = match self.ground_query(&guard, phi, ms, true) {
+            Ground::Proved => {
+                self.smt.settled(&guard, phi, role, "proved by a grounded query");
+                return;
+            }
+            Ground::Refuted(cex) => Some(cex),
+            Ground::Open => None,
+        };
+        if let Some(cex) = refuted {
+            self.failed_goals.push((guard, phi.to_string()));
+            self.fails.push(Failure {
+                kind: kind.into(),
+                span,
+                spec: spec.map(|s| (s.text.clone(), s.span)),
+                cex,
+                note: None,
+            });
             return;
         }
         let cex = self.cex_terms.clone();
@@ -899,11 +922,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             Res::Unknown(why) => {
                 // Case split on the branch conditions seen so far: each case is a smaller query,
                 // and together the cases cover every path, so proving all of them proves phi.
-                // Bounded by sub-check count and by wall time (2x the per-query timeout), so a
+                // Bounded by sub-check count and by wall time (the per-query timeout), so a
                 // hopeless query costs a bounded amount and the rest of the file still runs.
                 let mut budget = 12usize;
                 let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_millis(2 * self.smt.timeout_ms());
+                    + std::time::Duration::from_millis(self.smt.timeout_ms());
                 if !self.splits.is_empty()
                     && self.split_prove(&guard, phi, 0, &mut budget, deadline, parent)
                 {
@@ -926,14 +949,29 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// Whether the grounded weakening of the query (see `ground`) is unsat within `ms`, which
     /// proves `goal` under `guard`.
     pub(super) fn ground_proves(&mut self, guard: &str, goal: &str, ms: u64) -> bool {
+        matches!(self.ground_query(guard, goal, ms, false), Ground::Proved)
+    }
+
+    /// The grounded query of `goal` under `guard`: proved when its quantifier-free weakening is
+    /// unsat. With `refute`, a model of the weakening is checked against every quantified fact it
+    /// switches on (model-based instantiation): a fact the model violates is instantiated at the
+    /// violating keys and the query asked again, and a model that satisfies all of them is a
+    /// counterexample to the query with the quantifiers.
+    pub(super) fn ground_query(
+        &mut self,
+        guard: &str,
+        goal: &str,
+        ms: u64,
+        refute: bool,
+    ) -> Ground {
         if self.qfacts.is_empty() || guard == "false" {
-            return false;
+            return Ground::Open;
         }
         let facts = ground::path_facts(guard, &self.all_defs, &self.qfacts);
         if facts.is_empty() {
-            return false;
+            return Ground::Open;
         }
-        let Some(g0) = ground::parse1(goal) else { return false };
+        let Some(g0) = ground::parse1(goal) else { return Ground::Open };
         let bound_free = |idx: ground::Indices| -> ground::Indices {
             idx.into_iter()
                 .map(|(k, v)| (k, v.into_iter().filter(|t| !t.contains('!')).collect()))
@@ -949,7 +987,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             c
         });
         self.n = n;
-        let Some(g1) = g1 else { return false };
+        let Some(g1) = g1 else { return Ground::Open };
         let idx = bound_free(ground::indices(&g1, &self.all_defs, 200_000));
         let mut parts = vec![guard.to_string()];
         for q in &facts {
@@ -961,23 +999,298 @@ impl<'p, 'a> Vc<'p, 'a> {
         for d in decls {
             self.smt.send(&d);
         }
-        let g = format!("(and {})", parts.join(" "));
         let goal = g1.to_string();
         if std::env::var_os("SOLAR_VERIFY_DEBUG_GROUND").is_some() {
             eprintln!(
-                "ground: goal {goal}
-  {} facts on the path, {} grounded; indices {:?}
-  {}",
+                "ground: goal {goal}\n  {} facts on the path, {} grounded; indices {:?}\n  {}",
                 facts.len(),
                 parts.len() - 1,
                 idx,
-                parts[1..].join(
-                    "
-  "
-                )
+                parts[1..].join("\n  ")
             );
         }
-        matches!(self.smt.check_ground(&g, &goal, ms), Res::Unsat)
+        if !refute || std::env::var("SOLAR_VERIFY_REFUTE").as_deref() == Ok("off") {
+            let g = format!("(and {})", parts.join(" "));
+            return if matches!(self.smt.check_ground(&g, &goal, ms), Res::Unsat) {
+                Ground::Proved
+            } else {
+                Ground::Open
+            };
+        }
+        self.refine(parts, &goal, &idx, ms)
+    }
+
+    /// The model-based instantiation loop of `ground_query`.
+    fn refine(
+        &mut self,
+        mut parts: Vec<String>,
+        goal: &str,
+        idx: &ground::Indices,
+        ms: u64,
+    ) -> Ground {
+        use crate::sexp::Sexp;
+        let debug = std::env::var_os("SOLAR_VERIFY_DEBUG_GROUND").is_some();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3 * ms);
+        let mut facts: Vec<(String, Sexp)> =
+            self.qfacts.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        facts.sort_by(|a, b| a.0.cmp(&b.0));
+        let names: Vec<String> = facts.iter().map(|(q, _)| q.clone()).collect();
+        let mut terms: Vec<String> = idx.values().flatten().cloned().collect();
+        terms.sort();
+        terms.dedup();
+        terms.truncate(200);
+        let mut seen: FxHashSet<String> = parts.iter().cloned().collect();
+        let mut mbqi = false;
+        let mut whole_in: FxHashSet<usize> = FxHashSet::default();
+        // facts instantiated at a value no term of the query has
+        let mut at_values: FxHashSet<usize> = FxHashSet::default();
+        let mut round = 0;
+        while round < 8 {
+            let left =
+                deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
+            if round > 0 && left < 300 {
+                return Ground::Open;
+            }
+            let g = format!("(and {})", parts.join(" "));
+            // MBQI on a grounded query either finds a model at once or not at all: a short
+            // budget, so a true obligation the grounded query cannot prove loses little
+            let t = if round == 0 && !mbqi { ms } else { ms.min(2500).min(left.max(300)) };
+            match self.smt.open_model(&g, goal, t, mbqi) {
+                Some(true) => return Ground::Proved,
+                // E-matching saturated (the quantified facts stay asserted behind |qon|, and
+                // lemma axioms keep their quantifiers): ask again with MBQI, which can build a
+                // model of them
+                None if !mbqi => {
+                    mbqi = true;
+                    continue;
+                }
+                None => return Ground::Open,
+                Some(false) => {}
+            }
+            round += 1;
+            // In the model's scope: the quantified facts switched on that it violates, and for
+            // each violated universal statement, the query's index terms where it is false.
+            // a fact asserted in a scope since closed (an inference trial) is not in the
+            // solver: its switch is not declared, and it constrains nothing
+            let on = match self.smt.model_values(&names) {
+                Some(v) => v,
+                None => names
+                    .iter()
+                    .map(|n| {
+                        self.smt
+                            .model_values(std::slice::from_ref(n))
+                            .and_then(|v| v.into_iter().next())
+                            .unwrap_or_else(|| "false".into())
+                    })
+                    .collect(),
+            };
+            // a fact the model cannot be shown to satisfy or violate
+            let mut undecided = on.len() != names.len();
+            // (fact, path to the universal statement, its residual in the model)
+            let mut residuals: Vec<(usize, Vec<usize>, Sexp)> = vec![];
+            // instances at index terms, as (fact, path, binder terms)
+            let mut found: Vec<(usize, Vec<usize>, Vec<Sexp>)> = vec![];
+            let mut evals = 0usize;
+            for (k, (_, phi)) in facts.iter().enumerate() {
+                // a fact in the query whole holds in the model: z3 answers sat over
+                // quantifiers only for a model its instantiation checked
+                if undecided || on[k] != "true" || whole_in.contains(&k) {
+                    continue;
+                }
+                let whole = self.smt.model_eval(&phi.to_string());
+                if whole.as_ref().and_then(|w| w.as_atom()) == Some("true") {
+                    continue;
+                }
+                let paths = ground::outer_foralls(phi);
+                // its quantifiers must all be universal statements the loop can instantiate
+                let rest = ground::only_forall(phi, &paths, usize::MAX);
+                if whole.is_none() || ground::has_quant(&rest) {
+                    undecided = true;
+                    break;
+                }
+                for j in 0..paths.len() {
+                    let part = ground::only_forall(phi, &paths, j);
+                    let r = match self.smt.model_eval(&part.to_string()) {
+                        Some(r) if r.as_atom() == Some("true") => continue,
+                        Some(r) => r,
+                        None => {
+                            undecided = true;
+                            continue;
+                        }
+                    };
+                    let Some((binders, body)) =
+                        ground::node_at(phi, &paths[j]).and_then(ground::forall_parts)
+                    else {
+                        undecided = true;
+                        continue;
+                    };
+                    let cands = ground::candidates(body, &binders, idx);
+                    let per: Vec<Vec<String>> = binders
+                        .iter()
+                        .enumerate()
+                        .map(|(b, (_, sort))| match () {
+                            _ if sort != "Int" => vec![],
+                            _ if !cands[b].is_empty() => cands[b].clone(),
+                            _ => terms.iter().take(8).cloned().collect(),
+                        })
+                        .collect();
+                    let n: usize = per.iter().map(Vec::len).product();
+                    let mut hits = 0;
+                    if n > 0 && n <= 64 {
+                        let mut pick = vec![0usize; per.len()];
+                        'combos: loop {
+                            if evals >= 400 || hits >= 4 {
+                                break;
+                            }
+                            let to: Vec<Sexp> = per
+                                .iter()
+                                .zip(&pick)
+                                .map(|(c, &i)| {
+                                    ground::parse1(&c[i])
+                                        .unwrap_or_else(|| Sexp::Atom(c[i].clone()))
+                                })
+                                .collect();
+                            let inst = ground::replace_at(
+                                &part,
+                                &paths[j],
+                                ground::instantiate(body, &binders, &to),
+                            );
+                            evals += 1;
+                            if self
+                                .smt
+                                .model_eval(&inst.to_string())
+                                .and_then(|v| v.as_atom().map(String::from))
+                                .as_deref()
+                                == Some("false")
+                            {
+                                found.push((k, paths[j].clone(), to));
+                                hits += 1;
+                            }
+                            let mut b = 0;
+                            loop {
+                                if b == pick.len() {
+                                    break 'combos;
+                                }
+                                pick[b] += 1;
+                                if pick[b] < per[b].len() {
+                                    break;
+                                }
+                                pick[b] = 0;
+                                b += 1;
+                            }
+                        }
+                    }
+                    if hits == 0 {
+                        residuals.push((k, paths[j].clone(), r));
+                    }
+                }
+            }
+            let cex = if !undecided && found.is_empty() {
+                let cex = self.cex_terms.clone();
+                self.smt.model_cex(&cex)
+            } else {
+                vec![]
+            };
+            let tvals = self.smt.model_values(&terms).unwrap_or_default();
+            self.smt.close_model();
+            // the residuals over the model's values, decided by a fresh solver: a statement
+            // that holds there is satisfied, one that does not gives its violating values
+            let answers = if residuals.is_empty() || !found.is_empty() || undecided {
+                vec![Residual::Unknown; residuals.len()]
+            } else {
+                decide_residuals(&residuals, left.clamp(1000, 10_000))
+            };
+            if debug {
+                eprintln!(
+                    "refine: round {round}: {} instances at index terms, residuals {answers:?}, undecided {undecided}",
+                    found.len(),
+                );
+            }
+            if !undecided
+                && found.is_empty()
+                && answers.iter().all(|a| matches!(a, Residual::Holds))
+            {
+                return Ground::Refuted(cex);
+            }
+            let mut added = false;
+            let mut whole = vec![];
+            for ((k, path, _), ans) in residuals.iter().zip(&answers) {
+                match ans {
+                    Residual::Holds => {}
+                    Residual::Witness(wit) => {
+                        let Some((binders, _)) =
+                            ground::node_at(&facts[*k].1, path).and_then(ground::forall_parts)
+                        else {
+                            continue;
+                        };
+                        let mut to = vec![];
+                        for (name, sort) in &binders {
+                            let v = wit
+                                .iter()
+                                .find(|(n, _)| n.trim_matches('|') == name.trim_matches('|'))
+                                .map(|(_, v)| v.clone());
+                            let term = match v {
+                                // a term of the query with the witness's value, else the value
+                                Some(v) => terms
+                                    .iter()
+                                    .zip(&tvals)
+                                    .find(|(_, tv)| **tv == v)
+                                    .map(|(t, _)| t.clone())
+                                    .unwrap_or(v),
+                                None if sort == "Int" => "0".into(),
+                                None if sort == "Bool" => "false".into(),
+                                None => break,
+                            };
+                            to.push(
+                                ground::parse1(&term).unwrap_or_else(|| Sexp::Atom(term.clone())),
+                            );
+                        }
+                        // a statement violated at a fresh value again: the model keeps
+                        // moving its violation to new keys, which instances never end
+                        let fresh = to.iter().any(|t| !terms.contains(&t.to_string()));
+                        if to.len() == binders.len() && !(fresh && !at_values.insert(*k)) {
+                            found.push((*k, path.clone(), to));
+                        } else {
+                            whole.push(*k);
+                        }
+                    }
+                    Residual::Unknown => whole.push(*k),
+                }
+            }
+            for (k, path, to) in found {
+                let (q, phi) = &facts[k];
+                let Some((binders, body)) =
+                    ground::node_at(phi, &path).and_then(ground::forall_parts)
+                else {
+                    continue;
+                };
+                let inst = ground::replace_at(phi, &path, ground::instantiate(body, &binders, &to));
+                let w = ground::weaken(&inst, true, idx);
+                let part = format!("(=> {q} {w})");
+                if seen.insert(part.clone()) {
+                    parts.push(part);
+                    added = true;
+                } else {
+                    whole.push(k);
+                }
+            }
+            // a statement no instance settles joins the query whole: z3's own model-based
+            // instantiation then handles it, with the few facts that need it rather than all
+            for k in whole {
+                let (q, phi) = &facts[k];
+                let part = format!("(=> {q} {phi})");
+                if seen.insert(part.clone()) {
+                    parts.push(part);
+                    whole_in.insert(k);
+                    added = true;
+                    mbqi = true;
+                }
+            }
+            if !added {
+                return Ground::Open;
+            }
+        }
+        Ground::Open
     }
     fn split_prove(
         &mut self,
@@ -992,7 +1305,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             return false;
         }
         let c = self.splits[i].clone();
-        let sub = (self.smt.timeout_ms() / 3).max(2000);
+        let sub = (self.smt.timeout_ms() / 4).max(2000);
         for lit in [c.clone(), format!("(not {c})")] {
             let left =
                 deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64;
@@ -1026,10 +1339,16 @@ impl<'p, 'a> Vc<'p, 'a> {
             let guard = self.guard.clone();
             let ms = (self.smt.timeout_ms() / 2).min(10_000);
             let gms = (self.smt.timeout_ms() / 6).clamp(500, 10_000);
-            if self.ground_proves(&guard, &all, gms) || {
-                self.smt.role = Some(Role::Side);
-                matches!(self.smt.check_quick(&guard, &all, ms), Res::Unsat)
-            } {
+            let proved = match self.ground_query(&guard, &all, gms, true) {
+                Ground::Proved => true,
+                // one of them fails: each is asked on its own below
+                Ground::Refuted(_) => false,
+                Ground::Open => {
+                    self.smt.role = Some(Role::Side);
+                    matches!(self.smt.check_quick(&guard, &all, ms), Res::Unsat)
+                }
+            };
+            if proved {
                 for (t, inv) in &items {
                     self.checks += 1;
                     let role = Role::Obligation {
@@ -1292,6 +1611,20 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
         }
         let r = (|| -> R<()> {
+            // the lemma was proved for parameter values in their types' ranges only
+            for ((n, ty), a) in lf.params.iter().zip(&vals) {
+                if let Some(range) = ty.range(&a.t) {
+                    self.check(
+                        &range,
+                        &format!(
+                            "argument `{n}` of lemma `{}` is out of its type's range",
+                            lf.name
+                        ),
+                        sp.span,
+                        None,
+                    );
+                }
+            }
             for rq in &lf.requires {
                 let v = self.eval_spec(rq.expr)?;
                 self.check(
@@ -4921,6 +5254,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                         // A low-level call may fail (returning false, moving nothing); on success
                         // its value leaves this contract before the callee runs.
                         let ok = self.decl("call_ok", &Ty::Bool);
+                        let counter = match m {
+                            "delegatecall" => "__delegatecalls",
+                            "staticcall" => "__staticcalls",
+                            _ => "__calls",
+                        };
+                        self.count_call(counter, &bv.t, value.as_deref());
                         if let Some(v) = value {
                             self.send_value(&v, Some(&ok));
                         }
@@ -4948,6 +5287,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             None => (vec![Ty::Opaque], false),
                         };
                         // a high-level call with value reverts unless the value is sent
+                        let value_t = value.clone();
                         if let Some(v) = value {
                             self.send_value(&v, None);
                         }
@@ -4977,6 +5317,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 None => self.reverts_if("true"),
                             }
                         }
+                        let counter = if st { "__staticcalls" } else { "__calls" };
+                        self.count_call(counter, &bv.t, value_t.as_deref());
                         // a contract this VC created whose code here runs nothing outside
                         let quiet = !st && self.quiet_target(&bv.t, m, target);
                         let mut out = self.external_call(rets, st || quiet, e.span)?;
@@ -5934,7 +6276,33 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// addr.transfer(v) / addr.send(v): moves v wei out of this contract (2300 gas: no reentry).
+    /// Counts a call this frame makes in the built-in counters (`prog::CALL_COUNTERS`) the
+    /// contract declares: `kind` is the opcode's counter, `value` the value a CALL or CALLCODE
+    /// carries.
+    fn count_call(&mut self, kind: &str, target: &str, value: Option<&str>) {
+        if self.spec {
+            return;
+        }
+        if self.in_library() {
+            return self.with_host(|s| s.count_call(kind, target, value));
+        }
+        let bump = |s: &mut Self, name: &str, by: &str| {
+            if let Some(m) = s.env.get(name).cloned() {
+                let t = format!("(store {0} {target} (+ (select {0} {target}) {by}))", m.t);
+                let t = s.def(name, &m.ty.sort(), &t);
+                s.env.insert(name.to_string(), Var { ty: m.ty, t, len: None });
+            }
+        };
+        bump(self, kind, "1");
+        if let Some(v) = value
+            && v != "0"
+        {
+            bump(self, "__valuecalls", &format!("(ite (= {v} 0) 0 1)"));
+        }
+    }
+
     fn transfer_send(&mut self, m: &str, to: &str, v: Val) -> R<Vec<Val>> {
+        self.count_call("__calls", to, Some(&v.t));
         let (Some(bal), Some(this)) =
             (self.env.get("__balance").cloned(), self.env.get("this").cloned())
         else {
@@ -6580,6 +6948,20 @@ impl<'p, 'a> Vc<'p, 'a> {
                         Some(r),
                     );
                 }
+                // an entry point's contract was proved from a state satisfying the contract
+                // invariants: an internal call of it owes them too
+                if f.is_entry() && !library {
+                    let c = self.c;
+                    let mut items = vec![];
+                    for inv in &c.invariants {
+                        items.push((self.eval_spec(inv.expr)?.t, inv));
+                    }
+                    let kind = format!(
+                        "contract invariant must hold at an internal call of entry point `{}` (its contract assumes it)",
+                        f.name
+                    );
+                    self.check_invs(items, &kind, span);
+                }
                 // Its body is not executed here, so whether it reverts is known only through
                 // its succeeds-if: without one, the call may revert. A callee that can call back
                 // into the function being proved would make that proof rest on itself (and the
@@ -6851,6 +7233,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             && let Some(uf) = self.pure_app(c, f, &args)
         {
             self.assume(&format!("(= {} {uf})", rets[0].t));
+        } else if !self.spec
+            && rets.len() == 1
+            && let Some(uf) = self.det_app(c, f, &args)
+        {
+            self.assume(&format!("(= {} {uf})", rets[0].t));
         }
         for (k, v) in callee_env {
             if let Some(n) = k.strip_prefix("@host.").filter(|_| !caller_lib) {
@@ -6907,6 +7294,65 @@ impl<'p, 'a> Vc<'p, 'a> {
         })
     }
 
+    /// For a deterministic pure function with one scalar result and reference parameters
+    /// (memory structs and arrays whose values hold all they contain), an uninterpreted function
+    /// of the parameter values (and the lengths of dynamic arrays): two calls with equal
+    /// arguments return the same value. Specs do not name it (`pure_app` covers scalar ones).
+    fn det_app(&mut self, c: &'p Contract<'a>, f: &'p Func<'a>, args: &[Val]) -> Option<String> {
+        if f.spec_body.is_some()
+            || f.opaque
+            || f.rets.len() != 1
+            || !matches!(f.rets[0].1.sort().as_str(), "Int" | "Bool")
+            || args.len() != f.params.len()
+            || !f.params.iter().all(|(_, t)| self.whole_value(t, 0))
+            || !self.deterministic(f, &mut FxHashSet::default())
+        {
+            return None;
+        }
+        let mut sorts = vec![];
+        let mut ts = vec![];
+        for ((_, ty), a) in f.params.iter().zip(args) {
+            sorts.push(ty.sort());
+            ts.push(Self::coerce(ty, a.clone()).t);
+            if matches!(ty, Ty::Arr(_, None)) {
+                sorts.push("Int".into());
+                ts.push(a.len.clone()?);
+            }
+        }
+        let ret = f.rets[0].1.clone();
+        let sig: Vec<String> = f.params.iter().map(|p| p.1.name()).collect();
+        let fname = format!("|det.{}.{}({})|", c.name, f.name, sig.join(","));
+        if self.declared_funs.insert(fname.clone()) {
+            self.smt.send(&format!(
+                "(declare-fun {fname} ({}) {})
+",
+                sorts.join(" "),
+                ret.sort()
+            ));
+            self.ret_bound(&fname, &ret);
+        }
+        Some(format!("({fname} {})", ts.join(" ")))
+    }
+
+    /// Whether a memory value of type `t` is all in its term: scalars, structs (whose dynamic
+    /// array fields carry their lengths) and arrays of such values, but not bytes, strings or
+    /// function pointers (no term holds their contents) nor an array of dynamic arrays (whose
+    /// inner lengths no term holds).
+    fn whole_value(&self, t: &Ty, depth: usize) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        match t {
+            Ty::Opaque | Ty::Fn(_) | Ty::Map(..) | Ty::Lit => false,
+            Ty::Arr(e, _) => !matches!(**e, Ty::Arr(_, None)) && self.whole_value(e, depth + 1),
+            Ty::Struct(n) => self
+                .prog
+                .struct_fields(n)
+                .is_some_and(|fs| fs.iter().all(|(_, ft)| self.whole_value(ft, depth + 1))),
+            _ => true,
+        }
+    }
+
     /// Whether `f` computes a function of its arguments alone: pure, no modifier, no external
     /// call, creation or call through a pointer, no environment read (`msg`, `block`, `tx`,
     /// `this`, `gasleft`), assembly of arithmetic only, and the same of every function it calls.
@@ -6948,30 +7394,93 @@ impl<'p, 'a> Vc<'p, 'a> {
             "signextend",
             "clz",
         ];
-        fn asm_arith(b: &ast::yul::Block<'_>, ok: &mut bool) {
-            fn ex(e: &ast::yul::Expr<'_>, ok: &mut bool) {
-                if let ast::yul::ExprKind::Call(c) = &e.kind {
-                    *ok &= ARITH.contains(&c.name.as_str());
-                    for a in c.arguments.iter() {
-                        ex(a, ok);
+        // Assembly of arithmetic, and reads of a memory array `p` (a Solidity memory variable)
+        // as a whole: its length `mload(p)` and the hash of its words
+        // `keccak256(add(p, 32), mul(mload(p), 32))`. A memory variable anywhere else could read
+        // its pointer, which depends on what was allocated before.
+        fn asm_arith(b: &ast::yul::Block<'_>, mem: &FxHashSet<String>, ok: &mut bool) {
+            use ast::yul::ExprKind as E;
+            fn path(e: &ast::yul::Expr<'_>) -> Option<String> {
+                match &e.kind {
+                    E::Path(p) if p.segments().len() == 1 => {
+                        Some(p.segments()[0].as_str().to_string())
                     }
+                    _ => None,
+                }
+            }
+            fn lit(e: &ast::yul::Expr<'_>, k: u64) -> bool {
+                matches!(&e.kind, E::Lit(l) if matches!(&l.kind, LitKind::Number(n) if *n == k))
+            }
+            fn call<'e, 'x>(
+                e: &'e ast::yul::Expr<'x>,
+                name: &str,
+                n: usize,
+            ) -> Option<&'e [ast::yul::Expr<'x>]> {
+                match &e.kind {
+                    E::Call(c) if c.name.as_str() == name && c.arguments.len() == n => {
+                        Some(&c.arguments[..])
+                    }
+                    _ => None,
+                }
+            }
+            // mload(p) for a memory variable p
+            fn len_of(e: &ast::yul::Expr<'_>, mem: &FxHashSet<String>) -> Option<String> {
+                call(e, "mload", 1).and_then(|a| path(&a[0])).filter(|p| mem.contains(p))
+            }
+            fn words(e: &ast::yul::Expr<'_>, mem: &FxHashSet<String>) -> bool {
+                let Some(a) = call(e, "keccak256", 2) else { return false };
+                let Some(off) = call(&a[0], "add", 2) else { return false };
+                let p = match (path(&off[0]), path(&off[1])) {
+                    (Some(p), None) if lit(&off[1], 32) => p,
+                    (None, Some(p)) if lit(&off[0], 32) => p,
+                    _ => return false,
+                };
+                let n = call(&a[1], "mul", 2)
+                    .and_then(|m| match (len_of(&m[0], mem), len_of(&m[1], mem)) {
+                        (Some(q), None) if lit(&m[1], 32) => Some(q),
+                        (None, Some(q)) if lit(&m[0], 32) => Some(q),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        call(&a[1], "shl", 2)
+                            .and_then(|m| len_of(&m[1], mem).filter(|_| lit(&m[0], 5)))
+                    });
+                mem.contains(&p) && n.as_deref() == Some(p.as_str())
+            }
+            fn ex(e: &ast::yul::Expr<'_>, mem: &FxHashSet<String>, ok: &mut bool) {
+                if len_of(e, mem).is_some() || words(e, mem) {
+                    return;
+                }
+                match &e.kind {
+                    E::Call(c) => {
+                        *ok &= ARITH.contains(&c.name.as_str());
+                        for a in c.arguments.iter() {
+                            ex(a, mem, ok);
+                        }
+                    }
+                    E::Path(p) => {
+                        if p.segments().iter().any(|s| mem.contains(s.as_str())) {
+                            *ok = false;
+                        }
+                    }
+                    E::Lit(_) => {}
                 }
             }
             for s in b.stmts.iter() {
                 use ast::yul::StmtKind as K;
                 match &s.kind {
-                    K::Block(b) => asm_arith(b, ok),
-                    K::AssignSingle(_, e) | K::AssignMulti(_, e) | K::Expr(e) => ex(e, ok),
-                    K::VarDecl(_, Some(e)) => ex(e, ok),
+                    K::Block(b) => asm_arith(b, mem, ok),
+                    K::AssignSingle(_, e) | K::AssignMulti(_, e) | K::Expr(e) => ex(e, mem, ok),
+                    K::VarDecl(_, Some(e)) => ex(e, mem, ok),
                     K::VarDecl(_, None) => {}
                     K::If(c, b) => {
-                        ex(c, ok);
-                        asm_arith(b, ok);
+                        ex(c, mem, ok);
+                        asm_arith(b, mem, ok);
                     }
                     K::Switch(sw) => {
-                        ex(&sw.selector, ok);
+                        ex(&sw.selector, mem, ok);
                         for c in sw.cases.iter() {
-                            asm_arith(&c.body, ok);
+                            asm_arith(&c.body, mem, ok);
                         }
                     }
                     _ => *ok = false,
@@ -6983,17 +7492,38 @@ impl<'p, 'a> Vc<'p, 'a> {
         let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
         let owner = self.prog.contract(&f.contract);
         let mut locals: FxHashSet<String> = FxHashSet::default();
+        // the variables that hold memory pointers (reference-type parameters and locals)
+        let mut mem: FxHashSet<String> = f
+            .params
+            .iter()
+            .chain(&f.rets)
+            .filter(|(_, t)| !matches!(t.sort().as_str(), "Int" | "Bool"))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let reference = |v: &ast::VariableDefinition<'_>| {
+            v.data_location.is_some()
+                || matches!(
+                    v.ty.kind,
+                    ast::TypeKind::Array(_) | ast::TypeKind::Custom(_) | ast::TypeKind::Mapping(_)
+                )
+        };
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| match &s.kind {
                 StmtKind::DeclSingle(v) => {
                     if let Some(n) = v.name {
                         locals.insert(n.as_str().to_string());
+                        if reference(v) {
+                            mem.insert(n.as_str().to_string());
+                        }
                     }
                 }
                 StmtKind::DeclMulti(vs, _) => {
                     for v in vs.iter().filter_map(|v| v.as_ref().unspan()) {
                         if let Some(n) = v.name {
                             locals.insert(n.as_str().to_string());
+                            if reference(v) {
+                                mem.insert(n.as_str().to_string());
+                            }
                         }
                     }
                 }
@@ -7003,7 +7533,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 match &s.kind {
-                    StmtKind::Assembly(a) => asm_arith(&a.block, &mut ok),
+                    StmtKind::Assembly(a) => asm_arith(&a.block, &mem, &mut ok),
                     StmtKind::Try(_) | StmtKind::Emit(..) => ok = false,
                     _ => {}
                 }
@@ -7017,7 +7547,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                         {
                             ok = false
                         }
-                        ExprKind::New(_) => ok = false,
+                        // a new memory array or bytes is fresh memory; a contract creation
+                        // runs outside code
+                        ExprKind::New(t) if matches!(t.kind, ast::TypeKind::Custom(_)) => {
+                            ok = false
+                        }
+                        ExprKind::New(_) => {}
                         ExprKind::Call(callee, args) => {
                             let n = args.len();
                             match &callee.peel_parens().kind {
@@ -7519,4 +8054,80 @@ enum Recursion {
     None,
     Direct,
     Mutual,
+}
+
+/// What a fresh solver found of a universal statement over a model's values.
+#[derive(Clone, Debug)]
+enum Residual {
+    Holds,
+    /// binder values where it is false
+    Witness(Vec<(String, String)>),
+    Unknown,
+}
+
+/// Decides each residual (a universal statement over a model's values, as z3's evaluator left
+/// it, or `false`) with one fresh z3 run.
+fn decide_residuals(rs: &[(usize, Vec<usize>, crate::sexp::Sexp)], ms: u64) -> Vec<Residual> {
+    use crate::sexp::Sexp;
+    let mut out = vec![Residual::Unknown; rs.len()];
+    let mut script = String::from("(set-option :timeout 2000)\n");
+    let mut asked = vec![];
+    for (i, (_, _, r)) in rs.iter().enumerate() {
+        if r.as_atom() == Some("false") {
+            out[i] = Residual::Witness(vec![]);
+            continue;
+        }
+        let Some((binders, body)) = ground::forall_parts(r) else { continue };
+        let ws: Vec<String> = (0..binders.len()).map(|j| format!("|w!{j}|")).collect();
+        let to: Vec<Sexp> = ws.iter().map(|w| Sexp::Atom(w.clone())).collect();
+        let body = ground::instantiate(body, &binders, &to);
+        script.push_str(&format!("(echo \"@{i}\")\n(push 1)\n"));
+        for (w, (_, sort)) in ws.iter().zip(&binders) {
+            script.push_str(&format!("(declare-const {w} {sort})\n"));
+        }
+        script.push_str(&format!(
+            "(assert (not {body}))\n(check-sat)\n(get-value ({}))\n(pop 1)\n",
+            ws.join(" ")
+        ));
+        asked.push((i, binders));
+    }
+    if asked.is_empty() {
+        return out;
+    }
+    let Some(resp) = crate::smt::run_script(&script, ms) else { return out };
+    // the responses after each marker: any errors, the answer, the values
+    let mut segs: FxHashMap<usize, Vec<Sexp>> = FxHashMap::default();
+    let mut cur = None;
+    for r in resp {
+        if let Some(i) = r
+            .as_atom()
+            .and_then(|a| a.trim_matches('"').strip_prefix('@'))
+            .and_then(|i| i.parse().ok())
+        {
+            cur = Some(i);
+            continue;
+        }
+        if let Some(i) = cur {
+            segs.entry(i).or_default().push(r);
+        }
+    }
+    for (i, binders) in asked {
+        let Some(seg) = segs.get(&i) else { continue };
+        match seg.as_slice() {
+            [ans, _] if ans.as_atom() == Some("unsat") => out[i] = Residual::Holds,
+            [ans, vals] if ans.as_atom() == Some("sat") && vals.head() != Some("error") => {
+                let Some(pairs) = vals.as_list() else { continue };
+                let wit: Option<Vec<(String, String)>> = binders
+                    .iter()
+                    .zip(pairs)
+                    .map(|((n, _), p)| Some((n.clone(), p.as_list()?.get(1)?.to_string())))
+                    .collect();
+                if let Some(w) = wit.filter(|w| w.len() == binders.len()) {
+                    out[i] = Residual::Witness(w);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }

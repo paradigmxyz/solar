@@ -12,6 +12,9 @@
 == statement Midnight.take /uint128 buyerPendingFeeIncrease =/
 @custom:assert _marketState.continuousFee * timeToMaturity <= 1000000000000000000
 @custom:assert buyerCreditIncrease > ACCT_MAX128 || buyerCreditIncrease * (_marketState.continuousFee * timeToMaturity) <= ACCT_MAX256
+# mulDivDown(a, b, WAD) <= a for b <= WAD where the numerator fits (proved; b is in range by the
+# assert above).
+@custom:use AcctLemmas.mulDivDownArgLeDenomBGuarded(buyerCreditIncrease, _marketState.continuousFee * timeToMaturity, 1000000000000000000)
 @custom:assert buyerCreditIncrease > ACCT_MAX128 || UtilsLib.mulDivDown(buyerCreditIncrease, _marketState.continuousFee * timeToMaturity, 1000000000000000000) <= buyerCreditIncrease
 
 == statement Midnight.take /buyerPos.pendingFee \+= buyerPendingFeeIncrease;/

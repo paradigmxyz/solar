@@ -106,12 +106,58 @@
 
 == statement Midnight.take /_updatePosition\(offer\.market, id, seller\)/
 @custom:assert OA_TAKE(seller)
+@custom:assert position[id][buyer].credit == 0 || position[id][buyer].debt == 0
+
+# Stepping stones for take's invariants (each proved, then assumed by what follows): the time to
+# maturity is at most 100 years (maturityBoundedById), and a zero-unit take moves no assets
+# (takeInputOutputConsistency).
+== statement Midnight.take /uint256 _settlementFee = settlementFee\(id, timeToMaturity\);/
+@custom:assert timeToMaturity <= 3153600000
+
+== statement Midnight.take /uint256 newConsumed;/
+@custom:use MulDivLemmas.axiomMathMulDivDownZeroA(buyerPrice, WAD)
+@custom:use MulDivLemmas.axiomMathMulDivUpZeroA(buyerPrice, WAD)
+@custom:use MulDivLemmas.axiomMathMulDivDownZeroA(sellerPrice, WAD)
+@custom:use MulDivLemmas.axiomMathMulDivUpZeroA(sellerPrice, WAD)
+@custom:assert units == 0 ==> buyerAssets == 0 && sellerAssets == 0
+
+# Right after both _updatePosition calls: the per-position invariants of buyer and seller.
+== statement Midnight.take /uint256 buyerCreditIncrease = UtilsLib\.zeroFloorSub\(units, buyerPos\.debt\);/
+@custom:assert position[id][buyer].pendingFee <= position[id][buyer].credit
+@custom:assert position[id][seller].pendingFee <= position[id][seller].credit
+@custom:assert position[id][buyer].credit == 0 ==> position[id][buyer].pendingFee == 0
+@custom:assert position[id][seller].credit == 0 ==> position[id][seller].pendingFee == 0
+@custom:assert position[id][buyer].credit == 0 || position[id][buyer].debt == 0
+@custom:assert position[id][seller].credit == 0 || position[id][seller].debt == 0
+
+# Before any write (the gate calls in between are view calls): the seller's pending fee decrease
+# against its credit decrease, and the debt sum.
+== statement Midnight.take /buyerPos\.debt -= UtilsLib\.toUint128\(units - buyerCreditIncrease\);/
+@custom:assert position[id][seller].credit == 0 || position[id][seller].pendingFee - sellerPendingFeeDecrease <= position[id][seller].credit - sellerCreditDecrease
+@custom:assert position[id][buyer].debt == aDebt[id][buyer] && position[id][seller].debt == aDebt[id][seller]
+@custom:assert marketState[id].totalUnits == mdSumDebt[id] + marketState[id].withdrawable
+
+# After the buyer's writes (toUint128 bounded its credit increase below 2^128): its pending fee
+# grew by at most its credit increase, since continuousFee * timeToMaturity <= WAD.
+== statement Midnight.take /sellerPos\.pendingFee -= sellerPendingFeeDecrease;/
+@custom:assert marketState[id].continuousFee <= MAX_CONTINUOUS_FEE
+@custom:assert marketState[id].continuousFee * timeToMaturity <= MAX_CONTINUOUS_FEE * timeToMaturity
+@custom:assert MAX_CONTINUOUS_FEE * timeToMaturity <= WAD
+@custom:use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorBGuarded(buyerCreditIncrease, marketState[id].continuousFee * timeToMaturity, WAD)
+@custom:assert buyerPendingFeeIncrease <= buyerCreditIncrease
 
 # Every write of take is behind this point and its first external call after it.
 == statement Midnight.take /bool wasLocked = UtilsLib\.tExchange/
 @custom:assert OA_TAKE(buyer) && OA_TAKE(seller)
 @custom:assert MD_MAXED_OK(id, buyer) && MD_MAXED_OK(id, seller)
 @custom:assert claimableSettlementFee[offer.market.loanToken] == old(claimableSettlementFee[offer.market.loanToken]) + buyerAssets - sellerAssets
+@custom:assert position[id][buyer].pendingFee <= position[id][buyer].credit
+@custom:assert position[id][seller].pendingFee <= position[id][seller].credit
+@custom:assert position[id][buyer].credit == 0 ==> position[id][buyer].pendingFee == 0
+@custom:assert position[id][seller].credit == 0 ==> position[id][seller].pendingFee == 0
+@custom:assert position[id][buyer].credit == 0 || position[id][buyer].debt == 0
+@custom:assert position[id][seller].credit == 0 || position[id][seller].debt == 0
+@custom:assert marketState[id].totalUnits == mdSumDebt[id] - aDebt[id][buyer] - aDebt[id][seller] + position[id][buyer].debt + position[id][seller].debt + marketState[id].withdrawable
 @custom:ghost mdSumDebt[id] = mdSumDebt[id] - aDebt[id][buyer] + position[id][buyer].debt
 @custom:ghost aDebt[id][buyer] = position[id][buyer].debt
 @custom:ghost aCredit[id][buyer] = position[id][buyer].credit
@@ -191,10 +237,12 @@
 == statement Midnight.updatePositionView /uint256 accrualEnd = /
 @custom:use MulDivLemmas.axiomMathMulDivUpResidualBoundGuarded(_pendingFee, _credit - postSlashCredit, _credit)
 
-# take: the buyer's pending fee grows by at most its credit increase (continuousFee * ttm <= WAD),
-# and the seller's pending fee decrease keeps it below its decreased credit.
+# take: the seller's pending fee decrease keeps it below its decreased credit (the buyer's lemma is
+# applied after its writes, in the positions section above).
 == statement Midnight.take /uint128 sellerPendingFeeDecrease = sellerPos\.credit > 0/
-@custom:use MulDivLemmas.axiomMathMulDivDownArgumentLesserThanDenominatorB(buyerCreditIncrease, marketState[id].continuousFee * timeToMaturity, WAD)
+# (guarded form: the call names the product fee * ttm, so the unguarded lemma's numerator precondition
+# on the product itself does not close; acct, see GAPS.md)
+@custom:use AcctLemmas.mulDivDownArgLeDenomBGuarded(buyerCreditIncrease, marketState[id].continuousFee * timeToMaturity, WAD)
 @custom:use MulDivLemmas.axiomMathMulDivUpResidualBoundGuarded(position[id][seller].pendingFee, sellerCreditDecrease, position[id][seller].credit)
 
 # withdraw: after the credit write, against the values before it.

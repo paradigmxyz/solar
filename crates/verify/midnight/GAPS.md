@@ -90,7 +90,71 @@ settle, each costing the timeout plus up to two split timeouts.
   (z3 gives no model, so wrong variants stay unknown); grounded queries prove but cannot refute.
   Built-in per-frame call counters (__calls / __staticcalls / __delegatecalls), the
   HashLib.hashMarket alias check and assembly keccak over a dynamic array (calls area) are not
-  done.
+  done. (All closed in round 3 below, except refutation where a havocked array's frame fact
+  must hold at every key.)
+
+### gaps round 3 (verifier, branch verify-midnight-gaps)
+
+- Closed by 3160064f: refutation under quantified invariants. A satisfiable grounded query is
+  refined instead of given up: its model is checked against every quantified fact switched on
+  (z3's evaluator; a residual it leaves undecided goes to a fresh z3 over the model's values), a
+  violated universal statement is instantiated at the query's index terms where it fails, else at
+  the violating values, and one that keeps failing at fresh values joins the query whole (MBQI,
+  2.5 s). A model that satisfies every fact is reported as the counterexample, without the full
+  query and its splits. refute.sol (wrong claims under quantified invariants, including nonlinear
+  ones, now get counterexamples; ok_read is proved by refinement round 2). Still open: a frame
+  fact over a havocked array that must hold at every key (multicall's loop exit,
+  `forall a :: a != this ==> __delegatecalls[a] == old(__delegatecalls[a])`) keeps moving its
+  violation to fresh keys and z3's MBQI times out on it whole: the two multicall wrong variants
+  in alt/WrongExternalCalls.spec stay unknown (withdraw's fail).
+- Closed by 3160064f: built-in per-frame call counters `__calls`, `__staticcalls`,
+  `__delegatecalls`, `__valuecalls` (CALLs whose value may be nonzero) and `__callcodes`
+  (mapping(address => uint256) frame ghosts, declared where a contract names one), updated at
+  every high-level call, `.call`/`.staticcall`/`.delegatecall`, transfer/send and assembly
+  call/staticcall. ExternalCalls.noOtherCall is now stated in full (alt/ExternalCalls.spec).
+  call_counters.sol.
+- Closed by 3160064f: determinism of pure functions of memory values (HashLib.hashMarket): a
+  deterministic pure function whose parameters are memory structs and arrays (values that hold
+  all they contain: no bytes, strings or arrays of dynamic arrays) returns equal values for
+  equal arguments; `new` memory arrays and assembly that reads a memory array only as a whole
+  (`mload(p)`, `keccak256(add(p, 32), mul(mload(p), 32))`) keep it deterministic (a pointer
+  read elsewhere does not). That assembly hash is keccak256(abi.encodePacked(p)) for arrays of
+  value types. OfferTree.newLeaf verifies without the trusted hashMarket contract (14f02c10).
+  hash_array.sol.
+- Closed by 3160064f (reported by acct): an `@custom:use L(args)` now checks that each argument
+  lies in its parameter's type (a use at `0 - 1` assumed L's ensures at -1). use_range.sol.
+- Closed by 3160064f (reported by acct): an internal call of a public function with a contract
+  checks the contract invariants, which that contract's proof assumed at entry. entry_call_invs.sol.
+- Perf, 607de47a: an obligation the full query leaves unknown is split for at most one timeout
+  (was two), each case within a quarter of it (was a third). Profile of Midnight.take with every
+  spec at --timeout 20000 (SOLAR_VERIFY_PROFILE, loaded box, stopped at 45 min): 58 split
+  queries cost 651 s and returned 6 unsat, 15 asserts unknown at 25 s each (382 s), refinement
+  98 s. Verdicts of Midnight and AuthHarness touchMarket, multicall and updatePosition at
+  --timeout 60000 are unchanged by every change of this round (one unknown in updatePosition,
+  lastLossFactor == MAX ==> credit == 0, as before).
+
+| --timeout 60000, merged tree, loaded box | 3160064f, SOLAR_VERIFY_REFUTE=off | 607de47a |
+|---|---|---|
+| Midnight.touchMarket | 37-42 s ✔ | 20-28 s ✔ |
+| Midnight.multicall | 28-35 s ✔ | 17-31 s ✔ |
+| Midnight.updatePosition | 150-154 s, 1 unknown | 136-154 s, 1 unknown |
+| AuthHarness.touchMarket | 21-25 s ✔ | 22-30 s ✔ |
+| AuthHarness.multicall | 11-20 s ✔ | 17-22 s ✔ |
+| AuthHarness.updatePosition | 146-151 s, 1 unknown | 136-139 s, 1 unknown |
+
+- Found (calls area): CallsMidnight.liquidate's liquidateCalls ensures "every address whose
+  ecStatic changed is the liquidator gate or one of the market's oracles" fails in
+  run-alt.sh ExternalCalls: unknown after 201 s on the shared binary at 68db8d83 (16c2e74f's
+  spec), and on 607de47a z3's integer race finds a model of the full query in 29 s (a
+  counterexample, not a refinement artefact). PORT.md lists it as verified (liquidate 49 s, binary
+  of 23:48): a later spec or verifier change broke it; not investigated further here.
+- Open: sharing a function's path prefix incrementally across its obligations (each query
+  still re-sends its guard), and racing the bitvector lowering earlier for nonlinear goals.
+- Open (acct asks): Real/rational ghosts and a ghost constant with divisibility assumptions
+  (SumOfCredits), transaction-boundary invariants (zero at the end of the outermost call), and
+  liveness up to a program point (succeeds-if before SafeTransferLib's final call).
+- Open: direct popcount bit-blasting (the stage lemmas in BitmapHarness still carry it) and
+  storage-read hooks (MarketNotReadBeforeCreated).
 ## calls
 
 - **CLOSED (frame ghosts, 8dd35436): ExternalCalls counts per frame.** **Ghosts are havocked by every non-view external call, so per-frame call counting is not expressible.**
@@ -257,7 +321,12 @@ settle, each costing the timeout plus up to two split timeouts.
   `function f(Market memory a, Market memory b) external pure returns (bool s) { s = IdLib.toId(a)
   == IdLib.toId(b); /// @custom:assert s ==> a.maturity == b.maturity }`. Midnight.spec therefore
   keeps one `@custom:assume mdMat[id] == market.maturity` at touchMarket's return (Certora's
-  summaryToId requires the same).
+  summaryToId requires the same). Re-tried on 7a2a3254 (after the ground hash-injectivity change):
+  the repro now gets a counterexample (abi.encode of a struct with a dynamic array is not injective
+  in the model), and without the assume `touchMarket(m); assert m.maturity <= block.timestamp +
+  3153600000` (a Probe contract inheriting AuthHarness) is unknown, while with it it proves in 19 s;
+  take's `timeToMaturity <= 3153600000` step rests on it. Asked: injectivity of keccak256 over
+  `abi.encodePacked(constant prefix, abi.encode(struct with dynamic arrays))`.
 - No quantification over structs with dynamic arrays: CreatedMarkets' invariants over every
   Market are proved at creation, per visited collateral entry (see PORT.md).
 - No storage-read hooks: MarketNotReadBeforeCreated is not ported.
@@ -367,3 +436,70 @@ settle, each costing the timeout plus up to two split timeouts.
 - a8823b60 (shared binary): AuthHarness.touchMarket still unknown on 46/144 (906 s, auth specs
   alone, --timeout 10000). A bisect run with the 23:32 binary on today's auth tree was stopped
   unfinished at the lead's request (contract-level runs paused).
+
+- SOUNDNESS (verifier, reported to the verifier owner): `@custom:use L(args)` binds each argument to
+  L's parameter without checking that it lies in the parameter type's range (vc.rs use_lemma), while
+  L was proved only for in-range values. A use whose argument is negative or >= 2^256 on some path
+  assumes L's ensures where they may be false and makes that path vacuous; only a function whose
+  every path dies gets the vacuity warning. Repro (verifies, with only that warning):
+
+  ```solidity
+  library L {
+      /// @custom:ensures x >= 0
+      function nonneg(uint256 x) internal pure {}
+  }
+  contract C {
+      /// @custom:ensures false
+      function f() public pure {
+          /// @custom:use L.nonneg(0 - 1)
+          return;
+      }
+  }
+  ```
+
+  Fix: prove each argument in range as one more precondition of the use. The acct uses
+  (AcctLemmas) guard every argument that can leave uint256 (`c ? x : 0`), or sit after the checked
+  code that computed it, so they stay sound on the current binary.
+- LossFactor liveness (withdrawDoesNotRevert, liquidateLossFactorDoesNotRevert) is now stated per
+  operation (specs/LossFactor.spec): every reverting operation on the path up to the token transfers
+  is asserted not to revert under Certora's precondition. A verifier form of "succeeds up to this
+  statement" (or a trusted non-reverting SafeTransferLib summary for one property) would state it
+  directly.
+- SOUNDNESS (verifier, reported to the verifier owner): a public function with a contract that is
+  called internally contributes its ensures, which its own proof established with the contract
+  invariants assumed at entry, while the call site checks only its requires. Called from a state
+  that breaks an invariant, the ensures may be false. Repro (C.f verifies; assert(b) fails at
+  runtime):
+
+  ```solidity
+  /// @custom:invariant x <= y
+  contract C {
+      uint256 x;
+      uint256 y;
+      /// @custom:ensures r
+      function g() public view returns (bool r) { r = x <= y; }
+      function f() public { x = 1; y = 0; bool b = g(); assert(b); x = 0; }
+  }
+  ```
+
+  The acct specs put no contract on a public function that Midnight calls internally
+  (updatePositionView, touchMarket, isHealthy, settlementFee stay inlined); the calls area's alt
+  specs do (isHealthy, updatePositionView).
+- Perf (verifier, take): checked arithmetic the interval analysis cannot bound gets a fresh name
+  (vc.rs `fit`, `def("arith", ...)`), while the same expression in a spec stays a term, and z3
+  flattens nested products (`a * (b * c)` becomes `a * b * c`). So a spec fact over
+  `buyerCreditIncrease * (fee * ttm)` never meets the code's `buyerCreditIncrease * arith`, and the
+  call's own numerator fact cannot discharge a lemma precondition stated on the product (AuthFrames'
+  take use of DownArgumentLesserThanDenominatorB stayed unknown in every run; it now takes the guarded
+  form). Sums and differences are unaffected (both sides normalize alike).
+- Perf (verifier, take): queries after take's second _updatePosition that z3 proves standalone on the
+  query --dump-smt writes (extracted: 6.7 s and 45 s) come back unknown in the verifier's session at
+  --timeout 60000, some at 180000; take needs --timeout 180000 (22 min). Each grounded query asserts
+  the instances of every quantified fact at each key the goal reaches; in take these lines reach
+  2.7 MB each (164 lines over 100 KB in one dump).
+- Closed in the spec tree (round 3): tickToPrice's contract named the full price formula, megabytes
+  once Math.spec's macros expand, in every query of take; it now names an opaque unbounded
+  TickPriceSpec.priceOf (Math.spec), revealed where the formula is needed.
+- Regression (verifier, math): src/libraries/TickLib.sol's TickLib.wExp fails its x < 0 postcondition
+  (unknown) on 7a2a3254 at --timeout 120000 (191 s) and 300000 (474 s), with the origin specs as well;
+  PORT.md recorded the file all green in 62 s on 3cd0b21c.
