@@ -245,6 +245,106 @@ impl Smt {
         r
     }
 
+    /// Asks a grounded refinement query (z3 alone within `ms`, with or without MBQI) and, on sat,
+    /// leaves its scope open so the model can be read with `model_eval` and `model_values` until
+    /// `close_model`. Some(true) = unsat, Some(false) = sat (scope open), None = unknown.
+    pub(crate) fn open_model(
+        &mut self,
+        guard: &str,
+        goal: &str,
+        ms: u64,
+        mbqi: bool,
+    ) -> Option<bool> {
+        self.z3.as_ref()?;
+        self.stats.queries += 1;
+        let t0 = Instant::now();
+        if !mbqi {
+            self.raw("(set-option :smt.mbqi false)\n");
+        }
+        self.raw(&format!("(set-option :timeout {ms})\n"));
+        self.raw(&format!("(push 1)\n(assert {guard})\n(assert (not {goal}))\n(check-sat)\n"));
+        self.flush();
+        if mbqi && let Some(d) = std::env::var_os("SOLAR_VERIFY_REFINE_DUMP") {
+            let q = format!("(assert {guard})\n(assert (not {goal}))\n(check-sat)\n");
+            let _ =
+                std::fs::write(d, format!("{}(set-option :timeout {ms})\n{q}", self.transcript));
+        }
+        let deadline = t0 + Duration::from_millis(ms + 2000);
+        let ans = self.read_answer(deadline);
+        if std::env::var_os("SOLAR_VERIFY_PROFILE").is_some() {
+            let g: String = goal.chars().take(80).collect();
+            eprintln!(
+                "profile: {} ms {} by z3 [refine{}] {g}",
+                t0.elapsed().as_millis(),
+                ans.as_deref().unwrap_or("timeout"),
+                if mbqi { ",mbqi" } else { "" }
+            );
+        }
+        let r = match ans.as_deref() {
+            None => {
+                self.restart();
+                self.stats.solver_ms += t0.elapsed().as_millis();
+                return None;
+            }
+            Some("unsat") => Some(true),
+            Some("sat") if self.error.is_none() => Some(false),
+            _ => None,
+        };
+        self.stats.solver_ms += t0.elapsed().as_millis();
+        if r != Some(false) {
+            self.close_model();
+        }
+        r
+    }
+
+    /// The model's value of `t` (model completion on) in the scope `open_model` left open.
+    pub(crate) fn model_eval(&mut self, t: &str) -> Option<Sexp> {
+        self.raw(&format!("(eval {t} :completion true)\n"));
+        self.flush();
+        let r = self.response(Instant::now() + Duration::from_secs(5))?;
+        if r.head() == Some("error") { None } else { Some(r) }
+    }
+
+    /// The model's values of `ts`, in the scope `open_model` left open.
+    pub(crate) fn model_values(&mut self, ts: &[String]) -> Option<Vec<String>> {
+        if ts.is_empty() {
+            return Some(vec![]);
+        }
+        self.raw(&format!("(get-value ({}))\n", ts.join(" ")));
+        self.flush();
+        let r = self.response(Instant::now() + Duration::from_secs(5))?;
+        if r.head() == Some("error") {
+            return None;
+        }
+        let pairs = r.as_list()?;
+        if pairs.len() != ts.len() {
+            return None;
+        }
+        pairs.iter().map(|p| Some(p.as_list()?.get(1)?.to_string())).collect()
+    }
+
+    /// The counterexample values of `cex` (pretty-printed), in the scope `open_model` left open.
+    pub(crate) fn model_cex(&mut self, cex: &[(String, String)]) -> Vec<(String, String)> {
+        let mut out = vec![];
+        for (name, term) in cex {
+            match self.model_values(std::slice::from_ref(term)) {
+                Some(v) => out.push((name.clone(), pretty(&v[0]))),
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// Closes the scope `open_model` opened, restoring the timeout and MBQI.
+    pub(crate) fn close_model(&mut self) {
+        self.raw("(pop 1)\n");
+        self.raw(&format!(
+            "(set-option :timeout {})\n(set-option :smt.mbqi true)\n",
+            self.timeout_ms
+        ));
+        self.flush();
+    }
+
     /// The length of the persistent transcript, to slice it later with `transcript_from`.
     pub(crate) fn transcript_len(&self) -> usize {
         self.transcript.len()
@@ -604,4 +704,43 @@ fn run_solver(
         "sat" => Some(false),
         _ => None,
     }
+}
+
+/// Runs a closed script on a fresh z3 within `timeout_ms` and returns its responses.
+pub(crate) fn run_script(script: &str, timeout_ms: u64) -> Option<Vec<Sexp>> {
+    let bin = std::env::var("SOLAR_VERIFY_Z3").unwrap_or_else(|_| "z3".into());
+    let mut child = Command::new(bin)
+        .args(["-in", "-smt2"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut inp = child.stdin.take()?;
+    let script = script.to_string();
+    let w = std::thread::spawn(move || {
+        let _ = inp.write_all(script.as_bytes());
+    });
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut out, &mut s);
+        s
+    });
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() > deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(_) => return None,
+        }
+    }
+    let _ = w.join();
+    let text = reader.join().ok()?;
+    Some(sexp::parse(&text).filter_map(Result::ok).collect())
 }

@@ -612,6 +612,13 @@ impl<'s, 'a> Builder<'s, 'a> {
 
 /// The program of the verified file, the last of `units`, and of the files it imports, which come
 /// before it.
+/// The built-in per-frame call counters, each a mapping from the callee's address: CALLs
+/// (high-level calls, `.call`, transfer and send, assembly `call`), STATICCALLs (view and pure
+/// calls, `.staticcall`), DELEGATECALLs, the CALLs and CALLCODEs that may carry value (by 1 where
+/// the value is not 0), and CALLCODEs.
+pub(crate) const CALL_COUNTERS: [&str; 5] =
+    ["__calls", "__staticcalls", "__delegatecalls", "__valuecalls", "__callcodes"];
+
 pub(crate) fn build<'a>(
     sess: &Session,
     arena: &'a ast::Arena,
@@ -985,6 +992,33 @@ pub(crate) fn build<'a>(
                 ghost_decl: None,
                 transient: false,
             });
+        }
+        // Built-in call counters, frame ghosts the verifier updates at every call this frame
+        // makes (Certora's CALL/STATICCALL/DELEGATECALL/CALLCODE hooks): declared where the
+        // contract's source names one.
+        let names_counter = lin.iter().any(|cn| {
+            b.sess
+                .source_map()
+                .span_to_snippet(items[cn].0.span)
+                .is_ok_and(|t| CALL_COUNTERS.iter().any(|k| t.contains(k)))
+        });
+        if names_counter {
+            for k in CALL_COUNTERS {
+                if con.state.iter().any(|s| s.name == k) {
+                    continue;
+                }
+                con.frame_ghosts.push(k.to_string());
+                con.state.push(StateVar {
+                    name: k.into(),
+                    ty: Ty::Map(Box::new(Ty::Addr), Box::new(Ty::Uint(256))),
+                    init: None,
+                    constant: false,
+                    immutable: false,
+                    ghost: true,
+                    ghost_decl: None,
+                    transient: false,
+                });
+            }
         }
         // an invariant holds across frames, a frame ghost is one frame's own
         for inv in con.invariants.iter().chain(&con.lock_stable).chain(&con.call_stable) {

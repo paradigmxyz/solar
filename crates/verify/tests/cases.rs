@@ -1131,3 +1131,28 @@ fn fn_decreases() {
 fn pure_link_error() {
     check("tests/cases/pure_link_error.sol")
 }
+
+#[test]
+fn use_range() {
+    check("tests/cases/use_range.sol")
+}
+
+#[test]
+fn refute() {
+    check("tests/cases/refute.sol")
+}
+
+#[test]
+fn call_counters() {
+    check("tests/cases/call_counters.sol")
+}
+
+#[test]
+fn hash_array() {
+    check("tests/cases/hash_array.sol")
+}
+
+#[test]
+fn entry_call_invs() {
+    check("tests/cases/entry_call_invs.sol")
+}
