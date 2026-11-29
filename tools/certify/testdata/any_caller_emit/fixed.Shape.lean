@@ -131,16 +131,52 @@ theorem pre_sat_get :
 #guard_msgs (whitespace := lax) in
 #print axioms pre_sat_get
 
-/-- **Non-vacuity**: `set` on zero words with no value, from the constructor's slots written with 0,
-meets its precondition and its succeeds-if conditions, so the spec requires it to succeed: the same call
-reverting is rejected by the exported postcondition and by the exported allowed statuses. -/
+/-- The precondition's decoding of the stage's call data on any words below `2 ^ 256`. -/
+theorem decodes_words {fs : SolidCore.Spec.FnSpec} {sel : Nat} (ws : List Nat)
+    (hws : ∀ a ∈ ws, a < 2 ^ 256) (hsel : sel < 2 ^ 32) (hfs : fs.selector = sel)
+    {args : List Int} (hd : SolidCore.Spec.decodeWords fs.params ws = some args)
+    (v : Nat) (σ : List (Nat × Nat)) :
+    SolidCore.Spec.Decodes fs { calldata := SolidCore.Refinement.Abi.calldata sel ws, callvalue := v, storage := σ } args := by
+  refine ⟨?_, by rw [SolidCore.Refinement.Shapes.selectorOf_calldata hsel, hfs], ?_⟩
+  · show 4 ≤ (SolidCore.Refinement.Abi.calldata sel ws).size
+    have := congrArg List.length (SolidCore.Refinement.Dirty.bytes_calldata sel ws)
+    simp only [List.length_map, Array.length_toList, List.length_append, EthLib.Base.natToBytes_length] at this
+    rw [ByteArray.size, this]
+    omega
+  · show SolidCore.Spec.decodeWords fs.params (SolidCore.Spec.words
+      (((SolidCore.Refinement.Abi.calldata sel ws).data.toList.map (·.toNat)).drop 4)) = some args
+    rw [SolidCore.Spec.words_calldata _ hws]
+    exact hd
+
+/-- info: 'Certified.simplestorage_928cc159.Shape.decodes_words' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms decodes_words
+
+/-- **Non-vacuity**: `set` with no value, from the constructor's slots written with 0, on zero
+words (or, failing that, on words 1), meets its precondition and its succeeds-if conditions, so the
+spec requires it to succeed: the same call reverting is rejected by the exported postcondition and
+by the exported allowed statuses. -/
 theorem nonvacuous :
     (∃ (call : SolarTV.Call) (obs : SolarTV.Observable), (SolidCore.Refinement.Shapes.genericValid (Certified.simplestorage_928cc159.Lowering.fns) (Certified.simplestorage_928cc159.Lowering.storageLit)) call ∧ ¬ (SolidCore.Refinement.Shapes.bundlePost Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall (SolidCore.Refinement.Shapes.exportStep Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage)) call obs) ∧
       (∃ (call : SolarTV.Call) (obs : SolarTV.Observable), (SolidCore.Refinement.Shapes.genericValid (Certified.simplestorage_928cc159.Lowering.fns) (Certified.simplestorage_928cc159.Lowering.storageLit)) call ∧ obs.success = false ∧
         ¬ (SolidCore.Refinement.Shapes.bundleAllowed Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage SolidCore.Refinement.Shapes.ctxOfCall) call obs) := by
-  refine SolidCore.Refinement.Shapes.nonvacuous_of_succeeds (SolidCore.Refinement.Shapes.valid_of_find (SolidCore.Refinement.Shapes.covers_zeros _) (by decide))
-    (List.getElem_mem _) (pre_sat_set) (by simp [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage]) ?_
-  spec_sat [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage]
+  first
+  | (refine SolidCore.Refinement.Shapes.nonvacuous_of_succeeds (SolidCore.Refinement.Shapes.valid_of_find (SolidCore.Refinement.Shapes.covers_zeros _) (by decide))
+      (List.getElem_mem _) (pre_sat_set) (by simp [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage]) ?_
+     spec_sat [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage]
+     done)
+  | exact SolidCore.Refinement.Shapes.nonvacuous_of_succeeds
+      (call := ⟨SolidCore.Refinement.Abi.calldata 1627277233 [1], 0, SolidCore.Refinement.Shapes.zeros (Certified.simplestorage_928cc159.Lowering.storageLit)⟩)
+      (fs := (Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage).spec.specs[0]'(by decide)) (args := [1])
+      (pre := ⟨fun _ => 0, SolidCore.Spec.Ghost.zero, 0⟩)
+      ⟨_, 0, SolidCore.Refinement.Shapes.covers_zeros _, (SolidCore.Refinement.Generic.fullScopeValue_zero _ _ _).2 ⟨Certified.simplestorage_928cc159.Lowering.fn2, by simp [Certified.simplestorage_928cc159.Lowering.fns], [1], rfl, by decide, rfl⟩⟩
+      (List.getElem_mem _)
+      (by
+        refine ⟨decodes_words [1] (by decide) (by decide) (by rfl)
+          (by first | rfl | decide | simp [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage, SolidCore.Spec.decodeWords, SolidCore.Spec.Ty.ofWord]) 0 _,
+          (SolidCore.Refinement.Shapes.slotValue_zeros _).symm, by simp [SolidCore.Refinement.Shapes.ctxOfCall], ?_, ?_⟩ <;>
+        spec_sat [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage])
+      (by simp [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage]) (by spec_sat [Certified.simplestorage_928cc159.gen.SimpleStorage.Spec.SimpleStorage])
 
 /-- info: 'Certified.simplestorage_928cc159.Shape.nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
