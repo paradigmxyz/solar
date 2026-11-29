@@ -846,12 +846,18 @@ fn offsets_of(func: &Function, value: ValueId) -> Option<(ValueId, U256)> {
 }
 
 /// The base and total of nested constant offsets `((x + c1) + c2) + ...`, with at least one
-/// offset; the total saturates, and the caller bounds `x` plus it to rule out wrapping.
+/// offset. The chain stops before a total that would exceed a word, since the offsets would
+/// then wrap; the caller bounds `x` plus the total to rule out wrapping.
 fn offset_chain(func: &Function, value: ValueId) -> Option<(ValueId, U256)> {
     let (mut base, mut total) = offsets_of(func, value)?;
     for _ in 0..4 {
-        let Some((inner, offset)) = offsets_of(func, base) else { break };
-        (base, total) = (inner, total.saturating_add(offset));
+        if let Some((inner, offset)) = offsets_of(func, base)
+            && let Some(sum) = total.checked_add(offset)
+        {
+            (base, total) = (inner, sum);
+        } else {
+            break;
+        }
     }
     Some((base, total))
 }
@@ -2427,23 +2433,6 @@ impl<'a> CheckEliminator<'a> {
     /// Computes a sound overapproximation of the values `value` can take at
     /// the current program point.
     fn range_of(&mut self, func: &Function, value: ValueId, depth: usize) -> Range {
-        if let Some(_outer) = fact_profile::outermost() {
-            let range = self.range_of(func, value, depth);
-            let facts = |value| self.profile_fact(value);
-            let out = Some((range.lo, range.hi));
-            let pred = fact_profile::Pred::Range;
-            fact_profile::log(
-                func,
-                &"check_elim::range_of",
-                &[value],
-                depth as u32,
-                pred,
-                None,
-                out,
-                &facts,
-            );
-            return range;
-        }
         if let Some(constant) = func.value_u256(value) {
             return Range::singleton(constant);
         }
@@ -2594,14 +2583,14 @@ impl<'a> CheckEliminator<'a> {
             let answer = self.eval_truth(func, value, depth);
             let facts = |value| self.profile_fact(value);
             let pred = fact_profile::Pred::Truth;
+            let roots = [value];
             fact_profile::log(
                 func,
                 &"check_elim::eval_truth",
-                &[value],
+                &roots,
                 depth as u32,
                 pred,
                 answer,
-                None,
                 &facts,
             );
             return answer;
@@ -2695,7 +2684,6 @@ impl<'a> CheckEliminator<'a> {
                 depth as u32,
                 pred,
                 answer,
-                None,
                 &facts,
             );
             return answer;
@@ -2712,7 +2700,7 @@ impl<'a> CheckEliminator<'a> {
             && (b == x || b == y)
         {
             // `(p & q) + ((p ^ q) >> 1)` is the average of `p` and `q`, which never wraps.
-            if average(func, x, y).or_else(|| average(func, y, x)).is_some() {
+            if average(func, x, y).is_some() {
                 return Some(false);
             }
             let rx = self.range_of(func, x, depth);

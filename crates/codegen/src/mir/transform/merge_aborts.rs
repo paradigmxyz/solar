@@ -76,10 +76,7 @@ use crate::{
     mir::{
         BlockId, Callee, EffectKind, Function, FunctionId, Immediate, InstKind, MirType, Module,
         Terminator, Value, ValueId,
-        analysis::{
-            CfgInfo, aborts,
-            integers::{FACTS_BUDGET, FACTS_DEPTH, IntFacts, int_facts_with, integer_bits},
-        },
+        analysis::{CfgInfo, aborts, integers::unsigned_bounds_with},
         pass::{MirPass, run_function_pass},
         utils::{append_value_inst, rebuild_predecessors, replace_terminator},
     },
@@ -569,9 +566,9 @@ fn upper_bound(func: &Function, value: ValueId) -> U256 {
         };
         let step = counter_step(func, value, next)?;
         let hi = start.checked_add(step.checked_shl(Target::MAX_TRIP_COUNT_BITS)?)?;
-        Some(IntFacts::range(integer_bits(func, value).min(256), start, hi))
+        Some((start, hi))
     };
-    int_facts_with(func, value, FACTS_DEPTH, &mut { FACTS_BUDGET }, &counter).hi
+    unsigned_bounds_with(func, value, &counter).1
 }
 
 /// The literal a loop's update adds to its counter phi per iteration, through a chain of

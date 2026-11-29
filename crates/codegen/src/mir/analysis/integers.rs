@@ -58,32 +58,17 @@ pub(crate) fn heap_floor_bounds() -> (U256, U256) {
 }
 
 /// The unsigned interval of `value`.
-#[track_caller]
 pub(crate) fn unsigned_bounds(func: &Function, value: ValueId) -> (U256, U256) {
     unsigned_bounds_with(func, value, &|_| None)
 }
 
 /// Like [`unsigned_bounds`], with the intervals `known` supplies for some values.
-#[track_caller]
 pub(crate) fn unsigned_bounds_with(
     func: &Function,
     value: ValueId,
     known: &impl Fn(ValueId) -> Option<(U256, U256)>,
 ) -> (U256, U256) {
-    let range = bounds_with(func, value, &mut { FACTS_BUDGET }, known);
-    if fact_profile::enabled() {
-        fact_profile::log(
-            func,
-            std::panic::Location::caller(),
-            &[value],
-            FACTS_DEPTH,
-            Pred::Range,
-            None,
-            Some(range),
-            known,
-        );
-    }
-    range
+    bounds_with(func, value, &mut { FACTS_BUDGET }, known)
 }
 
 fn bounds_with(
@@ -115,7 +100,7 @@ pub(crate) fn no_wrap_with(
     let mut budget = FACTS_BUDGET;
     // The average `(a & b) + ((a ^ b) >> 1)` never wraps.
     let average = matches!(*kind, InstKind::Add(p, q)
-        if average(func, p, q).or_else(|| average(func, q, p)).is_some());
+        if average(func, p, q).is_some());
     let answer = average
         || arithmetic_bounds(kind, integer_max(func, value), |operand| {
             bounds_with(func, operand, &mut budget, known)
@@ -129,7 +114,6 @@ pub(crate) fn no_wrap_with(
             FACTS_DEPTH + 1,
             Pred::NoWrap,
             Some(answer),
-            None,
             known,
         );
     }
@@ -961,7 +945,7 @@ pub(crate) fn composite_facts(
                     .then(|| facts(a, inner).join(facts(b, depth)));
             }
             // `(a & b) + ((a ^ b) >> 1)` is the average `(a + b) / 2` without overflow.
-            let (a, b) = average(func, p, q).or_else(|| average(func, q, p))?;
+            let (a, b) = average(func, p, q)?;
             let (a, b) = (facts(a, inner), facts(b, inner));
             let half = |x: U256, y: U256| (x >> 1) + (y >> 1) + (x & y & U256::ONE);
             Some(IntFacts::range(width, half(a.lo, b.lo), half(a.hi, b.hi)))
@@ -1071,13 +1055,20 @@ fn arithmetic_select(
     })
 }
 
-/// The operands of `(a & b) + ((a ^ b) >> 1)`, given its two summands.
-pub(crate) fn average(func: &Function, both: ValueId, half: ValueId) -> Option<(ValueId, ValueId)> {
-    let &InstKind::And(a, b) = func.value_inst_kind(both)? else { return None };
-    let &InstKind::Shr(shift, difference) = func.value_inst_kind(half)? else { return None };
-    let &InstKind::Xor(x, y) = func.value_inst_kind(difference)? else { return None };
-    (func.value_u256(shift) == Some(U256::ONE) && ((x, y) == (a, b) || (x, y) == (b, a)))
-        .then_some((a, b))
+/// The operands of `(a & b) + ((a ^ b) >> 1)`, given its two summands in either order.
+pub(crate) fn average(func: &Function, p: ValueId, q: ValueId) -> Option<(ValueId, ValueId)> {
+    [(p, q), (q, p)].into_iter().find_map(|(both, half)| {
+        if let Some(&InstKind::And(a, b)) = func.value_inst_kind(both)
+            && let Some(&InstKind::Shr(shift, difference)) = func.value_inst_kind(half)
+            && let Some(&InstKind::Xor(x, y)) = func.value_inst_kind(difference)
+            && func.value_u256(shift) == Some(U256::ONE)
+            && ((x, y) == (a, b) || (x, y) == (b, a))
+        {
+            Some((a, b))
+        } else {
+            None
+        }
+    })
 }
 
 /// The bound `k` when `factor` is the boolean `x < k` widened, given `x`.
@@ -1268,7 +1259,7 @@ mod tests {
         // Known bits bound the interval.
         let facts = IntFacts::known(BITS, U256::from(0xf1), U256::from(0x08));
         assert_eq!((facts.lo, facts.hi), (U256::from(0x08), U256::from(0x0e)));
-        // `x & (x - 1)` stays below `x` and keeps no bit `x` lacks.
+        // `x & (x - 1)` keeps `x`'s upper bound.
         let x = IntFacts::range(BITS, U256::ZERO, U256::from(100));
         let cleared = x.and(x.sub(IntFacts::constant(BITS, U256::ONE)));
         assert!(cleared.hi <= U256::from(100));

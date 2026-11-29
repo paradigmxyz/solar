@@ -8,12 +8,15 @@
 //! type width, an opcode's declared result width, or a range the caller supplies. The offline
 //! synthesis in `scripts/evm-rules/facts.py` computes the best outputs for these slices.
 
-use crate::mir::{
-    ArithmeticKind, CheckedOp, Function, Semantics, Value, ValueId,
-    analysis::integers::{int_facts_with, integer_bits, integer_mask},
+use crate::{
+    backend::evm::{op, select::InstKindOpcode},
+    mir::{
+        ArithmeticKind, CheckedOp, Function, Semantics, Value, ValueId,
+        analysis::integers::{int_facts_with, integer_bits, integer_mask},
+    },
 };
 use alloy_primitives::U256;
-use solar_data_structures::map::{FxHashMap, FxHashSet};
+use solar_data_structures::map::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::{
     fmt::Write as _,
     hash::BuildHasher as _,
@@ -34,42 +37,10 @@ pub(crate) enum Pred {
     Lt,
     /// The root's operation never wraps.
     NoWrap,
-    /// The analysis reports the output range; no single threshold decides.
-    Range,
 }
 
 /// The largest slice a log line records.
 const MAX_NODES: usize = 96;
-
-/// Pure opcodes whose word semantics the offline synthesis models.
-const PURE: &[&str] = &[
-    "add",
-    "mul",
-    "sub",
-    "div",
-    "sdiv",
-    "mod",
-    "smod",
-    "addmod",
-    "mulmod",
-    "exp",
-    "signextend",
-    "lt",
-    "gt",
-    "slt",
-    "sgt",
-    "eq",
-    "iszero",
-    "and",
-    "or",
-    "xor",
-    "not",
-    "byte",
-    "shl",
-    "shr",
-    "sar",
-    "clz",
-];
 
 /// The log file and the hashes of the lines it already holds.
 type Sink = Mutex<(std::fs::File, FxHashSet<u64>)>;
@@ -111,7 +82,6 @@ pub(crate) fn outermost() -> Option<Outermost> {
 }
 
 /// Logs one consumer decision about `roots`, explored to `depth`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn log(
     func: &Function,
     consumer: &dyn std::fmt::Display,
@@ -119,7 +89,6 @@ pub(crate) fn log(
     depth: u32,
     pred: Pred,
     answer: Option<bool>,
-    output: Option<(U256, U256)>,
     facts: &dyn Fn(ValueId) -> Option<(U256, U256)>,
 ) {
     let Some(sink) = sink() else { return };
@@ -146,15 +115,11 @@ pub(crate) fn log(
         Pred::Truth => write!(line, "[\"truth\"]"),
         Pred::Lt => write!(line, "[\"lt\"]"),
         Pred::NoWrap => write!(line, "[\"nowrap\"]"),
-        Pred::Range => write!(line, "[\"range\"]"),
     };
     let _ = match answer {
         Some(answer) => write!(line, ",\"ans\":{answer}"),
         None => write!(line, ",\"ans\":null"),
     };
-    if let Some((lo, hi)) = output {
-        let _ = write!(line, ",\"out\":[\"{lo:#x}\",\"{hi:#x}\"]");
-    }
     let _ = write!(line, ",\"d\":{depth},\"r\":{roots:?},\"n\":[");
     for (i, node) in slicer.nodes.iter().enumerate() {
         if i > 0 {
@@ -164,7 +129,7 @@ pub(crate) fn log(
     }
     line.push_str("]}\n");
     // A repeated line is logged as its hash, so counts survive without the slice.
-    let hash = solar_data_structures::map::FxBuildHasher.hash_one(&line);
+    let hash = FxBuildHasher.hash_one(&line);
     let mut sink = sink.lock().unwrap();
     let (file, seen) = &mut *sink;
     let _ = if seen.insert(hash) {
@@ -207,8 +172,14 @@ impl Slicer<'_> {
     /// The modeled operation of `value`, its operands, and extra JSON fields.
     fn interior(&self, value: ValueId) -> Option<(String, Vec<ValueId>, String)> {
         let Value::Inst(inst) = self.func.value(value) else { return None };
-        match self.func.inst(*inst).kind.semantics()? {
-            Semantics::Opcode(name, operands) if PURE.contains(&name) => {
+        let kind = &self.func.inst(*inst).kind;
+        match kind.semantics()? {
+            Semantics::Opcode(name, operands)
+                if kind
+                    .evm_opcode()
+                    .and_then(op::definition)
+                    .is_some_and(|def| def.traits.contains(op::OpcodeTraits::PURE)) =>
+            {
                 Some((name.to_string(), operands.to_vec(), String::new()))
             }
             Semantics::Word(operand) => Some(("word".into(), vec![operand], String::new())),

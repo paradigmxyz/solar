@@ -219,36 +219,25 @@ impl<'a> RuleContext<'a> {
 /// Logs a rule's integer-fact decision for offline synthesis.
 fn profile(func: &Function, consumer: &str, value: ValueId, pred: Pred, answer: bool) {
     if fact_profile::enabled() {
-        let facts = int_facts(func, value);
-        let out = Some((facts.lo, facts.hi));
-        fact_profile::log(func, &consumer, &[value], FACTS_DEPTH, pred, Some(answer), out, &|_| {
-            None
-        });
+        fact_profile::log(func, &consumer, &[value], FACTS_DEPTH, pred, Some(answer), &|_| None);
     }
 }
 
 /// Bounds the significant bits of a value, to `depth` definitions, using caller-proved
 /// argument widths instead of nominal types.
-#[track_caller]
 pub(in crate::mir::transform) fn max_bits_with_args(
     func: &Function,
     value: ValueId,
     depth: u32,
     argument_bits: &impl Fn(ArgIdx) -> u32,
 ) -> u32 {
-    let argument = |value| match func.value(value) {
-        MirValue::Arg(index) => Some(integer_mask(argument_bits(*index).min(256))),
+    let known = |value| match func.value(value) {
+        MirValue::Arg(index) => {
+            Some(IntFacts::range(256, U256::ZERO, integer_mask(argument_bits(*index).min(256))))
+        }
         _ => None,
     };
-    let known = |value| argument(value).map(|max| IntFacts::range(256, U256::ZERO, max));
-    let bits = int_facts_with(func, value, depth, &mut { FACTS_BUDGET }, &known).max_bits();
-    if fact_profile::enabled() {
-        let out = Some((U256::ZERO, integer_mask(bits.min(integer_bits(func, value)))));
-        let caller = std::panic::Location::caller();
-        let facts = |value| argument(value).map(|max| (U256::ZERO, max));
-        fact_profile::log(func, caller, &[value], depth, Pred::Range, None, out, &facts);
-    }
-    bits
+    int_facts_with(func, value, depth, &mut { FACTS_BUDGET }, &known).max_bits()
 }
 
 /// Returns whether `value` is always below `bound`.
