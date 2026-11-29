@@ -80,7 +80,7 @@ quantified invariants), while the correct ensures are: the context is not contra
 | NetCredit | takeDoesNotChangeOtherNetCredit | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take | third parties' view inputs unchanged |
 | NetCredit | takeNetCreditChangeForBuyerAndSeller | changed form (per frame), specced, not run yet | NetCredit.spec @ take |  |
 | NetCredit | liquidateWithoutBadDebtDoesNotChangeCredit | changed form (per frame), specced, not run yet | NetCredit.spec @ liquidate | liquidate writes no position view input and no other market's lossFactor |
-| NetCredit | liquidateNetCreditNonIncreasing | not ported yet |  |  |
+| NetCredit | liquidateNetCreditNonIncreasing | not ported yet | | needs a forall-users bound on the view under a lossFactor increase (mulDivUp Lipschitz in b); not written |
 | ContinuousFee | continuousFeeNotOverchargedForBuyer | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take |  |
 | ContinuousFee | pendingFeeDecreasesProportionallyForSeller | changed form (per frame), specced, not run yet | ContinuousFee.spec @ take |  |
 | ContinuousFee | pendingFeeDecreasesProportionallyOnWithdraw | changed form (per frame), specced, not run yet | ContinuousFee.spec @ withdraw |  |
@@ -90,18 +90,18 @@ quantified invariants), while the correct ensures are: the context is not contra
 | SettlementFeeSpread | makerFavorableRounding | changed form (per frame), specced, not run yet | SettlementFeeSpread.spec @ take |  |
 | SettlementFeeSpread | settlementFeeSpreadBounds | changed form (per frame), specced, not run yet | SettlementFeeSpread.spec @ take; settlementFee succeeds-if |  |
 | SettlementFeeSpread | settlementFeeSpreadBoundsNotCreatedMarket | changed form (per frame), specced, not run yet | same assertion | the fee is the one take reads after touchMarket created the market |
-| SplitPreservesAccounting | splitPreservesAccounting | not ported yet |  |  |
-| SplitDoesNotPunishMakerOrFavorTaker | splitDoesNotPunishMakerOrFavorTaker | not ported yet |  |  |
+| SplitPreservesAccounting | splitPreservesAccounting | changed form (decomposed), specced, not run yet | SplitPreservesAccounting.spec @ take; acctSplitAccounting; acctView | take's accounting as a function of the up-to-date state; second take starts in sync (acctView); composition lemma proved |
+| SplitDoesNotPunishMakerOrFavorTaker | splitDoesNotPunishMakerOrFavorTaker | changed form (decomposed), specced, not run yet | SplitPreservesAccounting.spec @ take; acctSplitAssets | assets are mulDivDown/Up of units at prices fixed within the block; additivity lemma proved |
 | SumOfCreditsAxiomatic | preciseCreditCorrect | not ported | GAPS.md | needs an exact rational ghost (or a ghost constant divisible by every factor) |
 | SumOfCreditsAxiomatic | sumOfCreditsLeTotalUnits | not ported | GAPS.md |  |
 | SumOfCreditsAxiomatic | sumOfCreditsLeTotalUnitsPreservedByLiquidate | not ported | GAPS.md |  |
 | SumOfCreditsAxiomatic | sumOfCreditsLeTotalUnitsPreservedByTake | not ported | GAPS.md |  |
 | SumOfCreditsAxiomatic | sumPreciseCreditDivIndexIsSum | not ported | GAPS.md |  |
 | SumOfCreditsAxiomatic | positionCreditPlusContinuousFeeLeTotalUnits | not ported | GAPS.md |  |
-| Solvency | pendingFeeReceiptZero | not ported yet |  |  |
-| Solvency | tokenBalanceCorrect | not ported yet |  |  |
-| Solvency | flashLoansPaidBack | not ported yet |  |  |
-| Solvency | flashLoansZero | not ported yet |  |  |
+| Solvency | pendingFeeReceiptZero | not ported | GAPS.md | |
+| Solvency | tokenBalanceCorrect | not ported | GAPS.md | |
+| Solvency | flashLoansPaidBack | not ported | GAPS.md | |
+| Solvency | flashLoansZero | not ported | GAPS.md | |
 | UpdateBeforeCredit | creditNotStoredBeforeUpdate | changed form, specced, not run yet | UpdateBeforeCredit.spec | stores outside take/withdraw/_updatePosition excluded by aCredit; take/withdraw store sites asserted |
 | UpdateBeforeCredit | creditNotLoadedBeforeUpdate | changed form, specced, not run yet | UpdateBeforeCredit.spec | load sites in take/withdraw asserted; that no other function loads credit (besides _updatePosition, hasCredit, updatePositionView, getters, which Certora excludes too) is by inspection |
 | UpdatePositionView | preciseCreditCorrect | ✔ changed form | acctView | the exact-division ghost only serves the slashing bound, stated cross-multiplied (acctView 27 s) |
@@ -116,8 +116,8 @@ quantified invariants), while the correct ensures are: the context is not contra
 | LossFactor | updatePositionIsIdempotent | ✔ ported (wrapper) | acctUpdateTwice | acctUpdateTwice 23 s |
 | LossFactor | updatePositionPreservesCreditWhenLossIndexCurrent | ✔ ported (wrapper) | acctUpdatePosition | acctUpdatePosition 86 s |
 | LossFactor | updatePositionPreservesContinuousFeeCreditWhenLastAccrualIsUpToDate | ✔ ported (wrapper) | acctUpdatePosition | acctUpdatePosition 86 s |
-| LossFactor | liquidateLossFactorDoesNotRevert | not ported yet |  |  |
-| LossFactor | withdrawDoesNotRevert | not ported yet |  |  |
+| LossFactor | liquidateLossFactorDoesNotRevert | not ported | GAPS.md | |
+| LossFactor | withdrawDoesNotRevert | not ported | GAPS.md | |
 | PostMaturityDebt | debtCannotIncreasePostMaturity | changed form (mirror + per write), specced, not run yet | PostMaturityDebt.spec |  |
 | PostMaturityWithdrawable | withdrawableOnlyDecreasesOnWithdrawOrClaimContinuousFee | changed form (mirror + per write), specced, not run yet | WithdrawableMonotonicity.spec, PostMaturityWithdrawable.spec |  |
 | PostMaturityWithdrawable | withdrawDecreaseBoundedByCredit | changed form (per frame), specced, not run yet | PostMaturityWithdrawable.spec @ withdraw |  |
