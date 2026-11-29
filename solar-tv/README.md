@@ -1201,7 +1201,9 @@ the spill before crediting the reservoir. The refill trace rolls back a negative
 frame ledger and preserves the execution-only charges. Lean checks each
 snapshot against the pinned `evm2` gas tracker for the supplied charge trace.
 The nested trace supplies the forwarded gas, stipend, upfront state charge,
-and child exit. Lean checks the inherited checkpoint across every transition.
+and child exit. The caller absorbs the returned reservoir, which first repays
+execution gas the caller spilled into state charges. Lean checks the inherited
+checkpoint across every transition.
 The replay compares both pools, signed ledgers, refund counters, and depth
 through child success, revert, and halt. The bytecode transaction interpreter
 derives the same boundary inputs from the decoded opcode, warm accounts,

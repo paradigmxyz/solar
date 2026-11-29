@@ -927,7 +927,7 @@ class TransactionTests(unittest.TestCase):
                 [18, 0, 9, 9, 0, 2],
                 [18, 0, 9, 9, 7, 2],
                 [97, 6, -6, 0, -3, 1],
-                [16756209, 6, 148, 4, 16, 0],
+                [16756213, 2, 148, 0, 16, 0],
                 [16756213, 150, 0, 0, 16, 0],
             ],
         )
@@ -1194,7 +1194,7 @@ class TransactionTests(unittest.TestCase):
                 self.assertEqual(result[3], 10_000 if successful else 0)
                 self.assertEqual(
                     result[-1][1:],
-                    [97_920, 0, 47_920] if successful else [0, 97_920, 47_920],
+                    [50_000, 0, 0] if successful else [0, 97_920, 47_920],
                 )
                 owner = next(row for row in result[4] if int(row[0]) == 65536)
                 self.assertEqual(owner[4], [] if successful else [["0", "1"]])

@@ -25,18 +25,30 @@ def FrameMeter.settle (frame : FrameMeter) : Exit → FrameMeter
   | .revert => ⟨frame.meter.rollback,0⟩
   | .halt => ⟨{frame.meter.rollback with execution := 0},0⟩
 
-/-- The settled child reservoir replaces the suspended copy on every exit. -/
+/-- A returned reservoir first restores execution gas that state charges
+spilled in this frame, last in first out, and only the excess stays in the
+reservoir. A child can refill state gas that its caller or an earlier sibling
+paid for without inheriting their spill counter. -/
+def Meter.absorb (meter : Meter) (reservoir : Nat) : Meter :=
+  let toExecution := min reservoir meter.stateSpilled
+  {meter with
+    execution := meter.execution + toExecution
+    reservoir := reservoir - toExecution
+    stateSpilled := meter.stateSpilled - toExecution}
+
+/-- The settled child reservoir replaces the suspended copy on every exit,
+after restoring the caller's spilled execution gas. -/
 def FrameMeter.merge (parent child : FrameMeter) (exit : Exit) : FrameMeter :=
   let child := child.settle exit
   match exit with
-  | .success => ⟨⟨parent.meter.execution + child.meter.execution,child.meter.reservoir,
-      parent.meter.stateSpent + child.meter.stateSpent,
-      parent.meter.stateSpilled + child.meter.stateSpilled⟩,parent.refund + child.refund⟩
+  | .success => ⟨Meter.absorb ⟨parent.meter.execution + child.meter.execution,
+      parent.meter.reservoir,parent.meter.stateSpent + child.meter.stateSpent,
+      parent.meter.stateSpilled + child.meter.stateSpilled⟩ child.meter.reservoir,
+      parent.refund + child.refund⟩
   | .revert =>
-    ⟨{parent.meter with
-        execution := parent.meter.execution + child.meter.execution
-        reservoir := child.meter.reservoir},parent.refund⟩
-  | .halt => ⟨{parent.meter with reservoir := child.meter.reservoir},parent.refund⟩
+    ⟨Meter.absorb {parent.meter with execution := parent.meter.execution + child.meter.execution}
+      child.meter.reservoir,parent.refund⟩
+  | .halt => ⟨parent.meter.absorb child.meter.reservoir,parent.refund⟩
 
 structure Suspended where
   parent : FrameMeter
@@ -113,34 +125,58 @@ theorem state_refill_checkpoint (meter : Meter) (amount : Nat) :
   simp only [Meter.refill,Meter.checkpoint]
   omega
 
+/-- Absorbing a reservoir moves units between the reservoir and the spill
+counter only, so the checkpoint follows the absorbed reservoir. -/
+theorem absorb_checkpoint (meter : Meter) (reservoir : Nat) :
+    (meter.absorb reservoir).checkpoint = ({meter with reservoir} : Meter).checkpoint := by
+  have units := Nat.min_le_left reservoir meter.stateSpilled
+  have spill := Nat.min_le_right reservoir meter.stateSpilled
+  simp only [Meter.absorb,Meter.checkpoint]
+  omega
+
+/-- State charges spill only once the reservoir is empty, and refills restore
+spilled gas before the reservoir, so a frame never holds both. Absorbing its
+own reservoir then changes nothing. -/
+theorem absorb_own (meter : Meter) (exclusive : meter.reservoir = 0 ∨ meter.stateSpilled = 0) :
+    meter.absorb meter.reservoir = meter := by
+  cases meter
+  rcases exclusive with empty | empty <;> simp_all [Meter.absorb]
+
 theorem successful_merge_preserves_checkpoint (parent child : FrameMeter)
     (valid : child.meter.checkpoint = parent.meter.reservoir) :
     (parent.merge child .success).meter.checkpoint = parent.meter.checkpoint := by
-  simp only [FrameMeter.merge,FrameMeter.settle,Meter.checkpoint] at valid ⊢
+  simp only [FrameMeter.merge,FrameMeter.settle,absorb_checkpoint]
+  simp only [Meter.checkpoint] at valid ⊢
   omega
 
 theorem reverted_merge (parent child : FrameMeter)
-    (valid : child.meter.checkpoint = parent.meter.reservoir) :
+    (valid : child.meter.checkpoint = parent.meter.reservoir)
+    (exclusive : parent.meter.reservoir = 0 ∨ parent.meter.stateSpilled = 0) :
     parent.merge child .revert =
       {parent with meter := {parent.meter with execution :=
         parent.meter.execution + child.meter.execution + child.meter.stateSpilled}} := by
   have inherited : child.meter.rollback.reservoir = parent.meter.reservoir := by
     rw [rollback_reservoir, valid]
     simp
-  change FrameMeter.mk {parent.meter with
-    execution := parent.meter.execution + child.meter.rollback.execution
-    reservoir := child.meter.rollback.reservoir} parent.refund = _
+  change FrameMeter.mk (Meter.absorb {parent.meter with
+    execution := parent.meter.execution + child.meter.rollback.execution}
+    child.meter.rollback.reservoir) parent.refund = _
   rw [inherited]
+  have own := absorb_own {parent.meter with
+    execution := parent.meter.execution + child.meter.rollback.execution} exclusive
+  simp only at own
+  rw [own]
   simp [Meter.rollback, Nat.add_assoc]
 
 theorem halted_merge (parent child : FrameMeter)
-    (valid : child.meter.checkpoint = parent.meter.reservoir) :
+    (valid : child.meter.checkpoint = parent.meter.reservoir)
+    (exclusive : parent.meter.reservoir = 0 ∨ parent.meter.stateSpilled = 0) :
     parent.merge child .halt = parent := by
   have inherited : child.meter.rollback.reservoir = parent.meter.reservoir := by
     rw [rollback_reservoir, valid]
     simp
-  change ⟨{parent.meter with reservoir := child.meter.rollback.reservoir},parent.refund⟩ = parent
-  rw [inherited]
+  change ⟨parent.meter.absorb child.meter.rollback.reservoir,parent.refund⟩ = parent
+  rw [inherited,absorb_own parent.meter exclusive]
 
 /-- Each suspended caller is the source of the next frame's checkpoint.
 The caller can keep its suspended reservoir copy because the merge replaces it. -/
@@ -166,10 +202,16 @@ theorem execution_spend_checkpoint (meter next : Meter) (cost : Nat)
 theorem merged_checkpoint (parent child : FrameMeter) (exit : Exit)
     (valid : child.meter.checkpoint = parent.meter.reservoir) :
     (parent.merge child exit).meter.checkpoint = parent.meter.checkpoint := by
+  have inherited : child.meter.rollback.reservoir = parent.meter.reservoir := by
+    rw [rollback_reservoir, valid]
+    simp
   cases exit
   · exact successful_merge_preserves_checkpoint parent child valid
-  · rw [reverted_merge parent child valid] <;> rfl
-  · rw [halted_merge parent child valid]
+  · change (Meter.absorb _ child.meter.rollback.reservoir).checkpoint = _
+    rw [absorb_checkpoint,inherited]
+    rfl
+  · change (parent.meter.absorb child.meter.rollback.reservoir).checkpoint = _
+    rw [absorb_checkpoint,inherited]
 
 theorem enter_linked (machine next : Machine) (forward stipend reserved : Nat)
     (linked : Linked machine.current machine.callers)
