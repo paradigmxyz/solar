@@ -160,4 +160,10 @@ contract MidnightAcct is Midnight {
     /// @custom:ensures UtilsLib.mulDivUp(a + b, sp, 1000000000000000000) <= UtilsLib.mulDivUp(a, sp, 1000000000000000000) + UtilsLib.mulDivUp(b, sp, 1000000000000000000)
     /// @custom:ensures UtilsLib.mulDivUp(a, sp, 1000000000000000000) + UtilsLib.mulDivUp(b, sp, 1000000000000000000) <= UtilsLib.mulDivUp(a + b, sp, 1000000000000000000) + 1
     function acctSplitAssets(uint256 a, uint256 b, uint256 bp, uint256 sp) public pure {}
+
+    /// SettlementFeeSpread.settlementFeeSpreadBounds: settlementFee does not revert on a created market.
+    /// @custom:succeeds-if marketState[id].tickSpacing > 0
+    function acctSettlementFee(bytes32 id, uint256 timeToMaturity) external view returns (uint256) {
+        return settlementFee(id, timeToMaturity);
+    }
 }
