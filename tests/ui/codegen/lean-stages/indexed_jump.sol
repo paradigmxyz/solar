@@ -1,4 +1,4 @@
-//@ compile-flags: -Ogas --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: -Ogas --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/indexed_jump
 // A dense switch jumps through a table of blocks by the index on the stack (`indexed_jump`),
 // which exports as `jumpTable`.
 

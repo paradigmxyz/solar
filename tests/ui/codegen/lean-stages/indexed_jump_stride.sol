@@ -1,4 +1,4 @@
-//@ compile-flags: -Ogas --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: -Ogas --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/indexed_jump_stride
 // A switch whose targets lie past the code's first 256 bytes jumps through a stride table: entry
 // stubs `JUMPDEST; PUSH2 target; JUMP` after the last block, into which the index is scaled.
 // It exports as `jumpTable` like a packed table; the stubs are the assembler's.

@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/heap
 // A dynamic array returned from the heap and a fixed array codegen places below it: the entry's
 // free memory pointer, the heap floor and the allocations are the words codegen placed, which the
 // MIR stages take once codegen fixes them.

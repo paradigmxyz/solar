@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime --evm-version osaka -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime --evm-version osaka -Zemit-lean-stages=../../target/ui-lean-stages/shared_tail
 // Reverts that share their tail jump on labels their predecessors pushed, which the semantics
 // runs as a conditional jump to the label on the stack, so their stages export.
 

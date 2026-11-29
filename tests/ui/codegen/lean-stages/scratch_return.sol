@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/scratch_return
 // A call of a function that returns several words, whose further result the code reads through
 // the multi-return buffer's pointer at 0x20 only after a storage write, so stack scheduling
 // cannot bind it on the stack: codegen publishes it to the callee's return buffer, and the call

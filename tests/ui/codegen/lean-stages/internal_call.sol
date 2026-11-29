@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/internal_call
 // Internal calls export as MIR calls and returns with frames, and in EVM IR as pushed return
 // labels and dynamic jumps. A parameter read through several values binds all of them.
 

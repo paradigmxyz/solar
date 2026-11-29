@@ -1,4 +1,4 @@
-//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages
+//@ compile-flags: --emit=bin-runtime -Zemit-lean-stages=../../target/ui-lean-stages/unsupported_library
 // A library's address is a placeholder the linker fills, which the Lean semantics cannot
 // represent, so exporting fails closed.
 
