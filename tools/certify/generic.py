@@ -4318,13 +4318,20 @@ def lifecycle_loop_resources(
 ADMIT = ["bash", str(HERE / "admit.sh")]
 
 
+def build_memory():
+    """The cap (MB) of the largest Lean process a run's builds start: the generated library's
+    builds run at GEN_LEAN_MEMORY (LAKE's -KleanMemory), the others at LEAN_MEMORY."""
+    return max(int(LEAN_MEMORY), GEN_LEAN_MEMORY)
+
+
 def admit_lake_jobs():
-    """Refuse the run unless CERTIFY_LAKE_JOBS Lean processes of LEAN_MEMORY MB at once, and
-    CERTIFY_REPLAY_SHARDS replay processes of CERTIFY_REPLAY_MEMORY MB at once, fit the memory limit
-    of the driver's cgroup (tools/certify/admit.sh, which scripts/certify runs too): an unreadable or
-    unlimited memory.max, or a memory.swap.max other than 0, refuses, one process included."""
+    """Refuse the run unless CERTIFY_LAKE_JOBS Lean processes of build_memory() MB at once (the cap
+    the builds actually run at), and CERTIFY_REPLAY_SHARDS replay processes of CERTIFY_REPLAY_MEMORY
+    MB at once, fit the memory limit of the driver's cgroup (tools/certify/admit.sh, which
+    scripts/certify runs too): an unreadable or unlimited memory.max, or a memory.swap.max other
+    than 0, refuses, one process included."""
     jobs = os.environ.get("CERTIFY_LAKE_JOBS", "1")
-    rc, _, err = run([*ADMIT, jobs, LEAN_MEMORY])
+    rc, _, err = run([*ADMIT, jobs, str(build_memory())])
     if rc != 0:
         sys.exit(err.strip() or "certify: error: CERTIFY_LAKE_JOBS is not admitted")
     # The kernel replay's shards, each capped at CERTIFY_REPLAY_MEMORY MB (LEAN_MEMORY by default),

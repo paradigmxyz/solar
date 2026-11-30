@@ -4585,18 +4585,28 @@ class LakeJobsAdmission(unittest.TestCase):
     def test_one_job_needs_a_limit(self):
         self.assertIn("cannot read", self.admit(1, None))
         self.assertIn("is max (no limit)", self.admit(1, "max"))
-        self.assertIsNone(self.admit(1, 6000 * 1024 * 1024))
+        self.assertIsNone(self.admit(1, 12000 * 1024 * 1024))
+
+    def test_builds_are_admitted_at_their_cap(self):
+        """The generated library's builds run at GEN_LEAN_MEMORY (12000 MB), so a cgroup that fits
+        only LEAN_MEMORY (6000 MB) per job does not admit them."""
+        self.assertEqual(generic.LAKE, ["lake", "-R", f"-KleanMemory={generic.GEN_LEAN_MEMORY}"])
+        self.assertEqual(generic.build_memory(), 12000)
+        err = self.admit(1, 6000 * 1024 * 1024)
+        self.assertIn("1 Lean processes of 12000 MB (LEAN_MEMORY) need 12000 MB, more than the 6000 MB", err)
+        err = self.admit(2, 12000 * 1024 * 1024)
+        self.assertIn("need 24000 MB, more than the 12000 MB", err)
 
     def test_swap(self):
         self.assertIn("memory.swap.max is max, not 0", self.admit(1, 2 * 6000 * 1024 * 1024, "max"))
         self.assertIn("cannot read", self.admit(1, 2 * 6000 * 1024 * 1024, None))
 
     def test_fits(self):
-        self.assertIsNone(self.admit(2, 2 * 6000 * 1024 * 1024))
+        self.assertIsNone(self.admit(2, 2 * 12000 * 1024 * 1024))
 
     def test_too_big(self):
-        err = self.admit(3, 2 * 6000 * 1024 * 1024)
-        self.assertIn("need 18000 MB, more than the 12000 MB", err)
+        err = self.admit(3, 2 * 12000 * 1024 * 1024)
+        self.assertIn("need 36000 MB, more than the 24000 MB", err)
 
     def test_unlimited(self):
         self.assertIn("is max (no limit)", self.admit(2, "max"))
