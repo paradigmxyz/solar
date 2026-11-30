@@ -270,8 +270,12 @@ These hold for every result above, and each record lists its own:
   build ([the supported subset](../tools/certify/README.md#the-generic-drivers-supported-subset),
   [SUPPORTED_ENVELOPE.md](https://github.com/paradigmxyz/solidity-lean/blob/58b02fcf6c63576c8fcc5338ee5e0421d55c3cc8/docs/SUPPORTED_ENVELOPE.md)). Refused today: imports, external
   calls, contract creation, inline assembly, dynamic ABI types, `bytesN` below 32 bytes, value
-  transfer, `fallback` and `receive`, constructor parameters and immutables, account and
-  environment reads, and recursion beyond the one supported pattern.
+  transfer, `fallback` and `receive`, immutables, account and environment reads, and recursion
+  beyond the one supported pattern. Constructor parameters are inside the subset only when every
+  one is a static `uintN` or `address` word and the contract has no specification: the
+  statement is then `Compiled`, for every argument list (see
+  [Constructor parameters](../tools/certify/README.md#constructor-parameters)). Any other
+  constructor parameter is refused.
   Solidity before 0.8 is out of scope and will stay so: there are no 0.4, 0.6 or 0.7 semantics.
   A source whose pragma excludes 0.8, or that selects `abicoder v1`, is to be refused; the check
   that refuses it is open work (C7 below).
