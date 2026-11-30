@@ -52,6 +52,7 @@ base and input commits, the Lean toolchain digest, solc, the options, the source
 invariant digests, the statuses, the strict predicate's components and the replay receipt.
 """
 
+import dataclasses
 import argparse
 import collections
 import dataclasses
@@ -142,6 +143,124 @@ BAD_OPS = {
     0x3C: "EXTCODECOPY",
     0x3F: "EXTCODEHASH",
 }
+
+
+
+@dataclasses.dataclass(frozen=True)
+class AstTypeName:
+    """The type name of a `NewExpression` in solc's AST JSON (an open schema: other fields are
+    ignored)."""
+
+    node_type: str
+    name: str | None
+    path_name: str | None
+    type_string: str | None
+
+    @classmethod
+    def decode(cls, d):
+        path = d.get("pathNode")
+        desc = d.get("typeDescriptions")
+        return cls(
+            node_type=_str(d.get("nodeType")),
+            name=_opt_str(d.get("name")),
+            path_name=_opt_str(path.get("name")) if isinstance(path, dict) else None,
+            type_string=_opt_str(desc.get("typeString")) if isinstance(desc, dict) else None,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class NewExpression:
+    """A `NewExpression` of solc's AST JSON, decoded once: its id and the type it names. A node
+    that does not decode is a creation of an unknown type, so it stays refused."""
+
+    id: int
+    type_name: AstTypeName
+
+    @classmethod
+    def decode(cls, d):
+        try:
+            tn = d.get("typeName")
+            if not isinstance(tn, dict):
+                return None
+            return cls(id=_int(d.get("id")), type_name=AstTypeName.decode(tn))
+        except TypeError:
+            return None
+
+    def allocated(self):
+        """What a memory allocation allocates, or None when this creates a contract:
+        `new T[](n)`, `new bytes(n)` and `new string(n)` create no contract. The facts
+        export's `NewExpression::allocated` decides the same."""
+        tn = self.type_name
+        alloc = tn.node_type == "ArrayTypeName" or (
+            tn.node_type == "ElementaryTypeName" and tn.name in ("bytes", "string")
+        )
+        if not alloc:
+            return None
+        t = tn.type_string or ""
+        t = t.removesuffix(" pointer")
+        return t or "a dynamic type"
+
+    def created(self):
+        """The contract this creates: the type string's contract, else the type name as written."""
+        tn = self.type_name
+        ty = tn.type_string or ""
+        if ty.startswith("contract "):
+            return ty[len("contract ") :]
+        return tn.path_name or tn.name or ty or "an unknown type"
+
+
+@dataclasses.dataclass(frozen=True)
+class FunctionCallOptions:
+    """A `FunctionCallOptions` of solc's AST JSON: its option names and the id and kind of the
+    expression they apply to."""
+
+    names: tuple[str, ...]
+    expression_id: int
+    expression_type: str
+
+    @classmethod
+    def decode(cls, d):
+        if d.get("nodeType") != "FunctionCallOptions":
+            return None
+        try:
+            e = d.get("expression")
+            names = d.get("names")
+            if not isinstance(e, dict) or not isinstance(names, list):
+                return None
+            return cls(
+                names=tuple(_str(x) for x in names),
+                expression_id=_int(e.get("id")),
+                expression_type=_str(e.get("nodeType")),
+            )
+        except TypeError:
+            return None
+
+
+def _str(v):
+    if not isinstance(v, str):
+        raise TypeError(f"expected a string, got {type(v).__name__}")
+    return v
+
+
+def _opt_str(v):
+    return None if v is None else _str(v)
+
+
+def _int(v):
+    if not isinstance(v, int) or isinstance(v, bool):
+        raise TypeError(f"expected an integer, got {type(v).__name__}")
+    return v
+
+
+def salted_news(nodes):
+    """The AST ids of the `NewExpression` nodes among NODES that carry a salt option: the
+    expression of a `FunctionCallOptions` whose names include salt (CREATE2)."""
+    opts = (FunctionCallOptions.decode(n) for n in nodes)
+    return {
+        o.expression_id
+        for o in opts
+        if o and "salt" in o.names and o.expression_type == "NewExpression"
+    }
 
 
 class Blocked(Exception):
@@ -1229,6 +1348,12 @@ def envelope(
     ]
     unroll_all = bool(runtime_loop_ids) and all(i in unroll for i in runtime_loop_ids)
     runtime_nodes, runtime_unresolved = runtime_reach(cdef, lin, inline_defs)
+    salted = salted_news(
+        [
+            *(m for c in lin for m in walk(c)),
+            *(m for node in inline_defs for m in walk(node)),
+        ]
+    )
     # An enum by its name and canonical name, from every source of the closure. A name two enum
     # definitions share names neither: the ABI's `enum E` does not say which, so it is refused.
     enums, owners = {}, {}
@@ -1253,7 +1378,27 @@ def envelope(
         elif t == "TryStatement":
             block("external call", n, "try/catch makes an external call")
         elif t == "NewExpression":
-            block("contract creation", n, "new creates a contract (CREATE)")
+            # Never creation-only: the reachability walk can resolve a non-virtual call to a
+            # same-signature declaration, so it cannot show only the constructor creates; a
+            # creation stays a reason of the runtime tier wherever it is.
+            only = False
+            new = NewExpression.decode(n)
+            what = new.allocated() if new else None
+            if what is not None:
+                block(
+                    "memory allocation",
+                    n,
+                    f"new {what} allocates memory; it creates no contract",
+                    creation=only,
+                )
+            else:
+                child = new.created() if new else "an unknown type"
+                kind = (
+                    f"new {child}{{salt: ...}} creates a contract (CREATE2)"
+                    if new and new.id in salted
+                    else f"new {child} creates a contract (CREATE)"
+                )
+                block("contract creation", n, kind, creation=only)
         elif t in ("ForStatement", "WhileStatement", "DoWhileStatement") and (
             lifecycle
             and open_out is not None

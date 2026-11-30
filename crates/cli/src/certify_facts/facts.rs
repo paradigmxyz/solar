@@ -764,6 +764,7 @@ impl<'c, 'a> Facts<'c, 'a> {
         let unroll_all =
             !runtime_loops.is_empty() && runtime_loops.iter().all(|k| unroll.contains_key(k));
         let (runtime_nodes, runtime_unresolved) = runtime_reach(&lin, &inline_defs);
+        let salted = salted_news(&all);
         let mut ctor_ok = None;
         for &n in &all {
             let t = nt(n);
@@ -781,7 +782,28 @@ impl<'c, 'a> Facts<'c, 'a> {
                     block("external call", n, "try/catch makes an external call".into(), false)
                 }
                 "NewExpression" => {
-                    block("contract creation", n, "new creates a contract (CREATE)".into(), false)
+                    // Never creation-only, as the driver's envelope: the reachability walk can
+                    // resolve a non-virtual call to a same-signature declaration, so it cannot show
+                    // that only the constructor creates.
+                    let creation_only = false;
+                    let new = NewExpression::decode(n);
+                    match new.as_ref().and_then(NewExpression::allocated) {
+                        Some(what) => block(
+                            "memory allocation",
+                            n,
+                            format!("new {what} allocates memory; it creates no contract"),
+                            creation_only,
+                        ),
+                        None => {
+                            let child = new.as_ref().map_or("an unknown type", |e| e.created());
+                            let detail = if new.as_ref().is_some_and(|e| salted.contains(&e.id)) {
+                                format!("new {child}{{salt: ...}} creates a contract (CREATE2)")
+                            } else {
+                                format!("new {child} creates a contract (CREATE)")
+                            };
+                            block("contract creation", n, detail, creation_only)
+                        }
+                    }
                 }
                 _ if is_loop(n) && (creation_loops.contains(&key(n)) || unroll_all) => {}
                 _ if is_loop(n) => {
@@ -1193,4 +1215,109 @@ fn py_truthy(v: Option<&Value>) -> bool {
         Some(Value::Array(a)) => !a.is_empty(),
         Some(Value::Object(o)) => !o.is_empty(),
     }
+}
+
+/// A `NewExpression` of the solc AST JSON, decoded once: its id and the type it names. The AST
+/// is an open schema (solc adds fields), so unknown fields are ignored; a node that does not
+/// decode is a creation of an unknown type, so it stays refused under `contract creation`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewExpression {
+    id: i64,
+    type_name: AstTypeName,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AstTypeName {
+    node_type: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    path_node: Option<AstPathNode>,
+    #[serde(default)]
+    type_descriptions: Option<AstTypeDescriptions>,
+}
+
+#[derive(serde::Deserialize)]
+struct AstPathNode {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AstTypeDescriptions {
+    #[serde(default)]
+    type_string: Option<String>,
+}
+
+/// A `FunctionCallOptions` of the solc AST JSON: its option names and the id and kind of the
+/// expression they apply to.
+#[derive(serde::Deserialize)]
+struct FunctionCallOptions {
+    names: Vec<String>,
+    expression: AstNodeHead,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AstNodeHead {
+    id: i64,
+    node_type: String,
+}
+
+impl NewExpression {
+    fn decode(n: &Value) -> Option<Self> {
+        serde::Deserialize::deserialize(n).ok()
+    }
+
+    /// The named type's type string, if solc gave one.
+    fn type_string(&self) -> &str {
+        self.type_name
+            .type_descriptions
+            .as_ref()
+            .and_then(|d| d.type_string.as_deref())
+            .unwrap_or("")
+    }
+
+    /// What a memory allocation allocates, or `None` when this creates a contract:
+    /// `new T[](n)`, `new bytes(n)` and `new string(n)` create no contract.
+    fn allocated(&self) -> Option<&str> {
+        let tn = &self.type_name;
+        let alloc = tn.node_type == "ArrayTypeName"
+            || (tn.node_type == "ElementaryTypeName"
+                && matches!(tn.name.as_deref(), Some("bytes" | "string")));
+        let t = self.type_string();
+        let t = t.strip_suffix(" pointer").unwrap_or(t);
+        alloc.then_some(if t.is_empty() { "a dynamic type" } else { t })
+    }
+
+    /// The contract this creates: the type string's contract, else the type name as written.
+    fn created(&self) -> &str {
+        let tn = &self.type_name;
+        let ty = self.type_string();
+        if let Some(name) = ty.strip_prefix("contract ") {
+            return name;
+        }
+        tn.path_node
+            .as_ref()
+            .and_then(|p| p.name.as_deref())
+            .filter(|x| !x.is_empty())
+            .or(tn.name.as_deref().filter(|x| !x.is_empty()))
+            .unwrap_or(if ty.is_empty() { "an unknown type" } else { ty })
+    }
+}
+
+/// The ids of the `NewExpression` nodes among `all` that carry a salt option: the expression
+/// of a `FunctionCallOptions` whose names include `salt`, which solc compiles to CREATE2.
+fn salted_news(all: &[&Value]) -> FxHashSet<i64> {
+    all.iter()
+        .filter(|n| nt(n) == "FunctionCallOptions")
+        .filter_map(|n| <FunctionCallOptions as serde::Deserialize>::deserialize(*n).ok())
+        .filter(|o| {
+            o.names.iter().any(|x| x == "salt") && o.expression.node_type == "NewExpression"
+        })
+        .map(|o| o.expression.id)
+        .collect()
 }

@@ -1281,7 +1281,7 @@
       },
       {
         "creation_only": false,
-        "detail": "new creates a contract (CREATE)",
+        "detail": "new Child creates a contract (CREATE)",
         "feature": "contract creation",
         "span": {
           "column": 24,

@@ -61,7 +61,9 @@ the words for what its body and update contain:
 them (the linearization's code, most derived first, then the inlined code; then recursion; then
 the ABI), each with the feature and detail the driver's `BLOCKED` line prints and whether only
 creation reaches it: `imports`, `inheritance: base constructor arguments`,
-`inheritance: modifier on a base constructor`, `external call`, `contract creation`,
+`inheritance: modifier on a base constructor`, `external call`, `contract creation` (CREATE, or
+CREATE2 for `new C{salt: ...}`), `memory allocation` (`new T[](n)`, `new bytes(n)` and
+`new string(n)`, which create no contract),
 `inline assembly` (with the Yul builtins, statements and Solidity names it uses), `loop`,
 `value transfer`, `constructor parameters`, `fallback`, `account read`, `environment` (also
 for a `@custom:` line that reads the block, the transaction or gas, which the driver reports when
