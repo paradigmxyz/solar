@@ -84,6 +84,13 @@ CI's `certify Counter` job runs test.sh and then the driver on
 To move the pin, update [solidity-lean.rev](solidity-lean.rev) to a solidity-lean commit and
 run the driver on Counter.
 
+## Source facts
+
+`solar -Zemit-certify-facts=DIR` writes each contract's interface and source facts (loops,
+recursion, the constructs outside the subset below, with the same feature names and details) as
+`solar-certify` documents, from solar's own front end: see
+[`docs/CERTIFY_FACTS.md`](../../docs/CERTIFY_FACTS.md).
+
 ## The generic driver's supported subset
 
 [generic.py](generic.py) (`tools/certify/certify SOURCE.sol SPEC`) takes any contract inside a

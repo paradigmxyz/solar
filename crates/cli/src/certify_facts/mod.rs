@@ -56,7 +56,9 @@ pub(crate) fn emit(gcx: Gcx<'_>) -> Result {
         files.insert(id.index(), (file.name.display().to_string(), file.src.to_string()));
         let Some(json) = ast_json.source(id) else { continue };
         let value = serde_json::to_value(json).map_err(|e| {
-            gcx.dcx().err(format!("-Zemit-certify-facts: the AST JSON does not serialize: {e}")).emit()
+            gcx.dcx()
+                .err(format!("-Zemit-certify-facts: the AST JSON does not serialize: {e}"))
+                .emit()
         })?;
         asts.insert(id.index(), value);
     }
@@ -105,11 +107,9 @@ pub(crate) fn emit(gcx: Gcx<'_>) -> Result {
 
 fn write(gcx: Gcx<'_>, dir: &Path, name: &str, text: String) -> Result {
     let path = dir.join(name);
-    std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&path, text))
-        .map_err(|e| {
-            gcx.dcx().err(format!("-Zemit-certify-facts: cannot write {}: {e}", path.display())).emit()
-        })
+    std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, text)).map_err(|e| {
+        gcx.dcx().err(format!("-Zemit-certify-facts: cannot write {}: {e}", path.display())).emit()
+    })
 }
 
 // --- the AST JSON ----------------------------------------------------------------------------
@@ -190,7 +190,10 @@ fn callable_name(n: &Value) -> &str {
 
 /// The value of a plain number literal below 2^256.
 fn number(e: &Value) -> Option<U256> {
-    if nt(e) != "Literal" || s(e, "kind") != "number" || e.get("subdenomination").is_some_and(|d| !d.is_null()) {
+    if nt(e) != "Literal"
+        || s(e, "kind") != "number"
+        || e.get("subdenomination").is_some_and(|d| !d.is_null())
+    {
         return None;
     }
     let v = s(e, "value").replace('_', "");
@@ -223,7 +226,8 @@ impl Cx<'_> {
         let mut parts = s(n, "src").split(':').map(|p| p.parse::<usize>().unwrap_or(0));
         let (start, len, file) =
             (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-        let (name, text) = self.files.get(&file).map_or(("", ""), |(n, t)| (n.as_str(), t.as_str()));
+        let (name, text) =
+            self.files.get(&file).map_or(("", ""), |(n, t)| (n.as_str(), t.as_str()));
         let before = text.get(..start.min(text.len())).unwrap_or("");
         let line = before.matches('\n').count() + 1;
         let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;

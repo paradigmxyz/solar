@@ -72,6 +72,9 @@ Options:
       -Zlean-stages-namespace <NAMESPACE>
           The Lean namespace `-Zemit-lean-stages` puts each contract's definitions under, before the contract's name: dot-separated identifiers. Defaults to `SolarTV.Export`. A distinct one lets a Lean environment import two exports of contracts with the same name
 
+      -Zemit-certify-facts <DIR>
+          Write the facts certification reads about each contract to DIR, as documents of the `solar-certify` schema in a directory per contract: `interface.json` (its selectors, ABI words, events, constructor, immutables, storage layout, linearization and NatSpec) and `source_facts.json` (its loops, recursion and the constructs outside the certified subset). Compilation output is unchanged
+
       -Zvalidate-ir=<BOOL>
           Validate MIR and EVM IR after each pass. Enabled by default in debug builds. Accepts `true` or `false`
 
