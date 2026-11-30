@@ -164,7 +164,7 @@ impl Scratch {
         lean: Option<ReportEdit>,
     ) -> Bound {
         let compile = compiler(edit);
-        let fake = lean.map(|edit| FakeLean { edit });
+        let fake = lean.map(|edit| FakeLean { edit, ..FakeLean::new() });
         let bound = bind(
             &self.options(inventory),
             &compile,
@@ -191,6 +191,7 @@ fn compiler(edit: impl Fn(&Job, &Path) + Send + Sync + 'static) -> FixtureCompil
         exports: fixtures().join("exports"),
         sha256: sha(BINARY),
         edit: Box::new(edit),
+        units: Mutex::default(),
     }
 }
 
@@ -568,6 +569,7 @@ fn refuses_a_failing_compile_that_leaves_files() {
         exports: s.root().join("none"),
         sha256: sha(BINARY),
         edit: Box::new(|_, _| {}),
+        units: Mutex::default(),
     };
     let inventory = s.inventory();
     let job = &inventory.jobs[2];
@@ -587,7 +589,14 @@ fn refuses_a_failing_compile_that_leaves_files() {
         }
         let hooks = Leave(leftover);
         let work = s.root().join(format!("work-{}", leftover.len()));
-        let gate = Gate { compile: &compile, lean: None, hooks: &hooks, runs: 1, jobs: 1 };
+        let gate = Gate {
+            compile: &compile,
+            lean: None,
+            hooks: &hooks,
+            control: "main",
+            runs: 1,
+            jobs: 1,
+        };
         let checked = gate
             .check(
                 &BindingInventory { jobs: vec![job.clone()], pairs: vec![], ..inventory.clone() },
@@ -910,6 +919,7 @@ fn wpgate_and_solar_arguments() {
         before_definition: "N.stage0".into(),
         after_definition: "N.sched".into(),
         checker_sha256: sha(&"c".repeat(64)),
+        unit: "bind-main-counter-counter-schedule-lean".into(),
     };
     let wpgate = Wpgate { lake: "lake".into(), wp_dir: "/wp".into(), runner: runner.clone() };
     assert_data_eq!(
@@ -928,10 +938,10 @@ fn wpgate_and_solar_arguments() {
             .join(" "),
         str!["/bin/solar in/Input.mir --emit=bin-runtime -Zemit-lean-stages=/w/gen"]
     );
-    let job = &s.inventory().jobs[0];
-    let units = ["run0", "run1"]
-        .map(|run| Solar::unit(job, &Path::new("/w/jobs/counter").join(run).join("gen")));
-    assert_data_eq!(units.join(" "), str!["bind-compile-counter-run0 bind-compile-counter-run1"]);
+    assert_data_eq!(
+        step_unit("stale-import", "counter", "run1-compile"),
+        str!["bind-stale-import-counter-run1-compile"]
+    );
 }
 
 /// The real compile through the step wrapper, with the workspace's solar when it exports stage
@@ -976,7 +986,8 @@ fn real_solar_compile() {
     inventory.jobs.truncate(1);
     inventory.pairs.clear();
     let hooks = NoHooks;
-    let gate = Gate { compile: &compile, lean: None, hooks: &hooks, runs: 1, jobs: 1 };
+    let gate =
+        Gate { compile: &compile, lean: None, hooks: &hooks, control: "main", runs: 1, jobs: 1 };
     let checked = gate.check(&inventory, &s.root().join("inputs"), &s.root().join("work")).unwrap();
     let job = &checked.jobs[0];
     // NOTE: a solar built without its provenance never claims a clean tree.
@@ -1458,7 +1469,14 @@ fn refuses_a_checker_that_changes_during_the_run() {
     let s = Scratch::new();
     let lean = ChangingLean { lean: FakeLean::new(), reads: AtomicUsize::new(0) };
     let compile = compiler(|_, _| {});
-    let gate = Gate { compile: &compile, lean: Some(&lean), hooks: &NoHooks, runs: 1, jobs: 1 };
+    let gate = Gate {
+        compile: &compile,
+        lean: Some(&lean),
+        hooks: &NoHooks,
+        control: "main",
+        runs: 1,
+        jobs: 1,
+    };
     let inventory = s.inventory();
     let checked = gate.check(&inventory, &s.root().join("inputs"), &s.root().join("work")).unwrap();
     assert_eq!(checked.checker, None);
@@ -1526,4 +1544,35 @@ fn refuses_a_binary_other_than_the_pinned_one() {
     let bound = s.run_plain(inventory);
     assert_refused(&bound, &bound.why, "the inventory pins");
     assert!(bound.report.jobs.is_empty());
+}
+
+#[test]
+fn names_each_step_by_its_run_control_job_and_step() {
+    let s = Scratch::new();
+    let compile = compiler(|_, _| {});
+    let lean = FakeLean::new();
+    let bound = bind(&s.options(s.inventory()), &compile, Some(&lean), &|| Ok(Vec::new())).unwrap();
+    assert!(bound.report.ok, "{:#?}", bound.why);
+    let compiles = compile.units.into_inner().unwrap();
+    let checks = lean.units.into_inner().unwrap();
+    for unit in ["bind-main-counter-run0-compile", "bind-main-counter-run1-compile"] {
+        assert!(compiles.iter().any(|u| u == unit), "{unit} in {compiles:#?}");
+    }
+    assert!(compiles.iter().any(|u| u == "bind-stale-import-counter-run0-compile"));
+    assert!(checks.iter().any(|u| u == "bind-main-counter-counter-schedule-lean"));
+    assert!(
+        checks.iter().any(|u| u == "bind-wrong-theorem-statement-counter-counter-schedule-lean")
+    );
+    // NOTE: every step, across the main run and the controls, has its own admission record.
+    let runner = StepRunner {
+        cgroup_parent: Some("/user.slice/bind".into()),
+        memory_mb: 3000,
+        admission_dir: "/r/admission".into(),
+        sandbox: false,
+        roots: Roots::system(),
+    };
+    let units: Vec<&String> = compiles.iter().chain(&checks).collect();
+    let records: BTreeSet<PathBuf> =
+        units.iter().map(|u| runner.step(u, Path::new("/w")).admission.unwrap()).collect();
+    assert_eq!(records.len(), units.len(), "{units:#?}");
 }
