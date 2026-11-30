@@ -330,3 +330,23 @@ fn list_refuses_whitespace_records() {
     }
     assert_eq!(parse_list("a\tA.sol\tA\n\n# c\n").unwrap().len(), 1, "an empty line is skipped");
 }
+
+/// Every entry keeps its own report: ids that would share a report file, or take a run file, are
+/// refused before anything runs.
+#[test]
+fn list_refuses_colliding_report_files() {
+    for (bad, why) in [
+        ("a/b\tA.sol\tA\na__b\tB.sol\tB\n", "a/b and a__b"),
+        ("x\tA.sol\tA\nx\tB.sol\tB\n", "a repeated id"),
+        ("all\tA.sol\tA\n", "the frontend run's all.json"),
+        ("a b\tA.sol\tA\n", "a space in the id"),
+        ("a/../b\tA.sol\tA\n", "a .. segment"),
+        ("a//b\tA.sol\tA\n", "an empty segment"),
+    ] {
+        let e = parse_list(bad).expect_err(why);
+        assert!(e.starts_with("line "), "{why}: {e}");
+    }
+    let ok = parse_list("lean/Certified/counter\tA.sol\tA\nforge/abi-coder-modes\tB.sol\tB\n")
+        .expect("ids in the corpus's form");
+    assert_eq!(report_file(&ok[0].id), "lean__Certified__counter.json");
+}

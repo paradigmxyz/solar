@@ -166,14 +166,23 @@ pub(crate) struct Row {
     pub contract: String,
 }
 
-/// Parses a run's list: only empty lines and lines starting with `#` are skipped (a line of only
-/// whitespace or tabs is a malformed record); every other line must
-/// be exactly three non-empty tab-separated fields, and ids must be distinct (each names a report
-/// file). Any other line refuses the whole list, by its line number, so no listed contract is
-/// silently left unchecked.
+/// The report file an entry's id names, in the run's output directory.
+pub(crate) fn report_file(id: &str) -> String {
+    format!("{}.json", id.replace('/', "__"))
+}
+
+/// Files a run writes beside the per-entry reports.
+const RUN_FILES: &[&str] = &["all.json", "summary.tsv"];
+
+/// Parses a run's list. Only empty lines and lines starting with `#` are skipped: a line of only
+/// whitespace or tabs is a malformed record. Every other line must be exactly three non-empty,
+/// unpadded, tab-separated fields. An id is `[A-Za-z0-9._/-]` characters, with no `__` (the
+/// report file stands `/` for it) and no empty, `.` or `..` path segment, and every id
+/// names its own report file, distinct from the run's own files. Any other line refuses the whole
+/// list, by its line number, so no listed contract is left unchecked or without its report.
 pub(crate) fn parse_list(text: &str) -> Result<Vec<Row>, String> {
     let mut rows = vec![];
-    let mut ids = std::collections::BTreeSet::new();
+    let mut files = std::collections::BTreeSet::new();
     for (n, line) in text.lines().enumerate() {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -193,12 +202,32 @@ pub(crate) fn parse_list(text: &str) -> Result<Vec<Row>, String> {
         {
             return Err(format!("line {}: the {which} field is empty or padded", n + 1));
         }
-        if !ids.insert(id.to_string()) {
-            return Err(format!("line {}: id {id} is listed twice", n + 1));
+        if let Err(why) = check_id(id) {
+            return Err(format!("line {}: id {id:?} {why}", n + 1));
+        }
+        let file = report_file(id);
+        if RUN_FILES.contains(&file.as_str()) || !files.insert(file.clone()) {
+            return Err(format!(
+                "line {}: id {id} names report file {file}, which is taken",
+                n + 1
+            ));
         }
         rows.push(Row { id: id.into(), source: source.into(), contract: contract.into() });
     }
     Ok(rows)
+}
+
+fn check_id(id: &str) -> Result<(), &'static str> {
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-')) {
+        return Err("has a character outside [A-Za-z0-9._/-]");
+    }
+    if id.contains("__") {
+        return Err("contains __, which the report file name stands for /");
+    }
+    if id.split('/').any(|s| s.is_empty() || s == "." || s == "..") {
+        return Err("has an empty, . or .. path segment");
+    }
+    Ok(())
 }
 
 /// Reads and parses a run's list, or exits 2 before checking anything.
@@ -714,7 +743,7 @@ fn main() {
                             oo.contract = contract.clone();
                             oo.work = o.work.join(format!("{n:03}"));
                             let (report, code) = check(&oo);
-                            let file = out_dir.join(format!("{}.json", id.replace('/', "__")));
+                            let file = out_dir.join(report_file(&id));
                             std::fs::write(&file, serde_json::to_string_pretty(&report).unwrap())
                                 .unwrap();
                             eprintln!("{id}: {}", report.verdict().as_str());
@@ -772,7 +801,7 @@ fn main() {
                     r.importer.as_ref().is_some_and(|i| i.same)
                 );
                 std::fs::write(
-                    out_dir.join(format!("{}.json", c[0].replace('/', "__"))),
+                    out_dir.join(report_file(c[0])),
                     serde_json::to_string_pretty(&r).unwrap(),
                 )
                 .unwrap();

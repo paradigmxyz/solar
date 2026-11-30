@@ -67,9 +67,12 @@ Exit status:
 Only status 0 may let a certification record be written.
 
 `corpus --list LIST.tsv --out-dir DIR --jobs N` runs `check` on each row (`id`, source,
-contract) and writes one report per row and `summary.tsv`. Blank lines and lines starting with
-`#` are skipped. Any other line must be exactly three non-empty tab-separated fields with a
-distinct id, or the whole list is refused (exit 2) before anything runs. It exits 2 if any row errors, else 1
+contract) and writes one report per row and `summary.tsv`. Only empty lines and lines starting with
+`#` are skipped; a line of whitespace or tabs is a malformed record. Any other line must be exactly
+three non-empty, unpadded, tab-separated fields. Each id must be `[A-Za-z0-9._/-]` with no `__` and
+no empty, `.` or `..` path segment, and must name its own report file (`/` becomes `__`), distinct
+from the others and from `all.json` and `summary.tsv`. Otherwise the whole list is refused (exit
+2) before anything runs. It exits 2 if any row errors, else 1
 if any diverges, else 3 if any is incomplete or the list is empty, else 0.
 
 `frontend --list LIST.tsv --out-dir DIR` compares solar's own front end with solc's:
