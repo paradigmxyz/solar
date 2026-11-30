@@ -145,6 +145,8 @@ impl Scratch {
             report: self.root().join("report.json"),
             checkout: self.checkout(),
             work: self.root().join("work"),
+            runs: 1,
+            jobs: 1,
         }
     }
 
@@ -153,15 +155,15 @@ impl Scratch {
     fn run(
         &self,
         inventory: BindingInventory,
-        edit: impl FnMut(&Job, &Path) + 'static,
+        edit: impl Fn(&Job, &Path) + Send + Sync + 'static,
         lean: Option<ReportEdit>,
     ) -> Bound {
-        let mut compile = compiler(edit);
-        let mut fake = lean.map(|edit| FakeLean { edit });
+        let compile = compiler(edit);
+        let fake = lean.map(|edit| FakeLean { edit });
         let bound = bind(
             &self.options(inventory),
-            &mut compile,
-            fake.as_mut().map(|l| l as &mut dyn PairLean),
+            &compile,
+            fake.as_ref().map(|l| l as &dyn PairLean),
             &|| Ok(Vec::new()),
         )
         .unwrap();
@@ -179,7 +181,7 @@ impl Scratch {
     }
 }
 
-fn compiler(edit: impl FnMut(&Job, &Path) + 'static) -> FixtureCompiler {
+fn compiler(edit: impl Fn(&Job, &Path) + Send + Sync + 'static) -> FixtureCompiler {
     FixtureCompiler {
         exports: fixtures().join("exports"),
         sha256: sha(BINARY),
@@ -292,7 +294,7 @@ fn names() {
 /// Each edit of a compiled export, and the reason the gate must give.
 #[test]
 fn refuses_each_export_edit() {
-    type Edit = Box<dyn Fn(&Path)>;
+    type Edit = Box<dyn Fn(&Path) + Send + Sync>;
     let cases: Vec<(&str, &str, Edit, &str)> = vec![
         (
             "counter",
@@ -474,7 +476,7 @@ fn refuses_a_failing_job_that_compiles() {
 #[test]
 fn refuses_a_failing_compile_that_leaves_files() {
     let s = Scratch::new();
-    let mut compile = FixtureCompiler {
+    let compile = FixtureCompiler {
         exports: s.root().join("none"),
         sha256: sha(BINARY),
         edit: Box::new(|_, _| {}),
@@ -490,14 +492,14 @@ fn refuses_a_failing_compile_that_leaves_files() {
     ] {
         struct Leave(&'static str);
         impl Hooks for Leave {
-            fn after_compile(&mut self, _: &Job, out: &Path, exit: i32) -> Result<i32> {
+            fn after_compile(&self, _: &Job, out: &Path, exit: i32) -> Result<i32> {
                 util::write(&out.join(self.0), "")?;
                 Ok(exit)
             }
         }
-        let mut hooks = Leave(leftover);
+        let hooks = Leave(leftover);
         let work = s.root().join(format!("work-{}", leftover.len()));
-        let mut gate = Gate { compile: &mut compile, lean: None, hooks: &mut hooks };
+        let gate = Gate { compile: &compile, lean: None, hooks: &hooks, runs: 1, jobs: 1 };
         let checked = gate
             .check(
                 &BindingInventory { jobs: vec![job.clone()], pairs: vec![], ..inventory.clone() },
@@ -707,10 +709,10 @@ fn refuses_each_inventory_edit() {
     let s = Scratch::new();
     let path = s.root().join("inputs/inventory.json");
     util::write(&path, "{}").unwrap();
-    let mut compile = compiler(|_, _| {});
+    let compile = compiler(|_, _| {});
     let opts = Options { inventory: path, ..s.options(s.inventory()) };
     util::write(&opts.inventory, "not json").unwrap();
-    let bound = bind(&opts, &mut compile, None, &|| Ok(Vec::new())).unwrap();
+    let bound = bind(&opts, &compile, None, &|| Ok(Vec::new())).unwrap();
     assert!(
         !bound.report.ok && bound.report.why[0].starts_with("the inventory:"),
         "{:?}",
@@ -817,7 +819,9 @@ fn wpgate_and_solar_arguments() {
     let wpgate = Wpgate { lake: "lake".into(), wp_dir: "/wp".into(), runner: runner.clone() };
     assert_data_eq!(
         wpgate.argv(&request).join(" ").replace(&"a".repeat(64), "A").replace(&"b".repeat(64), "B"),
-        str!["lake exe wpgate pair /g/Stage0.lean A /g/Sched.lean B --report /w/lean_report.json"]
+        str![
+            "lake exe wpgate pair --before /g/Stage0.lean --before-sha256 A --after /g/Sched.lean --after-sha256 B --report /w/lean_report.json"
+        ]
     );
     let step = runner.step("bind-compile-counter", Path::new("/w/jobs/counter"));
     assert_eq!(step.rw.as_deref(), Some(Path::new("/w/jobs/counter")));
@@ -864,7 +868,7 @@ fn real_solar_compile() {
         sandbox: false,
         roots: Roots::system(),
     };
-    let mut compile = Solar::new(solar, runner).unwrap();
+    let compile = Solar::new(solar, runner).unwrap();
     let mut inventory = s.inventory();
     inventory.compiler = ExpectedCompiler {
         commit: manifest.compiler.commit.unwrap_or_default(),
@@ -872,12 +876,96 @@ fn real_solar_compile() {
     };
     inventory.jobs.truncate(1);
     inventory.pairs.clear();
-    let mut hooks = NoHooks;
-    let mut gate = Gate { compile: &mut compile, lean: None, hooks: &mut hooks };
+    let hooks = NoHooks;
+    let gate = Gate { compile: &compile, lean: None, hooks: &hooks, runs: 1, jobs: 1 };
     let checked = gate.check(&inventory, &s.root().join("inputs"), &s.root().join("work")).unwrap();
     let job = &checked.jobs[0];
     // NOTE: a solar built without its provenance never claims a clean tree.
     let why: Vec<&String> = job.why.iter().filter(|w| !w.contains("clean tree")).collect();
     assert!(why.is_empty(), "{why:#?}");
     assert_eq!(job.exit, 0);
+}
+
+#[test]
+fn refuses_runs_that_differ() {
+    let s = Scratch::new();
+    let compiles = AtomicUsize::new(0);
+    let compile = compiler(move |job, dir| {
+        // NOTE: the third compile of `counter` (its run 2) exports other bytes.
+        if job.id == "counter" && compiles.fetch_add(1, Ordering::Relaxed) == 2 {
+            let mut bytes = util::read(&dir.join("Stage0.lean")).unwrap();
+            bytes.push(b' ');
+            util::write(&dir.join("Stage0.lean"), bytes).unwrap();
+        }
+    });
+    let fake = FakeLean::new();
+    let opts = Options { runs: 3, ..s.options(s.inventory()) };
+    let bound = bind(&opts, &compile, Some(&fake), &|| Ok(Vec::new())).unwrap();
+    assert_data_eq!(
+        job_why(&bound, "counter").join("\n"),
+        str!["run 2 differs from run 0: gen/Counter/Stage0.lean has other bytes"]
+    );
+    assert!(job_why(&bound, "input").is_empty(), "{:?}", job_why(&bound, "input"));
+    assert!(!bound.report.ok && bound.report.exit == 1);
+}
+
+#[test]
+fn same_report_at_any_parallelism() {
+    let outcomes = |jobs: usize| {
+        let s = Scratch::new();
+        let opts = Options { runs: 3, jobs, ..s.options(s.inventory()) };
+        let bound =
+            bind(&opts, &compiler(|_, _| {}), Some(&FakeLean::new()), &|| Ok(Vec::new())).unwrap();
+        assert!(bound.report.ok, "{:#?}", bound.why);
+        let jobs: Vec<_> =
+            bound.report.jobs.iter().map(|j| (j.job.clone(), j.exit, j.chain.clone())).collect();
+        let pairs: Vec<_> = bound
+            .report
+            .pairs
+            .iter()
+            .map(|p| (p.pair.clone(), p.outcome, p.file_sha256, p.previous_sha256))
+            .collect();
+        (jobs, pairs, bound.report.controls.iter().map(|c| c.refused).collect::<Vec<_>>())
+    };
+    assert_eq!(outcomes(1), outcomes(8));
+}
+
+#[test]
+fn accepts_only_package_build_products_besides_the_export() {
+    let s = Scratch::new();
+    let dir = s.root().join("gen/C");
+    let package = s.root().join("wp/.lake/build");
+    util::write(&dir.join("Stage0.lean"), "a").unwrap();
+    util::write(&dir.join("Mir1.lean"), "b").unwrap();
+    util::write(&package.join("lib/lean/WP/Core.olean"), "c").unwrap();
+    util::write(&s.root().join("other/Core.olean"), "d").unwrap();
+    let lean: BTreeMap<String, Sha256> = [("Stage0.lean", "a"), ("Mir1.lean", "b")]
+        .iter()
+        .map(|(n, b)| (n.to_string(), util::sha256(b.as_bytes())))
+        .collect();
+    let export = Export {
+        dir: dir.clone(),
+        stages: Vec::new(),
+        documents: BTreeMap::new(),
+        lean: lean.clone(),
+    };
+    let import =
+        |path: PathBuf, sha: Sha256| ImportDigest { path: path.display().to_string(), sha256: sha };
+    let mut imports = vec![
+        import(dir.join("Stage0.lean"), lean["Stage0.lean"]),
+        import(dir.join("Mir1.lean"), lean["Mir1.lean"]),
+        import(package.join("lib/lean/WP/Core.olean"), util::sha256(b"c")),
+    ];
+    let names = [&"Stage0.lean".to_string(), &"Mir1.lean".to_string()];
+    assert!(check_imports(&export, Some(&package), &imports, names).is_empty());
+    imports.push(import(s.root().join("other/Core.olean"), util::sha256(b"d")));
+    assert_data_eq!(
+        check_imports(&export, Some(&package), &imports, names).join("\n"),
+        str!["imported Core.olean is not one of the export's Lean files"]
+    );
+    imports.pop();
+    assert_data_eq!(
+        check_imports(&export, None, &imports, names).join("\n"),
+        str!["imported Core.olean is not one of the export's Lean files"]
+    );
 }

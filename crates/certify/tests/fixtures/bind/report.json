@@ -36,8 +36,7 @@
         "edit": "Lean is handed a copy of the input stage's Lean file as the output's",
         "refused": true,
         "why": [
-          "pair `counter-schedule`: imported Sched.lean is not one of the export's Lean files",
-          "pair `counter-schedule`: Lean did not import Sched.lean"
+          "pair `counter-schedule`: imported Sched.lean is not one of the export's Lean files: it is handed [ROOT]/work/controls/substituted-import/pairs/counter-schedule/substitute/Sched.lean"
         ]
       },
       {
@@ -189,11 +188,11 @@
         "fresh_imports": true,
         "imports": [
           {
-            "path": "[ROOT]/work/run/jobs/counter/gen/Counter/Stage0.lean",
+            "path": "[ROOT]/work/run/jobs/counter/run0/gen/Counter/Stage0.lean",
             "sha256": "232c0e9cf7e6cdef664f488dc81adb6fc1c9907bf941e8db665dd44af0e6adab"
           },
           {
-            "path": "[ROOT]/work/run/jobs/counter/gen/Counter/Sched.lean",
+            "path": "[ROOT]/work/run/jobs/counter/run0/gen/Counter/Sched.lean",
             "sha256": "75f4a3da7b8b3308d37080a3a393859947db7159d1ff66fb23c9b5d98667afdf"
           }
         ],
@@ -208,11 +207,11 @@
         "fresh_imports": true,
         "imports": [
           {
-            "path": "[ROOT]/work/run/jobs/counter/gen/Counter/Sched.lean",
+            "path": "[ROOT]/work/run/jobs/counter/run0/gen/Counter/Sched.lean",
             "sha256": "75f4a3da7b8b3308d37080a3a393859947db7159d1ff66fb23c9b5d98667afdf"
           },
           {
-            "path": "[ROOT]/work/run/jobs/counter/gen/Counter/Evm1.lean",
+            "path": "[ROOT]/work/run/jobs/counter/run0/gen/Counter/Evm1.lean",
             "sha256": "8070d694f1538c4f82bdaf5415a732f1c57f3eb8108f05b6799cab2ac04bbf7b"
           }
         ],
@@ -227,11 +226,11 @@
         "fresh_imports": true,
         "imports": [
           {
-            "path": "[ROOT]/work/run/jobs/input/gen/Input/Stage0.lean",
+            "path": "[ROOT]/work/run/jobs/input/run0/gen/Input/Stage0.lean",
             "sha256": "556879f7a895e6d27ad3531bc1921781f5d17b01fb0492a105ef7d3afeb37035"
           },
           {
-            "path": "[ROOT]/work/run/jobs/input/gen/Input/Mir1.lean",
+            "path": "[ROOT]/work/run/jobs/input/run0/gen/Input/Mir1.lean",
             "sha256": "1e9fca8de7d0cf7b6a9fa319e063bfce14fb4913851185e4ac8f63bb4acfe2cf"
           }
         ],
