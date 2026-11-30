@@ -2931,3 +2931,36 @@ fn create_quiet_own_constant() {
     check(file);
     check_name_mode(file);
 }
+
+#[test]
+fn pure_link() {
+    check("tests/cases/pure_link.sol")
+}
+
+#[test]
+fn pure_link_keys() {
+    check("tests/cases/pure_link_keys.sol")
+}
+
+#[test]
+fn pure_link_keys_name_mode() {
+    name_mode_bad("tests/cases/pure_link_keys.sol");
+}
+
+/// Calls of a pure function whose assembly reads a reference's address are not linked as equal,
+/// in both modes.
+#[test]
+fn pure_link_pointer() {
+    let file = "tests/cases/pure_link_pointer.sol";
+    check(file);
+    check_name_mode(file);
+}
+
+/// Calls of a pure function whose assembly assigns a reference are not linked as equal, in both
+/// modes.
+#[test]
+fn pure_link_assign() {
+    let file = "tests/cases/pure_link_assign.sol";
+    check(file);
+    check_name_mode(file);
+}
