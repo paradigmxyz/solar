@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.1",
   "kind": "pins",
   "body": {
     "packages": [
@@ -71,7 +71,7 @@
       "version": "0.8.35"
     },
     "solidity_lean": {
-      "commit": "adbf49fa6d142c9e0c6e5c7ab43fe29c3de2424b",
+      "commit": "58b02fcf6c63576c8fcc5338ee5e0421d55c3cc8",
       "repository": "https://github.com/paradigmxyz/solidity-lean.git"
     },
     "toolchain": {
