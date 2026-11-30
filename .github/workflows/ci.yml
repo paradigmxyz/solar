@@ -522,6 +522,7 @@ jobs:
         run: cargo test --locked --release -p solar-verify --test soundness
         env:
           SOLAR_VERIFY_REQUIRE_Z3: 1
+      # Results stay in the job: no mutants or counterexamples are uploaded or printed.
       - name: Sampled mutation run
         if: steps.select.outputs.run == 'true'
         run: .github/scripts/run_verify_mutation.sh
@@ -529,13 +530,6 @@ jobs:
           MUTATION_SEED: ${{ github.run_id }}
           MUTATION_FILES: ${{ steps.select.outputs.files }}
           MUTATION_PER_FILE: 12
-      - name: Upload mutation receipts
-        if: always() && steps.select.outputs.run == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: verify-mutation
-          path: target/verify-mutation
-          if-no-files-found: ignore
 
   feature-checks:
     if: github.event_name != 'schedule'
