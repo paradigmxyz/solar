@@ -8,6 +8,9 @@
 //! from its output. See the crate's README.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
+// NOTE: the workspace routes file reads through the compiler's source map; the driver reads its
+// own inputs and outputs (pins, documents, receipts), never compiler sources.
+#![allow(clippy::disallowed_methods)]
 
 #[cfg(test)]
 use {snapbox as _, tempfile as _};

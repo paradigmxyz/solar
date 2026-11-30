@@ -22,6 +22,10 @@ path = "src/lib.rs"
 name = "solar-certify"
 path = "src/main.rs"
 
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
 [dependencies]
 solar-certify-schema = { path = "../certify-schema" }
 alloy-primitives.workspace = true

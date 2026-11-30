@@ -1,0 +1,213 @@
+//! The driver's refusals before any Lean runs, ported from `tools/certify/test.sh`: each case runs
+//! `solar-certify run` with its environment and must exit non-zero with its error, and never
+//! print a `CERTIFIED` line. They use the workspace's solar (`SOLAR`, else `target/debug/solar`
+//! next to this test's binary); without one they are skipped outside CI.
+
+#![allow(clippy::disallowed_methods)]
+
+use snapbox::{assert_data_eq, str};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const DRIVER: &str = env!("CARGO_BIN_EXE_solar-certify");
+
+fn solar() -> Option<PathBuf> {
+    if let Some(s) = std::env::var_os("SOLAR") {
+        return Some(PathBuf::from(s));
+    }
+    let candidate = Path::new(DRIVER).with_file_name("solar");
+    candidate.is_file().then_some(candidate)
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=certify", "-c", "user.email=certify@localhost"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+struct Scratch {
+    tmp: tempfile::TempDir,
+    solar: PathBuf,
+    pin: String,
+}
+
+impl Scratch {
+    fn new(solar: PathBuf) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let lean = tmp.path().join("lean");
+        std::fs::create_dir_all(lean.join("Examples")).unwrap();
+        git(&lean, &["init", "-q"]);
+        std::fs::write(lean.join("lakefile.toml"), "name = \"scratch\"\n").unwrap();
+        git(&lean, &["add", "-A"]);
+        git(&lean, &["commit", "-q", "-m", "scratch"]);
+        let write = |name: &str, text: &str| std::fs::write(tmp.path().join(name), text).unwrap();
+        write(
+            "counter.sol",
+            "contract Counter {\n    uint256 x;\n    function inc(uint256 d) external { x += d; }\n    function get() external view returns (uint256) { return x; }\n}\n",
+        );
+        write(
+            "two.sol",
+            "contract A { function f() external pure returns (uint256) { return 1; } }\ncontract B { function g() external pure returns (uint256) { return 2; } }\n",
+        );
+        write("broken.sol", "contract C { function f( }\n");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pin = std::fs::read_to_string(root.join("tools/certify/solidity-lean.rev"))
+            .unwrap()
+            .trim()
+            .to_string();
+        Self { tmp, solar, pin }
+    }
+
+    fn path(&self, p: &str) -> String {
+        self.tmp.path().join(p).display().to_string()
+    }
+
+    fn counter_dir(&self) -> PathBuf {
+        self.tmp.path().join("lean/Examples/counter")
+    }
+
+    /// Runs the driver with `envs` and `args`; returns `case: LAST ERROR LINE (exit N)` with the
+    /// temporary directory, the pin and other commits redacted.
+    fn expect(&self, case: &str, envs: &[(&str, String)], args: &[&str]) -> String {
+        let mut cmd = Command::new(DRIVER);
+        for var in solar_certify::cli::ENV_VARS {
+            cmd.env_remove(var);
+        }
+        cmd.env("SOLAR", &self.solar).arg("run").args(args);
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{case} succeeded:\n{stdout}\n{stderr}");
+        assert!(!stdout.lines().any(|l| l.starts_with("CERTIFIED")), "{case}: {stdout}");
+        let last = stderr.lines().rfind(|l| l.starts_with("certify: error: ")).unwrap_or("");
+        let tmp = self.tmp.path().canonicalize().unwrap().display().to_string();
+        let mut line = last.replace(&tmp, "[TMP]").replace(&self.pin, "[PIN]");
+        line = line.replace(&self.solar.canonicalize().unwrap().display().to_string(), "[SOLAR]");
+        line = redact_commits(&line);
+        // NOTE: snapbox's filters turn a backslash into a slash, which would hide the quoting of a
+        // malformed option, so backslashes are spelled out.
+        line = line.replace('\\', "[BACKSLASH]");
+        format!("{case}: {line} (exit {})", out.status.code().unwrap_or(-1))
+    }
+}
+
+/// Every word of 8 or more lowercase hex digits (a commit, a bytecode) as `[HEX]`.
+fn redact_commits(s: &str) -> String {
+    let mut out = String::new();
+    for (i, word) in s.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let hex = word.trim_end_matches(',');
+        if hex.len() >= 8 && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+            out.push_str(&word.replace(hex, "[HEX]"));
+        } else {
+            out.push_str(word);
+        }
+    }
+    out
+}
+
+#[test]
+fn refusals_before_lean() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    let lean = ("SOLIDITY_LEAN_DIR", s.path("lean"));
+    let counter = s.path("counter.sol");
+    let allow = [
+        lean.clone(),
+        ("CERTIFY_ALLOW_UNPINNED", "1".to_string()),
+        ("CERTIFY_EXAMPLES", "Examples".to_string()),
+    ];
+    let mut lines = vec![
+        s.expect("unpinned-checkout", std::slice::from_ref(&lean), &[&counter]),
+        s.expect(
+            "ci-unpinned",
+            &[("CI", "true".into()), lean.clone(), ("CERTIFY_ALLOW_UNPINNED", "1".into())],
+            &[&counter],
+        ),
+        s.expect(
+            "ci-foreign-solar",
+            &[("GITHUB_ACTIONS", "true".into()), ("CERTIFY_ALLOW_FOREIGN_SOLAR", "1".into())],
+            &[&counter],
+        ),
+        s.expect("bad-name", std::slice::from_ref(&lean), &[&counter, "--name", "Bad-Name"]),
+        s.expect("no-source", &[], &[&s.path("missing.sol")]),
+        s.expect("replay-memory", &[("CERTIFY_REPLAY_MEMORY", "6g".into())], &[&counter]),
+        // This checkout's compiler sources differ from the base commit the workspace's solar
+        // reports whenever the branch changes crates/, as this one does.
+        s.expect("foreign-solar", &allow, &[&counter]),
+    ];
+    let mut allow = allow.to_vec();
+    allow.push(("CERTIFY_ALLOW_FOREIGN_SOLAR", "1".into()));
+    lines.push(s.expect("two-contracts", &allow, &[&s.path("two.sol")]));
+    lines.push(s.expect("no-such-contract", &allow, &[&counter, "--contract", "Nope"]));
+    std::fs::create_dir_all(s.counter_dir()).unwrap();
+    std::fs::write(s.counter_dir().join("bytecode.hex"), "6080\n").unwrap();
+    lines.push(s.expect("bytecode-pin", &allow, &[&counter]));
+    std::fs::remove_file(s.counter_dir().join("bytecode.hex")).unwrap();
+    lines.push(s.expect("not-compiling", &allow, &[&s.path("broken.sol")]));
+
+    let opts = s.counter_dir().join("options");
+    let options_cases: [(&str, &str); 4] = [
+        ("options-empty-line", "-Ogas\n\n--evm-version\nosaka\n"),
+        ("options-trailing-space", "-Ogas\n--evm-version\nosaka \n"),
+        ("options-crlf", "-Ogas\r\n--evm-version\r\nosaka\r\n"),
+        ("options-empty-file", ""),
+    ];
+    for (case, text) in options_cases {
+        std::fs::write(&opts, text).unwrap();
+        lines.push(s.expect(case, &allow, &[&counter]));
+    }
+    std::fs::remove_file(&opts).unwrap();
+    lines.push(s.expect("options-driver-flag", &allow, &[&counter, "--", "--emit=asm"]));
+    lines.push(s.expect("options-second-source", &allow, &[&counter, "--", "-Ogas", "extra.sol"]));
+    lines.push(s.expect("options-stray-value", &allow, &[&counter, "--", "osaka"]));
+    lines.push(s.expect("options-empty-word", &allow, &[&counter, "--", "-Ogas", ""]));
+    std::fs::write(s.counter_dir().join("loops"), "many\n").unwrap();
+    lines.push(s.expect("loops-malformed", &allow, &[&counter]));
+    std::fs::remove_file(s.counter_dir().join("loops")).unwrap();
+    std::fs::write(s.counter_dir().join("bytecode.hex"), "").unwrap();
+    lines.push(s.expect("bytecode-pin-empty", &allow, &[&counter]));
+
+    assert_data_eq!(
+        lines.join("\n"),
+        str![[r#"
+unpinned-checkout: certify: error: [TMP]/lean is at [HEX], not the pinned [PIN] (CERTIFY_ALLOW_UNPINNED=1 accepts it) (exit 1)
+ci-unpinned: certify: error: CERTIFY_ALLOW_UNPINNED is refused in CI (exit 1)
+ci-foreign-solar: certify: error: CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI (exit 1)
+bad-name: certify: error: the name Bad-Name is not lowercase letters, digits and _ (exit 1)
+no-source: certify: error: no such file [TMP]/missing.sol (exit 1)
+replay-memory: certify: error: CERTIFY_REPLAY_MEMORY must be a positive integer (exit 1)
+foreign-solar: certify: error: [SOLAR] reports commit [HEX], whose compiler sources are not this checkout's committed ones (touch crates/config/build.rs and rebuild, or CERTIFY_ALLOW_FOREIGN_SOLAR=1) (exit 1)
+two-contracts: certify: error: Examples/two/two.sol has no single contract with runtime code; name one with --contract (exit 1)
+no-such-contract: certify: error: Examples/counter/counter.sol has no contract Nope with runtime bytecode (above) (exit 1)
+bytecode-pin: certify: error: the bytecode is not the pinned Examples/counter/bytecode.hex: [HEX] (exit 1)
+not-compiling: certify: error: solar does not compile Examples/broken/broken.sol (exit 1) (exit 1)
+options-empty-line: certify: error: Examples/counter/options: '''' is not one word of visible characters (exit 1)
+options-trailing-space: certify: error: Examples/counter/options: 'osaka[BACKSLASH] ' is not one word of visible characters (exit 1)
+options-crlf: certify: error: Examples/counter/options: '$'-Ogas[BACKSLASH]r'' is not one word of visible characters (exit 1)
+options-empty-file: certify: error: Examples/counter/options: no solar options (the defaults are -Ogas --evm-version osaka) (exit 1)
+options-driver-flag: certify: error: the solar options: --emit=asm is set by the driver, not an option of the run (exit 1)
+options-second-source: certify: error: the solar options: extra.sol names a file, not an option value (exit 1)
+options-stray-value: certify: error: the solar options: osaka is neither a flag nor the value of one (exit 1)
+options-empty-word: certify: error: the solar options: '''' is not one word of visible characters (exit 1)
+loops-malformed: certify: error: Examples/counter/loops is not a number: 'many' (exit 1)
+bytecode-pin-empty: certify: error: the pinned Examples/counter/bytecode.hex is empty (exit 1)
+"#]]
+    );
+}
