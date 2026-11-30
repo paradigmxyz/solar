@@ -5060,6 +5060,52 @@ class LoopVerdict(unittest.TestCase):
         self.assertIn("not certified: other reasons remain", out[0]["detail"])
         self.assertEqual(self.record["loop_tier"]["status"], "not certified")
 
+    def test_term6_says_what_it_checks(self):
+        """Term 6 checks, of the expected statement's record, the source's and the bytes' digests,
+        the stage list's shape and the compiler's presence, and its refusals say so. It compares no
+        stage digest and no option: a record whose stage digests and options match nothing still
+        promotes."""
+        import copy
+
+        def m(f):
+            r = copy.deepcopy(self.record)
+            f(r["loop_final"]["final"]["expected"])
+            return r
+
+        def loose(ex):
+            for s in ex["stages"]:
+                s["sha256"] = "0" * 64
+            ex["toolchain"].update(
+                arguments=["other.sol"], evm_version="london", optimization="None"
+            )
+
+        with self.assertRaises(generic.LoopCertified):
+            self.verdict(record=m(loose))
+        rec = "the expected statement's record "
+        for change, why in (
+            (
+                lambda ex: ex.update(source_sha256="0" * 64),
+                rec + "names another source digest than this source file's",
+            ),
+            (
+                lambda ex: ex["stages"].reverse(),
+                rec
+                + "has no stage list from the lowered MIR (lower-evm-shaped) to Bytecode "
+                "(its shape is checked, not its digests)",
+            ),
+            (
+                lambda ex: ex["toolchain"].update(compiler=""),
+                rec
+                + "names no compiler (its presence is checked, not its value or the options)",
+            ),
+        ):
+            with self.subTest(why):
+                r = m(change)
+                self.assertIsInstance(self.verdict(record=r), list)
+                self.assertEqual(
+                    r["loop_tier"], {"status": "not certified", "why": why}
+                )
+
     def test_coverage_of_the_source(self):
         import copy
 
