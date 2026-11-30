@@ -495,10 +495,41 @@ impl StepCgroup {
         Ok(admission)
     }
 
-    /// Removes the cgroup once every process in it has exited.
-    pub fn remove(self) -> Result<()> {
-        std::fs::remove_dir(&self.dir)
-            .map_err(|e| Error::io(format!("removing {}", self.dir.display()), e))
+    /// Whether `cgroup.events` says a process is left in the cgroup or below it.
+    pub fn populated(&self) -> bool {
+        read_value(&self.dir.join("cgroup.events"))
+            .is_some_and(|e| e.lines().any(|l| l == "populated 1"))
+    }
+
+    /// Ends the step as `admit.sh replay` does on every way out: kills whatever is left in the
+    /// cgroup (the command's descendants among them) with `cgroup.kill` when it is populated,
+    /// waits up to two seconds for it to empty, and removes it with the cgroups made in it,
+    /// deepest first. Refuses, naming it, at the first cgroup it cannot remove, so a step that
+    /// leaves a process behind fails rather than only warning.
+    pub fn release(self) -> Result<()> {
+        if self.populated() {
+            // NOTE: a write that fails leaves the cgroup populated, and its removal below fails.
+            let _ = std::fs::write(self.dir.join("cgroup.kill"), "1");
+            for _ in 0..100 {
+                if !self.populated() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        fn remove(dir: &Path) -> Result<()> {
+            let entries = std::fs::read_dir(dir)
+                .map_err(|e| Error::io(format!("reading {}", dir.display()), e))?;
+            for entry in entries.filter_map(|e| e.ok()) {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    remove(&entry.path())?;
+                }
+            }
+            std::fs::remove_dir(dir).map_err(|e| {
+                Error::refused(format!("cannot remove the step cgroup {}: {e}", dir.display()))
+            })
+        }
+        remove(&self.dir)
     }
 }
 
@@ -1051,7 +1082,9 @@ a trailing slash: 47244640256
         case(&mut out, "a step that exists", "/system.slice", &|f| {
             f.write("cgroup/system.slice/step-1/cgroup.procs", "")
         });
-        assert_data_eq!(out, str![[r#"
+        assert_data_eq!(
+            out,
+            str![[r#"
 admitted: /system.slice/step-1
 a relative parent: exit 1: CERTIFY_CGROUP_PARENT 'system.slice' is not an absolute cgroup path below the root
 the root as parent: exit 1: CERTIFY_CGROUP_PARENT '/' is not an absolute cgroup path below the root
@@ -1065,6 +1098,44 @@ the driver in a sibling of the parent: exit 1: the driver's cgroup /system.slice
 no cgroup v2 entry: exit 1: no cgroup v2 entry in [ROOT]/proc/self/cgroup
 a step that exists: exit 1: cannot create the step cgroup [ROOT]/cgroup/system.slice/step-1
 
-"#]]);
+"#]]
+        );
+    }
+
+    #[test]
+    fn release_a_step_on_a_fixture() {
+        let f = Fixture::new();
+        f.write("cgroup/system.slice/cgroup.subtree_control", "memory\n");
+        let make = |f: &Fixture| f.roots.create_step("/system.slice", "step-1", 1 << 30).unwrap();
+        // What the cgroup's interface files would be; a fixture's are plain files, removed here
+        // as the kernel removes them with the cgroup.
+        let unfile = |f: &Fixture| {
+            for file in ["memory.max", "memory.swap.max", "cgroup.events", "cgroup.kill"] {
+                let _ = std::fs::remove_file(f.path(&format!("cgroup/system.slice/step-1/{file}")));
+            }
+        };
+
+        // Cgroups made in the step go first, deepest first.
+        let step = make(&f);
+        std::fs::create_dir_all(f.path("cgroup/system.slice/step-1/a/b")).unwrap();
+        f.write("cgroup/system.slice/step-1/cgroup.events", "populated 0\n");
+        unfile(&f);
+        step.release().unwrap();
+        assert!(!f.path("cgroup/system.slice/step-1").exists());
+
+        // A populated step is killed first; one that stays populated cannot be removed.
+        let step = make(&f);
+        f.write("cgroup/system.slice/step-1/cgroup.events", "populated 1\nfrozen 0\n");
+        assert!(step.populated());
+        let e = step.release().unwrap_err();
+        let kill = util::read_to_string(&f.path("cgroup/system.slice/step-1/cgroup.kill")).unwrap();
+        assert_eq!(kill, "1");
+        assert_data_eq!(
+            f.line("a step left populated", Err::<String, _>(e)),
+            str![[r#"
+a step left populated: exit 1: cannot remove the step cgroup [ROOT]/cgroup/system.slice/step-1: Directory not empty (os error 39)
+
+"#]]
+        );
     }
 }

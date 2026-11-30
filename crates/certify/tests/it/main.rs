@@ -14,6 +14,8 @@ use std::{
 
 const DRIVER: &str = env!("CARGO_BIN_EXE_solar-certify");
 
+mod step;
+
 fn solar() -> Option<PathBuf> {
     if let Some(s) = std::env::var_os("SOLAR") {
         return Some(PathBuf::from(s));

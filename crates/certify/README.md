@@ -63,8 +63,10 @@ prints `certify: error: MESSAGE` and exits non-zero:
   `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB without swap (made as `admit.sh replay` makes its step:
   an absolute parent below the root that enables memory for its children and holds the driver's
   cgroup, a step that did not exist, caps read back, the step removed on a refusal), whose
-  admission goes to
-  `admission/<step>.json` and into the manifest. Before any lake process starts, the run is
+  admission goes to `admission/<step>.json` and into the manifest. However the step ends, what
+  is left in its cgroup is killed (`cgroup.kill`) and the cgroup is removed with the cgroups made
+  in it, deepest first, and one that cannot be removed fails the step; a TERM, INT or HUP to the
+  wrapper does the same and then ends it with that signal. Before any lake process starts, the run is
   admitted against its own cgroup as `admit.sh JOBS MB` admits it: not the root cgroup, its
   `memory.max` a byte count of at least `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MiB and its
   `memory.swap.max` 0, one job included; the refusals before Lean and `--prepare-only` start no
