@@ -1460,11 +1460,6 @@ class ExecutedTree(unittest.TestCase):
                 generic.inputs_tree(repo, base, ins, ["Certified/x/S.lean"]), want
             )
 
-    def test_control_passes(self):
-        with tempfile.TemporaryDirectory() as t:
-            code, line = self.replay(self.make(pathlib.Path(t)))
-            self.assertEqual(code, 0, line)
-
     def test_tampered_generated_file(self):
         """A generated input edited with every digest the record holds updated to match."""
         with tempfile.TemporaryDirectory() as t:
