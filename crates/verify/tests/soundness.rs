@@ -76,6 +76,8 @@ struct Row {
     _returned: Option<usize>,
     #[serde(default, rename = "undetermined")]
     _undetermined: Option<usize>,
+    #[serde(default, rename = "decided")]
+    _decided: Option<usize>,
     #[serde(default)]
     violations: Vec<Violation>,
 }
@@ -676,4 +678,42 @@ fn oracle_rows_must_match_declarations() {
     );
     assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
     assert!(r.stdout.contains("a declaration verification did not report"), "{}", r.stdout);
+}
+
+/// A proof whose postconditions the solver leaves undecided in every sample was not exercised.
+#[test]
+fn undecided_postconditions_are_no_evidence() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/undecided.sol", &[]);
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("Undecided.bump ("), "{}", r.stderr);
+    assert!(!r.stderr.contains("Undecided.g ("), "{}", r.stderr);
+}
+
+/// Rows from an oracle that crashed after printing them are no result: exit 3.
+#[cfg(unix)]
+#[test]
+fn rows_from_a_crashed_oracle_are_unchecked() {
+    if z3_missing() {
+        return;
+    }
+    // a panic, an error, a kill: every status but the spec check's own verdicts (0 held, 1
+    // violated, 4 not exercised)
+    for (name, end) in [("panic", "exit 101"), ("error", "exit 2"), ("kill", "kill -9 $$")] {
+        let crash = shim(
+            &format!("oracle-{name}-after-rows"),
+            &format!("\"$SOLAR_VERIFY_REAL\" \"$@\"; {end}"),
+        );
+        let r = original(
+            "examples/Counter.sol",
+            &[
+                ("SOLAR_VERIFY_MUTATE_ORACLE", crash.to_str().unwrap()),
+                ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify")),
+            ],
+        );
+        assert_eq!(r.code, Some(3), "{name}\n{}\n{}", r.stdout, r.stderr);
+        assert!(r.stdout.starts_with("unchecked    original"), "{name}\n{}", r.stdout);
+    }
 }
