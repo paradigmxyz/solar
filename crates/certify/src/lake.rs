@@ -12,9 +12,10 @@
 //! - `lake exe certify replay REQUEST --memory MB --shards N --document FILE`: writes a
 //!   `replay_receipt`, run in a fresh step cgroup of the delegated `CERTIFY_CGROUP_PARENT`
 //!   ([`ReplayCgroup`]);
-//! - `lake exe certify check-final REQUEST PROOF_MODULE --report FILE`: writes the final check's
-//!   `lean_report`, the proof module being the module `NAME.Final` imports besides `NAME.Statement`
-//!   ([`final_proof_module`]).
+//! - `lake exe certify check-final REQUEST PROOF_MODULE HEX --report FILE`: writes the final
+//!   check's `lean_report`, the proof module being the module `NAME.Final` imports besides
+//!   `NAME.Statement` ([`final_proof_module`]) and HEX the run's runtime bytecode
+//!   ([`LakeLean::runtime_bytecode`]), so its fresh-byte gate runs.
 //!
 //! Every option is passed exactly once, with its value: the Lean side refuses any other use.
 //!
@@ -48,7 +49,7 @@ use crate::{
     util,
 };
 use solar_certify_schema::{
-    Body,
+    Body, Hex,
     lean::{LeanReport, ReplayReceipt, TheoremStatus},
     request::CertifyRequest,
 };
@@ -251,6 +252,10 @@ pub struct LakeLean {
     pub check_final_report: Option<PathBuf>,
     /// Where the replay runs; the replay is refused without it.
     pub replay_cgroup: Option<ReplayCgroup>,
+    /// The run's runtime bytecode (the stage manifest's `bytecode.hex`), which `check-final`
+    /// takes as HEX for its fresh-byte gate: the statement module's `runtimeBytes` must be
+    /// exactly these bytes. The final check is refused without it.
+    pub runtime_bytecode: Option<Hex>,
     /// The frozen checker every certify step runs; none refuses them.
     pub checker: Option<Checker>,
     /// The sysroot every build runs lake from, whose lean is the further sandbox; none refuses
@@ -411,6 +416,7 @@ impl LakeLean {
             checker: None,
             iso: None,
             replay_cgroup: None,
+            runtime_bytecode: None,
         }
     }
 
@@ -555,12 +561,18 @@ impl LakeLean {
         Invocation { argv, env: s.env(), dir: self.project.clone() }
     }
 
-    /// `lake exe certify check-final REQUEST PROOF_MODULE --report FILE`, never through
-    /// `CERTIFY_WRAP`.
-    pub fn check_final_invocation(&self, request: &Path, proof_module: &str) -> Invocation {
+    /// `lake exe certify check-final REQUEST PROOF_MODULE HEX --report FILE`, never through
+    /// `CERTIFY_WRAP`: HEX is `runtime`, lowercase.
+    pub fn check_final_invocation(
+        &self,
+        request: &Path,
+        proof_module: &str,
+        runtime: &Hex,
+    ) -> Invocation {
         let mut argv = self.certify(false, "check-final", request);
         argv.extend([
             proof_module.to_string(),
+            runtime.to_string(),
             "--report".into(),
             self.check_final_path(request).display().to_string(),
         ]);
@@ -663,10 +675,18 @@ impl Lean for LakeLean {
     fn check_final(&mut self, request: &Path, plan: &LeanReport) -> Result<LeanReport> {
         self.frozen()?;
         no_planted_bins(&self.project)?;
+        let runtime = match &self.runtime_bytecode {
+            Some(h) if !h.0.is_empty() => h,
+            _ => {
+                return Err(Error::refused(
+                    "lake exe certify check-final needs the run's runtime bytecode (the stage manifest's bytecode.hex) for its fresh-byte gate",
+                ));
+            }
+        };
         let proof = final_proof_module(plan, &self.project)?;
         let out = self.check_final_path(request);
         self.answer(
-            &self.check_final_invocation(request, &proof),
+            &self.check_final_invocation(request, &proof, runtime),
             &out,
             "lake exe certify check-final",
         )
@@ -1072,16 +1092,18 @@ mod tests {
     fn invocations() {
         let l = lake();
         let req = Path::new("/work/run/request.json");
+        // The runtime bytecode, as the stage manifest holds it: check-final's HEX, lowercase.
+        let code: Hex = "6080ab00".parse().unwrap();
         let all = [
             l.modules_invocation(req),
             l.build_invocation("Certified.r.Final"),
             l.replay_invocation(req),
-            l.check_final_invocation(req, "Certified.r.Proof"),
+            l.check_final_invocation(req, "Certified.r.Proof", &code),
         ]
         .map(|i| i.to_string())
         .join("\n\n");
         // Every option is passed exactly once, with its value.
-        for inv in [l.replay_invocation(req), l.check_final_invocation(req, "M")] {
+        for inv in [l.replay_invocation(req), l.check_final_invocation(req, "M", &code)] {
             let options: Vec<&String> = inv.argv.iter().filter(|a| a.starts_with("--")).collect();
             let unique: BTreeSet<&&String> = options.iter().collect();
             assert_eq!(options.len(), unique.len(), "{inv}");
@@ -1119,7 +1141,7 @@ LEAN_NUM_THREADS=2
 CERTIFY_LAKE_JOBS=3
 CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
-/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify check-final /work/run/request.json Certified.r.Proof --report /work/run/check_final.json
+/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify check-final /work/run/request.json Certified.r.Proof 6080ab00 --report /work/run/check_final.json
 "#]]
         );
     }
@@ -1496,6 +1518,14 @@ built modules <tmp>/lean/run/request.json
             e,
             str![
                 "lake exe certify replay runs only in a fresh step cgroup of a delegated cgroup: set CERTIFY_CGROUP_PARENT"
+            ]
+        );
+        // The final check needs the runtime bytecode for its fresh-byte gate.
+        let e = refusal(fail.check_final(&request, &report("modules.json")));
+        assert_data_eq!(
+            e,
+            str![
+                "lake exe certify check-final needs the run's runtime bytecode (the stage manifest's bytecode.hex) for its fresh-byte gate"
             ]
         );
         assert!(log.exists());

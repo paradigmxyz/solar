@@ -1092,6 +1092,8 @@ pub fn run_prepare(
     lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
     lean.freeze_checker(&toolchain, vec![exe.clone()])?;
     lean.replay_receipt = Some(dir.join(&layout.replay));
+    // check-final's HEX: the runtime bytecode the stage manifest names, for the fresh-byte gate.
+    lean.runtime_bytecode = Some(export.manifest.bytecode.hex.clone());
     lean.replay_cgroup = Some(crate::lake::ReplayCgroup {
         roots: crate::resources::Roots::system(),
         parent: cgroup_parent.clone(),
