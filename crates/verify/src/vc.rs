@@ -9352,9 +9352,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 self.lock_modset.set(false);
                 let c = self.c;
-                for sv in
-                    c.state.iter().filter(|s| !s.constant && !s.immutable && s.name != "__time")
-                {
+                for sv in c.state.iter().filter(|s| {
+                    !s.constant
+                        && !s.immutable
+                        && s.name != "__time"
+                        && !c.frame_ghosts.contains(&s.name)
+                }) {
                     if names.as_ref().is_none_or(|n| n.contains(&sv.name)) {
                         let v = self.fresh_var(&sv.name, &sv.ty);
                         self.env.insert(sv.name.clone(), v);
@@ -9381,8 +9384,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                     inv,
                 );
             }
-            // reentrant calls run in this transaction, at this block.timestamp: __time is unchanged
-            for sv in c.state.iter().filter(|s| !s.constant && !s.immutable && s.name != "__time") {
+            // reentrant calls run in this transaction, at this block.timestamp: __time is
+            // unchanged; they run in frames of their own, so this frame's ghosts are unchanged too.
+            for sv in c.state.iter().filter(|s| {
+                !s.constant
+                    && !s.immutable
+                    && s.name != "__time"
+                    && !c.frame_ghosts.contains(&s.name)
+            }) {
                 let v = self.fresh_var(&sv.name, &sv.ty);
                 self.env.insert(sv.name.clone(), v);
             }
@@ -9926,7 +9935,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let keys: Vec<(String, Ty)> = self
                         .env
                         .iter()
-                        .filter(|(k, _)| k.starts_with("@host.") && *k != "@host.__time")
+                        .filter(|(k, _)| {
+                            k.starts_with("@host.")
+                                && *k != "@host.__time"
+                                && !self.host.frame_ghosts.iter().any(|g| k[6..] == *g)
+                        })
                         .map(|(k, v)| (k.clone(), v.ty.clone()))
                         .collect();
                     for (k, ty) in keys {
@@ -11109,7 +11122,21 @@ impl<'p, 'a> Vc<'p, 'a> {
         let data = self.fresh_var("msg.data", &Ty::Opaque);
         self.env.insert("msg.data".into(), data);
         let c = self.c;
+        // the call runs in a frame of its own: its frame ghosts start arbitrary, and this
+        // frame's are as they were once it returns.
+        let frame: Vec<(String, Option<Var>)> =
+            c.frame_ghosts.iter().map(|g| (g.clone(), self.env.get(g).cloned())).collect();
+        for sv in c.state.iter().filter(|s| c.frame_ghosts.contains(&s.name)) {
+            let v = self.fresh_var(&sv.name, &sv.ty);
+            self.env.insert(sv.name.clone(), v);
+        }
         let r = self.internal_call(c, f, args.to_vec(), span, false);
+        for (g, v) in frame {
+            match v {
+                Some(v) => self.env.insert(g, v),
+                None => self.env.remove(&g),
+            };
+        }
         for (k, v) in keys.iter().zip(saved) {
             match v {
                 Some(v) => self.env.insert(k.to_string(), v),

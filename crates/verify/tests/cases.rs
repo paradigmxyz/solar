@@ -2993,3 +2993,8 @@ fn hash_shadow() {
         check_name_mode(file);
     }
 }
+
+#[test]
+fn frame_ghost() {
+    check("tests/cases/frame_ghost.sol")
+}

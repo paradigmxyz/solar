@@ -132,6 +132,9 @@ pub(crate) struct Contract<'a> {
     pub invariants: Vec<Spec<'a>>,
     /// `@custom:lock-stable P`: entry points callable under the reentrancy lock keep P true.
     pub lock_stable: Vec<Spec<'a>>,
+    /// `@custom:frame-ghost T name`: ghosts of one call frame, which reentrant frames do not
+    /// see or write, so an external call keeps them.
+    pub frame_ghosts: Vec<String>,
     pub lock: Option<(String, Span)>,
     /// `@custom:reentrancy-guard` given as a boolean expression (such as a transient slot):
     /// the lock holds when it is true.
@@ -1756,6 +1759,7 @@ pub(crate) fn build<'s, 'a>(
             modifiers: FxHashMap::default(),
             invariants: vec![],
             lock_stable: vec![],
+            frame_ghosts: vec![],
             lock: None,
             lock_expr: None,
             groups: vec![],
@@ -1819,7 +1823,7 @@ pub(crate) fn build<'s, 'a>(
                         con.lock_expr = if simple { None } else { b.parse_spec(&t, span) };
                         con.lock = Some((t, span))
                     }
-                    "ghost" => {
+                    "ghost" | "frame-ghost" | "frame_ghost" => {
                         let content = content.trim().trim_end_matches(';');
                         // A struct, enum, contract or user-defined value type by its name, or by
                         // a qualified one (`I.Deposit`) whose last part names one declaration.
@@ -1851,6 +1855,11 @@ pub(crate) fn build<'s, 'a>(
                             }
                             udvts.get(n).cloned()
                         };
+                        if tag != "ghost"
+                            && let Some((_, n)) = content.rsplit_once(char::is_whitespace)
+                        {
+                            con.frame_ghosts.push(n.to_string());
+                        }
                         match content
                             .rsplit_once(char::is_whitespace)
                             .and_then(|(t, n)| Some((parse_ty_text_in(t, &named)?, n)))
@@ -2051,6 +2060,19 @@ pub(crate) fn build<'s, 'a>(
                 span: Span::DUMMY,
             });
         }
+        // an invariant holds across frames, a frame ghost is one frame's own.
+        for inv in con.invariants.iter().chain(&con.lock_stable) {
+            let words: Vec<&str> =
+                inv.text.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+            for g in &con.frame_ghosts {
+                if words.contains(&g.as_str()) {
+                    b.errors.push((
+                        inv.span,
+                        format!("a contract invariant cannot name frame ghost `{g}`: each call frame has its own"),
+                    ));
+                }
+            }
+        }
         let uses_time = con.invariants.iter().any(|s| s.text.contains("__time"))
             || con
                 .funcs
@@ -2220,6 +2242,7 @@ pub(crate) fn build<'s, 'a>(
             modifiers: FxHashMap::default(),
             invariants: vec![],
             lock_stable: vec![],
+            frame_ghosts: vec![],
             lock: None,
             lock_expr: None,
             groups: vec![],
