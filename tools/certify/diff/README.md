@@ -16,10 +16,17 @@ after the call.
    (`-Ogas --evm-version osaka` by default) or given with `--solar-runtime` (the bytes a
    certificate binds), runs each call on revm.
 3. **SolidCore.** solidity-lean's front end (`scripts/solc_ast_to_lean_source.py` with the pinned
-   solc) imports the source. Lean evaluates `SolidCore.Refinement.Source.result?` and
-   `Source.observe` on each call, the source side of the published statement
-   (`SolidCore/Refinement/Statement.lean`). This is testing, not proof. The file runs with
-   `#eval`, which refuses anything that depends on `sorry`.
+   solc) imports the source. Lean evaluates the source side of the published statement on each
+   call, observed by `Source.observe`:
+   - `SolidCore.Refinement.Source.result?` (`solidCore`, `SolidCore/Refinement/Statement.lean`)
+     for a contract whose constructor takes no parameters;
+   - `Source.resultFromArgs?` on the deployment's words (`solidCoreFromArgs`) for one whose
+     constructor does.
+
+   Every call also runs on the runtime code alone (`Generic.Loop.runtimeResult?`, the loop
+   route's `solidCoreRuntime`). This leg is compared where the constructor takes no parameters.
+   This is testing, not proof. The file runs with `#eval`, which refuses anything that depends
+   on `sorry`.
 
 Both EVM legs are set up like the statement's `Target.run`: the code at `0x1000` with the call's
 storage, one call from `0x2000` holding exactly the call value, the Osaka rules, chain 1, block 1 at
@@ -36,12 +43,15 @@ sequences then carry solc's storage from call to call. Everything is seeded (`--
 reproducible.
 
 Comparison rules:
-- A call on which an EVM leg runs out of gas is not compared. The statement lets the bytecode fail
-  that way below its gas bound. The report counts these calls.
+- A call on which solar's bytes stop on a resource limit (out of gas, 1024 stack items or 1024 call
+  frames) is not compared. The statement lets the bytecode fail that way below its gas bound.
+  When only solc's bytecode stops so, its leg is left out of that call. The report counts both.
 - Any other difference is a divergence, labeled `solc-vs-solidcore`, `solar-vs-solidcore`,
   `solc-vs-solar` or `solidcore-no-result`. A valid call on which `Source.run` gives no result
-  refutes the published statement.
-- The constructor's storage is compared the same way.
+  refutes the published statement. A difference between the two SolidCore routes is labeled
+  `solidcore-runtime-vs-solidcore`.
+- The constructor's storage is compared the same way, with SolidCore's construction on the same
+  words (`Source.deployArgs?` when the constructor takes parameters).
 
 Exit status:
 
@@ -79,4 +89,4 @@ tools/certify/diff/target/release/solar-certify-diff check --source tools/certif
 ```
 
 `LEAN_DIR` is a solidity-lean checkout at `tools/certify/solidity-lean.rev`, with
-`SolidCore.Refinement.Statement` built.
+`SolidCore.Refinement.Statement` and `SolidCore.Refinement.Generic.StageFrom` built.
