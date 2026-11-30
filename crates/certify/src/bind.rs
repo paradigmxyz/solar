@@ -1755,8 +1755,9 @@ pub fn bind(
     admissions: &dyn Fn() -> Result<Vec<Admission>>,
 ) -> Result<Bound> {
     let loaded = load(&opts.inventory)?;
-    // Failures outside any one job, pair or control, which the report records itself; `why`
-    // gathers every failure.
+    // Failures of the run itself (the inventory, the bases, the admission, the gate's errors):
+    // all the report's `why` holds, since jobs, pairs and controls record their own. `why`
+    // gathers every failure for the command.
     let mut outside = Vec::new();
     let mut why = Vec::new();
     let mut report = BindingReport {
@@ -1773,26 +1774,26 @@ pub fn bind(
     };
     // Refusals before anything runs: the pinned bytes, the run count and the pinned binary.
     if loaded.sha256 != opts.inventory_sha256 {
-        why.push(format!(
+        outside.push(format!(
             "the inventory's SHA-256 is {}, the pin is {}",
             loaded.sha256, opts.inventory_sha256
         ));
     }
     if opts.runs < 2 {
-        why.push(format!("--runs is {}; the gate compiles every job at least twice", opts.runs));
+        outside.push(format!("--runs is {}; the gate compiles every job at least twice", opts.runs));
     }
     if let Ok(inventory) = &loaded.inventory
         && let Some(pinned) = inventory.compiler.binary_sha256
         && compile.binary_sha256() != pinned
     {
-        why.push(format!(
+        outside.push(format!(
             "the solar binary has SHA-256 {}, the inventory pins {pinned}",
             compile.binary_sha256()
         ));
     }
     match &loaded.inventory {
         Err(e) => outside.extend(e.iter().cloned()),
-        Ok(_) if !why.is_empty() => {}
+        Ok(_) if !outside.is_empty() => {}
         Ok(inventory) => {
             report.bases = inventory.bases.clone();
             report.allowed_patches = inventory.allowed_patches.clone();
@@ -1876,7 +1877,6 @@ pub fn bind(
     report.why = outside;
     report.ok = why.is_empty();
     report.exit = i32::from(!report.ok);
-    report.why = why.clone();
     util::write(&opts.report, report.clone().write())?;
     Ok(Bound { report, why })
 }
