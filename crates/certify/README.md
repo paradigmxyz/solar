@@ -128,7 +128,7 @@ inventory's order.
 sources relative to `--base`) once, each into a new directory under `--work`, and writes the
 `binding_inventory` the exports imply, in `--base` so its sources resolve: one job `<id>-<contract>`
 per exported contract of a source that compiled, one job `<id>` expected to fail per source whose
-compile exited non-zero, and one pair per stage whose pass is `dce` (its previous stage and
+compile exited non-zero, and one pair per MIR stage whose pass is `dce` (its previous stage and
 invocation from `stages.json`, theorem `WPGatePair.refines`, module empty). The compiler is the
 exports' commit and the binary's digest; the allowed patches are the checkout's commits between
 `--base-commit` and `HEAD`. A source that compiles without exporting a contract cannot be an
@@ -136,7 +136,10 @@ inventory job and is printed. The inventory is validated as `bind` loads it befo
 
 Every compile and Lean run goes through the step wrapper: the read-only home but its output or
 run directory (unless `--no-sandbox`), and with `CERTIFY_CGROUP_PARENT` a child cgroup capped at
-`CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB whose admissions go to the report (required in CI).
+`CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB whose admissions go to the report (required in CI). An
+admitted step starts as the hidden `solar-certify hold`, which waits in its cgroup until the
+admission is read and then runs the command in the same process, so a command that ends at once
+is still admitted.
 
 ## Around Lean
 
