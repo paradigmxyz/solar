@@ -870,6 +870,7 @@ fn spec_check(cli: &Cli) -> ! {
         timeout: cli.timeout,
         only: cli.only.clone(),
         all: cli.spec_check_all,
+        strict: cli.strict,
     };
     let mut t = speccheck::Totals::default();
     let ok = sess.enter_sequential(|| -> Result<(), ()> {
