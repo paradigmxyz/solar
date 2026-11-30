@@ -1238,35 +1238,43 @@ def depth_step(ch):
 
 def premises(ty):
     # The binders and premises before the conclusion, at bracket depth 0: a reading aid. The
-    # statement itself is authoritative.
-    out = []
-    while ty.startswith("∀"):
-        body, j, depth = ty[1:], 0, 0
-        while j < len(body) and not (depth == 0 and body[j] == ","):
-            depth += depth_step(body[j])
-            j += 1
-        group = r"[({⦃\[]([^(){}\[\]⦃⦄]*:[^(){}\[\]⦃⦄]*)[)}⦄\]]"
-        out += [b.strip() for b in re.findall(group, body[:j])]
-        # Binders without a bracketed type (such as "∀ x y, ...") are kept as written, so no
-        # binder is left out of the list.
-        if rest := re.sub(group, " ", body[:j]).strip():
-            out.append(rest)
-        ty = body[j + 1 :].strip()
-    # An arrow after a binder at depth 0 (such as `A ∧ ∀ call, P call → Q call`) is in that
-    # binder's body, which reaches the end, so the split stops at the binder.
-    parts, depth, cur = [], 0, ""
-    for i, ch in enumerate(ty):
-        depth += depth_step(ch)
-        if depth == 0 and (ch in "∀∃λ" or re.match(r"fun\b", ty[i:]) and not cur[-1:].isalnum()):
-            cur += ty[i:]
-            break
-        if ch == "→" and depth == 0:
-            parts.append(cur.strip())
-            cur = ""
-        else:
-            cur += ch
-    parts.append(cur.strip())
-    return out + parts[:-1]
+    # statement itself is authoritative. Returns (premises, complete): complete is False when the
+    # text could not be read in full (unbalanced brackets, or binder text kept as written), and the
+    # record then marks the list incomplete rather than presenting it as every premise.
+    out, complete = [], True
+    group = r"[({⦃\[]([^(){}\[\]⦃⦄]*:[^(){}\[\]⦃⦄]*)[)}⦄\]]"
+    while True:
+        ty = ty.strip()
+        if ty.startswith("∀"):
+            body, j, depth = ty[1:], 0, 0
+            while j < len(body) and not (depth == 0 and body[j] == ","):
+                depth += depth_step(body[j])
+                j += 1
+            if j == len(body) or depth != 0:
+                return out + [ty], False
+            out += [g.strip() for g in re.findall(group, body[:j])]
+            # Binders without a bracketed type (such as "∀ x y, ...") are kept as written.
+            if rest := re.sub(group, " ", body[:j]).strip():
+                out.append(rest)
+                complete = False
+            ty = body[j + 1 :]
+            continue
+        # The first arrow at depth 0 ends a premise. A binder at depth 0 inside the part (such as
+        # 'A ∧ ∀ call, P call → Q call') binds the rest, so its arrows are not premises.
+        depth, cut = 0, None
+        for i, ch in enumerate(ty):
+            depth += depth_step(ch)
+            if depth < 0:
+                return out, False
+            if depth == 0 and (ch in "∀∃λ" or (re.match(r"fun\b", ty[i:]) and not ty[i - 1 : i].isalnum())):
+                break
+            if ch == "→" and depth == 0:
+                cut = i
+                break
+        if cut is None:
+            return out, complete and depth == 0
+        out.append(ty[:cut].strip())
+        ty = ty[cut + 1 :]
 
 
 stmts = {t: statement(t) for t in e2e}
@@ -1383,7 +1391,9 @@ record = {
     "replay": replay if final else None,
     "end_to_end_statement": stmts,
     "binding": binding,
-    "hypotheses": {t: premises(s) if s else None for t, s in stmts.items()},
+    "hypotheses": {t: premises(s)[0] if s else None for t, s in stmts.items()},
+    # The theorems whose hypothesis list could not be read in full: see their statement instead.
+    "hypotheses_incomplete": sorted(t for t, s in stmts.items() if s and not premises(s)[1]),
     "refused": [
         {"function": r.split(": ", 1)[0], "reason": r.split(": ", 1)[-1], "status": "refused (unproved)"}
         for r in lines(".refused")
@@ -1395,7 +1405,8 @@ record = {
     # contract without bases; null when the statement names no source AST.
     "linearization": linearization,
     "assembly_statement": exec_stmt,
-    "assembly_hypotheses": premises(exec_stmt) if exec_stmt else None,
+    "assembly_hypotheses": premises(exec_stmt)[0] if exec_stmt else None,
+    "assembly_hypotheses_complete": premises(exec_stmt)[1] if exec_stmt else None,
     "negative_tests": negatives == "1",
     # The published statement proves execution of the exact bytes, so the decoding caveat of the
     # Proofs/ walk does not apply to a contract that has one.
