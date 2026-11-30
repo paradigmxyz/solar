@@ -21,10 +21,10 @@ cargo run -p solar-certify -- run FILE.sol [--contract C] [--name NAME] [--loops
 `solar-verify.pin` and `toolchain.sha256`; `solar-certify pins --write DIR` regenerates it from a
 solidity-lean checkout at the pin.
 
-`run --prepare-only` stops after the request and prints the `PREPARED` line. Otherwise `run` then
-runs `lake exe certify modules`, builds the module list Lean's report names, runs the kernel replay
-and the final check, and writes the record, verdict, `receipts.sha256` and `MANIFEST.json`; its
-last line is the verdict's.
+`run --prepare-only` stops after the request, prints the `PREPARED` line and exits 0. Otherwise
+`run` then runs `lake exe certify modules`, builds the module list Lean's report names, runs the
+kernel replay and the final check, and writes the record, verdict, `receipts.sha256` and
+`MANIFEST.json`; its last line is the verdict's.
 
 `run` takes the steps of `scripts/certify` in its order and with its messages; every refusal
 prints `certify: error: MESSAGE` and exits non-zero:
