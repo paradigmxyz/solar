@@ -363,7 +363,9 @@ pub(crate) fn numbers(
 ) -> Result<FuelNumbers, Unsupported> {
     let inferred =
         asm::infer(program, code, false, None, &BTreeMap::new()).map_err(|e| match e {
-            InferError::Unbounded(s) | InferError::Other(s) => Unsupported(s),
+            InferError::Unbounded(s) | InferError::Underflow(s) | InferError::Other(s) => {
+                Unsupported(s)
+            }
         })?;
     let bmax = U512::from(inferred.cert.costs.iter().copied().max().unwrap_or(0));
     let mem = gas::memory_cost(inferred.top);
