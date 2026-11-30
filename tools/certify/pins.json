@@ -1,0 +1,82 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "pins",
+  "body": {
+    "packages": [
+      {
+        "name": "mathlib",
+        "rev": "56a005855ea17e0b0958f73ec801ae140b0a1679"
+      },
+      {
+        "name": "EthLib",
+        "rev": "2cd5d14a6a2f6fd22ef6b68423e45cfa3a21001a"
+      },
+      {
+        "name": "plausible",
+        "rev": "dfa4f38190d07c37e315953e08b90fe2d95b3c24"
+      },
+      {
+        "name": "LeanSearchClient",
+        "rev": "d6b4c7be5be75ec4917c873ac50c756dc1436372"
+      },
+      {
+        "name": "importGraph",
+        "rev": "a41f0e9a4dea23188ea9cc1c41ac9f8bbafe0b93"
+      },
+      {
+        "name": "proofwidgets",
+        "rev": "df72b022e558978a1c50264cfc4d7fec86fa8e04"
+      },
+      {
+        "name": "aesop",
+        "rev": "4a174c490d8707121c4a9290800489f105d85e07"
+      },
+      {
+        "name": "Qq",
+        "rev": "dce0ad79c486cb1fb504af04f953c3466b0c6db8"
+      },
+      {
+        "name": "batteries",
+        "rev": "66e469188fe07963e5cf666c7d4433f45b8131c5"
+      },
+      {
+        "name": "VCVio",
+        "rev": "bbf05eeeedf84c5f98baaf5ab846f2d2479cc8ab"
+      },
+      {
+        "name": "Cli",
+        "rev": "c24fe6078c630e89b489bffe59b3e20ac30d12c8"
+      },
+      {
+        "name": "QuantumFoundations",
+        "rev": "901aaab7967ceecd2240d0b38bbde7cf3e2c14ac"
+      },
+      {
+        "name": "PolyFun",
+        "rev": "4181c82238142d9b73403fbf4c4b13e1a801e400"
+      },
+      {
+        "name": "cslib",
+        "rev": "5b56df99362532c46e1175381fbbdd755bd56030"
+      }
+    ],
+    "solar_verify": {
+      "about": "The solar-verify that exports a loop function's spec (tools/certify/loop_final.py spec_exporter): an immutable copy of the binary, checked by SHA-256. Built with cargo build --locked -p solar-verify --bin solar-verify (debug) in the tree at the commit, then copied read-only to binary (relative to the repository root, or CERTIFY_SPEC_VERIFY_BINARY; tree likewise, or CERTIFY_SPEC_VERIFY_TREE). Debug builds are not reproducible across machines and caches, so nothing rebuilds it at run time. The pinned commit exports the constructor's own specs and writes the loop heads of every function past a failing spec, which tools/certify/loop_cuts.py's heads_exporter runs.",
+      "commit": "47fd25590236c2bdfa9e9d91029f2d8f6c20c775",
+      "sha256": "f418f7ed1a9d0c2c84eed0040b02ad5487cfd16658ecaae8911a9e564c753fa3"
+    },
+    "solc": {
+      "sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+      "version": "0.8.35"
+    },
+    "solidity_lean": {
+      "commit": "adbf49fa6d142c9e0c6e5c7ab43fe29c3de2424b",
+      "repository": "https://github.com/paradigmxyz/solidity-lean.git"
+    },
+    "toolchain": {
+      "digest": "953aa1e72283c07686567bb71eeb3fca202baafe2958a7e57987d3b8c4434c25",
+      "name": "leanprover/lean4:v4.35.0"
+    }
+  }
+}
