@@ -8,7 +8,7 @@ use crate::verdict::{Outcome, Reason, group};
 use serde_json::{Value, json};
 use solar_certify_schema::{
     interface::{Interface, Param, WordType},
-    request::Tier,
+    request::{FunctionRoute, Route, Tier},
     run::Blocked,
     source::{Cmp, LoopKind, SourceFacts, SourceLoop},
 };
@@ -666,4 +666,176 @@ pub fn generic_record_fields(inputs: &RunInputs) -> BTreeMap<String, Value> {
         ("options".into(), json!(OPTIONS)),
         ("solc".into(), json!({"version": version, "path": path, "sha256": sha})),
     ])
+}
+
+/// Whether SolidCore's core literal `core` reads msg.sender: an `Expr.caller` atom, with or
+/// without its namespace, that is not part of a longer name (generic.py `SENDER_ATOM`, line
+/// 2622).
+pub fn reads_sender(core: &str) -> bool {
+    const ATOM: &str = "Expr.caller";
+    const NS: &str = "SolidCore.Solidity.Source.";
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    core.match_indices(ATOM).any(|(i, _)| {
+        let after = core[i + ATOM.len()..].chars().next();
+        if after.is_some_and(word) {
+            return false;
+        }
+        let free = |j: usize| core[..j].chars().next_back().is_none_or(|c| !word(c) && c != '.');
+        free(i) || (core[..i].ends_with(NS) && free(i - NS.len()))
+    })
+}
+
+/// Which callers the generic source stage is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    /// Every caller: the check for every caller agreed for every function.
+    Any,
+    /// The fixed caller 0x2000.
+    Fixed,
+}
+
+/// The caller route from the probe's verdicts `probe` (`sym fn <sig>` for the check for every
+/// caller, `core` for the core literal) over the functions `sigs` (generic.py `caller_route`,
+/// lines 2625-2650): every caller when every function agrees; otherwise the fixed caller, with a
+/// `msg.sender` reason per refused function when the source reads msg.sender.
+pub fn caller_route(probe: &BTreeMap<String, String>, sigs: &[String]) -> (Caller, Vec<Reason>) {
+    let sym: Vec<(&String, Option<&String>)> =
+        sigs.iter().map(|s| (s, probe.get(&format!("sym fn {s}")))).collect();
+    if !sigs.is_empty() && sym.iter().all(|(_, v)| v.is_some_and(|v| v == "agree")) {
+        return (Caller::Any, Vec::new());
+    }
+    if !reads_sender(probe.get("core").map_or("", String::as_str)) {
+        return (Caller::Fixed, Vec::new());
+    }
+    let reasons = sym
+        .into_iter()
+        .filter(|(_, v)| !v.is_some_and(|v| v == "agree"))
+        .map(|(sig, v)| {
+            let v = v.filter(|v| !v.is_empty()).map_or("no verdict", String::as_str);
+            Reason::new(
+                "msg.sender",
+                sig.clone(),
+                format!(
+                    "{sig}: the generic check for every caller refuses it ({}); a contract that reads msg.sender needs the check for every caller",
+                    crate::verdict::clip(v, 500)
+                ),
+            )
+        })
+        .collect();
+    (Caller::Fixed, reasons)
+}
+
+/// The run's caller route (generic.py `decide_route`, lines 2738-2790).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteDecision {
+    /// The callers the statement is about.
+    pub caller: Caller,
+    /// The gas bound of the checker with contexts, on the route for every caller.
+    pub any_gas: Option<String>,
+    /// The `msg.sender` reasons that block the run.
+    pub reasons: Vec<Reason>,
+    /// The log line that names the route.
+    pub note: String,
+}
+
+/// What `decide_route` reads beside the probe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RouteInputs {
+    /// The probe refused the source (it gave reasons).
+    pub probe_refused: bool,
+    /// The constructor takes word arguments (`Envelope::ctor`).
+    pub ctor: bool,
+    /// The run is on the runtime-only tier (`Envelope::runtime`).
+    pub runtime: bool,
+    /// The run publishes the Expected statement (it has a spec witness).
+    pub witness: bool,
+}
+
+/// The run's caller route: every caller only when the probe agreed on the check for every caller
+/// for every function, the run publishes the Expected statement and the checker with contexts
+/// (`ctx_route`, called only then) certifies the probe's export, with its gas bound; otherwise
+/// the fixed caller 0x2000, or `msg.sender` reasons for a contract that reads msg.sender and
+/// fails the check for every caller (generic.py `decide_route`).
+pub fn decide_route(
+    probe: &BTreeMap<String, String>,
+    sigs: &[String],
+    inputs: RouteInputs,
+    ctx_route: impl FnOnce() -> Result<String, String>,
+) -> RouteDecision {
+    let fixed = |why: &str| RouteDecision {
+        caller: Caller::Fixed,
+        any_gas: None,
+        reasons: Vec::new(),
+        note: format!("caller route: the fixed caller 0x2000 ({why})"),
+    };
+    if inputs.probe_refused {
+        return fixed("the probe refused");
+    }
+    let (caller, reasons) = caller_route(probe, sigs);
+    if !reasons.is_empty() {
+        return RouteDecision {
+            caller: Caller::Fixed,
+            any_gas: None,
+            reasons,
+            note: "caller route: BLOCKED (msg.sender)".into(),
+        };
+    }
+    if inputs.ctor {
+        return fixed("constructor arguments are stated on the fixed caller");
+    }
+    if inputs.runtime {
+        return fixed(
+            "runtime-only tier: the constructor is neither run nor certified; SolidCore's runtime dispatcher, Generic.Loop.solidCoreRuntime, runs calls from it, from any storage; deployment outside the statement",
+        );
+    }
+    if caller != Caller::Any {
+        return fixed("the check for every caller refuses it");
+    }
+    if !inputs.witness {
+        return fixed("no specification, so no published Expected statement to add it to");
+    }
+    match ctx_route() {
+        Ok(gas) => RouteDecision {
+            caller: Caller::Any,
+            note: format!("caller route: any (gas bound of the checker with contexts: {gas})"),
+            any_gas: Some(gas),
+            reasons: Vec::new(),
+        },
+        Err(why) => fixed(&why),
+    }
+}
+
+/// The route each runtime loop function takes, from the envelope's decisions: an unrolled loop's
+/// function is unrolled (generic.py lines 1146-1166, 1094-1100); a function whose one loop is a
+/// counted `for` loop or a `while` loop the shape scan admits takes the erasure or the while route
+/// (loop_cuts.py `loop_shapes`, `while_functions`). Only external functions holding a loop in
+/// their own body are routed; a loop function the envelope blocks has no route.
+pub fn routes(facts: &SourceFacts, iface: &Interface, env: &Envelope) -> Vec<FunctionRoute> {
+    let mut out = Vec::new();
+    for f in &iface.functions {
+        let function = format!("{}.{}", iface.contract, f.name);
+        let mine: Vec<(usize, &SourceLoop)> = facts
+            .loops
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| !l.creation_only && bare(&l.function) == f.name)
+            .collect();
+        let Some(&(first, l)) = mine.first() else { continue };
+        let route = if let Some(u) = env.unrolled.iter().find(|u| u.index == first) {
+            Route::Unrolled { r#loop: first as u32, iterations: u.iterations.clone() }
+        } else if loop_refusal(l, mine.len(), true).is_some() {
+            continue;
+        } else if l.kind == LoopKind::While {
+            Route::While { r#loop: first as u32 }
+        } else {
+            Route::LoopErasure { r#loop: first as u32 }
+        };
+        out.push(FunctionRoute { function, selector: f.selector, route });
+    }
+    out
+}
+
+/// The constructor's argument widths in bits, when it takes word arguments.
+pub fn constructor_widths(env: &Envelope) -> Vec<u16> {
+    env.ctor.iter().flatten().map(|w| w.width).collect()
 }
