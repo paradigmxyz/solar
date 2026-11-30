@@ -62,6 +62,9 @@ In a Foundry project, `solar-verify $(cat remappings.txt) src/Vault.sol` reads t
 remappings. Names resolve as if the files were flattened, so an import that renames or
 namespaces (`{A as B}`, `* as M`, `"a.sol" as M`) and a name two files define are errors, except
 a file-level constant two files define with the same type and initializer.
+A global's name (`abi`, `keccak256`, `sha256`, `addmod`, `require`, `msg` and the rest) that anything
+in the program declares, even a parameter of another function, never means the global: a call of it
+runs the declared code, and `msg.x`, `block.x` or `tx.x` is not supported.
 Contracts from imported files are not verified, but the functions a verified contract inherits
 from them are, as its own. `mutate` takes the same options, and verifies each mutant, and compiles
 it with solc for TCE, at the file's own path.

@@ -646,7 +646,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let m = m.as_str();
                 if let ExprKind::Ident(b) = &base.kind {
                     let b = b.as_str();
-                    if b == "abi" || self.prog.udvt_named(base).is_some() {
+                    if (b == "abi" && self.prog.global(b)) || self.prog.udvt_named(base).is_some() {
                         return false;
                     }
                     if b == "super" {
@@ -4086,7 +4086,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         if let ExprKind::Ident(b) = &base.kind {
                             let b = b.as_str();
-                            if b == "abi" || self.prog.udvt_named(base).is_some() {
+                            if (b == "abi" && self.prog.global(b))
+                                || self.prog.udvt_named(base).is_some()
+                            {
                                 return;
                             }
                             if b == "super" {
@@ -4222,7 +4224,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             "__implies",
             "payable",
         ];
-        BUILTINS.contains(&n)
+        (BUILTINS.contains(&n) && self.prog.global(n))
             || (n == "real" && !self.prog.declares("real"))
             || n.starts_with("__q")
             || self.prog.is_type_name(n)
@@ -6141,6 +6143,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         if let ExprKind::Ident(b) = &base.kind {
             let key = format!("{}.{m}", b.as_str());
+            // The environment's `msg.sender`, `block.timestamp` and the rest are the globals'
+            // members: where the code declares something of the global's name, the use may mean
+            // that declaration (`Program::global`), which no key of the environment tells apart.
+            if matches!(b.as_str(), "msg" | "block" | "tx") && !self.prog.global(b.as_str()) {
+                return Err((
+                    e.span,
+                    format!("`{b}` names a declaration of the code, so `{b}.{m}` is not supported"),
+                ));
+            }
             if let Some(v) = self.env.get(&key) {
                 return Ok(v.clone());
             }
@@ -6337,7 +6348,12 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             ExprKind::Ident(id) => {
                 let n = id.as_str();
-                match n {
+                // A global's meaning only where nothing declares its name (`Program::global`):
+                // otherwise the call is resolved as code below. The spec language's own names
+                // (`old`, `real`, `__`) decide for themselves.
+                let global =
+                    self.prog.global(n) || n == "old" || n == "real" || n.starts_with("__");
+                match if global { n } else { "" } {
                     "require" => {
                         let c = self.eval(argv[0])?;
                         self.reverts_if(&format!("(not {})", c.t));
@@ -6678,7 +6694,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.write_back_storage_params(f, &argv, &caps, e.span)?;
                         return Ok(rets);
                     }
-                    if bn == "abi" && m == "encodePacked" {
+                    if bn == "abi" && self.prog.global(bn) && m == "encodePacked" {
                         // The packed bytes, a function of the values (see `packed_bytes`). A
                         // reference argument is encoded from memory after every argument ran,
                         // so when one may write, the bytes are of nothing known.
@@ -6694,7 +6710,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let t = self.decl("abi", &Ty::Opaque);
                         return Ok(vec![Self::val(Ty::Opaque, t)]);
                     }
-                    if bn == "abi" {
+                    if bn == "abi" && self.prog.global(bn) {
                         // the encoded bytes of abi.decode, as a term
                         let mut decode_src: Option<String> = None;
                         // and their length, when they are bytes
@@ -7985,7 +8001,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Ident(i) => self.c.funcs.iter().any(|f| f.name == i.as_str()),
             ExprKind::Member(b, m) => {
                 let builtin = matches!(&b.peel_parens().kind, ExprKind::Ident(i)
-                    if matches!(i.as_str(), "abi" | "type" | "string" | "bytes" | "block" | "msg" | "tx"));
+                    if matches!(i.as_str(), "string" | "bytes")
+                        || (matches!(i.as_str(), "abi" | "type" | "block" | "msg" | "tx")
+                            && self.prog.global(i.as_str())));
                 !builtin
                     && (!matches!(m.as_str(), "length" | "push" | "pop" | "concat")
                         || self.lib_method_named(m.as_str()))
@@ -8108,7 +8126,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// branch, an index or member of it, or anything else that mentions `n`, such as a call that
     /// may return its argument. Allocating builtins (`abi.encode` and its kin, `new`)
     /// give a fresh object, and operators compute values, which hold no reference.
-    fn may_alias<'x>(e: &'x Expr<'x>, n: &str) -> bool {
+    fn may_alias<'x>(&self, e: &'x Expr<'x>, n: &str) -> bool {
         let mentions = |e: &'x Expr<'x>| {
             let mut m = false;
             walk::sub_exprs(e, &mut |x| {
@@ -8126,17 +8144,17 @@ impl<'p, 'a> Vc<'p, 'a> {
         let e = e.peel_parens();
         match &e.kind {
             ExprKind::Ident(i) => i.as_str() == n,
-            ExprKind::Ternary(_, a, b) => Self::may_alias(a, n) || Self::may_alias(b, n),
-            ExprKind::Index(b, _) | ExprKind::Member(b, _) => Self::may_alias(b, n),
+            ExprKind::Ternary(_, a, b) => self.may_alias(a, n) || self.may_alias(b, n),
+            ExprKind::Index(b, _) | ExprKind::Member(b, _) => self.may_alias(b, n),
             ExprKind::Tuple(xs) => {
-                xs.iter().filter_map(|x| x.as_ref().unspan()).any(|x| Self::may_alias(x, n))
+                xs.iter().filter_map(|x| x.as_ref().unspan()).any(|x| self.may_alias(x, n))
             }
             ExprKind::Binary(..) | ExprKind::Unary(..) | ExprKind::Lit(..) => false,
             ExprKind::Call(callee, _)
                 if match &callee.peel_parens().kind {
                     ExprKind::New(_) => true,
                     ExprKind::Member(b, m) => {
-                        matches!(&b.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == "abi")
+                        matches!(&b.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == "abi" && self.prog.global("abi"))
                             && m.as_str().starts_with("encode")
                     }
                     _ => false,
@@ -8181,7 +8199,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let m = m.as_str();
                 if let ExprKind::Ident(b) = &base.peel_parens().kind {
                     let b = b.as_str();
-                    if b == "abi" && !self.bound_name(b) && self.prog.contract(b).is_none() {
+                    if b == "abi"
+                        && self.prog.global(b)
+                        && !self.bound_name(b)
+                        && self.prog.contract(b).is_none()
+                    {
                         return false;
                     }
                     // `super.f` or `A.f` of the hierarchy: any definition of that name.
@@ -8284,7 +8306,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         for &(a, by_ref) in mod_args {
             // A reference the modifier receives may be `n`'s object or part of it (see
             // `may_alias`); a value parameter copies it.
-            passed |= by_ref && Self::may_alias(a, n);
+            passed |= by_ref && self.may_alias(a, n);
             walk::sub_exprs(a, &mut expr);
         }
         for s in body.stmts.iter() {
@@ -8355,7 +8377,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             });
         }
         if b == "abi" {
-            return decls.is_empty()
+            return self.prog.global(b)
+                && decls.is_empty()
                 && self.prog.contract(b).is_none()
                 && !self
                     .prog

@@ -327,7 +327,7 @@ impl<'p, 'a> Pass<'p, 'a> {
                 // The bytes `abi.encode*` and `bytes.concat` build are new, their arguments
                 // copied into them.
                 ExprKind::Member(b, m)
-                    if matches!(&b.kind, ExprKind::Ident(i) if i.as_str() == "abi" && !self.user_names.contains("abi"))
+                    if matches!(&b.kind, ExprKind::Ident(i) if i.as_str() == "abi" && !self.user_names.contains("abi") && self.prog.global("abi"))
                         && m.as_str().starts_with("encode") =>
                 {
                     return true;
@@ -366,7 +366,9 @@ impl<'p, 'a> Pass<'p, 'a> {
                     self.prog.struct_named(&self.scope, callee.peel_parens()).is_some()
                 }
                 ExprKind::Member(b, m) => match &b.kind {
-                    ExprKind::Ident(i) if i.as_str() == "abi" => m.as_str() == "decode",
+                    ExprKind::Ident(i) if i.as_str() == "abi" && self.prog.global("abi") => {
+                        m.as_str() == "decode"
+                    }
                     // A struct constructor by its contract's name: `L.Item(..)`.
                     ExprKind::Ident(_) => {
                         self.prog.struct_named(&self.scope, callee.peel_parens()).is_some()
@@ -615,12 +617,13 @@ impl<'p, 'a> Pass<'p, 'a> {
     fn copies(&self, callee: &'a Expr<'a>) -> bool {
         match &callee.peel_parens().kind {
             ExprKind::Member(b, _) => {
-                matches!(&b.kind, ExprKind::Ident(i) if i.as_str() == "abi" && !self.user_names.contains("abi"))
+                matches!(&b.kind, ExprKind::Ident(i) if i.as_str() == "abi" && !self.user_names.contains("abi") && self.prog.global("abi"))
             }
             // A local, parameter, function or state variable of a builtin's name is not it.
             ExprKind::Ident(i) => {
                 matches!(i.as_str(), "keccak256" | "sha256" | "ripemd160" | "require" | "assert")
                     && !self.user_names.contains(i.as_str())
+                    && self.prog.global(i.as_str())
             }
             _ => false,
         }

@@ -271,14 +271,21 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Call(callee, args) => {
                 let copies = match &callee.peel_parens().kind {
                     ExprKind::Member(b, m) => {
-                        matches!(&b.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == "abi")
+                        matches!(&b.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == "abi" && self.prog.global("abi"))
                             || (m.as_str() == "concat"
                                 && matches!(b.peel_parens().kind, ExprKind::Type(_)))
                     }
-                    ExprKind::Ident(i) => matches!(
-                        i.as_str(),
-                        "keccak256" | "sha256" | "ripemd160" | "ecrecover" | "require" | "assert"
-                    ),
+                    ExprKind::Ident(i) => {
+                        matches!(
+                            i.as_str(),
+                            "keccak256"
+                                | "sha256"
+                                | "ripemd160"
+                                | "ecrecover"
+                                | "require"
+                                | "assert"
+                        ) && self.prog.global(i.as_str())
+                    }
                     _ => false,
                 };
                 if copies {

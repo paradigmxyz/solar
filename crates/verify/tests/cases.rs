@@ -2851,3 +2851,12 @@ fn arraylit_name_mode() {
 fn recursion() {
     check("tests/cases/recursion.sol")
 }
+
+/// A global's name that the code shadows (`keccak256`, `require`, `abi`, `msg`, ..) never gets the
+/// global's meaning, in both modes: the call runs the code it names, or the use is not supported.
+#[test]
+fn builtin_shadow() {
+    let file = "tests/cases/builtin_shadow.sol";
+    check(file);
+    check_name_mode(file);
+}
