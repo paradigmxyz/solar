@@ -7,6 +7,10 @@
 //! subset. They are named here, `environment`, rather than left to a proof that cannot be built.
 //! `msg.sender` and `msg.value` are inside it, and `gasleft`, `blockhash` and `selfdestruct` are
 //! named where identifiers are.
+//!
+//! A read is a member access whose base has the magic type `block` or `tx`: only those globals
+//! have them, so the type decides, whatever the base's spelling (`block`, `(block)`), and a
+//! variable named `block` has its own type.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -27,13 +31,10 @@ struct MemberAccess<'a> {
     expression: Base<'a>,
 }
 
-/// What the check reads of the expression a member is read from.
+/// What the check reads of the expression a member is read from: its type.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Base<'a> {
-    node_type: &'a str,
-    #[serde(default)]
-    referenced_declaration: Option<i64>,
     #[serde(borrow)]
     type_descriptions: Types<'a>,
 }
@@ -72,12 +73,8 @@ pub(super) fn reads<'a>(nodes: &[&'a Value]) -> Vec<(&'a Value, String)> {
     out
 }
 
-/// `block` or `tx` when the expression is that global (an identifier of its magic type that names
-/// no declaration of the source), not a variable of the same name.
+/// `block` or `tx` when the expression has that global's magic type.
 fn global(e: &Base<'_>) -> Option<&'static str> {
-    if e.node_type != "Identifier" || e.referenced_declaration.is_none_or(|r| r >= 0) {
-        return None;
-    }
     match e.type_descriptions.type_string? {
         "block" => Some("block"),
         "tx" => Some("tx"),
