@@ -10,7 +10,7 @@ use crate::{
     pins::{Env, die, git, git_line, git_with_input, head5, realpath},
 };
 use sha2::Digest as _;
-use solar_certify_schema::{Sha256, manifest::Compiler};
+use solar_certify_schema::{Sha256, manifest::Compiler, pins::Pins};
 use std::{
     io::Read as _,
     os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _},
@@ -620,22 +620,7 @@ pub fn resolve_toolchain(
     record: &Path,
     receipts: &Path,
 ) -> Result<PathBuf> {
-    let out = Command::new(lake)
-        .args(["env", "which", "lean"])
-        .current_dir(lean_dir)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| die(format!("cannot find the toolchain: running {}: {e}", lake.display())))?;
-    let named = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let lean = (out.status.success() && !named.is_empty())
-        .then(|| realpath(&named).ok())
-        .flatten()
-        .ok_or_else(|| die("cannot find the toolchain"))?;
-    let dir = lean
-        .parent()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .ok_or_else(|| die("cannot find the toolchain"))?;
+    let dir = lake_toolchain_dir(lake, lean_dir)?;
     check_toolchain(&dir, record, Some(&receipts.join("toolchain.computed.files")))?;
     let executable = |b: &str| {
         std::fs::metadata(dir.join("bin").join(b))
@@ -648,6 +633,27 @@ pub fn resolve_toolchain(
         )));
     }
     Ok(dir)
+}
+
+/// The directory above the directory of the `lean` that `lake env which lean` names in the
+/// checkout `lean_dir`, its symbolic links resolved: a lake process, which runs the checkout's
+/// lakefiles.
+pub fn lake_toolchain_dir(lake: &Path, lean_dir: &Path) -> Result<PathBuf> {
+    let out = Command::new(lake)
+        .args(["env", "which", "lean"])
+        .current_dir(lean_dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| die(format!("cannot find the toolchain: running {}: {e}", lake.display())))?;
+    let named = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let lean = (out.status.success() && !named.is_empty())
+        .then(|| realpath(&named).ok())
+        .flatten()
+        .ok_or_else(|| die("cannot find the toolchain"))?;
+    lean.parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| die("cannot find the toolchain"))
 }
 
 // --- the lake packages ---
@@ -757,6 +763,105 @@ pub fn package_state(dir: &Path, name: &str, rev: &str) -> Result<Sha256> {
         return Err(refuse(format!("not its commit: {}", dirty.join("; "))));
     }
     package_digest(dir)
+}
+
+/// The directory elan installs the toolchain `name` in, under `elan_home` (`ELAN_HOME`, else
+/// `~/.elan`): `toolchains/` and the name with each `/` as `--` and each `:` as `---`.
+pub fn elan_toolchain_dir(elan_home: &Path, name: &str) -> PathBuf {
+    elan_home.join("toolchains").join(name.replace('/', "--").replace(':', "---"))
+}
+
+/// What a run's Lean steps run on, checked before any lake process starts, since lake runs the
+/// code of every lakefile it reads: the checkout `lean_dir`'s `lean-toolchain` names the pinned
+/// toolchain, the `toolchain` directory is the one `record` (`tools/certify/toolchain.sha256`)
+/// records, every file of it ([`check_toolchain`], the computed list kept in `receipts`), with
+/// executable `bin/lean` and `bin/leanchecker`, and `lean_dir/.lake/packages` holds exactly the
+/// pinned packages, each at its revision, exactly that commit and of its pinned digest
+/// ([`package_state`]).
+pub fn check_lean_inputs(
+    lean_dir: &Path,
+    pins: &Pins,
+    toolchain: &Path,
+    record: &Path,
+    receipts: &Path,
+) -> Result<()> {
+    let named = crate::util::read_to_string(&lean_dir.join("lean-toolchain"))?;
+    if named.trim() != pins.toolchain.name {
+        return Err(die(format!(
+            "the checkout's lean-toolchain names {}, not the pinned {}",
+            named.trim(),
+            pins.toolchain.name
+        )));
+    }
+    if !toolchain.is_dir() {
+        return Err(die(format!(
+            "the pinned toolchain {} is not installed at {}",
+            pins.toolchain.name,
+            toolchain.display()
+        )));
+    }
+    check_toolchain(toolchain, record, Some(&receipts.join("toolchain.computed.files")))?;
+    let executable = |b: &str| {
+        std::fs::metadata(toolchain.join("bin").join(b))
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if !executable("lean") || !executable("leanchecker") {
+        return Err(die(format!(
+            "the toolchain at {} has no bin/lean and bin/leanchecker",
+            toolchain.display()
+        )));
+    }
+    let packages = lean_dir.join(".lake/packages");
+    for p in &pins.packages {
+        let digest = package_state(&packages.join(&p.name), &p.name, &p.rev)?;
+        if digest != p.sha256 {
+            return Err(die(format!(
+                "lake package {} at {}: its files have digest {digest}, not the pinned {}",
+                p.name,
+                packages.join(&p.name).display(),
+                p.sha256
+            )));
+        }
+    }
+    if packages.is_dir() {
+        let io = |e| Error::io(format!("reading {}", packages.display()), e);
+        for entry in std::fs::read_dir(&packages).map_err(io)? {
+            let name = entry.map_err(io)?.file_name();
+            if !pins.packages.iter().any(|p| name == p.name.as_str()) {
+                return Err(die(format!(
+                    "{} holds {}, which the pins do not name",
+                    packages.display(),
+                    name.to_string_lossy()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The toolchain of a run's Lean steps: [`check_lean_inputs`] on the toolchain elan installs
+/// for the pinned name under `elan_home`, before any lake process starts, and then the one
+/// `lake env which lean` names ([`lake_toolchain_dir`]), which must be that same directory.
+pub fn lean_toolchain(
+    lake: &Path,
+    lean_dir: &Path,
+    pins: &Pins,
+    elan_home: &Path,
+    record: &Path,
+    receipts: &Path,
+) -> Result<PathBuf> {
+    let pinned = elan_toolchain_dir(elan_home, &pins.toolchain.name);
+    check_lean_inputs(lean_dir, pins, &pinned, record, receipts)?;
+    let named = lake_toolchain_dir(lake, lean_dir)?;
+    let pinned_real = realpath(&pinned).map_err(|e| Error::io("resolving the toolchain", e))?;
+    if named != pinned_real {
+        return Err(die(format!(
+            "lake env names the toolchain at {}, not the checked {}",
+            named.display(),
+            pinned_real.display()
+        )));
+    }
+    Ok(pinned_real)
 }
 
 // --- the spec exporter ---
@@ -1378,5 +1483,142 @@ certify: error: cannot find the toolchain
             .recv_timeout(std::time::Duration::from_secs(60))
             .expect("clean_tree returns on a tree larger than a pipe holds");
         assert_eq!(got, Ok(vec!["changed: crates/c7/file-00007.rs".to_string()]));
+    }
+
+    /// The pinned toolchain and every pinned lake package are checked before any lake process
+    /// starts: each refused input leaves the fake lake's log empty, and the accepted one runs it
+    /// once, for `lake env which lean`, whose toolchain must be the checked one.
+    #[test]
+    fn lean_inputs_are_checked_before_lake() {
+        use solar_certify_schema::pins::{GitPin, PackagePin, SolcPin, ToolchainPin};
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path().canonicalize().unwrap();
+        let write = |p: &Path, body: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        let exec = |p: &Path| std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
+        // The toolchain, and its record as tools/certify/toolchain.sha256 and .files hold it.
+        let elan = t.join("elan");
+        let name = "leanprover/lean4:v4.35.0";
+        let tc = elan_toolchain_dir(&elan, name);
+        assert!(tc.ends_with("toolchains/leanprover--lean4---v4.35.0"), "{}", tc.display());
+        for (f, body) in [("bin/lean", "lean\n"), ("bin/leanchecker", "checker\n")] {
+            write(&tc.join(f), body);
+            exec(&tc.join(f)).unwrap();
+        }
+        let olean = tc.join("lib/lean/Init.olean");
+        write(&olean, "olean\n");
+        let list = toolchain_list(&tc).unwrap();
+        let record = t.join("toolchain.sha256");
+        std::fs::write(t.join("toolchain.files"), &list).unwrap();
+        write(&record, &format!("{}\n", crate::util::sha256_hex(&list)));
+        // The checkout and its one lake package, a git checkout at its pinned commit.
+        let lean = t.join("lean");
+        write(&lean.join("lean-toolchain"), &format!("{name}\n"));
+        let pkg = lean.join(".lake/packages/dep");
+        std::fs::create_dir_all(&pkg).unwrap();
+        g(&pkg, &["init", "-q"]);
+        write(&pkg.join("Dep.lean"), "def dep := 1\n");
+        write(&pkg.join("scripts/run.sh"), "#!/bin/sh\n");
+        exec(&pkg.join("scripts/run.sh")).unwrap();
+        g(&pkg, &["add", "-A"]);
+        g(&pkg, &["commit", "-q", "-m", "dep"]);
+        // What lake builds there is not the package's.
+        write(&pkg.join(".lake/build/lib/Dep.olean"), "built\n");
+        let rev = g(&pkg, &["rev-parse", "HEAD"]);
+        let digest = package_digest(&pkg).unwrap();
+        let pins = Pins {
+            solidity_lean: GitPin { repository: "r".into(), commit: "0".repeat(40) },
+            solar_verify: None,
+            solc: SolcPin { version: "0.8.35".into(), sha256: Sha256([0x35; 32]) },
+            toolchain: ToolchainPin {
+                name: name.into(),
+                digest: crate::util::sha256_hex(&list).parse().unwrap(),
+            },
+            packages: vec![PackagePin { name: "dep".into(), rev: rev.clone(), sha256: digest }],
+        };
+        // A lake that records every call, and names a toolchain's lean.
+        let log = t.join("lake.log");
+        let lake = t.join("lake");
+        let fake_lake = |lean: &Path| {
+            write(
+                &lake,
+                &format!("#!/bin/sh\necho \"$*\" >> {}\necho {}\n", log.display(), lean.display()),
+            );
+            exec(&lake).unwrap();
+        };
+        fake_lake(&tc.join("bin/lean"));
+        let receipts = t.join("receipts");
+        let mut lines = Vec::new();
+        let mut case = |what: &str, pins: &Pins| {
+            let _ = std::fs::remove_file(&log);
+            let got = lean_toolchain(&lake, &lean, pins, &elan, &record, &receipts);
+            let calls = std::fs::read_to_string(&log).unwrap_or_default();
+            let calls: Vec<&str> = calls.lines().collect();
+            let got = match got {
+                Ok(dir) => format!("ok {}", dir.display()),
+                Err(e) => e.to_string().lines().next().unwrap_or_default().to_string(),
+            };
+            let shown = got
+                .replace(&t.display().to_string(), "<tmp>")
+                .replace(&rev, "<rev>")
+                .replace(&digest.to_string(), "<digest>");
+            // Another commit's id depends on when the test made it.
+            let shown: Vec<String> = shown
+                .split(' ')
+                .map(|w| {
+                    let c = w.trim_end_matches(',');
+                    let commit = c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit());
+                    if commit { w.replace(c, "<commit>") } else { w.to_string() }
+                })
+                .collect();
+            let shown = shown.join(" ");
+            lines.push(format!("{what}: {shown} | lake: {calls:?}"));
+        };
+        case("as pinned", &pins);
+        std::fs::write(&olean, "edited\n").unwrap();
+        case("a toolchain file edited", &pins);
+        std::fs::write(&olean, "olean\n").unwrap();
+        write(&lean.join("lean-toolchain"), "leanprover/lean4:v4.36.0\n");
+        case("another lean-toolchain", &pins);
+        write(&lean.join("lean-toolchain"), &format!("{name}\n"));
+        write(&pkg.join("Dep.lean"), "def dep := 2\n");
+        g(&pkg, &["commit", "-q", "-am", "other"]);
+        case("a package at another rev", &pins);
+        g(&pkg, &["reset", "-q", "--hard", &rev]);
+        write(&pkg.join("Dep.lean"), "def dep := 3\n");
+        case("a tracked file edited", &pins);
+        g(&pkg, &["checkout", "-q", "--", "."]);
+        write(&pkg.join("Extra.lean"), "def extra := 0\n");
+        case("an untracked file", &pins);
+        std::fs::remove_file(pkg.join("Extra.lean")).unwrap();
+        let mut other = pins.clone();
+        other.packages[0].sha256 = Sha256([0x0d; 32]);
+        case("another pinned digest", &other);
+        std::fs::create_dir_all(lean.join(".lake/packages/stray")).unwrap();
+        case("an unpinned package", &pins);
+        std::fs::remove_dir(lean.join(".lake/packages/stray")).unwrap();
+        let elsewhere = t.join("other-toolchain/bin/lean");
+        write(&elsewhere, "lean\n");
+        fake_lake(&elsewhere);
+        case("lake names another toolchain", &pins);
+        fake_lake(&tc.join("bin/lean"));
+        case("as pinned again", &pins);
+        snapbox::assert_data_eq!(
+            lines.join("\n"),
+            snapbox::str![[r#"
+as pinned: ok <tmp>/elan/toolchains/leanprover--lean4---v4.35.0 | lake: ["env which lean"]
+a toolchain file edited: certify: error: the toolchain at <tmp>/elan/toolchains/leanprover--lean4---v4.35.0 is not the one <tmp>/toolchain.sha256 records (digest 8c4b07e04a03e641b918e3918b17f242b907ea7b603ba58579ba5f1176211eb9, 0 added, 0 missing, 1 changed): | lake: []
+another lean-toolchain: certify: error: the checkout's lean-toolchain names leanprover/lean4:v4.36.0, not the pinned leanprover/lean4:v4.35.0 | lake: []
+a package at another rev: certify: error: lake package dep at <tmp>/lean/.lake/packages/dep: checked out at <commit>, not the pinned <rev> | lake: []
+a tracked file edited: certify: error: lake package dep at <tmp>/lean/.lake/packages/dep: not its commit: changed: Dep.lean | lake: []
+an untracked file: certify: error: lake package dep at <tmp>/lean/.lake/packages/dep: not its commit: untracked or ignored: Extra.lean | lake: []
+another pinned digest: certify: error: lake package dep at <tmp>/lean/.lake/packages/dep: its files have digest <digest>, not the pinned 0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d | lake: []
+an unpinned package: certify: error: <tmp>/lean/.lake/packages holds stray, which the pins do not name | lake: []
+lake names another toolchain: certify: error: lake env names the toolchain at <tmp>/other-toolchain, not the checked <tmp>/elan/toolchains/leanprover--lean4---v4.35.0 | lake: ["env which lean"]
+as pinned again: ok <tmp>/elan/toolchains/leanprover--lean4---v4.35.0 | lake: ["env which lean"]
+"#]]
+        );
     }
 }

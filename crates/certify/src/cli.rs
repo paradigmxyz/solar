@@ -64,6 +64,7 @@ pub const ENV_VARS: &[&str] = &[
     "SOLC",
     "CERTIFY_SPEC_VERIFY_BINARY",
     "CERTIFY_SPEC_VERIFY_TREE",
+    "ELAN_HOME",
     "CERTIFY_CGROUP_ROOT",
     "CERTIFY_PROC_ROOT",
     "CERTIFY_TEST_CGROUP_ROOT",
@@ -1120,9 +1121,22 @@ pub fn run_prepare(
     let receipts = env
         .get("CERTIFY_RECEIPTS_DIR")
         .map_or_else(|| lean_dir.join(".lake/certify-toolchain"), PathBuf::from);
-    let toolchain = provenance::resolve_toolchain(
+    // NOTE: the first lake process of the run (lake env, which runs the checkout's lakefiles)
+    // starts only once the pinned toolchain and every pinned lake package are checked.
+    let elan_home = env
+        .get("ELAN_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| Path::new(&h).join(".elan"))
+        })
+        .ok_or_else(|| {
+            Error::refused("neither ELAN_HOME nor HOME is set: no toolchain to check")
+        })?;
+    let toolchain = provenance::lean_toolchain(
         &args.lake,
         &lean_dir,
+        &pins_doc,
+        &elan_home,
         &root.join(pins::TOOLCHAIN_SHA256_PATH),
         &receipts,
     )?;
