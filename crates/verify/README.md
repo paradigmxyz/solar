@@ -56,6 +56,8 @@ Flags:
   imported file is an error, since the verification assumed it.
 - `--spec-check`: test the trusted base against its code in the file instead of verifying (see
   Testing assumptions); `--spec-check-runs N` samples per function (default 256), `--seed N`.
+- `--spec-check-all`: also test every function the verifier proves, constructors included,
+  against its specs and its `assert`s (see Soundness mutation testing).
 
 Imports resolve as with `solar` and solc, so a project needs no flattening: pass remappings as
 `PREFIX=PATH` (or `CONTEXT:PREFIX=PATH`), and `--base-path PATH` and `--include-path PATH` (`-I`).
@@ -679,3 +681,55 @@ Flags:
 - `--solc PATH`, `--no-tce`: with solc (from `--solc`, `$SOLC` or `PATH`), a survivor whose
   optimized bytecode equals the original's is equivalent and leaves the score; one in a function
   no bytecode contains, or in an internal function or modifier, stays a survivor with a note.
+
+## Soundness mutation testing
+
+`solar-verify mutate --soundness FILE.sol` tests the verifier rather than the specs: it looks for a
+proof of something false. It mutates the file, code and specs alike, verifies each mutant, and
+runs every function the verifier proves in the mutant with `--spec-check-all`: in an in-process
+EVM, on sampled arguments and state, with its specs evaluated at the observed values. A function
+the verifier proves that a sample shows violating its specs (an ensures, a contract invariant
+after an entry point or the constructor, a `succeeds-if`, or an `assert` that fails where the
+requires hold) is a **false proof**, and the run exits with status 1.
+
+Operators on the code are the spec score's (ROR, AOR, LCR, BOOL, CRP, SDL, GDL), plus MDL, which
+deletes a modifier from a function's header, and SHB, which declares a builtin the file calls
+(`keccak256`, `sha256`, `ripemd160`, `addmod`, `mulmod`, `ecrecover`, `blockhash`, `gasleft`,
+`require`, `assert`) at file level or in the calling contract, computing something else. Operators
+on the specs (`requires`, `ensures`, `succeeds-if`, contract, loop and struct `invariant`,
+`assert`, `decreases`, `lock-stable`) flip a comparison (SROR), swap `+` and `-` (SAOR) or `&&`
+and `||` and turn `==>` into `&&` (SLCR), move a constant by one (SCRP), and negate (SNEG) or drop
+(SDEL) a condition.
+
+```text
+$ solar-verify mutate --soundness --per-fn 6 examples/Counter.sol
+unwitnessed  original (4 proved, 4 tested)
+refused      Counter.increment SDL line 17: `count += 1;` -> `` [lost 1]
+...
+soundness results:: 0 false proofs, 0 conditional, 27 refused, 9 unwitnessed, 0 stillborn, 0 crashed; 36 mutants
+```
+
+The unmodified file runs first, as a control. Each mutant is:
+
+- `false-proof`: a proved function has a counterexample, and every function of the file it can
+  call is proved too (a trusted one passes its spec check);
+- `conditional`: a proved function has a counterexample, but it can call a function that is not
+  proved, whose contract its proof assumed;
+- `refused`: a function has a counterexample the original does not have, and none is proved;
+- `unwitnessed`: no sample shows a new violation (an equivalent mutant, a weak spec, or one the
+  samples miss); `lost` counts the functions proved on the original that no longer verify;
+- `stillborn` or `crashed`: the mutant does not compile, or the verifier rejects or panics on it.
+
+Flags: `--ops`, `--per-fn N` (default 6, per function, contract or file-level group), `--sample N`
+(then N mutants drawn from those), `--seed N`, `--runs N` (samples per tested function, default
+128), `--quick` (skip the oracle for a mutant that proves nothing), `--receipts DIR` (each false
+proof's mutant source and JSON row, and a summary), `--json`, `--only`, `--jobs`, `--timeout`,
+`--strict` and the import options. `SOLAR_VERIFY_MUTATE_VERIFIER` names another binary to verify
+the mutants with (the tests use a verifier that claims everything, which must be caught).
+
+The oracle is testing, not proof: it misses violations no sample reaches. It cannot pass
+arguments that are not of a value type or observe ghost state, structs, arrays and nested
+mappings, so specs over them stay undetermined. It evaluates specs with the verifier's own
+encoding, so it finds proofs the code breaks, not specs the verifier misreads. CI runs a sampled
+job on every change to the verifier (`.github/scripts/run_verify_mutation.sh`, seeded by the run
+ID) and a larger one on schedule.
