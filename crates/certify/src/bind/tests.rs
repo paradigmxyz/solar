@@ -147,6 +147,7 @@ impl Scratch {
             work: self.root().join("work"),
             runs: 1,
             jobs: 1,
+            control: None,
         }
     }
 
@@ -1062,4 +1063,22 @@ fn discovery_writes_the_inventory_beside_its_sources() {
     };
     let e = discover::discover(&opts, &compiler(|_, _| {})).unwrap_err();
     assert!(e.to_string().contains("must be written in the base"), "{e}");
+}
+
+#[test]
+fn runs_one_control_as_the_gate() {
+    for control in Control::ALL {
+        let s = Scratch::new();
+        let opts = Options { control: Some(control), ..s.options(s.inventory()) };
+        let bound =
+            bind(&opts, &compiler(|_, _| {}), Some(&FakeLean::new()), &|| Ok(Vec::new())).unwrap();
+        assert_eq!(bound.report.exit, 1, "{}", control.name());
+        assert_eq!(bound.report.controls.len(), 1, "{}", control.name());
+        let result = &bound.report.controls[0];
+        assert!(result.refused, "{}: {:#?}", control.name(), result.why);
+        assert!(bound.why.iter().any(|w| w.contains(control.marker())), "{}", control.name());
+        assert!(!bound.why.iter().any(|w| w.contains("not refused")), "{}", control.name());
+    }
+    assert_eq!(Control::from_name("stale-import"), Some(Control::StaleImport));
+    assert_eq!(Control::from_name("none"), None);
 }

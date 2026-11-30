@@ -56,7 +56,7 @@ prints `certify: error: MESSAGE` and exits non-zero:
 
 ```bash
 cargo run -p solar-certify -- bind INVENTORY.json --report REPORT.json [--wp-dir DIR] \
-    [--solar PATH] [--work DIR] [--lake LAKE] [--no-sandbox] [--runs N] [--jobs N]
+    [--solar PATH] [--work DIR] [--lake LAKE] [--no-sandbox] [--runs N] [--jobs N] [--control NAME]
 cargo run -p solar-certify -- bind discover --jobs JOBS.json --solar BIN --base DIR --work DIR \
     --out DIR/INVENTORY.json --base-commit COMMIT [--base-repository OWNER/NAME] [--parallel N]
 ```
@@ -98,7 +98,9 @@ directory and the admission), and each job, pair and control holds its own.
 5. The refusing controls (`bind::Control`), each in its own directory under `WORK/controls`,
    must each be refused for their own reason: `omitted-pair`, `extra-file`,
    `substituted-import`, `stale-import`, `failed-compile-leftover`, `stage0-mislabelled`,
-   `wrong-compiler`, `non-fresh-output` and `stale-binding-module`.
+   `wrong-compiler`, `non-fresh-output` and `stale-binding-module`. `--control NAME` runs one
+   control as the gate's run instead, so its refusal fails the report and the command exits 1
+   with the control's own reasons.
 
 Compiles, and then Lean checks, run `--jobs` at a time (default 1); the report keeps the
 inventory's order.
