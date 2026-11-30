@@ -104,10 +104,11 @@ structure Certified (S : Sem) (p : S.Prog) (code : ByteArray) (Valid : Call → 
   resources : Resources S p code Valid G
 ```
 
-In words: at any gas, every result of the bytes on a valid call is the source's result or a
-failure that changes nothing (`Equiv`). The source ends on every valid call with an allowed
-status (`Terminates`). Every source result meets the postcondition (`Meets`). From the gas bound
-on, the bytes give exactly the source's result (`Resources`). Running out of gas and an empty
+In words: at every gas below `2^256`, every result of the bytes on a valid call is the source's
+result or a failure that changes nothing (`Equiv`). The source ends on every valid call with an allowed
+status (`Terminates`). Every source result meets the postcondition (`Meets`). The gas bound `G call` is
+below `2^64`, and at every gas from the bound up to `2^256` the bytes give exactly the source's result
+(`Resources`). Running out of gas and an empty
 revert look the same to the observer, which is why `Resources` asks for the source's exact result
 rather than for "no out of gas".
 
@@ -260,8 +261,10 @@ These hold for every result above, and each record lists its own:
 
 - **One frame.** The caller is `0x2000` and the contract `0x1000`, with a fixed block and
   transaction. No statement quantifies over callers, other accounts or the environment.
-- **Runtime code only.** The init code is not covered: a statement holds from any storage that
-  holds the slots the constructor writes.
+- **Runtime code only.** Every result above is about the runtime bytecode. The init code is not
+  covered: a statement holds from any storage that holds the slots the constructor writes. The
+  creation bytecode is stated only by a separate lifecycle route, for given constructor words,
+  and no result on this page comes from it.
 - **Coarse gas.** Below the gas bound, equivalence admits a failure that changes nothing. The bound
   comes from the assembly checker and is far above what a call costs.
 - **One call.** Nothing composes calls into a transaction sequence, and no statement covers
@@ -273,9 +276,9 @@ These hold for every result above, and each record lists its own:
   transfer, `fallback` and `receive`, immutables, account and environment reads, and recursion
   beyond the one supported pattern. Constructor parameters are inside the subset only when every
   one is a static `uintN` or `address` word and the contract has no specification: the
-  statement is then `Compiled`, for every argument list (see
-  [Constructor parameters](../tools/certify/README.md#constructor-parameters)). Any other
-  constructor parameter is refused.
+  runtime statement is then `Compiled`, against the source deployed with each argument list (see
+  [Constructor parameters](../tools/certify/README.md#constructor-parameters)), and still says
+  nothing about the creation bytecode. Any other constructor parameter is refused.
   Solidity before 0.8 is out of scope and will stay so: there are no 0.4, 0.6 or 0.7 semantics.
   A source whose pragma excludes 0.8, or that selects `abicoder v1`, is to be refused; the check
   that refuses it is open work (C7 below).
