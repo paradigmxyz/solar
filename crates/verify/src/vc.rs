@@ -5676,14 +5676,40 @@ impl<'p, 'a> Vc<'p, 'a> {
             // Any other base holds a function (a variable, a field, an element): reading it reads
             // what holds it (and its hooks), and the selector is that of whatever function it
             // holds, which no name gives.
-            let var =
-                |s: &Self, i: &Ident| s.env.contains_key(&s.key(i)) || s.bound_name(i.as_str());
+            // Whether `i` names a variable here: a local, parameter or state variable, a storage
+            // pointer (whose aliases are kept apart from the environment), a binder, or (keyed by
+            // the compiler's names) any variable the compiler resolves it to. Over-approximated,
+            // since a variable taken for a function's name would read nothing.
+            let var = |s: &Self, i: &Ident| {
+                let k = s.key(i);
+                let n = i.as_str();
+                let shown = |m: &String| crate::hir::Names::display(m) == n;
+                s.env.contains_key(&k)
+                    || s.aliases.contains_key(&k)
+                    || s.alias_env.contains_key(&k)
+                    || s.slocals.contains(&k)
+                    || s.aliases.keys().any(shown)
+                    || s.alias_env.keys().any(shown)
+                    || s.slocals.iter().any(shown)
+                    || s.bound_name(n)
+                    || s.prog.names.as_ref().is_some_and(|ns| ns.decl_of(i.span).is_some())
+            };
             let key = match &base.kind {
                 ExprKind::Member(b2, f) => match &b2.kind {
+                    // `this.f` and `super.f` name functions of the contract, unless the compiler
+                    // resolves the name to a variable.
                     ExprKind::Ident(c)
-                        if !var(self, c)
-                            && (self.contract_named(c.as_str()).is_some()
-                                || matches!(c.as_str(), "this" | "super")) =>
+                        if matches!(c.as_str(), "this" | "super")
+                            && self
+                                .prog
+                                .names
+                                .as_ref()
+                                .is_none_or(|ns| ns.decl_of(c.span).is_none()) =>
+                    {
+                        Some(format!("sel.{}.{}", c.as_str(), f.as_str()))
+                    }
+                    ExprKind::Ident(c)
+                        if !var(self, c) && self.contract_named(c.as_str()).is_some() =>
                     {
                         Some(format!("sel.{}.{}", c.as_str(), f.as_str()))
                     }

@@ -2661,3 +2661,12 @@ fn read_requires_selector_field() {
     check(file);
     check_name_mode(file);
 }
+
+/// The selector of a function a field holds reads its holder through a storage pointer too, even
+/// one named like a contract, while `this.f.selector` keeps its constant, in both modes.
+#[test]
+fn read_requires_selector_alias() {
+    let file = "tests/cases/read_requires_selector_alias.sol";
+    check(file);
+    check_name_mode(file);
+}
