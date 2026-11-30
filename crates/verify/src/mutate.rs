@@ -702,7 +702,8 @@ fn json_rows(stdout: &[u8]) -> Vec<(String, String)> {
 pub(crate) fn try_verify_rows(stdout: &[u8]) -> Result<Vec<VerifyRow>, serde_json::Error> {
     let out = String::from_utf8_lossy(stdout);
     let Some(json) = out.lines().find_map(|l| l.strip_prefix("JSON ")) else { return Ok(vec![]) };
-    serde_json::from_str(json)
+    let rows: Vec<crate::speccheck::MapOnly<VerifyRow>> = serde_json::from_str(json)?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
 /// As `try_verify_rows`, ending the run (status 3) on rows that do not decode: what the
@@ -1031,4 +1032,24 @@ fn report(
         count("stillborn")
     );
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_rows_decode_only_objects() {
+        let ok = br#"JSON [{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[]}]"#;
+        let rows = try_verify_rows(ok).unwrap();
+        assert_eq!((rows[0].func.as_str(), rows[0].status.as_str()), ("C.f", "verified"));
+        // refused: an unknown field, and the row as a positional array
+        for bad in [
+            br#"JSON [{"file":"a.sol","fn":"C.f","decl":"d","status":"verified","ms":3,"checks":2,"msgs":[],"x":1}]"#.as_slice(),
+            br#"JSON [["a.sol","C.f","d","verified",3,2,[]]]"#.as_slice(),
+        ] {
+            assert!(try_verify_rows(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
+        assert!(try_verify_rows(b"no rows").unwrap().is_empty());
+    }
 }
