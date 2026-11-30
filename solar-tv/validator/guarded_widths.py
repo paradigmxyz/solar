@@ -56,6 +56,7 @@ class Guards:
         self.successors = [phi_edges.targets(block["terminator"]) for block in blocks]
         self.definitions = {}
         self.unsigned = defaultdict(list)
+        self.shift_guards = defaultdict(list)
         self.subtract = defaultdict(list)
         self.cuts = {}
         for index, block in enumerate(blocks):
@@ -90,6 +91,19 @@ class Guards:
                 )
             if all(arg["kind"] != "undefined" for arg in args):
                 self.subtract[dead_ssa.stable(args)].append(rejected)
+            shift_owner, shift = self.definition(lower)
+            if (
+                upper["kind"] in DEFINED_WORDS
+                and shift_owner == index
+                and shift.get("kind") == "opcode"
+                and shift.get("name") == "shr"
+                and len(shift["args"]) == 2
+                and (bits := word_constant(shift["args"][0])) is not None
+                and 0 < bits < 256
+                and shift["args"][1]["type"] == WORD
+                and shift["args"][1]["kind"] != "undefined"
+            ):
+                self.shift_guards[dead_ssa.stable(upper)].append((rejected, bits))
 
     def definition(self, operand):
         if operand["kind"] == "local":
@@ -184,6 +198,20 @@ class Guards:
                 ),
                 (*left_bound.sites, site),
             )
+        return None
+
+    def redundant_upper_test(self, inst, use):
+        if inst["type"] != FLAG or not (args := compare(inst["operation"])):
+            return None
+        limit, word = args
+        if (limit := word_constant(limit)) is None:
+            return None
+        definition, _ = self.definition(word)
+        for edge, shift in self.shift_guards[dead_ssa.stable(word)]:
+            if limit + 1 >= 2 ** (256 - shift):
+                site = self.required(definition, use, edge)
+                if site is not None:
+                    return limit, shift, site
         return None
 
     def aliases(self, inst, block):
@@ -354,6 +382,21 @@ def normalize(body, name):
     for index, block in enumerate(blocks):
         instructions = []
         for inst in block["instructions"]:
+            if redundant := guards.redundant_upper_test(inst, index):
+                limit, shift, site = redundant
+                tag = f"{name}Upper{len(proofs)}"
+                proofs.append(f"""
+theorem {tag} (word room : Word)
+    (accepted : MIR.compare .lt (MIR.shift .shr room {shift}#256) word = 0) :
+    MIR.compare .lt {limit}#256 word = 0 :=
+  MIR.GuardedWidths.upper_of_shift_guard word room {limit}#256 {shift}
+    (by decide +kernel) (by decide +kernel) accepted
+#print axioms {tag}
+""")
+                aliases[inst["result"]] = literal(0, FLAG)
+                sites.add(site)
+                stats["shift_guard_upper_tests"] += 1
+                continue
             if narrowed := guards.narrow_comparison(inst, index):
                 word, flag, bound, reverse = narrowed
                 instructions.extend(

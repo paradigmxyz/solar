@@ -15,6 +15,18 @@ theorem upper_of_not_lt (word limit : Word) (accepted : MIR.compare .lt limit wo
     word.toNat ≤ limit.toNat := by
   simpa [MIR.compare, BitVec.ult_iff_toNat_lt] using accepted
 
+theorem upper_of_shift_guard (word room limit : Word) (shift : Nat)
+    (fits : shift < 256) (cap : 2^(256 - shift) ≤ limit.toNat + 1)
+    (accepted : MIR.compare .lt (MIR.shift .shr room (BitVec.ofNat 256 shift)) word = 0) :
+    MIR.compare .lt limit word = 0 := by
+  have natShift : (BitVec.ofNat 256 shift).toNat = shift := by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+  have upper := upper_of_not_lt _ _ accepted
+  simp only [MIR.shift, Word.shift, natShift, Nat.not_le.mpr fits, ite_false] at upper
+  have small := BitVec.toNat_ushiftRight_lt room shift (Nat.le_of_lt fits)
+  have : word.toNat ≤ limit.toNat := by omega
+  simpa [MIR.compare, BitVec.ult_iff_toNat_lt] using this
+
 theorem masked_upper (word mask : Word) :
     (MIR.eval .and word mask).toNat ≤ mask.toNat := by
   change (word &&& mask).toNat ≤ mask.toNat
