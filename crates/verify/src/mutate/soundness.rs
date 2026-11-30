@@ -43,7 +43,8 @@
 //! the original or of a mutant); 3 a run without an oracle result; 4 no evidence; 2 the verifier
 //! rejects the original as a whole; 0 otherwise. Only 0 passes. No evidence is: the original
 //! proves nothing; some proof of the original that no sample exercised (in every overload of its
-//! name, with its requires holding and the call returning, or a violation); or fewer than
+//! name, with its requires holding and the call returning with every postcondition decided, or
+//! a violation); or fewer than
 //! `--min-mutants` mutants (default 1) with a verdict, which an empty plan always is.
 //!
 //! The oracle is testing, not proof: it misses violations no sample reaches, and specs over
@@ -461,11 +462,15 @@ fn check(
     if target != file {
         let _ = std::fs::remove_file(&target);
     }
-    let parsed: Option<Vec<CheckRow>> = res.as_ref().ok().and_then(|res| {
+    // Rows count only from a run that ended as a spec check does: 0 (held), 1 (a violation) or
+    // 4 (a target it could not exercise). A crash or an error after printing rows leaves them
+    // unreliable.
+    let finished = res.as_ref().is_ok_and(|r| matches!(r.status.code(), Some(0 | 1 | 4)));
+    let parsed: Option<Vec<CheckRow>> = res.as_ref().ok().filter(|_| finished).and_then(|res| {
         String::from_utf8_lossy(&res.stdout)
             .lines()
             .find_map(|l| l.strip_prefix("JSON "))
-            .and_then(|j| serde_json::from_str(j).ok())
+            .and_then(|j| crate::speccheck::parse_rows(j).ok())
     });
     // No answer from the oracle is no evidence either way: the run must not pass on it.
     let Some(rows) = parsed else {
