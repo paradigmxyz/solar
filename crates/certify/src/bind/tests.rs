@@ -868,8 +868,8 @@ fn refuses_a_reused_run_directory() {
 fn reports_admission_failures() {
     let s = Scratch::new();
     let opts = s.options(s.inventory());
-    let mut compile = compiler(|_, _| {});
-    let bound = bind(&opts, &mut compile, None, &|| Err(Error::refused("no cgroup"))).unwrap();
+    let compile = compiler(|_, _| {});
+    let bound = bind(&opts, &compile, None, &|| Err(Error::refused("no cgroup"))).unwrap();
     assert!(!bound.report.ok, "{:?}", bound.why);
     assert!(
         bound.report.why.iter().any(|w| w.starts_with("admission: ")),
