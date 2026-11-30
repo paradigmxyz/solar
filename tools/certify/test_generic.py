@@ -4200,7 +4200,7 @@ class LeanLibDeclaredOnce(unittest.TestCase):
         lf = self.root / "lakefile.lean"
         generic.run = lambda cmd, *a, **kw: (
             0,
-            "MODULE-AXIOMS " if "--axioms" in cmd else "",
+            '{"ok": true}' if "axioms" in cmd else "",
             "",
         )
         # The run's or the probe's own stanza, already in the base, is kept as it is.

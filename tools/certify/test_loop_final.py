@@ -1342,8 +1342,8 @@ class ExpectedStatement(unittest.TestCase):
 
 
 class StrayModules(unittest.TestCase):
-    """After check_final, every generated module under Certified/NAME is in the final's closure (its
-    MODULE lines) or one of the loop route's lean --run scripts; certify.py's milestone modules the
+    """After check-final, every generated module under Certified/NAME is in the final's closure (its
+    modules) or one of the loop route's lean --run scripts; certify.py's milestone modules the
     loop final never imports are removed before the build."""
 
     def test_strays(self):
@@ -1364,12 +1364,16 @@ class StrayModules(unittest.TestCase):
             ):
                 (d / f"{f}.lean").parent.mkdir(parents=True, exist_ok=True)
                 (d / f"{f}.lean").write_text("")
-            out = (
-                "".join(
-                    f"MODULE n_0000abcd.{m} /x/{m}.olean replay\n"
-                    for m in ("Final", "Statement", "Proofs.Stages", "Loops.f.Obl")
-                )
-                + "MODULE Init /sys/Init.olean trusted\n"
+            out = json.dumps(
+                {
+                    "ok": True,
+                    "command": "check-final",
+                    "modules": [
+                        {"module": f"n_0000abcd.{m}", "path": f"/x/{m}.olean", "kind": "replay"}
+                        for m in ("Final", "Statement", "Proofs.Stages", "Loops.f.Obl")
+                    ]
+                    + [{"module": "Init", "path": "/sys/Init.olean", "kind": "trusted"}],
+                }
             )
             # Proofs.Assembly is unchecked; a Gen.lean outside Loops/FNAME/ is no loop script.
             self.assertEqual(

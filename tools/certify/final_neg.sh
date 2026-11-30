@@ -3,9 +3,10 @@
 # CERTIFIED/NAME/{Statement,Final}.lean, written by tools/certify/final.py from a mutated
 # shape.json or bytecode, must fail to reach the strongest status: final.py refuses it, the kernel
 # refuses the statement or the proof (a mismatch: the binding's decide, or the proof's type against
-# the fixed statement), the checker (tools/certify/check_final.lean) refuses it, or the axiom audit
-# does. A variant that checks fails this script, except one labelled *-below-strongest (a declared
-# vacuity), which must be recorded below the strongest status.
+# the fixed statement), the checker (solidity-lean's certify check-final, which scripts/certify
+# builds into LEAN_DIR/.lake/certify-tool) refuses it, or the axiom audit does. A variant that
+# checks fails this script, except one labelled *-below-strongest (a declared vacuity), which must
+# be recorded below the strongest status.
 #
 #   tools/certify/final_neg.sh LEAN_DIR EXAMPLES NAME CONTRACT HEX
 #
@@ -37,6 +38,8 @@ mem="${CERTIFY_LEAN_MEMORY:-3000}"
 shape="$lean_dir/$examples/$name/shape.json"
 [[ -f "$shape" ]] || die "$shape is missing"
 work="$lean_dir/.lake/certify-final-neg-$name"
+certify="$lean_dir/.lake/certify-tool/certify"
+[[ -x "$certify" ]] || die "$certify is missing (scripts/certify builds it)"
 rm -rf "$work"
 mkdir -p "$work"
 fails=0
@@ -95,14 +98,14 @@ EOF
     fi
     local vproof
     vproof="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["proof_module"])' "$d/shape.json")"
-    if ! lean_in "$olean" lean --run "$here/check_final.lean" "$name" "$vproof" "$hex" > "$d/check.out" 2>&1; then
-        echo "$label: refused by the checker ($(grep -m1 -E 'check_final|error|exception' "$d/check.out" | clip))"
+    if ! lean_in "$olean" "$certify" check-final "$name" "$vproof" "$hex" > "$d/check.out" 2> "$d/check.err"; then
+        echo "$label: refused by the checker ($(python3 -c 'import json, sys; print(json.loads(open(sys.argv[1]).read().splitlines()[-1])["error"])' "$d/check.out" 2>/dev/null | clip || clip < "$d/check.err"))"
         return
     fi
     # The variant's own modules (those compiled into its overlay) through the kernel; the rest of
     # the closure is the package's, replayed by the main run.
     local vlist vmods=()
-    vlist="$(awk -v w="$olean/" '$1 == "MODULE" && index($3, w) == 1 { print $2 }' "$d/check.out")" ||
+    vlist="$(python3 -c 'import json, sys; [print(m["module"]) for m in json.load(open(sys.argv[1]))["modules"] if m["path"].startswith(sys.argv[2])]' "$d/check.out" "$olean/")" ||
         die "cannot list the modules of the variant $label"
     [[ -z "$vlist" ]] || mapfile -t vmods <<<"$vlist"
     if [[ ${#vmods[@]} -gt 0 ]] && ! lean_in "$olean" leanchecker "${vmods[@]}" > "$d/replay.out" 2>&1; then

@@ -12,7 +12,7 @@ writes two Lean modules:
   change how the statement elaborates.
 * NAME.Final (FINAL_LEAN): imports NAME.Statement and the proof module and states
   `theorem final : Certified.NAME.Final.Statement` with the proof module's term. The driver's checker
-  (tools/certify/check_final.lean) then reads the compiled environment and requires `final`'s type
+  (solidity-lean's certify check-final) then reads the compiled environment and requires `final`'s type
   to be exactly the constant Certified.NAME.Final.Statement of module NAME.Statement, NAME.Statement
   not to import the proof module, and `final`'s axioms to be among propext, Classical.choice and
   Quot.sound.

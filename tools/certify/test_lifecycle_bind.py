@@ -632,7 +632,7 @@ class BuildLogs(unittest.TestCase):
 
         def fake(cmd, cwd=None, env=None):
             calls.append(list(cmd))
-            return 0, ("MODULE-AXIOMS " if "--axioms" in cmd else ""), ""
+            return 0, ('{"ok": true}' if "axioms" in cmd else ""), ""
 
         lean = self.d / "lean"
         (lean / "Certified").mkdir(parents=True)
@@ -651,8 +651,6 @@ class BuildLogs(unittest.TestCase):
                 "Composed",
             ):
                 generic.lifecycle_build(lean, NAME, "-- src", mod, "-- t", None)
-        import module_axioms
-
         # Each build, then the module-wide axiom guard on the module built.
         self.assertEqual(
             calls,
@@ -671,11 +669,9 @@ class BuildLogs(unittest.TestCase):
                         "lake",
                         "-R",
                         "-KleanMemory=12000",
-                        "env",
-                        "lean",
-                        "--run",
-                        str(module_axioms.CHECK),
-                        "--axioms",
+                        "exe",
+                        "certify",
+                        "axioms",
                         NAME,
                         f"{NAME}.{m}",
                     ],

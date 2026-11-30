@@ -71,7 +71,7 @@ import asm_cert
 import export_ns
 import keccak
 import lakefile_inputs
-import module_axioms
+import loop_cuts as certify_cli
 
 SOLC_VERSION = "0.8.35"
 ENVIRONMENT = "one frame, caller 0x2000, contract at 0x1000, the block and transaction of Target.message (fixed, not quantified)"
@@ -2547,7 +2547,7 @@ def run_probe(lean_dir, work, name, contract, fns, source_text, cache):
     )
     if rc == 0:
         # The generated Source and Stage0 the probe runs on: every declaration, used or not.
-        why = module_axioms.guard(
+        why = certify_cli.certify_axioms(
             run,
             LAKE,
             pl,
@@ -2873,7 +2873,7 @@ def run_lifecycle_probe(
         env=env,
     )
     if rc == 0:
-        why = module_axioms.guard(run, LAKE, pl, env, name, [f"{name}.Source"])
+        why = certify_cli.certify_axioms(run, LAKE, pl, env, name, [f"{name}.Source"])
         if why is not None:
             rc, err = 1, err + "\nerror: " + why
     if rc != 0:
@@ -4389,7 +4389,7 @@ def lifecycle_build(lean_dir, name, source_text, mod, text, cache):
         keep_log(f"{name}.{mod}", out + err)
         return False, out + err
     # Every declaration of the module and the run's modules it reaches, used or not.
-    why = module_axioms.guard(run, LAKE, lean_dir, env, name, [f"{name}.{mod}"])
+    why = certify_cli.certify_axioms(run, LAKE, lean_dir, env, name, [f"{name}.{mod}"])
     if why is not None:
         keep_log(f"{name}.{mod}.axioms", why)
         return False, out + err + "\n" + why
@@ -5496,7 +5496,7 @@ def loop_final(record, reasons, src, ast, a, work, name):
     ]
 
 
-# The axioms a certified final may depend on (check_final.lean's gate).
+# The axioms a certified final may depend on (certify check-final's gate).
 FINAL_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
