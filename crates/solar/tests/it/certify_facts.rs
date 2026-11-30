@@ -33,6 +33,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("crates/verify/tests/cases/ctor_fixed.sol", "ctor_fixed"),
     ("crates/verify/tests/cases/fnptr.sol", "fnptr"),
     ("crates/solar/tests/it/certify_facts/env.sol", "env"),
+    ("crates/solar/tests/it/certify_facts/decreases.sol", "decreases"),
 ];
 
 fn solar(source: &str, extra: &[&str]) -> Vec<u8> {
