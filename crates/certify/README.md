@@ -80,7 +80,9 @@ cargo run -p solar-certify -- bind INVENTORY.json --report REPORT.json [--wp-dir
 
 `bind` checks a `binding_inventory` exactly and writes a `binding_report`; it exits 0 only when the
 report is ok, and any failure, omission or error exits non-zero and still writes the report once
-the inventory can be read. Every reason it fails is printed as `bind: REASON`.
+the inventory can be read. Every reason it fails is printed as `bind: REASON`; the report's own
+`why` holds those outside any one job, pair or control (the inventory, the bases, the run's
+directory and the admission), and each job, pair and control holds its own.
 
 1. The inventory is read once: its SHA-256 is that of the bytes parsed. Duplicate job or pair ids,
    pairs naming unknown or failing jobs, sources outside the inventory's directory (`..`,
