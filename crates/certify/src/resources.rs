@@ -58,6 +58,13 @@ pub struct Roots {
     pub proc: PathBuf,
 }
 
+impl Roots {
+    /// The roots of the running system: `/sys/fs/cgroup` and `/proc`.
+    pub fn system() -> Self {
+        Self::default()
+    }
+}
+
 impl Default for Roots {
     fn default() -> Self {
         Self { cgroup: PathBuf::from("/sys/fs/cgroup"), proc: PathBuf::from("/proc") }
@@ -283,18 +290,15 @@ impl Roots {
     /// limit admitted against, or `None` for one job, which needs no limit.
     pub fn admit_jobs(&self, jobs: &str, mb: &str) -> Result<Option<u64>> {
         if !is_positive(jobs) {
-            return Err(Error::refused(
-                "certify: error: CERTIFY_LAKE_JOBS must be a positive integer",
-            ));
+            return Err(Error::refused("CERTIFY_LAKE_JOBS must be a positive integer"));
         }
         if !is_positive(mb) {
-            return Err(Error::refused("certify: error: LEAN_MEMORY must be a positive integer"));
+            return Err(Error::refused("LEAN_MEMORY must be a positive integer"));
         }
         if jobs == "1" {
             return Ok(None);
         }
-        let refuse =
-            |m: String| Error::refused(format!("certify: error: CERTIFY_LAKE_JOBS={jobs}: {m}"));
+        let refuse = |m: String| Error::refused(format!("CERTIFY_LAKE_JOBS={jobs}: {m}"));
         let path = self.self_cgroup().ok_or_else(|| {
             refuse(
                 "no cgroup v2 entry in /proc/self/cgroup, so no memory limit to admit against"
@@ -901,13 +905,13 @@ negative tests without a summary: exit 1: box_admit: ABORT: negative_any.out has
             str![[r#"
 one job: None
 jobs that fit: Some(47244640256)
-jobs that do not fit: exit 1: certify: error: CERTIFY_LAKE_JOBS=8: 8 Lean processes of 8192 MB (LEAN_MEMORY) need 65536 MB, more than the 45056 MB of [ROOT]/cgroup/system.slice/run-1.scope/memory.max
-zero jobs: exit 1: certify: error: CERTIFY_LAKE_JOBS must be a positive integer
-a memory that is not a number: exit 1: certify: error: LEAN_MEMORY must be a positive integer
-no cgroup v2 entry: exit 1: certify: error: CERTIFY_LAKE_JOBS=2: no cgroup v2 entry in /proc/self/cgroup, so no memory limit to admit against
-an unreadable limit: exit 1: certify: error: CERTIFY_LAKE_JOBS=2: cannot read [ROOT]/cgroup/system.slice/run-1.scope/memory.max, so no memory limit to admit against
-no limit: exit 1: certify: error: CERTIFY_LAKE_JOBS=2: [ROOT]/cgroup/system.slice/run-1.scope/memory.max is max (no limit), so nothing bounds 2 Lean processes of 8192 MB
-a limit that is not a number: exit 1: certify: error: CERTIFY_LAKE_JOBS=2: [ROOT]/cgroup/system.slice/run-1.scope/memory.max holds no byte count: lots
+jobs that do not fit: exit 1: CERTIFY_LAKE_JOBS=8: 8 Lean processes of 8192 MB (LEAN_MEMORY) need 65536 MB, more than the 45056 MB of [ROOT]/cgroup/system.slice/run-1.scope/memory.max
+zero jobs: exit 1: CERTIFY_LAKE_JOBS must be a positive integer
+a memory that is not a number: exit 1: LEAN_MEMORY must be a positive integer
+no cgroup v2 entry: exit 1: CERTIFY_LAKE_JOBS=2: no cgroup v2 entry in /proc/self/cgroup, so no memory limit to admit against
+an unreadable limit: exit 1: CERTIFY_LAKE_JOBS=2: cannot read [ROOT]/cgroup/system.slice/run-1.scope/memory.max, so no memory limit to admit against
+no limit: exit 1: CERTIFY_LAKE_JOBS=2: [ROOT]/cgroup/system.slice/run-1.scope/memory.max is max (no limit), so nothing bounds 2 Lean processes of 8192 MB
+a limit that is not a number: exit 1: CERTIFY_LAKE_JOBS=2: [ROOT]/cgroup/system.slice/run-1.scope/memory.max holds no byte count: lots
 a trailing slash: Some(47244640256)
 
 "#]]
