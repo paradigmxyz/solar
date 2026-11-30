@@ -67,8 +67,9 @@
 # Environment: SOLIDITY_LEAN_DIR, SOLAR, CERTIFY_SKIP_BUILD, LEAN_MEMORY (MB per Lean process,
 # default 3000), LEAN_NUM_THREADS (default 1: threads per Lean process), CERTIFY_LAKE_JOBS (default
 # 1: Lean processes lake runs at once; peak memory is about CERTIFY_LAKE_JOBS * LEAN_MEMORY),
-# CERTIFY_REPLAY_SHARDS (default 1: Lean tasks of the one kernel replay process) and
-# CERTIFY_REPLAY_MEMORY (MB the kernel replay process is admitted with, default LEAN_MEMORY),
+# CERTIFY_REPLAY_SHARDS (default 1: kernel replay worker processes, each capped) and
+# CERTIFY_REPLAY_MEMORY (MB each kernel replay shard is capped at, default LEAN_MEMORY),
+# CERTIFY_CGROUP_PARENT (the delegated cgroup the replay's step cgroup is made in; required),
 # CARGO_BUILD_JOBS (default 2), CERTIFY_WRAP (a
 # command prefix for every cargo, lake and lean process, such as a job slot limiter),
 # CERTIFY_EXAMPLES (default Certified). Two escape hatches, each reported in the result line and
@@ -90,7 +91,9 @@ export CERTIFY_LAKE_JOBS="${CERTIFY_LAKE_JOBS:-1}" CERTIFY_LEAN_THREADS="$LEAN_N
 [[ "$CERTIFY_LAKE_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "certify: error: CERTIFY_LAKE_JOBS must be a positive integer" >&2; exit 1; }
 export LEAN_MEMORY="${LEAN_MEMORY:-3000}"
 memory="$LEAN_MEMORY"
-# Several Lean processes at once start only when their caps fit the run's cgroup memory limit.
+# Every lake build of the run is admitted: CERTIFY_LAKE_JOBS Lean processes of LEAN_MEMORY MB
+# start only inside a cgroup whose memory.max (a byte count) fits them and whose memory.swap.max is
+# 0, one job included (tools/certify/admit.sh).
 bash "$here/admit.sh" "$CERTIFY_LAKE_JOBS" "$memory" || exit 1
 # The kernel replay of final's closure (step 6b) loads the whole closure into its process, which
 # can need more than any one module's build: CERTIFY_REPLAY_MEMORY admits it on its own, LEAN_MEMORY
@@ -527,6 +530,9 @@ rm -rf "$lean_dir/.lake/build/lib/lean/$name" "$lean_dir/.lake/build/ir/$name"
 # outside the sandbox and before any generated module is compiled, and kept outside the build
 # directory (no_planted_bins refuses executables there). The driver runs it by absolute path under
 # lake env.
+# No Lean runs under a fixture cgroup tree (tools/certify/admit.sh's test roots).
+[[ -z "${CERTIFY_CGROUP_ROOT:-}" && -z "${CERTIFY_PROC_ROOT:-}" ]] ||
+    die "CERTIFY_CGROUP_ROOT and CERTIFY_PROC_ROOT are for admit.sh's tests only: no Lean runs under a fixture cgroup"
 certify_bin="$lean_dir/.lake/certify-tool/certify"
 printf 'certify: '
 build_certify_tool "$lean_dir" "$memory" ${threads[@]+"${threads[@]}"} || die "solidity-lean's certify executable does not build"
@@ -1075,27 +1081,31 @@ PYEOF
     # for an earlier run or trusted for its module or directory. It also refuses a closure with an
     # unsafe or partial constant or an axiom beyond propext, Classical.choice and Quot.sound, and a
     # final whose type is not exactly the statement. CERTIFY_REPLAY_SHARDS=N (default 1) splits the
-    # proofs of the closure's theorems into N shards, Lean tasks of the one process, each checking
-    # every other constant on its own kernel environment; the process is admitted with
-    # CERTIFY_REPLAY_MEMORY MB. It accounts for its shards' records (every shard exits 0 on the same
-    # closure and their proofs are an exact disjoint union of its theorems) and writes the receipt,
-    # or the run fails; its kernel must be the toolchain's (the same Lean commit).
+    # proofs of the closure's theorems into N shards, each checking
+    # every other constant on its own kernel environment. Each shard is a worker process capped at
+    # CERTIFY_REPLAY_MEMORY MB with no swap in a cgroup of its own: admit.sh replay runs the replay in
+    # a step cgroup of the delegated CERTIFY_CGROUP_PARENT (SHARDS x MB + 1 GiB, no swap, read back), and the
+    # replay refuses unless that cgroup admits it, then caps each shard (solidity-lean's
+    # Certify/README.md); without CERTIFY_CGROUP_PARENT the replay is refused. It accounts for its
+    # shards' records (every shard exits 0 on the same closure, reports its admission, and their
+    # proofs are an exact disjoint union of its theorems) and writes the receipt, or the run fails;
+    # its kernel must be the toolchain's (the same Lean commit).
     [[ "${CERTIFY_REPLAY_TRUST_UPSTREAM:-}" != 1 ]] ||
         die "CERTIFY_REPLAY_TRUST_UPSTREAM is gone: the kernel replays final's whole constant closure in every run"
     shards="${CERTIFY_REPLAY_SHARDS:-1}"
     [[ "$shards" =~ ^[1-9][0-9]*$ ]] || die "CERTIFY_REPLAY_SHARDS is not a positive number: $shards"
-    bash "$here/admit.sh" 1 "$replay_memory" ||
-        die "the kernel replay of $replay_memory MB (CERTIFY_REPLAY_MEMORY) is not admitted"
     stmt_const="Certified.$name.Final.Statement"
     replay_prefix="$lean_dir/.lake/certify-$name.closure"
     rm -f "$replay_prefix".*
     no_planted_bins
     echo "kernel replay of the closure of $final_thm: $shards shard(s)"
     replay_status=0
-    lake env "$certify_bin" replay "$name.Final" "$final_thm" "$stmt_const" "$replay_prefix" \
-        --receipt "$replay_receipt" --toolchain "$toolchain" --shards "$shards" \
+    bash "$here/admit.sh" replay "$shards" "$replay_memory" -- \
+        lake env "$certify_bin" replay "$name.Final" "$final_thm" "$stmt_const" "$replay_prefix" \
+        --receipt "$replay_receipt" --toolchain "$toolchain" --shards "$shards" --memory "$replay_memory" \
         > "$replay_prefix.json" 2> "$replay_prefix.err" || replay_status=$?
-    grep -h -E '^(CLOSURE|AXIOMS|SHARD|REPLAYED|replay:)' "$replay_prefix".*-of-"$shards".out || true
+    grep -h '^certify: error: ' "$replay_prefix.err" >&2 || true
+    grep -h -E '^(ADMITTED|CLOSURE|AXIOMS|SHARD|REPLAYED|replay:)' "$replay_prefix".*-of-"$shards".out || true
     python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r.get("message") or "certify replay: " + r.get("error", ""))' \
         "$replay_prefix.json" || cat "$replay_prefix.json" "$replay_prefix.err" >&2
     [[ $replay_status -eq 0 && -s "$replay_receipt" ]] ||

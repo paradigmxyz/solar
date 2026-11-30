@@ -23,6 +23,30 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import generic
 
+# The driver admits its lake builds only inside a cgroup that caps them, one job included
+# (tools/certify/admit.sh). These tests stop before any Lean runs, so they run against a fixture
+# cgroup that admits them: the driver in /drv with 64 GiB and no swap. LakeJobsAdmission tests the
+# admission itself on its own fixtures.
+_CGROUP_FIXTURE = None
+
+
+def setUpModule():
+    global _CGROUP_FIXTURE
+    _CGROUP_FIXTURE = tempfile.TemporaryDirectory()
+    root = pathlib.Path(_CGROUP_FIXTURE.name)
+    (root / "cg" / "drv").mkdir(parents=True)
+    (root / "proc" / "self").mkdir(parents=True)
+    (root / "proc" / "self" / "cgroup").write_text("0::/drv\n")
+    (root / "cg" / "drv" / "memory.max").write_text(f"{64 * 1024**3}\n")
+    (root / "cg" / "drv" / "memory.swap.max").write_text("0\n")
+    os.environ.setdefault("CERTIFY_CGROUP_ROOT", str(root / "cg"))
+    os.environ.setdefault("CERTIFY_PROC_ROOT", str(root / "proc"))
+
+
+def tearDownModule():
+    if _CGROUP_FIXTURE is not None:
+        _CGROUP_FIXTURE.cleanup()
+
 NAME, CONTRACT = "meter_ca0b7786", "Meter"
 BOUND = (
     f"Certified/{NAME}/Source.lean is the front end's AST of {CONTRACT} in "
@@ -4494,22 +4518,30 @@ class AfterRunPackages(unittest.TestCase):
 
 class LakeJobsAdmission(unittest.TestCase):
     """CERTIFY_LAKE_JOBS Lean processes of LEAN_MEMORY MB start only when they fit the memory.max of
-    the driver's cgroup, read under a fixture CERTIFY_CGROUP_ROOT."""
+    the driver's cgroup with no swap, read under a fixture CERTIFY_CGROUP_ROOT; one job too."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = pathlib.Path(tmp.name)
-        lines = pathlib.Path("/proc/self/cgroup").read_text().splitlines()
-        path = next(line[3:] for line in lines if line.startswith("0::"))
-        self.cg = self.root / path.strip("/")
+        self.root = pathlib.Path(tmp.name) / "cg"
+        self.proc = pathlib.Path(tmp.name) / "proc"
+        (self.proc / "self").mkdir(parents=True)
+        (self.proc / "self" / "cgroup").write_text("0::/run/drv\n")
+        self.cg = self.root / "run" / "drv"
         self.cg.mkdir(parents=True, exist_ok=True)
 
-    def admit(self, jobs, limit):
+    def admit(self, jobs, limit, swap="0"):
         if limit is not None:
             (self.cg / "memory.max").write_text(f"{limit}\n")
+        if swap is not None:
+            (self.cg / "memory.swap.max").write_text(f"{swap}\n")
+        else:
+            (self.cg / "memory.swap.max").unlink(missing_ok=True)
         env = dict(
-            os.environ, CERTIFY_LAKE_JOBS=str(jobs), CERTIFY_CGROUP_ROOT=str(self.root)
+            os.environ,
+            CERTIFY_LAKE_JOBS=str(jobs),
+            CERTIFY_CGROUP_ROOT=str(self.root),
+            CERTIFY_PROC_ROOT=str(self.proc),
         )
         with unittest.mock.patch.dict(os.environ, env, clear=True):
             try:
@@ -4521,10 +4553,12 @@ class LakeJobsAdmission(unittest.TestCase):
     def driver(self, jobs, limit):
         """scripts/certify itself, which must refuse before it reads its arguments."""
         (self.cg / "memory.max").write_text(f"{limit}\n")
+        (self.cg / "memory.swap.max").write_text("0\n")
         env = dict(
             os.environ,
             CERTIFY_LAKE_JOBS=str(jobs),
             CERTIFY_CGROUP_ROOT=str(self.root),
+            CERTIFY_PROC_ROOT=str(self.proc),
             LEAN_MEMORY="3000",
         )
         return subprocess.run(
@@ -4535,9 +4569,14 @@ class LakeJobsAdmission(unittest.TestCase):
             check=False,
         )
 
-    def test_one_job_needs_no_limit(self):
-        self.assertIsNone(self.admit(1, None))
-        self.assertIsNone(self.admit(1, "max"))
+    def test_one_job_needs_a_limit(self):
+        self.assertIn("cannot read", self.admit(1, None))
+        self.assertIn("is max (no limit)", self.admit(1, "max"))
+        self.assertIsNone(self.admit(1, 6000 * 1024 * 1024))
+
+    def test_swap(self):
+        self.assertIn("memory.swap.max is max, not 0", self.admit(1, 2 * 6000 * 1024 * 1024, "max"))
+        self.assertIn("cannot read", self.admit(1, 2 * 6000 * 1024 * 1024, None))
 
     def test_fits(self):
         self.assertIsNone(self.admit(2, 2 * 6000 * 1024 * 1024))

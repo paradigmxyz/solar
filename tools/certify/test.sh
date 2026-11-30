@@ -7,9 +7,10 @@
 # a pipe would hide (tools/certify/inputs.sh), missing or malformed records, truncated spec exports
 # and a solar-verify cut short (tools/certify/spec.sh, export_check.py). The audit cases, which
 # need Lean on PATH, check that tools/certify/audit.sh rejects a declared axiom, native_decide and
-# sorry, and the cold-start case that solidity-lean's certify executable builds from a pristine
-# checkout. The kernel replay, its accounting and the checker are solidity-lean's certify
-# executable, tested there (tests/certify/CertifyTest.lean).
+# sorry. The admission cases check that the driver refuses outside a capped cgroup without swap
+# (tools/certify/admit_test.sh tests admit.sh on fixture trees), and the cold-start case that the
+# certify executable builds from a pristine checkout. The kernel replay, its accounting and the
+# checker are solidity-lean's certify executable, tested there (tests/certify/CertifyTest.lean).
 #
 #   tools/certify/test.sh
 #
@@ -24,6 +25,15 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 pin="$(tr -d '[:space:]' < "$root/tools/certify/solidity-lean.rev")"
 failures=0
+
+# The driver admits its lake builds only inside a capped cgroup (tools/certify/admit.sh). The
+# driver cases stop before any Lean runs, so they run against a fixture cgroup that admits them
+# (scripts/certify refuses to run Lean under one); admit_test.sh tests the admission itself.
+mkdir -p "$tmp/cg/drv" "$tmp/proc/self"
+printf '0::/drv\n' > "$tmp/proc/self/cgroup"
+echo $((64 * 1073741824)) > "$tmp/cg/drv/memory.max"
+echo 0 > "$tmp/cg/drv/memory.swap.max"
+export CERTIFY_CGROUP_ROOT="$tmp/cg" CERTIFY_PROC_ROOT="$tmp/proc"
 
 # A scratch package at a commit that is not the pin.
 lean="$tmp/lean"
@@ -73,6 +83,13 @@ expect bad-name "is not lowercase letters" \
     SOLIDITY_LEAN_DIR="$lean" -- "$tmp/counter.sol" --name Bad-Name
 expect no-source "no such file" -- "$tmp/missing.sol"
 expect replay-memory "CERTIFY_REPLAY_MEMORY must be a positive integer" CERTIFY_REPLAY_MEMORY=6g -- "$tmp/counter.sol"
+echo max > "$tmp/cg/drv/memory.max"
+expect admission-unlimited "memory.max is max \(no limit\)" -- "$tmp/counter.sol"
+echo $((64 * 1073741824)) > "$tmp/cg/drv/memory.max"
+echo max > "$tmp/cg/drv/memory.swap.max"
+expect admission-swap "memory.swap.max is max, not 0" -- "$tmp/counter.sol"
+echo 0 > "$tmp/cg/drv/memory.swap.max"
+expect admission-outside-cgroup "no cgroup v2 entry" CERTIFY_PROC_ROOT="$tmp/no-proc" -- "$tmp/counter.sol"
 # The remaining cases accept the scratch checkout to reach the compiler steps.
 allow=(SOLIDITY_LEAN_DIR="$lean" CERTIFY_ALLOW_UNPINNED=1 CERTIFY_EXAMPLES=Examples)
 version="$("$solar" --version | sed -n 's/^Commit SHA: //p')"
@@ -290,6 +307,13 @@ if FAKE_VERIFY_MODE=whole bash "$root/tools/certify/spec.sh" "$tmp/fake-verify" 
     echo "ok   vc-export-whole: $(grep -o 'is whole.*' "$tmp/out")"
 else
     echo "FAIL vc-export-whole:"; sed 's/^/  /' "$tmp/out" | tail -10; failures=$((failures + 1))
+fi
+
+# The admission's own tests (fixture cgroup trees).
+if bash "$root/tools/certify/admit_test.sh" > "$tmp/out" 2>&1; then
+    echo "ok   admit: $(tail -1 "$tmp/out")"
+else
+    echo "FAIL admit:"; grep -E '^FAIL' "$tmp/out" | sed 's/^/  /'; failures=$((failures + 1))
 fi
 
 # Cold start: solidity-lean's certify executable builds from a pristine checkout with no .lake,
