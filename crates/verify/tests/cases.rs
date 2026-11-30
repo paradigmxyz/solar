@@ -2860,3 +2860,23 @@ fn builtin_shadow() {
     check(file);
     check_name_mode(file);
 }
+
+/// A global's name that only an out-of-scope declaration takes (a base's private function) means
+/// the global where it is called, and a library named `abi` gives no fresh memory, in both modes.
+#[test]
+fn builtin_shadow_scope() {
+    for file in ["tests/cases/builtin_shadow_private.sol", "tests/cases/abi_fresh_shadow.sol"] {
+        check(file);
+        check_name_mode(file);
+    }
+}
+
+/// A spec's call of a declared global's name, and a struct constructor of such a name, get no
+/// builtin meaning, in both modes.
+#[test]
+fn builtin_shadow_unresolved() {
+    for file in ["tests/cases/builtin_shadow_spec.sol", "tests/cases/builtin_shadow_struct.sol"] {
+        check(file);
+        check_name_mode(file);
+    }
+}

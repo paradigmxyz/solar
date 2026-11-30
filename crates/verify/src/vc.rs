@@ -166,6 +166,23 @@ pub(crate) struct Opts {
     pub bound_measures: bool,
 }
 
+/// Solidity's global functions the call dispatch gives their builtin meaning (see
+/// `Vc::calls_global`).
+const GLOBAL_FNS: &[&str] = &[
+    "require",
+    "assert",
+    "revert",
+    "keccak256",
+    "sha256",
+    "ripemd160",
+    "ecrecover",
+    "addmod",
+    "mulmod",
+    "selfdestruct",
+    "gasleft",
+    "blockhash",
+];
+
 pub(crate) struct Vc<'p, 'a> {
     prog: &'p Program<'a>,
     c: &'p Contract<'a>,
@@ -2931,6 +2948,16 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// at `callee`, runs: the overload the compiler's type checker selects (see `crate::hir`),
     /// as `funcs` holds it after overriding (the function of its name and parameter types).
     /// Without the compiler's answer, the overload the argument values select (`pick`).
+    /// Whether a call of `n`, the name of one of Solidity's global functions, means the global:
+    /// only where the code declares nothing of the name (`Program::global`). Where it does, the
+    /// call means a declaration the compiler resolves it to (a function, a struct constructor) or,
+    /// where the only declaration is out of scope, the global; which one is not told from what
+    /// the verifier knows of the call, so a call of such a name that resolves to no function of
+    /// the code is refused (see the call dispatch).
+    fn calls_global(&self, n: &str) -> bool {
+        self.prog.global(n)
+    }
+
     fn pick_resolved<'q>(
         &self,
         funcs: &'q [Func<'a>],
@@ -6348,11 +6375,26 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             ExprKind::Ident(id) => {
                 let n = id.as_str();
-                // A global's meaning only where nothing declares its name (`Program::global`):
-                // otherwise the call is resolved as code below. The spec language's own names
-                // (`old`, `real`, `__`) decide for themselves.
+                // A global's meaning only where the call means the global (`calls_global`):
+                // otherwise the call is resolved as code below, or refused where which one it
+                // means is not known. The spec language's own names (`old`, `real`, `__`) decide
+                // for themselves.
                 let global =
-                    self.prog.global(n) || n == "old" || n == "real" || n.starts_with("__");
+                    self.calls_global(n) || n == "old" || n == "real" || n.starts_with("__");
+                // A declared global's name runs the code it names only where the compiler
+                // resolves the call to a function of the code; anything else (a struct
+                // constructor, an out-of-scope declaration, a spec's call, name mode) is refused.
+                if !global
+                    && GLOBAL_FNS.contains(&n)
+                    && self.prog.names.as_ref().is_none_or(|ns| ns.callee(callee.span).is_none())
+                {
+                    return Err((
+                        e.span,
+                        format!(
+                            "`{n}` is a builtin and also a name the code declares, and which one this call means is not known"
+                        ),
+                    ));
+                }
                 match if global { n } else { "" } {
                     "require" => {
                         let c = self.eval(argv[0])?;
@@ -7411,7 +7453,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 // a fresh object: nothing of the caller names it
                 ExprKind::New(_) | ExprKind::Array(_) => {}
-                _ if Self::fresh_memory(args[i]) || self.fresh_call(args[i]) => {}
+                _ if self.fresh_memory(args[i]) || self.fresh_call(args[i]) => {}
                 _ if !self.mem_param_written(f, &f.params[i].0) => {}
                 _ => {
                     return Err((
@@ -7540,7 +7582,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// Whether `e` allocates the memory object it evaluates to, so that no other name refers to
     /// it: `new T(..)`, and the `abi.encode*`, `bytes.concat` and `string.concat` builtins,
     /// which copy their arguments into a new `bytes` or `string`.
-    fn fresh_memory(e: &Expr<'_>) -> bool {
+    fn fresh_memory(&self, e: &Expr<'_>) -> bool {
         let ExprKind::Call(callee, _) = &e.peel_parens().kind else {
             return false;
         };
@@ -7549,6 +7591,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Member(b, m) => match &b.peel_parens().kind {
                 ExprKind::Ident(i) => {
                     i.name == sym::abi
+                        && self.prog.global("abi")
                         && matches!(
                             m.as_str(),
                             "encode"
@@ -7744,7 +7787,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ok = false
                     }
                     StmtKind::Return(Some(e)) if is_r(e) => allowed += 1,
-                    StmtKind::Return(Some(e)) => ok &= Self::fresh_memory(e),
+                    StmtKind::Return(Some(e)) => ok &= self.fresh_memory(e),
                     _ => {}
                 }
                 walk::stmt_exprs(s, &mut |e| {
@@ -7752,7 +7795,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ExprKind::Ident(_) if is_r(x) => uses += 1,
                         ExprKind::Index(b, _) | ExprKind::Member(b, _) if is_r(b) => allowed += 1,
                         ExprKind::Assign(l, None, r) if is_r(l) => {
-                            ok &= Self::fresh_memory(r);
+                            ok &= self.fresh_memory(r);
                             allowed += 1;
                         }
                         _ => {}
