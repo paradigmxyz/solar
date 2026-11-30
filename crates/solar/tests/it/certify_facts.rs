@@ -136,3 +136,49 @@ fn certify_facts_standard_json() {
         assert_eq!(documents(&dir), documents(&cli), "{selection:?}");
     }
 }
+
+/// The facts of a source with imports (tools/certify/testdata/closure): the library code a contract
+/// runs inline is its own wherever the closure declares it; a name two contracts of the closure share
+/// has no documents, and an enum name two definitions share binds no ABI word; a source that does
+/// not compile has none.
+#[test]
+fn certify_facts_closure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |source: &str| {
+        let dir = tmp.path().join(source);
+        let out = Command::new(SOLAR)
+            .current_dir(Path::new(ROOT).join("tools/certify/testdata/closure"))
+            .args(["--threads", "1", source])
+            .arg(format!("-Zemit-certify-facts={}", dir.display()))
+            .output()
+            .expect("run compiler");
+        (dir, out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let features = |dir: &Path, contract: &str| -> Vec<String> {
+        let text = RealFileLoader.load_file(&dir.join(contract).join("source_facts.json")).unwrap();
+        let facts = SourceFacts::read(&text).unwrap();
+        facts.features.iter().map(|f| format!("{}: {}", f.feature, f.detail)).collect()
+    };
+
+    let (dir, ok, stderr) = run("Top.sol");
+    assert!(ok, "{stderr}");
+    let top = features(&dir, "Top");
+    assert!(top.iter().any(|f| f.starts_with("external call: ")), "{top:#?}");
+    assert!(top.iter().any(|f| f.starts_with("inline assembly: ")), "{top:#?}");
+
+    let (dir, ok, stderr) = run("Twins.sol");
+    assert!(ok, "{stderr}");
+    assert!(!dir.join("Twin").exists(), "a shared name has documents");
+    assert!(
+        stderr.contains("2 contracts are named `Twin` (a/Twin.sol, b/Twin.sol)"),
+        "{stderr}"
+    );
+    let twins = features(&dir, "Twins");
+    let abi: Vec<_> = twins.iter().filter(|f| f.starts_with("ABI types: ")).collect();
+    assert_eq!(abi.len(), 2, "{twins:#?}");
+    assert!(abi.iter().all(|f| f.contains("`enum Kind`: outside the ABI model")), "{abi:#?}");
+
+    let (dir, ok, _) = run("Broken.sol");
+    assert!(!ok, "Broken.sol compiles");
+    assert!(!dir.exists(), "a failed compilation wrote facts");
+}
