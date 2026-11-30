@@ -179,3 +179,87 @@ fn certify_facts_closure() {
     assert!(!ok, "Broken.sol compiles");
     assert!(!dir.exists(), "a failed compilation wrote facts");
 }
+
+/// The facts are published in one step: a directory that already holds a file is refused and left
+/// as it was, and a published export leaves no temporary sibling behind.
+#[test]
+fn certify_facts_publish_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = Path::new(ROOT).join("tools/certify/examples/counter.sol");
+    let run = |dir: &Path| {
+        Command::new(SOLAR)
+            .args(["--threads", "1"])
+            .arg(&source)
+            .arg(format!("-Zemit-certify-facts={}", dir.display()))
+            .output()
+            .expect("run compiler")
+    };
+    let full = tmp.path().join("full");
+    fs::create_dir(&full).unwrap();
+    fs::write(full.join("keep.txt"), "mine\n").unwrap();
+    let out = run(&full);
+    assert!(!out.status.success(), "a directory that is not empty was written to");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("exists and is not empty"), "{stderr}");
+    let names: Vec<_> = fs::read_dir(&full).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, ["keep.txt"]);
+
+    let fresh = tmp.path().join("fresh");
+    let out = run(&fresh);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(fresh.join("Counter/source_facts.json").is_file());
+    let mut left: Vec<_> = fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["fresh", "full"], "a temporary directory was left behind");
+}
+
+/// A compilation that fails after the facts were written (codegen refuses a contract that creates
+/// itself) publishes none: no facts directory and no temporary sibling, on the command line and in
+/// standard JSON.
+#[test]
+fn certify_facts_failed_codegen() {
+    let source = "tests/ui/codegen/lowering/mir/calls/contract_creation_self_cycle.sol";
+    let tmp = tempfile::tempdir().unwrap();
+    let left = |what: &str| {
+        let names: Vec<_> =
+            fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(names.is_empty(), "{what}: left {names:?}");
+    };
+
+    let dir = tmp.path().join("cli");
+    let out = Command::new(SOLAR)
+        .current_dir(ROOT)
+        .args(["--allow", "2264", "--threads", "1", "--emit=bin-runtime", source])
+        .arg(format!("-Zemit-certify-facts={}", dir.display()))
+        .output()
+        .expect("run compiler");
+    assert!(!out.status.success(), "the source compiles");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("recursive contract creation bytecode dependency"), "{stderr}");
+    left("command line");
+
+    let dir = tmp.path().join("json");
+    let content = RealFileLoader.load_file(&Path::new(ROOT).join(source)).unwrap();
+    let input = serde_json::json!({
+        "language": "Solidity",
+        "sources": { source: { "content": content } },
+        "settings": { "outputSelection": { "*": { "*": ["evm.deployedBytecode.object"] } } },
+    });
+    let mut child = Command::new(SOLAR)
+        .current_dir(ROOT)
+        .arg("--standard-json")
+        .arg(format!("-Zemit-certify-facts={}", dir.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run compiler");
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("recursive contract creation bytecode dependency"), "{stdout}");
+    left("standard JSON");
+}

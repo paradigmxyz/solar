@@ -45,7 +45,10 @@ use facts::Facts;
 /// The most iterations a closed loop is unrolled for.
 const UNROLL_BUDGET: u64 = 256;
 
-/// Writes the facts of every contract to the directory `-Zemit-certify-facts` names.
+/// Writes the facts of every contract to the directory `-Zemit-certify-facts` names: the temporary
+/// sibling of the requested directory that `commands::compile` reserved, which it publishes
+/// ([`publish`]) only when the whole compilation succeeded, so a failed export or compilation
+/// leaves no file and does not create the directory, as `-Zemit-lean-stages` publishes its stages.
 pub(crate) fn emit(gcx: Gcx<'_>) -> Result {
     let Some(dir) = gcx.sess.opts.unstable.emit_certify_facts.as_deref() else { return Ok(()) };
     // A compilation that already failed writes no facts: a driver must not read documents of a
@@ -56,6 +59,21 @@ pub(crate) fn emit(gcx: Gcx<'_>) -> Result {
     if !gcx.sess.opts.unstable.keep_asts {
         return Err(gcx.dcx().err("-Zemit-certify-facts: the ASTs were not kept").emit());
     }
+    write_all(gcx, dir)
+}
+
+/// Moves the written documents in `staging` to `dir`, missing or empty, in one rename.
+pub(crate) fn publish(dir: &Path, staging: &Path) -> std::result::Result<(), String> {
+    if dir.is_dir() {
+        // Some platforms rename onto no existing directory, even an empty one.
+        std::fs::remove_dir(dir)
+            .map_err(|e| format!("cannot publish {}: it is no longer empty: {e}", dir.display()))?;
+    }
+    std::fs::rename(staging, dir).map_err(|e| format!("cannot publish {}: {e}", dir.display()))
+}
+
+/// Writes every contract's documents under `dir`.
+fn write_all(gcx: Gcx<'_>, dir: &Path) -> Result {
     let ast_json = gcx.ast_json(false);
     let mut asts = BTreeMap::new();
     let mut files = FxHashMap::default();

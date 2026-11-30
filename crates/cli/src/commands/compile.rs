@@ -18,6 +18,26 @@ pub fn run_compiler_args(mut opts: CompileOpts) -> Result {
     opts.unstable.keep_asts |= opts.emit.contains(&CompilerOutput::Ast);
     // NOTE: the certification facts are read from the AST JSON, which needs the ASTs.
     opts.unstable.keep_asts |= opts.unstable.emit_certify_facts.is_some();
+    // The certification facts are written to a temporary sibling of their directory, reserved
+    // before reading any source, and published only when the whole compilation succeeded, as the
+    // stages are; a failed compilation leaves none.
+    let Some(root) = opts.unstable.emit_certify_facts.clone() else {
+        return run_compiler_args_reserved(opts, None);
+    };
+    let staging = solar_codegen::lean_stages::reserve(&root).map_err(|message| {
+        DiagCtxt::new_early().err(format!("-Zemit-certify-facts: {message}")).emit()
+    })?;
+    opts.unstable.emit_certify_facts = Some(staging.clone());
+    let result = run_compiler_args_reserved(opts, Some((&root, &staging)));
+    // Published or not, the temporary directory never outlives the compilation.
+    solar_codegen::lean_stages::discard(&staging);
+    result
+}
+
+/// The facts' directory and the temporary directory they are written to, when they are requested.
+type Facts<'a> = Option<(&'a Path, &'a Path)>;
+
+fn run_compiler_args_reserved(mut opts: CompileOpts, facts: Facts<'_>) -> Result {
     // Refuse a directory the stages cannot be published to before reading any source.
     if let Some(dir) = &opts.unstable.emit_lean_stages
         && opts.unstable.lean_stages_staging.is_none()
@@ -26,15 +46,15 @@ pub fn run_compiler_args(mut opts: CompileOpts) -> Result {
             DiagCtxt::new_early().err(format!("-Zemit-lean-stages: {message}")).emit()
         })?;
         opts.unstable.lean_stages_staging = Some(staging.clone());
-        let result = run_compiler_args_staged(opts);
+        let result = run_compiler_args_staged(opts, facts);
         // Published or not, the temporary directory never outlives the compilation.
         solar_codegen::lean_stages::discard(&staging);
         return result;
     }
-    run_compiler_args_staged(opts)
+    run_compiler_args_staged(opts, facts)
 }
 
-fn run_compiler_args_staged(opts: CompileOpts) -> Result {
+fn run_compiler_args_staged(opts: CompileOpts, facts: Facts<'_>) -> Result {
     if opts.standard_json {
         let unstable = &opts.unstable;
         let stages = unstable.emit_lean_stages.clone().zip(unstable.lean_stages_staging.clone());
@@ -50,10 +70,27 @@ fn run_compiler_args_staged(opts: CompileOpts) -> Result {
                 DiagCtxt::new_early().err(format!("-Zemit-lean-stages: {message}")).emit()
             })?;
         }
+        if let Some((root, staging)) = facts
+            && !reported_error
+        {
+            publish_facts(root, staging)?;
+        }
         return Ok(());
     }
 
-    run_compiler_with(opts, run_default)
+    let result = run_compiler_with(opts, run_default);
+    if let Some((root, staging)) = facts
+        && result.is_ok()
+    {
+        publish_facts(root, staging)?;
+    }
+    result
+}
+
+fn publish_facts(root: &Path, staging: &Path) -> Result {
+    crate::certify_facts::publish(root, staging).map_err(|message| {
+        DiagCtxt::new_early().err(format!("-Zemit-certify-facts: {message}")).emit()
+    })
 }
 
 fn run_default(compiler: &mut CompilerRef<'_>) -> Result {
