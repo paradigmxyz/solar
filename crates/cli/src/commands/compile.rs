@@ -16,6 +16,8 @@ pub(super) fn run(opts: CompileOpts) -> ExitCode {
 
 pub fn run_compiler_args(mut opts: CompileOpts) -> Result {
     opts.unstable.keep_asts |= opts.emit.contains(&CompilerOutput::Ast);
+    // NOTE: the certification facts are read from the AST JSON, which needs the ASTs.
+    opts.unstable.keep_asts |= opts.unstable.emit_certify_facts.is_some();
     if opts.standard_json {
         return crate::standard_json::run(opts).map_err(|e| {
             DiagCtxt::new_early().err(format!("failed to write standard JSON output: {e}")).emit()
