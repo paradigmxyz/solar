@@ -259,9 +259,18 @@ pub(crate) struct Program<'a> {
     /// The compiler's names for the program (see `crate::hir`), once read; without them every
     /// local is keyed by its name.
     pub names: Option<crate::hir::Names>,
+    /// The name of every declaration of the program's Solidity code (see
+    /// `walk::declared_names`): a name of the spec language that one of them takes (`real`) may
+    /// mean the declaration, so its spec meaning is refused (see `Program::declares`).
+    pub declared: FxHashSet<String>,
 }
 
 impl<'a> Program<'a> {
+    /// Whether the Solidity code declares something named `n` anywhere in the program.
+    pub(crate) fn declares(&self, n: &str) -> bool {
+        self.declared.contains(n)
+    }
+
     /// Why `f` is not verified, when it reaches an ambiguous struct name.
     pub(crate) fn refused_fn(&self, f: &Func<'_>) -> Option<&String> {
         self.refused_item(f.item)
@@ -575,6 +584,8 @@ struct Builder<'s, 'a> {
     unknown_sizes: Vec<Span>,
     /// Hooks no proof can be about (see `Builder::read_hook`): the file is not verified.
     hook_refused: Vec<(Span, String)>,
+    /// Whether the code declares something named `real` (see `Program::declared`).
+    real_declared: bool,
     decl_stmts: FxHashSet<Span>,
     contract_names: Vec<String>,
     stmt_specs: FxHashMap<Span, Vec<(String, Spec<'a>)>>,
@@ -1016,6 +1027,10 @@ impl<'s, 'a> Builder<'s, 'a> {
                     self.errors.push((span, format!("@custom:check must be executable Solidity (no old(), quantifiers, ==> or <==>): it becomes a require: `{content}`")));
                     continue;
                 }
+                // Still parsed, so that the function, which assumes it, is refused too.
+                if tag == "check" && !self.real_declared && calls_real(&content) {
+                    self.errors.push((span, format!("@custom:check must be executable Solidity: real() is proof-only, and the check becomes a require: `{content}`")));
+                }
                 if let Some(sp) = self.parse_spec(&content, span) {
                     v.push((tag, sp));
                 }
@@ -1064,6 +1079,10 @@ impl<'s, 'a> Builder<'s, 'a> {
                 "succeeds_if" | "succeeds-if" => succeeds.extend(self.parse_spec(&content, span)),
                 "trusted" | "external_body" => trusted = true,
                 "check" => {
+                    // Still parsed, so that the function, which assumes it, is refused too.
+                    if !self.real_declared && calls_real(&content) {
+                        self.errors.push((span, format!("@custom:check must be executable Solidity: real() is proof-only, and the check becomes a require: `{content}`")));
+                    }
                     if executable(&content) {
                         checks.extend(self.parse_spec(&content, span))
                     } else {
@@ -1212,6 +1231,12 @@ pub(crate) fn build<'s, 'a>(
     units: &[&'a SourceUnit<'a>],
     names: Option<&'s crate::hir::Names>,
 ) -> Program<'a> {
+    let mut declared = FxHashSet::default();
+    for u in units {
+        crate::walk::declared_names(u, &mut |n| {
+            declared.insert(n.to_string());
+        });
+    }
     let mut b = Builder {
         sess,
         arena,
@@ -1244,6 +1269,7 @@ pub(crate) fn build<'s, 'a>(
         const_derived: FxHashSet::default(),
         unknown_sizes: vec![],
         hook_refused: vec![],
+        real_declared: declared.contains("real"),
         decl_stmts: Default::default(),
         contract_names: vec![],
         stmt_specs: FxHashMap::default(),
@@ -1784,6 +1810,18 @@ pub(crate) fn build<'s, 'a>(
                             .rsplit_once(char::is_whitespace)
                             .and_then(|(t, n)| Some((parse_ty_text_in(t, &named)?, n)))
                         {
+                            // A real ghost is a real, or a mapping to reals, and only where the
+                            // code declares nothing named `real`.
+                            Some((ty, _)) if ty.has_real() && (!ty.real_ghost() || declared.contains("real")) => {
+                                b.errors.push((
+                                    span,
+                                    if declared.contains("real") {
+                                        format!("ghost `{content}`: `real` names a declaration of the code, so real ghosts are not supported")
+                                    } else {
+                                        format!("ghost `{content}`: a real ghost has type `real` or is a mapping to `real`")
+                                    },
+                                ))
+                            }
                             Some((ty, n)) => con.state.push(StateVar {
                                 name: n.to_string(),
                                 ty,
@@ -2230,6 +2268,7 @@ pub(crate) fn build<'s, 'a>(
     }
     let mut unknown_seen = FxHashSet::default();
     let mut program = Program {
+        declared,
         contracts,
         quants: b.quants,
         stmt_specs: b.stmt_specs,
@@ -2377,6 +2416,13 @@ pub(crate) fn array_size(consts: &FxHashMap<String, u64>, e: &ast::Expr<'_>) -> 
 }
 
 /// A spec text that also runs as Solidity (it becomes a require under --instrument).
+/// Whether spec text `text` calls `real` (a word of its own, then `(`).
+fn calls_real(text: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    text.match_indices("real")
+        .any(|(i, _)| !text[..i].ends_with(word) && text[i + 4..].trim_start().starts_with('('))
+}
+
 pub(crate) fn executable(text: &str) -> bool {
     !(text.contains("old(")
         || text.contains("==>")

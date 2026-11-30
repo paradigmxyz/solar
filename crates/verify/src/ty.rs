@@ -21,6 +21,9 @@ pub(crate) enum Ty {
     Fn(Box<(Vec<Self>, Vec<Self>)>),
     /// integer literal / mathematical integer (spec mode)
     Lit,
+    /// A real number (SMT `Real`), of ghost state, quantifier binders and `real(e)` only: never
+    /// a value of code. A quantifier over it ranges over all reals (see the README).
+    Real,
 }
 
 pub(crate) fn pow2(n: u32) -> BigInt {
@@ -32,9 +35,30 @@ pub(crate) fn num(b: &BigInt) -> String {
 }
 
 impl Ty {
+    /// Whether a value of this type holds a real anywhere (see `Ty::Real`).
+    pub(crate) fn has_real(&self) -> bool {
+        match self {
+            Self::Real => true,
+            Self::Map(k, v) => k.has_real() || v.has_real(),
+            Self::Arr(e, _) => e.has_real(),
+            _ => false,
+        }
+    }
+
+    /// Whether this is a type a real ghost may have: `real`, or a mapping to one, with keys that
+    /// hold no real.
+    pub(crate) fn real_ghost(&self) -> bool {
+        match self {
+            Self::Real => true,
+            Self::Map(k, v) => !k.has_real() && v.real_ghost(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn sort(&self) -> String {
         match self {
             Self::Bool => "Bool".into(),
+            Self::Real => "Real".into(),
             // A key keeps its own sort: a `bool` key is a `Bool` term.
             Self::Map(k, v) => format!("(Array {} {})", k.sort(), v.sort()),
             Self::Arr(e, _) => format!("(Array Int {})", e.sort()),
@@ -65,6 +89,7 @@ impl Ty {
     pub(crate) fn zero(&self) -> String {
         match self {
             Self::Bool => "false".into(),
+            Self::Real => "0.0".into(),
             Self::Map(_, v) => format!("((as const {}) {})", self.sort(), v.zero()),
             Self::Arr(e, _) => format!("((as const {}) {})", self.sort(), e.zero()),
             Self::Struct(n) => format!("|S.{n}.zero|"),
@@ -96,6 +121,7 @@ impl Ty {
                 }
             }
             Self::Lit => "int".into(),
+            Self::Real => "real".into(),
         }
     }
 }
@@ -130,6 +156,7 @@ pub(crate) fn parse_ty_text_in(s: &str, named: &dyn Fn(&str) -> Option<Ty>) -> O
         "int" => Ty::Int(256),
         "nat" => Ty::Uint(65535),
         "integer" | "mathint" => Ty::Lit,
+        "real" => Ty::Real,
         _ => {
             if let Some(n) = s.strip_prefix("uint") {
                 Ty::Uint(n.parse().ok()?)
