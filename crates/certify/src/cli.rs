@@ -7,7 +7,7 @@
 //! prints `certify: error: MESSAGE` and exits with the refusal's status.
 
 use crate::{
-    Error, Result, generic, guard,
+    Error, Result, bind, generic, guard,
     lake::{LakeLean, LakeSettings},
     pins, provenance,
     run::{self, Layout, Solar},
@@ -137,6 +137,38 @@ pub enum Cmd {
         #[arg(long, value_name = "DIR")]
         write: Option<PathBuf>,
     },
+    /// Checks a binding inventory: compiles every job, checks each export and every pair's Lean
+    /// binding, runs the refusing controls and writes the binding report. Exits 0 only when the
+    /// report is ok.
+    Bind(BindArgs),
+}
+
+/// The arguments of `bind`.
+#[derive(Debug, clap::Args)]
+pub struct BindArgs {
+    /// The `binding_inventory` document.
+    pub inventory: PathBuf,
+    /// Where the `binding_report` goes.
+    #[arg(long, value_name = "PATH")]
+    pub report: PathBuf,
+    /// The Lean package with the `wpgate` executable; without it every pair fails.
+    #[arg(long, value_name = "DIR")]
+    pub wp_dir: Option<PathBuf>,
+    /// The solar binary; default: this checkout's, built with its provenance.
+    #[arg(long, value_name = "PATH")]
+    pub solar: Option<PathBuf>,
+    /// The run's directory, which must not exist; default: REPORT with the extension `d`.
+    #[arg(long, value_name = "DIR")]
+    pub work: Option<PathBuf>,
+    /// The lake program.
+    #[arg(long, default_value = "lake")]
+    pub lake: PathBuf,
+    /// Runs the compiles and Lean without the read-only-home sandbox.
+    #[arg(long)]
+    pub no_sandbox: bool,
+    /// The solar checkout whose HEAD the bases check; default: this one.
+    #[arg(long, value_name = "DIR", hide = true)]
+    pub checkout: Option<PathBuf>,
 }
 
 /// The arguments of `run`.
@@ -182,6 +214,7 @@ pub fn main() -> ExitCode {
         Cmd::Run(args) => run_prepare(&root, &env, &args, &command, &mut stdout, &mut stderr),
         Cmd::Step(s) => step_command(&s),
         Cmd::Pins { write } => pins_command(&root, write.as_deref(), &mut stdout),
+        Cmd::Bind(args) => bind_command(&root, &env, &args, &mut stderr),
     };
     match result {
         Ok(exit) => ExitCode::from(u8::try_from(exit).unwrap_or(1)),
@@ -271,19 +304,9 @@ pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<Stri
         Some(s) => PathBuf::from(s),
         None => {
             if env.get("CERTIFY_SKIP_BUILD").is_none() {
-                let jobs = env.get("CARGO_BUILD_JOBS").unwrap_or("2");
-                let status = Command::new("cargo")
-                    .current_dir(root)
-                    .args(["build", "--locked", "-j", jobs, "--bin", "solar"])
-                    .status()
-                    .map_err(|e| Error::io("running cargo", e))?;
-                if !status.success() {
-                    return Err(Error::refused("cargo cannot build solar"));
-                }
+                build_solar(root, env)?;
             }
-            env.get("CARGO_TARGET_DIR")
-                .map_or_else(|| root.join("target"), PathBuf::from)
-                .join("debug/solar")
+            built_solar(root, env)
         }
     };
     let path = path.canonicalize().unwrap_or(path);
@@ -294,6 +317,94 @@ pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<Stri
             .into_iter()
             .collect();
     Ok((path, commit, caveats))
+}
+
+/// Builds this checkout's solar with its provenance (`SOLAR_BUILD_PROVENANCE=1`), without which
+/// the stage manifest never claims a clean tree.
+pub fn build_solar(root: &Path, env: &Env) -> Result<()> {
+    let jobs = env.get("CARGO_BUILD_JOBS").unwrap_or("2");
+    let status = Command::new("cargo")
+        .current_dir(root)
+        .env("SOLAR_BUILD_PROVENANCE", "1")
+        .args(["build", "--locked", "-j", jobs, "--bin", "solar"])
+        .status()
+        .map_err(|e| Error::io("running cargo", e))?;
+    if !status.success() {
+        return Err(Error::refused("cargo cannot build solar"));
+    }
+    Ok(())
+}
+
+/// Where [`build_solar`] puts solar.
+pub fn built_solar(root: &Path, env: &Env) -> PathBuf {
+    env.get("CARGO_TARGET_DIR")
+        .map_or_else(|| root.join("target"), PathBuf::from)
+        .join("debug/solar")
+}
+
+/// `bind`: the binding gate. Prints every reason it fails to `err`; returns the report's exit
+/// status.
+pub fn bind_command(
+    root: &Path,
+    env: &Env,
+    args: &BindArgs,
+    err: &mut dyn std::io::Write,
+) -> Result<i32> {
+    let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
+    let cgroup_parent = env.get("CERTIFY_CGROUP_PARENT").map(str::to_string);
+    if cgroup_parent.is_none() && env.in_ci() {
+        return Err(Error::refused(
+            "bind: CERTIFY_CGROUP_PARENT must name a delegated cgroup in CI",
+        ));
+    }
+    let work = args.work.clone().unwrap_or_else(|| args.report.with_extension("d"));
+    let runner = bind::StepRunner {
+        cgroup_parent,
+        memory_mb: settings.memory_mb.saturating_mul(settings.jobs),
+        admission_dir: work.join("admission"),
+        sandbox: !args.no_sandbox,
+        roots: crate::resources::Roots::system(),
+    };
+    let solar = match &args.solar {
+        Some(s) => s.clone(),
+        None => {
+            build_solar(root, env)?;
+            built_solar(root, env)
+        }
+    };
+    let mut compile = bind::Solar::new(solar, runner.clone())?;
+    let mut wpgate = args.wp_dir.clone().map(|wp_dir| bind::Wpgate {
+        lake: args.lake.clone(),
+        wp_dir,
+        runner: runner.clone(),
+    });
+    let opts = bind::Options {
+        inventory: args.inventory.clone(),
+        report: args.report.clone(),
+        checkout: args.checkout.clone().unwrap_or_else(|| root.to_path_buf()),
+        work,
+    };
+    let admissions = || {
+        if runner.cgroup_parent.is_some() { runner.admissions() } else { Ok(Vec::new()) }
+    };
+    let bound = bind::bind(
+        &opts,
+        &mut compile,
+        wpgate.as_mut().map(|w| w as &mut dyn bind::PairLean),
+        &admissions,
+    )?;
+    for why in &bound.why {
+        let _ = writeln!(err, "bind: {why}");
+    }
+    let _ = writeln!(
+        err,
+        "bind: {} ({} jobs, {} pairs, {} controls)",
+        if bound.report.ok { "ok" } else { "FAILED" },
+        bound.report.jobs.len(),
+        bound.report.pairs.len(),
+        bound.report.controls.len()
+    );
+    Ok(bound.report.exit)
 }
 
 /// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
@@ -419,11 +530,7 @@ pub fn run_prepare(
     };
     if let Some(blocked) = blocked {
         let outcome = Outcome::Blocked(blocked);
-        let names = verdict::Names {
-            name,
-            contract: Some(export.contract),
-            ..Default::default()
-        };
+        let names = verdict::Names { name, contract: Some(export.contract), ..Default::default() };
         let verdict = verdict::verdict(&outcome, &names);
         util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
         let _ = writeln!(out, "{}", verdict.line);
