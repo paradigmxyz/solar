@@ -2814,3 +2814,8 @@ fn emit_lean_spec_succeeds_to_here() {
 fn memalias_writes() {
     check("tests/cases/memalias_writes.sol")
 }
+
+#[test]
+fn clz() {
+    check("tests/cases/clz.sol")
+}
