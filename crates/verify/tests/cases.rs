@@ -3148,3 +3148,63 @@ fn spec_import_using() {
 fn houdini_quantified() {
     check("tests/cases/houdini_quantified.sol")
 }
+
+#[test]
+fn neg_wrap() {
+    check("tests/cases/neg_wrap.sol")
+}
+
+#[test]
+fn pure_contract() {
+    check("tests/cases/pure_contract.sol")
+}
+
+#[test]
+fn call_stable() {
+    check("tests/cases/call_stable.sol")
+}
+
+#[test]
+fn ground() {
+    check("tests/cases/ground.sol")
+}
+
+/// In name mode (`SOLAR_VERIFY_NO_HIR`) too, none of `fns` (`Contract.fn`) of `file` verifies.
+fn name_mode_rejects(file: &str, fns: &[&str]) {
+    if z3_missing() {
+        return;
+    }
+    let (got, stderr) = name_mode(file);
+    for f in fns {
+        let st = got.get(*f).map(String::as_str);
+        assert!(matches!(st, Some("failed" | "unsupported")), "{f}: {st:?}\n{stderr}");
+    }
+}
+
+#[test]
+fn pure_contract_cycle() {
+    check("tests/cases/pure_contract_cycle.sol");
+    name_mode_rejects(
+        "tests/cases/pure_contract_cycle.sol",
+        &["Circle.bad_f", "Circle.bad_g", "Chain.bad_inner", "PureContractCycle.bad_partial"],
+    );
+}
+
+/// Grounding a quantifier with more instances than a machine word counts gives up on it rather
+/// than overflowing, in either name-resolution mode.
+#[test]
+fn ground_overflow() {
+    for no_hir in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args(["--dry-run", "--no-infer", "--only", "C.ok_read"])
+            .arg("tests/cases/ground_overflow.sol")
+            .env("NO_COLOR", "1");
+        if no_hir {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let out = cmd.output().expect("run solar-verify");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert!(matches!(out.status.code(), Some(0 | 1)), "{:?}\n{stderr}", out.status.code());
+    }
+}
