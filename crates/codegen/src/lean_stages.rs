@@ -188,6 +188,7 @@ pub(crate) fn mir_pass(
     })?;
     let index = if before != MirPhase::Lowered {
         clear(gcx, &dir)?;
+        started(&dir);
         Some(0)
     } else {
         next_index(gcx, &dir, "Mir", "Stage0.lean", &body)?
@@ -216,8 +217,40 @@ fn json_stage(
         .map_err(|message| error(gcx, format_args!("in `{contract}`: {message}")))
 }
 
+/// Writes a module that is already lowered when its compilation reaches the first lowered pass,
+/// such as a `@phase lowered` MIR input, as `Stage0.lean` with pass `input`. No pass advanced
+/// its phase, so [`mir_pass`] never writes a first stage for it, and the stages of the passes
+/// that follow would have nothing to be compared with. A module that a pass lowered in this
+/// compilation already has its `Stage0.lean`, and is left alone.
+pub(crate) fn mir_input(gcx: Gcx<'_>, module: &Module) -> Result {
+    let contract = module.name.as_str();
+    let Some(dir) = contract_dir(gcx, contract) else { return Ok(()) };
+    if module.phase() != MirPhase::Lowered || !started(&dir) {
+        return Ok(());
+    }
+    let shifts = gcx.sess.opts.evm_version.has_bitwise_shifting();
+    let body = mir_module(module, shifts).map_err(|message| {
+        error(gcx, format_args!("MIR input `{contract}`: {message}"))
+    })?;
+    clear(gcx, &dir)?;
+    write_stage(gcx, &dir, Stage::mir(0, "input"), contract, &body)
+}
+
+/// Records that this compilation started the stages of `dir`, returning whether it had not.
+fn started(dir: &Path) -> bool {
+    static STARTED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut started = STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if started.iter().any(|seen| seen == dir) {
+        return false;
+    }
+    started.push(dir.to_path_buf());
+    true
+}
+
 /// Writes the module stack scheduling compiles when the backend's preparation changed it.
 pub(crate) fn mir_prepared(gcx: Gcx<'_>, module: &Module) -> Result {
+    // A lowered input that no MIR pass ran on reaches the backend without a first stage.
+    mir_input(gcx, module)?;
     mir_pass(gcx, "backend-prepare", 0, MirPhase::Lowered, module)
 }
 
