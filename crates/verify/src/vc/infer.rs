@@ -1044,7 +1044,13 @@ impl<'p, 'a> Vc<'p, 'a> {
         cands.extend(self.absint_candidates(s));
         cands.extend(self.horn_candidates(s.span));
         cands.extend(self.struct_frames(targets, entry));
-        cands.truncate(MAX_CANDIDATES);
+        // Past the cap, the specs (contract invariants above all) come first: a loop that writes
+        // much state (a delegatecall per item, say) has more pairwise relations than the cap,
+        // and dropping the invariants leaves its external calls without them.
+        if cands.len() > MAX_CANDIDATES {
+            cands.sort_by_key(|c| c.origin != "spec");
+            cands.truncate(MAX_CANDIDATES);
+        }
         cands
     }
 

@@ -3237,3 +3237,8 @@ fn opaque_unbounded_code() {
     let global = "error: a @custom:unbounded spec function is for specs only";
     assert_eq!(run.stderr.matches(global).count(), 3, "{}", run.stderr);
 }
+
+#[test]
+fn infer_cap() {
+    check("tests/cases/infer_cap.sol")
+}
