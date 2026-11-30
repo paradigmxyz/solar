@@ -1,0 +1,29 @@
+{
+  "schema": "solar-certify",
+  "version": "1.6",
+  "kind": "loop_fuel",
+  "body": {
+    "final_evm_ir": "Evm4.json",
+    "function": "Bump.bump",
+    "outcome": {
+      "bounded": {
+        "body": "12",
+        "entry": "20",
+        "exit": "9",
+        "exit_gas": "198909",
+        "fuel": "231584178474632390847141970017375815706539969331281128078915168015826259279871",
+        "gas": null,
+        "header": 3,
+        "iterations": null,
+        "limit": {
+          "arg": 0
+        },
+        "max_item_cost": "22100",
+        "max_iterations": "69557906658187",
+        "memory": "9",
+        "per_iteration_gas": "265200"
+      }
+    },
+    "selector": 1807200729
+  }
+}

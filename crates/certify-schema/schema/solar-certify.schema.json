@@ -1692,7 +1692,7 @@
     },
     "FixedFuel": {
       "additionalProperties": false,
-      "description": "Untrusted resource numbers of one counted loop, which `Verify.Gas.FixedFuel.verdictOf` and\nthe loop resource module re-check.",
+      "description": "Deprecated since 1.6, never written: use [`LoopFuel`], whose numbers are integers of any size.\n\nUntrusted resource numbers of one counted loop, which `Verify.Gas.FixedFuel.verdictOf` and\nthe loop resource module re-check.",
       "properties": {
         "body": {
           "description": "The items one iteration executes.",
@@ -1991,6 +1991,163 @@
         "calls"
       ],
       "type": "object"
+    },
+    "FuelNumbers": {
+      "additionalProperties": false,
+      "description": "The numbers of a loop's resource bound, all integers of any size.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Int",
+          "description": "The items one iteration executes."
+        },
+        "entry": {
+          "$ref": "#/$defs/Int",
+          "description": "The items before the loop."
+        },
+        "exit": {
+          "$ref": "#/$defs/Int",
+          "description": "The items from the header to the end."
+        },
+        "exit_gas": {
+          "$ref": "#/$defs/Int",
+          "description": "The gas outside the iterations at most."
+        },
+        "fuel": {
+          "$ref": "#/$defs/Int",
+          "description": "The block fuel of the whole run."
+        },
+        "gas": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Int"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bound, when the limit is a literal."
+        },
+        "header": {
+          "description": "The loop's header block.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "iterations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Int"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The iteration limit, if it is a literal."
+        },
+        "limit": {
+          "$ref": "#/$defs/Limit",
+          "description": "Where the limit is read."
+        },
+        "max_item_cost": {
+          "$ref": "#/$defs/Int",
+          "description": "The highest cost of one item."
+        },
+        "max_iterations": {
+          "$ref": "#/$defs/Int",
+          "description": "The largest iteration count below 2^64 gas, or -1 when none fits."
+        },
+        "memory": {
+          "$ref": "#/$defs/Int",
+          "description": "The memory expansion cost bound."
+        },
+        "per_iteration_gas": {
+          "$ref": "#/$defs/Int",
+          "description": "The gas one iteration costs at most."
+        }
+      },
+      "required": [
+        "header",
+        "body",
+        "exit",
+        "entry",
+        "fuel",
+        "limit",
+        "max_item_cost",
+        "memory",
+        "per_iteration_gas",
+        "exit_gas",
+        "max_iterations"
+      ],
+      "type": "object"
+    },
+    "FuelOutcome": {
+      "description": "What a loop's resource bound decides.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The loop's runs fit below 2^64 gas.",
+          "properties": {
+            "bounded": {
+              "$ref": "#/$defs/FuelNumbers"
+            }
+          },
+          "required": [
+            "bounded"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "They do not.",
+          "properties": {
+            "outOfGas": {
+              "additionalProperties": false,
+              "properties": {
+                "numbers": {
+                  "$ref": "#/$defs/FuelNumbers",
+                  "description": "The numbers."
+                },
+                "why": {
+                  "description": "Why, in words.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "numbers",
+                "why"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "outOfGas"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The loop is outside what the bound covers.",
+          "properties": {
+            "unsupported": {
+              "additionalProperties": false,
+              "properties": {
+                "why": {
+                  "description": "Why, in words.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "why"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "unsupported"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "FuelVerdict": {
       "description": "What the resource bound decides.",
@@ -3316,7 +3473,7 @@
         },
         {
           "const": "fixed_fuel",
-          "description": "Untrusted loop resource numbers the kernel re-checks ([`cert::FixedFuel`]).",
+          "description": "Deprecated since 1.6 and never written: see `loop_fuel` ([`cert::FixedFuel`]).",
           "type": "string"
         },
         {
@@ -3367,6 +3524,11 @@
         {
           "const": "binding_report",
           "description": "The binding gate's report (since 1.4) ([`binding::BindingReport`]).",
+          "type": "string"
+        },
+        {
+          "const": "loop_fuel",
+          "description": "Untrusted loop resource numbers the kernel re-checks, replacing `fixed_fuel` (since 1.6)\n([`cert::LoopFuel`]).",
           "type": "string"
         }
       ]
@@ -3534,6 +3696,39 @@
         "span",
         "occurrence",
         "vars"
+      ],
+      "type": "object"
+    },
+    "LoopFuel": {
+      "additionalProperties": false,
+      "description": "Untrusted resource numbers of one counted loop, which the kernel re-checks (since 1.6).",
+      "properties": {
+        "final_evm_ir": {
+          "description": "The final EVM IR stage document (`Evm8.json`).",
+          "type": "string"
+        },
+        "function": {
+          "description": "The function (`Contract.f`).",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/FuelOutcome",
+          "description": "What the bound decides, with its numbers."
+        },
+        "selector": {
+          "description": "Its selector, when the bound is restricted to it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "function",
+        "final_evm_ir",
+        "outcome"
       ],
       "type": "object"
     },
@@ -5483,7 +5678,7 @@
           "type": "string"
         },
         "pass_run": {
-          "description": "The invocation of that pass in its pipeline, counted from 0 (a pass that runs twice, such\nas `dce`, has invocations 0 and 1).",
+          "description": "The invocation of that pass in its pipeline, counted from 0 over every enabled\ninvocation of that pass name: for MIR from the start of the module's whole pipeline,\nsemantic passes included; for EVM IR from the start of the EVM IR pipeline. A pass that\nruns once, such as `backend-prepare` or `stack-schedule`, is always 0.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -6895,7 +7090,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.5. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.6. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -7361,6 +7556,30 @@
         },
         "kind": {
           "const": "binding_report"
+        },
+        "schema": {
+          "const": "solar-certify"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schema",
+        "version",
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/LoopFuel"
+        },
+        "kind": {
+          "const": "loop_fuel"
         },
         "schema": {
           "const": "solar-certify"

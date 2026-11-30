@@ -53,7 +53,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = Version { major: 1, minor: 5 };
+pub const VERSION: Version = Version { major: 1, minor: 6 };
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -267,7 +267,7 @@ documents! {
     Pins(pins::Pins) = "pins",
     /// An untrusted assembly certificate the kernel re-checks ([`cert::AsmCert`]).
     AsmCert(cert::AsmCert) = "asm_cert",
-    /// Untrusted loop resource numbers the kernel re-checks ([`cert::FixedFuel`]).
+    /// Deprecated since 1.6 and never written: see `loop_fuel` ([`cert::FixedFuel`]).
     FixedFuel(cert::FixedFuel) = "fixed_fuel",
     /// What Lean checked of a generated module ([`lean::LeanReport`]).
     LeanReport(lean::LeanReport) = "lean_report",
@@ -290,6 +290,9 @@ documents! {
     BindingInventory(binding::BindingInventory) = "binding_inventory",
     /// The binding gate's report (since 1.4) ([`binding::BindingReport`]).
     BindingReport(binding::BindingReport) = "binding_report",
+    /// Untrusted loop resource numbers the kernel re-checks, replacing `fixed_fuel` (since 1.6)
+    /// ([`cert::LoopFuel`]).
+    LoopFuel(cert::LoopFuel) = "loop_fuel",
 }
 
 impl fmt::Display for Kind {
@@ -471,4 +474,5 @@ bodies! {
     SolcAst(source::SolcAst),
     BindingInventory(binding::BindingInventory),
     BindingReport(binding::BindingReport),
+    LoopFuel(cert::LoopFuel),
 }

@@ -539,6 +539,27 @@ pub(crate) fn example(kind: Kind) -> Document {
         Kind::CertifyRequest => request(),
         Kind::BindingInventory => inventory().into(),
         Kind::BindingReport => binding_report(),
+        Kind::LoopFuel => solar_certify_schema::cert::LoopFuel {
+            function: "Bump.bump".into(),
+            selector: Some(0x6bb7b1d9),
+            final_evm_ir: "Evm4.json".into(),
+            outcome: solar_certify_schema::cert::FuelOutcome::Bounded(solar_certify_schema::cert::FuelNumbers {
+                header: 3,
+                body: Int::from(12),
+                exit: Int::from(9),
+                entry: Int::from(20),
+                fuel: "231584178474632390847141970017375815706539969331281128078915168015826259279871".parse().unwrap(),
+                iterations: None,
+                limit: Limit::Arg(0),
+                max_item_cost: Int::from(22100),
+                memory: Int::from(9),
+                per_iteration_gas: Int::from(265200),
+                exit_gas: Int::from(198909),
+                gas: None,
+                max_iterations: Int::from(69557906658187u64),
+            }),
+        }
+        .into(),
         Kind::SolcAst => solar_certify_schema::source::SolcAst {
             source: SourceFile { path: "Entry.sol".into(), sha256: sha(0xf4) },
             solc: SolcPin { version: "0.8.35".into(), sha256: sha(0x35) },

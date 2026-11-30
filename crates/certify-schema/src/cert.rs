@@ -130,6 +130,8 @@ pub enum FuelVerdict {
     Unsupported,
 }
 
+/// Deprecated since 1.6, never written: use [`LoopFuel`], whose numbers are integers of any size.
+///
 /// Untrusted resource numbers of one counted loop, which `Verify.Gas.FixedFuel.verdictOf` and
 /// the loop resource module re-check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,4 +175,73 @@ pub struct FixedFuel {
     pub verdict: FuelVerdict,
     /// Why, for any verdict but `bounded`.
     pub why: Option<String>,
+}
+
+/// The numbers of a loop's resource bound, all integers of any size.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FuelNumbers {
+    /// The loop's header block.
+    pub header: u32,
+    /// The items one iteration executes.
+    pub body: Int,
+    /// The items from the header to the end.
+    pub exit: Int,
+    /// The items before the loop.
+    pub entry: Int,
+    /// The block fuel of the whole run.
+    pub fuel: Int,
+    /// The iteration limit, if it is a literal.
+    pub iterations: Option<Int>,
+    /// Where the limit is read.
+    pub limit: Limit,
+    /// The highest cost of one item.
+    pub max_item_cost: Int,
+    /// The memory expansion cost bound.
+    pub memory: Int,
+    /// The gas one iteration costs at most.
+    pub per_iteration_gas: Int,
+    /// The gas outside the iterations at most.
+    pub exit_gas: Int,
+    /// The bound, when the limit is a literal.
+    pub gas: Option<Int>,
+    /// The largest iteration count below 2^64 gas, or -1 when none fits.
+    pub max_iterations: Int,
+}
+
+/// What a loop's resource bound decides.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum FuelOutcome {
+    /// The loop's runs fit below 2^64 gas.
+    Bounded(FuelNumbers),
+    /// They do not.
+    OutOfGas {
+        /// The numbers.
+        numbers: FuelNumbers,
+        /// Why, in words.
+        why: String,
+    },
+    /// The loop is outside what the bound covers.
+    Unsupported {
+        /// Why, in words.
+        why: String,
+    },
+}
+
+/// Untrusted resource numbers of one counted loop, which the kernel re-checks (since 1.6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LoopFuel {
+    /// The function (`Contract.f`).
+    pub function: String,
+    /// Its selector, when the bound is restricted to it.
+    pub selector: Option<u32>,
+    /// The final EVM IR stage document (`Evm8.json`).
+    pub final_evm_ir: String,
+    /// What the bound decides, with its numbers.
+    pub outcome: FuelOutcome,
 }

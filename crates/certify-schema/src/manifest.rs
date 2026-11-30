@@ -46,8 +46,10 @@ pub struct StageEntry {
     pub index: u32,
     /// The pass that produced it.
     pub pass: String,
-    /// The invocation of that pass in its pipeline, counted from 0 (a pass that runs twice, such
-    /// as `dce`, has invocations 0 and 1).
+    /// The invocation of that pass in its pipeline, counted from 0 over every enabled
+    /// invocation of that pass name: for MIR from the start of the module's whole pipeline,
+    /// semantic passes included; for EVM IR from the start of the EVM IR pipeline. A pass that
+    /// runs once, such as `backend-prepare` or `stack-schedule`, is always 0.
     pub pass_run: u32,
     /// The artifact this one was compared against and differs from, as solar named it: the stage
     /// before it, so that a pass's input and output are the pair `(previous, file)`. `null` for
