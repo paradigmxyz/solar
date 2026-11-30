@@ -32,6 +32,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
     process::Command,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 /// The axioms a binding theorem may rest on.
@@ -338,9 +342,9 @@ impl StepRunner {
 }
 
 /// The compiler the gate runs.
-pub trait Compile {
+pub trait Compile: Sync {
     /// Compiles `source` with the job's options, exporting into `gen_dir`; returns the exit status.
-    fn compile(&mut self, job: &Job, source: &Path, gen_dir: &Path) -> Result<i32>;
+    fn compile(&self, job: &Job, source: &Path, gen_dir: &Path) -> Result<i32>;
     /// The SHA-256 of the binary that compiles.
     fn binary_sha256(&self) -> Sha256;
 }
@@ -374,7 +378,7 @@ impl Solar {
 }
 
 impl Compile for Solar {
-    fn compile(&mut self, job: &Job, source: &Path, gen_dir: &Path) -> Result<i32> {
+    fn compile(&self, job: &Job, source: &Path, gen_dir: &Path) -> Result<i32> {
         let out = gen_dir.parent().unwrap_or(gen_dir);
         let argv = self.argv(job, source, gen_dir);
         self.runner.run(&format!("bind-compile-{}", job.id), out, Some(out), &[], &argv)
@@ -405,13 +409,18 @@ pub struct LeanRequest {
 }
 
 /// The Lean check of a pair's binding theorem; it answers only through the report it writes.
-pub trait PairLean {
+pub trait PairLean: Sync {
     /// Runs the check; returns its exit status.
-    fn check(&mut self, request: &LeanRequest) -> Result<i32>;
+    fn check(&self, request: &LeanRequest) -> Result<i32>;
+    /// The directory whose build products (`.olean` files) the check may import besides the
+    /// export's Lean files.
+    fn package_build(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
-/// `lake exe wpgate pair BEFORE BEFORE_SHA256 AFTER AFTER_SHA256 --report PATH` in the binding
-/// package, with the run's own build directory in `WPGATE_BUILD_DIR`.
+/// `lake exe wpgate pair --before F --before-sha256 H --after F --after-sha256 H --report PATH` in
+/// the binding package, with the run's own build directory in `WPGATE_BUILD_DIR`.
 #[derive(Debug)]
 pub struct Wpgate {
     /// The lake program.
@@ -430,9 +439,13 @@ impl Wpgate {
             "exe".into(),
             "wpgate".into(),
             "pair".into(),
+            "--before".into(),
             request.before.display().to_string(),
+            "--before-sha256".into(),
             request.before_sha256.to_string(),
+            "--after".into(),
             request.after.display().to_string(),
+            "--after-sha256".into(),
             request.after_sha256.to_string(),
             "--report".into(),
             request.report.display().to_string(),
@@ -441,7 +454,11 @@ impl Wpgate {
 }
 
 impl PairLean for Wpgate {
-    fn check(&mut self, request: &LeanRequest) -> Result<i32> {
+    fn package_build(&self) -> Option<PathBuf> {
+        Some(self.wp_dir.join(".lake").join("build"))
+    }
+
+    fn check(&self, request: &LeanRequest) -> Result<i32> {
         let run_dir = request.build_dir.parent().unwrap_or(&request.build_dir);
         self.runner.run(
             &format!("bind-lean-{}", request.pair.id),
@@ -454,21 +471,21 @@ impl PairLean for Wpgate {
 }
 
 /// Points where a refusing control edits a run; every hook is a no-op by default.
-pub trait Hooks {
+pub trait Hooks: Sync {
     /// Before a job's output directory is made.
-    fn before_compile(&mut self, _job: &Job, _out: &Path) -> Result<()> {
+    fn before_compile(&self, _job: &Job, _out: &Path) -> Result<()> {
         Ok(())
     }
     /// After a compile; returns the exit status the gate sees.
-    fn after_compile(&mut self, _job: &Job, _out: &Path, exit: i32) -> Result<i32> {
+    fn after_compile(&self, _job: &Job, _out: &Path, exit: i32) -> Result<i32> {
         Ok(exit)
     }
     /// Whether the gate leaves a pair without a result.
-    fn skip_pair(&mut self, _pair: &Pair) -> bool {
+    fn skip_pair(&self, _pair: &Pair) -> bool {
         false
     }
     /// Before Lean runs, after the gate made its request and its run directory.
-    fn before_lean(&mut self, _export: &Export, _request: &mut LeanRequest) -> Result<()> {
+    fn before_lean(&self, _export: &Export, _request: &mut LeanRequest) -> Result<()> {
         Ok(())
     }
 }
@@ -699,6 +716,76 @@ pub fn check_export(
     Ok((chain, export))
 }
 
+/// Every file under `dir` by its path relative to `dir`, with its bytes, in which each
+/// occurrence of `dir`'s own path is replaced by `<run>`, so runs in different directories
+/// compare equal when they differ only there.
+pub fn snapshot(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        own: &[Vec<u8>],
+        out: &mut BTreeMap<String, Vec<u8>>,
+    ) -> Result<()> {
+        let entries = std::fs::read_dir(dir).map_err(|e| Error::io("listing a run", e))?;
+        for entry in entries {
+            let path = entry.map_err(|e| Error::io("listing a run", e))?.path();
+            let rel = path.strip_prefix(root).unwrap_or(&path).display().to_string();
+            if path.is_dir() {
+                out.insert(format!("{rel}/"), Vec::new());
+                walk(root, &path, own, out)?;
+            } else {
+                let mut bytes = util::read(&path)?;
+                for own in own {
+                    bytes = replace_bytes(&bytes, own, b"<run>");
+                }
+                out.insert(rel, bytes);
+            }
+        }
+        Ok(())
+    }
+    let mut own = vec![dir.display().to_string().into_bytes()];
+    if let Ok(real) = dir.canonicalize() {
+        own.push(real.display().to_string().into_bytes());
+    }
+    // NOTE: the longer spelling first, so a canonical path that extends the given one is whole.
+    own.sort_by_key(|o| std::cmp::Reverse(o.len()));
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &own, &mut out)?;
+    Ok(out)
+}
+
+fn replace_bytes(haystack: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
+    if needle.is_empty() {
+        return haystack.to_vec();
+    }
+    let mut out = Vec::with_capacity(haystack.len());
+    let mut i = 0;
+    while i < haystack.len() {
+        if haystack[i..].starts_with(needle) {
+            out.extend_from_slice(with);
+            i += needle.len();
+        } else {
+            out.push(haystack[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// How two runs' snapshots differ: files only one has, and files whose bytes differ.
+pub fn differences(a: &BTreeMap<String, Vec<u8>>, b: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    let mut why = Vec::new();
+    for (name, bytes) in a {
+        match b.get(name) {
+            None => why.push(format!("{name} is missing")),
+            Some(other) if other != bytes => why.push(format!("{name} has other bytes")),
+            Some(_) => {}
+        }
+    }
+    why.extend(b.keys().filter(|k| !a.contains_key(*k)).map(|k| format!("{k} is new")));
+    why
+}
+
 /// Every bindable file or staging directory under `dir`, relative to it, sorted.
 pub fn leftovers(dir: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -765,11 +852,39 @@ impl Checked {
 /// The gate: the compiler, the Lean check and the edits of a control.
 pub struct Gate<'a> {
     /// The compiler.
-    pub compile: &'a mut dyn Compile,
+    pub compile: &'a dyn Compile,
     /// The Lean check; without one every pair fails.
-    pub lean: Option<&'a mut dyn PairLean>,
+    pub lean: Option<&'a dyn PairLean>,
     /// The edits.
-    pub hooks: &'a mut dyn Hooks,
+    pub hooks: &'a dyn Hooks,
+    /// How many times each job is compiled; every run must export the same files and bytes.
+    pub runs: u32,
+    /// How many compiles or Lean checks run at a time.
+    pub jobs: usize,
+}
+
+/// Runs `f` on every item, at most `n` at a time; returns the results in the items' order.
+pub fn parallel<T: Sync, R: Send>(items: &[T], n: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..n.clamp(1, items.len().max(1)) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let r = f(item);
+                    *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|m| {
+            m.into_inner().unwrap_or_else(|e| e.into_inner()).expect("every item runs exactly once")
+        })
+        .collect()
 }
 
 fn fail(outcome: &mut Outcome, why: &mut Vec<String>, reason: impl Into<String>) {
@@ -805,12 +920,7 @@ fn new_pair_result(pair: &Pair) -> PairResult {
 impl Gate<'_> {
     /// Checks every job and pair of `inventory` (whose sources are relative to `dir`), writing
     /// under `work`, which must not exist.
-    pub fn check(
-        &mut self,
-        inventory: &BindingInventory,
-        dir: &Path,
-        work: &Path,
-    ) -> Result<Checked> {
+    pub fn check(&self, inventory: &BindingInventory, dir: &Path, work: &Path) -> Result<Checked> {
         if work.exists() {
             return Err(Error::refused(format!("{} already exists", work.display())));
         }
@@ -818,35 +928,36 @@ impl Gate<'_> {
         util::create_dir(&work.join("pairs"))?;
         let mut checked = Checked::default();
         let mut exports = BTreeMap::new();
-        for job in &inventory.jobs {
-            let (result, export) =
-                self.job(job, inventory, dir, &work.join("jobs")).unwrap_or_else(|e| {
-                    let mut r = new_job_result(job);
-                    fail(&mut r.outcome, &mut r.why, format!("error: {e}"));
-                    (r, None)
-                });
+        let jobs_dir = work.join("jobs");
+        // NOTE: results keep the inventory's order whatever order the jobs finish in.
+        let results = parallel(&inventory.jobs, self.jobs, |job| {
+            self.job(job, inventory, dir, &jobs_dir).unwrap_or_else(|e| {
+                let mut r = new_job_result(job);
+                fail(&mut r.outcome, &mut r.why, format!("error: {e}"));
+                (r, None)
+            })
+        });
+        for (job, (result, export)) in inventory.jobs.iter().zip(results) {
             if let Some(export) = export {
                 exports.insert(job.id.clone(), export);
             }
             checked.jobs.push(result);
         }
-        for pair in &inventory.pairs {
-            if self.hooks.skip_pair(pair) {
-                continue;
-            }
-            let result =
-                self.pair(pair, exports.get(&pair.job), &work.join("pairs")).unwrap_or_else(|e| {
-                    let mut r = new_pair_result(pair);
-                    fail(&mut r.outcome, &mut r.why, format!("error: {e}"));
-                    r
-                });
-            checked.pairs.push(result);
-        }
+        let pairs: Vec<&Pair> =
+            inventory.pairs.iter().filter(|p| !self.hooks.skip_pair(p)).collect();
+        let pairs_dir = work.join("pairs");
+        checked.pairs = parallel(&pairs, self.jobs, |pair| {
+            self.pair(pair, exports.get(&pair.job), &pairs_dir).unwrap_or_else(|e| {
+                let mut r = new_pair_result(pair);
+                fail(&mut r.outcome, &mut r.why, format!("error: {e}"));
+                r
+            })
+        });
         Ok(checked)
     }
 
     fn job(
-        &mut self,
+        &self,
         job: &Job,
         inventory: &BindingInventory,
         dir: &Path,
@@ -881,9 +992,68 @@ impl Gate<'_> {
             fail(&mut r.outcome, &mut r.why, reason);
             return Ok((r, None));
         }
-        let gen_dir = out.join("gen");
-        let exit = self.compile.compile(job, &source, &gen_dir)?;
-        let exit = self.hooks.after_compile(job, &out, exit)?;
+        let (mut r, export) = self.first_run(job, inventory, &source, &out, r)?;
+        if r.outcome != Outcome::Pass {
+            return Ok((r, None));
+        }
+        let run0 = out.join("run0");
+        let reference = snapshot(&run0)?;
+        for run in 1..self.runs.max(1) {
+            let run_dir = out.join(format!("run{run}"));
+            if let Err(e) = std::fs::create_dir(&run_dir) {
+                let reason = format!("output directory jobs/{}/run{run} is not new: {e}", job.id);
+                fail(&mut r.outcome, &mut r.why, reason);
+                return Ok((r, None));
+            }
+            let exit = self.compile.compile(job, &source, &run_dir.join("gen"))?;
+            let exit = self.hooks.after_compile(job, &run_dir, exit)?;
+            if exit != r.exit {
+                let reason = format!("run {run} exited {exit}, run 0 exited {}", r.exit);
+                fail(&mut r.outcome, &mut r.why, reason);
+            }
+            if job.expect == Expect::Fails {
+                let left = leftovers(&run_dir);
+                if !left.is_empty() {
+                    let reason = format!(
+                        "the failed compile left bindable files in run {run}: {}",
+                        left.join(", ")
+                    );
+                    fail(&mut r.outcome, &mut r.why, reason);
+                    r.leftovers.extend(left.into_iter().map(|f| format!("run{run}/{f}")));
+                }
+            }
+            for difference in differences(&reference, &snapshot(&run_dir)?) {
+                fail(
+                    &mut r.outcome,
+                    &mut r.why,
+                    format!("run {run} differs from run 0: {difference}"),
+                );
+            }
+        }
+        if r.outcome != Outcome::Pass {
+            return Ok((r, None));
+        }
+        Ok((r, export))
+    }
+
+    /// The first run of a job, in `out/run0`: the compile, its exit and its export's check.
+    fn first_run(
+        &self,
+        job: &Job,
+        inventory: &BindingInventory,
+        source: &Path,
+        out: &Path,
+        mut r: JobResult,
+    ) -> Result<(JobResult, Option<Export>)> {
+        let run_dir = out.join("run0");
+        if let Err(e) = std::fs::create_dir(&run_dir) {
+            let reason = format!("output directory jobs/{}/run0 is not new: {e}", job.id);
+            fail(&mut r.outcome, &mut r.why, reason);
+            return Ok((r, None));
+        }
+        let gen_dir = run_dir.join("gen");
+        let exit = self.compile.compile(job, source, &gen_dir)?;
+        let exit = self.hooks.after_compile(job, &run_dir, exit)?;
         r.exit = exit;
         match job.expect {
             Expect::Compiles => {
@@ -918,7 +1088,7 @@ impl Gate<'_> {
                 if exit == 0 {
                     fail(&mut r.outcome, &mut r.why, "solar exited 0, expected to fail");
                 }
-                r.leftovers = leftovers(&out);
+                r.leftovers = leftovers(&run_dir);
                 if !r.leftovers.is_empty() {
                     let reason = format!(
                         "the failed compile left bindable files: {}",
@@ -931,7 +1101,7 @@ impl Gate<'_> {
         Ok((r, None))
     }
 
-    fn pair(&mut self, pair: &Pair, export: Option<&Export>, pairs: &Path) -> Result<PairResult> {
+    fn pair(&self, pair: &Pair, export: Option<&Export>, pairs: &Path) -> Result<PairResult> {
         let mut r = new_pair_result(pair);
         let Some(export) = export else {
             fail(&mut r.outcome, &mut r.why, format!("job `{}` has no checked export", pair.job));
@@ -1001,6 +1171,28 @@ impl Gate<'_> {
         };
         self.hooks.before_lean(export, &mut request)?;
 
+        // Lean must be handed the export's own two files with their checked digests.
+        for (path, name, sha) in [
+            (&request.before, &before_name, request.before_sha256),
+            (&request.after, &after_name, request.after_sha256),
+        ] {
+            let real = path.canonicalize().ok();
+            if real.is_none() || real != export.dir.join(name).canonicalize().ok() {
+                let reason = format!(
+                    "imported {} is not one of the export's Lean files: it is handed {}",
+                    name,
+                    path.display()
+                );
+                fail(&mut r.outcome, &mut r.why, reason);
+            } else if export.lean.get(name.as_str()) != Some(&sha) {
+                fail(
+                    &mut r.outcome,
+                    &mut r.why,
+                    format!("imported {name} differs from the export"),
+                );
+            }
+        }
+
         // The export must still be as its check found it.
         let stale = |r: &mut PairResult| {
             for (name, digests) in [
@@ -1031,7 +1223,7 @@ impl Gate<'_> {
         if r.outcome == Outcome::Fail {
             return Ok(r);
         }
-        let Some(lean) = self.lean.as_deref_mut() else {
+        let Some(lean) = self.lean else {
             fail(&mut r.outcome, &mut r.why, "no Lean check (--wp-dir) to run");
             return Ok(r);
         };
@@ -1075,7 +1267,13 @@ impl Gate<'_> {
             None => why.push("lean_report has no imports probe".to_string()),
             Some(Err(e)) => why.push(format!("lean_report's imports probe: {e}")),
             Some(Ok(imports)) => {
-                why.extend(check_imports(export, &imports, [&before_name, &after_name]));
+                let package = lean.package_build();
+                why.extend(check_imports(
+                    export,
+                    package.as_deref(),
+                    &imports,
+                    [&before_name, &after_name],
+                ));
                 r.imports = imports;
             }
         }
@@ -1087,14 +1285,26 @@ impl Gate<'_> {
     }
 }
 
-/// Checks that Lean imported exactly the export's Lean files, as their checks recorded them, and
-/// the pair's two among them.
-fn check_imports(export: &Export, imports: &[ImportDigest], pair: [&String; 2]) -> Vec<String> {
+/// Checks that Lean imported only the export's Lean files, as their checks recorded them, and the
+/// pair's two among them, besides the build products (`.olean` files) of the Lean package.
+fn check_imports(
+    export: &Export,
+    package: Option<&Path>,
+    imports: &[ImportDigest],
+    pair: [&String; 2],
+) -> Vec<String> {
     let mut why = Vec::new();
     let root = export.dir.canonicalize().unwrap_or_else(|_| export.dir.clone());
+    let package = package.and_then(|p| p.canonicalize().ok());
     let mut seen = BTreeSet::new();
     for import in imports {
         let path = Path::new(&import.path);
+        if let Some(package) = &package
+            && path.extension().is_some_and(|e| e == "olean")
+            && path.canonicalize().is_ok_and(|real| real.starts_with(package))
+        {
+            continue;
+        }
         let shown = path
             .file_name()
             .map_or_else(|| import.path.clone(), |n| n.to_string_lossy().into_owned());
@@ -1253,14 +1463,14 @@ impl Control {
 }
 
 impl Hooks for Control {
-    fn before_compile(&mut self, _job: &Job, out: &Path) -> Result<()> {
+    fn before_compile(&self, _job: &Job, out: &Path) -> Result<()> {
         if *self == Self::NonFreshOutput {
             util::write(&out.join("Stage0.json"), "{}")?;
         }
         Ok(())
     }
 
-    fn after_compile(&mut self, job: &Job, out: &Path, exit: i32) -> Result<i32> {
+    fn after_compile(&self, job: &Job, out: &Path, exit: i32) -> Result<i32> {
         let dir = out.join("gen").join(&job.contract);
         match self {
             Self::FailedCompileLeftover => return Ok(1),
@@ -1283,11 +1493,11 @@ impl Hooks for Control {
         Ok(exit)
     }
 
-    fn skip_pair(&mut self, _pair: &Pair) -> bool {
+    fn skip_pair(&self, _pair: &Pair) -> bool {
         *self == Self::OmittedPair
     }
 
-    fn before_lean(&mut self, export: &Export, request: &mut LeanRequest) -> Result<()> {
+    fn before_lean(&self, export: &Export, request: &mut LeanRequest) -> Result<()> {
         match self {
             Self::StaleImport => {
                 let mut bytes = util::read(&request.after)?;
@@ -1315,8 +1525,10 @@ pub fn controls(
     inventory: &BindingInventory,
     dir: &Path,
     work: &Path,
-    compile: &mut dyn Compile,
-    mut lean: Option<&mut dyn PairLean>,
+    compile: &dyn Compile,
+    lean: Option<&dyn PairLean>,
+    runs: u32,
+    jobs: usize,
 ) -> Vec<ControlResult> {
     let mut results = Vec::new();
     for control in Control::ALL {
@@ -1329,12 +1541,7 @@ pub fn controls(
         match control.inventory(inventory) {
             Err(e) => result.why.push(format!("cannot run: {e}")),
             Ok(edited) => {
-                let mut hooks = control;
-                let mut gate = Gate {
-                    compile: &mut *compile,
-                    lean: lean.as_mut().map(|l| &mut **l as &mut dyn PairLean),
-                    hooks: &mut hooks,
-                };
+                let gate = Gate { compile, lean, hooks: &control, runs, jobs };
                 match gate.check(&edited, dir, &work.join(control.name())) {
                     Ok(checked) => {
                         result.why = checked.failures(&edited);
@@ -1360,6 +1567,10 @@ pub struct Options {
     pub checkout: PathBuf,
     /// The run's directory, which must not exist.
     pub work: PathBuf,
+    /// How many times each job is compiled.
+    pub runs: u32,
+    /// How many compiles or Lean checks run at a time.
+    pub jobs: usize,
 }
 
 /// A binding run's report and every reason it fails.
@@ -1374,8 +1585,8 @@ pub struct Bound {
 /// Runs the gate and writes the report, whenever the inventory can be read.
 pub fn bind(
     opts: &Options,
-    compile: &mut dyn Compile,
-    mut lean: Option<&mut dyn PairLean>,
+    compile: &dyn Compile,
+    lean: Option<&dyn PairLean>,
     admissions: &dyn Fn() -> Result<Vec<Admission>>,
 ) -> Result<Bound> {
     let loaded = load(&opts.inventory)?;
@@ -1405,12 +1616,8 @@ pub fn bind(
             if opts.work.exists() {
                 outside.push(format!("the run's directory {} already exists", opts.work.display()));
             } else {
-                let mut hooks = NoHooks;
-                let mut gate = Gate {
-                    compile: &mut *compile,
-                    lean: lean.as_mut().map(|l| &mut **l as &mut dyn PairLean),
-                    hooks: &mut hooks,
-                };
+                let gate =
+                    Gate { compile, lean, hooks: &NoHooks, runs: opts.runs, jobs: opts.jobs };
                 match gate.check(inventory, &loaded.dir, &opts.work.join("run")) {
                     Ok(checked) => {
                         why.extend(checked.failures(inventory));
@@ -1419,8 +1626,15 @@ pub fn bind(
                     }
                     Err(e) => outside.push(format!("error: {e}")),
                 }
-                report.controls =
-                    controls(inventory, &loaded.dir, &opts.work.join("controls"), compile, lean);
+                report.controls = controls(
+                    inventory,
+                    &loaded.dir,
+                    &opts.work.join("controls"),
+                    compile,
+                    lean,
+                    opts.runs,
+                    opts.jobs,
+                );
                 for c in report.controls.iter().filter(|c| !c.refused) {
                     why.push(format!(
                         "control {} was not refused: {}",
@@ -1449,7 +1663,7 @@ pub mod testing {
     use super::*;
 
     /// An edit of a copied export (`gen/<contract>`).
-    pub type ExportEdit = Box<dyn FnMut(&Job, &Path)>;
+    pub type ExportEdit = Box<dyn Fn(&Job, &Path) + Send + Sync>;
 
     /// A compiler that copies a committed export (`<exports>/<job>/gen`) into the output
     /// directory and applies `edit` to the copy, or exports nothing and exits 1 for a job
@@ -1479,7 +1693,7 @@ pub mod testing {
     }
 
     impl Compile for FixtureCompiler {
-        fn compile(&mut self, job: &Job, _source: &Path, gen_dir: &Path) -> Result<i32> {
+        fn compile(&self, job: &Job, _source: &Path, gen_dir: &Path) -> Result<i32> {
             util::create_dir(gen_dir)?;
             let fixture = self.exports.join(&job.id).join("gen");
             if !fixture.is_dir() {
@@ -1496,7 +1710,7 @@ pub mod testing {
     }
 
     /// An edit of a fake Lean report; returning `None` writes no report.
-    pub type ReportEdit = Box<dyn FnMut(&LeanRequest, &mut LeanReport) -> Option<()>>;
+    pub type ReportEdit = Box<dyn Fn(&LeanRequest, &mut LeanReport) -> Option<()> + Send + Sync>;
 
     /// A Lean check that reads the two files it is handed and reports the theorem checked with
     /// what it read, after `edit` changes the report.
@@ -1519,7 +1733,7 @@ pub mod testing {
     }
 
     impl PairLean for FakeLean {
-        fn check(&mut self, request: &LeanRequest) -> Result<i32> {
+        fn check(&self, request: &LeanRequest) -> Result<i32> {
             let imports = [&request.before, &request.after]
                 .iter()
                 .map(|p| {
