@@ -1118,7 +1118,17 @@ impl<'p, 'a> Vc<'p, 'a> {
         args: &[Val],
         rets: &[Val],
         value: &str,
-    ) -> (Env, Vec<String>) {
+    ) -> R<(Env, Vec<String>)> {
+        // The call's arguments and returns bind as the interface's types take them (see
+        // `bind_as`), before anything of the caller's environment is set aside.
+        let mut params = vec![];
+        for ((_, ty), a) in self.keyed_params(f).iter().zip(args) {
+            params.push(Self::bind_as(ty, a, f.span)?);
+        }
+        let mut outs = vec![];
+        for ((_, ty), a) in self.keyed_rets(f).iter().zip(rets) {
+            outs.push(Self::bind_as(ty, a, f.span)?);
+        }
         let saved = std::mem::take(&mut self.env);
         for k in ["this", "block.timestamp"] {
             if let Some(v) = saved.get(k) {
@@ -1130,18 +1140,18 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.env.insert("msg.sender".to_string(), v.clone());
         }
         self.env.insert("msg.value".to_string(), Self::val(Ty::Uint(256), value));
-        for ((n, ty), a) in self.keyed_params(f).iter().zip(args) {
-            self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
+        for ((n, ty), a) in self.keyed_params(f).iter().zip(params) {
+            self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t, len: a.len });
         }
-        for ((n, ty), a) in self.keyed_rets(f).iter().zip(rets) {
-            self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
+        for ((n, ty), a) in self.keyed_rets(f).iter().zip(outs) {
+            self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t, len: a.len });
         }
         let keys = self.ret_keys(f);
         let r = std::mem::replace(&mut self.rets, keys);
-        (saved, r)
+        Ok((saved, r))
     }
     fn iface_requires(&mut self, f: &'p Func<'a>, args: &[Val], value: &str, span: Span) -> R<()> {
-        let (saved, rets) = self.iface_env(f, args, &[], value);
+        let (saved, rets) = self.iface_env(f, args, &[], value)?;
         let r = (|| -> R<()> {
             for rq in &f.requires {
                 let v = self.eval_spec(rq.expr).map_err(|(s, m)| (s, format!("interface specs may mention only the call's parameters and returns: {m}")))?;
@@ -1160,7 +1170,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
     /// An interface function's succeeds-if conditions at this call, as one term.
     fn iface_succeeds(&mut self, f: &'p Func<'a>, args: &[Val], value: &str) -> R<String> {
-        let (saved, rets) = self.iface_env(f, args, &[], value);
+        let (saved, rets) = self.iface_env(f, args, &[], value)?;
         let r = (|| -> R<String> {
             let mut ps = vec![];
             for sp in &f.succeeds {
@@ -1180,7 +1190,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         value: &str,
         _span: Span,
     ) -> R<()> {
-        let (saved, rets) = self.iface_env(f, args, out, value);
+        let (saved, rets) = self.iface_env(f, args, out, value)?;
         let r = (|| -> R<()> {
             for en in &f.ensures {
                 let v = self.eval_spec(en.expr).map_err(|(s, m)| (s, format!("interface specs may mention only the call's parameters and returns: {m}")))?;
@@ -1327,8 +1337,12 @@ impl<'p, 'a> Vc<'p, 'a> {
         let saved = self.env.clone();
         let saved_old = self.old.take();
         let saved_c = std::mem::replace(&mut self.c, lc);
-        for ((n, ty), a) in self.keyed_params(lf).iter().zip(&vals) {
-            self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
+        let mut bound = vec![];
+        for ((_, ty), a) in self.keyed_params(lf).iter().zip(&vals) {
+            bound.push(Self::bind_as(ty, a, sp.span)?);
+        }
+        for ((n, ty), a) in self.keyed_params(lf).iter().zip(bound) {
+            self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t, len: a.len });
         }
         let r = (|| -> R<()> {
             // The lemma was proved for parameter values in their types' ranges only.
@@ -1828,6 +1842,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             let mut saved = vec![];
             for ((n, ty), v) in self.keyed_params(f).iter().zip(vals) {
+                let v = Self::bind_as(ty, &v, dec.span)?;
                 saved.push((n.clone(), self.env.insert(n.clone(), Var { ty: ty.clone(), ..v })));
             }
             let d1 = self.eval_spec(dec.expr);
@@ -9125,8 +9140,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             };
             let saved = self.env.clone();
             for ((n, ty), a) in self.keyed_params(f).iter().zip(&args) {
-                self.env
-                    .insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
+                let a = Self::bind_as(ty, a, span)?;
+                self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t, len: a.len });
             }
             // the body's names are the callee's: its contract's functions and constants
             let saved_c = std::mem::replace(&mut self.c, c);
@@ -9135,6 +9150,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.env = saved;
             let mut v = r?;
             if let Some((_, ty)) = f.rets.first() {
+                v = Self::bind_as(ty, &v, span)?;
                 v.ty = ty.clone();
             }
             return Ok(vec![v]);
@@ -9163,7 +9179,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         for ((n, ty), a) in self.keyed_params(f).iter().zip(&args) {
-            let a = Self::coerce(ty, a.clone());
+            let a = Self::coerce(ty, Self::bind_as(ty, a, span)?);
             self.shadow(n);
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t, len: a.len });
         }
@@ -9584,6 +9600,28 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// concerned: when either holds a real, `v` has the type after the implicit conversion.
     fn real_fits(ty: &Ty, v: &Val) -> bool {
         !(ty.has_real() || v.ty.has_real()) || &Self::coerce(ty, v.clone()).ty == ty
+    }
+
+    /// Value `a` bound where a value of type `ty` goes (a parameter, a result). Where either
+    /// holds a real, `a` must have type `ty` after the implicit conversion, at any depth: a real
+    /// comes from an integer only, and a mapping to reals is no mapping to integers. A binding
+    /// that would only relabel the value's sort is refused, since the solver would read a real's
+    /// term as an integer's (or the reverse) and the proof would rest on that confusion.
+    fn bind_as(ty: &Ty, a: &Val, span: Span) -> R<Val> {
+        if !(ty.has_real() || a.ty.has_real()) {
+            return Ok(a.clone());
+        }
+        if !Self::real_fits(ty, a) {
+            return Err((
+                span,
+                format!(
+                    "a value of type {} where one of type {} goes: a real converts from an integer only",
+                    a.ty.name(),
+                    ty.name()
+                ),
+            ));
+        }
+        Ok(Self::coerce(ty, a.clone()))
     }
 
     fn coerce(ty: &Ty, v: Val) -> Val {
