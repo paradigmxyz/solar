@@ -39,6 +39,10 @@ What a run does:
    backend stages read backwards: at every gas, every result of the exact bytecode is the first
    lowered MIR's or a failure that changes nothing. Outside the fragment (external calls, jump
    tables) the bytecode is only decoded, and the driver says so.
+   The same inference, read from the JSON stage documents instead of the Lean text, is the
+   Rust crate [solar-certify-infer](../../crates/certify-infer) (with `asm_ctxl.py`'s contexts,
+   `gen_ctxgas.py`'s gas certificate and `fixed_fuel.py`'s loop numbers); its tests pin it to
+   what the scripts here infer.
 5. Builds them with lake, one module at a time, and audits every theorem: only `propext`,
    `Classical.choice` and `Quot.sound`, and no `sorry`, `native_decide`,
    `bv_decide`, `ofReduceBool`, axiom or extern in the generated files.
