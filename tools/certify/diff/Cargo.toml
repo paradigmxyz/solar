@@ -1,0 +1,19 @@
+[package]
+name = "solar-certify-diff"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Differential check of a certified contract: solc on a real EVM, solar's bytes on a real EVM and SolidCore's source semantics must agree on every valid call"
+license = "MIT OR Apache-2.0"
+
+# Its own workspace: the harness pins its EVM and does not touch solar's Cargo.lock.
+[workspace]
+
+[dependencies]
+revm = { version = "=43.0.3", default-features = false, features = ["std", "secp256k1"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[[bin]]
+name = "solar-certify-diff"
+path = "src/main.rs"

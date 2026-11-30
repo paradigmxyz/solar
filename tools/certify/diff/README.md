@@ -1,0 +1,67 @@
+# solar-certify-diff
+
+A certificate says solar's bytes behave like SolidCore's reading of solc's AST. This harness checks
+that reading against the compilers and a real EVM, call by call, so a contract whose source
+semantics disagree with solc is not certified.
+
+`check` runs every generated valid call of one contract through three legs and requires them to
+agree byte for byte: success or failure, return or revert data, logs, and the callee's storage
+after the call.
+
+1. **solc on an EVM.** The pinned solc (checked by SHA-256 against
+   `scripts/refinement/gen.sh` in the solidity-lean checkout) compiles the source with its default
+   pipeline at `--evm-version osaka`. Its constructor runs on revm, the EVM forge runs, and the
+   runtime code it returns runs each call.
+2. **solar on an EVM.** solar's runtime bytecode, compiled with the certify driver's options
+   (`-Ogas --evm-version osaka` by default) or given with `--solar-runtime` (the bytes a
+   certificate binds), runs each call on revm.
+3. **SolidCore.** solidity-lean's front end (`scripts/solc_ast_to_lean_source.py` with the pinned
+   solc) imports the source. Lean evaluates `SolidCore.Refinement.Source.result?` and
+   `Source.observe` on each call, the source side of the published statement
+   (`SolidCore/Refinement/Statement.lean`). This is testing, not proof. The file runs with
+   `#eval`, which refuses anything that depends on `sorry`.
+
+Both EVM legs are set up like the statement's `Target.run`: the code at `0x1000` with the call's
+storage, one call from `0x2000` holding exactly the call value, the Osaka rules, chain 1, block 1 at
+time 1, and no fees. The constructor runs as the callee's own code, so `address(this)` is `0x1000`
+there too, as in SolidCore's construction.
+
+The calls are the statement's valid calls (`genericValid`): an external function's selector
+followed by any words, dirty ones included, from storage that covers the slots the constructor
+writes. Each function gets all-zero arguments, each parameter's edge values, random clean values
+and one dirty word per parameter. Each of these runs from four storages: the constructor's, small
+values, random words and values near 2^256 at the constructor's slots and slots 0 to 3. Each
+function also gets one call with value 1, and payable functions get one with value 1000. Random
+sequences then carry solc's storage from call to call. Everything is seeded (`--seed`) and
+reproducible.
+
+Comparison rules:
+- A call on which an EVM leg runs out of gas is not compared. The statement lets the bytecode fail
+  that way below its gas bound. The report counts these calls.
+- Any other difference is a divergence, labeled `solc-vs-solidcore`, `solar-vs-solidcore`,
+  `solc-vs-solar` or `solidcore-no-result`. A valid call on which `Source.run` gives no result
+  refutes the published statement.
+- The constructor's storage is compared the same way.
+
+Exit status:
+
+| status | meaning |
+|---|---|
+| 0 | every leg agrees on every compared call, and every function has a compared call (`DIFF-AGREE`) |
+| 1 | a divergence |
+| 2 | the harness could not run (wrong solc, a compiler or Lean failing) |
+| 3 | incomplete: the front end refuses the contract, or a function has no compared call (a dynamic parameter the generator does not build) |
+
+Only status 0 may let a certification record be written.
+
+`corpus --list LIST.tsv --out-dir DIR --jobs N` runs `check` on each row (`id`, source,
+contract) and writes one report per row and `summary.tsv`.
+
+```sh
+cargo build --release --manifest-path tools/certify/diff/Cargo.toml
+tools/certify/diff/target/release/solar-certify-diff check --source tools/certify/examples/counter.sol \
+  --contract Counter --lean-dir LEAN_DIR --solc SOLC --solar SOLAR --lake LAKE --out report.json
+```
+
+`LEAN_DIR` is a solidity-lean checkout at `tools/certify/solidity-lean.rev`, with
+`SolidCore.Refinement.Statement` built.

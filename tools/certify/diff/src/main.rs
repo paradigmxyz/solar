@@ -1,0 +1,560 @@
+//! `solar-certify-diff`: every valid call of a contract through three legs that must agree byte
+//! for byte (success, return or revert data, logs, final storage):
+//!
+//! 1. the pinned solc's bytecode on revm (a real EVM, the one forge runs),
+//! 2. solar's runtime bytecode (the bytes a certificate binds) on revm,
+//! 3. SolidCore: solidity-lean's solc-AST front end and `SolidCore.Refinement.Source.result?`, the
+//!    source side of the published statement.
+//!
+//! The calls are the statement's valid calls (`genericValid`): an external function's selector
+//! and any words as arguments (dirty ones included), from storage covering the slots the
+//! constructor writes, edge and random values, and sequences carrying storage from call to call.
+//!
+//! Exit status: 0 all agree, 1 a divergence, 2 the harness could not run, 3 incomplete (a
+//! function without a compared call, or the front end refusing the contract). Only 0 lets a
+//! certification record be written.
+
+mod abi;
+mod compile;
+mod evm;
+mod lean;
+mod obs;
+
+use obs::{Call, Outcome, hex, word_hex};
+use revm::primitives::U256;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Clone)]
+struct Opts {
+    source: PathBuf,
+    contract: String,
+    lean_source: Option<PathBuf>,
+    lean_dir: PathBuf,
+    lake: PathBuf,
+    solc: PathBuf,
+    solc_sha256: Option<String>,
+    solar: PathBuf,
+    solar_options: Vec<String>,
+    solar_runtime: Option<String>,
+    seed: u64,
+    random: usize,
+    sequences: usize,
+    fuel: u64,
+    lean_mem_mb: u64,
+    lean_timeout: u64,
+    work: PathBuf,
+    out: Option<PathBuf>,
+}
+
+fn usage() -> ! {
+    eprintln!(
+        "usage: solar-certify-diff check --source F.sol --contract C --lean-dir DIR --solc SOLC --solar SOLAR \\
+           [--lake LAKE] [--solc-sha256 HEX] [--solar-option OPT]... [--solar-runtime HEX] [--lean-source F.sol]
+           [--seed N] [--random N] [--sequences N] [--fuel N] [--lean-mem-mb N] [--lean-timeout SECS]
+           [--work DIR] [--out REPORT.json]
+       solar-certify-diff corpus --list LIST.tsv --out-dir DIR --jobs N (same options; LIST rows: id, source, contract)"
+    );
+    std::process::exit(2)
+}
+
+fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
+    let mut o = Opts {
+        source: PathBuf::new(),
+        contract: String::new(),
+        lean_source: None,
+        lean_dir: PathBuf::new(),
+        lake: PathBuf::from("lake"),
+        solc: PathBuf::new(),
+        solc_sha256: None,
+        solar: PathBuf::new(),
+        solar_options: vec![],
+        solar_runtime: None,
+        seed: 1,
+        random: 6,
+        sequences: 4,
+        fuel: 100_000,
+        lean_mem_mb: 16384,
+        lean_timeout: 1800,
+        work: std::env::temp_dir().join("solar-certify-diff"),
+        out: None,
+    };
+    let mut extra = vec![];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut v = || it.next().cloned().unwrap_or_else(|| usage());
+        match a.as_str() {
+            "--source" => o.source = v().into(),
+            "--contract" => o.contract = v(),
+            "--lean-source" => o.lean_source = Some(v().into()),
+            "--lean-dir" => o.lean_dir = v().into(),
+            "--lake" => o.lake = v().into(),
+            "--solc" => o.solc = v().into(),
+            "--solc-sha256" => o.solc_sha256 = Some(v()),
+            "--solar" => o.solar = v().into(),
+            "--solar-option" => o.solar_options.push(v()),
+            "--solar-runtime" => o.solar_runtime = Some(v()),
+            "--seed" => o.seed = v().parse().unwrap_or_else(|_| usage()),
+            "--random" => o.random = v().parse().unwrap_or_else(|_| usage()),
+            "--sequences" => o.sequences = v().parse().unwrap_or_else(|_| usage()),
+            "--fuel" => o.fuel = v().parse().unwrap_or_else(|_| usage()),
+            "--lean-mem-mb" => o.lean_mem_mb = v().parse().unwrap_or_else(|_| usage()),
+            "--lean-timeout" => o.lean_timeout = v().parse().unwrap_or_else(|_| usage()),
+            "--work" => o.work = v().into(),
+            "--out" => o.out = Some(v().into()),
+            k if k.starts_with("--") => extra.push((k.to_string(), v())),
+            _ => usage(),
+        }
+    }
+    if o.solar_options.is_empty() {
+        o.solar_options = vec!["-Ogas".into(), "--evm-version".into(), "osaka".into()];
+    }
+    (o, extra)
+}
+
+/// The pinned solc's SHA-256, as solidity-lean's scripts/refinement/gen.sh names it.
+fn pinned_sha(lean_dir: &Path) -> Result<String, String> {
+    let script = std::fs::read_to_string(lean_dir.join("scripts/refinement/gen.sh"))
+        .map_err(|e| format!("reading scripts/refinement/gen.sh: {e}"))?;
+    script
+        .lines()
+        .find_map(|l| l.strip_prefix("solc_sha256="))
+        .map(|s| s.trim().to_string())
+        .ok_or_else(|| "gen.sh names no solc_sha256".into())
+}
+
+fn call_json(c: &Call) -> Value {
+    json!({
+        "calldata": format!("0x{}", hex(&c.data)),
+        "value": word_hex(&c.value),
+        "storage": c.storage.iter().map(|(k, v)| format!("{}:{}", word_hex(k), word_hex(v))).collect::<Vec<_>>(),
+    })
+}
+
+fn storage_pairs(m: &std::collections::BTreeMap<U256, U256>) -> Vec<(U256, U256)> {
+    m.iter().map(|(k, v)| (*k, *v)).collect()
+}
+
+/// The whole check of one contract. Returns the report and its exit status.
+fn check(o: &Opts) -> (Value, i32) {
+    match check_inner(o) {
+        Ok(r) => r,
+        Err(e) => (
+            json!({ "contract": o.contract, "source": o.source, "verdict": "error", "error": e }),
+            2,
+        ),
+    }
+}
+
+fn check_inner(o: &Opts) -> Result<(Value, i32), String> {
+    let pin = match &o.solc_sha256 {
+        Some(s) => s.clone(),
+        None => pinned_sha(&o.lean_dir)?,
+    };
+    compile::check_pin(&o.solc, &pin)?;
+    let source = o.source.canonicalize().map_err(|e| format!("{}: {e}", o.source.display()))?;
+    let solc = compile::solc(&o.solc, &source, &o.contract)?;
+    let fns = abi::functions(&solc.abi, &solc.hashes)?;
+    let ctor =
+        abi::constructor(&solc.abi).map_err(|e| format!("the constructor's parameters: {e}"))?;
+    let solar = compile::solar(&o.solar, &source, &o.contract, &o.solar_options)?;
+    let solar_runtime = match &o.solar_runtime {
+        Some(h) => obs::unhex(h)?,
+        None => solar.runtime.clone(),
+    };
+    let lean_src = o.lean_source.clone().unwrap_or(source.clone());
+    let lean_src = lean_src.canonicalize().map_err(|e| format!("{}: {e}", lean_src.display()))?;
+    let body = match lean::import(&o.lean_dir, &o.solc, &lean_src, &o.contract) {
+        Ok(b) => b,
+        Err(e) => {
+            return Ok((
+                json!({ "contract": o.contract, "source": source, "verdict": "incomplete",
+                        "error": e, "functions": fns.iter().map(|f| f.signature.clone()).collect::<Vec<_>>() }),
+                3,
+            ));
+        }
+    };
+
+    // Deployments: with no constructor parameters, one; otherwise all-zero and random clean
+    // argument lists. The statement's source side constructs with no arguments and then takes the
+    // call's storage, which covers every slot the deployment writes, so each deployment's storage
+    // is a starting storage of valid calls.
+    let mut rng = abi::Rng(o.seed);
+    let ctor_args: Vec<Vec<abi::Arg>> = if ctor.is_empty() {
+        vec![vec![]]
+    } else {
+        let mut l = abi::arg_lists(&ctor, 1, &mut rng);
+        l.truncate(3);
+        l
+    };
+    let mut deployments = vec![];
+    for args in &ctor_args {
+        let mut init = solc.bin.clone();
+        init.extend(abi::encode(args));
+        let mut sinit = solar.bin.clone();
+        sinit.extend(abi::encode(args));
+        let a = evm::deploy(&init)?;
+        let b = evm::deploy(&sinit)?;
+        deployments.push((args.clone(), a, b));
+    }
+    let deployed: Vec<&(Vec<abi::Arg>, evm::Deployed, evm::Deployed)> =
+        deployments.iter().filter(|d| d.1.returned).collect();
+    let Some(first) = deployed.first() else {
+        return Err("solc's constructor reverts on every argument list tried".into());
+    };
+    let solc_runtime = first.1.runtime.clone();
+    for d in &deployed {
+        if d.1.runtime != solc_runtime {
+            return Err("solc's runtime code depends on the constructor's arguments (immutables): outside the statement, which binds one code".into());
+        }
+    }
+
+    // The constructor's words for the source side: none without constructor parameters.
+    let ws_of = |args: &[abi::Arg]| -> Result<Option<Vec<U256>>, String> {
+        if ctor.is_empty() {
+            return Ok(None);
+        }
+        args.iter()
+            .map(|a| match a {
+                abi::Arg::W(w) => Ok(*w),
+                _ => Err("a dynamic constructor argument: SolidCore's deployment takes words"
+                    .to_string()),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    };
+    let mut calls: Vec<(String, Call, Option<Vec<U256>>)> = vec![];
+    let usable: Vec<(&abi::Function, Vec<abi::Param>)> =
+        fns.iter().filter_map(|f| f.params.clone().ok().map(|p| (f, p))).collect();
+    let mut starts: Vec<(Vec<(U256, U256)>, Option<Vec<U256>>)> = vec![];
+    for d in &deployed {
+        let ws = ws_of(&d.0)?;
+        let s0 = storage_pairs(&d.1.storage);
+        let mut slots: Vec<U256> = d.1.storage.keys().cloned().collect();
+        for k in 0..4u64 {
+            if !slots.contains(&U256::from(k)) {
+                slots.push(U256::from(k));
+            }
+        }
+        let s_small: Vec<(U256, U256)> =
+            slots.iter().map(|k| (*k, U256::from(rng.below(1000)))).collect();
+        let s_wide: Vec<(U256, U256)> = slots.iter().map(|k| (*k, rng.word())).collect();
+        let s_high: Vec<(U256, U256)> =
+            slots.iter().map(|k| (*k, U256::MAX - U256::from(rng.below(4)))).collect();
+        starts.push((s0.clone(), ws.clone()));
+        for f in &fns {
+            let Ok(params) = &f.params else { continue };
+            let lists = abi::arg_lists(params, o.random, &mut rng);
+            for a in &lists {
+                for s in [&s0, &s_small, &s_wide, &s_high] {
+                    calls.push((f.signature.clone(), abi::call(f, a, U256::ZERO, s), ws.clone()));
+                }
+            }
+            calls.push((
+                f.signature.clone(),
+                abi::call(f, &lists[0], U256::from(1), &s0),
+                ws.clone(),
+            ));
+            if f.payable {
+                calls.push((
+                    f.signature.clone(),
+                    abi::call(f, &lists[0], U256::from(1000), &s_small),
+                    ws.clone(),
+                ));
+            }
+        }
+    }
+    let mut legs_solc: Vec<Outcome> = vec![];
+    for (_, c, _) in &calls {
+        legs_solc.push(evm::run(&solc_runtime, c)?);
+    }
+    for n in 0..o.sequences {
+        if usable.is_empty() {
+            break;
+        }
+        let (s0, ws) = &starts[n % starts.len()];
+        let mut st = s0.clone();
+        for _ in 0..6 {
+            let (f, params) = &usable[rng.below(usable.len() as u64) as usize];
+            let lists = abi::arg_lists(params, 2, &mut rng);
+            let a = &lists[rng.below(lists.len() as u64) as usize];
+            let c = abi::call(f, a, U256::ZERO, &st);
+            let r = evm::run(&solc_runtime, &c)?;
+            if let Outcome::Done(ob) = &r {
+                if ob.success {
+                    st = storage_pairs(&ob.storage);
+                    for (k, _) in s0 {
+                        if !ob.storage.contains_key(k) {
+                            st.push((*k, U256::ZERO));
+                        }
+                    }
+                }
+            }
+            calls.push((format!("{} (sequence)", f.signature), c, ws.clone()));
+            legs_solc.push(r);
+        }
+    }
+    let mut legs_solar = vec![];
+    for (_, c, _) in &calls {
+        legs_solar.push(evm::run(&solar_runtime, c)?);
+    }
+    let with_ws: Vec<(Call, Option<Vec<U256>>)> =
+        calls.iter().map(|(_, c, w)| (c.clone(), w.clone())).collect();
+    let only: Vec<Call> = calls.iter().map(|(_, c, _)| c.clone()).collect();
+    let ctor_words: Vec<Vec<U256>> = starts.iter().filter_map(|(_, w)| w.clone()).collect();
+    let src = lean::file(&body, &o.contract, o.fuel, &with_ws, &ctor_words);
+    let work = o.work.join(&o.contract);
+    let lrun = lean::run(
+        &o.lean_dir,
+        &o.lake,
+        &work,
+        &src,
+        &only,
+        o.lean_mem_mb,
+        Duration::from_secs(o.lean_timeout),
+    )?;
+
+    // Compare. A leg stopped by a resource limit is left out of that call; with solar's bytes
+    // stopped so, the call is not compared at all (the statement allows that failure).
+    let mut divergences = vec![];
+    let mut compared = 0usize;
+    let mut skipped_resource = 0usize;
+    let mut solc_resource = 0usize;
+    let mut per_fn: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    for (i, (sig, c, _)) in calls.iter().enumerate() {
+        let (a, b, l) = (&legs_solc[i], &legs_solar[i], &lrun.results[i]);
+        let rt = &lrun.runtime[i];
+        let key = sig.trim_end_matches(" (sequence)").to_string();
+        let e = per_fn.entry(key).or_default();
+        e.0 += 1;
+        if matches!(b, Outcome::Resource(_)) {
+            skipped_resource += 1;
+            continue;
+        }
+        let solc_out = matches!(a, Outcome::Resource(_));
+        if solc_out {
+            solc_resource += 1;
+        }
+        compared += 1;
+        e.1 += 1;
+        // The runtime code alone (the loop route's source side) is compared where the contract
+        // has no constructor parameters: with them, it lacks the deployment's other state.
+        let rt_differs = ctor.is_empty() && rt != l;
+        if (solc_out || a == l) && b == l && !rt_differs {
+            continue;
+        }
+        let mut kinds = vec![];
+        if matches!(l, Outcome::NoResult) {
+            kinds.push("solidcore-no-result");
+        } else {
+            if !solc_out && a != l {
+                kinds.push("solc-vs-solidcore");
+            }
+            if b != l {
+                kinds.push("solar-vs-solidcore");
+            }
+        }
+        if !solc_out && a != b {
+            kinds.push("solc-vs-solar");
+        }
+        if rt_differs {
+            kinds.push("solidcore-runtime-vs-solidcore");
+        }
+        divergences.push(json!({
+            "index": i, "function": sig, "kinds": kinds, "call": call_json(c),
+            "solc": a.render(), "solar": b.render(), "solidcore": l.render(),
+            "solidcore_runtime": rt.render(),
+        }));
+    }
+    let render_st = |m: &std::collections::BTreeMap<U256, U256>| {
+        m.iter().map(|(k, v)| format!("{}:{}", word_hex(k), word_hex(v))).collect::<Vec<_>>()
+    };
+    let deploy_solidcore = match &lrun.deploy {
+        lean::Deploy::Returned(m) => Some(m.clone()),
+        _ => None,
+    };
+    let mut deploy_div = vec![];
+    let mut deploy_rows = vec![];
+    for (args, a, b) in &deployments {
+        let mut kinds = vec![];
+        if a.returned != b.returned || a.storage != b.storage {
+            kinds.push("solc-vs-solar");
+        }
+        // SolidCore's construction: with no constructor parameters the statement's
+        // (`Source.result?`), otherwise `Source.deployArgs?` on the same words.
+        let sc = if ctor.is_empty() {
+            deploy_solidcore.clone()
+        } else {
+            let key = ws_of(args)
+                .ok()
+                .flatten()
+                .map(|w| w.iter().map(word_hex).collect::<Vec<_>>().join(","));
+            match key.and_then(|k| lrun.deploy_args.get(&k).cloned()) {
+                Some(lean::Deploy::Returned(m)) => Some(m),
+                _ => None,
+            }
+        };
+        if a.returned && sc.as_ref() != Some(&a.storage) {
+            kinds.push("solc-vs-solidcore");
+        }
+        deploy_div.extend(kinds.iter().cloned());
+        deploy_rows.push(json!({
+            "args": format!("0x{}", hex(&abi::encode(args))),
+            "solc": if a.returned { json!(render_st(&a.storage)) } else { json!("reverted") },
+            "solar": if b.returned { json!(render_st(&b.storage)) } else { json!("reverted") },
+            "divergences": kinds,
+        }));
+    }
+    let mut fn_reports = vec![];
+    for f in &fns {
+        let (n, c) = per_fn.get(&f.signature).cloned().unwrap_or((0, 0));
+        fn_reports.push(json!({
+            "signature": f.signature, "calls": n, "compared": c,
+            "uncovered": f.params.as_ref().err(),
+        }));
+    }
+    let incomplete: Vec<&str> = fns
+        .iter()
+        .filter(|f| per_fn.get(&f.signature).map(|x| x.1).unwrap_or(0) == 0)
+        .map(|f| f.signature.as_str())
+        .collect();
+    let verdict = if !divergences.is_empty() || !deploy_div.is_empty() {
+        "diverge"
+    } else if !incomplete.is_empty() || compared == 0 {
+        "incomplete"
+    } else {
+        "agree"
+    };
+    let code = match verdict {
+        "agree" => 0,
+        "diverge" => 1,
+        _ => 3,
+    };
+    let report = json!({
+        "contract": o.contract,
+        "source": source,
+        "source_sha256": compile::sha256_file(&source)?,
+        "solidcore_source": lean_src,
+        "solc_sha256": pin,
+        "solar_runtime_sha256": hex(&<sha2::Sha256 as sha2::Digest>::digest(&solar_runtime)),
+        "solar_runtime_overridden": o.solar_runtime.is_some(),
+        "solar_deployed_runtime_matches": deployed.iter().all(|d| d.2.runtime == solar_runtime),
+        "seed": o.seed,
+        "fuel": o.fuel,
+        "calls": calls.len(),
+        "compared": compared,
+        "skipped_resource_limit": skipped_resource,
+        "solc_resource_limited": solc_resource,
+        "functions": fn_reports,
+        "incomplete_functions": incomplete,
+        "deployment": {
+            "solidcore": deploy_solidcore.as_ref().map(render_st),
+            "solidcore_status": match &lrun.deploy { lean::Deploy::Returned(_) => "returned", lean::Deploy::Failed => "failed", lean::Deploy::NoResult => "none" },
+            "runs": deploy_rows,
+            "divergences": deploy_div,
+        },
+        "divergences": divergences,
+        "lean": { "secs": lrun.secs, "peak_rss_kb": lrun.peak_rss_kb, "memory_cap_mb": o.lean_mem_mb, "timeout_secs": o.lean_timeout, "log": lrun.log_tail },
+        "verdict": verdict,
+    });
+    Ok((report, code))
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = args.first() else { usage() };
+    let (o, extra) = parse(&args[1..]);
+    match cmd.as_str() {
+        "check" => {
+            if o.source.as_os_str().is_empty() || o.contract.is_empty() {
+                usage()
+            }
+            let (report, code) = check(&o);
+            let text = serde_json::to_string_pretty(&report).unwrap();
+            if let Some(p) = &o.out {
+                std::fs::write(p, &text).expect("writing the report");
+            }
+            eprintln!(
+                "{}: {} ({} calls, {} compared, {} divergences)",
+                o.contract,
+                report["verdict"].as_str().unwrap_or("?"),
+                report["calls"],
+                report["compared"],
+                report["divergences"].as_array().map(|d| d.len()).unwrap_or(0)
+            );
+            if code == 0 {
+                println!("DIFF-AGREE {}", o.contract);
+            }
+            std::process::exit(code);
+        }
+        "corpus" => {
+            let get = |k: &str| extra.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
+            let list = get("--list").unwrap_or_else(|| usage());
+            let out_dir = PathBuf::from(get("--out-dir").unwrap_or_else(|| usage()));
+            let jobs: usize = get("--jobs").and_then(|j| j.parse().ok()).unwrap_or(4);
+            std::fs::create_dir_all(&out_dir).unwrap();
+            let rows: Vec<(String, String, String)> = std::fs::read_to_string(&list)
+                .expect("reading the list")
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .map(|l| {
+                    let c: Vec<&str> = l.split('\t').collect();
+                    (c[0].to_string(), c[1].to_string(), c[2].to_string())
+                })
+                .collect();
+            let queue = std::sync::Mutex::new(rows.into_iter().enumerate().collect::<Vec<_>>());
+            let results = std::sync::Mutex::new(vec![]);
+            std::thread::scope(|s| {
+                for _ in 0..jobs {
+                    s.spawn(|| {
+                        loop {
+                            let next = queue.lock().unwrap().pop();
+                            let Some((n, (id, src, contract))) = next else { break };
+                            let mut oo = o.clone();
+                            oo.source = src.into();
+                            oo.contract = contract.clone();
+                            oo.work = o.work.join(format!("{n:03}"));
+                            let (report, code) = check(&oo);
+                            let file = out_dir.join(format!("{}.json", id.replace('/', "__")));
+                            std::fs::write(&file, serde_json::to_string_pretty(&report).unwrap())
+                                .unwrap();
+                            eprintln!("{id}: {}", report["verdict"].as_str().unwrap_or("?"));
+                            results.lock().unwrap().push((id, code, report));
+                        }
+                    });
+                }
+            });
+            let mut rs = results.into_inner().unwrap();
+            rs.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut tsv = String::from(
+                "id\tcontract\tverdict\tcalls\tcompared\tdivergences\tlean_secs\tpeak_rss_kb\terror\n",
+            );
+            for (id, _, r) in &rs {
+                tsv.push_str(&format!(
+                    "{id}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    r["contract"].as_str().unwrap_or(""),
+                    r["verdict"].as_str().unwrap_or(""),
+                    r["calls"],
+                    r["compared"],
+                    r["divergences"].as_array().map(|d| d.len()).unwrap_or(0),
+                    r["lean"]["secs"],
+                    r["lean"]["peak_rss_kb"],
+                    r["error"]
+                        .as_str()
+                        .unwrap_or("")
+                        .replace(['\t', '\n'], " ")
+                        .chars()
+                        .take(300)
+                        .collect::<String>(),
+                ));
+            }
+            std::fs::write(out_dir.join("summary.tsv"), tsv).unwrap();
+            let worst = rs.iter().map(|r| r.1).max().unwrap_or(0);
+            std::process::exit(worst);
+        }
+        _ => usage(),
+    }
+}
