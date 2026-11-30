@@ -1,6 +1,11 @@
-//! Lean export of specs (`--emit-lean-spec OUT.lean`).
+//! Export of specs (`--emit-lean-spec OUT.lean`, `--emit-spec-json OUT.json`).
 //!
-//! Writes each contract's specs as a Lean module over the spec language of solidity-lean's
+//! Builds each contract's specs as the certification schema's typed tree
+//! (`solar_certify_schema::spec`): the `spec_export` document `--emit-spec-json` writes, from
+//! which `spec_print` renders the Lean module `--emit-lean-spec` writes. Each function's facts
+//! (the mapping slots and environment its spec reads) are computed from that tree.
+//!
+//! The module is over the spec language of solidity-lean's
 //! `SolidCore.Spec` (`Syntax.lean`), whose `Semantics.lean` and `Contract.lean` give a spec its
 //! meaning over the calls and observables SolidCore, solar's IRs and EthLib share: a function's
 //! `Pre` and `Post` over the pre- and post-storage, the return data and the success flag. The
