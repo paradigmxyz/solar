@@ -2155,3 +2155,8 @@ fn member_vs_library() {
 fn lib_code_epoch() {
     check("tests/cases/lib_code_epoch.sol")
 }
+
+#[test]
+fn view_from_lib() {
+    check("tests/cases/view_from_lib.sol")
+}
