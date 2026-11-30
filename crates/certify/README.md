@@ -19,7 +19,9 @@ cargo run -p solar-certify -- run FILE.sol [--contract C] [--name NAME] [--loops
 
 `solar-certify pins` checks `tools/certify/pins.json` against `solidity-lean.rev`,
 `solar-verify.pin` and `toolchain.sha256`; `solar-certify pins --write DIR` regenerates it from a
-solidity-lean checkout at the pin.
+solidity-lean checkout at the pin, whose `.lake/packages` must hold every package its manifest
+pins, each exactly at its revision: each package's `sha256` is `provenance::package_digest` of
+that checkout (every file outside `.git` and `.lake` directories, by path, kind and content).
 
 `run --prepare-only` stops after the request, prints the `PREPARED` line and exits 0. Otherwise
 `run` then builds solidity-lean's certify executable once and runs that frozen copy,
@@ -241,6 +243,20 @@ is still admitted.
 
 ## Around Lean
 
+- Before the run's first lake process (`lake env which lean`, which runs the checkout's
+  lakefiles, and every build after it), `provenance::lean_toolchain` checks what Lean runs on,
+  and refuses on any difference: the checkout's `lean-toolchain` names the pinned toolchain; the
+  directory elan installs it in (`ELAN_HOME`, else `~/.elan`, `toolchains/` and the name with
+  `/` as `--` and `:` as `---`) is, every file of it, the one `tools/certify/toolchain.sha256`
+  records, with executable `bin/lean` and `bin/leanchecker`; and `.lake/packages` holds exactly
+  the pinned packages, each a git checkout whose `HEAD` is the pinned `rev`, whose working tree is
+  that commit (no edited, missing, untracked or ignored file outside `.lake`; a submodule lake
+  left empty is accepted), and whose files have the pinned `sha256`. Only then does lake run, and
+  the toolchain `lake env` names must be that directory. The packages must be fetched before the
+  run; a run fetches nothing. `provenance::tests::lean_inputs_are_checked_before_lake` refuses an
+  edited toolchain file, another `lean-toolchain`, a package at another revision, with an edited
+  tracked file, with an untracked file, of another digest, and an unpinned package, each with a
+  fake lake that records no call.
 - `CERTIFY_CLEAN_BUILD=1` removes every build directory of the checkout and its path dependencies
   (not `.lake/packages`), lake's configuration cache and the driver's `.lake/certify*` files but
   the runs' directories (`.lake/certify-runs`) first; without it the run records the
