@@ -571,10 +571,19 @@ impl StepRunner {
     }
 }
 
+/// The name of one step of a binding run, which names its cgroup and admission record:
+/// `bind-<control>-<job>-<step>`, where the control is `main` for the inventory's own run and the
+/// step is `run<N>-compile` for a compile and `<pair>-lean` for a pair's Lean check, so no run
+/// or control overwrites another's record.
+pub fn step_unit(control: &str, job: &str, step: &str) -> String {
+    format!("bind-{control}-{job}-{step}")
+}
+
 /// The compiler the gate runs.
 pub trait Compile: Sync {
-    /// Compiles `source` with the job's options, exporting into `gen_dir`; returns the exit status.
-    fn compile(&self, job: &Job, source: &Path, gen_dir: &Path) -> Result<i32>;
+    /// Compiles `source` with the job's options, exporting into `gen_dir`, as the step `unit`
+    /// ([`step_unit`]); returns the exit status.
+    fn compile(&self, job: &Job, source: &Path, gen_dir: &Path, unit: &str) -> Result<i32>;
     /// The SHA-256 of the binary that compiles.
     fn binary_sha256(&self) -> Sha256;
 }
@@ -632,17 +641,10 @@ impl Solar {
         argv.push(format!("-Zemit-lean-stages={}", gen_dir.display()));
         argv
     }
-
-    /// The step name of a job's compile into `gen_dir` (`<run>/gen`): the job and the run, so the
-    /// admission records of repeated runs do not overwrite each other.
-    pub fn unit(job: &Job, gen_dir: &Path) -> String {
-        let run = gen_dir.parent().and_then(Path::file_name).unwrap_or_default();
-        format!("bind-compile-{}-{}", job.id, run.to_string_lossy())
-    }
 }
 
 impl Compile for Solar {
-    fn compile(&self, job: &Job, source: &Path, gen_dir: &Path) -> Result<i32> {
+    fn compile(&self, job: &Job, source: &Path, gen_dir: &Path, unit: &str) -> Result<i32> {
         let out = gen_dir.parent().unwrap_or(gen_dir);
         // NOTE: the compile runs in the inventory's directory with the job's relative source, so
         // stages.json records the source paths the job's closure lists.
@@ -658,7 +660,7 @@ impl Compile for Solar {
                 self.sha256
             )));
         }
-        self.runner.run(&Self::unit(job, gen_dir), out, Some(root), &[], &argv)
+        self.runner.run(unit, out, Some(root), &[], &argv)
     }
 
     fn binary_sha256(&self) -> Sha256 {
@@ -689,6 +691,8 @@ pub struct LeanRequest {
     pub after_definition: String,
     /// The SHA-256 the inventory pins the checker executable to.
     pub checker_sha256: Sha256,
+    /// The step that runs the check ([`step_unit`]).
+    pub unit: String,
 }
 
 /// The Lean check of a pair's binding theorem; it answers only through the report it writes.
@@ -767,7 +771,7 @@ impl PairLean for Wpgate {
             )));
         }
         let exit = self.runner.run(
-            &format!("bind-lean-{}", request.pair.id),
+            &request.unit,
             run_dir,
             Some(&self.wp_dir),
             &[("WPGATE_BUILD_DIR", request.build_dir.display().to_string())],
@@ -1254,6 +1258,8 @@ pub struct Gate<'a> {
     pub lean: Option<&'a dyn PairLean>,
     /// The edits.
     pub hooks: &'a dyn Hooks,
+    /// The control the gate runs (`main` for the inventory's own run), which names its steps.
+    pub control: &'a str,
     /// How many times each job is compiled; every run must export the same files and bytes.
     pub runs: u32,
     /// How many compiles or Lean checks run at a time.
@@ -1461,7 +1467,8 @@ impl Gate<'_> {
                 }
                 return Ok((r, None));
             }
-            let exit = self.compile.compile(job, &source, &run_dir.join("gen"))?;
+            let unit = step_unit(self.control, &job.id, &format!("run{run}-compile"));
+            let exit = self.compile.compile(job, &source, &run_dir.join("gen"), &unit)?;
             let exit = self.hooks.after_compile(job, &run_dir, exit)?;
             if exit != r.exit {
                 let reason = format!("run {run} exited {exit}, run 0 exited {}", r.exit);
@@ -1516,7 +1523,8 @@ impl Gate<'_> {
             }
             return Ok((r, None));
         }
-        let exit = self.compile.compile(job, source, &gen_dir)?;
+        let unit = step_unit(self.control, &job.id, "run0-compile");
+        let exit = self.compile.compile(job, source, &gen_dir, &unit)?;
         let exit = self.hooks.after_compile(job, &run_dir, exit)?;
         r.exit = exit;
         match job.expect {
@@ -1642,6 +1650,7 @@ impl Gate<'_> {
             before_definition: export.definition(previous),
             after_definition: export.definition(file),
             checker_sha256: checker.executable_sha256,
+            unit: step_unit(self.control, &pair.job, &format!("{}-lean", pair.id)),
         };
         self.hooks.before_lean(export, &mut request)?;
 
@@ -2192,7 +2201,8 @@ pub fn controls(
         match control.inventory(inventory) {
             Err(e) => result.why.push(format!("cannot run: {e}")),
             Ok(edited) => {
-                let gate = Gate { compile, lean, hooks: &control, runs, jobs };
+                let gate =
+                    Gate { compile, lean, hooks: &control, control: control.name(), runs, jobs };
                 match gate.check(&edited, dir, &work.join(control.name())) {
                     Ok(checked) => {
                         result.why = checked.failures(&edited);
@@ -2319,6 +2329,7 @@ pub fn bind(
                             compile,
                             lean,
                             hooks: &control,
+                            control: control.name(),
                             runs: opts.runs,
                             jobs: opts.jobs,
                         };
@@ -2344,8 +2355,14 @@ pub fn bind(
                 }
                 report.controls = vec![result];
             } else {
-                let gate =
-                    Gate { compile, lean, hooks: &NoHooks, runs: opts.runs, jobs: opts.jobs };
+                let gate = Gate {
+                    compile,
+                    lean,
+                    hooks: &NoHooks,
+                    control: "main",
+                    runs: opts.runs,
+                    jobs: opts.jobs,
+                };
                 match gate.check(inventory, &loaded.dir, &opts.work.join("run")) {
                     Ok(checked) => {
                         why.extend(checked.failures(inventory));
@@ -2404,6 +2421,8 @@ pub mod testing {
         pub sha256: Sha256,
         /// An edit of each copied export (`gen/<contract>`).
         pub edit: ExportEdit,
+        /// The step of every compile, in order.
+        pub units: Mutex<Vec<String>>,
     }
 
     /// Copies a directory tree.
@@ -2422,7 +2441,8 @@ pub mod testing {
     }
 
     impl Compile for FixtureCompiler {
-        fn compile(&self, job: &Job, _source: &Path, gen_dir: &Path) -> Result<i32> {
+        fn compile(&self, job: &Job, _source: &Path, gen_dir: &Path, unit: &str) -> Result<i32> {
+            self.units.lock().unwrap_or_else(|e| e.into_inner()).push(unit.to_string());
             util::create_dir(gen_dir)?;
             let fixture = self.exports.join(&job.id).join("gen");
             if !fixture.is_dir() {
@@ -2480,12 +2500,14 @@ pub mod testing {
     pub struct FakeLean {
         /// The edit.
         pub edit: ReportEdit,
+        /// The step of every check, in order.
+        pub units: Mutex<Vec<String>>,
     }
 
     impl FakeLean {
         /// A check that changes nothing.
         pub fn new() -> Self {
-            Self { edit: Box::new(|_, _| Some(())) }
+            Self { edit: Box::new(|_, _| Some(())), units: Mutex::default() }
         }
     }
 
@@ -2497,6 +2519,7 @@ pub mod testing {
 
     impl PairLean for FakeLean {
         fn check(&self, request: &LeanRequest) -> Result<i32> {
+            self.units.lock().unwrap_or_else(|e| e.into_inner()).push(request.unit.clone());
             let imports = [&request.before, &request.after]
                 .iter()
                 .map(|p| {

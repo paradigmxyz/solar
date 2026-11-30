@@ -177,7 +177,9 @@ cannot be an inventory job and is printed. The inventory is validated as `bind` 
 Every compile and Lean run goes through the step wrapper: the read-only home but its output or
 run directory (unless `--no-sandbox`), and with `CERTIFY_CGROUP_PARENT` a child cgroup capped at
 `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB whose admissions go to the report (required in CI), one
-per compile named by its job and run (`bind-compile-<job>-run<N>`) and one per pair. An
+per invocation, named by the control (`main` for the inventory's own run), the job and the step:
+`bind-<control>-<job>-run<N>-compile` for a compile and `bind-<control>-<job>-<pair>-lean` for a
+pair's check, so no run or control overwrites another's record. An
 admitted step starts as the hidden `solar-certify hold`, which waits in its cgroup until the
 admission is read and then runs the command in the same process, so a command that ends at once
 is still admitted.
