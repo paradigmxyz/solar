@@ -4,7 +4,8 @@
 certification driver needs about its source, as documents of the `solar-certify` schema
 ([`crates/certify-schema`](../crates/certify-schema)):
 
-- `DIR/<Contract>/interface.json` (kind `interface`): its external entry points by selector, with
+- `DIR/<Contract>/interface.json` (kind `interface`): its external entry points by selector (a
+  library's by the signature solc selects them by, a struct named as `L.S`), with
   each parameter's and result's ABI words; events and their topics; the constructor, `fallback` and
   `receive`; immutables, numbered as `-Zemit-lean-stages` numbers their placeholders (base contracts
   first, in declaration order); the storage layout; the C3 linearization, most derived first; and
