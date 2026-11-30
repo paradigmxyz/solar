@@ -54,18 +54,26 @@ class Item:
 
     @classmethod
     def parse(cls, obj):
-        literals = _field(obj, "literals", list, [])
+        node_type = _field(obj, "nodeType", str)
+        # A pragma's tokens are what the check reads: a pragma without them is unreadable.
+        if node_type == "PragmaDirective":
+            literals = _field(obj, "literals", list)
+            if not literals:
+                raise ValueError("a pragma has no tokens")
+        else:
+            literals = _field(obj, "literals", list, [])
         if not all(isinstance(t, str) for t in literals):
             raise ValueError("a pragma token is not a string")
         src = _field(obj, "src", str)
         parts = src.split(":")
         if len(parts) != 3 or not all(p.isdigit() for p in parts):
             raise ValueError(f"a place {src!r} cannot be read")
-        return cls(_field(obj, "nodeType", str), int(parts[0]), tuple(literals))
+        return cls(node_type, int(parts[0]), tuple(literals))
 
     def line(self, text):
-        """The 1-based line of its start in the source `text`, as `line N`."""
-        return f"line {text.count(chr(10), 0, self.start) + 1}"
+        """The 1-based line of its start in the source `text`, as `line N`: `start` is a byte
+        offset, as solc's places are, so the lines are counted in the UTF-8 bytes of `text`."""
+        return f"line {text.encode().count(b'\n', 0, self.start) + 1}"
 
 
 @dataclasses.dataclass(frozen=True)
