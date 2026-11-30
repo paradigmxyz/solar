@@ -712,24 +712,36 @@ soundness results:: 0 false proofs, 0 conditional, 27 refused, 9 unwitnessed, 0 
 The unmodified file runs first, as a control. Each mutant is:
 
 - `false-proof`: a proved function has a counterexample, and every function of the file it can
-  call is proved too (a trusted one passes its spec check);
-- `conditional`: a proved function has a counterexample, but it can call a function that is not
-  proved, whose contract its proof assumed;
+  reach is proved too (a trusted one passes its spec check); it can reach every function it names,
+  as a call, a modifier or a modifier's argument, or a function pointer;
+- `conditional`: a proved function has a counterexample, but it can reach a function that is not
+  proved, whose contract its proof assumed, or it shares its name with an overload that is not
+  proved (the verifier's rows name overloads alike);
 - `refused`: a function has a counterexample the original does not have, and none is proved;
 - `unwitnessed`: no sample shows a new violation (an equivalent mutant, a weak spec, or one the
   samples miss); `lost` counts the functions proved on the original that no longer verify;
+- `unchecked`: the oracle gave no result; the run then exits with status 3 unless it found a false
+  proof, so missing evidence never passes;
 - `stillborn` or `crashed`: the mutant does not compile, or the verifier rejects or panics on it.
+
+The oracle runs code as a deployment could: a file with `@custom:check` claims, which the proofs
+assume, is tested as `--instrument` writes it, and the oracle never writes contract instances or
+state only the constructor writes.
 
 Flags: `--ops`, `--per-fn N` (default 6, per function, contract or file-level group), `--sample N`
 (then N mutants drawn from those), `--seed N`, `--runs N` (samples per tested function, default
 128), `--quick` (skip the oracle for a mutant that proves nothing), `--receipts DIR` (each false
 proof's mutant source and JSON row, and a summary), `--json`, `--only`, `--jobs`, `--timeout`,
 `--strict` and the import options. `SOLAR_VERIFY_MUTATE_VERIFIER` names another binary to verify
-the mutants with (the tests use a verifier that claims everything, which must be caught).
+the mutants with (the tests use a verifier that claims everything, which must be caught), and
+`SOLAR_VERIFY_MUTATE_ORACLE` another binary for the oracle (the tests use one that answers nothing,
+which must fail the run).
 
 The oracle is testing, not proof: it misses violations no sample reaches. It cannot pass
 arguments that are not of a value type or observe ghost state, structs, arrays and nested
 mappings, so specs over them stay undetermined. It evaluates specs with the verifier's own
 encoding, so it finds proofs the code breaks, not specs the verifier misreads. CI runs a sampled
 job on every change to the verifier (`.github/scripts/run_verify_mutation.sh`, seeded by the run
-ID) and a larger one on schedule.
+ID) and a larger one on schedule. It fails unless the drawn number of files complete without a
+false proof, a run without an oracle result or a timeout, and it neither prints nor uploads
+mutants or counterexamples: rerun the seed it names to see them.
