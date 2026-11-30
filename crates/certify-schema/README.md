@@ -31,7 +31,7 @@ Every file is an envelope:
 | `interface` | `solar -Zemit-certify-facts` | driver, Lean | selectors, signatures, ABI words, events, constructor, immutables, storage layout, linearization, NatSpec |
 | `source_facts` | `solar -Zemit-certify-facts` | driver | loops (counters, bounds, trip counts), recursion, features outside the subset |
 | `spec_export` | `solar-verify --emit-spec-json` | Lean, driver | the specification bundle (`SolidCore.Spec`) as the Lean module's `def C : Bundle` states it; beside it each function's ghost transition, mapping slots, unclassified mapping reads and environment reads, and the constructor's spec |
-| `loop_heads` | `solar-verify --emit-loop-heads` | driver | what each SSA term at every loop head denotes |
+| `loop_heads` | `solar-verify --emit-loop-heads-doc` | driver | what each SSA term at every loop head denotes |
 | `pins` | committed (`tools/certify/pins.json`) | driver | solidity-lean, the spec exporter, solc, the Lean toolchain, the lake packages |
 | `backend_output` | driver | Lean | the backend proof modules a run composes with its stages, with their digests and fork |
 | `spec_application` | driver | driver, reviewers | specifications applied to a pinned source tree: inputs and outputs with digests, every section's single match and the lines added |
