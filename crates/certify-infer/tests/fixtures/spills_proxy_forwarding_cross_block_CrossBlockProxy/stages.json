@@ -1,0 +1,101 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "proxy_forwarding_cross_block.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 67,
+      "hex": "3460375760806040525f5460601b60601c60803611602f57365f5f375b5f5f365f845af415603b573d5f5f3e3d5ff35b365f5f37601c565b5f5ffd5b3d5f5f3e3d5ffd",
+      "sha256": "67b2ba6e88766b2447288c68b5a78f1b6b54d1ac635e02ce8d7d02c013b82d49"
+    },
+    "compiler": {
+      "binary_sha256": "b368662c3ac92c5dc705346e885e8b2c359cce392a487f85380e6d81c84c652c",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "CrossBlockProxy",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.CrossBlockProxy",
+    "optimization": "gas",
+    "sources": [
+      {
+        "path": "proxy_forwarding_cross_block.sol",
+        "sha256": "9d29a773943e418b6013ae8ad6dbacb6774dc963a7e395ef1858ee298d7a2edd"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "6b25b2210e9a9f4df2a6ee884e2a87bc022f1a0c3ee99ea5861cc51f0fddf225"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "67f9f081a7b04704e842b2fcb57ae12f07f4e029c0f0fe1c04c46932faf0c85a"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "d5debdf4bfd67982b78b82e850a5b3529be9105a1ead30a6d888d5edcd7916f2"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "compact-pushes",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "672352f4bc4cbe33ed5e5cd43ea0032fd8473a0dd9aa6cf94c32f277dbfc8e3a"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "block-layout",
+        "pass_run": 0,
+        "previous": "Evm2.json",
+        "sha256": "af649327b8a33abb2d2cf660bb2e801e4573e5a24011ec5fcbac9f052fb10565"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "late-word",
+        "pass_run": 0,
+        "previous": "Evm3.json",
+        "sha256": "5884646b23dca379366f34403c3e43280d69ff384ab2a13cedd2f28a7ecc2d2c"
+      }
+    ]
+  }
+}

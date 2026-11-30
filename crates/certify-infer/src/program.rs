@@ -1,0 +1,268 @@
+//! The final EVM IR's instructions as the inference reads them, and the layout of its blocks in
+//! the runtime bytecode.
+
+use alloy_primitives::U256;
+use solar_certify_schema::stage::{
+    evm::{Instr, MemoryOp, Op, Program},
+    machine::Effect,
+};
+use std::collections::BTreeSet;
+
+/// One instruction, classified the way the assembly checker's fragment sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum I {
+    Push(U256),
+    Dup(u8),
+    Swap(u8),
+    /// A stack operation without immediates (`pop`, `add`, `iszero`, `calldatasize`...).
+    Stack(&'static str),
+    Store,
+    Load,
+    /// Any other memory operation.
+    Mem,
+    /// An effect without fields, by its name, and its arity.
+    Effect(&'static str, u32),
+    Log(u32, u32),
+    Env(String, u32),
+    Jump(usize),
+    Jumpi(usize),
+    PushLabel(usize),
+    JumpDyn,
+    JumpiDyn,
+    Stop,
+    Ret,
+    Revert,
+    Invalid,
+    JumpTable(Vec<usize>),
+    /// Anything else, described for people.
+    Other(String),
+}
+
+impl I {
+    /// The label the instruction's items push, if any.
+    pub(crate) fn pushed(&self) -> Option<usize> {
+        match *self {
+            Self::Jump(t) | Self::Jumpi(t) | Self::PushLabel(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The items of the instruction (`Assemble.lowerInstr`).
+    pub(crate) fn lower_len(&self) -> usize {
+        if matches!(self, Self::Jump(_) | Self::Jumpi(_)) { 2 } else { 1 }
+    }
+}
+
+fn op_name(op: &Op) -> Option<&'static str> {
+    Some(match op {
+        Op::Eq => "eq",
+        Op::Sub => "sub",
+        Op::Add => "add",
+        Op::Mul => "mul",
+        Op::And => "and",
+        Op::Or => "or",
+        Op::Xor => "xor",
+        Op::Iszero => "iszero",
+        Op::Not => "not",
+        Op::Div => "div",
+        Op::Sdiv => "sdiv",
+        Op::Mod => "mod",
+        Op::Smod => "smod",
+        Op::Exp => "exp",
+        Op::Addmod => "addmod",
+        Op::Mulmod => "mulmod",
+        Op::Signextend => "signextend",
+        Op::Lt => "lt",
+        Op::Gt => "gt",
+        Op::Slt => "slt",
+        Op::Sgt => "sgt",
+        Op::Byte => "byte",
+        Op::Shl => "shl",
+        Op::Shr => "shr",
+        Op::Sar => "sar",
+        Op::Clz => "clz",
+        Op::Calldatasize => "calldatasize",
+        Op::Returndatasize => "returndatasize",
+        Op::Pop => "pop",
+        Op::Push { .. } | Op::Dup { .. } | Op::Swap { .. } | Op::Exchange { .. } => return None,
+    })
+}
+
+fn effect_name(e: &Effect) -> Option<&'static str> {
+    Some(match e {
+        Effect::Mload => "mload",
+        Effect::Mstore => "mstore",
+        Effect::Mstore8 => "mstore8",
+        Effect::Msize => "msize",
+        Effect::Sload => "sload",
+        Effect::Sstore => "sstore",
+        Effect::Tload => "tload",
+        Effect::Tstore => "tstore",
+        Effect::Calldataload => "calldataload",
+        Effect::Calldatasize => "calldatasize",
+        Effect::Callvalue => "callvalue",
+        Effect::Caller => "caller",
+        Effect::Address => "address",
+        Effect::Returndatasize => "returndatasize",
+        Effect::Keccak256 => "keccak256",
+        Effect::Calldatacopy => "calldatacopy",
+        Effect::Mcopy => "mcopy",
+        Effect::Returndatacopy => "returndatacopy",
+        Effect::Gas => "gas",
+        Effect::Codecopy => "codecopy",
+        Effect::Create => "create",
+        Effect::Create2 => "create2",
+        Effect::Log { .. } | Effect::Env { .. } | Effect::Call { .. } | Effect::Immutable { .. } => {
+            return None;
+        }
+    })
+}
+
+fn classify(i: &Instr) -> I {
+    let t = |t: &u32| *t as usize;
+    match i {
+        Instr::Op { op: MemoryOp::Stack { op } } => match op {
+            Op::Push { value } => I::Push(value.0),
+            Op::Dup { index } => I::Dup(*index),
+            Op::Swap { index } => I::Swap(*index),
+            Op::Exchange { first, second } => {
+                I::Other(format!("exchange {} {}", first.get(), second.get()))
+            }
+            op => I::Stack(op_name(op).expect("an operation without immediates")),
+        },
+        Instr::Op { op: MemoryOp::Store } => I::Store,
+        Instr::Op { op: MemoryOp::Load } => I::Load,
+        Instr::Op { op: _ } => I::Mem,
+        Instr::Effect { effect: Effect::Log { topics }, arity } => I::Log(*topics, *arity),
+        Instr::Effect { effect: Effect::Env { name }, arity } => I::Env(name.clone(), *arity),
+        Instr::Effect { effect, arity } => match effect_name(effect) {
+            Some(name) => I::Effect(name, *arity),
+            None => I::Other(format!("effect {effect:?} {arity}")),
+        },
+        Instr::Jump { target } => I::Jump(t(target)),
+        Instr::Jumpi { target } => I::Jumpi(t(target)),
+        Instr::PushLabel { target } => I::PushLabel(t(target)),
+        Instr::JumpDyn => I::JumpDyn,
+        Instr::JumpiDyn => I::JumpiDyn,
+        Instr::JumpTable { targets } => I::JumpTable(targets.iter().map(t).collect()),
+        Instr::Stop => I::Stop,
+        Instr::Ret => I::Ret,
+        Instr::Revert => I::Revert,
+        Instr::Invalid => I::Invalid,
+    }
+}
+
+/// The program's blocks, each a list of classified instructions.
+pub(crate) fn blocks(program: &Program) -> Vec<Vec<I>> {
+    program.blocks.iter().map(|b| b.instrs.iter().map(classify).collect()).collect()
+}
+
+/// The labels pushed as return addresses, in order of first appearance.
+pub(crate) fn return_labels(blocks: &[Vec<I>]) -> Vec<usize> {
+    let mut rets = Vec::new();
+    for i in blocks.iter().flatten() {
+        if let I::PushLabel(t) = *i
+            && !rets.contains(&t)
+        {
+            rets.push(t);
+        }
+    }
+    rets
+}
+
+/// The code's instructions linearly: (pc, opcode).
+fn decode(code: &[u8]) -> Vec<(usize, u8)> {
+    let mut out = Vec::new();
+    let mut pc = 0;
+    while pc < code.len() {
+        let op = code[pc];
+        let width = if (0x60..=0x7f).contains(&op) { (op - 0x5f) as usize } else { 0 };
+        out.push((pc, op));
+        pc += 1 + width;
+    }
+    out
+}
+
+/// Whether the block's last instruction is dropped by the assembler: a jump to the next block, or
+/// a stop at the end of the program.
+pub(crate) fn dropped(blocks: &[Vec<I>], b: usize, k: usize) -> bool {
+    let instrs = &blocks[b];
+    k + 1 == instrs.len()
+        && match instrs[k] {
+            I::Jump(t) => t == b + 1,
+            I::Stop => b + 1 == blocks.len(),
+            _ => false,
+        }
+}
+
+/// The blocks' placement in the bytecode.
+pub(crate) struct Layout {
+    /// The final branches the assembler turned around.
+    pub(crate) turned: Vec<usize>,
+    /// Each block's offset (0 for an unlabelled one).
+    pub(crate) offsets: Vec<u64>,
+    /// The blocks that start at a `JUMPDEST`.
+    pub(crate) labelled: BTreeSet<usize>,
+}
+
+/// The turned blocks and each labelled block's offset, matched against the code.
+pub(crate) fn layout(blocks: &[Vec<I>], code: &[u8]) -> Result<Layout, String> {
+    let n = blocks.len();
+    let final_branch = |b: usize| {
+        let instrs = &blocks[b];
+        let len = instrs.len();
+        (len >= 2 && matches!(instrs[len - 1], I::Jump(_)) && instrs[len - 2] == I::Jumpi(b + 1))
+            .then_some(())
+    };
+    let candidates: BTreeSet<usize> = (0..n).filter(|&b| final_branch(b).is_some()).collect();
+    // Labels every layout pushes: all but a candidate's final jumpi (b + 1), which only an
+    // unturned branch pushes.
+    let mut labelled = BTreeSet::new();
+    for (b, instrs) in blocks.iter().enumerate() {
+        for (k, i) in instrs.iter().enumerate() {
+            if dropped(blocks, b, k) || (candidates.contains(&b) && k + 2 == instrs.len()) {
+                continue;
+            }
+            if let Some(t) = i.pushed() {
+                labelled.insert(t);
+            }
+        }
+    }
+    let ops = decode(code);
+    let mut pos = 0;
+    let take = |pos: &mut usize, count: usize| {
+        if *pos + count > ops.len() {
+            return Err("the bytecode ends before the final EVM IR's items".to_string());
+        }
+        *pos += count;
+        Ok(())
+    };
+    let (mut turned, mut offsets) = (Vec::new(), vec![0; n]);
+    for (b, instrs) in blocks.iter().enumerate() {
+        if labelled.contains(&b) {
+            if pos >= ops.len() || ops[pos].1 != 0x5b {
+                return Err(format!("block {b}'s label is not at a JUMPDEST"));
+            }
+            offsets[b] = ops[pos].0 as u64;
+            take(&mut pos, 1)?;
+        }
+        for (k, i) in instrs.iter().enumerate() {
+            if candidates.contains(&b) && k + 2 == instrs.len() {
+                if pos < ops.len() && ops[pos].1 == 0x15 {
+                    turned.push(b);
+                    take(&mut pos, 3)?;
+                } else {
+                    labelled.insert(b + 1);
+                    take(&mut pos, 2)?;
+                    take(&mut pos, 2)?;
+                }
+                break;
+            }
+            if dropped(blocks, b, k) {
+                break;
+            }
+            take(&mut pos, i.lower_len())?;
+        }
+    }
+    Ok(Layout { turned, offsets, labelled })
+}
