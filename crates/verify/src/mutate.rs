@@ -22,6 +22,8 @@
 //! score. It stays a survivor, with a note, when the mutated function is in no bytecode (a revert
 //! at the top of its body changes nothing) or is internal or a modifier (its callers may pin the
 //! difference away, while its spec speaks for every input).
+mod soundness;
+
 use crate::{
     prog::custom_tags,
     sources::{ImportOpts, Loader},
@@ -223,7 +225,11 @@ struct Outcome {
 
 /// Runs `solar-verify mutate` with the arguments after `mutate`.
 pub(crate) fn main(args: impl Iterator<Item = String>) -> ! {
-    let o = parse_opts(args);
+    let args: Vec<String> = args.collect();
+    if args.iter().any(|a| a == "--soundness") {
+        soundness::main(args.into_iter().filter(|a| a != "--soundness"));
+    }
+    let o = parse_opts(args.into_iter());
     let sess = crate::session();
     let mut src = String::new();
     let mut funcs = vec![];
