@@ -15,7 +15,9 @@
             "specs": []
           }
         },
+        "ctor_export": null,
         "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": true,
         "ctor_refused": null,
         "facts": [],
         "ghost_refused": [],
@@ -70,7 +72,47 @@
             "specs": []
           }
         },
+        "ctor_export": {
+          "ensures": [
+            {
+              "bin": {
+                "a": {
+                  "load": {
+                    "offset": {
+                      "lit": {
+                        "v": "0"
+                      }
+                    },
+                    "place": {
+                      "slot": {
+                        "n": "0"
+                      }
+                    },
+                    "size": 32,
+                    "ty": {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  }
+                },
+                "b": {
+                  "lit": {
+                    "v": "1"
+                  }
+                },
+                "op": "eq"
+              }
+            }
+          ],
+          "fns": [],
+          "fuel": 0,
+          "params": [],
+          "requires": [],
+          "succeeds_if": []
+        },
         "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
         "ctor_refused": null,
         "facts": [],
         "ghost_refused": [
@@ -93,5 +135,5 @@
   },
   "kind": "spec_export",
   "schema": "solar-certify",
-  "version": "1.2"
+  "version": "1.3"
 }
