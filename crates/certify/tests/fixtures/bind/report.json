@@ -191,7 +191,7 @@
             "sha256": "75f4a3da7b8b3308d37080a3a393859947db7159d1ff66fb23c9b5d98667afdf"
           }
         ],
-        "lean_report_sha256": "d05922d2b0a7681ce2112c8733ced1c31f01222d28e7a5c39a90bed99a21c119",
+        "lean_report_sha256": "[LEAN_REPORT]",
         "outcome": "pass",
         "pair": "counter-schedule",
         "previous_sha256": "de6b5685c479b9e1f83142e396027f9b5976239ffae6a5aba5b1c5c5be87dcd5",
@@ -210,7 +210,7 @@
             "sha256": "8070d694f1538c4f82bdaf5415a732f1c57f3eb8108f05b6799cab2ac04bbf7b"
           }
         ],
-        "lean_report_sha256": "2ca08c3c778e6aa0749eeb8d2d8686e89de06887d0d104c19e64742ba9b2ebd7",
+        "lean_report_sha256": "[LEAN_REPORT]",
         "outcome": "pass",
         "pair": "counter-evm1",
         "previous_sha256": "4c27088f954ef5ed7905b9feb05fd97373ee712d7af1b228ef7324cbc7d18bb6",
@@ -229,7 +229,7 @@
             "sha256": "1e9fca8de7d0cf7b6a9fa319e063bfce14fb4913851185e4ac8f63bb4acfe2cf"
           }
         ],
-        "lean_report_sha256": "56aa4ece42bfa8b3c0e2b3665d2e799961c36f3559cceddcdb9af7b8a01cc71e",
+        "lean_report_sha256": "[LEAN_REPORT]",
         "outcome": "pass",
         "pair": "input-prepare",
         "previous_sha256": "1d3af3994d4a7273aac3bc0fecd632a2cf5aedc2a8db29bf25f0847fdc4c2276",
