@@ -5216,7 +5216,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && let Some(i) = v.initializer.as_deref()
                     && let ExprKind::Call(callee, args) = &i.peel_parens().kind
                     && let ExprKind::Member(b, m) = &callee.peel_parens().kind
-                    && matches!(&b.peel_parens().kind, ExprKind::Ident(a) if a.as_str() == "abi")
+                    && matches!(&b.peel_parens().kind, ExprKind::Ident(a) if a.as_str() == "abi" && self.prog.global("abi"))
                     && m.as_str() == "encodePacked"
                     && let Some(first) = args.exprs().next()
                     && !walk::root(first).iter().any(|r| decls.contains_key(r))

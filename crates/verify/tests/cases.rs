@@ -2905,3 +2905,11 @@ fn shl_spec() {
 fn struct_len() {
     check("tests/cases/struct_len.sol")
 }
+
+/// A parameter named `abi` gives no quiet initcode, in both modes.
+#[test]
+fn create_quiet_shadow() {
+    let file = "tests/cases/create_quiet_shadow.sol";
+    check(file);
+    check_name_mode(file);
+}
