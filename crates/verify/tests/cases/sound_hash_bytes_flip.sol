@@ -5,9 +5,7 @@ contract BytesHash2 {
         return 2;
     }
     /// @custom:ensures result
-    // The hash after the write is of nothing known: refuting the claim needs a model of
-    // the hash axioms, which the solver may not find in time.
-    // expect: solver returned unknown
+    // The hash after the write is of nothing known.
     function bad_bytes_flip_in_args(bytes memory b) external pure returns (bool) {
         require(b.length > 0);
         bytes32 h1 = keccak256(abi.encode(b, uint256(2)));

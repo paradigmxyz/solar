@@ -28,8 +28,6 @@ contract BytesElemFlip {
         return h1 == h2;
     }
 
-    // Refuting the claim needs a model of the hash axioms, which the solver may not find in time.
-    // expect: solver returned unknown
     /// @custom:ensures result
     function bad_flip_in_args(bytes memory b) external pure returns (bool) {
         require(b.length > 0);
@@ -47,7 +45,6 @@ contract BytesElemFlip {
     }
 
     // sha256 hashed b as evaluated, before _flip(b) wrote it, and proved this.
-    // expect: solver returned unknown
     /// @custom:ensures result
     function bad_sha_flip_in_args(bytes memory b) external pure returns (bool) {
         require(b.length > 0);
@@ -128,8 +125,7 @@ contract BytesElemFlip {
     }
 
     // The encoding reads the object b named when evaluated, not c. Rebinding b writes no
-    // object, so this is no alias; telling the two hashes apart needs the hash model.
-    // expect: solver returned unknown
+    // object, so this is no alias: the hashes tell the two apart.
     /// @custom:ensures result
     function bad_encode_rebind(bytes memory b, bytes memory c) external pure returns (bool) {
         bytes32 h = keccak256(abi.encode(b, (b = c).length));
