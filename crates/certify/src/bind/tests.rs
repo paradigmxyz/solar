@@ -233,10 +233,12 @@ fn passes_and_refuses_every_control() {
     assert!(unsupported.exit != 0 && unsupported.leftovers.is_empty());
     // NOTE: the scratch directory and the generated commits differ between runs.
     let root = s.root().canonicalize().unwrap().display().to_string();
-    let text = bound
-        .report
-        .clone()
-        .write()
+    let mut text = bound.report.clone().write();
+    // NOTE: a Lean report names the files it read by their paths in the scratch directory.
+    for p in &bound.report.pairs {
+        text = text.replace(&p.lean_report_sha256.unwrap().to_string(), "[LEAN_REPORT]");
+    }
+    let text = text
         .replace(&root, "[ROOT]")
         .replace(s.root().to_str().unwrap(), "[ROOT]")
         .replace(&s.base, "[BASE]")
