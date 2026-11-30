@@ -20,6 +20,7 @@ pub mod invariant;
 pub mod leaves;
 pub mod limit;
 mod program;
+pub mod stage_fuel;
 pub mod sym;
 
 pub use asm::{InferError, Inferred, infer, infer_known, infer_route, outside};
