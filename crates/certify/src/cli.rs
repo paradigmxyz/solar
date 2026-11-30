@@ -228,6 +228,13 @@ pub struct BindArgs {
     /// The solar checkout whose HEAD the bases check; default: this one.
     #[arg(long, value_name = "DIR", hide = true)]
     pub checkout: Option<PathBuf>,
+    /// Compiles every job this many times into new directories; every run must export the same
+    /// files and bytes.
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+    pub runs: u32,
+    /// Runs this many compiles or Lean checks at a time.
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+    pub jobs: u64,
 }
 
 /// The arguments of `run`.
@@ -527,8 +534,8 @@ pub fn bind_command(
             built_solar(root, env)
         }
     };
-    let mut compile = bind::Solar::new(solar, runner.clone())?;
-    let mut wpgate = args.wp_dir.clone().map(|wp_dir| bind::Wpgate {
+    let compile = bind::Solar::new(solar, runner.clone())?;
+    let wpgate = args.wp_dir.clone().map(|wp_dir| bind::Wpgate {
         lake: args.lake.clone(),
         wp_dir,
         runner: runner.clone(),
@@ -538,14 +545,16 @@ pub fn bind_command(
         report: args.report.clone(),
         checkout: args.checkout.clone().unwrap_or_else(|| root.to_path_buf()),
         work,
+        runs: args.runs,
+        jobs: usize::try_from(args.jobs).unwrap_or(usize::MAX),
     };
     let admissions = || {
         if runner.cgroup_parent.is_some() { runner.admissions() } else { Ok(Vec::new()) }
     };
     let bound = bind::bind(
         &opts,
-        &mut compile,
-        wpgate.as_mut().map(|w| w as &mut dyn bind::PairLean),
+        &compile,
+        wpgate.as_ref().map(|w| w as &dyn bind::PairLean),
         &admissions,
     )?;
     for why in &bound.why {
