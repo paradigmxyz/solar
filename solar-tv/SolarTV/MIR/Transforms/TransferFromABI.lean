@@ -173,8 +173,8 @@ theorem arenaRange (words : List Word) (index count : Nat)
 theorem expandArenaRange (words : List Word) (index count : Nat)
     (within : index + count ≤ words.length) (bounded : 32 * words.length ≤ 65536) :
     expand (wordArena words) (32*index) (32*count) = .ok (wordArena words) := by
-  simp [expand,arenaRange words index count within,Nat.not_lt_of_ge bounded,
-    Nat.mul_comm words.length]
+  simp [expand,arenaRange words index count within,
+    Nat.not_lt.mpr (memoryLimit_of_small bounded),Nat.mul_comm words.length]
 
 def activeWords (words : List Word) (index : Nat) : List Word :=
   words ++ List.replicate (index+1-words.length) 0
@@ -192,7 +192,8 @@ def storeArena (words : List Word) (index : Nat) (value : Word) : List Word :=
 theorem expandArena (words : List Word) (index : Nat)
     (bounds : 32 * max words.length (index+1) ≤ 65536) :
     expand (wordArena words) (32*index) 32 = .ok (wordArena (activeWords words index)) := by
-  simp only [expand,requiredWordStore,Nat.not_lt_of_ge bounds,ite_false,wordArena_length]
+  simp only [expand,requiredWordStore,Nat.not_lt.mpr (memoryLimit_of_small bounds),ite_false,
+    wordArena_length]
   have growth : 32 * max words.length (index+1) - words.length * 32 =
       32 * (index+1-words.length) := by omega
   rw [growth]

@@ -91,7 +91,7 @@ private theorem storePayload (memory : List Byte) (word : Word) (length : memory
 
 private theorem expandPayload (word : Word) :
     expand (wordBytes word) 0 32 = .ok (wordBytes word) := by
-  simp [expand, requiredWords, memoryWords, wordBytes_length]
+  simp [expand, requiredWords, memoryWords, memoryLimit, wordBytes_length]
 
 
 private theorem expandEmpty : expand [] 0 0 = .ok [] := rfl

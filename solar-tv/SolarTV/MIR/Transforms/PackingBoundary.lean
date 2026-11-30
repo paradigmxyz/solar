@@ -49,7 +49,7 @@ theorem memoryWrite (original before : List Byte) (ready : Active original)
     (size : before.length = original.length) (offset : Nat) (inside : offset+32 ≤ original.length) :
     expand before offset 32 = .ok before ∧ EVM.State.memoryCharge before offset 32 = 0 := by
   have expansion := FinalCallBudget.expandCovered before offset 32
-    (size ▸ ready.aligned) (size ▸ inside) (size ▸ ready.limit)
+    (size ▸ ready.aligned) (size ▸ inside) (size ▸ memoryLimit_of_small ready.limit)
   exact ⟨expansion, CallDebit.memoryCharge_zero before offset 32 expansion⟩
 
 theorem expanded (frame : Frame) (ready : Active frame.memory) (domain digest : Word) :

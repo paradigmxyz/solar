@@ -176,7 +176,7 @@ theorem {label}Returns (env : World.Environment) (journal : Journal) (work balan
     simp [requiredWords,memoryWords]
   have active : expand (wordArena {arena}) {offset} {size} = .ok (wordArena {arena}) := by
     rw [expand,needed]
-    simp
+    simp [memoryLimit]
   have growth : EVM.State.memoryCharge (wordArena {arena}) {offset} {size} = 0 := by
     rw [EVM.State.memoryCharge,needed,wordCount,Nat.sub_self]
   have data : readBytes (wordArena {arena}) {offset} {size} = {expected} := by
