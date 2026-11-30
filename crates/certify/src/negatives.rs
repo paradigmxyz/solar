@@ -80,7 +80,10 @@ pub enum Mutation {
     /// MIR, against the pass's input: its first cast of a value as the constant 1 (0 for a
     /// constant 1), else its first select with its arms swapped.
     MirCast,
-    /// MIR, against the pass's input: the first two-input phi it added with its inputs swapped.
+    /// MIR, against the pass's input: the first two-input phi it added in live code with its
+    /// inputs swapped; when every such phi is dead code (on no path from the entry block, or
+    /// only on the failure path of a lowered fact), its first test or subtraction in live code
+    /// with its operands swapped.
     MirPhi,
     /// MIR, against the pass's input: the first pure operation it added as another one.
     MirOp,
@@ -679,6 +682,60 @@ fn block_mut(m: &mut mir::Module, f: usize, b: usize) -> &mut mir::Block {
     &mut m.functions[f].blocks[b]
 }
 
+/// The blocks of `after` that run, by function and block: those its entry block (`bb0`)
+/// reaches, as negative.sh's `dead()` finds them. A branch on a lowered fact (a value the pass
+/// computes in a block where it dropped an `assume` of `before`) reaches only its `no` target:
+/// the fact holds on every run the stage proof covers, so the check's failure path never runs, and
+/// an edit there is no mutant.
+fn live_blocks(
+    before: &mir::Module,
+    after: &mir::Module,
+) -> std::collections::BTreeSet<(usize, usize)> {
+    use mir::{Inst, Operand, Terminator as T};
+    let mut live = std::collections::BTreeSet::new();
+    for (f, func) in after.functions.iter().enumerate() {
+        let mut todo = vec![0usize];
+        while let Some(b) = todo.pop() {
+            let Some(block) = func.blocks.get(b) else { continue };
+            if !live.insert((f, b)) {
+                continue;
+            }
+            let old = before.functions.get(f).and_then(|g| g.blocks.get(b));
+            let dropped_assume = old.is_some_and(|o| {
+                o.insts.iter().any(|i| matches!(i, Inst::Assume { .. }) && !block.insts.contains(i))
+            });
+            let facts: Vec<u32> = block
+                .insts
+                .iter()
+                .filter(|_| dropped_assume)
+                .filter(|i| old.is_none_or(|o| !o.insts.contains(i)))
+                .filter_map(|i| match i {
+                    Inst::Pure { dst, .. } | Inst::Ne { dst, .. } => Some(*dst),
+                    _ => None,
+                })
+                .collect();
+            match &block.term {
+                T::Jump { target } => todo.push(*target as usize),
+                T::Branch { condition: Operand::Value { id }, no, .. } if facts.contains(id) => {
+                    todo.push(*no as usize)
+                }
+                T::Branch { yes, no, .. } => todo.extend([*yes as usize, *no as usize]),
+                T::Switch { default, cases, .. } => {
+                    todo.push(*default as usize);
+                    todo.extend(cases.iter().map(|(_, t)| *t as usize));
+                }
+                T::Ret { .. }
+                | T::Revert { .. }
+                | T::Stop
+                | T::Invalid
+                | T::TailCall { .. }
+                | T::Leave { .. } => {}
+            }
+        }
+    }
+    live
+}
+
 /// The operands of a site, in the order the artifact writes them.
 fn operands(m: &mut mir::Module, site: Site) -> Vec<&mut mir::Operand> {
     use mir::{Inst, Terminator as T};
@@ -808,13 +865,54 @@ fn edit_mir(
             Err(none)
         }
         Mutation::MirPhi => {
-            for s in written(input()?, m, true) {
-                if let Site::Phi(f, b, i) = s
+            let before = input()?;
+            let live = live_blocks(before, m);
+            let fresh = written(before, m, true);
+            let in_live = |s: &&Site| {
+                let (Site::Phi(f, b, _) | Site::Inst(f, b, _) | Site::Term(f, b)) = **s;
+                live.contains(&(f, b))
+            };
+            let two_inputs = |m: &mir::Module, s: Site| {
+                matches!(s, Site::Phi(f, b, i)
+                    if matches!(m.functions[f].blocks[b].phis[i].1.as_slice(), [(_, x), (_, y)] if x != y))
+            };
+            // The first two-input phi it added in live code, its inputs swapped.
+            for &s in fresh.iter().filter(in_live) {
+                if two_inputs(m, s)
+                    && let Site::Phi(f, b, i) = s
                     && let [(_, x), (_, y)] = block_mut(m, f, b).phis[i].1.as_mut_slice()
-                    && x != y
                 {
                     std::mem::swap(x, y);
                     return Ok(());
+                }
+            }
+            // When every such phi is dead code, the first test or subtraction it wrote in live
+            // code, its operands swapped.
+            if fresh.iter().any(|&s| two_inputs(m, s)) {
+                for &s in fresh.iter().filter(in_live) {
+                    if let Site::Inst(f, b, i) = s
+                        && let Inst::Pure { op, args, .. } = &mut block_mut(m, f, b).insts[i]
+                        && matches!(
+                            op,
+                            Op::Lt
+                                | Op::Gt
+                                | Op::Slt
+                                | Op::Sgt
+                                | Op::Sub
+                                | Op::Div
+                                | Op::Sdiv
+                                | Op::Mod
+                                | Op::Smod
+                                | Op::Shl
+                                | Op::Shr
+                                | Op::Sar
+                        )
+                        && let [x, y] = args.as_mut_slice()
+                        && x != y
+                    {
+                        std::mem::swap(x, y);
+                        return Ok(());
+                    }
                 }
             }
             Err(none)
@@ -1434,6 +1532,78 @@ mod tests {
 - bb0 {"op":{"op":{"stack":{"op":{"dup":{"index":0}}}}}}
 - bb0 {"op":{"op":{"stack":{"op":"gt"}}}}
 + bb0 {"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}}
+
+"#]]
+        );
+    }
+
+    #[test]
+    fn mir_phis_in_live_code_only() {
+        let phi = |id: u32| (id, vec![(1, v(1)), (2, c(0))]);
+        let lt = Inst::Pure { dst: 5, op: Op::Lt, args: vec![v(0), c(5)] };
+        let before = mir_stage(
+            1,
+            vec![
+                block(vec![], vec![], T::Stop),
+                block(vec![], vec![], T::Jump { target: 3 }),
+                block(vec![], vec![], T::Jump { target: 3 }),
+                block(vec![], vec![], T::Stop),
+            ],
+        );
+        let after = |entry: Vec<Inst>| {
+            mir_stage(
+                2,
+                vec![
+                    block(vec![], entry, T::Stop),
+                    block(vec![], vec![], T::Jump { target: 3 }),
+                    block(vec![], vec![], T::Jump { target: 3 }),
+                    block(vec![phi(6)], vec![], T::Stop),
+                ],
+            )
+        };
+        let mut out = Vec::new();
+        // bb3 is unreachable from bb0: its phi is no mutant, and nothing else was written.
+        out.push(summary(&after(vec![]), Some(&before), &[Mutation::MirPhi]));
+        // A test the pass wrote in live code takes its place, its operands swapped.
+        out.push(summary(&after(vec![lt]), Some(&before), &[Mutation::MirPhi]));
+        // A branch on a lowered fact reaches only its no target: the yes target is dead. A
+        // branch on any other value reaches both.
+        let assume = Inst::Assume { negated: false, op: Op::Lt, args: vec![v(0), c(9)] };
+        let fact = Inst::Pure { dst: 9, op: Op::Lt, args: vec![v(0), c(9)] };
+        let guarded = |branch: T| {
+            let mut b = before.clone();
+            let Program::Mir(m) = &mut b.program else { unreachable!() };
+            m.functions[0].blocks[0].insts.push(assume.clone());
+            let mut a = after(vec![fact.clone()]);
+            let Program::Mir(m) = &mut a.program else { unreachable!() };
+            m.functions[0].blocks[0].term = branch;
+            (b, a)
+        };
+        for branch in [
+            T::Branch { condition: v(9), yes: 3, no: 0 },
+            T::Branch { condition: v(9), yes: 0, no: 3 },
+            T::Branch { condition: v(0), yes: 3, no: 0 },
+        ] {
+            let (b, a) = guarded(branch);
+            out.push(summary(&a, Some(&b), &[Mutation::MirPhi]));
+        }
+        assert_data_eq!(
+            out.join(""),
+            str![[r#"
+== mir-wrote-phi
+! mir-wrote-phi: the stage has no such code
+== mir-wrote-phi
+- f0 bb0 {"pure":{"dst":5,"op":"lt","args":[{"value":{"id":0}},{"const":{"word":"0x5"}}]}}
++ f0 bb0 {"pure":{"dst":5,"op":"lt","args":[{"const":{"word":"0x5"}},{"value":{"id":0}}]}}
+== mir-wrote-phi
+- f0 bb0 {"pure":{"dst":9,"op":"lt","args":[{"value":{"id":0}},{"const":{"word":"0x9"}}]}}
++ f0 bb0 {"pure":{"dst":9,"op":"lt","args":[{"const":{"word":"0x9"}},{"value":{"id":0}}]}}
+== mir-wrote-phi
+- f0 bb3 phi [6,[[1,{"value":{"id":1}}],[2,{"const":{"word":"0x0"}}]]]
++ f0 bb3 phi [6,[[1,{"const":{"word":"0x0"}}],[2,{"value":{"id":1}}]]]
+== mir-wrote-phi
+- f0 bb3 phi [6,[[1,{"value":{"id":1}}],[2,{"const":{"word":"0x0"}}]]]
++ f0 bb3 phi [6,[[1,{"const":{"word":"0x0"}}],[2,{"value":{"id":1}}]]]
 
 "#]]
         );
