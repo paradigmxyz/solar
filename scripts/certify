@@ -1075,11 +1075,46 @@ PYEOF
     # a provenance caveat.
     unbound="$(python3 - "$log" "$lean_dir" "$name" "$here/clean_tree.py" <<'PYEOF'
 import json, os, re, subprocess, sys, tempfile
+from dataclasses import dataclass, fields
+
+
+@dataclass(frozen=True)
+class ModuleRow:
+    # One row of check-final's module listing (solidity-lean's Certify.Audit.ModuleRow.toJson).
+    module: str
+    path: str
+    kind: str
+    imports: list
+
+    @classmethod
+    def of(cls, doc):
+        names = [f.name for f in fields(cls)]
+        if not isinstance(doc, dict) or sorted(doc) != sorted(names):
+            raise TypeError(f"a module row has the keys {sorted(doc) if isinstance(doc, dict) else doc!r}, not {names}")
+        for f in fields(cls):
+            if not isinstance(doc[f.name], f.type):
+                raise TypeError(f"ModuleRow.{f.name} is not {f.type.__name__}")
+        if doc["kind"] not in ("replay", "trusted") or not all(isinstance(i, str) for i in doc["imports"]):
+            raise TypeError(f"module row {doc['module']}: bad kind or imports")
+        return cls(**doc)
+
+
+@dataclass(frozen=True)
+class Listing:
+    modules: list
+
+    @classmethod
+    def of(cls, doc):
+        if not isinstance(doc, dict) or not isinstance(doc.get("modules"), list):
+            raise TypeError("check-final's result has no module list")
+        return cls([ModuleRow.of(m) for m in doc["modules"]])
+
+
 log, top, name, ct = sys.argv[1:]
 need = {}
 out = []
-for m in json.load(open(log))["modules"]:
-    mod, path, kind = m["module"], m["path"], m["kind"]
+for m in Listing.of(json.load(open(log))).modules:
+    mod, path, kind = m.module, m.path, m.kind
     if kind != "replay" or mod == name or mod.startswith(name + "."):
         continue
     marker = "/.lake/build/lib/lean/"
@@ -1212,7 +1247,12 @@ def premises(ty):
         while j < len(body) and not (depth == 0 and body[j] == ","):
             depth += depth_step(body[j])
             j += 1
-        out += [b.strip() for b in re.findall(r"[({⦃\[]([^(){}\[\]⦃⦄]*:[^(){}\[\]⦃⦄]*)[)}⦄\]]", body[:j])]
+        group = r"[({⦃\[]([^(){}\[\]⦃⦄]*:[^(){}\[\]⦃⦄]*)[)}⦄\]]"
+        out += [b.strip() for b in re.findall(group, body[:j])]
+        # Binders without a bracketed type (such as "∀ x y, ...") are kept as written, so no
+        # binder is left out of the list.
+        if rest := re.sub(group, " ", body[:j]).strip():
+            out.append(rest)
         ty = body[j + 1 :].strip()
     # An arrow after a binder at depth 0 (such as `A ∧ ∀ call, P call → Q call`) is in that
     # binder's body, which reaches the end, so the split stops at the binder.
