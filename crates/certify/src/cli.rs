@@ -366,8 +366,8 @@ pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<Stri
 /// Whether `path` (relative to the solidity-lean checkout) is a file this driver writes in a
 /// run's `Certified/NAME/` besides those `scripts/certify` wrote there
 /// ([`provenance::is_generated_output`]): the run's copy of its source `NAME.sol`, the bytecode
-/// pin `bytecode.hex`, the facts, the request and its mutants, the pins, Lean's documents, the
-/// verdict, the receipt manifest and the admissions.
+/// pin `bytecode.hex`, the facts, solc's AST, the request and its mutants, the pins, Lean's
+/// documents, the verdict, the receipt manifest and the admissions.
 pub fn is_run_output(path: &str) -> bool {
     let Some((name, file)) = path.strip_prefix("Certified/").and_then(|r| r.split_once('/')) else {
         return false;
@@ -396,7 +396,7 @@ pub fn is_run_output(path: &str) -> bool {
         ]
         .iter()
         .any(|f| file == f.as_str())
-        || ["pins.json", "check_final.json"].contains(&file)
+        || ["pins.json", "check_final.json", "solc_ast.json"].contains(&file)
         || [layout.facts_dir.as_str(), "admission"]
             .iter()
             .any(|d| file.strip_prefix(*d).is_some_and(|r| r.starts_with('/') && r.len() > 1))
@@ -1201,6 +1201,7 @@ lake env /frozen/certify modules <tmp>/run/certify_request.json
             "Certified/foo/admission/certify-1-build-x.json",
             "Certified/foo/foo.sol",
             "Certified/foo/bytecode.hex",
+            "Certified/foo/solc_ast.json",
         ] {
             assert!(is_run_output(p), "{p}");
         }
@@ -1332,6 +1333,7 @@ CERTIFY_EXAMPLES is not UTF-8
             "options",
             "loops",
             "pins.json",
+            "solc_ast.json",
             "certify_request.json",
             "certify_request.evm-add-sub.json",
             "lean_report.json",
