@@ -20,7 +20,7 @@ never as text another program scrapes.
 Every file is an envelope:
 
 ```json
-{ "schema": "solar-certify", "version": "2.0", "kind": "stage", "body": { ... } }
+{ "schema": "solar-certify", "version": "2.1", "kind": "stage", "body": { ... } }
 ```
 
 | kind | written by | read by | what it holds |
@@ -30,7 +30,7 @@ Every file is an envelope:
 | `schedule` | `solar -Zemit-lean-stages` | driver | where stack scheduling put each MIR block and value |
 | `interface` | `solar -Zemit-certify-facts` | driver, Lean | selectors, signatures, ABI words, events, constructor, immutables, storage layout, linearization, NatSpec |
 | `source_facts` | `solar -Zemit-certify-facts` | driver | loops (counters, bounds, trip counts), recursion, features outside the subset |
-| `spec_export` | `solar-verify --emit-spec-json` | Lean, driver | the specification bundle (`SolidCore.Spec`) and each function's mapping slots and environment reads |
+| `spec_export` | `solar-verify --emit-spec-json` | Lean, driver | the specification bundle (`SolidCore.Spec`) as the Lean module's `def C : Bundle` states it; beside it each function's ghost transition, mapping slots, unclassified mapping reads and environment reads, and the constructor's spec |
 | `loop_heads` | `solar-verify --emit-loop-heads` | driver | what each SSA term at every loop head denotes |
 | `pins` | committed (`tools/certify/pins.json`) | driver | solidity-lean, the spec exporter, solc, the Lean toolchain, the lake packages |
 | `backend_output` | driver | Lean | the backend proof modules a run composes with its stages, with their digests and fork |
@@ -68,9 +68,10 @@ either side needs from the other is a field of a document.
   with the constructor's and fields' Lean names; a structure is an object of its fields; a pair is
   a two-element array, and a product of three or more components is right-nested pairs, as Lean's
   `α × β × γ` is `α × (β × γ)`: `[a, [b, c]]` (a ghost assignment is `[ghost, [keys, value]]`, a
-  frame's call `[block, [kept, position]]`); `Option` is `null` or the value. Every field is
-  always written, defaults included. Fields marked "not part of the Lean term" (a MIR
-  function's `name`, an EVM IR block's `label`) are for people, and Lean ignores them.
+  function's ghost transition `[name, [selector, sets]]`, a frame's call
+  `[block, [kept, position]]`); `Option` is `null` or the value. Every field is always written,
+  defaults included. Fields marked "not part of the Lean term" (a MIR function's `name`, an EVM
+  IR block's `label`) are for people, and Lean ignores them.
 - A 256-bit word is a string, `0x` and lowercase hex without leading zeros (`"0x0"`). An integer
   that can exceed 2^53 (spec literals, slots, gas bounds) is a decimal string. Digests are 64
   lowercase hex digits; bytes are lowercase hex without `0x`.
@@ -97,6 +98,21 @@ only adds, a new document kind or a new field, raises the minor version; any oth
 removed or renamed field, a changed type or meaning) raises the major version.
 
 Versions before 2.0 were unreleased drafts on development branches and are not readable.
+
+### Version history
+
+- **2.0**: the first released version.
+- **2.1**: `spec_export` adds `ContractExport.ghost_sets`, each function's ghost transition
+  (`[name, [selector, sets]]`, the Lean module's `C_ghostSets`), and `FnFacts.unclassified`, the
+  mapping reads whose base is neither a literal slot nor a mapping of one, in words. The bundle is
+  the Lean module's `def C : Bundle` exactly: solar-verify leaves `FnSpec.ghostSets` empty and
+  `ContractSpec.ctor` null, and states them in `ghost_sets` and `ctor_export`. A 2.0
+  `spec_export` reads as 2.1 states it (`spec::v2_0`): each function's ghost assignments move to
+  `ghost_sets`, a constructor spec `ctor_export` holds leaves the bundle, and `unclassified` is
+  empty; one that 2.1 cannot state faithfully is refused with why (ghost assignments the Lean
+  module does not state, a bundle constructor spec that differs from `ctor_export`, or a mapping
+  read 2.0's facts do not report). Every other kind's 2.0 shape is its 2.1 shape, and reads with
+  the same types.
 
 The crate's tests fail when the generated schema differs from the committed
 `schema/solar-certify.schema.json` by a byte, when that file differs from

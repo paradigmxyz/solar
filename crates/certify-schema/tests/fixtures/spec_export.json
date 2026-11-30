@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.0",
+  "version": "2.1",
   "kind": "spec_export",
   "body": {
     "contracts": [
@@ -35,42 +35,7 @@
                     }
                   }
                 ],
-                "ghostSets": [
-                  [
-                    "calls",
-                    [
-                      [
-                        {
-                          "env": {
-                            "v": "sender"
-                          }
-                        }
-                      ],
-                      {
-                        "bin": {
-                          "a": {
-                            "ghost": {
-                              "keys": [
-                                {
-                                  "env": {
-                                    "v": "sender"
-                                  }
-                                }
-                              ],
-                              "name": "calls"
-                            }
-                          },
-                          "b": {
-                            "lit": {
-                              "v": "1"
-                            }
-                          },
-                          "op": "add"
-                        }
-                      }
-                    ]
-                  ]
-                ],
+                "ghostSets": [],
                 "name": "Entry.echo",
                 "params": [
                   "bool",
@@ -170,10 +135,55 @@
               ],
               "nested": []
             },
-            "succeeds_if_nonpayable": true
+            "succeeds_if_nonpayable": true,
+            "unclassified": []
           }
         ],
         "ghost_refused": [],
+        "ghost_sets": [
+          [
+            "Entry.echo",
+            [
+              2404511224,
+              [
+                [
+                  "calls",
+                  [
+                    [
+                      {
+                        "env": {
+                          "v": "sender"
+                        }
+                      }
+                    ],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [
+                              {
+                                "env": {
+                                  "v": "sender"
+                                }
+                              }
+                            ],
+                            "name": "calls"
+                          }
+                        },
+                        "b": {
+                          "lit": {
+                            "v": "1"
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ],
         "name": "Entry"
       }
     ],
