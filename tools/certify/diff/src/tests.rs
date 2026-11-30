@@ -7,6 +7,7 @@
 //! - `DIFF_LAKE`: lake.
 
 use super::*;
+use serde_json::{Value, json};
 use std::time::SystemTime;
 
 fn env(k: &str) -> String {
@@ -55,21 +56,23 @@ fn opts(name: &str, extra: &[String]) -> Opts {
     parse(&a).0
 }
 
-fn kinds(r: &Value) -> Vec<String> {
-    r["divergences"]
-        .as_array()
-        .map(|d| d.iter().flat_map(|x| x["kinds"].as_array().unwrap().clone()).collect::<Vec<_>>())
+/// The kinds of every divergence, read back from the report as `--out` writes it: the
+/// serialized document must decode strictly into the same `Doc`.
+fn kinds(r: &Doc) -> Vec<Kind> {
+    let text = serde_json::to_string(r).unwrap();
+    let back: Doc = serde_json::from_str(&text).expect("the report decodes strictly");
+    assert_eq!(&back, r, "the report round-trips");
+    back.ran()
+        .map(|x| x.divergences.iter().flat_map(|d| d.kinds.clone()).collect())
         .unwrap_or_default()
-        .iter()
-        .map(|k| k.as_str().unwrap().to_string())
-        .collect()
 }
 
 #[test]
 fn baseline_agrees() {
     let (r, code) = check(&opts("baseline", &[]));
-    assert_eq!(code, 0, "the unedited counter must agree: {r}");
-    assert!(r["compared"].as_u64().unwrap() > 0);
+    assert_eq!(code, 0, "the unedited counter must agree: {r:?}");
+    assert!(kinds(&r).is_empty());
+    assert!(r.ran().expect("the check ran").compared > 0);
 }
 
 #[test]
@@ -83,8 +86,8 @@ fn solar_sub_for_add_is_refused() {
     let mutated = runtime.replacen("81019081", "81039081", 1);
     assert_ne!(mutated, runtime, "the ADD of inc is not where the control expects it");
     let (r, code) = check(&opts("sub", &["--solar-runtime".into(), mutated]));
-    assert_eq!(code, 1, "a SUB for ADD in solar's bytes must diverge: {r}");
-    assert!(kinds(&r).iter().any(|k| k == "solar-vs-solidcore"), "{r}");
+    assert_eq!(code, 1, "a SUB for ADD in solar's bytes must diverge: {r:?}");
+    assert!(kinds(&r).contains(&Kind::SolarVsSolidcore), "{r:?}");
 }
 
 #[test]
@@ -92,8 +95,8 @@ fn unchecked_source_is_refused() {
     let src = here().join("controls/counter_unchecked.sol");
     let (r, code) =
         check(&opts("unchecked", &["--lean-source".into(), src.to_string_lossy().into_owned()]));
-    assert_eq!(code, 1, "SolidCore reading the counter unchecked must diverge: {r}");
-    assert!(kinds(&r).iter().any(|k| k == "solc-vs-solidcore"), "{r}");
+    assert_eq!(code, 1, "SolidCore reading the counter unchecked must diverge: {r:?}");
+    assert!(kinds(&r).contains(&Kind::SolcVsSolidcore), "{r:?}");
 }
 
 /// Retypes the first `uint256` identifier, as a front end that typed it differently would.
@@ -149,7 +152,7 @@ fn writes_nothing_under_the_lean_checkout() {
     let since = SystemTime::now() - std::time::Duration::from_secs(1);
     let o = opts("readonly", &[]);
     let (r, code) = check(&o);
-    assert_eq!(code, 0, "{r}");
+    assert_eq!(code, 0, "{r:?}");
     let fields = frontend::fields(&lean).expect("the importer's fields");
     drop(fields);
     let mut changed = vec![];

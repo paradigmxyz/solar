@@ -20,12 +20,16 @@ mod evm;
 mod frontend;
 mod lean;
 mod obs;
+mod report;
 #[cfg(test)]
 mod tests;
 
 use obs::{Call, Outcome, hex, word_hex};
+use report::{
+    CallDoc, ConstructStatus, DeployRun, Deployed, Deployment, Divergence, Doc, FunctionDoc, Kind,
+    LeanDoc, Pipeline, Report, Reverted, Stopped, Verdict,
+};
 use revm::primitives::U256;
-use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -135,12 +139,16 @@ fn pinned_sha(lean_dir: &Path) -> Result<String, String> {
         .ok_or_else(|| "gen.sh names no solc_sha256".into())
 }
 
-fn call_json(c: &Call) -> Value {
-    json!({
-        "calldata": format!("0x{}", hex(&c.data)),
-        "value": word_hex(&c.value),
-        "storage": c.storage.iter().map(|(k, v)| format!("{}:{}", word_hex(k), word_hex(v))).collect::<Vec<_>>(),
-    })
+fn call_doc(c: &Call) -> CallDoc {
+    CallDoc {
+        calldata: format!("0x{}", hex(&c.data)),
+        value: word_hex(&c.value),
+        storage: c
+            .storage
+            .iter()
+            .map(|(k, v)| format!("{}:{}", word_hex(k), word_hex(v)))
+            .collect(),
+    }
 }
 
 fn storage_pairs(m: &std::collections::BTreeMap<U256, U256>) -> Vec<(U256, U256)> {
@@ -148,17 +156,23 @@ fn storage_pairs(m: &std::collections::BTreeMap<U256, U256>) -> Vec<(U256, U256)
 }
 
 /// The whole check of one contract. Returns the report and its exit status.
-fn check(o: &Opts) -> (Value, i32) {
+fn check(o: &Opts) -> (Doc, i32) {
     match check_inner(o) {
         Ok(r) => r,
-        Err(e) => (
-            json!({ "contract": o.contract, "source": o.source, "verdict": "error", "error": e }),
+        Err(error) => (
+            Doc::Stopped(Stopped {
+                contract: o.contract.clone(),
+                source: o.source.clone(),
+                verdict: Verdict::Error,
+                error,
+                functions: None,
+            }),
             2,
         ),
     }
 }
 
-fn check_inner(o: &Opts) -> Result<(Value, i32), String> {
+fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
     let pin = match &o.solc_sha256 {
         Some(s) => s.clone(),
         None => pinned_sha(&o.lean_dir)?,
@@ -180,8 +194,13 @@ fn check_inner(o: &Opts) -> Result<(Value, i32), String> {
         Ok(b) => b,
         Err(e) => {
             return Ok((
-                json!({ "contract": o.contract, "source": source, "verdict": "incomplete",
-                        "error": e, "functions": fns.iter().map(|f| f.signature.clone()).collect::<Vec<_>>() }),
+                Doc::Stopped(Stopped {
+                    contract: o.contract.clone(),
+                    source,
+                    verdict: Verdict::Incomplete,
+                    error: e,
+                    functions: Some(fns.iter().map(|f| f.signature.clone()).collect()),
+                }),
                 3,
             ));
         }
@@ -369,26 +388,31 @@ fn check_inner(o: &Opts) -> Result<(Value, i32), String> {
         }
         let mut kinds = vec![];
         if matches!(l, Outcome::NoResult) {
-            kinds.push("solidcore-no-result");
+            kinds.push(Kind::SolidcoreNoResult);
         } else {
             if !solc_out && a != l {
-                kinds.push("solc-vs-solidcore");
+                kinds.push(Kind::SolcVsSolidcore);
             }
             if b != l {
-                kinds.push("solar-vs-solidcore");
+                kinds.push(Kind::SolarVsSolidcore);
             }
         }
         if !solc_out && a != b {
-            kinds.push("solc-vs-solar");
+            kinds.push(Kind::SolcVsSolar);
         }
         if rt_differs {
-            kinds.push("solidcore-runtime-vs-solidcore");
+            kinds.push(Kind::SolidcoreRuntimeVsSolidcore);
         }
-        divergences.push(json!({
-            "index": i, "function": sig, "kinds": kinds, "call": call_json(c),
-            "solc": a.render(), "solar": b.render(), "solidcore": l.render(),
-            "solidcore_runtime": rt.render(),
-        }));
+        divergences.push(Divergence {
+            index: i,
+            function: sig.clone(),
+            kinds,
+            call: call_doc(c),
+            solc: a.render(),
+            solar: b.render(),
+            solidcore: l.render(),
+            solidcore_runtime: rt.render(),
+        });
     }
     let render_st = |m: &std::collections::BTreeMap<U256, U256>| {
         m.iter().map(|(k, v)| format!("{}:{}", word_hex(k), word_hex(v))).collect::<Vec<_>>()
@@ -402,7 +426,7 @@ fn check_inner(o: &Opts) -> Result<(Value, i32), String> {
     for (args, a, b) in &deployments {
         let mut kinds = vec![];
         if a.returned != b.returned || a.storage != b.storage {
-            kinds.push("solc-vs-solar");
+            kinds.push(Kind::SolcVsSolar);
         }
         // SolidCore's construction: with no constructor parameters the statement's
         // (`Source.result?`), otherwise `Source.deployArgs?` on the same words.
@@ -419,70 +443,89 @@ fn check_inner(o: &Opts) -> Result<(Value, i32), String> {
             }
         };
         if a.returned && sc.as_ref() != Some(&a.storage) {
-            kinds.push("solc-vs-solidcore");
+            kinds.push(Kind::SolcVsSolidcore);
         }
         deploy_div.extend(kinds.iter().cloned());
-        deploy_rows.push(json!({
-            "args": format!("0x{}", hex(&abi::encode(args))),
-            "solc": if a.returned { json!(render_st(&a.storage)) } else { json!("reverted") },
-            "solar": if b.returned { json!(render_st(&b.storage)) } else { json!("reverted") },
-            "divergences": kinds,
-        }));
+        let state = |d: &evm::Deployed| {
+            if d.returned {
+                Deployed::Storage(render_st(&d.storage))
+            } else {
+                Deployed::Reverted(Reverted::Reverted)
+            }
+        };
+        deploy_rows.push(DeployRun {
+            args: format!("0x{}", hex(&abi::encode(args))),
+            solc: state(a),
+            solar: state(b),
+            divergences: kinds,
+        });
     }
     let mut fn_reports = vec![];
     for f in &fns {
         let (n, c) = per_fn.get(&f.signature).cloned().unwrap_or((0, 0));
-        fn_reports.push(json!({
-            "signature": f.signature, "calls": n, "compared": c,
-            "uncovered": f.params.as_ref().err(),
-        }));
+        fn_reports.push(FunctionDoc {
+            signature: f.signature.clone(),
+            calls: n,
+            compared: c,
+            uncovered: f.params.as_ref().err().cloned(),
+        });
     }
-    let incomplete: Vec<&str> = fns
+    let incomplete: Vec<String> = fns
         .iter()
         .filter(|f| per_fn.get(&f.signature).map(|x| x.1).unwrap_or(0) == 0)
-        .map(|f| f.signature.as_str())
+        .map(|f| f.signature.clone())
         .collect();
     let verdict = if !divergences.is_empty() || !deploy_div.is_empty() {
-        "diverge"
+        Verdict::Diverge
     } else if !incomplete.is_empty() || compared == 0 {
-        "incomplete"
+        Verdict::Incomplete
     } else {
-        "agree"
+        Verdict::Agree
     };
     let code = match verdict {
-        "agree" => 0,
-        "diverge" => 1,
+        Verdict::Agree => 0,
+        Verdict::Diverge => 1,
         _ => 3,
     };
-    let report = json!({
-        "contract": o.contract,
-        "source": source,
-        "source_sha256": compile::sha256_file(&source)?,
-        "solidcore_source": lean_src,
-        "solc_sha256": pin,
-        "solc_pipeline": if o.via_ir { "via-ir" } else { "legacy" },
-        "solar_runtime_sha256": hex(&<sha2::Sha256 as sha2::Digest>::digest(&solar_runtime)),
-        "solar_runtime_overridden": o.solar_runtime.is_some(),
-        "solar_deployed_runtime_matches": deployed.iter().all(|d| d.2.runtime == solar_runtime),
-        "seed": o.seed,
-        "fuel": o.fuel,
-        "calls": calls.len(),
-        "compared": compared,
-        "skipped_resource_limit": skipped_resource,
-        "solc_resource_limited": solc_resource,
-        "functions": fn_reports,
-        "incomplete_functions": incomplete,
-        "deployment": {
-            "solidcore": deploy_solidcore.as_ref().map(render_st),
-            "solidcore_status": match &lrun.deploy { lean::Deploy::Returned(_) => "returned", lean::Deploy::Failed => "failed", lean::Deploy::NoResult => "none" },
-            "runs": deploy_rows,
-            "divergences": deploy_div,
+    let report = Report {
+        contract: o.contract.clone(),
+        source_sha256: compile::sha256_file(&source)?,
+        source,
+        solidcore_source: lean_src,
+        solc_sha256: pin,
+        solc_pipeline: if o.via_ir { Pipeline::ViaIr } else { Pipeline::Legacy },
+        solar_runtime_sha256: hex(&<sha2::Sha256 as sha2::Digest>::digest(&solar_runtime)),
+        solar_runtime_overridden: o.solar_runtime.is_some(),
+        solar_deployed_runtime_matches: deployed.iter().all(|d| d.2.runtime == solar_runtime),
+        seed: o.seed,
+        fuel: o.fuel,
+        calls: calls.len(),
+        compared,
+        skipped_resource_limit: skipped_resource,
+        solc_resource_limited: solc_resource,
+        functions: fn_reports,
+        incomplete_functions: incomplete,
+        deployment: Deployment {
+            solidcore: deploy_solidcore.as_ref().map(render_st),
+            solidcore_status: match &lrun.deploy {
+                lean::Deploy::Returned(_) => ConstructStatus::Returned,
+                lean::Deploy::Failed => ConstructStatus::Failed,
+                lean::Deploy::NoResult => ConstructStatus::None,
+            },
+            runs: deploy_rows,
+            divergences: deploy_div,
         },
-        "divergences": divergences,
-        "lean": { "secs": lrun.secs, "peak_rss_kb": lrun.peak_rss_kb, "memory_cap_mb": o.lean_mem_mb, "timeout_secs": o.lean_timeout, "log": lrun.log_tail },
-        "verdict": verdict,
-    });
-    Ok((report, code))
+        divergences,
+        lean: LeanDoc {
+            secs: lrun.secs,
+            peak_rss_kb: lrun.peak_rss_kb,
+            memory_cap_mb: o.lean_mem_mb,
+            timeout_secs: o.lean_timeout,
+            log: lrun.log_tail,
+        },
+        verdict,
+    };
+    Ok((Doc::Ran(Box::new(report)), code))
 }
 
 fn main() {
@@ -499,14 +542,22 @@ fn main() {
             if let Some(p) = &o.out {
                 std::fs::write(p, &text).expect("writing the report");
             }
-            eprintln!(
-                "{}: {} ({} calls, {} compared, {} divergences)",
-                o.contract,
-                report["verdict"].as_str().unwrap_or("?"),
-                report["calls"],
-                report["compared"],
-                report["divergences"].as_array().map(|d| d.len()).unwrap_or(0)
-            );
+            match report.ran() {
+                Some(r) => eprintln!(
+                    "{}: {} ({} calls, {} compared, {} divergences)",
+                    o.contract,
+                    r.verdict.as_str(),
+                    r.calls,
+                    r.compared,
+                    r.divergences.len()
+                ),
+                None => eprintln!(
+                    "{}: {} ({})",
+                    o.contract,
+                    report.verdict().as_str(),
+                    report.error().unwrap_or("")
+                ),
+            }
             if code == 0 {
                 println!("DIFF-AGREE {}", o.contract);
             }
@@ -543,7 +594,7 @@ fn main() {
                             let file = out_dir.join(format!("{}.json", id.replace('/', "__")));
                             std::fs::write(&file, serde_json::to_string_pretty(&report).unwrap())
                                 .unwrap();
-                            eprintln!("{id}: {}", report["verdict"].as_str().unwrap_or("?"));
+                            eprintln!("{id}: {}", report.verdict().as_str());
                             results.lock().unwrap().push((id, code, report));
                         }
                     });
@@ -555,17 +606,18 @@ fn main() {
                 "id\tcontract\tverdict\tcalls\tcompared\tdivergences\tlean_secs\tpeak_rss_kb\terror\n",
             );
             for (id, _, r) in &rs {
+                let ran = r.ran();
+                let opt = |v: Option<String>| v.unwrap_or_default();
                 tsv.push_str(&format!(
                     "{id}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                    r["contract"].as_str().unwrap_or(""),
-                    r["verdict"].as_str().unwrap_or(""),
-                    r["calls"],
-                    r["compared"],
-                    r["divergences"].as_array().map(|d| d.len()).unwrap_or(0),
-                    r["lean"]["secs"],
-                    r["lean"]["peak_rss_kb"],
-                    r["error"]
-                        .as_str()
+                    r.contract(),
+                    r.verdict().as_str(),
+                    opt(ran.map(|x| x.calls.to_string())),
+                    opt(ran.map(|x| x.compared.to_string())),
+                    opt(ran.map(|x| x.divergences.len().to_string())),
+                    opt(ran.map(|x| x.lean.secs.to_string())),
+                    opt(ran.and_then(|x| x.lean.peak_rss_kb).map(|k| k.to_string())),
+                    r.error()
                         .unwrap_or("")
                         .replace(['\t', '\n'], " ")
                         .chars()
@@ -598,7 +650,7 @@ fn main() {
                     serde_json::to_string_pretty(&r).unwrap(),
                 )
                 .unwrap();
-                all.push(json!({ "id": c[0], "report": r }));
+                all.push(serde_json::json!({ "id": c[0], "report": r }));
             }
             std::fs::write(out_dir.join("all.json"), serde_json::to_string_pretty(&all).unwrap())
                 .unwrap();
