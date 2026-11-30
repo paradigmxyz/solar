@@ -1,7 +1,9 @@
 # Uniswap V2 specs
 
-**Status: SMT only.** These specs are checked by solar-verify's SMT backend; none is
-kernel-checked in Lean, and none is part of the certified pipeline.
+These specs are checked by solar-verify's SMT backend. solidity-lean re-proves their exported
+obligations in the Lean kernel (`Contracts/UniswapV2/VC/discharge.sh`) and states its Uniswap V2
+theorems over their spec export (`Contracts/UniswapV2/ERC20/Meets.lean`,
+`Contracts/UniswapV2/PairSpec/Statement.lean`).
 
 Function and contract specs for the core Uniswap V2 contracts (UniswapV2Pair, UniswapV2ERC20,
 UniswapV2Factory, Math) in solar-verify's spec language, kept outside the sources:
@@ -9,20 +11,35 @@ UniswapV2Factory, Math) in solar-verify's spec language, kept outside the source
 - `uniswap-v2.spec`: the specs, as `@custom:` tags grouped under the contract, function or
   statement they belong to. Statement targets carry only ghost updates (`@custom:ghost`), which
   record a value for the postconditions and are checked not to interfere with real execution.
-- `apply_specs.py`: copies the ^0.8 port that `solar-tv/uniswap-v2/port.py` writes and inserts
+- `transfer-slice.spec`: `UniswapV2ERC20.transfer`'s specs alone, with no contract invariant,
+  ghost or clause quantified over addresses, applied on its own; solidity-lean's
+  `Contracts/UniswapV2/ERC20/Slice/Vc.lean` reads its export.
+- `apply_specs.py`: copies the ^0.8 port of Uniswap v2-core and inserts
   each group as NatSpec in front of its target. Nothing else in the copy changes, and a target that
   matches no definition or more than one (or no line, or more than one, for a statement) is an
   error.
 - `spec_mutants.py`: mutates the code with `solar-verify mutate`'s operators, re-verifies what
   each mutant reaches, and reports for every spec the mutants that make it fail with a
-  counterexample. Unknown results never count as kills.
+  counterexample. Unknown results never count as kills. `--ground` re-verifies a mutant whose
+  answers are unknown with each contract invariant quantified over addresses replaced, for the
+  verified function, by its instances at `address(0)`, `msg.sender` and the function's address
+  parameters, assumed as requires and checked as ensures (`--ground-cap` bounds the instances);
+  its kills are reported with `(ground)`.
 
 No spec is a loop invariant: `Math.sqrt`'s loop invariants are inferred.
 
 ## Running
 
+The port is written by `solar-tv/uniswap-v2/port.py`, which is not in this tree: it is at commit
+67946d7d204862c9d28ed18b83604aa00546f5f6, the one solidity-lean's
+`scripts/verify/uniswap-v2/solar-rev` pins. `UniswapV2Pair.swap` needs `--timeout 120000`: the
+port's unchecked `SafeMath.mul` turns its overflow check into a multiplication followed by a
+division, which the solver takes minutes over.
+
 ```sh
-python3 solar-tv/uniswap-v2/port.py --out target/uniswap-v2/src
+git fetch origin 67946d7d204862c9d28ed18b83604aa00546f5f6
+git worktree add target/solar-port 67946d7d204862c9d28ed18b83604aa00546f5f6
+python3 target/solar-port/solar-tv/uniswap-v2/port.py --out target/uniswap-v2/src
 python3 crates/verify/uniswap-v2/apply_specs.py --src target/uniswap-v2/src --out target/uniswap-v2/spec
 cd target/uniswap-v2/spec
 for f in UniswapV2Factory.sol libraries/Math.sol UniswapV2ERC20.sol UniswapV2Pair.sol; do
@@ -48,30 +65,3 @@ python3 crates/verify/uniswap-v2/spec_mutants.py --tree target/uniswap-v2/spec \
 | Lock | `@custom:reentrancy-guard unlocked != 1`: every lock-guarded function reverts while the lock is held, and each leaves it released |
 | Factory | `getPair` is symmetric, never pairs a token with itself, records only pairs it created, and maps each pair address to one unordered pair of tokens; `createPair` records a new nonzero pair in both directions and appends it to `allPairs`; only `feeToSetter` changes the fee settings |
 | Math | `sqrt` is the floor square root; `min` is the minimum |
-
-## Status
-
-SMT only. On the port from `port.py`, every function verifies against its specs: Factory 5/5,
-Math 2/2, UniswapV2ERC20 7/7 and UniswapV2Pair 13/13. `Math.sqrt`'s loop invariants are
-inferred. `UniswapV2Pair.swap` needs
-`--timeout 120000`: the port's unchecked `SafeMath.mul` turns its overflow check into a
-multiplication followed by a division, which the solver takes minutes over.
-
-Mutation testing has not reached the bar of a failing mutant for every spec: 12 of the 70 specs
-are killed. Most mutants of functions whose contract has a quantified invariant (the ERC20's
-`forall address s :: allowance[address(0)][s] == 0` and the Factory's `getPair` invariants)
-come back unknown ("incomplete quantifiers") instead of with a counterexample, even for a
-`transfer` that credits `value + 1`. Without the quantified invariant, that mutant fails with a
-counterexample in under a second. Counterexamples under quantified invariants are a solar-verify gap.
-
-`spec_mutants.py --ground` re-verifies a mutant whose answers are unknown with each contract
-invariant quantified over addresses replaced, for the verified function, by its instances at
-`address(0)`, `msg.sender` and the function's address parameters, assumed as requires and checked
-as ensures (`--ground-cap` bounds the instances). Those invariants constrain each mapping entry on
-its own, and setting the entries a counterexample does not read to zero meets them, so a
-counterexample there is one of the original specs. Its kills are reported with `(ground)`. On
-UniswapV2ERC20 and UniswapV2Factory with `--per-fn 12 --timeout 8000`, 17 specs are killed, 12 of
-them only through grounding (all of ERC20's `transfer`, `transferFrom` and `permit` value specs
-and the zero-address invariants); the frame conditions and `createPair`'s specs stay unkilled.
-
-These are solver results; none is kernel-checked in Lean yet.
