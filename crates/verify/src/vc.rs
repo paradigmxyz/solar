@@ -127,6 +127,10 @@ const RD_OK: &str = "@rd.ok";
 const RD_SIZE: &str = "@rd.size";
 const RD_WORD: &str = "@rd.word";
 
+/// Env key of the flag that the running path has passed the verified function's
+/// `@custom:succeeds-to-here` statement (see `Vc::live_marks`).
+const REACHED: &str = "@succeeds.reached";
+
 /// The spec builtins over the latest external call of the function body: its success flag, the
 /// length of its return data, and the first 32 bytes of that data as a word (zero bytes past its
 /// end, so a shorter return gives a word whose low bytes are zero).
@@ -361,6 +365,10 @@ pub(crate) struct Vc<'p, 'a> {
     eval_stack: Vec<&'a Expr<'a>>,
     /// Evaluating a `@custom:check`, which runs as a `require` of code: no rational goes there.
     in_check: bool,
+    /// The `@custom:succeeds-to-here` statement of the function being verified, when it has
+    /// one: its succeeds-if then promises only that this statement is reached without a
+    /// revert. Whether the path has reached it is the env's `REACHED` flag.
+    live_marks: FxHashSet<Span>,
 }
 
 fn is_atom(t: &str) -> bool {
@@ -497,6 +505,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             hook_keys: vec![],
             eval_stack: vec![],
             in_check: false,
+            live_marks: FxHashSet::default(),
         }
     }
 
@@ -1874,11 +1883,76 @@ impl<'p, 'a> Vc<'p, 'a> {
         if self.spec || self.guard == "false" || cond == "false" {
             return;
         }
-        self.revert_sites.push(if cond == "true" {
+        let mut site = if cond == "true" {
             self.guard.clone()
         } else {
             format!("(and {} {cond})", self.guard)
-        });
+        };
+        // Past the function's `@custom:succeeds-to-here` statement a revert breaks no promise.
+        if !self.live_marks.is_empty() {
+            let reached = self.env.get(REACHED).map_or("false".to_string(), |v| v.t.clone());
+            if reached == "true" {
+                return;
+            }
+            site = format!("(and {site} (not {reached}))");
+        }
+        self.revert_sites.push(site);
+    }
+
+    /// Whether `f`'s own body carries a `@custom:succeeds-to-here` statement: its succeeds-if
+    /// then says nothing of the rest of the call, so no caller takes it for the whole call.
+    fn has_mark(&self, f: &Func<'a>) -> bool {
+        self.prog.succeeds_mark(f).is_some()
+    }
+
+    /// The `@custom:succeeds-to-here` statement of `f`'s own body, checked to be one, outside
+    /// loops, in a function with a succeeds-if that no `@custom:use` runs.
+    fn own_marks(&self, f: &'p Func<'a>) -> R<FxHashSet<Span>> {
+        let marks = &self.prog.succeeds_marks;
+        let mut own = FxHashSet::default();
+        let mut in_loop = None;
+        if marks.is_empty() {
+            return Ok(own);
+        }
+        for s in f.item.body.iter().flat_map(|b| b.stmts.iter()) {
+            walk::all_stmts(s, &mut |x| {
+                if marks.contains(&x.span) {
+                    own.insert(x.span);
+                }
+                if matches!(
+                    x.kind,
+                    StmtKind::For { .. } | StmtKind::While(..) | StmtKind::DoWhile(..)
+                ) {
+                    walk::sub_stmts(x, &mut |b| {
+                        walk::all_stmts(b, &mut |y| {
+                            if marks.contains(&y.span) {
+                                in_loop.get_or_insert(y.span);
+                            }
+                        })
+                    });
+                }
+            });
+        }
+        if let Some(sp) = in_loop {
+            return Err((sp, "@custom:succeeds-to-here inside a loop is not supported".into()));
+        }
+        if own.len() > 1 {
+            let sp = *own.iter().min_by_key(|s| s.lo()).unwrap();
+            return Err((sp, "a function takes at most one @custom:succeeds-to-here".into()));
+        }
+        if let Some(sp) = own.iter().next() {
+            if f.succeeds.is_empty() {
+                return Err((*sp, "@custom:succeeds-to-here needs a @custom:succeeds-if".into()));
+            }
+            if f.ghost_fn {
+                return Err((
+                    *sp,
+                    "@custom:succeeds-to-here in a function `@custom:use` runs, which must return"
+                        .into(),
+                ));
+            }
+        }
+        Ok(own)
     }
 
     fn panic_unless(&mut self, phi: &str, what: &str, span: Span) {
@@ -2383,6 +2457,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             self.check_decreases(f, dec, body, &sites)?;
         }
+        self.live_marks = self.own_marks(f)?;
+        if !self.live_marks.is_empty() {
+            self.env.insert(REACHED.into(), Self::val(Ty::Bool, "false"));
+        }
         self.frames.push(Frame { rets: self.keyed_rets(f), exits: vec![] });
         self.exec_fn_body(f, 0)?;
         let fr = self.frames.pop().unwrap();
@@ -2403,6 +2481,14 @@ impl<'p, 'a> Vc<'p, 'a> {
         // succeeds_if P: every pre-state satisfying the entry facts and P reaches a normal return,
         // i.e. (entry guard and P) implies the merged guard of the normal exits.
         let _ = &entry_guard;
+        if !self.live_marks.is_empty() {
+            // A normal return that never passed the statement breaks the promise too.
+            let reached = self.env.get(REACHED).map_or("false".to_string(), |v| v.t.clone());
+            if reached != "true" && self.guard != "false" {
+                self.revert_sites.push(format!("(and {} (not {reached}))", self.guard));
+            }
+            self.live_marks.clear();
+        }
         let sites = if self.revert_sites.is_empty() {
             "false".to_string()
         } else {
@@ -3333,6 +3419,11 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     fn exec_stmt(&mut self, s: &'a Stmt<'a>) -> R<()> {
         let prog = self.prog;
+        // The verified function's own `@custom:succeeds-to-here` statement, not a nested run of
+        // its body (through `this`).
+        if self.depth == 0 && self.live_marks.contains(&s.span) {
+            self.env.insert(REACHED.into(), Self::val(Ty::Bool, "true"));
+        }
         if let Some(specs) = prog.stmt_specs.get(&s.span) {
             for (tag, sp) in specs {
                 match tag.as_str() {
@@ -6895,9 +6986,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         // Any external call may revert (the callee reverts, runs out of gas, or
                         // isn't a contract), unless a try catches it or the interface promises it
-                        // returns under its succeeds-if.
+                        // returns under its succeeds-if. A succeeds-if that holds only up to a
+                        // `@custom:succeeds-to-here` statement says nothing of the rest of the
+                        // callee.
                         if self.try_call != Some(e.span) {
-                            let live = match target.filter(|f| !f.succeeds.is_empty()) {
+                            let live = match target
+                                .filter(|f| !f.succeeds.is_empty() && !self.has_mark(f))
+                            {
                                 // The succeeds-if of a function with code may read what the call
                                 // cannot see from here (the callee's state): the call may then
                                 // revert, as one without a succeeds-if may.
@@ -9215,7 +9310,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // its succeeds-if: without one, the call may revert. A callee that can call back
                 // into the function being proved would make that proof rest on itself (and the
                 // recursion need not end), so such a call may revert too.
-                if f.succeeds.is_empty() || self.reaches_current(f) {
+                // A succeeds-if that holds only up to a `@custom:succeeds-to-here` statement says
+                // nothing of the rest of the callee.
+                if f.succeeds.is_empty() || self.reaches_current(f) || self.has_mark(f) {
                     self.reverts_if("true");
                 } else {
                     let mut ps = vec![];
