@@ -2443,14 +2443,16 @@ fn value_is_zero(t: &S::Term) -> bool {
 
 /// What the driver needs of `spec`'s terms: the mapping slots its requires, ensures and
 /// succeeds-if read (directly or through the spec functions of `fns` they call), with a slot
-/// read as a mapping of mappings listed as nested only; whether it is non-payable with a
-/// succeeds-if conjunct `msg.value == 0`; and the environment it reads.
+/// read as a mapping of mappings listed as nested only, and every other mapping read (one in a
+/// struct or an array, or nested deeper) in words, never dropped; whether it is non-payable with
+/// a succeeds-if conjunct `msg.value == 0`; and the environment it reads.
 fn facts(spec: &S::FnSpec, fns: &[S::SpecFn]) -> S::FnFacts {
     let slot = |p: &S::Place| match p {
         S::Place::Slot { n } => n.as_str().parse::<num_bigint::BigInt>().ok(),
         _ => None,
     };
-    let (mut flat, mut nested) = (BTreeSet::new(), BTreeSet::new());
+    let (mut flat, mut nested, mut unclassified) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut env = vec![];
     let mut todo: Vec<&S::Term> =
         spec.requires.iter().chain(&spec.ensures).chain(&spec.succeeds_if).collect();
@@ -2464,6 +2466,12 @@ fn facts(spec: &S::FnSpec, fns: &[S::SpecFn]) -> S::FnFacts {
                     && let Some(n) = slot(base)
                 {
                     nested.insert(n);
+                } else {
+                    unclassified.insert(format!(
+                        "mapping read through `{}`, whose base is neither a literal slot nor a \
+                         mapping of one",
+                        spec_print::Printer::default().place(base)
+                    ));
                 }
             }
             Node::Term(S::Term::Env { v }) if !env.contains(v) => env.push(*v),
@@ -2490,7 +2498,7 @@ fn facts(spec: &S::FnSpec, fns: &[S::SpecFn]) -> S::FnFacts {
         },
         succeeds_if_nonpayable: nonpayable,
         env,
-        unclassified: vec![],
+        unclassified: unclassified.into_iter().collect(),
     }
 }
 
