@@ -7516,8 +7516,9 @@ The archived Solidity sources and Standard JSON fingerprints match the
 M5 inputs for all three contracts. Each manifest case emitted identical
 ABI, creation bytecode, and runtime bytecode with capture enabled and
 disabled. WETH and Morpho also retained the M5 output hashes. ERC20Mock
-retained its ABI, and upstream `1d7a16ded4` shortened the runtime from
-1,035 to 1,029 bytes. Its new output SHA-256 is
+retained its ABI, and upstream
+`1d7a16ded48bb05475b306f98e35f738bb37869b` shortened the runtime
+from 1,035 to 1,029 bytes. Its new output SHA-256 is
 `cc08afe22ffb773671fc282b4b60a515b7ffc822b6fd8fff80779954ba235984`.
 The rebased corpus shares 500 exact capture IDs with M5 and has 1,728
 new IDs. The 73 StatefulRoutes IDs and its output hash match M5.
