@@ -88,9 +88,11 @@
 //! value is known, each stage is kept pending in a serde-typed file of the hidden `.pending`
 //! directory of the contract's stage directory, its late values a typed list of patches by
 //! function, block and instruction; [`backend_words`] and [`write_manifest`] place them, and
-//! [`write_manifest`] writes the documents, `stages.json` last, and removes `.pending`. Each stage
-//! is decided as the Lean one is, by comparing it with the last of its family, and a disagreement
-//! between the two exporters is an error, so both number the stages alike.
+//! [`write_manifest`] writes the documents, `stages.json` last, and removes `.pending`. Like the
+//! Lean files, they are written in the staging area and published by [`finish`] only when the
+//! whole compilation succeeded, so a failed compilation leaves no document of any contract. Each
+//! stage is decided as the Lean one is, by comparing it with the last of its family, and a
+//! disagreement between the two exporters is an error, so both number the stages alike.
 //!
 //! Exporting only reads the module and the program, so the generated code is the same with and
 //! without it.
@@ -191,6 +193,9 @@ pub fn finish(gcx: Gcx<'_>, succeeded: bool) -> Result {
         }
         if succeeded {
             let source = staging.join(&name);
+            // NOTE: a contract without a manifest, such as a MIR input with program data, keeps
+            // its pending stage documents, which are never published.
+            json::finish(&source).map_err(|message| error(gcx, message))?;
             fs::rename(&source, &target).map_err(|e| io("publish", &source, e))?;
         }
     }
@@ -272,7 +277,9 @@ pub(crate) fn mir_input(gcx: Gcx<'_>, module: &Module) -> Result {
     let body = mir_module(module, shifts)
         .map_err(|message| error(gcx, format_args!("MIR input `{contract}`: {message}")))?;
     clear(gcx, &dir)?;
-    write_stage(gcx, &dir, Stage::mir(0, "input"), contract, &body)
+    write_stage(gcx, &dir, Stage::mir(0, "input"), contract, &body)?;
+    let pending = json::mir_module(module, shifts);
+    json_stage(gcx, &dir, (StageKind::Mir, "input", 0), Some(0), contract, pending)
 }
 
 /// Records that this compilation started the stages of `dir`, returning whether it had not.
