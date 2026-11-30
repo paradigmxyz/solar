@@ -2964,3 +2964,8 @@ fn pure_link_assign() {
     check(file);
     check_name_mode(file);
 }
+
+#[test]
+fn memalias_new() {
+    check("tests/cases/memalias_new.sol")
+}
