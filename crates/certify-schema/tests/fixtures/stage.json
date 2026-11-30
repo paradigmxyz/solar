@@ -1,0 +1,129 @@
+{
+  "schema": "solar-certify",
+  "version": "2.0",
+  "kind": "stage",
+  "body": {
+    "contract": "Entry",
+    "index": 0,
+    "pass": "lower-evm-shaped",
+    "program": {
+      "mir": {
+        "entry": 0,
+        "functions": [
+          {
+            "blocks": [
+              {
+                "insts": [
+                  {
+                    "effect": {
+                      "args": [],
+                      "dst": 1,
+                      "effect": "callvalue"
+                    }
+                  },
+                  {
+                    "pure": {
+                      "args": [
+                        {
+                          "value": {
+                            "id": 1
+                          }
+                        }
+                      ],
+                      "dst": 2,
+                      "op": "iszero"
+                    }
+                  }
+                ],
+                "phis": [],
+                "term": {
+                  "branch": {
+                    "condition": {
+                      "value": {
+                        "id": 2
+                      }
+                    },
+                    "no": 2,
+                    "yes": 1
+                  }
+                }
+              },
+              {
+                "insts": [
+                  {
+                    "effect": {
+                      "args": [
+                        {
+                          "const": {
+                            "word": "0x0"
+                          }
+                        },
+                        {
+                          "value": {
+                            "id": 3
+                          }
+                        }
+                      ],
+                      "dst": null,
+                      "effect": "mstore"
+                    }
+                  }
+                ],
+                "phis": [
+                  [
+                    3,
+                    [
+                      [
+                        0,
+                        {
+                          "const": {
+                            "word": "0x20"
+                          }
+                        }
+                      ]
+                    ]
+                  ]
+                ],
+                "term": {
+                  "ret": {
+                    "offset": {
+                      "const": {
+                        "word": "0x0"
+                      }
+                    },
+                    "size": {
+                      "const": {
+                        "word": "0x20"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "insts": [],
+                "phis": [],
+                "term": {
+                  "revert": {
+                    "offset": {
+                      "const": {
+                        "word": "0x0"
+                      }
+                    },
+                    "size": {
+                      "const": {
+                        "word": "0x0"
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "entryHeap": "0x80",
+            "name": "echo",
+            "params": []
+          }
+        ]
+      }
+    }
+  }
+}
