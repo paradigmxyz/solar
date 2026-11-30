@@ -272,7 +272,24 @@ def solc_ast(solc, src):
                 ]
             )
         raise Failed(f"solc rejects the source: {msg.strip()[:400]}")
-    return res["sources"][src.name]["ast"], res["contracts"][src.name]
+    # Every source of the closure, in solc's source order: the code SRC's contracts run inline
+    # (sibling_code) and the enums their ABI names may be declared in any of them.
+    ast = SourceAst(res["sources"][src.name]["ast"])
+    ast.closure = [
+        v["ast"] for _, v in sorted(res["sources"].items(), key=lambda kv: kv[1].get("id", 0))
+    ]
+    return ast, res["contracts"][src.name]
+
+
+class SourceAst(dict):
+    """A source's AST (a dict, walked as one) that also knows the ASTs of its whole import closure,
+    which walk() does not enter: closure_units(ast) reads them, and is [ast] for a plain dict."""
+
+    closure = None
+
+
+def closure_units(ast):
+    return getattr(ast, "closure", None) or [ast]
 
 
 def walk(node):
@@ -757,7 +774,7 @@ def sibling_code(ast, cdef, lin=None):
     into the deployed library, each as (call node, library name, function name)). With LIN (CDEF's
     linearization, most derived first), its bases' code is CDEF's own and reaches siblings too."""
     owner = {}
-    for unit in ast.get("nodes", []):
+    for unit in (u for a in closure_units(ast) for u in a.get("nodes", [])):
         if unit.get("nodeType") == "ContractDefinition":
             for n in walk(unit):
                 if n.get("nodeType") in ("FunctionDefinition", "ModifierDefinition"):
@@ -1045,11 +1062,15 @@ def envelope(
     ]
     unroll_all = bool(runtime_loop_ids) and all(i in unroll for i in runtime_loop_ids)
     runtime_nodes, runtime_unresolved = runtime_reach(cdef, lin, inline_defs)
-    enums = {}
-    for n in walk(ast):
+    # An enum by its name and canonical name, from every source of the closure. A name two enum
+    # definitions share names neither: the ABI's `enum E` does not say which, so it is refused.
+    enums, owners = {}, {}
+    for n in (m for a in closure_units(ast) for m in walk(a)):
         if n.get("nodeType") == "EnumDefinition":
-            enums[n["name"]] = len(n.get("members", []))
-            enums[n.get("canonicalName", n["name"])] = len(n.get("members", []))
+            for k in {n["name"], n.get("canonicalName") or n["name"]}:
+                owners.setdefault(k, set()).add(n["id"])
+                enums[k] = len(n.get("members", []))
+    enums = {k: v for k, v in enums.items() if len(owners[k]) == 1}
     for n in [
         *(m for c in lin for m in walk(c)),
         *(m for node in inline_defs for m in walk(node)),

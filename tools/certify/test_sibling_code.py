@@ -159,5 +159,62 @@ class StatementBindsTarget(unittest.TestCase):
             self.assertIn("source_contract Sibling is not --contract C", err)
 
 
+CLOSURE = HERE / "testdata" / "closure"
+
+
+def closure_envelope(src, contract):
+    """The blocked reasons of CONTRACT in testdata/closure/SRC, a source that imports others."""
+    path = CLOSURE / src
+    ast, contracts = generic.solc_ast(str(SOLC), path)
+    with self_assert_blocked() as reasons:
+        generic.envelope(path.read_text(), ast, contracts, contract, None, False, False, [])
+    return reasons
+
+
+class self_assert_blocked:
+    """Collects a Blocked's reasons as (feature, detail) pairs; any other outcome fails."""
+
+    def __enter__(self):
+        self.reasons = []
+        return self.reasons
+
+    def __exit__(self, kind, value, tb):
+        if kind is None:
+            raise AssertionError("the envelope admitted a source with imports")
+        if not issubclass(kind, generic.Blocked):
+            return False
+        self.reasons.extend((r["feature"], r["detail"]) for r in value.reasons)
+        return True
+
+
+@unittest.skipUnless(SOLC.exists(), f"no solc at {SOLC}")
+class ClosureCode(unittest.TestCase):
+    """The library and free functions a contract runs inline are its code wherever its import
+    closure declares them, as solar's -Zemit-certify-facts reads them (crates/cli certify_facts)."""
+
+    def test_imported_library_code_is_checked(self):
+        """Top runs L's internal functions from Lib.sol: L's external call and assembly block it,
+        beside the import itself, rather than being skipped as another file's code."""
+        features = [f for f, _ in closure_envelope("Top.sol", "Top")]
+        self.assertIn("imports", features)
+        self.assertIn("external call", features)
+        self.assertIn("inline assembly", features)
+
+    def test_inlined_code_from_every_unit(self):
+        """sibling_code finds L.f and L.g in Lib.sol, the closure's other unit."""
+        ast, _ = generic.solc_ast(str(SOLC), CLOSURE / "Top.sol")
+        cdef = next(n for n in ast["nodes"] if n.get("name") == "Top")
+        inline, delegate = generic.sibling_code(ast, cdef)
+        self.assertEqual(sorted((u["name"], n["name"]) for n, u in inline), [("L", "f"), ("L", "g")])
+        self.assertEqual(delegate, [])
+
+    def test_shared_enum_name_is_refused(self):
+        """Two enums of the closure are both `enum Kind` in the ABI: neither's word is bound."""
+        reasons = closure_envelope("Twins.sol", "Twins")
+        abi = sorted(d for f, d in reasons if f == "ABI types")
+        self.assertEqual(len(abi), 2, reasons)
+        self.assertTrue(all("enum Kind" in d for d in abi), abi)
+
+
 if __name__ == "__main__":
     unittest.main()
