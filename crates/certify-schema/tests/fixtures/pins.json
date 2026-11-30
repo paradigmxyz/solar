@@ -1,0 +1,30 @@
+{
+  "schema": "solar-certify",
+  "version": "2.0",
+  "kind": "pins",
+  "body": {
+    "packages": [
+      {
+        "name": "mathlib",
+        "rev": "v4.35.0"
+      }
+    ],
+    "solar_verify": {
+      "about": "the loop routes' spec exporter",
+      "commit": "47fd25590",
+      "sha256": "5757575757575757575757575757575757575757575757575757575757575757"
+    },
+    "solc": {
+      "sha256": "3535353535353535353535353535353535353535353535353535353535353535",
+      "version": "0.8.35"
+    },
+    "solidity_lean": {
+      "commit": "adbf49fa6d142c9e0c6e5c7ab43fe29c3de2424b",
+      "repository": "https://github.com/paradigmxyz/solidity-lean"
+    },
+    "toolchain": {
+      "digest": "9595959595959595959595959595959595959595959595959595959595959595",
+      "name": "leanprover/lean4:v4.35.0"
+    }
+  }
+}
