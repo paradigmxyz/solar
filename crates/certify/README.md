@@ -60,7 +60,10 @@ prints `certify: error: MESSAGE` and exits non-zero:
 - Every module builds through the hidden `solar-certify step` wrapper (after `CERTIFY_WRAP`): a
   mount namespace whose home is read-only but the package's `.lake/build` (`sandbox.sh`), and,
   when `CERTIFY_CGROUP_PARENT` names a delegated cgroup, a child cgroup capped at
-  `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB without swap, whose admission goes to
+  `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB without swap (made as `admit.sh replay` makes its step:
+  an absolute parent below the root that enables memory for its children and holds the driver's
+  cgroup, a step that did not exist, caps read back, the step removed on a refusal), whose
+  admission goes to
   `admission/<step>.json` and into the manifest. Before any lake process starts, the run is
   admitted against its own cgroup as `admit.sh JOBS MB` admits it: not the root cgroup, its
   `memory.max` a byte count of at least `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MiB and its
