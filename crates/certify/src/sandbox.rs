@@ -467,6 +467,121 @@ pub fn move_outputs(scratch: &Path, moves: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+/// `tools/certify/lean_iso.sh`: the lean of a sandboxed build's sysroot ([`sysroot`]), which lake
+/// runs for every module it compiles. Runs the toolchain's lean (`CERTIFY_REAL_LEAN`) with
+/// `args` in a further sandbox ([`SandboxConfig::lean_iso`]) where `CERTIFY_ISO_RO` (the
+/// package's build directory) is read-only but a fresh scratch directory under `CERTIFY_ISO_DIR`,
+/// its outputs redirected there ([`iso_args`]) and, once it succeeds, moved to where they were
+/// asked for ([`move_outputs`]), with `LEAN_NUM_THREADS` set to `CERTIFY_LEAN_THREADS` (default
+/// 1). A module's code then never writes any file but its own outputs, whatever else the build
+/// directory holds, and cannot change the mounts it runs under ([`drop_privileges`]). Returns
+/// lean's exit status, or 128 + the signal that ended it.
+pub fn lean_iso(args: &[OsString]) -> Result<i32> {
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| Error::Refused { message: format!("lean_iso: {k} is not set"), exit: 2 })
+    };
+    let real = var("CERTIFY_REAL_LEAN")?;
+    let iso = var("CERTIFY_ISO_DIR")?;
+    let ro = var("CERTIFY_ISO_RO")?;
+    std::fs::create_dir_all(&iso)
+        .map_err(|e| Error::io(format!("creating {}", iso.display()), e))?;
+    let scratch = Scratch::new(&iso)?;
+    let iso_args = iso_args(args, &scratch.0)?;
+    let threads = std::env::var("CERTIFY_LEAN_THREADS").ok().filter(|t| !t.is_empty());
+    let mut cmd = Command::new(&real);
+    cmd.args(&iso_args.args).env("LEAN_NUM_THREADS", threads.as_deref().unwrap_or("1"));
+    let status = spawn(&mut cmd, &SandboxConfig::lean_iso(&ro, &scratch.0))?
+        .wait()
+        .map_err(|e| Error::io(format!("waiting for {}", real.display()), e))?;
+    use std::os::unix::process::ExitStatusExt;
+    let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+    if code != 0 {
+        return Ok(code);
+    }
+    move_outputs(&scratch.0, &iso_args.moves)?;
+    Ok(0)
+}
+
+/// A fresh directory under a parent, removed with everything in it when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(parent: &Path) -> Result<Self> {
+        for n in 0u32.. {
+            let dir = parent.join(format!("lean.{}.{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(Error::io(format!("creating {}", dir.display()), e)),
+            }
+        }
+        unreachable!("a free scratch directory name")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `tools/certify/sysroot.sh`: the bin directory of a copy of the toolchain `toolchain`'s
+/// executables, made afresh under `out`, which every build puts first on `PATH` and whose `lake`
+/// it runs. Its `lean` runs `exe lean-iso -- ARGS` ([`lean_iso`]); its `lake` is a copy of the
+/// toolchain's, since lake runs the lean beside its own executable; every other entry of the
+/// toolchain and of its `bin` is a link to it. Returns `out/bin`.
+pub fn sysroot(toolchain: &Path, out: &Path, exe: &Path) -> Result<PathBuf> {
+    let exe_text = exe.to_str().filter(|s| !s.contains('\'')).ok_or_else(|| {
+        Error::refused(format!("sysroot: {} cannot be named in a shell script", exe.display()))
+    })?;
+    let io = |what: &str, p: &Path| {
+        let shown = format!("sysroot: {what} {}", p.display());
+        move |e: io::Error| Error::io(shown, e)
+    };
+    match std::fs::symlink_metadata(out) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(out).map_err(io("removing", out))?,
+        Ok(_) => std::fs::remove_file(out).map_err(io("removing", out))?,
+        Err(_) => {}
+    }
+    let bin = out.join("bin");
+    std::fs::create_dir_all(&bin).map_err(io("creating", &bin))?;
+    let entries = |dir: &Path| -> Result<Vec<std::fs::DirEntry>> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .map_err(io("reading", dir))?
+            .collect::<io::Result<_>>()
+            .map_err(io("reading", dir))?;
+        v.sort_by_key(|e| e.file_name());
+        Ok(v)
+    };
+    for e in entries(toolchain)? {
+        if e.file_name() != "bin" {
+            let link = out.join(e.file_name());
+            std::os::unix::fs::symlink(e.path(), &link).map_err(io("linking", &link))?;
+        }
+    }
+    for e in entries(&toolchain.join("bin"))? {
+        let to = bin.join(e.file_name());
+        match e.file_name().to_str() {
+            Some("lean") => {}
+            Some("lake") => {
+                std::fs::copy(e.path(), &to).map_err(io("copying", &to))?;
+            }
+            _ => std::os::unix::fs::symlink(e.path(), &to).map_err(io("linking", &to))?,
+        }
+    }
+    let lean = bin.join("lean");
+    util::write(&lean, format!("#!/bin/sh\nexec '{exe_text}' lean-iso -- \"$@\"\n"))?;
+    use std::os::unix::fs::PermissionsExt;
+    for f in [&lean, &bin.join("lake")] {
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755))
+            .map_err(io("making executable", f))?;
+    }
+    Ok(bin)
+}
+
 /// The files a module's build leaves, by extension, which a failed check removes.
 pub const BUILD_EXTENSIONS: [&str; 7] =
     [".olean", ".ilean", ".trace", ".c", ".olean.hash", ".ilean.hash", ".c.hash"];
