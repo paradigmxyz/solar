@@ -63,5 +63,32 @@ obligation, check outcomes, and SHA-256 hashes for the saved artifacts.
 The command exits successfully with `routing.route` set to `repair` when
 the expected symbolic rejection, the concrete counterexample, and the raw
 replay all agree. Other outcomes produce a `triage` receipt with the
-available diagnostics. The `repair` status marks the bundle as a candidate
-for the future NanoCodex handoff.
+available diagnostics. The `repair` status admits the bundle to the
+NanoCodex proposal command.
+
+## Request a NanoCodex proposal
+
+Use a local NanoCodex checkout and a signed-in Codex provider. The command
+builds a text-only SDK adapter with Rust 1.100.0 and starts one model
+attempt, with a 180-second deadline by default. Use a fresh output directory.
+
+```sh
+PYTHONPATH=solar-tv uv run --locked python solar-tv/tools/nanocodex_proposal.py \
+  --nanocodex ../nanocodex \
+  --bundle target/nanocodex-mint/bundle \
+  --output target/nanocodex-m2/mint-layout
+```
+
+The default credential file is `~/.nanocode/auth.json`. Use `--auth-file`
+to select another signed-in Codex credential file. The SDK sends the
+archived layout source and the fingerprinted bundle to the selected model.
+The model has no filesystem or shell tools. The command applies its text
+edits only to the layout source in a detached checkout at the bundle's
+revision.
+
+Review `proposal.patch`, `explanation.txt`, and `nanocodex.log` in the
+output directory. The run also saves the prompt, raw response, adapter
+build log, and `receipt.json` with the inputs, tool fingerprints, and
+proposal status. A proposal receipt records a patch prepared for review.
+Lean verification and independent replay of the proposed compiler belong
+to the next milestone.

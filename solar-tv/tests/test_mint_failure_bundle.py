@@ -9,6 +9,8 @@ from pathlib import Path
 from test_cli import ROOT
 
 sys.path.insert(0, str(ROOT))
+from tools.nanocodex_proposal import edit_source
+
 from tools import mint_failure_bundle as bundle
 
 
@@ -71,3 +73,29 @@ class MintBundleTests(unittest.TestCase):
             (folder / bundle.PAIR[0]).write_text("modified capture")
             with self.assertRaisesRegex(ValueError, "do not match their fingerprints"):
                 bundle.read_bundle(folder)
+
+    def test_proposal_edits_require_unique_source_context(self):
+        source = "a\na\nb\n"
+        for old in ("", "a\n", "missing"):
+            with (
+                self.subTest(old=old),
+                self.assertRaisesRegex(ValueError, "exactly once"),
+            ):
+                edit_source(
+                    source,
+                    json.dumps(
+                        {"explanation": "repair", "edits": [{"old": old, "new": "c\n"}]}
+                    ),
+                )
+        self.assertEqual(
+            edit_source(
+                source,
+                json.dumps(
+                    {
+                        "explanation": "use the fallthrough edge",
+                        "edits": [{"old": "a\nb\n", "new": "c\nb\n"}],
+                    }
+                ),
+            ),
+            ("a\nc\nb\n", "use the fallthrough edge"),
+        )
