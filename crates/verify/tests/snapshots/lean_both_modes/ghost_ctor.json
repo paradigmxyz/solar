@@ -19,12 +19,14 @@
         "ctor_ghost_sets": [
           [
             "g",
-            [],
-            {
-              "lit": {
-                "v": "2"
+            [
+              [],
+              {
+                "lit": {
+                  "v": "2"
+                }
               }
-            }
+            ]
           ]
         ],
         "ctor_ghost_sets_declared": true,
@@ -145,5 +147,5 @@
   },
   "kind": "spec_export",
   "schema": "solar-certify",
-  "version": "1.3"
+  "version": "2.0"
 }
