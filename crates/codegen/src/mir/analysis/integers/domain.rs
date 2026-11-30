@@ -29,18 +29,21 @@ pub(crate) struct IntFacts {
 
 impl IntFacts {
     /// Every value of `bits` width.
+    #[inline]
     pub(crate) fn top(bits: u32) -> Self {
         let mask = integer_mask(bits);
         Self { zeros: !mask, ones: U256::ZERO, lo: U256::ZERO, hi: mask, bits: bits as u16 }
     }
 
     /// Exactly `value`, truncated to `bits`.
+    #[inline]
     pub(crate) fn constant(bits: u32, value: U256) -> Self {
         let value = value & integer_mask(bits);
         Self { zeros: !value, ones: value, lo: value, hi: value, bits: bits as u16 }
     }
 
     /// The values in `[lo, hi]`, clamped to `bits`.
+    #[inline]
     pub(crate) fn range(bits: u32, lo: U256, hi: U256) -> Self {
         // What `reduce` derives from an interval alone: the bits above the highest bit where
         // the bounds differ are the same in every value.
@@ -57,45 +60,54 @@ impl IntFacts {
     }
 
     /// The values whose bits match `zeros` and `ones`.
+    #[inline]
     pub(crate) fn known(bits: u32, zeros: U256, ones: U256) -> Self {
         Self { zeros: zeros | !integer_mask(bits), ones, ..Self::top(bits) }.reduce()
     }
 
+    #[inline]
     pub(crate) fn width(self) -> u32 {
         u32::from(self.bits)
     }
 
+    #[inline]
     pub(super) fn mask(self) -> U256 {
         integer_mask(self.width())
     }
 
     /// The value, when only one is possible.
+    #[inline]
     pub(crate) fn as_constant(self) -> Option<U256> {
         (self.lo == self.hi).then_some(self.lo)
     }
 
     /// The significant bits of the largest value.
+    #[inline]
     pub(crate) fn max_bits(self) -> u32 {
         self.hi.bit_len() as u32
     }
 
     /// Whether the sign bit is known set.
+    #[inline]
     pub(crate) fn sign_set(self) -> bool {
         self.ones.bit(self.width() as usize - 1)
     }
 
     /// Whether the sign bit is known clear.
+    #[inline]
     pub(crate) fn sign_clear(self) -> bool {
         self.zeros.bit(self.width() as usize - 1)
     }
 
     /// Low bits known zero.
+    #[inline]
     pub(crate) fn trailing_zeros(self) -> u32 {
         (self.zeros.trailing_ones() as u32).min(self.width())
     }
 
     /// The facts of a value that satisfies both, or `self` when they contradict, which only an
     /// unreachable value can.
+    #[inline]
     pub(crate) fn meet(self, other: Self) -> Self {
         let met = Self {
             zeros: self.zeros | other.zeros,
@@ -112,6 +124,7 @@ impl IntFacts {
     }
 
     /// The facts of a value that is one of the two.
+    #[inline]
     pub(crate) fn join(self, other: Self) -> Self {
         Self {
             zeros: self.zeros & other.zeros,
@@ -125,6 +138,7 @@ impl IntFacts {
 
     /// Tightens each part with the other: the interval's common prefix is known, and the known
     /// bits bound the interval.
+    #[inline]
     pub(super) fn reduce(mut self) -> Self {
         let mask = self.mask();
         // Most queried values know nothing; skip the tightening that would find nothing.
@@ -157,6 +171,7 @@ impl IntFacts {
         self
     }
 
+    #[inline]
     pub(super) fn with_bits(self, bits: u32) -> Self {
         Self { bits: bits as u16, ..self }.reduce()
     }

@@ -11,13 +11,12 @@
 
 use super::{OperandViews, canonical, same_value};
 use crate::{
-    backend::evm::op,
+    backend::evm::{op, select::InstKindOpcode},
     mir::{
         ArgIdx, BlockId, Function, Immediate, InstKind, MirType, Op, ResultKind, Value as MirValue,
         ValueId,
         analysis::integers::{
-            FACTS_BUDGET, FACTS_DEPTH, IntFacts, int_facts, int_facts_with, integer_bits,
-            integer_mask,
+            FACTS_DEPTH, IntFacts, int_facts, integer_bits, integer_mask,
             profile::{self as fact_profile, Pred},
         },
         transform::commute::{Reading, Spellings, commutative_definition, swappable},
@@ -27,7 +26,7 @@ use crate::{
 };
 use alloy_primitives::U256;
 use solar_config::EvmVersion;
-use solar_data_structures::index::IndexVec;
+use solar_data_structures::{index::IndexVec, map::FxHashMap};
 
 /// Rewrite-rule name of a MIR value.
 type Value = ValueId;
@@ -71,6 +70,8 @@ pub(super) struct RuleContext<'a> {
     /// The commuted spelling of the root being matched.
     reading: Reading,
     integer_ty: MirType,
+    /// The integer facts of values already queried in this pass.
+    facts: Option<&'a mut FxHashMap<ValueId, IntFacts>>,
 }
 
 impl<'a> RuleContext<'a> {
@@ -85,6 +86,21 @@ impl<'a> RuleContext<'a> {
             views: [None; 2],
             reading: Reading::default(),
             integer_ty: MirType::I256,
+            facts: None,
+        }
+    }
+
+    /// Shares the integer facts of values across the rule contexts of one pass.
+    pub(super) fn with_facts(mut self, facts: &'a mut FxHashMap<ValueId, IntFacts>) -> Self {
+        self.facts = Some(facts);
+        self
+    }
+
+    /// The integer facts of `value`, computed once per pass.
+    fn int_facts(&mut self, value: ValueId) -> IntFacts {
+        match &mut self.facts {
+            Some(facts) => *facts.entry(value).or_insert_with(|| int_facts(self.func, value)),
+            None => int_facts(self.func, value),
         }
     }
 
@@ -221,26 +237,108 @@ fn profile(func: &Function, consumer: &str, value: ValueId, pred: Pred, answer: 
     }
 }
 
-/// Bounds the significant bits of a value, to `depth` definitions, using caller-proved
-/// argument widths instead of nominal types.
+/// Bounds a value using caller-proved argument widths instead of nominal types.
 pub(in crate::mir::transform) fn max_bits_with_args(
     func: &Function,
     value: ValueId,
     depth: u32,
     argument_bits: &impl Fn(ArgIdx) -> u32,
 ) -> u32 {
-    let known = |value| match func.value(value) {
-        MirValue::Arg(index) => {
-            Some(IntFacts::range(256, U256::ZERO, integer_mask(argument_bits(*index).min(256))))
+    max_bits_with_budget(func, value, depth, &mut 64, argument_bits)
+}
+
+fn max_bits_with_budget(
+    func: &Function,
+    value: ValueId,
+    depth: u32,
+    budget: &mut u32,
+    argument_bits: &impl Fn(ArgIdx) -> u32,
+) -> u32 {
+    let width = func.value_ty(value).and_then(MirType::integer_bits).unwrap_or(256).min(256);
+    // Shared producers and wide phis must not multiply the work at each depth.
+    let Some(remaining) = budget.checked_sub(1) else { return width };
+    *budget = remaining;
+    if let Some(constant) = func.value_u256(value) {
+        return constant.bit_len() as u32;
+    }
+    if let MirValue::Arg(index) = func.value(value) {
+        return argument_bits(*index).min(width);
+    }
+    if depth == 0 {
+        return width;
+    }
+    let Some(kind) = func.value_inst_kind(value) else { return width };
+    if let Some(definition) = kind.evm_opcode().and_then(op::definition)
+        && definition.result_bits < 256
+    {
+        return u32::from(definition.result_bits).min(width);
+    }
+    let mut bits = |value| max_bits_with_budget(func, value, depth - 1, budget, argument_bits);
+    let shift = |shift| func.value_u256(shift).map(|shift| shift.min(U256::from(256)).to::<u32>());
+    match *kind {
+        InstKind::Zext(value) | InstKind::Trunc(value, _) => bits(value),
+        InstKind::DataSize(size) => size.bound().bit_len() as u32,
+        InstKind::And(a, b) => {
+            let a = bits(a);
+            if a == 0 { 0 } else { a.min(bits(b)) }
         }
-        _ => None,
-    };
-    int_facts_with(func, value, depth, &mut { FACTS_BUDGET }, &known).max_bits()
+        InstKind::Or(a, b) | InstKind::Xor(a, b) | InstKind::Select(_, a, b) => {
+            let a = bits(a);
+            if a == width { width } else { a.max(bits(b)) }
+        }
+        InstKind::Add(a, b) => {
+            let a = bits(a);
+            if a >= width - 1 { width } else { (a.max(bits(b)) + 1).min(width) }
+        }
+        InstKind::Mul(a, b) => {
+            let a = bits(a);
+            let b = bits(b);
+            match (a, b) {
+                (0, _) | (_, 0) => 0,
+                (1, _) => b,
+                (_, 1) => a,
+                _ => (a + b).min(width),
+            }
+        }
+        InstKind::Shl(amount, value) => match shift(amount) {
+            Some(amount) if amount >= width => 0,
+            Some(amount) => (bits(value) + amount).min(width),
+            None => width,
+        },
+        InstKind::Shr(amount, value) => match shift(amount) {
+            Some(amount) => bits(value).saturating_sub(amount),
+            None => width,
+        },
+        InstKind::Div(value, divisor) => match func.value_u256(divisor) {
+            Some(divisor) if divisor.is_zero() => 0,
+            Some(divisor) => bits(value).saturating_sub(divisor.bit_len() as u32 - 1),
+            None => bits(value),
+        },
+        InstKind::Mod(value, modulus) => match func.value_u256(modulus) {
+            Some(modulus) => bits(value).min(modulus.bit_len() as u32),
+            None => bits(value),
+        },
+        InstKind::Phi(ref incoming) => {
+            if incoming.is_empty() {
+                return width;
+            }
+            let mut widest = 0;
+            for &(_, value) in incoming {
+                widest = widest.max(bits(value));
+                if widest == width {
+                    break;
+                }
+            }
+            widest
+        }
+        _ => width,
+    }
+    .min(width)
 }
 
 /// Returns whether `value` is always below `bound`.
-fn below(func: &Function, value: ValueId, bound: U256) -> bool {
-    let answer = int_facts(func, value).hi < bound;
+fn below(func: &Function, facts: IntFacts, value: ValueId, bound: U256) -> bool {
+    let answer = facts.hi < bound;
     if !bound.is_zero() {
         profile(func, "below", value, Pred::Ule(bound - U256::ONE), answer);
     }
@@ -248,8 +346,8 @@ fn below(func: &Function, value: ValueId, bound: U256) -> bool {
 }
 
 /// Returns whether `value` never exceeds `bound`.
-fn at_most(func: &Function, value: ValueId, bound: U256) -> bool {
-    let answer = int_facts(func, value).hi <= bound;
+fn at_most(func: &Function, facts: IntFacts, value: ValueId, bound: U256) -> bool {
+    let answer = facts.hi <= bound;
     profile(func, "at_most", value, Pred::Ule(bound), answer);
     answer
 }
@@ -371,15 +469,17 @@ impl generated::Context for RuleContext<'_> {
     }
 
     fn below_const(&mut self, value: Value, bound: U256) -> bool {
-        below(self.func, value, bound)
+        let facts = self.int_facts(value);
+        below(self.func, facts, value, bound)
     }
 
     fn at_most_const(&mut self, value: Value, bound: U256) -> bool {
-        at_most(self.func, value, bound)
+        let facts = self.int_facts(value);
+        at_most(self.func, facts, value, bound)
     }
 
     fn shifted_out(&mut self, shift: U256, value: Value) -> bool {
-        let answer = shift >= U256::from(int_facts(self.func, value).max_bits());
+        let answer = shift >= U256::from(self.int_facts(value).max_bits());
         if shift < U256::from(256) {
             let bound = integer_mask(shift.to::<u32>());
             profile(self.func, "shifted_out", value, Pred::Ule(bound), answer);
@@ -393,14 +493,14 @@ impl generated::Context for RuleContext<'_> {
             return false;
         }
         let sign = 8 * byte.to::<u32>() + 7;
-        let answer = int_facts(self.func, value).max_bits() <= sign;
+        let answer = self.int_facts(value).max_bits() <= sign;
         profile(self.func, "sign_clear", value, Pred::Ule(integer_mask(sign)), answer);
         answer
     }
 
     fn mask_covers(&mut self, mask: U256, value: Value) -> bool {
         // Every bit the value may set survives the mask.
-        let answer = (!int_facts(self.func, value).zeros & !mask).is_zero();
+        let answer = (!self.int_facts(value).zeros & !mask).is_zero();
         if (mask.wrapping_add(U256::ONE) & mask).is_zero() {
             profile(self.func, "mask_covers", value, Pred::Ule(mask), answer);
         }
@@ -572,7 +672,7 @@ impl generated::Context for RuleContext<'_> {
     }
 
     fn has_known_sign_bit(&mut self, value: Value) -> bool {
-        let answer = int_facts(self.func, value).sign_set();
+        let answer = self.int_facts(value).sign_set();
         let sign = U256::ONE << (integer_bits(self.func, value).min(256) - 1);
         profile(self.func, "has_known_sign_bit", value, Pred::Uge(sign), answer);
         answer

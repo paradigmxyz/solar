@@ -13,10 +13,11 @@
 //! [`int_facts`] also applies a few composite transformers and meets their facts with the
 //! sequential ones. Callers that know more about a value, such as a loop counter's range or a
 //! flow-sensitive bound, pass it as `known`, which replaces what the definition would show.
-//! Interval queries ([`unsigned_bounds`]) and no-wrap proofs ([`arithmetic_no_wrap`]) read the
-//! same facts; address and affine analyses use the no-wrap proof before treating modular
-//! arithmetic as an ordinary offset. `scripts/evm-rules/facts.py` checks these transformers
-//! against the best facts Z3 finds for logged queries.
+//! Interval queries ([`unsigned_bounds`]) and no-wrap proofs ([`arithmetic_no_wrap`]) walk
+//! intervals alone, with the same depth and budget: they need no bits, and an interval step costs
+//! a fraction of an [`IntFacts`] step. Address and affine analyses use the no-wrap proof before
+//! treating modular arithmetic as an ordinary offset. `scripts/evm-rules/facts.py` checks these
+//! transformers against the best facts Z3 finds for logged queries.
 //!
 //! This module holds the queries and the demand-driven walk. [`IntFacts`] and its lattice
 //! operations live in `domain`, the per-operation transformers in `transfer`, the composite
@@ -80,20 +81,66 @@ pub(crate) fn unsigned_bounds_with(
     value: ValueId,
     known: &impl Fn(ValueId) -> Option<(U256, U256)>,
 ) -> (U256, U256) {
-    bounds_with(func, value, &mut { FACTS_BUDGET }, known)
+    bounds_with(func, value, FACTS_DEPTH, &mut { FACTS_BUDGET }, known)
 }
 
+/// The interval of `value`, to `depth` definitions and within `budget` visits. Interval
+/// queries walk intervals alone: [`int_facts`] costs several times more per step, and the known
+/// bits it adds changed no interval query's answer on the benchmark corpus.
 fn bounds_with(
     func: &Function,
     value: ValueId,
+    depth: u32,
     budget: &mut u32,
     known: &impl Fn(ValueId) -> Option<(U256, U256)>,
 ) -> (U256, U256) {
-    let known = |value| {
-        known(value).map(|(lo, hi)| IntFacts::range(integer_bits(func, value).min(256), lo, hi))
-    };
-    let facts = int_facts_with(func, value, FACTS_DEPTH, budget, &known);
-    (facts.lo, facts.hi)
+    if let Some(value) = func.value_u256(value) {
+        return (value, value);
+    }
+    if let Some(range) = known(value) {
+        return range;
+    }
+    let max = integer_max(func, value);
+    let full = (U256::ZERO, max);
+    let Some(depth) = depth.checked_sub(1) else { return full };
+    let Some(remaining) = budget.checked_sub(1) else { return full };
+    *budget = remaining;
+    let Value::Inst(id) = func.value(value) else { return full };
+    let mut bounds = |value| bounds_with(func, value, depth, budget, known);
+    match &func.inst(*id).kind {
+        InstKind::HeapFloor => heap_floor_bounds(),
+        InstKind::Zext(value) | InstKind::PtrToInt(value, 256) | InstKind::IntToPtr(value) => {
+            bounds(*value)
+        }
+        InstKind::Trunc(value, _) => {
+            let range = bounds(*value);
+            if range.1 <= max { range } else { full }
+        }
+        InstKind::And(a, b) => (U256::ZERO, bounds(*a).1.min(bounds(*b).1)),
+        InstKind::Div(a, b) => {
+            let divisor = bounds(*b).0;
+            (U256::ZERO, if divisor.is_zero() { max } else { bounds(*a).1 / divisor })
+        }
+        InstKind::Shr(shift, value) => {
+            let count = bounds(*shift).0;
+            if count >= U256::from(256) {
+                (U256::ZERO, U256::ZERO)
+            } else {
+                (U256::ZERO, bounds(*value).1 >> count.to::<usize>())
+            }
+        }
+        InstKind::Select(_, a, b) => {
+            let a = bounds(*a);
+            let b = bounds(*b);
+            (a.0.min(b.0), a.1.max(b.1))
+        }
+        InstKind::Phi(incoming) if !incoming.is_empty() => incoming
+            .iter()
+            .map(|&(_, value)| bounds(value))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+            .unwrap(),
+        kind => arithmetic_bounds(kind, max, bounds).unwrap_or(full),
+    }
 }
 
 #[track_caller]
@@ -115,7 +162,7 @@ pub(crate) fn no_wrap_with(
         if average(func, p, q).is_some());
     let answer = average
         || arithmetic_bounds(kind, integer_max(func, value), |operand| {
-            bounds_with(func, operand, &mut budget, known)
+            bounds_with(func, operand, FACTS_DEPTH, &mut budget, known)
         })
         .is_some();
     if fact_profile::enabled() {
@@ -180,6 +227,28 @@ pub(crate) fn unsigned_bounds_with_returns(
             return None;
         };
         returns.get(&callee).map(|&max| (U256::ZERO, max))
+    };
+    unsigned_bounds_with(func, value, &known)
+}
+
+/// Like [`unsigned_bounds`], bounding the result of an operation whose opcode is declared narrower
+/// than a word, as `calldatasize` is.
+pub(crate) fn unsigned_bounds_with_opcodes(func: &Function, value: ValueId) -> (U256, U256) {
+    unsigned_bounds_with_opcodes_and(func, value, |_| None)
+}
+
+/// Like [`unsigned_bounds_with_opcodes`], also bounding the values `known` ranges.
+pub(crate) fn unsigned_bounds_with_opcodes_and(
+    func: &Function,
+    value: ValueId,
+    known: impl Fn(ValueId) -> Option<(U256, U256)>,
+) -> (U256, U256) {
+    let known = |value| {
+        known(value).or_else(|| {
+            let Value::Inst(inst) = func.value(value) else { return None };
+            let bits = op::definition(func.inst(*inst).kind.evm_opcode()?)?.result_bits;
+            (bits < 256).then(|| (U256::ZERO, integer_mask(u32::from(bits))))
+        })
     };
     unsigned_bounds_with(func, value, &known)
 }
@@ -272,7 +341,7 @@ pub(crate) fn int_facts_with(
 
 /// The facts of a value that `kind` bounds without reading operands: the heap floor, a data
 /// size, and an opcode whose result is declared narrower than a word, as `calldatasize` is.
-pub(super) fn leaf_facts(kind: &InstKind, width: u32) -> Option<IntFacts> {
+pub(crate) fn leaf_facts(kind: &InstKind, width: u32) -> Option<IntFacts> {
     match *kind {
         InstKind::HeapFloor => {
             let (lo, hi) = heap_floor_bounds();

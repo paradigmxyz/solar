@@ -21,8 +21,8 @@
 //@ run-call-fail: below 0, 0 => 0x
 
 // Facts of patterns that use one value twice or keep only low bits: masks the facts cover go,
-// and the checks of the average and of a sum against its summand fold. Each call sits at a
-// boundary of the fact it relies on.
+// and the check of a sum against its summand folds. Each call sits at a boundary of the fact it
+// relies on.
 contract CompositeFacts {
     function doubled(uint256 x) external pure returns (uint256 r) {
         assembly { r := and(add(x, x), not(1)) }
@@ -51,11 +51,6 @@ contract CompositeFacts {
         }
     }
 
-    // The checked sum of the halves never overflows, and adding one overflows only from the
-    // largest word, which the `require` rules out for `a` and so for the average.
-    // CHECK-LABEL: fn @average(
-    // CHECK-NOT: mstore 32, 17
-    // CHECK: {{^}}}{{$}}
     function average(uint256 a, uint256 b) external pure returns (uint256) {
         require(a < type(uint256).max);
         return ((a & b) + ((a ^ b) >> 1)) + 1;

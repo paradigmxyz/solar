@@ -556,7 +556,7 @@ fn fused_wrap(
     (bound <= integer_max(func, next)).then_some(Wrap { sum: next, base: wrap.base, bound })
 }
 
-/// The largest value a word can take, from the shared integer facts, with loop counters that
+/// The largest value a word can take, from the shared interval walk, with loop counters that
 /// start at a literal and add a literal step bounded by the target's trip-count limit.
 fn upper_bound(func: &Function, value: ValueId) -> U256 {
     let counter = |value| {

@@ -105,6 +105,7 @@ impl IntFacts {
         Self::range(self.width(), U256::ZERO, modulus.hi.saturating_sub(U256::ONE))
     }
 
+    #[inline]
     pub(crate) fn and(self, other: Self) -> Self {
         // A mask whose set bits cover every bit the other operand may set keeps it whole.
         let mask = self.mask();
@@ -125,6 +126,7 @@ impl IntFacts {
         .reduce()
     }
 
+    #[inline]
     pub(crate) fn or(self, other: Self) -> Self {
         let mask = self.mask();
         let hi = self.hi.checked_add(other.hi).filter(|&hi| hi <= mask).unwrap_or(mask);
@@ -138,6 +140,7 @@ impl IntFacts {
         .reduce()
     }
 
+    #[inline]
     pub(crate) fn xor(self, other: Self) -> Self {
         let mask = self.mask();
         let hi = self.hi.checked_add(other.hi).filter(|&hi| hi <= mask).unwrap_or(mask);
@@ -151,6 +154,7 @@ impl IntFacts {
         .reduce()
     }
 
+    #[inline]
     pub(crate) fn not(self) -> Self {
         let mask = self.mask();
         Self {
@@ -382,6 +386,7 @@ impl IntFacts {
     }
 
     /// The facts of a boolean whose value is `truth` when known.
+    #[inline]
     pub(crate) fn boolean(bits: u32, truth: Option<bool>) -> Self {
         match truth {
             Some(truth) => Self::constant(bits, U256::from(truth as u8)),
@@ -390,6 +395,7 @@ impl IntFacts {
     }
 
     /// The operand's low `bits` bits.
+    #[inline]
     pub(crate) fn truncate(self, bits: u32) -> Self {
         let mask = integer_mask(bits);
         if self.hi <= mask {
@@ -399,6 +405,7 @@ impl IntFacts {
     }
 
     /// The operand widened without changing its value.
+    #[inline]
     pub(crate) fn extend(self, bits: u32) -> Self {
         self.with_bits(bits)
     }

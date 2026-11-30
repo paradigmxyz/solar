@@ -36,13 +36,13 @@
 //! `checked_binary` operations become plain ones the same way: a sum or product the operand
 //! ranges keep within the type, a difference whose operands are ordered, and a quotient or
 //! remainder by a divisor above zero.
-//! Ranges of bitwise operations, shifts, products, quotients and remainders come from the shared
-//! integer transformers of `analysis::integers`, applied to the flow-sensitive ranges of their
-//! operands, and the shared composite transformers refine every derived range: a mask or
-//! truncation reads only the low bits of a sum, and the average `(a & b) + ((a ^ b) >> 1)` stays
-//! between its operands, so neither its sum nor a following `+ 1` below the largest word wraps.
-//! Comparisons also decide `x < x + y`, true when `y` is nonzero and the sum cannot wrap, and two
-//! constant offsets from one base, `x + c < x + d`, which keep the order of `c` and `d`.
+//! Ranges are intervals, so each walk step costs a few word operations. A mask and a shift by an
+//! unknown count also apply the shared known-bits transformers of `analysis::integers` to the
+//! operand ranges, which keep a covered operand whole and the bits both operands fix; the cheap
+//! cases where those transformers add nothing are computed directly. The sum of the average
+//! `(a & b) + ((a ^ b) >> 1)` never wraps. Comparisons also decide `x < x + y`, true when `y` is
+//! nonzero and the sum cannot wrap, and two constant offsets from one base, `x + c < x + d`,
+//! which keep the order of `c` and `d`.
 //! Opcode result widths also bound environment values, including returndata lengths. The heap floor
 //! lies below `2^63`, so the bump of an allocation at the floor by a constant size cannot pass the
 //! allocation limit, and the overflow test of an allocation that lowering left dead goes with it.
@@ -222,8 +222,8 @@ use crate::{
         analysis::{
             CfgInfo,
             integers::{
-                IntFacts, average, composite_facts, derive_facts, integer_bits, integer_mask,
-                integer_max, profile as fact_profile,
+                IntFacts, average, heap_floor_bounds, integer_bits, integer_mask, integer_max,
+                leaf_facts, profile as fact_profile,
             },
         },
         immutable::immutable_push_type_size,
@@ -559,6 +559,56 @@ impl From<IntFacts> for Range {
 
 impl Range {
     const FULL: Self = Self { lo: U256::ZERO, hi: U256::MAX };
+
+    /// The range as shared integer facts of `bits` bits.
+    fn facts(self, bits: u32) -> IntFacts {
+        IntFacts::range(bits, self.lo, self.hi)
+    }
+
+    /// The range of `self >> shift`, of `bits` bits, for a `shift` of `shift_bits` bits. A
+    /// constant shift maps both bounds; the shared transformer handles the rest.
+    fn shr(self, shift: Self, bits: u32, shift_bits: u32) -> Self {
+        if shift.is_singleton() && shift.lo < U256::from(256) {
+            let shift = shift.lo.to::<usize>();
+            return Self::new(self.lo >> shift, self.hi >> shift);
+        }
+        self.facts(bits).shr(shift.facts(shift_bits)).into()
+    }
+
+    /// The range of `self << shift` within `full`, for a `shift` of `shift_bits` bits. A
+    /// constant shift that keeps the top maps both bounds; the shared transformer also tracks
+    /// the low bits a shift clears.
+    fn shl(self, shift: Self, full: Self, shift_bits: u32) -> Self {
+        if shift.is_singleton()
+            && shift.lo < U256::from(full.hi.bit_len())
+            && self.hi <= full.hi >> shift.lo.to::<usize>()
+        {
+            let shift = shift.lo.to::<usize>();
+            return Self::new(self.lo << shift, self.hi << shift);
+        }
+        self.facts(full.hi.bit_len() as u32).shl(shift.facts(shift_bits)).into()
+    }
+
+    /// The range of `self & other`, both within `full`: the shared transformer's interval,
+    /// computed directly where neither operand fixes a set bit.
+    fn and(self, other: Self, full: Self) -> Self {
+        // Bits up to the highest one a value below `hi` may set.
+        let low_bits = |hi: U256| U256::MAX >> hi.leading_zeros();
+        match (self, other) {
+            // Neither operand fixes a set bit, so only the smaller bound remains.
+            _ if self == full || other == full || (self.lo.is_zero() && other.lo.is_zero()) => {
+                Self::new(U256::ZERO, self.hi.min(other.hi))
+            }
+            // A constant mask keeps the bits it shares with what the other may set.
+            (mask, value) | (value, mask) if mask.is_singleton() && value.lo.is_zero() => {
+                Self::new(U256::ZERO, value.hi.min(low_bits(value.hi) & mask.lo))
+            }
+            _ => {
+                let bits = full.hi.bit_len() as u32;
+                self.facts(bits).and(other.facts(bits)).into()
+            }
+        }
+    }
 
     const fn new(lo: U256, hi: U256) -> Self {
         Self { lo, hi }
@@ -2518,6 +2568,88 @@ impl<'a> CheckEliminator<'a> {
                     _ => Range::FULL,
                 }
             }
+            InstKind::Zext(source) => self.range_of(func, source, depth),
+            InstKind::Trunc(source, bits) if (1..=256).contains(&bits) => {
+                let source = self.range_of(func, source, depth);
+                let mask = integer_mask(bits);
+                if source.hi <= mask { source } else { Range::new(U256::ZERO, mask) }
+            }
+            InstKind::Sext(source, from_bits, _) if (1..=256).contains(&from_bits) => {
+                let source = self.range_of(func, source, depth);
+                // Sign extension preserves nonnegative values; other signs remain unknown.
+                if source.hi < (U256::ONE << (from_bits - 1)) { source } else { Range::FULL }
+            }
+            InstKind::HeapFloor => {
+                let (lo, hi) = heap_floor_bounds();
+                Range::new(lo, hi)
+            }
+            InstKind::Mul(a, b) => {
+                let ra = self.range_of(func, a, depth);
+                let rb = self.range_of(func, b, depth);
+                match ra.hi.checked_mul(rb.hi).filter(|&hi| hi <= full.hi) {
+                    Some(hi) => Range::new(ra.lo.wrapping_mul(rb.lo), hi),
+                    None => Range::FULL,
+                }
+            }
+            InstKind::Div(a, b) => {
+                // EVM division by zero yields zero, so the result never
+                // exceeds the dividend.
+                let ra = self.range_of(func, a, depth);
+                let rb = self.range_of(func, b, depth);
+                if rb.lo > U256::ZERO {
+                    Range::new(ra.lo / rb.hi, ra.hi / rb.lo)
+                } else {
+                    Range::new(U256::ZERO, ra.hi)
+                }
+            }
+            InstKind::Mod(a, b) => {
+                // EVM modulo by zero yields zero; otherwise the result is
+                // less than the divisor and never exceeds the dividend.
+                let ra = self.range_of(func, a, depth);
+                let rb = self.range_of(func, b, depth);
+                let bound = if rb.hi > U256::ZERO { rb.hi - U256::ONE } else { U256::ZERO };
+                Range::new(U256::ZERO, bound.min(ra.hi))
+            }
+            InstKind::And(a, b) => {
+                let ra = self.range_of(func, a, depth);
+                let rb = self.range_of(func, b, depth);
+                ra.and(rb, full)
+            }
+            // Neither sets a bit above both operands' highest bits; `or` also
+            // keeps every bit of each, so it is at least either operand.
+            InstKind::Or(a, b) | InstKind::Xor(a, b) => {
+                let ra = self.range_of(func, a, depth);
+                let rb = self.range_of(func, b, depth);
+                let bits = ra.hi.max(rb.hi).bit_len();
+                let hi = if bits == 256 { U256::MAX } else { (U256::ONE << bits) - U256::ONE };
+                let lo =
+                    if matches!(kind, InstKind::Or(..)) { ra.lo.max(rb.lo) } else { U256::ZERO };
+                Range::new(lo, hi)
+            }
+            // EVM shifts take the count first.
+            InstKind::Shr(shift, value) | InstKind::Shl(shift, value) => {
+                let rs = self.range_of(func, shift, depth);
+                let rv = self.range_of(func, value, depth);
+                let shift_bits = integer_bits(func, shift);
+                if matches!(kind, InstKind::Shr(..)) {
+                    rv.shr(rs, bits, shift_bits)
+                } else {
+                    rv.shl(rs, full, shift_bits)
+                }
+            }
+            // `byte` extracts one byte and yields zero past the word.
+            InstKind::Byte(..) => Range::new(U256::ZERO, U256::from(255)),
+            // The count of leading zeros falls as the operand grows, and is the whole width
+            // for zero.
+            InstKind::Clz(a) if integer_bits(func, a) == bits => {
+                let ra = self.range_of(func, a, depth);
+                let zeros = |value: U256| U256::from(bits as usize - value.bit_len());
+                Range::new(zeros(ra.hi), zeros(ra.lo))
+            }
+            InstKind::Not(a) => {
+                let ra = self.range_of(func, a, depth);
+                Range::new(ra.hi ^ full.hi, ra.lo ^ full.hi)
+            }
             InstKind::Lt(..)
             | InstKind::Gt(..)
             | InstKind::SLt(..)
@@ -2542,11 +2674,7 @@ impl<'a> CheckEliminator<'a> {
             InstKind::Phi(_) => Range::FULL,
             // Pointer conversions carry no flow-sensitive facts.
             InstKind::PtrToInt(..) | InstKind::IntToPtr(_) => full,
-            // The shared transformers, applied to the flow-sensitive ranges of the operands.
-            _ => {
-                let mut operand = |value, depth: u32| self.facts_of(func, value, depth as usize);
-                derive_facts(func, kind, bits, depth as u32, &mut operand).into()
-            }
+            _ => leaf_facts(kind, bits).map_or(full, Range::from),
         };
         // Both bounds are sound, so their intersection is too. An empty
         // intersection means this point is dynamically unreachable; keep the
@@ -2554,19 +2682,7 @@ impl<'a> CheckEliminator<'a> {
         if let Some(intersection) = range.intersect(derived) {
             range = intersection;
         }
-        let mut operand = |value, depth: u32| self.facts_of(func, value, depth as usize);
-        if let Some(composite) = composite_facts(func, kind, bits, depth as u32, &mut operand)
-            && let Some(intersection) = range.intersect(composite.into())
-        {
-            range = intersection;
-        }
         range
-    }
-
-    /// The range of `value` as shared integer facts.
-    fn facts_of(&mut self, func: &Function, value: ValueId, depth: usize) -> IntFacts {
-        let range = self.range_of(func, value, depth);
-        IntFacts::range(integer_bits(func, value).min(256), range.lo, range.hi)
     }
 
     /// The flow-sensitive range recorded for `value`, for the fact profile.
@@ -3806,5 +3922,47 @@ mod tests {
             // however many paths reach that join.
             assert_eq!(obligations.len(), fan + 1);
         });
+    }
+
+    /// The direct interval cases of masks and shifts agree with the shared transformers.
+    #[test]
+    fn range_bitwise_matches_shared_facts() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..100_000 {
+            let bits = [1, 8, 64, 160, 255, 256][(next() % 6) as usize];
+            let full = Range::new(U256::ZERO, integer_mask(bits));
+            let mut word = || {
+                let word = U256::from_limbs([next(), next(), next(), next()]);
+                let word = match next() % 5 {
+                    0 => word >> (next() % 256) as usize,
+                    1 => (U256::ONE << (next() % 256) as usize) - U256::ONE,
+                    2 => U256::from(next() % 300),
+                    3 => U256::ZERO,
+                    _ => word,
+                };
+                word & full.hi
+            };
+            let mut range = || {
+                let (a, b) = (word(), word());
+                [
+                    full,
+                    Range::singleton(a),
+                    Range::new(U256::ZERO, a),
+                    Range::new(a.min(b), a.max(b)),
+                ][(b.as_limbs()[0] % 4) as usize]
+            };
+            let (x, y) = (range(), range());
+            let shift = Range::singleton(U256::from(next() % 300));
+            let shared = |facts: IntFacts| Range::from(facts);
+            assert_eq!(x.and(y, full), shared(x.facts(bits).and(y.facts(bits))), "{x:?} & {y:?}");
+            assert_eq!(x.shl(shift, full, 256), shared(x.facts(bits).shl(shift.facts(256))));
+            assert_eq!(x.shr(shift, bits, 256), shared(x.facts(bits).shr(shift.facts(256))));
+        }
     }
 }
