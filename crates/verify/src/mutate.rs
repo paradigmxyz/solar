@@ -687,7 +687,30 @@ struct ResultRow<'r> {
 /// The rows of a `--json` run's JSON line, or an error when the line is there but is not
 /// rows the verifier writes.
 fn parse_rows(json: &str) -> Result<Vec<VerifyRow>, serde_json::Error> {
-    serde_json::from_str(json)
+    let rows: Vec<MapOnly<VerifyRow>> = serde_json::from_str(json)?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// A `T` that decodes only from a JSON object. A derived `Deserialize` also takes a struct from
+/// a positional array, which no writer of these rows emits: a closed row is an object.
+pub(crate) struct MapOnly<T>(pub(crate) T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Object<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+            type Value = T;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_map(Object(std::marker::PhantomData)).map(MapOnly)
+    }
 }
 
 /// `(fn, status)` of each row of a `--json` run, none when it printed no rows; an error when it
@@ -1032,8 +1055,10 @@ mod tests {
         let ok = r#"[{"file":"a.sol","fn":"C.f","status":"verified","ms":3,"checks":2,"msgs":[]}]"#;
         let rows = parse_rows(ok).unwrap();
         assert_eq!((rows[0].func.as_str(), rows[0].status.as_str()), ("C.f", "verified"));
-        // refused: a field the verifier does not write, a missing one, a wrongly typed one
+        // refused: a field the verifier does not write, a missing one, a wrongly typed one, and
+        // the row's values as a positional array
         for bad in [
+            r#"[["a.sol","C.f","verified",3,2,[]]]"#,
             r#"[{"file":"a.sol","fn":"C.f","status":"verified","ms":3,"checks":2,"msgs":[],"x":1}]"#,
             r#"[{"file":"a.sol","fn":"C.f","ms":3,"checks":2,"msgs":[]}]"#,
             r#"[{"file":"a.sol","fn":"C.f","status":"verified","ms":"3","checks":2,"msgs":[]}]"#,
