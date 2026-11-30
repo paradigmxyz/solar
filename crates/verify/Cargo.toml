@@ -25,6 +25,7 @@ alloy-primitives.workspace = true
 evm2.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 solar-certify-schema = { path = "../certify-schema" }
@@ -36,5 +37,4 @@ solar-sema.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
-serde = { workspace = true, features = ["derive"] }
 snapbox.workspace = true

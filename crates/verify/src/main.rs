@@ -439,6 +439,25 @@ fn run_parallel(cli: &Cli) -> ! {
     std::process::exit(if err_n == 0 { 0 } else { 1 });
 }
 
+/// One function's row of the `--json` output: where it is, what became of it, how long it took, how
+/// many obligations it had and what was said about it. Serialized, so every message is valid JSON
+/// whatever characters it holds.
+#[derive(serde::Serialize)]
+struct JsonRow<'r> {
+    file: &'r str,
+    #[serde(rename = "fn")]
+    func: &'r str,
+    status: &'r str,
+    ms: u128,
+    checks: usize,
+    msgs: &'r [String],
+}
+
+/// A `--json` row as JSON text.
+fn json_row(row: &JsonRow<'_>) -> String {
+    serde_json::to_string(row).expect("a row is JSON")
+}
+
 /// Stack for the verifier's thread: lowering, inlining and term building recurse on the
 /// program's nesting, which real libraries (RLP and Merkle trie decoders) make deep.
 const STACK_SIZE: usize = 1 << 30;
@@ -521,6 +540,39 @@ fn run() {
                     report(&sess, msg, *sp, &[]);
                     total_err += 1;
                 }
+            }
+            // A spec that does not parse, or any other error of the file's specs, leaves what its
+            // functions promise unknown: nothing in the file is verified, as for a refused file,
+            // and each function's `--json` row says it is unsupported and why, never verified.
+            if !program.errors.is_empty() {
+                let why: Vec<String> = program
+                    .errors
+                    .iter()
+                    .map(|(sp, m)| format!("{}:{m}", line(&sess, *sp)).replace('\n', " "))
+                    .collect();
+                for c in program.contracts.iter().filter(|c| !c.kind.is_interface() && !c.imported) {
+                    for f in &c.funcs {
+                        if (f.item.body.is_none() && !f.synthetic) || f.trusted {
+                            continue;
+                        }
+                        let name = format!("{}.{}", c.name, f.name);
+                        if cli.only.as_ref().is_some_and(|o| o != &name && o != &c.name) {
+                            continue;
+                        }
+                        statuses.insert(name.clone(), "unsupported".into());
+                        if cli.json {
+                            json_rows.push(json_row(&JsonRow {
+                                file: &path.display().to_string(),
+                                func: &name,
+                                status: "unsupported",
+                                ms: 0,
+                                checks: 0,
+                                msgs: &why,
+                            }));
+                        }
+                    }
+                }
+                continue;
             }
             if !program.refused.is_empty() {
                 total_err += report_refused(&sess, &program);
@@ -625,7 +677,6 @@ fn run() {
                     }
                     statuses.insert(name, status.into());
                     if cli.json {
-                        let esc = |x: &str| x.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
                         let mut msgs: Vec<String> = vec![];
                         if let Some((sp, m)) = &rep.unsupported {
                             msgs.push(format!("{}:{}", line(&sess, *sp), m));
@@ -635,11 +686,15 @@ fn run() {
                             let n = fl.note.clone().map(|n| format!(" ({n})")).unwrap_or_default();
                             msgs.push(format!("{}:{}{}{}", line(&sess, sp), fl.kind, fl.spec.as_ref().map(|s| format!(": {}", s.0)).unwrap_or_default(), n));
                         }
-                        let msgs: Vec<String> = msgs.iter().map(|m| format!("\"{}\"", esc(m))).collect();
-                        json_rows.push(format!(
-                            "{{\"file\":\"{}\",\"fn\":\"{}\",\"status\":\"{status}\",\"ms\":{},\"checks\":{},\"msgs\":[{}]}}",
-                            esc(&path.display().to_string()), esc(&rep.name), t0.elapsed().as_millis(), rep.checks, msgs.join(",")
-                        ));
+                        let msgs: Vec<String> = msgs.iter().map(|m| m.replace('\n', " ")).collect();
+                        json_rows.push(json_row(&JsonRow {
+                            file: &path.display().to_string(),
+                            func: &rep.name,
+                            status,
+                            ms: t0.elapsed().as_millis(),
+                            checks: rep.checks,
+                            msgs: &msgs,
+                        }));
                     }
                     if let Some((sp, msg)) = &rep.unsupported {
                         report(&sess, &format!("unsupported: {msg}"), *sp, &[format!("in {}", rep.name)]);
