@@ -2846,3 +2846,8 @@ fn name_mode_bad(file: &str) {
 fn arraylit_name_mode() {
     name_mode_bad("tests/cases/arraylit.sol");
 }
+
+#[test]
+fn recursion() {
+    check("tests/cases/recursion.sol")
+}
