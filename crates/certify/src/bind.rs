@@ -240,7 +240,8 @@ pub fn input_kind(source: &str) -> Option<InputKind> {
     }
 }
 
-/// The closure digest a job's sources and options imply.
+/// The closure digest a job's sources and options imply, or why they have none (a path listed
+/// twice).
 pub fn job_closure(job: &Job) -> std::result::Result<Sha256, String> {
     closure_sha256(&job.sources, &remappings(&job.options))
 }
@@ -1845,7 +1846,7 @@ fn check_imports(
 }
 
 /// The digest of the checker's import closure: [`closure_sha256`] of the files its report's
-/// `package_imports` probe lists, without remappings.
+/// `package_imports` probe lists, without remappings; none when it lists a path twice.
 pub fn package_imports_sha256(files: &[ImportDigest]) -> std::result::Result<Sha256, String> {
     let files: Vec<SourceFile> =
         files.iter().map(|f| SourceFile { path: f.path.clone(), sha256: f.sha256 }).collect();

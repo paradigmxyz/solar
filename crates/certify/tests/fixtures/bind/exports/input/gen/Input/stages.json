@@ -24,7 +24,7 @@
     "namespace": "SolarTV.Export.Input",
     "optimization": "gas",
     "remappings": [],
-    "source_closure_sha256": "5340f55b1d1b3afece6854cdb8449682805845b1b2b726a167e062724aaca819",
+    "source_closure_sha256": "ff37993c30ed068e6ac6d9fcf42a5d39adfc856f8e03594836869966b11d179a",
     "sources": [
       {
         "path": "Input.mir",
