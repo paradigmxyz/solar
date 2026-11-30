@@ -1,0 +1,26 @@
+//! The certification driver.
+//!
+//! `solar-certify` compiles a contract with solar, exports its backend stages and source facts as
+//! [`solar_certify_schema`] documents, checks the provenance of every input against the pins in
+//! `tools/certify/pins.json`, asks Lean to prove the requested tier through a
+//! [`CertifyRequest`](solar_certify_schema::request::CertifyRequest), and writes the run's
+//! record, verdict and receipt manifest. Lean's answers are read only from schema documents, never
+//! from its output. See the crate's README.
+
+#![cfg_attr(not(test), warn(unused_crate_dependencies))]
+
+#[cfg(test)]
+use {snapbox as _, tempfile as _};
+
+pub mod error;
+pub mod lake;
+pub mod negatives;
+pub mod pins;
+pub mod provenance;
+pub mod resources;
+pub mod run;
+pub mod sandbox;
+pub mod util;
+pub mod verdict;
+
+pub use error::{Error, Result};
