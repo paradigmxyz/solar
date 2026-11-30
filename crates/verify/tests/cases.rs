@@ -741,9 +741,9 @@ fn emit_lean() {
     let module = std::fs::read_to_string(dir.join("Counter/increment.lean")).unwrap();
     assert_data_eq!(module, file!["snapshots/emit_lean/Counter/increment.lean"]);
     let manifest = read_manifest(&dir);
-    assert_eq!(manifest["format"], "solar-verify-lean");
-    assert_eq!(manifest["version"], 2);
-    assert_eq!(manifest["errors"], serde_json::json!([]));
+    assert_eq!(manifest.format, "solar-verify-lean");
+    assert_eq!(manifest.version, 2);
+    assert!(manifest.errors.is_empty(), "{:?}", manifest.errors);
     assert_eq!(
         specs(&manifest, "Counter.increment"),
         [
@@ -765,7 +765,7 @@ fn emit_lean_examples() {
         let out = dir.join(example);
         let run = run_verifier(&["--dry-run", "--emit-lean", out.to_str().unwrap(), &src]);
         assert!(!run.stderr.contains("--emit-lean"), "{}", run.stderr);
-        assert_eq!(read_manifest(&out)["errors"], serde_json::json!([]), "{example}");
+        assert!(read_manifest(&out).errors.is_empty(), "{example}");
     }
     let read = |m: &str| std::fs::read_to_string(dir.join(m)).unwrap();
     assert_data_eq!(
@@ -782,11 +782,8 @@ fn emit_lean_examples() {
     );
     let manifests: Vec<_> =
         ["Token", "Vault", "ArrayMax"].iter().map(|e| read_manifest(&dir.join(e))).collect();
-    let units: Vec<_> = manifests
-        .iter()
-        .flat_map(|m| m["units"].as_array().unwrap())
-        .map(|u| u["name"].as_str().unwrap())
-        .collect();
+    let units: Vec<&str> =
+        manifests.iter().flat_map(|m| &m.units).map(|u| u.name.as_str()).collect();
     for name in [
         "Token.constructor",
         "Token.mint",
@@ -813,23 +810,159 @@ fn emit_lean_examples() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn read_manifest(dir: &std::path::Path) -> serde_json::Value {
+/// The `--emit-lean` manifest (`manifest.json`), a closed schema.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // every field is parsed; tests read some of them
+struct LeanManifest {
+    compiler: String,
+    errors: Vec<String>,
+    format: String,
+    lean: LeanLibrary,
+    options: LeanOptions,
+    solvers: Option<LeanSolvers>,
+    sources: Vec<LeanSource>,
+    units: Vec<LeanUnit>,
+    version: u32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LeanLibrary {
+    library: String,
+    smt_sha256: String,
+    toolchain: String,
+    vc_sha256: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LeanOptions {
+    dry_run: bool,
+    only: Option<String>,
+    strict: bool,
+    timeout_ms: u64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LeanSolvers {
+    bitwuzla: Option<String>,
+    cvc5: Option<String>,
+    z3: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LeanSource {
+    path: String,
+    sha256: String,
+}
+
+/// A unit: exported (module, namespace, scripts, obligations) or not (error).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LeanUnit {
+    error: Option<String>,
+    module: Option<String>,
+    name: String,
+    namespace: Option<String>,
+    #[serde(default)]
+    obligations: Vec<LeanObligation>,
+    #[serde(default)]
+    scripts: Vec<LeanScript>,
+    status: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LeanScript {
+    commands: usize,
+    decls: Vec<String>,
+    lean: String,
+    smt: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LeanObligation {
+    answer: String,
+    asserts: usize,
+    commands: usize,
+    goal: String,
+    guard: String,
+    id: String,
+    kind: Option<String>,
+    lean: String,
+    parent: Option<String>,
+    reason: Option<String>,
+    required: bool,
+    role: String,
+    script: usize,
+    site: Option<LeanLocation>,
+    smt_sha256: String,
+    solver: Option<String>,
+    spec: Option<LeanSpec>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LeanLocation {
+    column: usize,
+    file: String,
+    line: usize,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LeanSpec {
+    column: usize,
+    file: String,
+    line: usize,
+    text: String,
+}
+
+/// What an export leaves out of its manifest (`run.json`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LeanRunInfo {
+    arguments: Vec<String>,
+    cwd: Option<String>,
+    output: String,
+}
+
+fn read_manifest(dir: &std::path::Path) -> LeanManifest {
     serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap()
 }
 
+impl LeanManifest {
+    /// The unit named `name`.
+    fn unit(&self, name: &str) -> &LeanUnit {
+        self.units.iter().find(|u| u.name == name).unwrap_or_else(|| panic!("no unit {name}"))
+    }
+}
+
 /// The kind and spec text of a unit's obligations, in order.
-fn specs<'a>(manifest: &'a serde_json::Value, unit: &str) -> Vec<(&'a str, &'a str)> {
-    manifest["units"]
-        .as_array()
-        .unwrap()
+fn specs<'a>(manifest: &'a LeanManifest, unit: &str) -> Vec<(&'a str, &'a str)> {
+    manifest
+        .unit(unit)
+        .obligations
         .iter()
-        .find(|u| u["name"] == unit)
-        .unwrap_or_else(|| panic!("no unit {unit}"))["obligations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|o| o["role"] == "obligation")
-        .map(|o| (o["kind"].as_str().unwrap(), o["spec"]["text"].as_str().unwrap_or("")))
+        .filter(|o| o.role == "obligation")
+        .map(|o| {
+            let kind = o.kind.as_deref().expect("an obligation has a kind");
+            (kind, o.spec.as_ref().map_or("", |s| s.text.as_str()))
+        })
         .collect()
 }
 
@@ -953,16 +1086,17 @@ fn emit_lean_library_pins() {
     let dir = scratch("emit-lean-pins");
     let out = dir.to_str().unwrap();
     run_verifier(&["--dry-run", "--emit-lean", out, "examples/Counter.sol"]);
-    let manifest: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
-    for (key, file) in [("smt_sha256", "Smt.lean"), ("vc_sha256", "Vc.lean")] {
+    let manifest = read_manifest(&dir);
+    for (key, file) in
+        [(&manifest.lean.smt_sha256, "Smt.lean"), (&manifest.lean.vc_sha256, "Vc.lean")]
+    {
         let path = root.join("Verify/Obligation").join(file);
         let sum = Command::new("sha256sum").arg(&path).output().expect("run sha256sum");
         let text = String::from_utf8_lossy(&sum.stdout);
         let got = text.split_whitespace().next().unwrap_or("");
-        assert_eq!(manifest["lean"][key], got, "{}", path.display());
+        assert_eq!(key, got, "{}", path.display());
     }
-    assert_eq!(manifest["lean"]["library"], "Verify.Obligation");
+    assert_eq!(manifest.lean.library, "Verify.Obligation");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1320,10 +1454,10 @@ fn emit_lean_manifest_checkout_independent() {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(!stderr.contains("--emit-lean"), "{stderr}");
         let manifest = std::fs::read_to_string(out.join("manifest.json")).unwrap();
-        let info: serde_json::Value =
+        let info: LeanRunInfo =
             serde_json::from_str(&std::fs::read_to_string(out.join("run.json")).unwrap()).unwrap();
-        assert!(info["arguments"].as_array().is_some_and(|a| !a.is_empty()));
-        assert!(info["cwd"].as_str().is_some_and(|c| c.ends_with(checkout)));
+        assert!(!info.arguments.is_empty());
+        assert!(info.cwd.as_deref().is_some_and(|c| c.ends_with(checkout)));
         manifests.push(manifest);
     }
     assert!(manifests[0].contains(r#""path": "examples/Counter.sol""#), "{}", manifests[0]);
@@ -1350,8 +1484,8 @@ fn emit_lean_source_outside_cwd() {
     assert!(!run.status.success());
     assert!(stderr.contains("source outside the run's directory"), "{stderr}");
     let manifest = read_manifest(&out);
-    assert_eq!(manifest["sources"], serde_json::json!([]));
-    assert!(manifest["errors"].to_string().contains("source outside the run's directory"));
+    assert!(manifest.sources.is_empty());
+    assert!(manifest.errors.iter().any(|e| e.contains("source outside the run's directory")));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1375,14 +1509,12 @@ fn emit_lean_inferred_loop() {
     ]);
     assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.stderr);
     let manifest = read_manifest(&dir);
-    let unit =
-        manifest["units"].as_array().unwrap().iter().find(|u| u["name"] == "ArrayMax.max").unwrap();
-    let kinds: Vec<&str> = unit["obligations"]
-        .as_array()
-        .unwrap()
+    let kinds: Vec<&str> = manifest
+        .unit("ArrayMax.max")
+        .obligations
         .iter()
-        .filter(|o| o["role"] == "obligation")
-        .filter_map(|o| o["kind"].as_str())
+        .filter(|o| o.role == "obligation")
+        .filter_map(|o| o.kind.as_deref())
         .collect();
     for prefix in [
         "inferred loop invariant not satisfied on entry: ",
@@ -1429,6 +1561,83 @@ fn infer_newton() {
     check("tests/cases/infer_newton.sol");
 }
 
+/// The loop-head manifest (`--emit-loop-heads`), a closed schema, read and written back by the
+/// test as the verifier writes it (fields in its sorted key order).
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct HeadsManifest {
+    compiler: String,
+    format: String,
+    functions: Vec<HeadsFn>,
+    options: HeadsOptions,
+    source: HeadsSource,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct HeadsOptions {
+    dry_run: bool,
+    infer: bool,
+    infer_absint: bool,
+    infer_bound_measures: bool,
+    only: Option<String>,
+    strict: bool,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct HeadsSource {
+    path: String,
+    sha256: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct HeadsFn {
+    function: String,
+    loops: Vec<HeadsLoop>,
+    status: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct HeadsLoop {
+    column: usize,
+    line: usize,
+    occurrence: usize,
+    vars: Vec<HeadsVar>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct HeadsVar {
+    entry: HeadsTerm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entry_length: Option<HeadsTerm>,
+    havocked: bool,
+    head: HeadsTerm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    head_length: Option<HeadsTerm>,
+    kind: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slot: Option<String>,
+    sort: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    ty: Option<String>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+enum HeadsTerm {
+    #[serde(rename = "ssa")]
+    Ssa(String),
+    #[serde(rename = "term")]
+    Term(String),
+}
+
 /// The loop-head manifest of Counter (`--emit-loop-heads`), exact, and its check: the manifest
 /// itself matches, and one of another source (its sha256) or with another slot is rejected.
 #[test]
@@ -1459,33 +1668,32 @@ fn loop_heads() {
     let text = std::fs::read_to_string(&emitted).unwrap();
     assert_data_eq!(text.clone(), file!["cases/loop_heads/Counter.loop-heads.json"]);
 
-    let check = |m: &serde_json::Value| {
+    let check_json = |json: String| {
         let p = out.join("given.json");
-        std::fs::write(&p, serde_json::to_string_pretty(m).unwrap()).unwrap();
+        std::fs::write(&p, json).unwrap();
         run(&["--check-loop-heads", p.to_str().unwrap()])
     };
-    let good: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let check = |m: &HeadsManifest| check_json(serde_json::to_string_pretty(m).unwrap());
+    let good: HeadsManifest = serde_json::from_str(&text).unwrap();
+    // The typed manifest writes back the very bytes it was read from.
+    assert_eq!(serde_json::to_string_pretty(&good).unwrap() + "\n", text);
     let (code, stdout, err) = check(&good);
     assert_eq!(code, Some(0), "{err}");
     assert!(stdout.contains("loop-head manifest matches"), "{stdout}");
 
     let mut stale = good.clone();
-    stale["source"]["sha256"] = serde_json::json!("0".repeat(64));
+    stale.source.sha256 = "0".repeat(64);
     let (code, _, err) = check(&stale);
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("error: stale loop-head manifest: source.sha256 is"), "{err}");
 
-    let mut wrong = good;
-    let vars = wrong["functions"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .flat_map(|f| f["loops"].as_array_mut().unwrap().iter_mut())
-        .flat_map(|l| l["vars"].as_array_mut().unwrap().iter_mut());
+    let mut wrong = good.clone();
+    let vars =
+        wrong.functions.iter_mut().flat_map(|f| f.loops.iter_mut()).flat_map(|l| l.vars.iter_mut());
     let mut moved = false;
     for v in vars {
-        if v["name"] == "count" {
-            v["slot"] = serde_json::json!("1");
+        if v.name == "count" {
+            v.slot = Some("1".into());
             moved = true;
         }
     }
@@ -1494,8 +1702,17 @@ fn loop_heads() {
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("].slot is \"1\" in the manifest, \"0\""), "{err}");
 
-    // The manifest's own JSON form only: a struct written as the array of its fields' values, at
-    // the top or nested, is no manifest, though it would deserialize to the same values.
+    // The manifest's own JSON form only: a struct written as the array of its fields' values (the
+    // source, the whole manifest, or every struct in it) is no manifest, though it would
+    // deserialize to the same values.
+    #[derive(serde::Serialize)]
+    struct PositionalSource<'m> {
+        compiler: &'m str,
+        format: &'m str,
+        functions: &'m [HeadsFn],
+        options: &'m HeadsOptions,
+        source: (&'m str, &'m str),
+    }
     fn positional(v: serde_json::Value, depth: usize) -> serde_json::Value {
         match v {
             serde_json::Value::Object(m) if depth > 0 => serde_json::Value::Array(
@@ -1507,12 +1724,21 @@ fn loop_heads() {
             v => v,
         }
     }
-    let read: serde_json::Value = serde_json::from_str(&text).unwrap();
-    for (depth, why) in [
-        (1, "not a loop-head manifest in its schema's form"),
-        (usize::MAX, "invalid type: sequence"),
+    let source_array = serde_json::to_string(&PositionalSource {
+        compiler: &good.compiler,
+        format: &good.format,
+        functions: &good.functions,
+        options: &good.options,
+        source: (&good.source.path, &good.source.sha256),
+    })
+    .unwrap();
+    let typed = serde_json::to_value(&good).unwrap();
+    for (json, why) in [
+        (source_array, "not a loop-head manifest in its schema's form: source is"),
+        (positional(typed.clone(), 1).to_string(), "not a loop-head manifest in its schema's form"),
+        (positional(typed, usize::MAX).to_string(), "invalid type: sequence"),
     ] {
-        let (code, _, err) = check(&positional(read.clone(), depth));
+        let (code, _, err) = check_json(json);
         assert_eq!(code, Some(2), "{err}");
         assert!(err.contains("error: --check-loop-heads") && err.contains(why), "{err}");
     }
@@ -2515,23 +2741,24 @@ fn spec_json_bundle_refuses_side_constants_inside() {
         let module = format!("SolidCore.Spec.Export.{case}");
         let (lean, json) = emit_both(&f, &module, true);
         bundles_agree(case, &module, &json, &lean).unwrap();
-        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let c = &mut v["body"]["contracts"][0];
+        use solar_certify_schema::{
+            Body,
+            spec::{CtorSpec, SpecExport},
+        };
+        let mut doc = SpecExport::read(&json).unwrap();
+        let c = &mut doc.contracts[0];
         if edit == "ghost sets" {
             // The first function's ghost transition, inside its `FnSpec` as well.
-            let (name, sets) = (c["ghost_sets"][0][0].clone(), c["ghost_sets"][0][1][1].clone());
-            assert!(!sets.as_array().unwrap().is_empty(), "{case}: no ghost sets");
-            let specs = c["bundle"]["spec"]["specs"].as_array_mut().unwrap();
-            let spec = specs.iter_mut().find(|s| s["name"] == name).unwrap();
-            spec["ghostSets"] = sets;
+            let (name, (_, sets)) = c.ghost_sets[0].clone();
+            assert!(!sets.is_empty(), "{case}: no ghost sets");
+            let spec = c.bundle.spec.specs.iter_mut().find(|s| s.name == name).unwrap();
+            spec.ghost_sets = sets;
         } else {
-            let e = c["ctor_export"].clone();
-            assert!(e.is_object(), "{case}: no constructor spec");
-            c["bundle"]["spec"]["ctor"] = serde_json::json!({
-                "params": e["params"], "requires": e["requires"], "ensures": e["ensures"],
-            });
+            let e = c.ctor_export.clone().unwrap_or_else(|| panic!("{case}: no constructor spec"));
+            c.bundle.spec.ctor =
+                Some(CtorSpec { params: e.params, requires: e.requires, ensures: e.ensures });
         }
-        let edited = serde_json::to_string(&v).unwrap();
+        let edited = doc.write();
         let e = bundles_agree(case, &module, &edited, &lean).unwrap_err();
         assert!(e.contains("is not the module's"), "{case}: {e}");
     }
