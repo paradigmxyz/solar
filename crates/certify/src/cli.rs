@@ -353,8 +353,9 @@ pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<Stri
 
 /// Whether `path` (relative to the solidity-lean checkout) is a file this driver writes in a
 /// run's `Certified/NAME/` besides those `scripts/certify` wrote there
-/// ([`provenance::is_generated_output`]): the facts, the request and its mutants, the pins, Lean's
-/// documents, the verdict, the receipt manifest and the admissions.
+/// ([`provenance::is_generated_output`]): the run's copy of its source `NAME.sol`, the bytecode
+/// pin `bytecode.hex`, the facts, the request and its mutants, the pins, Lean's documents, the
+/// verdict, the receipt manifest and the admissions.
 pub fn is_run_output(path: &str) -> bool {
     let Some((name, file)) = path.strip_prefix("Certified/").and_then(|r| r.split_once('/')) else {
         return false;
@@ -371,6 +372,8 @@ pub fn is_run_output(path: &str) -> bool {
         .and_then(|r| r.strip_suffix(".json"))
         .is_some_and(|id| !id.is_empty() && !id.contains('/'));
     mutant
+        || file.strip_suffix(".sol") == Some(name)
+        || file == "bytecode.hex"
         || [
             &layout.request,
             &layout.report,
@@ -387,9 +390,16 @@ pub fn is_run_output(path: &str) -> bool {
             .any(|d| file.strip_prefix(*d).is_some_and(|r| r.starts_with('/') && r.len() > 1))
 }
 
+/// Whether `path` (relative to the solidity-lean checkout) is an output either driver writes
+/// under `Certified/NAME/` ([`provenance::is_generated_output`], [`is_run_output`]), which the
+/// checkout's provenance does not count.
+pub fn is_driver_output(path: &str) -> bool {
+    provenance::is_generated_output(path) || is_run_output(path)
+}
+
 /// Step 2's provenance, `scripts/certify`'s: a caveat that starts with `provenance:` for a
 /// solidity-lean checkout `lean_dir` that is not its commit outside the outputs the drivers
-/// write ([`provenance::is_generated_output`], [`is_run_output`]), for driver or compiler
+/// write ([`is_driver_output`]), for driver or compiler
 /// sources of the solar checkout `root` that are not its commit, and for the solar binary's
 /// digest `solar_sha`: one this run did not build (`SOLAR` or `CERTIFY_SKIP_BUILD`) whatever it
 /// is, one it built when `CERTIFY_SOLAR_SHA256` records another. Each keeps the run below
@@ -401,7 +411,7 @@ pub fn provenance_caveats(
     solar_sha: &str,
 ) -> Result<Vec<String>> {
     let tree = |what: &str, e: Error| Error::refused(format!("clean_tree on {what} fails: {e}"));
-    let allow: &dyn Fn(&str) -> bool = &|p| provenance::is_generated_output(p) || is_run_output(p);
+    let allow: &dyn Fn(&str) -> bool = &is_driver_output;
     let opts = provenance::CleanTree { allow: Some(allow), ..Default::default() };
     let dirty = provenance::clean_tree(lean_dir, &opts)
         .map_err(|e| tree("the solidity-lean checkout", e))?;
@@ -1106,12 +1116,17 @@ lake env /frozen/certify modules <tmp>/run/certify_request.json
             "Certified/foo/receipts.sha256",
             "Certified/foo/facts/C/interface.json",
             "Certified/foo/admission/certify-1-build-x.json",
+            "Certified/foo/foo.sol",
+            "Certified/foo/bytecode.hex",
         ] {
             assert!(is_run_output(p), "{p}");
         }
         for p in [
-            "Certified/foo/foo.sol",
-            "Certified/foo/bytecode.hex",
+            "Certified/foo/bar.sol",
+            "Certified/foo/.sol",
+            "Certified/foo/foo.sol.orig",
+            "Certified/foo/sub/foo.sol",
+            "Certified/foo/sub/bytecode.hex",
             "Certified/foo/certify_request..json",
             "Certified/foo/facts",
             "Certified/Foo/pins.json",
@@ -1206,6 +1221,64 @@ a changed compiler source: Checked ["provenance: the solar checkout (driver or c
 SOLIDITY_LEAN_DIR is not UTF-8
 LEAN_MEMORY is not UTF-8
 CERTIFY_EXAMPLES is not UTF-8
+"#]]
+        );
+    }
+
+    /// The files a run writes under `Certified/NAME/`, its copy of the source and the bytecode pin
+    /// among them, leave the solidity-lean checkout its commit; any other file there does not.
+    #[test]
+    fn a_run_s_own_outputs_keep_the_checkout_clean() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_path = tmp.path().canonicalize().unwrap();
+        let (root, lean) = (tmp_path.join("solar"), tmp_path.join("lean"));
+        for (dir, files) in
+            [(&root, &["tools/certify/pins.json", "crates/a.rs"][..]), (&lean, &["lakefile.lean"])]
+        {
+            std::fs::create_dir_all(dir).unwrap();
+            g(dir, &["init", "-q"]);
+            for f in files {
+                util::write(&dir.join(f), format!("{f}\n")).unwrap();
+            }
+            g(dir, &["add", "-A"]);
+            g(dir, &["commit", "-q", "-m", "c"]);
+        }
+        for f in [
+            "foo.sol",
+            "bytecode.hex",
+            "options",
+            "loops",
+            "pins.json",
+            "certify_request.json",
+            "certify_request.evm-add-sub.json",
+            "lean_report.json",
+            "replay_receipt.json",
+            "check_final.json",
+            "record.json",
+            "verdict.json",
+            "MANIFEST.json",
+            "receipts.sha256",
+            ".compile.log",
+            "gen/C/stages.json",
+            "facts/C/interface.json",
+            "admission/certify-1-build-x.json",
+        ] {
+            util::write(&lean.join("Certified/foo").join(f), "out\n").unwrap();
+        }
+        let sha = util::sha256_hex(b"solar");
+        let caveats = || provenance_caveats(&root, &lean, &env(&[]), &sha).unwrap();
+        let mut lines = vec![format!("the run's outputs: {:?}", caveats())];
+        for extra in ["Certified/foo/bar.sol", "Certified/foo/sub/bytecode.hex"] {
+            util::write(&lean.join(extra), "x\n").unwrap();
+            lines.push(format!("{extra}: {:?}", caveats()));
+            std::fs::remove_file(lean.join(extra)).unwrap();
+        }
+        snapbox::assert_data_eq!(
+            lines.join("\n"),
+            snapbox::str![[r#"
+the run's outputs: []
+Certified/foo/bar.sol: ["provenance: the solidity-lean checkout is not its commit: untracked or ignored: Certified/foo/bar.sol;"]
+Certified/foo/sub/bytecode.hex: ["provenance: the solidity-lean checkout is not its commit: untracked or ignored: Certified/foo/sub/bytecode.hex;"]
 "#]]
         );
     }
