@@ -2400,6 +2400,20 @@ pub fn bind(
     report.why = outside;
     report.ok = why.is_empty();
     report.exit = i32::from(!report.ok);
+    // A report about to claim success must agree with the inventory it checked.
+    if report.ok
+        && let Ok(inventory) = &loaded.inventory
+        && let Err(inconsistent) = report.check_against(inventory)
+    {
+        let reasons: Vec<String> = inconsistent
+            .into_iter()
+            .map(|w| format!("the report disagrees with the inventory: {w}"))
+            .collect();
+        report.why.extend(reasons.iter().cloned());
+        why.extend(reasons);
+        report.ok = false;
+        report.exit = 1;
+    }
     util::write(&opts.report, report.clone().write())?;
     Ok(Bound { report, why })
 }
