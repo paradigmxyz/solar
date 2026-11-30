@@ -411,6 +411,9 @@ pub fn lean_tys(ty: &[Ty]) -> String {
 pub enum InferError {
     /// The stack heights have no bound the checker accepts (a cycle that gains words).
     Unbounded(String),
+    /// A block's lowest entry height is negative: an edge into it leaves fewer words than the
+    /// stack holds, which the checker's heights (natural numbers) cannot state.
+    Underflow(String),
     /// Anything else: the bytecode does not match the program, or a jump into a recursive head
     /// does not meet its entry.
     Other(String),
@@ -419,7 +422,7 @@ pub enum InferError {
 impl std::fmt::Display for InferError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unbounded(s) | Self::Other(s) => write!(f, "error: {s}"),
+            Self::Unbounded(s) | Self::Underflow(s) | Self::Other(s) => write!(f, "error: {s}"),
         }
     }
 }
@@ -527,7 +530,8 @@ impl Common {
         Ctx { blocks: &self.blocks, turned: &self.layout.turned, rets: &self.rets }
     }
 
-    /// Each block's budget and the memory bound, from the settled entries.
+    /// Each block's budget and the memory bound, from the settled entries; refused when a
+    /// block's lowest entry height is negative ([`Self::underflow`]).
     pub(crate) fn finish(
         &self,
         needs: Vec<i64>,
@@ -536,18 +540,23 @@ impl Common {
         knowns: Option<Vec<Known>>,
         dyn_: bool,
         mut bail: Option<&mut Vec<usize>>,
-    ) -> Inferred {
+    ) -> Result<Inferred, InferError> {
         let cx = self.ctx();
+        let mode = |b: usize| Mode { dyn_, kn: knowns.as_ref().map(|k| &k[b]) };
+        if let Some(e) = self.underflow(&needs, &types, &mode) {
+            return Err(e);
+        }
         let (mut costs, mut top) = (Vec::new(), U512::ZERO);
         for b in 0..self.blocks.len() {
-            let mode = Mode { dyn_, kn: knowns.as_ref().map(|k| &k[b]) };
-            let (_, items, t) = run_block(&cx, b, needs[b], &types[b], mode, bail.as_deref_mut());
+            let (_, items, t) =
+                run_block(&cx, b, needs[b], &types[b], mode(b), bail.as_deref_mut());
             costs.push(i64::from(self.layout.labelled.contains(&b)) + items);
             top = top.max(t);
         }
         if top != dyn_top() {
             top = top.div_ceil(U512::from(32u8)) * U512::from(32u8);
         }
+        // The heights are natural numbers: `underflow` refused a negative one above.
         let nat = |v: i64| u32::try_from(v).expect("a height is a natural number");
         let cert = Cert {
             offsets: self.layout.offsets.clone(),
@@ -563,7 +572,64 @@ impl Common {
             calls: false,
             creates: false,
         };
-        Inferred { cert, top, maxs, heads: Vec::new(), knowns }
+        Ok(Inferred { cert, top, maxs, heads: Vec::new(), knowns })
+    }
+
+    /// The error for a negative lowest entry height, or none. A block's run clamps its height
+    /// at zero after each instruction (`AssembleInfer.go`, as `asm_cert.py` does), but not the
+    /// word a jump takes, so a block run from fewer words than it takes (such as a LOG of more
+    /// words than are left) gives its jump's target a negative height, which `asm_cert.py`
+    /// writes into a certificate Lean cannot state. Names the first such block, the block whose
+    /// edge gives it that height, and where that block's own lowest height comes from.
+    fn underflow<'a>(
+        &self,
+        needs: &[i64],
+        types: &[Vec<Ty>],
+        mode: &dyn Fn(usize) -> Mode<'a>,
+    ) -> Option<InferError> {
+        let t = needs.iter().position(|&h| h < 0)?;
+        let cx = self.ctx();
+        // The block whose edge into `t` has `t`'s lowest height, from the settled entries.
+        let from = |t: usize| {
+            (0..self.blocks.len()).find(|&b| {
+                let (edges, _, _) = run_block(&cx, b, needs[b], &types[b], mode(b), None);
+                edges.iter().any(|e| e.target == t && e.height == needs[t])
+            })
+        };
+        let bb = |b: usize| format!("bb{b}");
+        let Some(s) = from(t) else {
+            return Some(InferError::Underflow(format!(
+                "the stack heights of the final EVM IR have no entry height the assembly checker \
+                 accepts: {} is entered with {} words",
+                bb(t),
+                needs[t]
+            )));
+        };
+        let below = match from(s) {
+            Some(r) if r != s => format!(" (from {})", bb(r)),
+            _ => String::new(),
+        };
+        let returns = self.blocks[s].iter().any(|i| matches!(i, I::JumpDyn | I::JumpiDyn));
+        let why = if returns {
+            let rets = self.rets.iter().map(|&r| bb(r)).collect::<Vec<_>>().join(", ");
+            format!(
+                "; {} returns by a dynamic jump, which the checker sends to every return label \
+                 ({rets}), so a return from one call site reaches the others, whose frames \
+                 hold more words",
+                bb(s)
+            )
+        } else {
+            String::new()
+        };
+        Some(InferError::Underflow(format!(
+            "the stack heights of the final EVM IR have no entry height the assembly checker \
+             accepts: {} is entered with {} words from {}, whose run from its lowest entry \
+             height, {} words{below}, takes more words than that{why}",
+            bb(t),
+            needs[t],
+            bb(s),
+            needs[s]
+        )))
     }
 }
 
@@ -660,7 +726,7 @@ pub fn infer(
     let needs: Vec<i64> = entry.iter().map(|e| e.0).collect();
     let types = entry.iter().map(|e| pad(&e.2, e.0)).collect();
     let maxs = entry.iter().map(|e| e.1).collect();
-    let mut out = c.finish(needs, types, maxs, None, dyn_, bail);
+    let mut out = c.finish(needs, types, maxs, None, dyn_, bail)?;
     out.heads = heads.keys().copied().collect();
     Ok(out)
 }
@@ -732,7 +798,7 @@ pub fn infer_known(
     let types = entry.iter().map(|e| pad(&e.2, e.0)).collect();
     let maxs = entry.iter().map(|e| e.1).collect();
     let knowns = entry.iter().map(|e| e.3.clone()).collect();
-    Ok(c.finish(needs, types, maxs, Some(knowns), false, bail))
+    c.finish(needs, types, maxs, Some(knowns), false, bail)
 }
 
 /// Which loop checker certifies the final EVM IR, and its certificate: `checkL` when it bounds
