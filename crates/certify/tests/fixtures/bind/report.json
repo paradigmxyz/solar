@@ -98,8 +98,11 @@
           "compiler_sha256": "c0d964b4ff8084e04e31351dedf7d6bad5a6c73e612d9cd1f1799e33286371de",
           "compiler_tree_clean": true,
           "options_sha256": "e8dcb59d1d2c9325d924f23afb16523ebcef2750f7fa447cf67b494f81a9038c",
+          "remappings": [],
           "runtime_sha256": "e0f13940d26306a6b010bc18d3f1f1d88fb710a6a50026af4039a7839b058651",
+          "source_closure_sha256": null,
           "source_sha256": "e4a12f356ef0cc654e8f573c6697b872b84e592d8e66453e40f2bdfd8f54224d",
+          "sources": [],
           "stage_manifest_sha256": "79b1a37f07e5fcff5b85b7424d522205b37cf385909ca697d978e82271da0df1",
           "stages": [
             {
@@ -133,8 +136,11 @@
           "compiler_sha256": "c0d964b4ff8084e04e31351dedf7d6bad5a6c73e612d9cd1f1799e33286371de",
           "compiler_tree_clean": true,
           "options_sha256": "2e1767f2d1d348ea60031e7730eb4822db47dcbc91177fa605a501e0f5cb8bc1",
+          "remappings": [],
           "runtime_sha256": "1b4375345a13d65db47dfb1ac116193cd347ec70dc97b315dbece5cb52782e8a",
+          "source_closure_sha256": null,
           "source_sha256": "4f6391cbe4546248a6bd1ffb871b31821e9920ba7cfdba3e956809d14153e768",
+          "sources": [],
           "stage_manifest_sha256": "2929089166b3653c1e21d73f2a08816f4c610d8f3baef80249df4dd8e74f3da6",
           "stages": [
             {
@@ -235,9 +241,10 @@
         "previous_sha256": "1d3af3994d4a7273aac3bc0fecd632a2cf5aedc2a8db29bf25f0847fdc4c2276",
         "why": []
       }
-    ]
+    ],
+    "why": []
   },
   "kind": "binding_report",
   "schema": "solar-certify",
-  "version": "1.6"
+  "version": "1.9"
 }

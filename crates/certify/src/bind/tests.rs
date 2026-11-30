@@ -701,7 +701,7 @@ fn refuses_each_inventory_edit() {
         let mut inventory = s.inventory();
         edit(&mut inventory);
         let bound = s.run_plain(inventory);
-        assert_refused(&bound, &bound.why, marker);
+        assert_refused(&bound, &bound.report.why, marker);
         assert!(bound.report.jobs.is_empty() && bound.report.controls.is_empty(), "{what}");
     }
     let s = Scratch::new();
@@ -711,7 +711,12 @@ fn refuses_each_inventory_edit() {
     let opts = Options { inventory: path, ..s.options(s.inventory()) };
     util::write(&opts.inventory, "not json").unwrap();
     let bound = bind(&opts, &mut compile, None, &|| Ok(Vec::new())).unwrap();
-    assert!(!bound.report.ok && bound.why[0].starts_with("the inventory:"), "{:?}", bound.why);
+    assert!(
+        !bound.report.ok && bound.report.why[0].starts_with("the inventory:"),
+        "{:?}",
+        bound.why
+    );
+    assert_eq!(bound.report.why, bound.why);
     assert_eq!(bound.report.inventory_sha256, util::sha256(b"not json"));
 }
 
@@ -724,7 +729,7 @@ fn checks_the_bases() {
     let why = check_bases(&s.checkout(), &s.inventory());
     assert!(why[0].contains("is not a base plus exactly the allowed patches"), "{why:?}");
     let bound = s.run_plain(s.inventory());
-    assert_refused(&bound, &bound.why, "is not a base plus exactly");
+    assert_refused(&bound, &bound.report.why, "is not a base plus exactly");
     // A patch missing, and patches out of order.
     let s = Scratch::new();
     let mut inventory = s.inventory();
@@ -756,7 +761,22 @@ fn refuses_a_reused_run_directory() {
     let s = Scratch::new();
     util::create_dir(&s.root().join("work")).unwrap();
     let bound = s.run_plain(s.inventory());
-    assert_refused(&bound, &bound.why, "already exists");
+    assert_refused(&bound, &bound.report.why, "already exists");
+}
+
+#[test]
+fn reports_admission_failures() {
+    let s = Scratch::new();
+    let opts = s.options(s.inventory());
+    let mut compile = compiler(|_, _| {});
+    let bound = bind(&opts, &mut compile, None, &|| Err(Error::refused("no cgroup"))).unwrap();
+    assert!(!bound.report.ok, "{:?}", bound.why);
+    assert!(
+        bound.report.why.iter().any(|w| w.starts_with("admission: ")),
+        "{:?}",
+        bound.report.why
+    );
+    assert!(bound.why.starts_with(&bound.report.why), "{:?}", bound.why);
 }
 
 #[test]
