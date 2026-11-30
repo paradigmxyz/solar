@@ -13,16 +13,20 @@
 
 use solar_parse::{
     Parser,
-    ast::{self, ImportItems, ItemKind, SourceUnit},
+    ast::{self, ImportItems, ItemKind, SourceUnit, visit::Visit},
     interface::{
         Session, Span,
         config::ImportRemapping,
-        data_structures::map::{FxHashMap, FxHashSet},
+        data_structures::{
+            Never,
+            map::{FxHashMap, FxHashSet},
+        },
         source_map::{FileName, FileResolver, SourceFile},
     },
     unescape::{self, StrKind},
 };
 use std::{
+    ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -137,11 +141,18 @@ impl<'s, 'a> Loader<'s, 'a> {
             .filter_map(|(from, import, to)| Some((*index.get(&from)?, import, *index.get(&to)?)))
             .collect();
         let (files, units): (Vec<_>, Vec<_>) = units.into_iter().unzip();
+        // A root that did not parse loads no unit: nothing to check, and no root to name.
+        if units.is_empty() {
+            return Err(());
+        }
         let unique = self.check_unique_names(&files, &units, &imports);
+        let root_at = units.len() - 1;
+        let code = self.check_spec_only(&units, &imports, root_at);
         if !ok {
             return Err(());
         }
         unique?;
+        code?;
         Ok(Loaded { file: root, files, units })
     }
 
@@ -244,6 +255,138 @@ impl<'s, 'a> Loader<'s, 'a> {
         if ok { Ok(()) } else { Err(()) }
     }
 
+    /// Reports code that names a declaration only a `@custom:spec-import` brings in. A file
+    /// that no import directive reaches from the file to verify is for specs only: solc would
+    /// not compile code that names what it declares, so such code is an error, whatever else
+    /// resolves the name. `root` is the index of the file to verify in `units`.
+    fn check_spec_only(
+        &self,
+        units: &[&'a SourceUnit<'a>],
+        imports: &[(usize, &'a ast::ImportDirective<'a>, usize)],
+        root: usize,
+    ) -> Result<(), ()> {
+        let mut real = vec![false; units.len()];
+        real[root] = true;
+        let mut stack = vec![root];
+        while let Some(at) = stack.pop() {
+            for &(from, _, to) in imports {
+                if from == at && !real[to] {
+                    real[to] = true;
+                    stack.push(to);
+                }
+            }
+        }
+        // A file-level `using` directive of a spec-only file would reach code too (a `global`
+        // one binds functions to a type wherever it is used, and the verifier resolves member
+        // calls through every file's directives), so it is refused rather than left to change
+        // what code's calls run.
+        let mut usings = vec![];
+        for (unit, _) in units.iter().zip(&real).filter(|(_, real)| !**real) {
+            for item in unit.items.iter() {
+                if matches!(item.kind, ItemKind::Using(_)) {
+                    usings.push(item.span);
+                }
+            }
+        }
+        for span in &usings {
+            self.sess
+                .dcx
+                .err("a file `@custom:spec-import` loads, which is for specs, may not have a `using` directive: it would change what code's calls run")
+                .span(*span)
+                .emit();
+        }
+        if !usings.is_empty() {
+            return Err(());
+        }
+        // The names the spec-only files declare: file-level ones, the names their imports bind
+        // (an alias, such as `{L as abi}`, enters the program's names too), and the structs,
+        // enums, user-defined value types, events and errors of their contracts, any of which the
+        // verifier may look up by bare name.
+        let mut names: FxHashSet<String> = FxHashSet::default();
+        for (unit, _) in units.iter().zip(&real).filter(|(_, real)| !**real) {
+            for item in unit.items.iter() {
+                if let Some(n) = item.name() {
+                    names.insert(n.as_str().to_string());
+                }
+                if let ItemKind::Import(import) = &item.kind {
+                    match &import.items {
+                        ast::ImportItems::Plain(alias) => {
+                            names.extend(alias.iter().map(|a| a.as_str().to_string()))
+                        }
+                        ast::ImportItems::Glob(alias) => {
+                            names.insert(alias.as_str().to_string());
+                        }
+                        ast::ImportItems::Aliases(paths) => {
+                            for (name, alias) in paths.iter() {
+                                names.insert(alias.as_ref().unwrap_or(name).as_str().to_string());
+                            }
+                        }
+                    }
+                }
+                if let ItemKind::Contract(c) = &item.kind {
+                    for sub in c.body.iter() {
+                        if matches!(
+                            sub.kind,
+                            ItemKind::Struct(_)
+                                | ItemKind::Enum(_)
+                                | ItemKind::Udvt(_)
+                                | ItemKind::Event(_)
+                                | ItemKind::Error(_)
+                        ) && let Some(n) = sub.name()
+                        {
+                            names.insert(n.as_str().to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if names.is_empty() {
+            return Ok(());
+        }
+        // Every expression and path of the other files: bodies, initializers, types,
+        // inheritance, modifiers and using directives (specs are doc comments, not visited).
+        struct Refs<'n> {
+            names: &'n FxHashSet<String>,
+            hits: Vec<(Span, String)>,
+        }
+        impl<'ast> Visit<'ast> for Refs<'_> {
+            type BreakValue = Never;
+            fn visit_expr(&mut self, e: &'ast ast::Expr<'ast>) -> ControlFlow<Never> {
+                if let ast::ExprKind::Ident(i) = &e.kind
+                    && self.names.contains(i.as_str())
+                {
+                    self.hits.push((i.span, i.as_str().to_string()));
+                }
+                self.walk_expr(e)
+            }
+            fn visit_path(&mut self, p: &'ast ast::PathSlice) -> ControlFlow<Never> {
+                if let Some(first) = p.segments().first()
+                    && self.names.contains(first.as_str())
+                {
+                    self.hits.push((first.span, first.as_str().to_string()));
+                }
+                self.walk_path(p)
+            }
+        }
+        let mut refs = Refs { names: &names, hits: vec![] };
+        for (unit, _) in units.iter().zip(&real).filter(|(_, real)| **real) {
+            let _ = refs.visit_source_unit(unit);
+        }
+        if refs.hits.is_empty() {
+            return Ok(());
+        }
+        for (span, name) in refs.hits {
+            self.sess
+                .dcx
+                .err(format!(
+                    "`{name}` is declared only in a file `@custom:spec-import` loads, which is for specs: code may not name it (import its file)"
+                ))
+                .span(span)
+                .emit();
+        }
+        Err(())
+    }
+
     /// A file-level constant's type and initializer, as written without whitespace: two
     /// constants with the same text, whose other names resolve uniquely, have the same value.
     fn constant_text(&self, item: &ast::Item<'_>) -> Option<String> {
@@ -293,9 +436,41 @@ impl<'s, 'a> Load<'_, 's, 'a> {
             if !self.check_flattenable(import, item.span) {
                 continue;
             }
-            if let Some(imported) = self.resolve(import, parent) {
+            let span = import.path.span;
+            let (bytes, any_error) = unescape::parse_string_literal(
+                import.path.value.as_str(),
+                StrKind::Str,
+                span,
+                sess,
+            );
+            let path = (!any_error).then(|| std::str::from_utf8(&bytes).ok()).flatten();
+            let Some(path) = path else {
+                sess.dcx.err("import path is not a valid UTF-8 string").span(span).emit();
+                self.ok = false;
+                continue;
+            };
+            if let Some(imported) = self.resolve(path, span, parent) {
                 self.imports.push((file.clone(), import, imported.clone()));
                 self.visit(imported);
+            }
+        }
+        // `@custom:spec-import PATH` on a contract: the file, and what it imports, join the
+        // program for specs only (the spec functions, lemmas and broadcast lemmas specs name), as
+        // if imported. Its contracts are not verified here, as an imported file's are not.
+        for item in unit.items.iter() {
+            for (tag, content, span) in crate::prog::custom_tags(&item.docs) {
+                if tag != "spec-import" {
+                    continue;
+                }
+                let path = content.trim().trim_matches('"');
+                if path.is_empty() {
+                    sess.dcx.err("@custom:spec-import needs a path").span(span).emit();
+                    self.ok = false;
+                    continue;
+                }
+                if let Some(imported) = self.resolve(path, span, parent) {
+                    self.visit(imported);
+                }
             }
         }
         self.units.push((file, unit));
@@ -322,21 +497,8 @@ impl<'s, 'a> Load<'_, 's, 'a> {
         !namespaced
     }
 
-    fn resolve(
-        &mut self,
-        import: &ast::ImportDirective<'_>,
-        parent: &Path,
-    ) -> Option<Arc<SourceFile>> {
+    fn resolve(&mut self, path: &str, span: Span, parent: &Path) -> Option<Arc<SourceFile>> {
         let sess = self.loader.sess;
-        let span = import.path.span;
-        let (bytes, any_error) =
-            unescape::parse_string_literal(import.path.value.as_str(), StrKind::Str, span, sess);
-        let path = (!any_error).then(|| std::str::from_utf8(&bytes).ok()).flatten();
-        let Some(path) = path else {
-            sess.dcx.err("import path is not a valid UTF-8 string").span(span).emit();
-            self.ok = false;
-            return None;
-        };
         match self.loader.resolver.resolve_file(Path::new(path), Some(parent)) {
             Ok(file) => Some(file),
             Err(error) => {

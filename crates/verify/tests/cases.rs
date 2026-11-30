@@ -3053,3 +3053,93 @@ fn measure_overload_mutual() {
 {stderr}"
     );
 }
+
+#[test]
+fn spec_import() {
+    check("tests/cases/spec_import.sol")
+}
+
+/// Code may not name what only a `@custom:spec-import` loads: nothing in the file is verified,
+/// in either name-resolution mode.
+#[test]
+fn spec_import_code() {
+    for no_hir in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args(["--dry-run", "tests/cases/spec_import_code.sol"]).env("NO_COLOR", "1");
+        if no_hir {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let out = cmd.output().expect("run solar-verify");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_ne!(out.status.code(), Some(0), "{stderr}");
+        assert!(stderr.contains("declared only in a file `@custom:spec-import` loads"), "{stderr}");
+        assert!(!stdout.contains("bad_code_call"), "{stdout}");
+    }
+}
+
+/// Code may not name a struct nested in a library of a spec-only file either: nothing in the file
+/// is verified, in either name-resolution mode.
+#[test]
+fn spec_import_nested() {
+    for no_hir in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args(["--dry-run", "tests/cases/spec_import_nested.sol"]).env("NO_COLOR", "1");
+        if no_hir {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let out = cmd.output().expect("run solar-verify");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_ne!(out.status.code(), Some(0), "{stderr}");
+        assert!(stderr.contains("declared only in a file `@custom:spec-import` loads"), "{stderr}");
+        assert!(!stdout.contains("bad_nested_struct"), "{stdout}");
+    }
+}
+
+/// A name a spec-only file's import binds is spec-only too, and a root that does not parse is a
+/// load error, not a panic, in either name-resolution mode.
+#[test]
+fn spec_import_alias_and_malformed() {
+    for no_hir in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args(["--dry-run", "tests/cases/spec_import_alias.sol"]).env("NO_COLOR", "1");
+        if no_hir {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let out = cmd.output().expect("run solar-verify");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_ne!(out.status.code(), Some(0), "{stderr}");
+        assert!(stderr.contains("declared only in a file `@custom:spec-import` loads"), "{stderr}");
+        assert!(!stdout.contains("bad_alias_abi"), "{stdout}");
+
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args(["--json", "tests/cases/spec_import_malformed.sol"]).env("NO_COLOR", "1");
+        if no_hir {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let out = cmd.output().expect("run solar-verify");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+}
+
+/// A spec-only file's using directive refuses the file, in either name-resolution mode.
+#[test]
+fn spec_import_using() {
+    for no_hir in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args(["--dry-run", "tests/cases/spec_import_using.sol"]).env("NO_COLOR", "1");
+        if no_hir {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let out = cmd.output().expect("run solar-verify");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_ne!(out.status.code(), Some(0), "{stderr}");
+        assert!(stderr.contains("may not have a `using` directive"), "{stderr}");
+        assert!(!stdout.contains("bad_pop"), "{stdout}");
+    }
+}
