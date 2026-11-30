@@ -14,6 +14,7 @@ use std::{
 
 const DRIVER: &str = env!("CARGO_BIN_EXE_solar-certify");
 
+mod prepared;
 mod step;
 
 fn solar() -> Option<PathBuf> {
