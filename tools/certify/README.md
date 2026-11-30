@@ -73,12 +73,12 @@ Every successful run reports, and writes to its record (`Certified/NAME/record.j
 - `refused`, `vacuous` (not checked yet) and `caveats`.
 
 A run prints `CERTIFIED` only when equivalence, termination, the spec and resources are all
-proved, which no run does yet; the record's `statuses` reports each of them apart, and the run prints
+proved; the record's `statuses` reports each of them apart, and any other run prints
 `CHECKED ...` with what it proved.
 
-[regenerated.sh](regenerated.sh) is a regression check, run as its own CI step and not part of
-certification: when solidity-lean commits `Certified/NAME`, the files a run regenerated must be
-the committed ones, up to the compiler's commit in the manifest.
+[regenerated.sh](regenerated.sh) is a regression check, not part of certification: when
+solidity-lean commits `Certified/NAME`, the files a run regenerated must be the committed ones, up
+to the compiler's commit in the manifest.
 
 [checkout.sh](checkout.sh) prints the path of the pinned checkout, fetching it when needed, for
 other tools that need solar's Lean (such as the translation validator).
@@ -86,9 +86,6 @@ other tools that need solar's Lean (such as the translation validator).
 [test.sh](test.sh) checks that the driver refuses what it must before any Lean runs: a
 solidity-lean checkout at another commit, a solar built from other sources, a file with several
 contracts, a bytecode that is not the pin, and a source that does not compile.
-
-CI's `certify Counter` job runs test.sh and then the driver on
-[examples/counter.sol](examples/counter.sol), negative tests included.
 
 To move the pin, update [solidity-lean.rev](solidity-lean.rev) to a solidity-lean commit and
 run the driver on Counter.
@@ -128,8 +125,8 @@ an external call. The contract and the code it inlines have none of:
 - recursion: a function or modifier that can reach itself through internal calls or modifier
   invocations (directly or through others), and calls through internal function values, whose
   callee the source does not name. The generic stage proofs need a cut point at every back edge,
-  and a recursive call site has none. [RECURSION.md](RECURSION.md) sketches what supporting it
-  would take.
+  and a recursive call site has none. [CERTIFIED.md](../../docs/CERTIFIED.md) describes the
+  recursion route for one self-recursive function.
 
 A natspec spec may in addition read only `msg.value` from the environment. Nothing in the subset
 is selected by contract name or hash.
@@ -207,14 +204,14 @@ stated over observe alike): the source and obligation premises of solidity-lean'
 `EraseLoopJoin.GeneratedTarget`. The record's `loop_cuts` holds, for each function every step
 completed for, the manifest, the certificate and the obligation modules with their digests, the
 measure and the route. `loop_cuts_blocked` names the step each other function stopped at. A base
-without `Cut.lean` or the generator (the current pin has neither) stops there, before any build.
+without `Cut.lean` or the generator stops there, before any build.
 [test_loop_cuts.py](test_loop_cuts.py) pins each way a step can fail and runs without Lean.
 
 When the generator refuses (no accepted measure, or the source tree disagrees with the MIR), the
 discovered-invariant route (step 3b) and the while route (step 3w) ask [loop_infer.py](loop_infer.py)
 for an invariant and a measure over the leaves the Lean side exports (Spacer on Horn clauses, then
 interval bounds; untrusted, the kernel re-checks every obligation). The same inference, emitting
-schema 1.7 `loop_candidate` documents and reading the `@custom:invariant` annotations of a while
+`loop_candidate` documents and reading the `@custom:invariant` annotations of a while
 loop, is the `invariant` module of [solar-certify-infer](../../crates/certify-infer); its tests pin
 it to the reports loop_infer.py gives on its own test inputs.
 
@@ -308,7 +305,7 @@ The replay accounts for itself (`certify replay`, and `certify replay-account` o
 every shard exits 0 on the same closure and their checked proofs are an exact disjoint union of its
 theorems, or the run fails. The receipt (the closure's count, digest, kinds and constants, its
 axioms, each shard, and the checker and tool with their digests) is the record's `replay` and its
-status `statuses.replay`; its fields and their JSON are those of the earlier Python accounting.
+status `statuses.replay`.
 solidity-lean's tests/certify/CertifyTest.lean (`lake exe certifyTest`) tests it: a tampered Init
 lemma, a `sorry` or an axiom deep in the closure, an omitted dependency, omitted, overlapping or
 incomplete shards, a theorem whose type is not the statement and a declaration added without the
