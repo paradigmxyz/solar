@@ -413,7 +413,11 @@ pub fn clean_tree(top: &Path, opts: &CleanTree<'_>) -> Result<Vec<String>> {
         }
     }
     if opts.paths.is_none() {
-        let others = git_ok(&top, &["ls-files", "--others", "-z"], None)?;
+        // NOTE: only under the prefixes, when there are any: a solar checkout's ignored target
+        // directory alone holds more than a hundred thousand files.
+        let mut args = vec!["ls-files", "--others", "-z", "--"];
+        args.extend(opts.prefixes.iter().map(String::as_str));
+        let others = git_ok(&top, &args, None)?;
         for rec in lines_z(&others) {
             let p = utf8(rec)?;
             let slashed = format!("/{p}");
