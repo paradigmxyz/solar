@@ -66,6 +66,12 @@ contract) and writes one report per row and `summary.tsv`.
 - The importer's Lean output from each AST.
 - Whether each compiler accepts the source.
 
+`controls/run.sh` holds the refusing controls. The baseline must agree, and each edit must be
+caught:
+- a `SUB` for the `ADD` in solar's bytes;
+- SolidCore reading the counter with unchecked arithmetic (`controls/counter_unchecked.sol`);
+- one identifier retyped in solar's AST (`controls/solar_ast_retype.sh`).
+
 ```sh
 cargo build --release --manifest-path tools/certify/diff/Cargo.toml
 tools/certify/diff/target/release/solar-certify-diff check --source tools/certify/examples/counter.sol \
