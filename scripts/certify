@@ -1027,7 +1027,9 @@ PYEOF
         cat "$log" "$log.err" >&2
         die "the checker refuses the published statement of $name"
     fi
-    python3 - "$log" <<'PYEOF' || die "cannot read the checker's result"
+    # The checker's result is decoded once, here, into typed records; the provenance step below
+    # reads only the module rows this writes, one per line (module, path, kind, tab-separated).
+    python3 - "$log" "$log.rows" <<'PYEOF' || die "cannot read the checker's result"
 import json, sys
 from dataclasses import dataclass, fields
 
@@ -1040,29 +1042,60 @@ class ModuleAxioms:
 
 
 @dataclass(frozen=True)
+class ModuleRow:
+    # One row of the module listing (solidity-lean's Certify.Audit.ModuleRow.toJson), a closed
+    # schema: exactly these keys.
+    module: str
+    path: str
+    kind: str
+    imports: list
+
+
+@dataclass(frozen=True)
 class CheckFinal:
+    # The fields of check-final's result this reads; the result is an open object.
     statement: str
     statement_value: str
     message: str
     fresh: str
     module_axioms: ModuleAxioms
+    modules: list
 
 
-def typed(cls, doc):
-    # The fields cls names, each of its declared type; the result has others this does not read.
+def typed(cls, doc, closed=False):
+    if not isinstance(doc, dict):
+        raise TypeError(f"{cls.__name__} is not an object")
+    names = [f.name for f in fields(cls)]
+    if closed and sorted(doc) != sorted(names):
+        raise TypeError(f"{cls.__name__} has the keys {sorted(doc)}, not {names}")
     out = {}
     for f in fields(cls):
+        if f.name not in doc:
+            raise TypeError(f"{cls.__name__} has no {f.name}")
         v = doc[f.name]
-        v = typed(f.type, v) if isinstance(f.type, type) and hasattr(f.type, "__dataclass_fields__") else v
-        if not isinstance(v, f.type):
+        if f.type is ModuleAxioms:
+            v = typed(ModuleAxioms, v)
+        elif not isinstance(v, f.type):
             raise TypeError(f"{cls.__name__}.{f.name} is not {f.type.__name__}")
         out[f.name] = v
     return cls(**out)
 
 
+def row(doc):
+    r = typed(ModuleRow, doc, closed=True)
+    if r.kind not in ("replay", "trusted") or not all(isinstance(i, str) for i in r.imports):
+        raise TypeError(f"module row {r.module}: bad kind or imports")
+    if any("\t" in x or "\n" in x for x in (r.module, r.path)):
+        raise TypeError(f"module row {r.module}: a tab or newline in its name or path")
+    return r
+
+
 r = typed(CheckFinal, json.load(open(sys.argv[1])))
+rows = [row(m) for m in r.modules]
 if not r.fresh.startswith("FRESH "):
     sys.exit(f"check-final did not gate the statement's bytes on this run's: {r.fresh!r}")
+with open(sys.argv[2], "w") as f:
+    f.writelines(f"{m.module}\t{m.path}\t{m.kind}\n" for m in rows)
 g = r.module_axioms
 print(f"STATEMENT {r.statement} := {r.statement_value}")
 print(f"MODULE-AXIOMS {g.declarations} declarations in {g.modules} modules of {g.root}: within propext, Classical.choice and Quot.sound")
@@ -1073,48 +1106,13 @@ PYEOF
     # source, or be one of this contract's own modules: an untracked, ignored or edited file
     # (another contract's generated module among them) imported by the statement or its proof is
     # a provenance caveat.
-    unbound="$(python3 - "$log" "$lean_dir" "$name" "$here/clean_tree.py" <<'PYEOF'
-import json, os, re, subprocess, sys, tempfile
-from dataclasses import dataclass, fields
-
-
-@dataclass(frozen=True)
-class ModuleRow:
-    # One row of check-final's module listing (solidity-lean's Certify.Audit.ModuleRow.toJson).
-    module: str
-    path: str
-    kind: str
-    imports: list
-
-    @classmethod
-    def of(cls, doc):
-        names = [f.name for f in fields(cls)]
-        if not isinstance(doc, dict) or sorted(doc) != sorted(names):
-            raise TypeError(f"a module row has the keys {sorted(doc) if isinstance(doc, dict) else doc!r}, not {names}")
-        for f in fields(cls):
-            if not isinstance(doc[f.name], f.type):
-                raise TypeError(f"ModuleRow.{f.name} is not {f.type.__name__}")
-        if doc["kind"] not in ("replay", "trusted") or not all(isinstance(i, str) for i in doc["imports"]):
-            raise TypeError(f"module row {doc['module']}: bad kind or imports")
-        return cls(**doc)
-
-
-@dataclass(frozen=True)
-class Listing:
-    modules: list
-
-    @classmethod
-    def of(cls, doc):
-        if not isinstance(doc, dict) or not isinstance(doc.get("modules"), list):
-            raise TypeError("check-final's result has no module list")
-        return cls([ModuleRow.of(m) for m in doc["modules"]])
-
-
-log, top, name, ct = sys.argv[1:]
+    unbound="$(python3 - "$log.rows" "$lean_dir" "$name" "$here/clean_tree.py" <<'PYEOF'
+import os, re, subprocess, sys, tempfile
+rows, top, name, ct = sys.argv[1:]
 need = {}
 out = []
-for m in Listing.of(json.load(open(log))).modules:
-    mod, path, kind = m.module, m.path, m.kind
+for line in open(rows).read().splitlines():
+    mod, path, kind = line.split("\t")
     if kind != "replay" or mod == name or mod.startswith(name + "."):
         continue
     marker = "/.lake/build/lib/lean/"
