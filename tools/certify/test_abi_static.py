@@ -44,6 +44,22 @@ class StaticWords(unittest.TestCase):
     def test_bytes32(self):
         self.assertEqual(self.words(comp("bytes32")), [".uint 256"])
 
+    def test_bytes_n_param(self):
+        # A bytesN below 32 bytes standing alone is one word (its check is in the source tree);
+        # inside an aggregate it stays refused.
+        for t in ("bytes1", "bytes4", "bytes25", "bytes31"):
+            ws, why = generic.param_words(comp(t), ENUMS)
+            self.assertIsNone(why)
+            self.assertEqual(ws, [".uint 256"])
+        self.assertEqual(generic.param_words(comp("bytes32"), ENUMS), ([".uint 256"], None))
+        for p in (
+            comp("bytes4[2]"),
+            comp("tuple", internalType="struct S", components=[comp("bytes4", "a")]),
+        ):
+            ws, why = generic.param_words(p, ENUMS)
+            self.assertIsNone(ws)
+            self.assertEqual(why[0], "ABI types: bytesN below 32 bytes")
+
     def test_fixed_array(self):
         self.assertEqual(self.words(comp("uint256[3]")), [".uint 256"] * 3)
         # uint8[2][3]: three uint8[2], six words.

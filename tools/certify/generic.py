@@ -697,6 +697,18 @@ def _has_dynamic(p):
     return False
 
 
+def param_words(p, enums):
+    """The head words of the parameter P, as static_words reads them, except that a bytesN below 32
+    bytes standing alone is one word, any word below 2 ^ 256 (`.uint 256`): the generic stage
+    checks it as solar does (Generic.bnGuard, a revert with empty data when a byte below its n is
+    not zero) and holds it as its top n bytes (Tag.bytesN). Inside an array or a struct, and as a
+    result (return_ok), it stays refused."""
+    b = ABI_BYTES_N.match(p["type"])
+    if b and 0 < int(b.group(1)) < 32:
+        return [".uint 256"], None
+    return static_words(p, enums)
+
+
 def return_ok(p, enums):
     """None when the ABI result P is in the envelope, else (feature, why): a static type, as
     static_words reads it, or `bytes` or `string` (one dynamic value, whose encoding is the offset
@@ -1623,7 +1635,7 @@ def envelope(
         # static_words), and the results: static, or bytes or string.
         params = []
         for p in e["inputs"]:
-            ws, why = static_words(p, enums)
+            ws, why = param_words(p, enums)
             if ws is None:
                 block(why[0], None, f"{sig}: parameter {why[1]}")
             else:

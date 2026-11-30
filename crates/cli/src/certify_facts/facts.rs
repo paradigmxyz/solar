@@ -55,8 +55,14 @@ fn param_of(p: &Value, enums: &FxHashMap<String, u16>) -> Option<WordType> {
 }
 
 /// The head words of a static ABI parameter in calldata order, or why it is outside the model,
-/// and the words even then for `bytesN` below 32 bytes.
-fn static_words(p: &Value, enums: &FxHashMap<String, u16>) -> (Option<Vec<WordType>>, Option<Why>) {
+/// and the words even then for `bytesN` below 32 bytes. A `bytesN` below 32 bytes is in the model
+/// only as a whole parameter (`top`): the generic stage checks its low bytes as solar does; inside
+/// an array or a struct, and as a result, it stays refused.
+fn static_words(
+    p: &Value,
+    enums: &FxHashMap<String, u16>,
+    top: bool,
+) -> (Option<Vec<WordType>>, Option<Why>) {
     let (t, it) = (s(p, "type"), s(p, "internalType"));
     let shown = if it.is_empty() { t } else { it };
     if let Some((inner, len)) = split_array(t) {
@@ -76,7 +82,7 @@ fn static_words(p: &Value, enums: &FxHashMap<String, u16>) -> (Option<Vec<WordTy
         } else {
             split_array(it).map_or(it, |(i, _)| i).to_string()
         });
-        let (ws, why) = static_words(&q, enums);
+        let (ws, why) = static_words(&q, enums, false);
         let ws = ws.map(|ws| {
             let k: usize = len.parse().unwrap_or(0);
             (0..k).flat_map(|_| ws.iter().cloned()).collect::<Vec<_>>()
@@ -92,7 +98,7 @@ fn static_words(p: &Value, enums: &FxHashMap<String, u16>) -> (Option<Vec<WordTy
         let mut out = Vec::new();
         let mut first = None;
         for c in arr(p, "components") {
-            let (ws, why) = static_words(c, enums);
+            let (ws, why) = static_words(c, enums, false);
             if let Some((DYNAMIC | NESTED, _)) = why {
                 return (
                     None,
@@ -120,6 +126,9 @@ fn static_words(p: &Value, enums: &FxHashMap<String, u16>) -> (Option<Vec<WordTy
         if n == 32 {
             return (Some(vec![WordType::Uint { bits: 256 }]), None);
         }
+        if top && (1..32).contains(&n) {
+            return (Some(vec![WordType::FixedBytes { bytes: n }]), None);
+        }
         return (
             Some(vec![WordType::FixedBytes { bytes: n }]),
             Some((
@@ -139,7 +148,7 @@ fn return_why(p: &Value, enums: &FxHashMap<String, u16>) -> Option<Why> {
     if matches!(s(p, "type"), "bytes" | "string") {
         return None;
     }
-    match static_words(p, enums).1? {
+    match static_words(p, enums, false).1? {
         (DYNAMIC, why) => Some((
             "ABI types: dynamic return",
             why.replace("calldata of any length", "returndata of any length"),
@@ -450,7 +459,7 @@ impl<'c, 'a> Facts<'c, 'a> {
                 {
                     None
                 } else {
-                    static_words(p, &self.enums).0
+                    static_words(p, &self.enums, true).0
                 },
             })
             .collect()
@@ -1014,7 +1023,7 @@ impl<'c, 'a> Facts<'c, 'a> {
             let sig = self.function_signature(e);
             let at = self.entry(selector(&sig)).map_or(self.cdef, |(d, _)| d);
             for p in arr(e, "inputs") {
-                if let (_, Some((f, why))) = static_words(p, &self.enums) {
+                if let (_, Some((f, why))) = static_words(p, &self.enums, true) {
                     block(f, at, format!("{sig}: parameter {why}"), false);
                 }
             }

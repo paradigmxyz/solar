@@ -1437,18 +1437,6 @@
       },
       {
         "creation_only": false,
-        "detail": "setMode(uint8,bytes4,uint16[2],(uint128,bool)): parameter `bytes4`: a left-aligned word, which Abi.Param does not model",
-        "feature": "ABI types: bytesN below 32 bytes",
-        "span": {
-          "column": 5,
-          "end": 2384,
-          "file": "crates/solar/tests/it/certify_facts/facts.sol",
-          "line": 96,
-          "start": 2194
-        }
-      },
-      {
-        "creation_only": false,
         "detail": "immutable start with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode",
         "feature": "constructor parameters",
         "span": {
