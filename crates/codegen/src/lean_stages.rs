@@ -90,12 +90,17 @@
 //! function, block and instruction; [`backend_words`] and [`write_manifest`] place them, and
 //! [`write_manifest`] writes the documents, `stages.json` last, and removes `.pending`.
 //! `stages.json` also lists every source the compilation read, imports included, with its digest,
-//! the import remappings, and the digest of that closure.
+//! the import remappings, and the digest of that closure. Each source's path is the one solar
+//! names it by: the path it was given, and each import as resolved against its importer and the
+//! remappings, so a relative source and its imports stay relative (`src/Main.sol`,
+//! `lib/Aux.sol`) and only a path given absolute is absolute. A run from the same directory with
+//! the same arguments lists the same paths.
 //!
 //! The directory must be missing or empty when the compilation starts. Every contract's files,
 //! Lean and JSON, are written to a temporary sibling of it that [`reserve`] makes before parsing,
 //! and [`finish`] publishes them with one rename only when the whole compilation succeeded, so
-//! a failed compilation, or a failed publication, leaves no file of any contract. Each
+//! a failed compilation, or a failed publication, leaves no file of any contract and does not
+//! create the directory, not even empty. Each
 //! stage is decided as the Lean one is, by comparing it with the last of its family, and a
 //! disagreement between the two exporters is an error, so both number the stages alike.
 //!

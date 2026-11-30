@@ -235,6 +235,8 @@ fn failed_compiles_export_nothing() {
             let fresh = tempfile::tempdir().unwrap();
             for dir in [fresh.path(), reused.path()] {
                 assert!(!compile(dir, &tests.join(file), &flags), "{file} compiled");
+                // Not even an empty directory: only publishing creates it.
+                assert!(!dir.join("out").exists(), "{file} left its directory");
                 listings.push(listing(&dir.join("out")));
             }
         }
@@ -420,17 +422,21 @@ error: aborting due to 1 previous error; 1 warning emitted
     assert_no_temporary(dir.path());
 }
 
-/// `stages.json` binds every source the compilation read, an import through a remapping
-/// included, the remappings and the digest of that closure.
+/// `stages.json` binds every source the compilation read, an import through a remapping and
+/// one relative to its importer included, by the relative paths solar was given and resolved,
+/// the remappings and the digest of that closure.
 #[test]
 fn source_closure() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join("lib")).unwrap();
-    let main = "import \"aux/Aux.sol\";\n\ncontract Main {\n    function f() external pure returns (uint256) {\n        return Aux.x();\n    }\n}\n";
-    let aux = "library Aux {\n    function x() internal pure returns (uint256) {\n        return 7;\n    }\n}\n";
-    fs::write(dir.path().join("Main.sol"), main).unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    let main = "import \"aux/Aux.sol\";\n\ncontract Main {\n    function f() external pure returns (uint256) {\n        return Aux.x() + Other.y();\n    }\n}\n";
+    let aux = "import \"./Other.sol\";\n\nlibrary Aux {\n    function x() internal pure returns (uint256) {\n        return 7;\n    }\n}\n";
+    let other = "library Other {\n    function y() internal pure returns (uint256) {\n        return 1;\n    }\n}\n";
+    fs::write(dir.path().join("src/Main.sol"), main).unwrap();
     fs::write(dir.path().join("lib/Aux.sol"), aux).unwrap();
-    let output = run(dir.path(), &["Main.sol", "aux/=lib/", "--emit=bin-runtime"], &[]);
+    fs::write(dir.path().join("lib/Other.sol"), other).unwrap();
+    let output = run(dir.path(), &["src/Main.sol", "aux/=lib/", "--emit=bin-runtime"], &[]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let text = read(&dir.path().join("out/Main/stages.json"));
     let manifest = StageManifest::read(&text).unwrap();
@@ -438,7 +444,14 @@ fn source_closure() {
     let mut sources =
         manifest.sources.iter().map(|s| (s.path.as_str(), s.sha256.0)).collect::<Vec<_>>();
     sources.sort();
-    assert_eq!(sources, [("Main.sol", digest(main)), ("lib/Aux.sol", digest(aux))]);
+    assert_eq!(
+        sources,
+        [
+            ("lib/Aux.sol", digest(aux)),
+            ("lib/Other.sol", digest(other)),
+            ("src/Main.sol", digest(main))
+        ]
+    );
     let body = &json(&text)["body"];
     assert_data_eq!(
         pretty(&serde_json::json!({ "remappings": body["remappings"] })),
