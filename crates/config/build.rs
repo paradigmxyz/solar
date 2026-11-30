@@ -23,17 +23,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn emit_version(solc_version: &str) -> Result<(), Box<dyn std::error::Error>> {
     let cargo = smolgen::Cargo::builder().features(true).target_triple(true).build();
     let build = smolgen::Build::builder().build_timestamp(true).build();
-    // Tracking the git HEAD reruns this script, and rebuilds every crate above this one, on every
-    // commit and checkout. Debug builds skip it and keep the SHA from the last run of this script.
-    // Release profiles keep tracking HEAD, so their version matches the checkout.
-    let track_head = env::var("PROFILE")? != "debug";
+    // The commit and tree state a build records must be exact in every profile, so this script
+    // reruns, and every crate above this one rebuilds, whenever HEAD, the branch it names, the
+    // packed refs or the index change (`watch_git`).
+    watch_git();
     let git = smolgen::Gitcl::builder()
         .describe(true, false, None)
         // Untracked files do not change the build, so they must not make a release build `-dev`.
         .dirty(false)
         .sha(false)
         .vcs_info_fallback(true)
-        .rerun_on_head_change(track_head)
+        .rerun_on_head_change(true)
         .build();
     smolgen::Emitter::new()
         .default_on_error()
@@ -124,6 +124,54 @@ fn emit_version(solc_version: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+/// Reruns this script when the commit or the state of the index can change: the worktree's
+/// `HEAD`, its reflog and index, the ref `HEAD` names, and the packed refs. A linked worktree
+/// has its own `HEAD` and index in its git directory and shares refs in the common directory.
+/// Outside git, nothing is watched.
+// NOTE: an edit to a tracked file that is not yet staged changes none of these, so
+// `SOLAR_TREE_CLEAN` reads it at the next commit, checkout, reset or `git add`; watching every
+// tracked file would rebuild the whole compiler on every edit.
+#[cfg(feature = "version")]
+fn watch_git() {
+    let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") else { return };
+    let manifest_dir = Path::new(&manifest_dir);
+    let rev_parse = |arg: &str| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(manifest_dir)
+            .args(["rev-parse", arg])
+            .output()
+            .ok()?;
+        let path = String::from_utf8(output.stdout).ok()?;
+        let path = Path::new(path.trim());
+        (output.status.success() && !path.as_os_str().is_empty()).then(|| manifest_dir.join(path))
+    };
+    let (Some(git_dir), Some(common_dir)) = (rev_parse("--git-dir"), rev_parse("--git-common-dir"))
+    else {
+        return;
+    };
+    let head = git_dir.join("HEAD");
+    let mut watched = vec![
+        head.clone(),
+        git_dir.join("index"),
+        git_dir.join("logs/HEAD"),
+        common_dir.join("packed-refs"),
+    ];
+    let mut text = String::new();
+    if std::fs::File::open(&head).and_then(|mut file| file.read_to_string(&mut text)).is_ok()
+        && let Some(name) = text.trim().strip_prefix("ref: ")
+    {
+        watched.push(common_dir.join(name));
+        watched.push(git_dir.join(name));
+    }
+    for path in watched {
+        // A missing path would rerun this script on every build.
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
 }
 
 #[cfg(feature = "version")]

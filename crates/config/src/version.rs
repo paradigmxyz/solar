@@ -144,3 +144,22 @@ pub fn solc_semver_version() -> &'static semver::Version {
         LazyLock::new(|| semver::Version::parse(SOLC_SEMVER_VERSION).unwrap());
     &VERSION
 }
+
+#[cfg(all(test, feature = "version"))]
+mod tests {
+    use std::process::Command;
+
+    /// The commit a build records is the checkout's `HEAD`, in every profile.
+    #[test]
+    fn commit_is_head() {
+        let head = Command::new("git")
+            .args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success());
+        // NOTE: outside git (a published crate), there is no checkout to compare with.
+        let Some(head) = head else { return };
+        let head = String::from_utf8(head.stdout).unwrap();
+        assert_eq!(super::commit_sha(), Some(head.trim()));
+    }
+}
