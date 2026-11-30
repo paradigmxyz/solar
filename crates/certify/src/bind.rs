@@ -409,6 +409,23 @@ pub fn validate(inventory: &BindingInventory, dir: &Path) -> Vec<String> {
     why
 }
 
+/// Refuses an inventory without the compiler's digest by name, before the strict reader, whose
+/// error for a `null` would not name the field. Text that is not JSON is left to the reader.
+fn compiler_digest_present(text: &str) -> std::result::Result<(), Vec<String>> {
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(text) else { return Ok(()) };
+    let Some(compiler) = doc.pointer("/body/compiler").and_then(|c| c.as_object()) else {
+        return Ok(());
+    };
+    let why = match compiler.get("binary_sha256") {
+        None => "is missing",
+        Some(serde_json::Value::Null) => "is null",
+        Some(_) => return Ok(()),
+    };
+    Err(vec![format!(
+        "the inventory's compiler.binary_sha256 {why}: the gate runs only a pinned compiler"
+    )])
+}
+
 /// An inventory read once: its bytes' digest and, when it parses and is valid, its body.
 #[derive(Debug)]
 pub struct Loaded {
@@ -429,6 +446,7 @@ pub fn load(path: &Path) -> Result<Loaded> {
     let inventory = std::str::from_utf8(&bytes)
         .map_err(|e| vec![format!("the inventory is not UTF-8: {e}")])
         .and_then(|text| {
+            compiler_digest_present(text)?;
             BindingInventory::read(text).map_err(|e| vec![format!("the inventory: {e}")])
         })
         .and_then(|inv| {
@@ -1891,11 +1909,15 @@ pub enum Control {
     WrongCheckerImports,
     /// An inventory pinning another statement of a checker theorem.
     WrongTheoremStatement,
+    /// An inventory without the compiler's digest.
+    MissingCompilerDigest,
+    /// An inventory whose compiler digest is `null`.
+    NullCompilerDigest,
 }
 
 impl Control {
     /// Every control, in report order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::OmittedPair,
         Self::ExtraFile,
         Self::SubstitutedImport,
@@ -1908,6 +1930,8 @@ impl Control {
         Self::WrongCheckerBinary,
         Self::WrongCheckerImports,
         Self::WrongTheoremStatement,
+        Self::MissingCompilerDigest,
+        Self::NullCompilerDigest,
     ];
 
     /// The control of a name.
@@ -1930,6 +1954,8 @@ impl Control {
             Self::WrongCheckerBinary => "wrong-checker-binary",
             Self::WrongCheckerImports => "wrong-checker-imports",
             Self::WrongTheoremStatement => "wrong-theorem-statement",
+            Self::MissingCompilerDigest => "missing-compiler-digest",
+            Self::NullCompilerDigest => "null-compiler-digest",
         }
     }
 
@@ -1958,6 +1984,8 @@ impl Control {
             Self::WrongTheoremStatement => {
                 "the first checker theorem's pinned statement has ` ∧ True` appended"
             }
+            Self::MissingCompilerDigest => "the inventory's `compiler.binary_sha256` is removed",
+            Self::NullCompilerDigest => "the inventory's `compiler.binary_sha256` is `null`",
         }
     }
 
@@ -1976,6 +2004,7 @@ impl Control {
             Self::WrongCheckerBinary => "checker executable",
             Self::WrongCheckerImports => "checker imports",
             Self::WrongTheoremStatement => "pinned statement",
+            Self::MissingCompilerDigest | Self::NullCompilerDigest => "binary_sha256",
         }
     }
 
@@ -1991,6 +2020,38 @@ impl Control {
                 | Self::WrongCheckerImports
                 | Self::WrongTheoremStatement
         )
+    }
+
+    /// The inventory text the gate reads instead, for a control that edits the document itself:
+    /// such an inventory must be refused as it is read.
+    pub fn text(self, inventory: &BindingInventory) -> Option<String> {
+        let edit: fn(&mut serde_json::Map<String, serde_json::Value>) = match self {
+            Self::MissingCompilerDigest => |c| {
+                c.remove("binary_sha256");
+            },
+            Self::NullCompilerDigest => |c| {
+                c.insert("binary_sha256".into(), serde_json::Value::Null);
+            },
+            _ => return None,
+        };
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&inventory.clone().write()).expect("a written document is JSON");
+        if let Some(compiler) = doc.pointer_mut("/body/compiler").and_then(|c| c.as_object_mut()) {
+            edit(compiler);
+        }
+        Some(serde_json::to_string_pretty(&doc).expect("a JSON value always serializes"))
+    }
+
+    /// Reads the edited inventory `text` from a file in the new directory `dir`; returns why it is
+    /// refused, empty when it is read.
+    pub fn read_text(self, text: &str, dir: &Path) -> Result<Vec<String>> {
+        util::create_dir(dir)?;
+        let path = dir.join("inventory.json");
+        util::write(&path, text)?;
+        Ok(match load(&path)?.inventory {
+            Err(why) => why,
+            Ok(_) => Vec::new(),
+        })
     }
 
     /// The inventory it runs: the job (and pair) it edits, edited as it says.
@@ -2118,6 +2179,16 @@ pub fn controls(
             refused: false,
             why: Vec::new(),
         };
+        if let Some(text) = control.text(inventory) {
+            match control.read_text(&text, &work.join(control.name())) {
+                Ok(why) if why.is_empty() => result.why.push("the inventory was read".to_string()),
+                Ok(why) => result.why = why,
+                Err(e) => result.why.push(format!("error: {e}")),
+            }
+            result.refused = result.why.iter().any(|w| w.contains(control.marker()));
+            results.push(result);
+            continue;
+        }
         match control.inventory(inventory) {
             Err(e) => result.why.push(format!("cannot run: {e}")),
             Ok(edited) => {
@@ -2230,9 +2301,20 @@ pub fn bind(
                     refused: false,
                     why: Vec::new(),
                 };
-                match control.inventory(inventory) {
-                    Err(e) => result.why.push(format!("cannot run: {e}")),
-                    Ok(edited) => {
+                let text = control.text(inventory);
+                match (text, control.inventory(inventory)) {
+                    (Some(text), _) => match control.read_text(&text, &opts.work.join("run")) {
+                        Ok(refusal) if refusal.is_empty() => {
+                            result.why.push("the inventory was read".to_string())
+                        }
+                        Ok(refusal) => {
+                            result.refused = refusal.iter().any(|w| w.contains(control.marker()));
+                            result.why = refusal;
+                        }
+                        Err(e) => result.why.push(format!("error: {e}")),
+                    },
+                    (None, Err(e)) => result.why.push(format!("cannot run: {e}")),
+                    (None, Ok(edited)) => {
                         let gate = Gate {
                             compile,
                             lean,
