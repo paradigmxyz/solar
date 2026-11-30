@@ -1,0 +1,23 @@
+[
+  {
+    "fuel": {
+      "err": "calls of selector 0xc0406226 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0xc0406226"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xc0406226 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 1,
+    "sel": "0xc0406226"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xc0406226 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 2,
+    "sel": "0xc0406226"
+  }
+]
