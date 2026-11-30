@@ -10,6 +10,7 @@ use super::{
 };
 use crate::leaves::{Fact, Leaf, LoopLeaves, OByte, Out, Tree, Word, json::J};
 use alloy_primitives::U256;
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use solar_certify_schema::invariant::{BinOp, CandidateSource, Invariant, LoopCandidate};
 use std::collections::BTreeSet;
@@ -426,6 +427,59 @@ impl Failure {
             "hyps": self.hyps,
             "counterexample": cex_json(&self.status),
         })
+    }
+}
+
+/// One engine's part of the report. Its fields are written in this order, each only once the
+/// engine reaches it: Spacer's status and dropped atoms, the inductive formulas, the measure and
+/// the failed sequents, then the verdict.
+#[derive(Clone, Debug, Default, Serialize)]
+struct EngineReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dropped: Option<Vec<(String, String)>>,
+    #[serde(rename = "I_math", skip_serializing_if = "Option::is_none")]
+    i_math: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mu_math: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed: Option<usize>,
+    verdict: &'static str,
+}
+
+/// Each engine's report, by name, in the order the engines ran.
+#[derive(Debug, Default)]
+struct EngineReports(Vec<(&'static str, EngineReport)>);
+
+impl EngineReports {
+    /// Records an engine's report, replacing an earlier one of the same engine.
+    fn put(&mut self, name: &'static str, rep: EngineReport) {
+        match self.0.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = rep,
+            None => self.0.push((name, rep)),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The reports as the report's `engines` object.
+    fn to_json(&self) -> Value {
+        Value::Object(
+            self.0
+                .iter()
+                .map(|(n, r)| {
+                    ((*n).into(), serde_json::to_value(r).expect("the report serializes"))
+                })
+                .collect(),
+        )
+    }
+
+    /// Each engine's verdict, by name.
+    fn verdicts(&self) -> Vec<(String, Value)> {
+        self.0.iter().map(|(n, r)| ((*n).into(), r.verdict.into())).collect()
     }
 }
 
@@ -911,10 +965,10 @@ fn discover(
     ctx: &mut Ctx<'_>,
     engine: Engine,
     timeout: u32,
-    engines: &mut Map<String, Value>,
+    engines: &mut EngineReports,
 ) -> Option<(Vec<Fm>, Word)> {
     let name = engine.name();
-    let mut rep = Map::new();
+    let mut rep = EngineReport::default();
     let inv = match engine {
         Engine::Spacer => {
             ctx.log.push("spacer: solving the Horn clauses (init, preservation, query: every end is the property)".into());
@@ -927,16 +981,16 @@ fn discover(
                     chc: Chc { text: String::new(), params: vec![], slots: vec![], live: vec![] },
                 },
             };
-            rep.insert("status".into(), ans.status.clone().into());
+            rep.status = Some(ans.status.clone());
             let Some(model) = ans.model else {
                 if ans.status == "unsat" {
-                    rep.insert("verdict".into(), "refuted".into());
+                    rep.verdict = "refuted";
                     ctx.log.push("spacer: unsat: the Horn clauses have no solution, so no invariant over these words makes every end the property (a refutation of this encoding, not of the source)".into());
                 } else {
-                    rep.insert("verdict".into(), "undecided".into());
+                    rep.verdict = "undecided";
                     ctx.log.push(format!("spacer: {}: no usable model (unknown, timeout or no model): this is a refusal to discover, not a refutation", ans.status));
                 }
-                engines.insert(name.into(), Value::Object(rep));
+                engines.put(name, rep);
                 return None;
             };
             ctx.log.push(format!("spacer: Inv({}) := {}", model.formals.join(", "), model.body));
@@ -944,10 +998,8 @@ fn discover(
             for (a, why) in &dropped {
                 ctx.log.push(format!("  untranslatable atom dropped: {a}: {why}"));
             }
-            rep.insert(
-                "dropped".into(),
-                json!(dropped.iter().map(|(a, w)| json!([a, w])).collect::<Vec<_>>()),
-            );
+            rep.dropped =
+                Some(dropped.iter().map(|(a, w)| (a.to_string(), w.to_string())).collect());
             inv
         }
         Engine::Interval => {
@@ -965,17 +1017,17 @@ fn discover(
     ctx.log
         .push(format!("{name}: inductive: {}", if shown.is_empty() { "(none)" } else { &shown }));
     let Some(mu) = ctx.find_measure(&inv) else {
-        rep.insert("verdict".into(), "no measure".into());
+        rep.verdict = "no measure";
         ctx.log.push(format!("{name}: no measure falls on every back edge"));
-        engines.insert(name.into(), Value::Object(rep));
+        engines.put(name, rep);
         return None;
     };
     let (_, fails) = ctx.check_all(&inv, &mu);
-    rep.insert("I_math".into(), json!(inv.iter().map(fmt_f).collect::<Vec<_>>()));
-    rep.insert("mu_math".into(), fmt_w(&mu).into());
-    rep.insert("failed".into(), fails.len().into());
+    rep.i_math = Some(inv.iter().map(fmt_f).collect());
+    rep.mu_math = Some(fmt_w(&mu));
+    rep.failed = Some(fails.len());
     if !fails.is_empty() {
-        rep.insert("verdict".into(), "candidate fails".into());
+        rep.verdict = "candidate fails";
         for fl in fails.iter().take(5) {
             ctx.log.push(format!(
                 "{name}: FAILED {}: goal {} ({}); counterexample {}",
@@ -985,11 +1037,11 @@ fn discover(
                 status_detail(&fl.status)
             ));
         }
-        engines.insert(name.into(), Value::Object(rep));
+        engines.put(name, rep);
         return None;
     }
-    rep.insert("verdict".into(), "found".into());
-    engines.insert(name.into(), Value::Object(rep));
+    rep.verdict = "found";
+    engines.put(name, rep);
     Some((inv, mu))
 }
 
@@ -1054,7 +1106,7 @@ pub fn infer(leaves: &LoopLeaves, opts: &Options) -> Result<Outcome, InferError>
         log,
     };
     let calls = calls(leaves.nargs);
-    let mut engines = Map::new();
+    let mut engines = EngineReports::default();
     let mut source = None;
     let found = if let Some((inv, mu)) = &opts.candidate {
         report.insert("source".into(), "candidate".into());
@@ -1074,7 +1126,7 @@ pub fn infer(leaves: &LoopLeaves, opts: &Options) -> Result<Outcome, InferError>
         found
     };
     if !engines.is_empty() {
-        report.insert("engines".into(), Value::Object(engines.clone()));
+        report.insert("engines".into(), engines.to_json());
     }
     // The formulas and measure go in last, as positional JSON with exact integers.
     let done = |ctx: Ctx<'_>, report: Map<String, Value>, legacy: &[(&str, J)], found, source| {
@@ -1090,10 +1142,7 @@ pub fn infer(leaves: &LoopLeaves, opts: &Options) -> Result<Outcome, InferError>
             report.insert("measure".into(), Value::Null);
             return Ok(done(ctx, report, &[], None, None));
         }
-        let verdicts: Vec<(String, Value)> = engines
-            .iter()
-            .map(|(k, v)| (k.clone(), v.get("verdict").cloned().unwrap_or(Value::Null)))
-            .collect();
+        let verdicts = engines.verdicts();
         let refuted = !verdicts.is_empty() && verdicts.iter().all(|(_, v)| v == "refuted");
         let mut discovery = if refuted { "refuted" } else { "undecided" };
         if let Some(cex) = concrete_cex(ctx.le, ctx.li, ctx.t, &calls) {
