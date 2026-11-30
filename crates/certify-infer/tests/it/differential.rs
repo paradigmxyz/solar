@@ -78,6 +78,7 @@ fn actual(dir: &Path) -> String {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn certificates_match_the_recorded_ones() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut dirs: Vec<_> =
