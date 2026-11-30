@@ -239,10 +239,13 @@ is still admitted.
   object (with each shard's `oom_kill` and the shard cgroups it left) to
   `replay_admission.json`, and C is removed with the coordinator leaf; a shard the OOM killer ran
   in, a shard cgroup left behind or a C that cannot be removed fails the run.
-- The final check, `lake exe certify check-final REQUEST PROOF_MODULE --report check_final.json`,
-  always gets the proof module: the first module `NAME.Final` imports (its file found through the
-  modules plan's `plan` probe) that is `NAME.<...>` but not `NAME.Statement`. Every option of a
-  Lean command is passed exactly once, with its value.
+- The final check, `lake exe certify check-final REQUEST PROOF_MODULE HEX --report
+  check_final.json`, always gets the proof module: the first module `NAME.Final` imports (its
+  file found through the modules plan's `plan` probe) that is `NAME.<...>` but not
+  `NAME.Statement`; and HEX, the run's runtime bytecode as the stage manifest's `bytecode.hex`
+  holds it (lowercase), so its fresh-byte gate checks that the statement module's
+  `runtimeBytes` are exactly the bytes solar emitted. A negative control's final check gets the
+  same HEX. Every option of a Lean command is passed exactly once, with its value.
 - The negative controls (`--no-negatives` skips them): the expected classes come from the pinned
   checkout's `Certify/Negative/table.json`. For each mutation, the first stage with a
   site for it is edited, written beside the original with a copy of the stage manifest, and
