@@ -9698,6 +9698,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         // A recursive call of a function with a termination measure, made from its own body:
         // the measure, at the function's entry, is >= 0 and greater than at the call's arguments
         // (with the state as it is at the call, where the callee starts).
+        let mut measured = false;
         if !self.spec
             && let Some(dec) = &f.decreases
             && f.spec_body.is_none()
@@ -9715,6 +9716,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 None => self.cur_fn.as_ref().is_some_and(|k| same(k, self.cur_fn_span)),
             };
             if inside {
+                // Only a call of the very declaration being proved, outside any inlined call,
+                // is a step of the induction on its own measure.
+                measured =
+                    self.unfolding.is_empty() && self.cur_func.is_some_and(|g| std::ptr::eq(g, f));
                 let Some(entry) = self.old.clone() else {
                     return Err((
                         span,
@@ -9933,9 +9938,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // its succeeds-if: without one, the call may revert. A callee that can call back
                 // into the function being proved would make that proof rest on itself (and the
                 // recursion need not end), so such a call may revert too.
+                // A recursive call whose measure is proved to decrease (`measured`) may take
+                // the callee's succeeds-if: by induction on the measure, it holds there.
                 // A succeeds-if that holds only up to a `@custom:succeeds-to-here` statement says
                 // nothing of the rest of the callee.
-                if f.succeeds.is_empty() || self.reaches_current(f) || self.has_mark(f) {
+                if f.succeeds.is_empty()
+                    || (self.reaches_current(f) && !measured)
+                    || self.has_mark(f)
+                {
                     self.reverts_if("true");
                 } else {
                     let mut ps = vec![];
@@ -10422,8 +10432,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                                         .chain(free)
                                         .filter(|g| g.name == i.as_str() && g.params.len() == n)
                                         .collect();
-                                    if (named.is_empty() && !self.names_no_pointer(i.as_str()))
-                                        || ptrs.contains(i.as_str())
+                                    // With no function of that name, only a call through a
+                                    // variable (a function pointer) is not deterministic; an
+                                    // error, event or conversion is.
+                                    let n = i.as_str();
+                                    let state =
+                                        owner.is_some_and(|c| c.state.iter().any(|s| s.name == n));
+                                    if ptrs.contains(n)
+                                        || (named.is_empty() && !self.names_no_pointer(n) && state)
                                     {
                                         ok = false;
                                     }
