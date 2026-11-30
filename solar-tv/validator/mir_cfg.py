@@ -800,7 +800,7 @@ def flat_insert(data):
     if (
         ty["kind"] == "product"
         and data["type"] == base["type"] == ty
-        and all(field["kind"] == "word" for field in ty["fields"])
+        and all(field["kind"] in {"word", "pointer"} for field in ty["fields"])
         and 0 <= index < len(ty["fields"])
         and value["type"] == ty["fields"][index]
         and base["kind"] in {"undefined", "local"}

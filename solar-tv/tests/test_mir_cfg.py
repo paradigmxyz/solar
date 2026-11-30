@@ -636,33 +636,40 @@ fn @choose(arg0: i256, arg1: i1) -> i256 {
                     )
 
     def test_product_construction_rejects_an_uninitialized_return(self):
-        tail = """  bb3:
-    v3 = insert_value struct0, undef struct0, 0, arg0
+        for field, body, value in (
+            ("i256", "", "arg0"),
+            ("ptr<memory>", "    v7 = inttoptr i256 arg0 to ptr<memory>\n", "v7"),
+        ):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                tail = f"""  bb3:
+{body}    v3 = insert_value struct0, undef struct0, 0, {value}
     v4 = insert_value struct0, v3, 1, 17
     ret v4
-}
+}}
 """
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            before = self.write_loop(
-                root, "struct0", tail, "@types\n  struct0: {i256, i256}\n"
-            )
-            after = self.simplify(root)
-            self.assertIn("insert_value struct0, undef struct0", after)
-            record = self.check_loop(root, 0)
-            source = record["import_correspondence"][0]["correspondence"]["choose"]
-            self.assertEqual(source["product_initialization"], [True, True])
-            self.assertEqual(
-                self.replay_loop(root, before, after, [2, 0]),
-                [["2", "17"], ["2", "17"]],
-            )
-            # Both graphs keep the same insert sequence, but the returned
-            # product has a field that was never written.
-            for name, text in (("before", before), ("after", after)):
-                unfinished = text.replace(", 1, 17", ", 0, 17")
-                self.assertNotEqual(unfinished, text)
-                (root / f"{name}.mir").write_text(unfinished)
-            self.check_loop(root, 2)
+                before = self.write_loop(
+                    root, "struct0", tail, f"@types\n  struct0: {{{field}, i256}}\n"
+                )
+                after = self.simplify(root)
+                self.assertIn("insert_value struct0, undef struct0", after)
+                record = self.check_loop(root, 0)
+                source = record["import_correspondence"][0]["correspondence"]["choose"]
+                self.assertEqual(source["product_initialization"], [True, True])
+                self.assertEqual(
+                    self.replay_loop(root, before, after, [2, 0]),
+                    [["2", "17"], ["2", "17"]],
+                )
+                # Both graphs return the same incomplete product.
+                for name, text in (("before", before), ("after", after)):
+                    unfinished, count = re.subn(
+                        r"(?m)^    (v\d+) = insert_value struct0, (v\d+), 1, 17\n    ret \1$",
+                        r"    ret \2",
+                        text,
+                    )
+                    self.assertEqual(count, 1)
+                    (root / f"{name}.mir").write_text(unfinished)
+                self.check_loop(root, 2)
 
     def write_loop(self, root, return_type, tail, declarations=""):
         text = (

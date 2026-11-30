@@ -780,7 +780,7 @@ def record(
                 for details in program.import_evidence["correspondence"].values()
             ):
                 assumptions.append(
-                    "flat products seeded by undef have kernel-checked initialized fields; reads outside their insert chains require a complete product"
+                    "flat word and pointer products seeded by undef have kernel-checked initialized fields; reads outside their insert chains require a complete product"
                 )
             functions = program.import_evidence["correspondence"].values()
             if any(details.get("word_rewrites") for details in functions):
