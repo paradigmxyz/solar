@@ -1468,6 +1468,7 @@ set_option maxHeartbeats 2000000
     elif lowering == "lower-checks":
         setup += """
 #print axioms MIR.LowerChecks.empty_check
+#print axioms MIR.LowerChecks.panic50_check
 #print axioms MIR.LowerChecks.panic65_check
 #print axioms MIR.LowerChecks.short_check
 #print axioms MIR.LowerChecks.custom_one

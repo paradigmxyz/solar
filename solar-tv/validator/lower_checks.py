@@ -79,7 +79,7 @@ def materialize(body, helper=None):
                 code = op["panic"]
                 if (
                     args
-                    or code not in {None, 65}
+                    or code not in {None, 50, 65}
                     or (code is not None and op["message"] is not None)
                 ):
                     raise Unsupported("unmodeled builtin conditional check")

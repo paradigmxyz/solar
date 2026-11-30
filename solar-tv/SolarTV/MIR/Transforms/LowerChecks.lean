@@ -212,18 +212,40 @@ theorem empty_check (cfg : MIR.State.Config) (frame : MIR.State.Frame) (flag : B
   simp only [MIR.State.operation, eq, defaultMode]
   rfl
 
+private theorem panic_check (cfg : MIR.State.Config) (frame : MIR.State.Frame) (flag : BitVec 1)
+    (zero : Bool) (code : Word) (bounded : frame.memory.length ≤ 65536)
+    (decoded : RevertData.fromBytes ((wordBytes (0x4e487b71 : Word)).drop 28 ++
+      wordBytes code) = .panic code) :
+    branchCheck frame flag zero
+      (do
+        let bytes ← scratchPayload frame.memory 0x4e487b71 [code]
+        return .reverted (RevertData.fromBytes bytes)) =
+      MIR.State.operation cfg frame (.check zero (some code) none) [flag.setWidth 256] := by
+  have eq := flag_widen_zero flag
+  have fits : 32 + 32 * ([code] : List Word).length ≤ 65536 := by
+    change 64 ≤ 65536
+    decide
+  rw [scratch_payload _ _ _ bounded fits]
+  unfold branchCheck
+  simp only [MIR.State.operation, eq, Bind.bind, Except.bind, List.flatMap_cons,
+    List.flatMap_nil, List.append_nil, decoded]
 theorem panic65_check (cfg : MIR.State.Config) (frame : MIR.State.Frame) (flag : BitVec 1)
     (zero : Bool) (bounded : frame.memory.length ≤ 65536) :
     branchCheck frame flag zero
       (do
         let bytes ← scratchPayload frame.memory 0x4e487b71 [65]
         return .reverted (RevertData.fromBytes bytes)) =
-      MIR.State.operation cfg frame (.check zero (some 65) none) [flag.setWidth 256] := by
-  have eq := flag_widen_zero flag
-  rw [scratch_payload _ _ _ bounded (by decide)]
-  unfold branchCheck
-  simp only [MIR.State.operation, eq]
-  rfl
+      MIR.State.operation cfg frame (.check zero (some 65) none) [flag.setWidth 256] :=
+  panic_check cfg frame flag zero 65 bounded (by decide +kernel)
+
+theorem panic50_check (cfg : MIR.State.Config) (frame : MIR.State.Frame) (flag : BitVec 1)
+    (zero : Bool) (bounded : frame.memory.length ≤ 65536) :
+    branchCheck frame flag zero
+      (do
+        let bytes ← scratchPayload frame.memory 0x4e487b71 [50]
+        return .reverted (RevertData.fromBytes bytes)) =
+      MIR.State.operation cfg frame (.check zero (some 50) none) [flag.setWidth 256] :=
+  panic_check cfg frame flag zero 50 bounded (by decide +kernel)
 
 
 private theorem require_pass (cfg : MIR.State.Config) (frame : MIR.State.Frame)
