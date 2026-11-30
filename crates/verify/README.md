@@ -398,7 +398,7 @@ the same bundle. Beside each bundle the document holds what the certification dr
 | `C_ghostRefused` | `ghost_refused` (`(signature, why)`; `C.constructor` for the constructor) |
 | `C_ctorGhostSets` | `ctor_ghost_sets`, written when `ctor_ghost_sets_declared` (even empty) |
 | `trusted` | `trusted` |
-| (none) | `facts`: per spec, in `specs`' order, the base slots of the mappings its requires, ensures and succeeds-if read, directly or through the spec functions they call (`flat`: `.entry (.slot n) _`; `nested`: `.entry (.entry (.slot n) _) _`, listed only as nested), whether it is non-payable with a succeeds-if conjunct `msg.value == 0`, and the environment it reads |
+| (none) | `facts`: per spec, in `specs`' order, the base slots of the mappings its requires, ensures and succeeds-if read, directly or through the spec functions they call (`flat`: `.entry (.slot n) _`; `nested`: `.entry (.entry (.slot n) _) _`, listed only as nested), every other mapping read in words (`unclassified`: a mapping in a struct or an array, or nested deeper, whose slot is in neither list), whether it is non-payable with a succeeds-if conjunct `msg.value == 0`, and the environment it reads |
 
 One thing the module shows is not in the document, so a module rendered from the document alone
 differs there (the tests pin which cases): the extra pair of parentheses around a struct
