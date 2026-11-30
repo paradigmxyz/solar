@@ -23,7 +23,10 @@ use crate::{
     asm,
     fuel::{self, Fuel, LoopBound, Unsupported, longest, sccs, successors},
     program::{I, blocks},
-    sym::{End, Facts, Outcome, Stack, State, W, Word, evaluate, lit, op, outcomes, render},
+    sym::{
+        End, Facts, Outcome, Stack, State, W, Word, evaluate, header_word, lit, op, outcomes,
+        render,
+    },
 };
 use alloy_primitives::{U256, aliases::U512};
 use solar_certify_schema::{
@@ -82,22 +85,31 @@ fn restricted_fuel_of(blocks: &[Vec<I>], facts: &Facts) -> Result<Fuel, Unsuppor
         seen: HashSet<(usize, Stack)>,
     }
     impl Explore<'_> {
-        fn go(&mut self, b: usize, st: Stack, depth: usize) -> Result<(), Unsupported> {
-            if !self.seen.insert((b, st.clone())) {
-                return Ok(());
-            }
-            if depth > self.blocks.len() {
-                return unsupported("an entry path of the restricted calls does not reach a loop");
-            }
-            self.entry.insert(b);
-            for o in outcomes(block(self.blocks, b)?, &st, State::At(depth), self.facts)? {
-                let End::Goto(t, nst) = o.end else { continue };
-                self.edges.insert((b, t));
-                if self.cyclic.contains(&t) {
-                    self.heads.insert(t);
-                } else {
-                    self.go(t, nst, depth + 1)?;
+        /// Depth first from block 0, each block's paths in order, without recursion: an entry
+        /// path may be as long as the program.
+        fn go(&mut self) -> Result<(), Unsupported> {
+            let mut todo = vec![(0, Stack::new(), 0)];
+            while let Some((b, st, depth)) = todo.pop() {
+                if !self.seen.insert((b, st.clone())) {
+                    continue;
                 }
+                if depth > self.blocks.len() {
+                    return unsupported(
+                        "an entry path of the restricted calls does not reach a loop",
+                    );
+                }
+                self.entry.insert(b);
+                let mut next = Vec::new();
+                for o in outcomes(block(self.blocks, b)?, &st, State::At(depth), self.facts)? {
+                    let End::Goto(t, nst) = o.end else { continue };
+                    self.edges.insert((b, t));
+                    if self.cyclic.contains(&t) {
+                        self.heads.insert(t);
+                    } else {
+                        next.push((t, nst, depth + 1));
+                    }
+                }
+                todo.extend(next.into_iter().rev());
             }
             Ok(())
         }
@@ -111,7 +123,7 @@ fn restricted_fuel_of(blocks: &[Vec<I>], facts: &Facts) -> Result<Fuel, Unsuppor
         heads: BTreeSet::new(),
         seen: HashSet::new(),
     };
-    ex.go(0, Stack::new(), 0)?;
+    ex.go()?;
     if ex.heads.len() != 1 {
         return unsupported(format!(
             "calls of selector 0x{:x} reach {} loop headers; the restriction takes exactly one",
@@ -236,7 +248,7 @@ impl Shape {
         if nst.len() != n {
             return unsupported("an iteration returns to the header with another stack depth");
         }
-        let w = Rc::new(Word::Var(self.k));
+        let w = header_word(self.k);
         let one = lit(U256::from(1));
         let steps = match self.kind {
             ShapeKind::Up => {
@@ -244,14 +256,14 @@ impl Shape {
                 if *nst[j] != Word::Var(j) {
                     return unsupported("an iteration changes the loop's limit word");
                 }
-                vec![op("add", vec![one.clone(), w.clone()]), op("add", vec![w, one])]
+                vec![op("add", vec![one.clone(), w.clone()])?, op("add", vec![w, one])?]
             }
             ShapeKind::Dec => {
                 let ones = lit(U256::MAX);
                 let steps = [
-                    op("sub", vec![w.clone(), one]),
-                    op("add", vec![w.clone(), ones.clone()]),
-                    op("add", vec![ones, w]),
+                    op("sub", vec![w.clone(), one])?,
+                    op("add", vec![w.clone(), ones.clone()])?,
+                    op("add", vec![ones, w])?,
                 ];
                 if !steps.contains(&nst[self.k]) {
                     return unsupported(
@@ -261,7 +273,7 @@ impl Shape {
                 steps.to_vec()
             }
             ShapeKind::Down | ShapeKind::Rotated => {
-                vec![op("add", vec![one.clone(), w.clone()]), op("add", vec![w, one])]
+                vec![op("add", vec![one.clone(), w.clone()])?, op("add", vec![w, one])?]
             }
         };
         if !steps.contains(&nst[self.k]) {
@@ -435,81 +447,121 @@ struct Walk<'a> {
 
 type LeafFn<'f> = dyn FnMut(Leaf<'_>, usize, &[(W, bool)]) -> Result<(), Unsupported> + 'f;
 
+/// The decisions on a path so far, shared by the paths that branch from it.
+type Hyps = Rc<[(W, bool)]>;
+
+/// What a walk has left to do, the next step last.
+enum Task {
+    /// The paths through block `b`, entered with `stack` in `state` at `depth`.
+    Block {
+        b: usize,
+        stack: Stack,
+        state: State,
+        depth: usize,
+        forced: Option<(W, bool)>,
+        acc: Hyps,
+    },
+    /// The paths of one block's `outs` that start with the free decisions `prefix`.
+    Split {
+        outs: Rc<[Outcome]>,
+        prefix: Vec<bool>,
+        depth: usize,
+        forced: Option<(W, bool)>,
+        acc: Hyps,
+    },
+}
+
 impl Walk<'_> {
-    #[allow(clippy::too_many_arguments)]
+    /// Every path from block `b`, depth first: a block's paths split at their free decisions in
+    /// order, the decision's positive branch first unless `forced` (the header's first decision)
+    /// fixes it; a path that ends at the header or halts is a leaf, and one that jumps elsewhere
+    /// continues in that block. Without recursion: a path may be as long as the program, and a
+    /// block may decide as often as it has instructions.
     fn walk(
         &mut self,
         b: usize,
         stack: &Stack,
         state: State,
-        depth: usize,
         forced: Option<(W, bool)>,
-        acc: &[(W, bool)],
         leaf: &mut LeafFn<'_>,
     ) -> Result<(), Unsupported> {
-        if depth > self.limit {
-            // NOTE: only a cycle that misses the header gets here.
-            return unsupported("a path neither halts nor returns to the loop's header");
-        }
-        let outs = outcomes(block(self.blocks, b)?, stack, state, &self.facts)?;
-        self.split(&outs, &mut Vec::new(), depth, forced, acc, leaf)
-    }
-
-    fn split(
-        &mut self,
-        outs: &[Outcome],
-        prefix: &mut Vec<bool>,
-        depth: usize,
-        forced: Option<(W, bool)>,
-        acc: &[(W, bool)],
-        leaf: &mut LeafFn<'_>,
-    ) -> Result<(), Unsupported> {
-        let mut here = outs.iter().filter(|o| o.choices.starts_with(prefix));
-        let Some(o) =
-            here.clone().find(|o| o.choices.len() == prefix.len()).or_else(|| here.next())
-        else {
-            return unsupported("a decision without a path");
-        };
-        if o.choices.len() == prefix.len() {
-            return self.leaf(o, depth, acc, leaf);
-        }
-        let c = o.jumpis.iter().filter(|j| !j.decided).nth(prefix.len()).expect("a free decision");
-        if let Some((f, taken)) = &forced
-            && *f == c.word
-        {
-            prefix.push(*taken);
-            let r = self.split(outs, prefix, depth, None, acc, leaf);
-            prefix.pop();
-            return r;
-        }
-        let pos = matches!(&*c.word, Word::Op("lt" | "gt" | "eq" | "iszero", _));
-        for branch in [pos, !pos] {
-            prefix.push(branch);
-            let r = self.split(outs, prefix, depth, forced.clone(), acc, leaf);
-            prefix.pop();
-            r?;
-        }
-        Ok(())
-    }
-
-    fn leaf(
-        &mut self,
-        o: &Outcome,
-        depth: usize,
-        acc: &[(W, bool)],
-        leaf: &mut LeafFn<'_>,
-    ) -> Result<(), Unsupported> {
-        let mut hyps = acc.to_vec();
-        hyps.extend(o.jumpis.iter().filter(|j| !j.decided).map(|j| (j.word.clone(), j.taken)));
-        match &o.end {
-            End::Halt => leaf(Leaf::End, depth, &hyps),
-            End::Goto(nb, nst) if *nb == self.header => leaf(Leaf::Header(nst), depth + 1, &hyps),
-            End::Goto(nb, nst) => {
-                self.states += 1;
-                let state = State::At(self.states);
-                self.walk(*nb, nst, state, depth + 1, None, &hyps, leaf)
+        let acc = Hyps::from(Vec::new());
+        let mut todo = vec![Task::Block { b, stack: stack.clone(), state, depth: 0, forced, acc }];
+        while let Some(task) = todo.pop() {
+            match task {
+                Task::Block { b, stack, state, depth, forced, acc } => {
+                    if depth > self.limit {
+                        // NOTE: only a cycle that misses the header gets here.
+                        return unsupported(
+                            "a path neither halts nor returns to the loop's header",
+                        );
+                    }
+                    let outs = outcomes(block(self.blocks, b)?, &stack, state, &self.facts)?;
+                    todo.push(Task::Split {
+                        outs: outs.into(),
+                        prefix: Vec::new(),
+                        depth,
+                        forced,
+                        acc,
+                    });
+                }
+                Task::Split { outs, mut prefix, depth, forced, acc } => {
+                    let mut here = outs.iter().filter(|o| o.choices.starts_with(&prefix));
+                    let Some(o) = here
+                        .clone()
+                        .find(|o| o.choices.len() == prefix.len())
+                        .or_else(|| here.next())
+                    else {
+                        return unsupported("a decision without a path");
+                    };
+                    if o.choices.len() == prefix.len() {
+                        let mut hyps = acc.to_vec();
+                        hyps.extend(
+                            o.jumpis
+                                .iter()
+                                .filter(|j| !j.decided)
+                                .map(|j| (j.word.clone(), j.taken)),
+                        );
+                        match &o.end {
+                            End::Halt => leaf(Leaf::End, depth, &hyps)?,
+                            End::Goto(nb, nst) if *nb == self.header => {
+                                leaf(Leaf::Header(nst), depth + 1, &hyps)?
+                            }
+                            End::Goto(nb, nst) => {
+                                self.states += 1;
+                                todo.push(Task::Block {
+                                    b: *nb,
+                                    stack: nst.clone(),
+                                    state: State::At(self.states),
+                                    depth: depth + 1,
+                                    forced: None,
+                                    acc: hyps.into(),
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                    let c = o.jumpis.iter().filter(|j| !j.decided).nth(prefix.len());
+                    let c = c.expect("a free decision").word.clone();
+                    if let Some((f, taken)) = &forced
+                        && *f == c
+                    {
+                        prefix.push(*taken);
+                        todo.push(Task::Split { outs, prefix, depth, forced: None, acc });
+                        continue;
+                    }
+                    let pos = matches!(&*c, Word::Op("lt" | "gt" | "eq" | "iszero", _));
+                    // The positive branch is pushed last, so it is walked first.
+                    for branch in [!pos, pos] {
+                        let mut prefix = prefix.clone();
+                        prefix.push(branch);
+                        let (outs, forced, acc) = (outs.clone(), forced.clone(), acc.clone());
+                        todo.push(Task::Split { outs, prefix, depth, forced, acc });
+                    }
+                }
             }
         }
+        Ok(())
     }
 }
 
@@ -567,34 +619,48 @@ fn loop_limit_of(
         return unsupported("the exit takes no block");
     }
     let facts = Facts::call(selector, nargs);
-    // The header's depth from every entry path.
+    // The header's depth from every entry path, depth first and in the order of each block's
+    // paths, without recursion: an entry path may be as long as the program.
     fn scan(
         blocks: &[Vec<I>],
         (h, e, facts): (usize, usize, &Facts),
-        b: usize,
-        st: &Stack,
-        depth: usize,
         arrivals: &mut Vec<usize>,
     ) -> Result<(), Unsupported> {
-        if depth > e {
-            return unsupported(format!("an entry path is longer than E = {e} blocks"));
+        enum Step {
+            Block(usize, Stack, usize),
+            Arrive(usize),
         }
-        for o in outcomes(block(blocks, b)?, st, State::At(depth), facts)? {
-            match o.end {
-                End::Halt => {}
-                End::Goto(t, nst) if t == h => arrivals.push(nst.len()),
-                End::Goto(t, nst) => scan(blocks, (h, e, facts), t, &nst, depth + 1, arrivals)?,
+        let mut todo = vec![Step::Block(0, Stack::new(), 0)];
+        while let Some(step) = todo.pop() {
+            let (b, st, depth) = match step {
+                Step::Arrive(n) => {
+                    arrivals.push(n);
+                    continue;
+                }
+                Step::Block(b, st, depth) => (b, st, depth),
+            };
+            if depth > e {
+                return unsupported(format!("an entry path is longer than E = {e} blocks"));
             }
+            let mut next = Vec::new();
+            for o in outcomes(block(blocks, b)?, &st, State::At(depth), facts)? {
+                match o.end {
+                    End::Halt => {}
+                    End::Goto(t, nst) if t == h => next.push(Step::Arrive(nst.len())),
+                    End::Goto(t, nst) => next.push(Step::Block(t, nst, depth + 1)),
+                }
+            }
+            todo.extend(next.into_iter().rev());
         }
         Ok(())
     }
     let mut arrivals = Vec::new();
-    scan(blocks, (h, e, &facts), 0, &Stack::new(), 0, &mut arrivals)?;
+    scan(blocks, (h, e, &facts), &mut arrivals)?;
     let n = arrivals.first().copied().unwrap_or_default();
     if arrivals.is_empty() || arrivals.iter().any(|&d| d != n) {
         return unsupported("the header is entered with stacks of different depths");
     }
-    let ws: Stack = (0..n).map(|k| Rc::new(Word::Var(k))).collect();
+    let ws: Stack = (0..n).map(header_word).collect();
     let houts = outcomes(block(blocks, h)?, &ws, State::At(0), &Facts::default())?;
     let mut reasons = Vec::new();
     for shape in shapes_of(&houts, n) {
@@ -626,7 +692,7 @@ fn closes(
     // Iteration: from the header with the guard and a nonzero measure, within B blocks the header
     // again with the guard and a lower measure, or a block that halts.
     let forced = shape.first.clone().map(|f| (f, shape.taken));
-    walk.walk(h, ws, State::At(0), 0, forced, &[], &mut |leaf, depth, hyps| {
+    walk.walk(h, ws, State::At(0), forced, &mut |leaf, depth, hyps| {
         if depth > b {
             return unsupported("an iteration takes more than B blocks");
         }
@@ -641,7 +707,7 @@ fn closes(
     // Exit: from the header with the guard and measure zero, a block that halts within X blocks.
     if shape.kind != ShapeKind::Rotated {
         let forced = shape.first.clone().map(|f| (f, !shape.taken));
-        walk.walk(h, ws, State::At(0), 0, forced, &[], &mut |leaf, depth, _| match leaf {
+        walk.walk(h, ws, State::At(0), forced, &mut |leaf, depth, _| match leaf {
             Leaf::Header(_) => unsupported("the loop's exit returns to its header"),
             Leaf::End if depth + 1 > x => {
                 unsupported(format!("the exit takes more than X = {x} blocks"))
@@ -653,7 +719,7 @@ fn closes(
     // at most M, or a block that halts.
     let mut bounds = Vec::new();
     walk.facts = *facts;
-    walk.walk(0, &Stack::new(), State::Initial, 0, None, &[], &mut |leaf, depth, hyps| {
+    walk.walk(0, &Stack::new(), State::Initial, None, &mut |leaf, depth, hyps| {
         if depth > e {
             return unsupported("an entry path takes more than E blocks");
         }

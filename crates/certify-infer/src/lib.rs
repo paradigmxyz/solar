@@ -28,9 +28,10 @@ pub use input::Contract;
 
 /// How deep the readers of untrusted input nest before refusing: the positional JSON of
 /// [`leaves`] and of candidates, z3's S-expressions and the formulas and words read from them
-/// ([`invariant`]). Well within a thread's stack, and far past any export (15 levels at most).
+/// ([`invariant`]), and the symbolic words a block of the final EVM IR builds ([`sym`]). Well
+/// within a thread's stack, and far past any export (15 levels at most).
 pub const MAX_DEPTH: usize = 256;
 
 /// How many values (JSON values, S-expression tokens and the nodes `let` substitution makes)
-/// those readers take before refusing.
+/// those readers take before refusing, and how many nodes a symbolic word spans as a tree.
 pub const MAX_NODES: usize = 1 << 22;
