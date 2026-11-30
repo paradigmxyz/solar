@@ -326,7 +326,7 @@ pub struct SpecExport {
 /// At 2.0 the bundle held each function's ghost assignments (`FnSpec.ghost_sets`) and the
 /// constructor's spec (`ContractSpec.ctor`), which the Lean module's `def C : Bundle` leaves at
 /// their defaults and states in `C_ghostSets` and `C_ctor`; and the facts had no
-/// `unclassified`. [`upgrade`] moves each function's ghost assignments to
+/// `unclassified`. [`v2_0::upgrade`] moves each function's ghost assignments to
 /// [`ContractExport::ghost_sets`] as the Lean module lists them, drops a constructor spec that
 /// `ctor_export` holds, and refuses what it cannot carry over faithfully.
 pub mod v2_0 {
