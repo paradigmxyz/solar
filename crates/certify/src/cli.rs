@@ -603,7 +603,11 @@ pub fn bind_command(
             built_solar(root, env)
         }
     };
-    let compile = bind::Solar::new(solar, runner.clone())?;
+    // NOTE: the run executes only a read-only copy of solar, in a new directory beside the run's,
+    // so the binary it hashed and checks against the pin is the binary every compile runs.
+    let mut snapshot = work.clone().into_os_string();
+    snapshot.push(".solar");
+    let compile = bind::Solar::snapshot(&solar, Path::new(&snapshot), runner.clone())?;
     let wpgate = args.wp_dir.clone().map(|wp_dir| bind::Wpgate {
         lake: args.lake.clone(),
         wp_dir,
