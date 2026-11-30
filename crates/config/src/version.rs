@@ -49,11 +49,20 @@ pub fn commit_sha() -> Option<&'static str> {
     (!sha.is_empty()).then_some(sha)
 }
 
-/// Whether no tracked file of Solar's worktree had changes when it was built (`false` outside
-/// git).
+/// Whether Solar's sources (`crates/`, `Cargo.toml`, `Cargo.lock`, `.cargo/`,
+/// `rust-toolchain.toml`) had no change from its commit, untracked files included, when it was
+/// built. Only a build with `SOLAR_BUILD_PROVENANCE=1` checks, and reruns its build script
+/// whenever one of them changes; every other build, and a build outside git, reports `false`,
+/// so `true` is never claimed for a dirty build.
 #[cfg(feature = "version")]
 pub fn tree_clean() -> bool {
     env!("SOLAR_TREE_CLEAN") == "true"
+}
+
+/// Whether Solar was built with `SOLAR_BUILD_PROVENANCE=1` ([`tree_clean`]).
+#[cfg(feature = "version")]
+pub fn provenance_tracked() -> bool {
+    env!("SOLAR_BUILD_PROVENANCE_TRACKED") == "true"
 }
 
 /// The cargo profile Solar was built with (`debug`, `release`...).
@@ -161,5 +170,29 @@ mod tests {
         let Some(head) = head else { return };
         let head = String::from_utf8(head.stdout).unwrap();
         assert_eq!(super::commit_sha(), Some(head.trim()));
+    }
+
+    /// Without provenance tracking the tree is never clean; with it, it is clean exactly when
+    /// the sources have no change, which the build script recomputes whenever they change.
+    #[test]
+    fn tree_clean_is_conservative() {
+        if !super::provenance_tracked() {
+            assert!(!super::tree_clean());
+            return;
+        }
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let sources = ["crates", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
+        let status = Command::new("git")
+            .args(["-C", root, "status", "--porcelain", "--untracked-files=all", "--"])
+            .args(sources)
+            .output()
+            .ok()
+            .filter(|output| output.status.success());
+        // NOTE: outside git (a published crate), the tree is never clean.
+        let Some(status) = status else {
+            assert!(!super::tree_clean());
+            return;
+        };
+        assert_eq!(super::tree_clean(), status.stdout.is_empty());
     }
 }
