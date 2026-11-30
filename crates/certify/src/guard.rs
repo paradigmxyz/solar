@@ -25,7 +25,7 @@ use std::{
 };
 
 /// Where the Lean side keeps the negative controls' expected classes, in the pinned checkout.
-pub const NEGATIVES_TABLE: &str = "Certify/Negative/negatives-table.json";
+pub const NEGATIVES_TABLE: &str = "Certify/Negative/table.json";
 
 /// The caveat of a run whose checkout has no expected-class table.
 pub fn no_table_caveat() -> String {
