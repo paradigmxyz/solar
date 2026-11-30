@@ -290,7 +290,9 @@ Two solar-verify binaries are in play, and they need not be one:
   use, when it is not this checkout's", and `solar-certify pins` checks it there; the
   `BinaryPin` has no fields for the pin's `binary` and `tree`, so
   `provenance::check_solar_verify` reads them (and checks the binary's SHA-256) from the pin
-  file until a schema minor version adds them. This checkout's build is not pinned in
+  file until a schema minor version adds them; `CERTIFY_SPEC_VERIFY_BINARY` and
+  `CERTIFY_SPEC_VERIFY_TREE` override them, and the run records them with the rest of its
+  environment. This checkout's build is not pinned in
   `pins.json`: it is built at run time, and debug builds are not reproducible across machines,
   so its digest is the run's record, not a pin.
 
