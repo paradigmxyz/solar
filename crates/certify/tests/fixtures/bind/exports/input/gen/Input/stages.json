@@ -40,7 +40,7 @@
         "pass": "input",
         "pass_run": 0,
         "previous": null,
-        "sha256": "1d3af3994d4a7273aac3bc0fecd632a2cf5aedc2a8db29bf25f0847fdc4c2276"
+        "sha256": "f307ee26beab0509369223d6513841bf2723a45d526ab19366462d3c37360021"
       },
       {
         "definition": "mir1",
@@ -50,7 +50,7 @@
         "pass": "backend-prepare",
         "pass_run": 0,
         "previous": "Stage0.json",
-        "sha256": "5529bc4688b7ee4f36fae4d4127cb535c9fb1ca076e2768b1204a55ac54cc6a5"
+        "sha256": "9f459d568a3fe7c39bf1a4cdfb574ea8211c64a0f0d1ac34f604b0f596e5fb2a"
       },
       {
         "definition": "sched",
@@ -60,7 +60,7 @@
         "pass": "stack-schedule",
         "pass_run": 0,
         "previous": "Mir1.json",
-        "sha256": "a7c9079f7be6f1c6a73e3203e346fff4a691cd859bd30a2064c3ef3e56bf1669"
+        "sha256": "cadbfd8fb845b5a4f681894342a0e17ba43bf69ddc4cdcbcd24ecbf012553e54"
       },
       {
         "definition": "evm1",
@@ -70,7 +70,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 0,
         "previous": "Sched.json",
-        "sha256": "0f3d46724985b11632087f28fef90750655b5c03ae07288f15c566ca2e2316a5"
+        "sha256": "c98fb94ca75b31b6bd3a2c675db0de6bdb6e707c00b2d042dee1606a21f5c8c9"
       },
       {
         "definition": "evm2",
@@ -80,11 +80,11 @@
         "pass": "late-word",
         "pass_run": 0,
         "previous": "Evm1.json",
-        "sha256": "71ebad3f6b4e274ea51fdb741d02b2298b514248fa6067d69938a6c0481b1e96"
+        "sha256": "28993bf52657e404928482de5b862f97d4d87dc97fd8ae4dd1e98f7e3ec427fe"
       }
     ]
   },
   "kind": "stage_manifest",
   "schema": "solar-certify",
-  "version": "1.2"
+  "version": "2.1"
 }

@@ -33,7 +33,7 @@ fn inventory(dir: &Path, source_sha256: &str, extra_job: bool) -> String {
     let jobs = if extra_job { format!("{job},{job}") } else { job };
     let zero = "0".repeat(64);
     format!(
-        r#"{{"schema":"solar-certify","version":"2.0","kind":"binding_inventory","body":{{"bases":[{{"repository":"paradigmxyz/solar","commit":"{base}"}}],"allowed_patches":[],"compiler":{{"commit":"{base}","binary_sha256":"{zero}"}},"checker":{{"repository":"checker","commit":"{base}","executable_sha256":"{zero}","imports_sha256":"{zero}","theorems":[{{"name":"WPGatePair.refines","statement":"Refines {{before}} {{after}}"}}]}},"jobs":[{jobs}],"pairs":[]}}}}"#
+        r#"{{"schema":"solar-certify","version":"2.1","kind":"binding_inventory","body":{{"bases":[{{"repository":"paradigmxyz/solar","commit":"{base}"}}],"allowed_patches":[],"compiler":{{"commit":"{base}","binary_sha256":"{zero}"}},"checker":{{"repository":"checker","commit":"{base}","executable_sha256":"{zero}","imports_sha256":"{zero}","theorems":[{{"name":"WPGatePair.refines","statement":"Refines {{before}} {{after}}"}}]}},"jobs":[{jobs}],"pairs":[]}}}}"#
     )
 }
 
