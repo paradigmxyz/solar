@@ -1,0 +1,44 @@
+{
+  "schema": "solar-certify",
+  "version": "2.0",
+  "kind": "schedule",
+  "body": {
+    "contract": "Entry",
+    "functions": [
+      {
+        "blocks": [
+          {
+            "block": 1,
+            "continues": null,
+            "floating": false,
+            "layout": [
+              {
+                "value": 3
+              },
+              "ret",
+              "junk"
+            ],
+            "start": [
+              2,
+              0
+            ]
+          }
+        ],
+        "calls": [
+          {
+            "below": [
+              "ret"
+            ],
+            "block": 1,
+            "return": 3
+          }
+        ],
+        "entry": 0,
+        "function": 0,
+        "rebuilt": false,
+        "returns": false,
+        "unsupported": null
+      }
+    ]
+  }
+}
