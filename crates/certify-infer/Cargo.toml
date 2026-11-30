@@ -17,7 +17,7 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-solar-certify-schema = { path = "../certify-schema" }
+solar-certify-schema.workspace = true
 alloy-primitives.workspace = true
 sha2.workspace = true
 serde = { workspace = true, features = ["derive"] }
