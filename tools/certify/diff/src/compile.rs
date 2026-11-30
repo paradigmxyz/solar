@@ -1,13 +1,48 @@
 //! The two compilers: the pinned solc (checked by SHA-256 before it runs) and solar.
 
-use crate::obs::unhex;
-use serde_json::Value;
+use crate::{abi::AbiItem, obs::unhex};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{path::Path, process::Command};
+use std::{collections::BTreeMap, path::Path, process::Command};
+
+/// solc's `--combined-json abi,bin,hashes` output.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolcOutput {
+    contracts: BTreeMap<String, SolcContract>,
+    #[allow(dead_code)]
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolcContract {
+    abi: Vec<AbiItem>,
+    bin: String,
+    hashes: BTreeMap<String, String>,
+}
+
+/// solar's `--emit=bin,bin-runtime` output.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolarOutput {
+    contracts: BTreeMap<String, SolarContract>,
+    #[allow(dead_code)]
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolarContract {
+    bin: String,
+    #[serde(rename = "bin-runtime")]
+    bin_runtime: String,
+}
 
 pub struct Solc {
-    pub abi: Value,
-    pub hashes: Value,
+    pub abi: Vec<AbiItem>,
+    /// Method identifiers by signature.
+    pub hashes: BTreeMap<String, String>,
     pub bin: Vec<u8>,
 }
 
@@ -28,10 +63,9 @@ pub fn check_pin(solc: &Path, sha256: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn contract<'a>(json: &'a Value, file: &str, name: &str) -> Result<&'a Value, String> {
-    let cs = json["contracts"].as_object().ok_or("no contracts in the compiler output")?;
+fn contract<T>(mut contracts: BTreeMap<String, T>, file: &str, name: &str) -> Result<T, String> {
     let key = format!("{file}:{name}");
-    cs.get(&key).ok_or_else(|| format!("the compiler output has no {key}"))
+    contracts.remove(&key).ok_or_else(|| format!("the compiler output has no {key}"))
 }
 
 fn rel(sol: &Path) -> (&Path, String) {
@@ -55,18 +89,13 @@ pub fn solc(solc: &Path, sol: &Path, name: &str, via_ir: bool) -> Result<Solc, S
     if !out.status.success() {
         return Err(format!("solc refuses: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let json: Value =
+    let parsed: SolcOutput =
         serde_json::from_slice(&out.stdout).map_err(|e| format!("solc output: {e}"))?;
-    let c = contract(&json, &file, name)?;
-    let abi = match &c["abi"] {
-        Value::String(s) => serde_json::from_str(s).map_err(|e| e.to_string())?,
-        v => v.clone(),
-    };
-    let bin = c["bin"].as_str().ok_or("solc gives no bin")?;
-    if bin.contains("__$") {
+    let c = contract(parsed.contracts, &file, name)?;
+    if c.bin.contains("__$") {
         return Err("solc's bytecode needs library linking (an external library call: outside the statement's one frame)".into());
     }
-    Ok(Solc { abi, hashes: c["hashes"].clone(), bin: unhex(bin)? })
+    Ok(Solc { abi: c.abi, hashes: c.hashes, bin: unhex(&c.bin)? })
 }
 
 pub struct Solar {
@@ -87,11 +116,8 @@ pub fn solar(solar: &Path, sol: &Path, name: &str, options: &[String]) -> Result
     if !out.status.success() {
         return Err(format!("solar refuses: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let json: Value =
+    let parsed: SolarOutput =
         serde_json::from_slice(&out.stdout).map_err(|e| format!("solar output: {e}"))?;
-    let c = contract(&json, &file, name)?;
-    Ok(Solar {
-        bin: unhex(c["bin"].as_str().ok_or("solar gives no bin")?)?,
-        runtime: unhex(c["bin-runtime"].as_str().ok_or("solar gives no bin-runtime")?)?,
-    })
+    let c = contract(parsed.contracts, &file, name)?;
+    Ok(Solar { bin: unhex(&c.bin)?, runtime: unhex(&c.bin_runtime)? })
 }

@@ -5,7 +5,66 @@
 
 use crate::obs::Call;
 use revm::primitives::U256;
-use serde_json::Value;
+use serde::Deserialize;
+
+/// One parameter of solc's JSON ABI.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AbiParam {
+    #[allow(dead_code)]
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+    #[allow(dead_code)]
+    pub internal_type: Option<String>,
+    pub components: Option<Vec<AbiParam>>,
+    #[allow(dead_code)]
+    pub indexed: Option<bool>,
+}
+
+/// One entry of solc's JSON ABI, by its `type`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum AbiItem {
+    #[serde(rename_all = "camelCase")]
+    Function {
+        name: String,
+        inputs: Vec<AbiParam>,
+        #[allow(dead_code)]
+        outputs: Vec<AbiParam>,
+        state_mutability: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Constructor {
+        inputs: Vec<AbiParam>,
+        #[allow(dead_code)]
+        state_mutability: String,
+    },
+    Event {
+        #[allow(dead_code)]
+        name: String,
+        #[allow(dead_code)]
+        inputs: Vec<AbiParam>,
+        #[allow(dead_code)]
+        anonymous: bool,
+    },
+    Error {
+        #[allow(dead_code)]
+        name: String,
+        #[allow(dead_code)]
+        inputs: Vec<AbiParam>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Fallback {
+        #[allow(dead_code)]
+        state_mutability: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Receive {
+        #[allow(dead_code)]
+        state_mutability: String,
+    },
+}
 
 /// A word-sized parameter type the generator knows the clean range of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,21 +126,21 @@ fn scalar(ty: &str) -> Option<Scalar> {
 }
 
 /// The static words of a parameter (a static array or struct of words flattened).
-fn words(param: &Value) -> Result<Vec<Scalar>, String> {
-    let ty = param["type"].as_str().ok_or("parameter without a type")?;
+fn words(param: &AbiParam) -> Result<Vec<Scalar>, String> {
+    let ty = param.ty.as_str();
     if let Some(open) = ty.rfind('[') {
         let inner = &ty[..open];
         let len = &ty[open + 1..ty.len() - 1];
         let n: usize =
             len.parse().map_err(|_| format!("dynamic array {ty} inside a static type"))?;
         let mut sub = param.clone();
-        sub["type"] = Value::String(inner.to_string());
+        sub.ty = inner.to_string();
         let w = words(&sub)?;
         return Ok((0..n).flat_map(|_| w.clone()).collect());
     }
     if ty == "tuple" {
         let mut out = vec![];
-        for c in param["components"].as_array().ok_or("tuple without components")? {
+        for c in param.components.as_ref().ok_or("tuple without components")? {
             out.extend(words(c)?);
         }
         return Ok(out);
@@ -89,8 +148,8 @@ fn words(param: &Value) -> Result<Vec<Scalar>, String> {
     scalar(ty).map(|s| vec![s]).ok_or_else(|| format!("unsupported type {ty}"))
 }
 
-fn params_of(param: &Value) -> Result<Vec<Param>, String> {
-    let ty = param["type"].as_str().ok_or("parameter without a type")?;
+fn params_of(param: &AbiParam) -> Result<Vec<Param>, String> {
+    let ty = param.ty.as_str();
     if ty == "bytes" || ty == "string" {
         return Ok(vec![Param::Bytes]);
     }
@@ -102,49 +161,47 @@ fn params_of(param: &Value) -> Result<Vec<Param>, String> {
     Ok(words(param)?.into_iter().map(Param::Word).collect())
 }
 
-fn canonical(param: &Value) -> String {
-    let ty = param["type"].as_str().unwrap_or("");
+fn canonical(param: &AbiParam) -> String {
+    let ty = param.ty.as_str();
     if let Some(rest) = ty.strip_prefix("tuple") {
-        let inner: Vec<String> = param["components"]
-            .as_array()
-            .map(|cs| cs.iter().map(canonical).collect())
-            .unwrap_or_default();
+        let inner: Vec<String> = param.components.iter().flatten().map(canonical).collect();
         return format!("({}){rest}", inner.join(","));
     }
     ty.to_string()
 }
 
-fn inputs(item: &Value) -> Result<Vec<Param>, String> {
-    let inputs = item["inputs"].as_array().cloned().unwrap_or_default();
+fn inputs(inputs: &[AbiParam]) -> Result<Vec<Param>, String> {
     inputs.iter().map(params_of).collect::<Result<Vec<_>, _>>().map(|v| v.concat())
 }
 
 /// The external functions in `abi` with selectors from `hashes` (solc's method identifiers).
-pub fn functions(abi: &Value, hashes: &Value) -> Result<Vec<Function>, String> {
+pub fn functions(
+    abi: &[AbiItem],
+    hashes: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<Function>, String> {
     let mut out = vec![];
-    for item in abi.as_array().ok_or("the ABI is not an array")? {
-        if item["type"] != "function" {
-            continue;
-        }
-        let name = item["name"].as_str().ok_or("function without a name")?;
-        let ins = item["inputs"].as_array().cloned().unwrap_or_default();
+    for item in abi {
+        let AbiItem::Function { name, inputs: ins, state_mutability, .. } = item else { continue };
         let signature =
             format!("{name}({})", ins.iter().map(canonical).collect::<Vec<_>>().join(","));
-        let sel = hashes[&signature]
-            .as_str()
+        let sel = hashes
+            .get(&signature)
             .ok_or_else(|| format!("solc gives no method identifier for {signature}"))?;
         let selector = crate::obs::unhex(sel)?;
-        let payable = item["stateMutability"] == "payable";
-        out.push(Function { signature, selector, payable, params: inputs(item) });
+        let payable = state_mutability == "payable";
+        out.push(Function { signature, selector, payable, params: inputs(ins) });
     }
     Ok(out)
 }
 
 /// The constructor's parameters (none when the ABI declares no constructor).
-pub fn constructor(abi: &Value) -> Result<Vec<Param>, String> {
-    match abi.as_array().and_then(|a| a.iter().find(|i| i["type"] == "constructor")) {
+pub fn constructor(abi: &[AbiItem]) -> Result<Vec<Param>, String> {
+    match abi.iter().find_map(|i| match i {
+        AbiItem::Constructor { inputs: ins, .. } => Some(ins),
+        _ => None,
+    }) {
         None => Ok(vec![]),
-        Some(c) => inputs(c),
+        Some(ins) => inputs(ins),
     }
 }
 
