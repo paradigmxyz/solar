@@ -135,7 +135,8 @@ def check(
         # Normalize each execution before comparing it. Keep byte memory abstract
         # for the range-proved read/write laws; expanding every symbolic byte
         # before reading a disjoint FMP word loses that useful structure.
-        abstract = MIR_UNFOLD
+        # A fixed slot can reduce even when other frame values are symbolic.
+        abstract = MIR_UNFOLD + ", MIR.State.fixedSlot"
         for name in (
             "before",
             "after",

@@ -142,7 +142,9 @@ def edit_source(source, response):
     return candidate, explanation.strip()
 
 
-def request_patch(binary, model, auth_file, run, source, timeout):
+def request_patch(
+    binary, model, auth_file, run, source, timeout, *, source_path=LAYOUT
+):
     checkout = run / "checkout"
     response = run / "response.txt"
     started = time.monotonic()
@@ -161,17 +163,21 @@ def request_patch(binary, model, auth_file, run, source, timeout):
     if status:
         raise ValueError(f"NanoCodex proposal attempt exited with {status}")
     elapsed = round(time.monotonic() - started, 2)
-    candidate, explanation = edit_source(source, response.read_text())
-    (checkout / LAYOUT).write_text(candidate)
+    return {**stage_patch(run, source, source_path), "request_seconds": elapsed}
+
+
+def stage_patch(run, source, source_path):
+    checkout = run / "checkout"
+    candidate, explanation = edit_source(source, (run / "response.txt").read_text())
+    (checkout / source_path).write_text(candidate)
     git(checkout, "diff", "--check")
-    patch = git(checkout, "diff", "--no-ext-diff", "--no-textconv", "--", LAYOUT)
+    patch = git(checkout, "diff", "--no-ext-diff", "--no-textconv", "--", source_path)
     (run / "proposal.patch").write_bytes(patch)
     git(checkout, "apply", "--reverse", "--check", run / "proposal.patch")
     (run / "explanation.txt").write_text(explanation + "\n")
     return {
         "status": "proposal",
         "patch_sha256": digest(patch),
-        "request_seconds": elapsed,
     }
 
 

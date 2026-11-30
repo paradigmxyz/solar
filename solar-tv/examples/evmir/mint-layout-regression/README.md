@@ -168,3 +168,6 @@ runtimes rank higher and equal byte counts share a rank. The benchmark
 measures size on Morpho Blue. The correctness gate proves the selected
 ERC20Mock entries. The comparison records both timings and the difference
 from the single-agent binary for review.
+
+The [transfer pilots](../../nanocodex-transfer/README.md) use the same
+adapter for a MIR storage-slot pass and a standalone Rust search.

@@ -33,6 +33,27 @@ class MirSlotTests(unittest.TestCase):
             record["witness"]["observations"], record["witness"]["native_observations"]
         )
 
+    def test_zero_stride_lowering_with_symbolic_index(self):
+        fixture = ROOT / "examples/nanocodex-transfer/symbolic-stride.mir"
+        before = fixture.read_text()
+        captured = subprocess.check_output(
+            [
+                SOLAR,
+                fixture,
+                "-Ogas",
+                "-Zmir-pipeline=lower-mapping-slots",
+                "-Zvalidate-ir=true",
+            ],
+            text=True,
+        )
+        after = captured[captured.index("@module") :]
+        _, proof = self.pair(before, after)
+        self.assertEqual(proof["evidence"], "kernel-proof")
+        changed = after.replace("mstore 0, 3 ", "mstore 0, 4 ")
+        self.assertNotEqual(after, changed)
+        _, witness = self.pair(before, changed, status=1)
+        self.assertEqual(witness["evidence"], "kernel-and-rust-replay")
+
     def test_bytes_keys_memory_and_calldata(self):
         for name in ("slots-bytes-memory", "slots-bytes-calldata"):
             with self.subTest(name=name):
