@@ -30,6 +30,7 @@
 #[cfg(test)]
 use snapbox as _;
 
+pub mod binding;
 pub mod cert;
 pub mod interface;
 pub mod lean;
@@ -52,7 +53,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = Version { major: 1, minor: 3 };
+pub const VERSION: Version = Version { major: 1, minor: 4 };
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -285,6 +286,10 @@ documents! {
     CertifyRequest(request::CertifyRequest) = "certify_request",
     /// solc's compact AST of a source, from the pinned solc (since 1.2) ([`source::SolcAst`]).
     SolcAst(source::SolcAst) = "solc_ast",
+    /// The binding gate's inventory (since 1.4) ([`binding::BindingInventory`]).
+    BindingInventory(binding::BindingInventory) = "binding_inventory",
+    /// The binding gate's report (since 1.4) ([`binding::BindingReport`]).
+    BindingReport(binding::BindingReport) = "binding_report",
 }
 
 impl fmt::Display for Kind {
@@ -464,4 +469,6 @@ bodies! {
     RunManifest(run::RunManifest),
     CertifyRequest(request::CertifyRequest),
     SolcAst(source::SolcAst),
+    BindingInventory(binding::BindingInventory),
+    BindingReport(binding::BindingReport),
 }

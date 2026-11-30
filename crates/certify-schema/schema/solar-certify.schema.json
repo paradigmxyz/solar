@@ -58,6 +58,30 @@
       ],
       "type": "object"
     },
+    "AllowedPatch": {
+      "additionalProperties": false,
+      "description": "A patch allowed on top of the bases.",
+      "properties": {
+        "commit": {
+          "description": "The commit it is.",
+          "type": "string"
+        },
+        "repository": {
+          "description": "The repository it applies to.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "commit",
+        "title"
+      ],
+      "type": "object"
+    },
     "AsmCert": {
       "additionalProperties": false,
       "description": "An assembly certificate for one final EVM IR stage and its bytecode.",
@@ -137,6 +161,25 @@
         }
       ]
     },
+    "Base": {
+      "additionalProperties": false,
+      "description": "A commit a run is based on.",
+      "properties": {
+        "commit": {
+          "description": "The commit.",
+          "type": "string"
+        },
+        "repository": {
+          "description": "The repository.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "commit"
+      ],
+      "type": "object"
+    },
     "BinOp": {
       "description": "`BinOp`.",
       "enum": [
@@ -182,6 +225,125 @@
         "about",
         "commit",
         "sha256"
+      ],
+      "type": "object"
+    },
+    "BindingInventory": {
+      "additionalProperties": false,
+      "description": "The exact set of jobs and pairs a binding run must check: nothing more, nothing less.",
+      "properties": {
+        "allowed_patches": {
+          "description": "The patches allowed on them.",
+          "items": {
+            "$ref": "#/$defs/AllowedPatch"
+          },
+          "type": "array"
+        },
+        "bases": {
+          "description": "The bases.",
+          "items": {
+            "$ref": "#/$defs/Base"
+          },
+          "type": "array"
+        },
+        "compiler": {
+          "$ref": "#/$defs/ExpectedCompiler",
+          "description": "The compiler."
+        },
+        "jobs": {
+          "description": "The compiles.",
+          "items": {
+            "$ref": "#/$defs/Job"
+          },
+          "type": "array"
+        },
+        "pairs": {
+          "description": "The pairs.",
+          "items": {
+            "$ref": "#/$defs/Pair"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "bases",
+        "allowed_patches",
+        "compiler",
+        "jobs",
+        "pairs"
+      ],
+      "type": "object"
+    },
+    "BindingReport": {
+      "additionalProperties": false,
+      "description": "The binding gate's report.",
+      "properties": {
+        "admission": {
+          "description": "Each memory-capped unit the run admitted.",
+          "items": {
+            "$ref": "#/$defs/Admission"
+          },
+          "type": "array"
+        },
+        "allowed_patches": {
+          "description": "The patches allowed on them.",
+          "items": {
+            "$ref": "#/$defs/AllowedPatch"
+          },
+          "type": "array"
+        },
+        "bases": {
+          "description": "The bases, as the inventory names them and as checked.",
+          "items": {
+            "$ref": "#/$defs/Base"
+          },
+          "type": "array"
+        },
+        "controls": {
+          "description": "The refusing controls.",
+          "items": {
+            "$ref": "#/$defs/ControlResult"
+          },
+          "type": "array"
+        },
+        "exit": {
+          "description": "The driver's exit status: 0 only when `ok`.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "inventory_sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The inventory's SHA-256."
+        },
+        "jobs": {
+          "description": "Every job's result, in inventory order.",
+          "items": {
+            "$ref": "#/$defs/JobResult"
+          },
+          "type": "array"
+        },
+        "ok": {
+          "description": "Whether everything held: every job and pair passed, none was omitted, every control was\nrefused.",
+          "type": "boolean"
+        },
+        "pairs": {
+          "description": "Every pair's result, in inventory order.",
+          "items": {
+            "$ref": "#/$defs/PairResult"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "inventory_sha256",
+        "bases",
+        "allowed_patches",
+        "admission",
+        "jobs",
+        "pairs",
+        "controls",
+        "ok",
+        "exit"
       ],
       "type": "object"
     },
@@ -872,6 +1034,38 @@
       ],
       "type": "object"
     },
+    "ControlResult": {
+      "additionalProperties": false,
+      "description": "A refusing control: an edited input the gate must refuse.",
+      "properties": {
+        "control": {
+          "description": "The control (`omitted-pair`, `stale-import`, `substituted-import`,\n`failed-compile-leftover`, `stage0-mislabelled`...).",
+          "type": "string"
+        },
+        "edit": {
+          "description": "What it edits, in words.",
+          "type": "string"
+        },
+        "refused": {
+          "description": "Whether the gate refused it, as it must.",
+          "type": "boolean"
+        },
+        "why": {
+          "description": "The gate's reason.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "control",
+        "edit",
+        "refused",
+        "why"
+      ],
+      "type": "object"
+    },
     "Counter": {
       "additionalProperties": false,
       "description": "A loop's counter, when it is a counted loop.",
@@ -1030,6 +1224,58 @@
         "key",
         "offset",
         "size"
+      ],
+      "type": "object"
+    },
+    "DigestChain": {
+      "additionalProperties": false,
+      "description": "What binds a job's export together: compiler, source, options, stages and runtime.",
+      "properties": {
+        "compiler_commit": {
+          "description": "The compiler's commit.",
+          "type": "string"
+        },
+        "compiler_sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The compiler binary's SHA-256."
+        },
+        "compiler_tree_clean": {
+          "description": "Whether the compiler's tree was clean.",
+          "type": "boolean"
+        },
+        "options_sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The SHA-256 of the options, one per line."
+        },
+        "runtime_sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The runtime bytecode's SHA-256."
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The source's SHA-256."
+        },
+        "stage_manifest_sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The stage manifest's SHA-256."
+        },
+        "stages": {
+          "description": "Every stage document, in order.",
+          "items": {
+            "$ref": "#/$defs/StageDigest"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "compiler_commit",
+        "compiler_sha256",
+        "compiler_tree_clean",
+        "source_sha256",
+        "options_sha256",
+        "stage_manifest_sha256",
+        "stages",
+        "runtime_sha256"
       ],
       "type": "object"
     },
@@ -1235,6 +1481,46 @@
       },
       "required": [
         "signature"
+      ],
+      "type": "object"
+    },
+    "Expect": {
+      "description": "What a job's compile must do.",
+      "oneOf": [
+        {
+          "const": "compiles",
+          "description": "Compile and export every stage.",
+          "type": "string"
+        },
+        {
+          "const": "fails",
+          "description": "Fail, leaving no bindable file.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExpectedCompiler": {
+      "additionalProperties": false,
+      "description": "The compiler every job must be compiled with.",
+      "properties": {
+        "binary_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The binary's SHA-256, when pinned."
+        },
+        "commit": {
+          "description": "The commit, 40 hex digits.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "commit"
       ],
       "type": "object"
     },
@@ -2047,6 +2333,40 @@
         }
       ]
     },
+    "ImportDigest": {
+      "additionalProperties": false,
+      "description": "An artifact a binding module imported, as Lean read it.",
+      "properties": {
+        "path": {
+          "description": "The artifact.",
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The SHA-256 of the bytes read."
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "InputKind": {
+      "description": "What a job's source is.",
+      "oneOf": [
+        {
+          "const": "sol",
+          "description": "Solidity.",
+          "type": "string"
+        },
+        {
+          "const": "mir",
+          "description": "MIR text.",
+          "type": "string"
+        }
+      ]
+    },
     "Inst": {
       "description": "`Inst`.",
       "oneOf": [
@@ -2652,6 +2972,110 @@
       ],
       "type": "object"
     },
+    "Job": {
+      "additionalProperties": false,
+      "description": "One compile.",
+      "properties": {
+        "contract": {
+          "description": "The contract whose stages are bound.",
+          "type": "string"
+        },
+        "expect": {
+          "$ref": "#/$defs/Expect",
+          "description": "What the compile must do."
+        },
+        "id": {
+          "description": "Its id, unique in the inventory.",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/InputKind",
+          "description": "What the source is."
+        },
+        "options": {
+          "description": "The solar options, beside the export flags the driver adds.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "source": {
+          "description": "The source, relative to the inventory.",
+          "type": "string"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The source's SHA-256."
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "source_sha256",
+        "input",
+        "contract",
+        "options",
+        "expect"
+      ],
+      "type": "object"
+    },
+    "JobResult": {
+      "additionalProperties": false,
+      "description": "One job's result.",
+      "properties": {
+        "chain": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DigestChain"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The digest chain, for a job that compiled."
+        },
+        "exit": {
+          "description": "The compile's exit status.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "fresh_output": {
+          "description": "Whether the output directory was new and empty before the compile.",
+          "type": "boolean"
+        },
+        "job": {
+          "description": "The job.",
+          "type": "string"
+        },
+        "leftovers": {
+          "description": "Bindable files a failed compile left, which must be none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "$ref": "#/$defs/Outcome",
+          "description": "The outcome."
+        },
+        "why": {
+          "description": "Why it failed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "job",
+        "exit",
+        "fresh_output",
+        "leftovers",
+        "outcome",
+        "why"
+      ],
+      "type": "object"
+    },
     "Kind": {
       "description": "The kind of a document, the `kind` field of its [`Envelope`].",
       "oneOf": [
@@ -2743,6 +3167,16 @@
         {
           "const": "solc_ast",
           "description": "solc's compact AST of a source, from the pinned solc (since 1.2) ([`source::SolcAst`]).",
+          "type": "string"
+        },
+        {
+          "const": "binding_inventory",
+          "description": "The binding gate's inventory (since 1.4) ([`binding::BindingInventory`]).",
+          "type": "string"
+        },
+        {
+          "const": "binding_report",
+          "description": "The binding gate's report (since 1.4) ([`binding::BindingReport`]).",
           "type": "string"
         }
       ]
@@ -3274,6 +3708,21 @@
         }
       ]
     },
+    "Outcome": {
+      "description": "What became of one check.",
+      "oneOf": [
+        {
+          "const": "pass",
+          "description": "It held.",
+          "type": "string"
+        },
+        {
+          "const": "fail",
+          "description": "It did not.",
+          "type": "string"
+        }
+      ]
+    },
     "PackagePin": {
       "additionalProperties": false,
       "description": "A lake package at a revision.",
@@ -3290,6 +3739,130 @@
       "required": [
         "name",
         "rev"
+      ],
+      "type": "object"
+    },
+    "Pair": {
+      "additionalProperties": false,
+      "description": "A pass's input and output stage, bound by a Lean theorem.",
+      "properties": {
+        "file": {
+          "description": "The output stage's document.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Its id, unique in the inventory.",
+          "type": "string"
+        },
+        "job": {
+          "description": "The job whose export holds both stages.",
+          "type": "string"
+        },
+        "module": {
+          "description": "The Lean module that binds them.",
+          "type": "string"
+        },
+        "pass": {
+          "description": "The pass.",
+          "type": "string"
+        },
+        "pass_run": {
+          "description": "The pass's invocation in its pipeline.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previous": {
+          "description": "The input stage's document, as the stage manifest names it.",
+          "type": "string"
+        },
+        "theorem": {
+          "description": "The binding theorem.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "job",
+        "pass",
+        "pass_run",
+        "previous",
+        "file",
+        "module",
+        "theorem"
+      ],
+      "type": "object"
+    },
+    "PairResult": {
+      "additionalProperties": false,
+      "description": "One pair's result.",
+      "properties": {
+        "file_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The output stage's SHA-256 in the job's export."
+        },
+        "fresh_imports": {
+          "description": "Whether it was elaborated with a build directory of its own run.",
+          "type": "boolean"
+        },
+        "imports": {
+          "description": "What the binding module imported, each checked against the export.",
+          "items": {
+            "$ref": "#/$defs/ImportDigest"
+          },
+          "type": "array"
+        },
+        "lean_report_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The SHA-256 of the Lean report the outcome rests on."
+        },
+        "outcome": {
+          "$ref": "#/$defs/Outcome",
+          "description": "The outcome."
+        },
+        "pair": {
+          "description": "The pair.",
+          "type": "string"
+        },
+        "previous_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The input stage's SHA-256 in the job's export."
+        },
+        "why": {
+          "description": "Why it failed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "pair",
+        "imports",
+        "fresh_imports",
+        "outcome",
+        "why"
       ],
       "type": "object"
     },
@@ -4671,6 +5244,25 @@
         "index",
         "pass",
         "program"
+      ],
+      "type": "object"
+    },
+    "StageDigest": {
+      "additionalProperties": false,
+      "description": "A stage document as a job's export holds it.",
+      "properties": {
+        "file": {
+          "description": "The document.",
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "Its SHA-256."
+        }
+      },
+      "required": [
+        "file",
+        "sha256"
       ],
       "type": "object"
     },
@@ -6113,7 +6705,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.3. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.4. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -6531,6 +7123,54 @@
         },
         "kind": {
           "const": "solc_ast"
+        },
+        "schema": {
+          "const": "solar-certify"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schema",
+        "version",
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/BindingInventory"
+        },
+        "kind": {
+          "const": "binding_inventory"
+        },
+        "schema": {
+          "const": "solar-certify"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schema",
+        "version",
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/BindingReport"
+        },
+        "kind": {
+          "const": "binding_report"
         },
         "schema": {
           "const": "solar-certify"

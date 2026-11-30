@@ -35,6 +35,7 @@ Every file is an envelope:
 | `admission`, `verdict`, `record`, `run_manifest` | driver | people, CI | a run's cgroup admission, verdict, record and receipt manifest |
 | `certify_request` (1.1) | driver | Lean | what a run asks Lean to prove, and the digests of the documents it names; from 1.2 also the succeeds-if witness, each loop function's route, any-caller, constructor widths and the negative control it is |
 | `solc_ast` (1.2) | driver (pinned solc) | Lean | solc's compact AST of the source, for Lean's source front end |
+| `binding_inventory`, `binding_report` (1.4) | the stage-pair binding's owner; driver | driver; reviewers | the exact jobs and stage pairs a binding run must check, and the fail-closed report of checking them |
 
 ## The driver and Lean
 

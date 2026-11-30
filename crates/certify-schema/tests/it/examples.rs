@@ -2,6 +2,11 @@
 
 use solar_certify_schema::{
     Document, Hex, Int, Kind, Sha256, Word,
+    binding::{
+        AllowedPatch, Base, BindingInventory, BindingReport, ControlResult, DigestChain, Expect,
+        ExpectedCompiler, ImportDigest, InputKind, Job, JobResult, Outcome, Pair, PairResult,
+        StageDigest,
+    },
     cert::{AsmCert, AsmRoute, Cert, FixedFuel, FuelVerdict, Limit},
     interface::{self, EntryKind, Interface, Mutability, Param, Span, Tag, WordType},
     lean::{LeanReport, ReplayChecker, ReplayReceipt, ReplayShard, TheoremResult, TheoremStatus},
@@ -511,6 +516,8 @@ pub(crate) fn example(kind: Kind) -> Document {
         .into(),
         Kind::ReplayReceipt => replay().into(),
         Kind::CertifyRequest => request(),
+        Kind::BindingInventory => inventory().into(),
+        Kind::BindingReport => binding_report(),
         Kind::SolcAst => solar_certify_schema::source::SolcAst {
             source: SourceFile { path: "Entry.sol".into(), sha256: sha(0xf4) },
             solc: SolcPin { version: "0.8.35".into(), sha256: sha(0x35) },
@@ -630,6 +637,114 @@ fn request() -> Document {
             id: "stage-opcode".into(),
             expected_class: "stage mismatch".into(),
         }),
+    }
+    .into()
+}
+
+fn inventory() -> BindingInventory {
+    BindingInventory {
+        bases: vec![Base {
+            repository: "paradigmxyz/solar".into(),
+            commit: "8d46e55f956c50288be4252a8e7504602af2b0cc".into(),
+        }],
+        allowed_patches: vec![AllowedPatch {
+            repository: "paradigmxyz/solar".into(),
+            commit: "a436072d53c8d2e3c71d6f535911b01b3b1898cc".into(),
+            title: "feat(certify-schema): add the versioned certification interchange schema"
+                .into(),
+        }],
+        compiler: ExpectedCompiler {
+            commit: "8d46e55f956c50288be4252a8e7504602af2b0cc".into(),
+            binary_sha256: None,
+        },
+        jobs: vec![
+            Job {
+                id: "counter".into(),
+                source: "Counter.sol".into(),
+                source_sha256: sha(0xc0),
+                input: InputKind::Sol,
+                contract: "Counter".into(),
+                options: ["-Ogas", "--evm-version", "osaka"].map(String::from).to_vec(),
+                expect: Expect::Compiles,
+            },
+            Job {
+                id: "unsupported".into(),
+                source: "Unsupported.mir".into(),
+                source_sha256: sha(0xc1),
+                input: InputKind::Mir,
+                contract: "Unsupported".into(),
+                options: vec![],
+                expect: Expect::Fails,
+            },
+        ],
+        pairs: vec![Pair {
+            id: "counter-dce-1".into(),
+            job: "counter".into(),
+            pass: "dce".into(),
+            pass_run: 1,
+            previous: "Mir2.json".into(),
+            file: "Mir3.json".into(),
+            module: "Bind.Counter.Dce1".into(),
+            theorem: "Bind.Counter.Dce1.binds".into(),
+        }],
+    }
+}
+
+fn binding_report() -> Document {
+    BindingReport {
+        inventory_sha256: sha(0x1e),
+        bases: inventory().bases,
+        allowed_patches: inventory().allowed_patches,
+        admission: vec![admission()],
+        jobs: vec![
+            JobResult {
+                job: "counter".into(),
+                exit: 0,
+                fresh_output: true,
+                chain: Some(DigestChain {
+                    compiler_commit: "8d46e55f956c50288be4252a8e7504602af2b0cc".into(),
+                    compiler_sha256: sha(0xc3),
+                    compiler_tree_clean: true,
+                    source_sha256: sha(0xc0),
+                    options_sha256: sha(0x0b),
+                    stage_manifest_sha256: sha(0x5a),
+                    stages: vec![StageDigest { file: "Mir3.json".into(), sha256: sha(0x33) }],
+                    runtime_sha256: sha(0xb9),
+                }),
+                leftovers: vec![],
+                outcome: Outcome::Pass,
+                why: vec![],
+            },
+            JobResult {
+                job: "unsupported".into(),
+                exit: 1,
+                fresh_output: true,
+                chain: None,
+                leftovers: vec![],
+                outcome: Outcome::Pass,
+                why: vec![],
+            },
+        ],
+        pairs: vec![PairResult {
+            pair: "counter-dce-1".into(),
+            previous_sha256: Some(sha(0x32)),
+            file_sha256: Some(sha(0x33)),
+            imports: vec![ImportDigest { path: "gen/Counter/Mir3.json".into(), sha256: sha(0x33) }],
+            fresh_imports: true,
+            lean_report_sha256: Some(sha(0x1a)),
+            outcome: Outcome::Pass,
+            why: vec![],
+        }],
+        controls: vec![ControlResult {
+            control: "substituted-import".into(),
+            edit: "Mir3.json replaced by another job's Mir3.json after the inventory".into(),
+            refused: true,
+            why: vec![
+                "counter-dce-1: imported gen/Counter/Mir3.json differs from the export".into(),
+            ],
+        }],
+        ok: true,
+        exit: 0,
     }
     .into()
 }
