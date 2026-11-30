@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "2.1",
+  "version": "2.2",
   "kind": "admission",
   "body": {
     "cgroup": "/system.slice/entry-ship.service",

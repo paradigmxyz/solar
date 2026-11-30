@@ -72,7 +72,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = V2_1;
+pub const VERSION: Version = V2_2;
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -328,16 +328,53 @@ fn decode_spec_export_2_0(body: &str) -> serde_json::Result<Document> {
     Ok(export.into())
 }
 
+/// A 2.0 or 2.1 `pins`, read as 2.2 states it ([`pins::v2_1::upgrade`]), or refused with why
+/// it cannot be.
+fn decode_pins_2_1(body: &str) -> serde_json::Result<Document> {
+    let pins = strict::from_str::<pins::v2_1::Pins>(body)?;
+    let pins = pins::v2_1::upgrade(pins).map_err(|e| {
+        serde_json::Error::custom(format_args!("a version 2.1 pins that 2.2 cannot state: {e}"))
+    })?;
+    Ok(pins.into())
+}
+
 const V2_0: Version = Version { major: 2, minor: 0 };
 const V2_1: Version = Version { major: 2, minor: 1 };
+const V2_2: Version = Version { major: 2, minor: 2 };
 
 /// Every document this crate reads: its kind, the version it was written at, and the decoder of
 /// that version's wire shape. A version is read only by its own row; a kind at a version without
 /// a row is refused.
 ///
-/// 2.1 added `spec_export`'s `ContractExport.ghost_sets` and `FnFacts.unclassified`, and moved
-/// the ghost assignments out of the bundle; every other kind's 2.0 shape is its 2.1 shape.
+/// 2.2 added `pins`' `PackagePin::sha256`, so a 2.0 or 2.1 `pins` reads only when it pins no
+/// package; every other kind's 2.1 shape is its 2.2 shape. 2.1 added `spec_export`'s
+/// `ContractExport.ghost_sets` and `FnFacts.unclassified`, and moved the ghost assignments out of
+/// the bundle; every other kind's 2.0 shape is its 2.1 shape.
 pub const DECODERS: &[(Kind, Version, Decoder)] = &[
+    (Kind::Stage, V2_2, decode::<stage::Stage>),
+    (Kind::StageManifest, V2_2, decode::<manifest::StageManifest>),
+    (Kind::Schedule, V2_2, decode::<manifest::Schedule>),
+    (Kind::Interface, V2_2, decode::<interface::Interface>),
+    (Kind::SpecExport, V2_2, decode::<spec::SpecExport>),
+    (Kind::LoopHeads, V2_2, decode::<loops::LoopHeads>),
+    (Kind::SourceFacts, V2_2, decode::<source::SourceFacts>),
+    (Kind::Pins, V2_2, decode::<pins::Pins>),
+    (Kind::AsmCert, V2_2, decode::<cert::AsmCert>),
+    (Kind::LeanReport, V2_2, decode::<lean::LeanReport>),
+    (Kind::ReplayReceipt, V2_2, decode::<lean::ReplayReceipt>),
+    (Kind::Admission, V2_2, decode::<run::Admission>),
+    (Kind::Verdict, V2_2, decode::<run::Verdict>),
+    (Kind::Record, V2_2, decode::<run::Record>),
+    (Kind::RunManifest, V2_2, decode::<run::RunManifest>),
+    (Kind::CertifyRequest, V2_2, decode::<request::CertifyRequest>),
+    (Kind::SolcAst, V2_2, decode::<source::SolcAst>),
+    (Kind::BindingInventory, V2_2, decode::<binding::BindingInventory>),
+    (Kind::BindingReport, V2_2, decode::<binding::BindingReport>),
+    (Kind::LoopFuel, V2_2, decode::<cert::LoopFuel>),
+    (Kind::LoopCandidate, V2_2, decode::<invariant::LoopCandidate>),
+    (Kind::BackendOutput, V2_2, decode::<request::BackendOutput>),
+    (Kind::LoopLeaves, V2_2, decode::<invariant::LoopLeaves>),
+    (Kind::SpecApplication, V2_2, decode::<spec_apply::SpecApplication>),
     (Kind::Stage, V2_1, decode::<stage::Stage>),
     (Kind::StageManifest, V2_1, decode::<manifest::StageManifest>),
     (Kind::Schedule, V2_1, decode::<manifest::Schedule>),
@@ -345,7 +382,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::SpecExport, V2_1, decode::<spec::SpecExport>),
     (Kind::LoopHeads, V2_1, decode::<loops::LoopHeads>),
     (Kind::SourceFacts, V2_1, decode::<source::SourceFacts>),
-    (Kind::Pins, V2_1, decode::<pins::Pins>),
+    (Kind::Pins, V2_1, decode_pins_2_1),
     (Kind::AsmCert, V2_1, decode::<cert::AsmCert>),
     (Kind::LeanReport, V2_1, decode::<lean::LeanReport>),
     (Kind::ReplayReceipt, V2_1, decode::<lean::ReplayReceipt>),
@@ -369,7 +406,7 @@ pub const DECODERS: &[(Kind, Version, Decoder)] = &[
     (Kind::SpecExport, V2_0, decode_spec_export_2_0),
     (Kind::LoopHeads, V2_0, decode::<loops::LoopHeads>),
     (Kind::SourceFacts, V2_0, decode::<source::SourceFacts>),
-    (Kind::Pins, V2_0, decode::<pins::Pins>),
+    (Kind::Pins, V2_0, decode_pins_2_1),
     (Kind::AsmCert, V2_0, decode::<cert::AsmCert>),
     (Kind::LeanReport, V2_0, decode::<lean::LeanReport>),
     (Kind::ReplayReceipt, V2_0, decode::<lean::ReplayReceipt>),
