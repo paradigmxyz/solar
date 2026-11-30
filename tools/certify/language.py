@@ -71,11 +71,6 @@ class Item:
             raise ValueError(f"a place {src!r} cannot be read")
         return cls(node_type, int(parts[0]), tuple(literals))
 
-    def line(self, text):
-        """The 1-based line of its start in the source `text`, as `line N`: `start` is a byte
-        offset, as solc's places are, so the lines are counted in the UTF-8 bytes of `text`."""
-        return f"line {text.encode().count(b'\n', 0, self.start) + 1}"
-
 
 @dataclasses.dataclass(frozen=True)
 class SourceUnit:
@@ -107,24 +102,25 @@ class SolcPin:
         return cls.parse(_field(_field(doc, "body", dict), "solc", dict))
 
 
-def reasons(ast, text):
-    """The envelope's reasons (its feature, where and detail) for each pragma of the source unit
-    `ast`, whose source is `text`, outside the certified subset."""
-    try:
-        unit = SourceUnit.parse(ast)
-        return [
-            {
-                "feature": "language version",
-                "where": i.line(text),
-                "detail": ABICODER_V1,
-            }
-            for i in unit.nodes
-            if i.node_type == "PragmaDirective" and i.literals == ("abicoder", "v1")
-        ]
-    except ValueError as e:
-        # Fail closed: what cannot be read is named, never skipped.
-        detail = f"solc's AST of the source cannot be read: {e}"
-        return [{"feature": "language version", "where": "", "detail": detail}]
+def reads(units):
+    """(node, why) for each pragma outside the certified subset in the source unit ASTs `units`
+    (every source of the compile's closure, as generic.closure_units gives them), in their order.
+    The node is solc's, which the envelope places in its own source; a unit that cannot be read is
+    (None, why): named, never skipped."""
+    out = []
+    for ast in units:
+        try:
+            unit = SourceUnit.parse(ast)
+        except ValueError as e:
+            out.append((None, f"solc's AST of a source cannot be read: {e}"))
+            continue
+        for node, item in zip(_field(ast, "nodes", list), unit.nodes, strict=True):
+            if item.node_type == "PragmaDirective" and item.literals == (
+                "abicoder",
+                "v1",
+            ):
+                out.append((node, ABICODER_V1))
+    return out
 
 
 def admitted_solc(solc, version, pin=None):
