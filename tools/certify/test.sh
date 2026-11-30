@@ -7,8 +7,9 @@
 # a pipe would hide (tools/certify/inputs.sh), missing or malformed records, truncated spec exports
 # and a solar-verify cut short (tools/certify/spec.sh, export_check.py). The audit cases, which
 # need Lean on PATH, check that tools/certify/audit.sh rejects a declared axiom, native_decide and
-# sorry. The kernel replay, its accounting and the checker are solidity-lean's certify executable,
-# tested there (tests/certify/CertifyTest.lean).
+# sorry, and the cold-start case that solidity-lean's certify executable builds from a pristine
+# checkout. The kernel replay, its accounting and the checker are solidity-lean's certify
+# executable, tested there (tests/certify/CertifyTest.lean).
 #
 #   tools/certify/test.sh
 #
@@ -289,6 +290,28 @@ if FAKE_VERIFY_MODE=whole bash "$root/tools/certify/spec.sh" "$tmp/fake-verify" 
     echo "ok   vc-export-whole: $(grep -o 'is whole.*' "$tmp/out")"
 else
     echo "FAIL vc-export-whole:"; sed 's/^/  /' "$tmp/out" | tail -10; failures=$((failures + 1))
+fi
+
+# Cold start: solidity-lean's certify executable builds from a pristine checkout with no .lake,
+# as build_certify_tool (tools/certify/inputs.sh) runs it, and the old step, which sent lake's log
+# into .lake before it existed, never starts lake there.
+if command -v lake > /dev/null; then
+    cold="$tmp/cold-src"
+    mkdir -p "$cold"
+    echo "${CERTIFY_LEAN_TOOLCHAIN:-leanprover/lean4:v4.35.0}" > "$cold/lean-toolchain"
+    printf 'name = "cold"\n\n[[lean_exe]]\nname = "certify"\nroot = "Main"\n' > "$cold/lakefile.toml"
+    printf 'def main : IO Unit := IO.println "certify stand-in"\n' > "$cold/Main.lean"
+    git -C "$cold" init -q
+    git -C "$cold" add -A
+    git -C "$cold" -c user.name=certify -c user.email=certify@localhost commit -q -m cold
+    git clone -q "$cold" "$tmp/cold-legacy"
+    git clone -q "$cold" "$tmp/cold"
+    unit legacy-log-into-missing-lake "cold-legacy/.lake/certify-tool.log: No such file or directory" \
+        "[[ ! -e '$tmp/cold-legacy/.lake' ]]; (cd '$tmp/cold-legacy' && lake build certify > '$tmp/cold-legacy/.lake/certify-tool.log' 2>&1); echo REACHED"
+    unit_ok cold-start "pristine checkout: built .*certify stand-in" \
+        "[[ ! -e '$tmp/cold/.lake' ]]; build_certify_tool '$tmp/cold' 2000; [[ ! -e '$tmp/cold/.lake/build/bin' ]]; echo \"pristine checkout: built \$('$tmp/cold/.lake/certify-tool/certify')\""
+else
+    echo "skip cold-start: no lake on PATH"
 fi
 
 # The audits themselves, when Lean is on PATH: a theorem that uses a declared axiom, native_decide

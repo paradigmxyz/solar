@@ -528,14 +528,8 @@ rm -rf "$lean_dir/.lake/build/lib/lean/$name" "$lean_dir/.lake/build/ir/$name"
 # directory (no_planted_bins refuses executables there). The driver runs it by absolute path under
 # lake env.
 certify_bin="$lean_dir/.lake/certify-tool/certify"
-rm -rf "$lean_dir/.lake/certify-tool" "$lean_dir/.lake/build/bin"
 printf 'certify: '
-(cd "$lean_dir" && ${threads[@]+"${threads[@]}"} lake "-KleanMemory=$memory" build certify > "$lean_dir/.lake/certify-tool.log" 2>&1) ||
-    { tail -40 "$lean_dir/.lake/certify-tool.log" >&2; die "solidity-lean's certify executable does not build"; }
-tail -n 1 "$lean_dir/.lake/certify-tool.log"
-mkdir -p "$lean_dir/.lake/certify-tool"
-cp "$lean_dir/.lake/build/bin/certify" "$certify_bin" || die "cannot copy the certify executable"
-rm -rf "$lean_dir/.lake/build/bin"
+build_certify_tool "$lean_dir" "$memory" ${threads[@]+"${threads[@]}"} || die "solidity-lean's certify executable does not build"
 if [[ $lakefile == lakefile.lean ]]; then
     if ! grep -Eq "^lean_lib («$name»|$name)( |$)" lakefile.lean; then
         cat >> lakefile.lean <<EOF
