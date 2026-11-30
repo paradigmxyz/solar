@@ -111,8 +111,10 @@ shape.json keys (Lean terms without tactics or commands):
             well-typed NonVacuous, or the checked absence of a spec. The source's digest
             (--source, hashed here), the stage files' digests (each file under --gen hashed here),
             the bytecode's digest and the compiler, options, EVM version and optimization go to
-            the record (expected), which the driver's binding check reads, never into the
-            statement; it imports no generated proof-side module, and Final.lean imports the
+            the record (expected), never into the statement. The promotion gate (generic.py
+            loop_promotion_problem) compares the source's and the bytes' digests and checks the
+            stage list's shape and that a compiler is named; it compares no stage digest and no
+            option. The statement imports no generated proof-side module, and Final.lean imports the
             inventory module and the stage manifest (GEN/Manifest.lean), which keeps the manifest
             in the final's closure.
 The strongest status is reported only for kind "certified" with the specification from
@@ -1253,9 +1255,10 @@ def lean_str(s):
 def stage_manifest(gen, contract, exported=None):
     """The stage export's manifest (GEN/Manifest.lean, solar -Zemit-lean-stages), read for its stage
     list, and every stage file's SHA-256 computed here from the file Lean builds: [(file, def, pass,
-    sha)]. The record lists them (expected.stages) for the driver's binding check; the statement
-    states none of them. Every stage module of GEN must be listed, the first lowered MIR (Stage0,
-    lower-evm-shaped) first and the assembled Bytecode last."""
+    sha)]. The record lists them (expected.stages) and the statement states none of them; the
+    promotion gate checks only the list's shape, and nothing on the loop route compares these
+    digests with the manifest's own. Every stage module of GEN must be listed, the first lowered
+    MIR (Stage0, lower-evm-shaped) first and the assembled Bytecode last."""
     import hashlib
     import pathlib
 
@@ -1404,8 +1407,11 @@ def loop_expected_mode(a, shape):
     The statement speaks of terms only (the stages through the export, the spec and the bytes). The
     artifacts' digests (this run's source, hashed here from --source; each stage file under --gen,
     hashed here; the bytes) and the compile's metadata (expected.toolchain: compiler, arguments,
-    EVM version, optimization) go to the record's expected, for the driver's binding check, which
-    ties the terms to exactly those artifacts; none is a conjunct of the statement."""
+    EVM version, optimization) go to the record's expected; none is a conjunct of the statement.
+    Of these, the promotion gate (generic.py loop_promotion_problem) compares source_sha256 with
+    the source file and runtime_sha256 with the fresh-byte gate's, and checks expected.stages only
+    for its shape (Stage0's lower-evm-shaped first, Bytecode last) and expected.toolchain only for a
+    compiler: no stage digest or option value is compared there or elsewhere on the loop route."""
     import hashlib
     import pathlib
 

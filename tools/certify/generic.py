@@ -5559,8 +5559,10 @@ def loop_promotion_problem(record, reasons, src, ast, a):
     * no NatSpec tag that applies beyond one function (a contract invariant, a constructor's or a
       state variable's), which no part states;
     * every spec of the export's kernel-checked inventory is a part's;
-    * the final is final.py's expected statement (term 6), binding this run's source, bytes and
-      inventory, and a stage chain from the lowered MIR to the bytecode, with a compiler;
+    * the final is final.py's expected statement (term 6), stating this run's bytes and inventory,
+      whose record names this run's source (its SHA-256 compared) and bytes, a stage list from the
+      lowered MIR to the bytecode (its shape only, no digest compared) and a compiler (its presence
+      only, no option compared);
     * every runtime entry point is covered by selector (functionSelector), not by name, so an
       overload no part states refuses (review 216, F1);
     * each part states its function's exported spec, proved by the bridge with a well-typed
@@ -5660,7 +5662,10 @@ def loop_promotion_problem(record, reasons, src, ast, a):
     # Term 6: the final is final.py's expected statement, which states the export's inventory, the
     # bytes, and per function the inhabited valid calls, Shapes.Certified and the well-typed
     # NonVacuous or the checked absence of a spec (the inventory module in the final's closure).
-    # The source's and stages' digests and the toolchain are in its record, checked here.
+    # Of its record (expected), this gate compares source_sha256 with the source file and
+    # runtime_sha256 with the fresh-byte gate's, and checks only the stage list's shape (Stage0's
+    # lower-evm-shaped first, Bytecode last) and that the toolchain names a compiler: no stage
+    # digest, option, EVM version or optimization is compared here or elsewhere on the loop route.
     ex = fin.get("expected") or {}
     if fin.get("statement_kind") != "expected" or not ex:
         return "the final is not the expected statement (statement expected)"
@@ -5668,7 +5673,7 @@ def loop_promotion_problem(record, reasons, src, ast, a):
         ex.get("source_sha256")
         != hashlib.sha256(pathlib.Path(src).read_bytes()).hexdigest()
     ):
-        return "the expected statement's record names another source than this run's"
+        return "the expected statement's record names another source digest than this source file's"
     if ex.get("runtime_sha256") != fb.get("runtime_sha256"):
         return "the expected statement binds other bytes than the fresh-byte gate's"
     if ex.get("inventory") != inv.get("specs") or ex.get("inventory_module") != inv.get(
@@ -5683,9 +5688,15 @@ def loop_promotion_problem(record, reasons, src, ast, a):
         or st[0].get("pass") != "lower-evm-shaped"
         or st[-1].get("file") != "Bytecode"
     ):
-        return "the expected statement's record lists no stage chain from the lowered MIR to the bytecode"
+        return (
+            "the expected statement's record has no stage list from the lowered MIR "
+            "(lower-evm-shaped) to Bytecode (its shape is checked, not its digests)"
+        )
     if not (ex.get("toolchain") or {}).get("compiler"):
-        return "the expected statement's record names no compiler"
+        return (
+            "the expected statement's record names no compiler "
+            "(its presence is checked, not its value or the options)"
+        )
     stated = {p.get("selector") for p in lf["parts"].values()}
     extra = [s["name"] for s in inv.get("specs", []) if s.get("selector") not in stated]
     if extra:

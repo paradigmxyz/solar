@@ -1980,7 +1980,8 @@ def reason(e, where=""):
 
 def toolchain(run, solar, src, name=None):
     """The compiler and the options the driver's stage export ran with (generic.export_stages), for
-    the expected statement's binding of the stage manifest: the solc-compatible version the pinned
+    the expected statement's record (expected.toolchain; the statement does not state it, and the
+    promotion gate checks only that it names a compiler): the solc-compatible version the pinned
     solar reports, and the arguments it was given (the source's name, generic.OPTIONS, the runtime
     emit and the stage export, under run NAME's own namespace when NAME is given, as
     generic.export_stages passes it: export_ns.run_prefix)."""
@@ -2419,8 +2420,9 @@ def attach(
             "files": files,
             "final": fin,
             # The expected statement's record (final.py): what the statement states (the export's
-            # inventory, the bytes) and, for the binding check, the source's, stages' and bytes'
-            # digests and the toolchain, which the statement does not state.
+            # inventory, the bytes) and the source's, stages' and bytes' digests and the toolchain,
+            # which it does not. generic.loop_promotion_problem compares the source's and bytes'
+            # digests and checks the stage list's shape and the compiler's presence only.
             "expected": fin.get("expected"),
             "axioms": axioms.group(1).split(", ") if axioms else None,
             "fresh_byte": {

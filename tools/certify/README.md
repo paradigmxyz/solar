@@ -225,11 +225,18 @@ the theorem's axioms are audited (only `propext`, `Classical.choice` and `Quot.s
 A published statement speaks of terms: the stages through the export, the specification and the
 bytes. The loop route's expected statement (`statement` `expected` with `parts`) states the bytes,
 the export's spec inventory and each loop function's claim, and no digest of an artifact or the
-compile's metadata. The SHA-256 of the source, of each stage file and of the bytecode, and the
-compiler, its options, the EVM version and the optimization, are in the run's manifest and the
-record's `expected` (`source_sha256`, `stages`, `runtime_sha256`, `toolchain`), which the
-driver's binding check reads, so the same terms give the same statement whatever compiler string or
-file bytes produced them.
+compile's metadata, so the same terms give the same statement whatever compiler string or file
+bytes produced them. [final.py](final.py) writes those to the record's `expected` instead:
+`source_sha256` (the `--source` file, hashed), `stages` (each stage file the stage manifest
+`GEN/Manifest.lean` lists, hashed), `runtime_sha256` (the bytes) and `toolchain` (the
+driver's compiler and options). The promotion gate (`loop_promotion_problem` in
+[generic.py](generic.py)) checks, of these, that `source_sha256` is the source file's SHA-256 and
+`runtime_sha256` that of the fresh-byte gate's bytes, that `stages` runs from the lowered MIR
+(pass `lower-evm-shaped`) to `Bytecode` (its shape, not its digests), and that `toolchain` names
+a compiler (its presence, not its value). Nothing on the loop route compares a stage digest with
+the files or with the manifest's own digests, or the compiler, its options, the EVM version or the
+optimization with the manifest's. `scripts/certify`'s step 3 compares the export's `manifest.json`
+digests with the source, the stage files and the bytes, on its own route only.
 
 For a contract whose source stage is the generic check, `shape.json`'s `generic` block makes
 [shape_gen.py](shape_gen.py) write that proof module, `Certified/NAME/Shape.lean`, from this run's
