@@ -1,1 +1,908 @@
-//! TODO(lake): filled in by its own commit.
+//! Lean, run through lake: the module list a request needs, their builds, the kernel replay of
+//! the published theorem's closure and the final check.
+//!
+//! The driver reads Lean's answers only from schema documents ([`LeanReport`],
+//! [`ReplayReceipt`]), never from what Lean prints. The Lean side provides:
+//!
+//! - `lake exe certify modules REQUEST`: writes the run's thin modules and a `lean_report` at the
+//!   request's `report` path, whose `modules` probe is the ordered list of modules to build;
+//! - `lake build MODULE`, once per module of that list, one module at a time;
+//! - `lake exe certify replay REQUEST`: writes a `replay_receipt`;
+//! - `lake exe certify check-final REQUEST`: writes the final check's `lean_report`.
+//!
+//! [`Lean`] is that interface; [`LakeLean`] runs it, and [`prove`] runs the whole sequence and
+//! checks what came back.
+//!
+//! The environment is read as the shell driver read it ([`LakeSettings::from_env`]):
+//! `LEAN_MEMORY` (MB per Lean process, default 3000), `LEAN_NUM_THREADS` (threads per Lean
+//! process, default 1), `CERTIFY_LAKE_JOBS` (Lean processes one lake build runs at once, default
+//! 1: lake's scheduler runs on Lean's task pool, so each build gets `LEAN_NUM_THREADS` set to it,
+//! and the Lean processes it starts get the per-process count back through
+//! `CERTIFY_LEAN_THREADS`), `CERTIFY_REPLAY_MEMORY` and `CERTIFY_REPLAY_SHARDS` (the kernel
+//! replay's cap per process, default `LEAN_MEMORY`, and its process count, default 1), and
+//! `CERTIFY_WRAP`, a command prefix (such as a job slot limiter) for the lake processes that
+//! build, split on blanks as the shell's `read -a` splits its first line. The final check and the
+//! kernel replay never run through `CERTIFY_WRAP`, and a run with one set says so
+//! ([`LakeSettings::wrap_caveat`]).
+
+use crate::{Error, Result, util};
+use solar_certify_schema::{
+    Body,
+    lean::{LeanReport, ReplayReceipt, TheoremStatus},
+    request::CertifyRequest,
+};
+use std::{
+    collections::BTreeSet,
+    fmt,
+    fs::OpenOptions,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+/// The axioms a replayed closure may hold.
+pub const ALLOWED_AXIOMS: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
+
+/// What the driver asks of Lean. Every answer is a schema document Lean wrote, never its output.
+pub trait Lean {
+    /// Writes the request's thin modules and returns the `lean_report` whose `modules` probe
+    /// lists the modules to build, in order.
+    fn modules(&mut self, request: &Path) -> Result<LeanReport>;
+
+    /// Builds the modules, one at a time, in order; refused at the first that does not check.
+    fn build(&mut self, modules: &[String]) -> Result<()>;
+
+    /// Replays the published theorem's whole closure in the kernel and returns the receipt.
+    fn replay(&mut self, request: &Path) -> Result<ReplayReceipt>;
+
+    /// Checks the published statement against the compiled environments and returns the
+    /// checker's `lean_report`.
+    fn check_final(&mut self, request: &Path) -> Result<LeanReport>;
+}
+
+/// The Lean resource settings of a run, from the environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LakeSettings {
+    /// `LEAN_MEMORY`: the cap of each Lean process, in MB.
+    pub memory_mb: u64,
+    /// `LEAN_NUM_THREADS`: the threads of each Lean process, as given.
+    pub threads: String,
+    /// `CERTIFY_LAKE_JOBS`: the Lean processes one lake build runs at once.
+    pub jobs: u64,
+    /// `CERTIFY_REPLAY_MEMORY`: the cap of each kernel replay process, in MB.
+    pub replay_memory_mb: u64,
+    /// `CERTIFY_REPLAY_SHARDS`: the kernel replay's processes.
+    pub replay_shards: u64,
+    /// `CERTIFY_WRAP` as it was set.
+    pub wrap_raw: String,
+    /// `CERTIFY_WRAP`'s words: the prefix of every lake process that builds.
+    pub wrap: Vec<String>,
+}
+
+impl Default for LakeSettings {
+    fn default() -> Self {
+        Self {
+            memory_mb: 3000,
+            threads: "1".into(),
+            jobs: 1,
+            replay_memory_mb: 3000,
+            replay_shards: 1,
+            wrap_raw: String::new(),
+            wrap: Vec::new(),
+        }
+    }
+}
+
+/// A positive decimal integer (`^[1-9][0-9]*$`), or none.
+fn positive(s: &str) -> Option<u64> {
+    if s.is_empty() || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+impl LakeSettings {
+    /// The settings `get` (an environment lookup) gives; an unset or empty variable takes its
+    /// default. Refused, with the shell driver's words, when a count is not a positive integer.
+    pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let var = |name: &str, default: &str| {
+            get(name).filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
+        };
+        let threads = var("LEAN_NUM_THREADS", "1");
+        let jobs = positive(&var("CERTIFY_LAKE_JOBS", "1"))
+            .ok_or_else(|| Error::refused("CERTIFY_LAKE_JOBS must be a positive integer"))?;
+        let memory = var("LEAN_MEMORY", "3000");
+        let memory_mb = positive(&memory)
+            .ok_or_else(|| Error::refused("LEAN_MEMORY must be a positive integer"))?;
+        let replay_memory_mb = positive(&var("CERTIFY_REPLAY_MEMORY", &memory))
+            .ok_or_else(|| Error::refused("CERTIFY_REPLAY_MEMORY must be a positive integer"))?;
+        let shards = var("CERTIFY_REPLAY_SHARDS", "1");
+        let replay_shards = positive(&shards).ok_or_else(|| {
+            Error::refused(format!("CERTIFY_REPLAY_SHARDS is not a positive number: {shards}"))
+        })?;
+        let wrap_raw = get("CERTIFY_WRAP").unwrap_or_default();
+        let wrap = split_wrap(&wrap_raw);
+        Ok(Self { memory_mb, threads, jobs, replay_memory_mb, replay_shards, wrap_raw, wrap })
+    }
+
+    /// The settings of this process's environment.
+    pub fn from_process_env() -> Result<Self> {
+        Self::from_env(|name| std::env::var(name).ok())
+    }
+
+    /// The caveat a run whose builds ran through `CERTIFY_WRAP` records.
+    pub fn wrap_caveat(&self) -> Option<String> {
+        (!self.wrap_raw.is_empty())
+            .then(|| format!("provenance: the builds ran through CERTIFY_WRAP={}", self.wrap_raw))
+    }
+
+    /// The variables every lake process gets.
+    pub fn env(&self) -> Vec<(String, String)> {
+        vec![
+            ("LEAN_NUM_THREADS".into(), self.threads.clone()),
+            ("CERTIFY_LAKE_JOBS".into(), self.jobs.to_string()),
+            ("CERTIFY_LEAN_THREADS".into(), self.threads.clone()),
+            ("LEAN_MEMORY".into(), self.memory_mb.to_string()),
+        ]
+    }
+}
+
+/// `CERTIFY_WRAP`'s words: its first line split on blanks, backslashes kept, as
+/// `read -r -a wrap <<<"$CERTIFY_WRAP"` splits it.
+pub fn split_wrap(wrap: &str) -> Vec<String> {
+    let first = wrap.split('\n').next().unwrap_or_default();
+    first.split([' ', '\t']).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+/// A process to run: its program and arguments, the variables it gets beyond the driver's own
+/// environment, and its working directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invocation {
+    /// The program and its arguments.
+    pub argv: Vec<String>,
+    /// Variables set for it.
+    pub env: Vec<(String, String)>,
+    /// Its working directory.
+    pub dir: PathBuf,
+}
+
+impl Invocation {
+    /// The command, its output appended to `log`.
+    pub fn command(&self, log: &Path) -> Result<Command> {
+        let (program, args) =
+            self.argv.split_first().ok_or_else(|| Error::Other("an empty command line".into()))?;
+        if let Some(parent) = log.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
+        }
+        let open = || {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+                .map_err(|e| Error::io(format!("opening {}", log.display()), e))
+        };
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .current_dir(&self.dir)
+            .stdin(Stdio::null())
+            .stdout(open()?)
+            .stderr(open()?);
+        Ok(cmd)
+    }
+
+    /// Runs it to completion, its output appended to `log`; its exit status, or none when a
+    /// signal ended it.
+    pub fn run(&self, log: &Path) -> Result<Option<i32>> {
+        let status = self
+            .command(log)?
+            .status()
+            .map_err(|e| Error::io(format!("running {}", self.argv[0]), e))?;
+        Ok(status.code())
+    }
+}
+
+impl fmt::Display for Invocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "cd {}", self.dir.display())?;
+        for (k, v) in &self.env {
+            writeln!(f, "{k}={v}")?;
+        }
+        write!(f, "{}", self.argv.join(" "))
+    }
+}
+
+/// [`Lean`] through lake, in a Lean project.
+#[derive(Clone, Debug)]
+pub struct LakeLean {
+    /// The lake program.
+    pub lake: PathBuf,
+    /// The Lean project (the solidity-lean checkout).
+    pub project: PathBuf,
+    /// The resource settings.
+    pub settings: LakeSettings,
+    /// The prefix each build runs under after `CERTIFY_WRAP` (such as the sandbox), empty for
+    /// none.
+    pub build_prefix: Vec<String>,
+    /// Where every process's output goes, for people; the driver never reads it.
+    pub log: PathBuf,
+    /// Where the replay writes its receipt; by default `replay_receipt.json` beside the request.
+    pub replay_receipt: Option<PathBuf>,
+    /// Where the final check writes its report; by default `check_final.json` beside the request.
+    pub check_final_report: Option<PathBuf>,
+}
+
+impl LakeLean {
+    /// lake in `project` with `settings`, logging to `log`.
+    pub fn new(lake: PathBuf, project: PathBuf, settings: LakeSettings, log: PathBuf) -> Self {
+        Self {
+            lake,
+            project,
+            settings,
+            build_prefix: Vec::new(),
+            log,
+            replay_receipt: None,
+            check_final_report: None,
+        }
+    }
+
+    fn lake(&self) -> String {
+        self.lake.display().to_string()
+    }
+
+    fn certify(&self, wrapped: bool, verb: &str, request: &Path) -> Vec<String> {
+        let mut argv = if wrapped { self.settings.wrap.clone() } else { Vec::new() };
+        argv.extend([self.lake(), "exe".into(), "certify".into(), verb.into()]);
+        argv.push(request.display().to_string());
+        argv
+    }
+
+    /// `lake exe certify modules REQUEST`, through `CERTIFY_WRAP` (it builds).
+    pub fn modules_invocation(&self, request: &Path) -> Invocation {
+        Invocation {
+            argv: self.certify(true, "modules", request),
+            env: self.settings.env(),
+            dir: self.project.clone(),
+        }
+    }
+
+    /// The build of one module: `CERTIFY_WRAP`, the build prefix, then
+    /// `env LEAN_NUM_THREADS=JOBS lake -KleanMemory=MB build MODULE`.
+    pub fn build_invocation(&self, module: &str) -> Invocation {
+        let s = &self.settings;
+        let mut argv = s.wrap.clone();
+        argv.extend(self.build_prefix.iter().cloned());
+        argv.extend([
+            "env".into(),
+            format!("LEAN_NUM_THREADS={}", s.jobs),
+            self.lake(),
+            format!("-KleanMemory={}", s.memory_mb),
+            "build".into(),
+            module.into(),
+        ]);
+        Invocation { argv, env: s.env(), dir: self.project.clone() }
+    }
+
+    /// `lake exe certify replay REQUEST`, never through `CERTIFY_WRAP`, with the replay's cap
+    /// and shard count.
+    pub fn replay_invocation(&self, request: &Path) -> Invocation {
+        let s = &self.settings;
+        let mut env = s.env();
+        env.push(("CERTIFY_REPLAY_MEMORY".into(), s.replay_memory_mb.to_string()));
+        env.push(("CERTIFY_REPLAY_SHARDS".into(), s.replay_shards.to_string()));
+        Invocation { argv: self.certify(false, "replay", request), env, dir: self.project.clone() }
+    }
+
+    /// `lake exe certify check-final REQUEST`, never through `CERTIFY_WRAP`.
+    pub fn check_final_invocation(&self, request: &Path) -> Invocation {
+        Invocation {
+            argv: self.certify(false, "check-final", request),
+            env: self.settings.env(),
+            dir: self.project.clone(),
+        }
+    }
+
+    /// Where the modules step writes its report: the request's `report`, relative to it.
+    pub fn report_path(request: &Path) -> Result<PathBuf> {
+        let req = CertifyRequest::read(&util::read_to_string(request)?)
+            .map_err(|e| Error::Other(format!("{}: {e}", request.display())))?;
+        Ok(beside(request, &req.report))
+    }
+
+    fn replay_receipt_path(&self, request: &Path) -> PathBuf {
+        self.replay_receipt.clone().unwrap_or_else(|| beside(request, "replay_receipt.json"))
+    }
+
+    fn check_final_path(&self, request: &Path) -> PathBuf {
+        self.check_final_report.clone().unwrap_or_else(|| beside(request, "check_final.json"))
+    }
+
+    /// Runs `inv` after removing a stale `out`, then reads the document it wrote there.
+    fn answer<T: Body>(&self, inv: &Invocation, out: &Path, what: &str) -> Result<T> {
+        remove_stale(out)?;
+        match inv.run(&self.log)? {
+            Some(0) => {}
+            status => {
+                return Err(Error::refused(format!(
+                    "{what} failed ({}; see {})",
+                    exit_words(status),
+                    self.log.display()
+                )));
+            }
+        }
+        if !out.is_file() {
+            return Err(Error::refused(format!(
+                "{what} wrote no {} at {}",
+                T::KIND,
+                out.display()
+            )));
+        }
+        T::read(&util::read_to_string(out)?)
+            .map_err(|e| Error::refused(format!("{what} wrote {}: {e}", out.display())))
+    }
+}
+
+impl Lean for LakeLean {
+    fn modules(&mut self, request: &Path) -> Result<LeanReport> {
+        let out = Self::report_path(request)?;
+        self.answer(&self.modules_invocation(request), &out, "lake exe certify modules")
+    }
+
+    fn build(&mut self, modules: &[String]) -> Result<()> {
+        for module in modules {
+            let status = self.build_invocation(module).run(&self.log)?;
+            if status != Some(0) {
+                return Err(Error::refused(format!(
+                    "{module} does not check ({}; see {})",
+                    exit_words(status),
+                    self.log.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn replay(&mut self, request: &Path) -> Result<ReplayReceipt> {
+        let out = self.replay_receipt_path(request);
+        self.answer(&self.replay_invocation(request), &out, "lake exe certify replay")
+    }
+
+    fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
+        let out = self.check_final_path(request);
+        self.answer(&self.check_final_invocation(request), &out, "lake exe certify check-final")
+    }
+}
+
+/// `rel` relative to `request`'s directory.
+fn beside(request: &Path, rel: &str) -> PathBuf {
+    request.parent().unwrap_or_else(|| Path::new("")).join(rel)
+}
+
+fn remove_stale(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Error::io(format!("removing {}", path.display()), e)),
+    }
+}
+
+fn exit_words(status: Option<i32>) -> String {
+    match status {
+        Some(code) => format!("exit status {code}"),
+        None => "killed by a signal".into(),
+    }
+}
+
+/// Whether `name` is a module name lake builds as one module: dot-separated non-empty
+/// components, no blanks, no facet (`:`) and no target sigil (`+`, `@`, `-`) in front.
+pub fn is_module_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['+', '@', '-', '='])
+        && !name.contains(':')
+        && !name.chars().any(char::is_whitespace)
+        && name.split('.').all(|c| !c.is_empty())
+}
+
+/// The modules a `modules` report lists, in order: refused unless its `modules` probe is a
+/// non-empty list of distinct module names.
+pub fn module_list(report: &LeanReport) -> Result<Vec<String>> {
+    let refuse = |why: &str| Error::refused(format!("the module list of {} {why}", report.module));
+    let list = report
+        .probes
+        .get("modules")
+        .ok_or_else(|| refuse("is missing (no modules probe)"))?
+        .as_array()
+        .ok_or_else(|| refuse("is not a list"))?;
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(list.len());
+    for m in list {
+        let m = m.as_str().ok_or_else(|| refuse(&format!("holds {m}, not a module name")))?;
+        if !is_module_name(m) {
+            return Err(refuse(&format!("holds {}, not a module name", crate::scan::py_repr(m))));
+        }
+        if !seen.insert(m) {
+            return Err(refuse(&format!("lists {m} twice")));
+        }
+        out.push(m.to_string());
+    }
+    if out.is_empty() {
+        return Err(refuse("is empty: nothing to build"));
+    }
+    Ok(out)
+}
+
+/// Checks a kernel replay's receipt accounts for the whole closure: every constant replayed and
+/// none trusted or unaccounted for, no `sorryAx`, no axiom beyond [`ALLOWED_AXIOMS`], every shard
+/// of the replay present and exited 0, their proofs adding up to the closure's theorem proofs, and
+/// the checker exited 0.
+pub fn check_receipt(receipt: &ReplayReceipt) -> Result<()> {
+    let r = receipt;
+    let refuse = |why: String| {
+        Error::refused(format!(
+            "the kernel replay of the closure of {} is not accounted for: {why}",
+            r.theorem
+        ))
+    };
+    if r.unit != "constants" {
+        return Err(refuse(format!("its unit is {:?}, not constants", r.unit)));
+    }
+    if r.replayed_count != r.closure || r.constants.len() as u64 != r.closure {
+        return Err(refuse(format!(
+            "{} of {} constants replayed ({} listed)",
+            r.replayed_count,
+            r.closure,
+            r.constants.len()
+        )));
+    }
+    if r.trusted_count != 0 || !r.trusted.is_empty() {
+        return Err(refuse(format!("{} constants trusted without replay", r.trusted_count)));
+    }
+    if !r.unaccounted.is_empty() {
+        return Err(refuse(format!("constants unaccounted for: {}", r.unaccounted.join(", "))));
+    }
+    if r.sorry_present || r.axioms.iter().any(|a| a == "sorryAx") {
+        return Err(refuse("the closure holds sorryAx".into()));
+    }
+    let beyond: Vec<&str> = r
+        .axioms
+        .iter()
+        .chain(&r.axioms_allowed)
+        .filter(|a| !ALLOWED_AXIOMS.contains(&a.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !beyond.is_empty() {
+        return Err(refuse(format!(
+            "the closure holds axioms beyond {}: {}",
+            ALLOWED_AXIOMS.join(", "),
+            beyond.join(", ")
+        )));
+    }
+    if r.shards.is_empty() {
+        return Err(refuse("no shard ran".into()));
+    }
+    let n = r.shards.len() as u64;
+    for (k, s) in r.shards.iter().enumerate() {
+        if u64::from(s.shard) != k as u64 || u64::from(s.of) != n {
+            return Err(refuse(format!(
+                "shard {} of {} is listed as shard {k} of {n}",
+                s.shard, s.of
+            )));
+        }
+        if s.exit != 0 {
+            return Err(refuse(format!("shard {k} of {n} exited with status {}", s.exit)));
+        }
+    }
+    let proofs: u64 = r.shards.iter().map(|s| s.proofs_checked).sum();
+    if proofs != r.theorem_proofs {
+        return Err(refuse(format!(
+            "the shards checked {proofs} proofs, not the closure's {}",
+            r.theorem_proofs
+        )));
+    }
+    if r.checker.exit != 0 {
+        return Err(refuse(format!("the checker exited with status {}", r.checker.exit)));
+    }
+    Ok(())
+}
+
+/// Checks the final check's report: at least one theorem, each of them checked.
+pub fn check_final_report(report: &LeanReport) -> Result<()> {
+    if report.theorems.is_empty() {
+        return Err(Error::refused(format!(
+            "the checker refuses the published statement of {}: it reports no theorem",
+            report.module
+        )));
+    }
+    if let Some(t) = report.theorems.iter().find(|t| t.status != TheoremStatus::Checked) {
+        let why = t.why.as_deref().map(|w| format!(": {w}")).unwrap_or_default();
+        return Err(Error::refused(format!(
+            "the checker refuses the published statement of {}: {} is {:?}{why}",
+            report.module, t.name, t.status
+        )));
+    }
+    Ok(())
+}
+
+/// What Lean answered for a request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proved {
+    /// The modules step's report.
+    pub modules: LeanReport,
+    /// The modules built, in order.
+    pub built: Vec<String>,
+    /// The kernel replay's receipt, accounted for.
+    pub replay: ReplayReceipt,
+    /// The final check's report, every theorem checked.
+    pub check_final: LeanReport,
+}
+
+/// Runs a request through Lean: the module list, their builds in order, the kernel replay of the
+/// closure and the final check, refusing at the first step whose document does not hold up
+/// ([`module_list`], [`check_receipt`], [`check_final_report`]).
+pub fn prove(lean: &mut dyn Lean, request: &Path) -> Result<Proved> {
+    let modules = lean.modules(request)?;
+    let built = module_list(&modules)?;
+    lean.build(&built)?;
+    let replay = lean.replay(request)?;
+    check_receipt(&replay)?;
+    let check_final = lean.check_final(request)?;
+    check_final_report(&check_final)?;
+    Ok(Proved { modules, built, replay, check_final })
+}
+
+/// A [`Lean`] that answers with given documents and records what it was asked, for tests.
+#[derive(Clone, Debug, Default)]
+pub struct ScriptedLean {
+    /// The modules step's answer.
+    pub modules: Option<LeanReport>,
+    /// The module whose build fails, if any.
+    pub failing_module: Option<String>,
+    /// The replay's answer.
+    pub replay: Option<ReplayReceipt>,
+    /// The final check's answer.
+    pub check_final: Option<LeanReport>,
+    /// Each call, in order: the step and its argument.
+    pub calls: Vec<String>,
+}
+
+impl ScriptedLean {
+    fn answer<T: Clone>(v: &Option<T>, step: &str) -> Result<T> {
+        v.clone().ok_or_else(|| Error::refused(format!("{step} wrote nothing")))
+    }
+}
+
+impl Lean for ScriptedLean {
+    fn modules(&mut self, request: &Path) -> Result<LeanReport> {
+        self.calls.push(format!("modules {}", request.display()));
+        Self::answer(&self.modules, "modules")
+    }
+
+    fn build(&mut self, modules: &[String]) -> Result<()> {
+        for m in modules {
+            self.calls.push(format!("build {m}"));
+            if self.failing_module.as_deref() == Some(m) {
+                return Err(Error::refused(format!("{m} does not check")));
+            }
+        }
+        Ok(())
+    }
+
+    fn replay(&mut self, request: &Path) -> Result<ReplayReceipt> {
+        self.calls.push(format!("replay {}", request.display()));
+        Self::answer(&self.replay, "replay")
+    }
+
+    fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
+        self.calls.push(format!("check-final {}", request.display()));
+        Self::answer(&self.check_final, "check-final")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapbox::{assert_data_eq, str};
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lake").join(name)
+    }
+
+    fn report(name: &str) -> LeanReport {
+        LeanReport::read(&util::read_to_string(&fixture(name)).unwrap()).unwrap()
+    }
+
+    fn receipt() -> ReplayReceipt {
+        ReplayReceipt::read(&util::read_to_string(&fixture("replay_receipt.json")).unwrap())
+            .unwrap()
+    }
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+    }
+
+    fn refusal<T: fmt::Debug>(r: Result<T>) -> String {
+        match r {
+            Err(e) => e.to_string(),
+            Ok(v) => panic!("not refused: {v:?}"),
+        }
+    }
+
+    #[test]
+    fn settings() {
+        assert_eq!(LakeSettings::from_env(env(&[])).unwrap(), LakeSettings::default());
+        let s = LakeSettings::from_env(env(&[
+            ("LEAN_MEMORY", "5000"),
+            ("LEAN_NUM_THREADS", "4"),
+            ("CERTIFY_LAKE_JOBS", "2"),
+            ("CERTIFY_REPLAY_SHARDS", "3"),
+            ("CERTIFY_WRAP", "  slot -n\t2 a\\b\nignored line"),
+        ]))
+        .unwrap();
+        assert_eq!(s.memory_mb, 5000);
+        assert_eq!(s.replay_memory_mb, 5000);
+        assert_eq!(s.replay_shards, 3);
+        assert_eq!(s.wrap, ["slot", "-n", "2", "a\\b"]);
+        assert_eq!(
+            s.wrap_caveat().unwrap(),
+            "provenance: the builds ran through CERTIFY_WRAP=  slot -n\t2 a\\b\nignored line"
+        );
+        assert_eq!(LakeSettings::default().wrap_caveat(), None);
+        let empty = LakeSettings::from_env(env(&[("LEAN_MEMORY", ""), ("CERTIFY_LAKE_JOBS", "")]));
+        assert_eq!(empty.unwrap(), LakeSettings::default());
+        for (k, v, want) in [
+            ("CERTIFY_LAKE_JOBS", "0", "CERTIFY_LAKE_JOBS must be a positive integer"),
+            ("CERTIFY_LAKE_JOBS", "01", "CERTIFY_LAKE_JOBS must be a positive integer"),
+            ("LEAN_MEMORY", "3G", "LEAN_MEMORY must be a positive integer"),
+            ("CERTIFY_REPLAY_MEMORY", "-1", "CERTIFY_REPLAY_MEMORY must be a positive integer"),
+            ("CERTIFY_REPLAY_SHARDS", "x", "CERTIFY_REPLAY_SHARDS is not a positive number: x"),
+        ] {
+            assert_eq!(refusal(LakeSettings::from_env(env(&[(k, v)]))), want);
+        }
+    }
+
+    fn lake() -> LakeLean {
+        let settings = LakeSettings::from_env(env(&[
+            ("LEAN_MEMORY", "4000"),
+            ("LEAN_NUM_THREADS", "2"),
+            ("CERTIFY_LAKE_JOBS", "3"),
+            ("CERTIFY_REPLAY_MEMORY", "8000"),
+            ("CERTIFY_WRAP", "slot -n 1"),
+        ]))
+        .unwrap();
+        let mut l = LakeLean::new(
+            "/opt/lean/bin/lake".into(),
+            "/work/lean".into(),
+            settings,
+            "/work/lean/.lake/certify-r.log".into(),
+        );
+        l.build_prefix = vec!["sandbox".into(), "/work/lean/.lake/build".into()];
+        l
+    }
+
+    #[test]
+    fn invocations() {
+        let l = lake();
+        let req = Path::new("/work/run/request.json");
+        let all = [
+            l.modules_invocation(req),
+            l.build_invocation("Certified.r.Final"),
+            l.replay_invocation(req),
+            l.check_final_invocation(req),
+        ]
+        .map(|i| i.to_string())
+        .join("\n\n");
+        assert_data_eq!(
+            all,
+            str![[r#"
+cd /work/lean
+LEAN_NUM_THREADS=2
+CERTIFY_LAKE_JOBS=3
+CERTIFY_LEAN_THREADS=2
+LEAN_MEMORY=4000
+slot -n 1 /opt/lean/bin/lake exe certify modules /work/run/request.json
+
+cd /work/lean
+LEAN_NUM_THREADS=2
+CERTIFY_LAKE_JOBS=3
+CERTIFY_LEAN_THREADS=2
+LEAN_MEMORY=4000
+slot -n 1 sandbox /work/lean/.lake/build env LEAN_NUM_THREADS=3 /opt/lean/bin/lake -KleanMemory=4000 build Certified.r.Final
+
+cd /work/lean
+LEAN_NUM_THREADS=2
+CERTIFY_LAKE_JOBS=3
+CERTIFY_LEAN_THREADS=2
+LEAN_MEMORY=4000
+CERTIFY_REPLAY_MEMORY=8000
+CERTIFY_REPLAY_SHARDS=1
+/opt/lean/bin/lake exe certify replay /work/run/request.json
+
+cd /work/lean
+LEAN_NUM_THREADS=2
+CERTIFY_LAKE_JOBS=3
+CERTIFY_LEAN_THREADS=2
+LEAN_MEMORY=4000
+/opt/lean/bin/lake exe certify check-final /work/run/request.json
+"#]]
+        );
+    }
+
+    #[test]
+    fn module_lists() {
+        assert_eq!(
+            module_list(&report("modules.json")).unwrap(),
+            ["Certified.r.Statement", "Certified.r.Proof", "Certified.r.Final"]
+        );
+        let mut r = report("modules.json");
+        r.probes.insert("modules".into(), serde_json::json!([]));
+        assert_data_eq!(
+            refusal(module_list(&r)),
+            str!["the module list of Certified.r is empty: nothing to build"]
+        );
+        r.probes.insert("modules".into(), serde_json::json!(["A", "A"]));
+        assert_data_eq!(
+            refusal(module_list(&r)),
+            str!["the module list of Certified.r lists A twice"]
+        );
+        r.probes.insert("modules".into(), serde_json::json!(["+A"]));
+        assert_data_eq!(
+            refusal(module_list(&r)),
+            str!["the module list of Certified.r holds '+A', not a module name"]
+        );
+        r.probes.insert("modules".into(), serde_json::json!([1]));
+        assert_data_eq!(
+            refusal(module_list(&r)),
+            str!["the module list of Certified.r holds 1, not a module name"]
+        );
+        r.probes.insert("modules".into(), serde_json::json!("A"));
+        assert_data_eq!(
+            refusal(module_list(&r)),
+            str!["the module list of Certified.r is not a list"]
+        );
+        r.probes.clear();
+        assert_data_eq!(
+            refusal(module_list(&r)),
+            str!["the module list of Certified.r is missing (no modules probe)"]
+        );
+        for bad in ["", "A..B", "A.", "A:olean", "A B", "@pkg", "-x"] {
+            assert!(!is_module_name(bad), "{bad}");
+        }
+        assert!(!is_module_name("Certified.«a b».C"));
+        assert!(is_module_name("Certified.«x»"));
+    }
+
+    fn scripted() -> ScriptedLean {
+        ScriptedLean {
+            modules: Some(report("modules.json")),
+            failing_module: None,
+            replay: Some(receipt()),
+            check_final: Some(report("check_final.json")),
+            calls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn proves() {
+        let mut lean = scripted();
+        let proved = prove(&mut lean, Path::new("run/request.json")).unwrap();
+        assert_eq!(proved.built.len(), 3);
+        assert_eq!(proved.replay.closure, 2);
+        assert_data_eq!(
+            lean.calls.join("\n"),
+            str![[r#"
+modules run/request.json
+build Certified.r.Statement
+build Certified.r.Proof
+build Certified.r.Final
+replay run/request.json
+check-final run/request.json
+"#]]
+        );
+    }
+
+    #[test]
+    fn refuses() {
+        let req = Path::new("request.json");
+        let mut lean = scripted();
+        lean.modules.as_mut().unwrap().probes.insert("modules".into(), serde_json::json!([]));
+        assert_data_eq!(
+            refusal(prove(&mut lean, req)),
+            str!["the module list of Certified.r is empty: nothing to build"]
+        );
+        assert_eq!(lean.calls, ["modules request.json"]);
+
+        let mut lean = scripted();
+        lean.failing_module = Some("Certified.r.Proof".into());
+        assert_data_eq!(refusal(prove(&mut lean, req)), str!["Certified.r.Proof does not check"]);
+        assert!(!lean.calls.iter().any(|c| c.starts_with("replay")));
+
+        let mut lean = scripted();
+        lean.replay = None;
+        assert_data_eq!(refusal(prove(&mut lean, req)), str!["replay wrote nothing"]);
+
+        let mut lean = scripted();
+        lean.check_final.as_mut().unwrap().theorems[0].status = TheoremStatus::Failed;
+        lean.check_final.as_mut().unwrap().theorems[0].why = Some("type mismatch".into());
+        assert_data_eq!(
+            refusal(prove(&mut lean, req)),
+            str![
+                "the checker refuses the published statement of Certified.r.Final: Certified.r.Final.final is Failed: type mismatch"
+            ]
+        );
+        let mut lean = scripted();
+        lean.check_final.as_mut().unwrap().theorems.clear();
+        assert_data_eq!(
+            refusal(prove(&mut lean, req)),
+            str![
+                "the checker refuses the published statement of Certified.r.Final: it reports no theorem"
+            ]
+        );
+    }
+
+    #[test]
+    fn receipts() {
+        type Edit = fn(&mut ReplayReceipt);
+        check_receipt(&receipt()).unwrap();
+        let cases: [(&str, Edit); 9] = [
+            ("1 of 2 constants replayed (2 listed)", |r| r.replayed_count = 1),
+            ("1 constants trusted without replay", |r| r.trusted_count = 1),
+            ("constants unaccounted for: X", |r| r.unaccounted = vec!["X".into()]),
+            ("the closure holds sorryAx", |r| r.sorry_present = true),
+            (
+                "the closure holds axioms beyond propext, Classical.choice, Quot.sound: Lean.ofReduceBool",
+                |r| r.axioms.push("Lean.ofReduceBool".into()),
+            ),
+            ("shard 0 of 1 exited with status 1", |r| r.shards[0].exit = 1),
+            ("shard 0 of 2 is listed as shard 0 of 1", |r| r.shards[0].of = 2),
+            ("the shards checked 1 proofs, not the closure's 2", |r| r.theorem_proofs = 2),
+            ("the checker exited with status 137", |r| r.checker.exit = 137),
+        ];
+        for (want, edit) in cases {
+            let mut r = receipt();
+            edit(&mut r);
+            assert_eq!(
+                refusal(check_receipt(&r)),
+                format!(
+                    "the kernel replay of the closure of Certified.r.Final.final is not accounted for: {want}"
+                )
+            );
+        }
+        let mut r = receipt();
+        r.shards.clear();
+        assert!(refusal(check_receipt(&r)).ends_with("no shard ran"));
+    }
+
+    #[test]
+    fn runs_lake() {
+        let t = tempfile::tempdir().unwrap();
+        let run = t.path().join("run");
+        let request = run.join("request.json");
+        let req = util::read_to_string(&fixture("request.json")).unwrap();
+        util::write(&request, &req).unwrap();
+        // A stale report is removed before lake runs, never read.
+        util::write(&run.join("lean_report.json"), util::read(&fixture("modules.json")).unwrap())
+            .unwrap();
+        let log = t.path().join("lake.log");
+        let mut ok =
+            LakeLean::new("true".into(), t.path().into(), LakeSettings::default(), log.clone());
+        let e = refusal(ok.modules(&request));
+        assert!(e.starts_with("lake exe certify modules wrote no lean_report at "), "{e}");
+        assert!(!run.join("lean_report.json").exists());
+        ok.build(&["A".into()]).unwrap();
+
+        let mut fail =
+            LakeLean::new("false".into(), t.path().into(), LakeSettings::default(), log.clone());
+        let e = refusal(fail.build(&["A".into(), "B".into()]));
+        assert!(e.starts_with("A does not check (exit status 1; see "), "{e}");
+        let e = refusal(fail.replay(&request));
+        assert!(e.starts_with("lake exe certify replay failed (exit status 1; see "), "{e}");
+        assert!(log.exists());
+
+        let mut missing =
+            LakeLean::new(t.path().join("no-lake"), t.path().into(), LakeSettings::default(), log);
+        let e = refusal(missing.modules_invocation(&request).run(&t.path().join("l")));
+        assert!(e.starts_with("running "), "{e}");
+        let e = refusal(missing.build(&["A".into()]));
+        assert!(e.starts_with("A does not check (exit status 127; see "), "{e}");
+    }
+}
