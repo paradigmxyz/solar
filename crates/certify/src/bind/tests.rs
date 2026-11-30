@@ -4,7 +4,7 @@
 use super::{testing::*, *};
 use snapbox::{assert_data_eq, file, str};
 use solar_certify_schema::{
-    binding::{AllowedPatch, Base, Checker, ExpectedCompiler},
+    binding::{AllowedPatch, Base, ExpectedCompiler},
     manifest::SourceFile,
 };
 
@@ -107,13 +107,7 @@ impl Scratch {
                 title: "patch".into(),
             }],
             compiler: ExpectedCompiler { commit: COMMIT.into(), binary_sha256: sha(BINARY) },
-            checker: Checker {
-                repository: "fake checker".into(),
-                commit: COMMIT.into(),
-                executable_sha256: util::sha256(b"fake wpgate"),
-                imports_sha256: util::sha256(b""),
-                theorems: Vec::new(),
-            },
+            checker: fake_checker(COMMIT),
             jobs: vec![
                 job(
                     "counter",
@@ -913,6 +907,9 @@ fn wpgate_and_solar_arguments() {
         after_sha256: sha(&"b".repeat(64)),
         report: "/w/lean_report.json".into(),
         build_dir: "/w/build".into(),
+        before_definition: "N.stage0".into(),
+        after_definition: "N.sched".into(),
+        checker_sha256: sha(&"c".repeat(64)),
     };
     let wpgate = Wpgate { lake: "lake".into(), wp_dir: "/wp".into(), runner: runner.clone() };
     assert_data_eq!(
@@ -1047,6 +1044,7 @@ fn accepts_only_package_build_products_besides_the_export() {
         .collect();
     let export = Export {
         dir: dir.clone(),
+        namespace: "C".into(),
         stages: Vec::new(),
         documents: BTreeMap::new(),
         lean: lean.clone(),
@@ -1093,6 +1091,8 @@ fn discovers_the_inventory_the_exports_imply() {
         checkout: s.checkout(),
         bases: vec![Base { repository: "paradigmxyz/solar".into(), commit: s.base.clone() }],
         parallel: 4,
+        checker_repository: "fake checker".into(),
+        checker_commit: COMMIT.into(),
     };
     // NOTE: the fixtures run no dce, so a MIR stage of `input` and the schedule of `counter`
     // are relabelled as one; only the MIR stage is a pair.
@@ -1101,7 +1101,7 @@ fn discovers_the_inventory_the_exports_imply() {
             edit_manifest(d, |m| m.stages[1].pass = "dce".into())
         }
     });
-    let found = discover::discover(&opts, &compile).unwrap();
+    let found = discover::discover(&opts, &compile, &FakeLean::new()).unwrap();
     let inventory = &found.inventory;
     let jobs: Vec<String> = inventory
         .jobs
@@ -1133,6 +1133,8 @@ unsupported Unsupported Sol Fails []
     assert!(inventory.pairs.iter().all(|p| p.pass == "dce" && p.module.is_empty()));
     assert_eq!(inventory.compiler.commit, COMMIT);
     assert_eq!(inventory.compiler.binary_sha256, sha(BINARY));
+    // The probe on the first pair pins the fake checker, its statement abstracted.
+    assert_eq!(inventory.checker, fake_checker(COMMIT));
     assert_eq!(
         inventory.allowed_patches,
         vec![AllowedPatch {
@@ -1146,7 +1148,7 @@ unsupported Unsupported Sol Fails []
     let loaded = load(&opts.out).unwrap();
     assert_eq!(loaded.inventory.as_ref().unwrap(), inventory);
     // A second discovery refuses the existing run directory.
-    assert!(discover::discover(&opts, &compile).is_err());
+    assert!(discover::discover(&opts, &compile, &FakeLean::new()).is_err());
 }
 
 #[test]
@@ -1162,8 +1164,10 @@ fn discovery_writes_the_inventory_beside_its_sources() {
         checkout: s.checkout(),
         bases: Vec::new(),
         parallel: 1,
+        checker_repository: "fake checker".into(),
+        checker_commit: COMMIT.into(),
     };
-    let e = discover::discover(&opts, &compiler(|_, _| {})).unwrap_err();
+    let e = discover::discover(&opts, &compiler(|_, _| {}), &FakeLean::new()).unwrap_err();
     assert!(e.to_string().contains("must be written in the base"), "{e}");
 }
 
@@ -1376,5 +1380,125 @@ fn chains_the_closure() {
             Remapping { context: String::new(), prefix: "lib/".into(), path: "deps/".into() },
             Remapping { context: "ctx".into(), prefix: "@a/".into(), path: "b/".into() },
         ]
+    );
+}
+
+#[test]
+fn records_the_checker_it_observed() {
+    let s = Scratch::new();
+    let bound = s.run_plain(s.inventory());
+    assert!(bound.report.ok, "{:#?}", bound.why);
+    let checker = fake_checker(COMMIT);
+    assert_eq!(
+        bound.report.checker,
+        Some(CheckerObserved {
+            executable_sha256: checker.executable_sha256,
+            imports_sha256: checker.imports_sha256,
+        })
+    );
+}
+
+#[test]
+fn refuses_a_theorem_statement_that_is_not_pinned() {
+    let s = Scratch::new();
+    let bound = s.run(
+        s.inventory(),
+        |_, _| {},
+        Some(Box::new(|_, r| {
+            // NOTE: the statement of another pair's stages.
+            r.theorems[0].statement = Some(instantiate(FAKE_STATEMENT, "N.a", "N.b"));
+            Some(())
+        })),
+    );
+    let why = pair_why(&bound, "counter-schedule");
+    assert_refused(&bound, why, "not the pinned statement");
+    assert!(
+        why.iter().any(|w| w.contains("SolarTV.Export.Counter.stage0")),
+        "the pinned statement names the pair's own stage: {why:#?}"
+    );
+}
+
+#[test]
+fn refuses_a_report_without_the_checker_theorem_or_its_imports() {
+    let s = Scratch::new();
+    let bound = s.run(
+        s.inventory(),
+        |_, _| {},
+        Some(Box::new(|_, r| {
+            r.theorems.retain(|t| t.name != FAKE_THEOREM);
+            r.probes.remove("package_imports");
+            Some(())
+        })),
+    );
+    let why = pair_why(&bound, "counter-schedule");
+    assert_refused(&bound, why, "no checker theorem WPGatePair.refines");
+    assert_refused(&bound, why, "no package_imports probe");
+    assert_eq!(bound.report.checker, None);
+}
+
+/// A fake checker whose executable changes after the first pair.
+struct ChangingLean {
+    lean: FakeLean,
+    reads: AtomicUsize,
+}
+
+impl PairLean for ChangingLean {
+    fn check(&self, request: &LeanRequest) -> Result<i32> {
+        self.lean.check(request)
+    }
+
+    fn executable_sha256(&self) -> Result<Sha256> {
+        let n = self.reads.fetch_add(1, Ordering::Relaxed);
+        Ok(if n == 0 { fake_executable_sha256() } else { util::sha256(b"another wpgate") })
+    }
+}
+
+#[test]
+fn refuses_a_checker_that_changes_during_the_run() {
+    let s = Scratch::new();
+    let lean = ChangingLean { lean: FakeLean::new(), reads: AtomicUsize::new(0) };
+    let compile = compiler(|_, _| {});
+    let gate = Gate { compile: &compile, lean: Some(&lean), hooks: &NoHooks, runs: 1, jobs: 1 };
+    let inventory = s.inventory();
+    let checked = gate.check(&inventory, &s.root().join("inputs"), &s.root().join("work")).unwrap();
+    assert_eq!(checked.checker, None);
+    assert_data_eq!(
+        checked
+            .failures(&inventory)
+            .join("\n")
+            .replace(&fake_executable_sha256().to_string(), "[A]")
+            .replace(&util::sha256(b"another wpgate").to_string(), "[B]"),
+        str![
+            "checker executable changed during the run: SHA-256 [A] before the first pair, [B] after the last"
+        ]
+    );
+}
+
+#[test]
+fn validates_the_checker_pin() {
+    let s = Scratch::new();
+    let mut inventory = s.inventory();
+    inventory.checker.commit = "main".into();
+    inventory.checker.theorems[0].statement = "True".into();
+    let why = validate(&inventory, &s.root().join("inputs"));
+    assert_data_eq!(
+        why.join("\n"),
+        str![[r#"
+`main` is not a commit of 40 lowercase hex digits
+checker theorem WPGatePair.refines: its statement names not both {before} and {after}
+"#]]
+    );
+    inventory.checker.theorems.clear();
+    assert!(
+        validate(&inventory, &s.root().join("inputs"))
+            .contains(&"the checker pins no theorem".to_string())
+    );
+}
+
+#[test]
+fn abstracts_only_whole_stage_names() {
+    assert_eq!(
+        discover::abstract_name("R N.mir1 N.mir10 (N.mir1) xN.mir1", "N.mir1", "{before}"),
+        "R {before} N.mir10 ({before}) xN.mir1"
     );
 }

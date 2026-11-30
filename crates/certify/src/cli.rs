@@ -297,6 +297,18 @@ pub struct DiscoverArgs {
     /// Runs the compiles without the read-only-home sandbox.
     #[arg(long)]
     pub no_sandbox: bool,
+    /// The Lean package with the `wpgate` executable, which a probe run on the first pair pins.
+    #[arg(long, value_name = "DIR")]
+    pub wp_dir: PathBuf,
+    /// The checker package's commit.
+    #[arg(long, value_name = "COMMIT")]
+    pub checker_commit: String,
+    /// The checker package's repository.
+    #[arg(long, value_name = "NAME")]
+    pub checker_repository: String,
+    /// The lake program.
+    #[arg(long, default_value = "lake")]
+    pub lake: PathBuf,
 }
 
 /// The arguments of `run`.
@@ -665,7 +677,8 @@ pub fn discover_command(
         sandbox: !args.no_sandbox,
         roots: crate::resources::Roots::system(),
     };
-    let compile = bind::Solar::new(args.solar.clone(), runner)?;
+    let compile = bind::Solar::new(args.solar.clone(), runner.clone())?;
+    let wpgate = bind::Wpgate { lake: args.lake.clone(), wp_dir: args.wp_dir.clone(), runner };
     let opts = bind::discover::Options {
         jobs: args.jobs.clone(),
         base: args.base.clone(),
@@ -677,12 +690,14 @@ pub fn discover_command(
             commit: args.base_commit.clone(),
         }],
         parallel: usize::try_from(args.parallel).unwrap_or(usize::MAX),
+        checker_repository: args.checker_repository.clone(),
+        checker_commit: args.checker_commit.clone(),
     };
     if args.work.exists() {
         return Err(Error::refused(format!("{} already exists", args.work.display())));
     }
     util::create_dir(&args.work)?;
-    let found = bind::discover::discover(&opts, &compile)?;
+    let found = bind::discover::discover(&opts, &compile, &wpgate)?;
     let inv = &found.inventory;
     let fails =
         inv.jobs.iter().filter(|j| j.expect == solar_certify_schema::binding::Expect::Fails);

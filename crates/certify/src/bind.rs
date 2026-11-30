@@ -20,11 +20,11 @@ use crate::{
 use solar_certify_schema::{
     Body, Sha256,
     binding::{
-        BindingInventory, BindingReport, ControlResult, DigestChain, Expect, ImportDigest,
-        InputKind, Job, JobResult, Outcome, Pair, PairResult, StageDigest,
+        BindingInventory, BindingReport, Checker, CheckerObserved, ControlResult, DigestChain,
+        Expect, ImportDigest, InputKind, Job, JobResult, Outcome, Pair, PairResult, StageDigest,
     },
     lean::{LeanReport, TheoremStatus},
-    manifest::{Remapping, StageEntry, StageManifest, closure_sha256},
+    manifest::{Remapping, SourceFile, StageEntry, StageManifest, closure_sha256},
     run::Admission,
     stage::Stage,
 };
@@ -289,10 +289,21 @@ pub fn validate(inventory: &BindingInventory, dir: &Path) -> Vec<String> {
         .iter()
         .map(|b| &b.commit)
         .chain(inventory.allowed_patches.iter().map(|p| &p.commit))
-        .chain([&inventory.compiler.commit])
+        .chain([&inventory.compiler.commit, &inventory.checker.commit])
     {
         if !is_commit(c) {
             why.push(format!("`{c}` is not a commit of 40 lowercase hex digits"));
+        }
+    }
+    if inventory.checker.theorems.is_empty() {
+        why.push("the checker pins no theorem".to_string());
+    }
+    for t in &inventory.checker.theorems {
+        if !t.statement.contains("{before}") || !t.statement.contains("{after}") {
+            why.push(format!(
+                "checker theorem {}: its statement names not both {{before}} and {{after}}",
+                t.name
+            ));
         }
     }
     let mut jobs = BTreeMap::new();
@@ -654,12 +665,20 @@ pub struct LeanRequest {
     pub report: PathBuf,
     /// The build directory of this run alone, new and empty.
     pub build_dir: PathBuf,
+    /// The input stage's definition (`namespace.definition`).
+    pub before_definition: String,
+    /// The output stage's definition.
+    pub after_definition: String,
+    /// The SHA-256 the inventory pins the checker executable to.
+    pub checker_sha256: Sha256,
 }
 
 /// The Lean check of a pair's binding theorem; it answers only through the report it writes.
 pub trait PairLean: Sync {
     /// Runs the check; returns its exit status.
     fn check(&self, request: &LeanRequest) -> Result<i32>;
+    /// The SHA-256 of the checker executable as it is now.
+    fn executable_sha256(&self) -> Result<Sha256>;
     /// The directory whose build products (`.olean` files) the check may import besides the
     /// export's Lean files.
     fn package_build(&self) -> Option<PathBuf> {
@@ -680,6 +699,11 @@ pub struct Wpgate {
 }
 
 impl Wpgate {
+    /// The checker executable lake runs: the package's own build of wpgate.
+    pub fn executable(&self) -> PathBuf {
+        self.wp_dir.join(".lake/build/bin/wpgate")
+    }
+
     /// The argument words of a request.
     pub fn argv(&self, request: &LeanRequest) -> Vec<String> {
         vec![
@@ -706,12 +730,24 @@ impl PairLean for Wpgate {
         Some(self.wp_dir.join(".lake").join("build"))
     }
 
+    fn executable_sha256(&self) -> Result<Sha256> {
+        util::sha256_file(&self.executable())
+    }
+
     fn check(&self, request: &LeanRequest) -> Result<i32> {
         let run_dir = request.build_dir.parent().unwrap_or(&request.build_dir);
         // NOTE: `lake exe` runs the package's own build of wpgate, which cannot be run from a
-        // copy; its digest is taken before and after the run instead, and a change fails it.
-        let executable = self.wp_dir.join(".lake/build/bin/wpgate");
+        // copy; its digest must be the pinned one before the run and unchanged after it.
+        let executable = self.executable();
         let before = util::sha256_file(&executable).ok();
+        if before != Some(request.checker_sha256) {
+            return Err(Error::refused(format!(
+                "checker executable {} has SHA-256 {}, the inventory pins {}",
+                executable.display(),
+                before.map_or("none".to_string(), |b| b.to_string()),
+                request.checker_sha256
+            )));
+        }
         let exit = self.runner.run(
             &format!("bind-lean-{}", request.pair.id),
             run_dir,
@@ -756,6 +792,8 @@ impl Hooks for NoHooks {}
 pub struct Export {
     /// `gen/<contract>`.
     pub dir: PathBuf,
+    /// The Lean namespace of its stage definitions.
+    pub namespace: String,
     /// The stages `stages.json` lists.
     pub stages: Vec<StageEntry>,
     /// Each stage document's SHA-256 as checked.
@@ -767,6 +805,11 @@ pub struct Export {
 impl Export {
     fn entry(&self, file: &str) -> Option<&StageEntry> {
         self.stages.iter().find(|s| s.file == file)
+    }
+
+    /// A stage's definition, qualified by the namespace.
+    pub fn definition(&self, entry: &StageEntry) -> String {
+        format!("{}.{}", self.namespace, entry.definition)
     }
 }
 
@@ -1020,7 +1063,13 @@ pub fn check_export(
         remappings: manifest.remappings.clone(),
         source_closure_sha256: manifest.source_closure_sha256,
     };
-    let export = Export { dir: dir.to_path_buf(), stages: manifest.stages, documents, lean };
+    let export = Export {
+        dir: dir.to_path_buf(),
+        namespace: manifest.namespace,
+        stages: manifest.stages,
+        documents,
+        lean,
+    };
     Ok((chain, export))
 }
 
@@ -1139,12 +1188,17 @@ pub struct Checked {
     pub jobs: Vec<JobResult>,
     /// The pairs' results; a pair without one is an omission.
     pub pairs: Vec<PairResult>,
+    /// What the gate observed of the checker, when the executable did not change and every
+    /// pair's report gave the same imports digest.
+    pub checker: Option<CheckerObserved>,
+    /// Failures of the checker outside any one pair.
+    pub why: Vec<String>,
 }
 
 impl Checked {
     /// Every reason the checks fail: failed jobs and pairs, and jobs or pairs without a result.
     pub fn failures(&self, inventory: &BindingInventory) -> Vec<String> {
-        let mut why = Vec::new();
+        let mut why = self.why.clone();
         for job in &inventory.jobs {
             match self.jobs.iter().find(|r| r.job == job.id) {
                 None => why.push(format!("job `{}` omitted: it has no result", job.id)),
@@ -1271,13 +1325,53 @@ impl Gate<'_> {
         let pairs: Vec<&Pair> =
             inventory.pairs.iter().filter(|p| !self.hooks.skip_pair(p)).collect();
         let pairs_dir = work.join("pairs");
-        checked.pairs = parallel(&pairs, self.jobs, |pair| {
-            self.pair(pair, exports.get(&pair.job), &pairs_dir).unwrap_or_else(|e| {
-                let mut r = new_pair_result(pair);
-                fail(&mut r.outcome, &mut r.why, format!("error: {e}"));
-                r
-            })
+        // The checker is hashed before the first pair and after the last; one that is not the
+        // pinned executable checks no pair.
+        let pinned = &inventory.checker;
+        let before = match self.lean {
+            Some(lean) if !pairs.is_empty() => Some(lean.executable_sha256()),
+            _ => None,
+        };
+        let refusal = match &before {
+            Some(Ok(sha)) if *sha != pinned.executable_sha256 => Some(format!(
+                "checker executable has SHA-256 {sha}, the inventory pins {}",
+                pinned.executable_sha256
+            )),
+            Some(Err(e)) => Some(format!("checker executable: {e}")),
+            _ => None,
+        };
+        let results = parallel(&pairs, self.jobs, |pair| {
+            self.pair(pair, exports.get(&pair.job), pinned, refusal.as_deref(), &pairs_dir)
+                .unwrap_or_else(|e| {
+                    let mut r = new_pair_result(pair);
+                    fail(&mut r.outcome, &mut r.why, format!("error: {e}"));
+                    (r, None)
+                })
         });
+        let mut imports = Vec::new();
+        for (result, digest) in results {
+            imports.push(digest);
+            checked.pairs.push(result);
+        }
+        if let (Some(lean), Some(Ok(before))) = (self.lean, before) {
+            match lean.executable_sha256() {
+                Ok(after) if after == before => {
+                    if let Some(Some(first)) = imports.first()
+                        && imports.iter().all(|d| d.as_ref() == Some(first))
+                    {
+                        checked.checker = Some(CheckerObserved {
+                            executable_sha256: before,
+                            imports_sha256: *first,
+                        });
+                    }
+                }
+                Ok(after) => checked.why.push(format!(
+                    "checker executable changed during the run: SHA-256 {before} before the first \
+                     pair, {after} after the last"
+                )),
+                Err(e) => checked.why.push(format!("checker executable after the last pair: {e}")),
+            }
+        }
         Ok(checked)
     }
 
@@ -1453,11 +1547,18 @@ impl Gate<'_> {
         Ok((r, None))
     }
 
-    fn pair(&self, pair: &Pair, export: Option<&Export>, pairs: &Path) -> Result<PairResult> {
+    fn pair(
+        &self,
+        pair: &Pair,
+        export: Option<&Export>,
+        checker: &Checker,
+        refusal: Option<&str>,
+        pairs: &Path,
+    ) -> Result<(PairResult, Option<Sha256>)> {
         let mut r = new_pair_result(pair);
         let Some(export) = export else {
             fail(&mut r.outcome, &mut r.why, format!("job `{}` has no checked export", pair.job));
-            return Ok(r);
+            return Ok((r, None));
         };
         let (Some(previous), Some(file)) = (export.entry(&pair.previous), export.entry(&pair.file))
         else {
@@ -1470,7 +1571,7 @@ impl Gate<'_> {
                     );
                 }
             }
-            return Ok(r);
+            return Ok((r, None));
         };
         r.previous_sha256 = Some(previous.sha256);
         r.file_sha256 = Some(file.sha256);
@@ -1487,7 +1588,7 @@ impl Gate<'_> {
             fail(&mut r.outcome, &mut r.why, reason);
         }
         if r.outcome == Outcome::Fail {
-            return Ok(r);
+            return Ok((r, None));
         }
         let before_name = lean_sibling(&previous.file);
         let after_name = lean_sibling(&file.file);
@@ -1498,7 +1599,7 @@ impl Gate<'_> {
                 &mut r.why,
                 format!("run directory pairs/{} is not new: {e}", pair.id),
             );
-            return Ok(r);
+            return Ok((r, None));
         }
         let recorded = |name: &str| -> Result<(PathBuf, Sha256)> {
             let sha = export
@@ -1520,6 +1621,9 @@ impl Gate<'_> {
             after_sha256,
             report: report_path.clone(),
             build_dir: build_dir.clone(),
+            before_definition: export.definition(previous),
+            after_definition: export.definition(file),
+            checker_sha256: checker.executable_sha256,
         };
         self.hooks.before_lean(export, &mut request)?;
 
@@ -1573,26 +1677,30 @@ impl Gate<'_> {
             }
         }
         if r.outcome == Outcome::Fail {
-            return Ok(r);
+            return Ok((r, None));
         }
         let Some(lean) = self.lean else {
             fail(&mut r.outcome, &mut r.why, "no Lean check (--wp-dir) to run");
-            return Ok(r);
+            return Ok((r, None));
         };
+        if let Some(reason) = refusal {
+            fail(&mut r.outcome, &mut r.why, reason);
+            return Ok((r, None));
+        }
         let exit = lean.check(&request)?;
         if exit != 0 {
             fail(&mut r.outcome, &mut r.why, format!("Lean exited {exit}"));
         }
         let Ok(bytes) = util::read(&report_path) else {
             fail(&mut r.outcome, &mut r.why, "omitted: Lean wrote no lean_report");
-            return Ok(r);
+            return Ok((r, None));
         };
         r.lean_report_sha256 = Some(util::sha256(&bytes));
         let report: LeanReport = match read_doc(&bytes) {
             Ok(report) => report,
             Err(e) => {
                 fail(&mut r.outcome, &mut r.why, format!("lean_report: {e}"));
-                return Ok(r);
+                return Ok((r, None));
             }
         };
         let mut why = Vec::new();
@@ -1629,11 +1737,38 @@ impl Gate<'_> {
                 r.imports = imports;
             }
         }
+        let mut imports_sha256 = None;
+        match report
+            .probes
+            .get("package_imports")
+            .map(|v| serde_json::from_value::<Vec<ImportDigest>>(v.clone()))
+        {
+            None => why.push("lean_report has no package_imports probe".to_string()),
+            Some(Err(e)) => why.push(format!("lean_report's package_imports probe: {e}")),
+            Some(Ok(files)) => match package_imports_sha256(&files) {
+                Err(e) => why.push(format!("checker imports have no digest: {e}")),
+                Ok(digest) => {
+                    if digest != checker.imports_sha256 {
+                        why.push(format!(
+                            "checker imports have SHA-256 {digest}, the inventory pins {}",
+                            checker.imports_sha256
+                        ));
+                    }
+                    imports_sha256 = Some(digest);
+                }
+            },
+        }
+        why.extend(check_theorems(
+            &report,
+            checker,
+            &request.before_definition,
+            &request.after_definition,
+        ));
         for reason in why {
             fail(&mut r.outcome, &mut r.why, reason);
         }
         stale(&mut r);
-        Ok(r)
+        Ok((r, imports_sha256))
     }
 }
 
@@ -1683,6 +1818,52 @@ fn check_imports(
     why
 }
 
+/// The digest of the checker's import closure: [`closure_sha256`] of the files its report's
+/// `package_imports` probe lists, without remappings.
+pub fn package_imports_sha256(files: &[ImportDigest]) -> std::result::Result<Sha256, String> {
+    let files: Vec<SourceFile> =
+        files.iter().map(|f| SourceFile { path: f.path.clone(), sha256: f.sha256 }).collect();
+    closure_sha256(&files, &[])
+}
+
+/// A pinned statement for one pair: `{before}` and `{after}` replaced by its stage definitions.
+pub fn instantiate(statement: &str, before: &str, after: &str) -> String {
+    statement.replace("{before}", before).replace("{after}", after)
+}
+
+/// Checks that the report holds every theorem the checker pins, checked, on the allowed axioms,
+/// with exactly its pinned statement for the pair's two stage definitions.
+fn check_theorems(
+    report: &LeanReport,
+    checker: &Checker,
+    before: &str,
+    after: &str,
+) -> Vec<String> {
+    let mut why = Vec::new();
+    for expected in &checker.theorems {
+        let Some(t) = report.theorems.iter().find(|t| t.name == expected.name) else {
+            why.push(format!("lean_report has no checker theorem {}", expected.name));
+            continue;
+        };
+        if t.status != TheoremStatus::Checked {
+            let reason = t.why.clone().unwrap_or_default();
+            why.push(format!("checker theorem {} is {:?}: {reason}", t.name, t.status));
+        }
+        for a in t.axioms.iter().filter(|a| !ALLOWED_AXIOMS.contains(&a.as_str())) {
+            why.push(format!("checker theorem {} rests on axiom {a}", t.name));
+        }
+        let want = instantiate(&expected.statement, before, after);
+        if t.statement.as_deref() != Some(want.as_str()) {
+            why.push(format!(
+                "checker theorem {} states {:?}, not the pinned statement {want:?}",
+                t.name,
+                t.statement.as_deref().unwrap_or("nothing")
+            ));
+        }
+    }
+    why
+}
+
 /// A refusing control: a typed edit of a run the gate must refuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -1704,11 +1885,17 @@ pub enum Control {
     NonFreshOutput,
     /// A pair's build directory with an olean already in it.
     StaleBindingModule,
+    /// An inventory pinning another checker executable.
+    WrongCheckerBinary,
+    /// An inventory pinning another checker import closure.
+    WrongCheckerImports,
+    /// An inventory pinning another statement of a checker theorem.
+    WrongTheoremStatement,
 }
 
 impl Control {
     /// Every control, in report order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::OmittedPair,
         Self::ExtraFile,
         Self::SubstitutedImport,
@@ -1718,6 +1905,9 @@ impl Control {
         Self::WrongCompiler,
         Self::NonFreshOutput,
         Self::StaleBindingModule,
+        Self::WrongCheckerBinary,
+        Self::WrongCheckerImports,
+        Self::WrongTheoremStatement,
     ];
 
     /// The control of a name.
@@ -1737,6 +1927,9 @@ impl Control {
             Self::WrongCompiler => "wrong-compiler",
             Self::NonFreshOutput => "non-fresh-output",
             Self::StaleBindingModule => "stale-binding-module",
+            Self::WrongCheckerBinary => "wrong-checker-binary",
+            Self::WrongCheckerImports => "wrong-checker-imports",
+            Self::WrongTheoremStatement => "wrong-theorem-statement",
         }
     }
 
@@ -1760,6 +1953,11 @@ impl Control {
             Self::StaleBindingModule => {
                 "the pair's build directory is made, with an olean, before Lean runs"
             }
+            Self::WrongCheckerBinary => "the inventory pins another checker executable digest",
+            Self::WrongCheckerImports => "the inventory pins another checker imports digest",
+            Self::WrongTheoremStatement => {
+                "the first checker theorem's pinned statement has ` ∧ True` appended"
+            }
         }
     }
 
@@ -1775,6 +1973,9 @@ impl Control {
             Self::WrongCompiler => "compiler commit",
             Self::NonFreshOutput => "output directory",
             Self::StaleBindingModule => "build directory",
+            Self::WrongCheckerBinary => "checker executable",
+            Self::WrongCheckerImports => "checker imports",
+            Self::WrongTheoremStatement => "pinned statement",
         }
     }
 
@@ -1786,6 +1987,9 @@ impl Control {
                 | Self::SubstitutedImport
                 | Self::StaleImport
                 | Self::StaleBindingModule
+                | Self::WrongCheckerBinary
+                | Self::WrongCheckerImports
+                | Self::WrongTheoremStatement
         )
     }
 
@@ -1813,10 +2017,29 @@ impl Control {
                 let other = if edited.compiler.commit == "0".repeat(40) { "1" } else { "0" };
                 edited.compiler.commit = other.repeat(40);
             }
+            Self::WrongCheckerBinary => {
+                edited.checker.executable_sha256 = other_digest(edited.checker.executable_sha256)
+            }
+            Self::WrongCheckerImports => {
+                edited.checker.imports_sha256 = other_digest(edited.checker.imports_sha256)
+            }
+            Self::WrongTheoremStatement => {
+                let Some(t) = edited.checker.theorems.first_mut() else {
+                    return Err("no checker theorem to edit".to_string());
+                };
+                t.statement.push_str(" ∧ True");
+            }
             _ => {}
         }
         Ok(edited)
     }
+}
+
+/// Another digest than `s`: its first byte flipped.
+fn other_digest(s: Sha256) -> Sha256 {
+    let mut bytes = s.0;
+    bytes[0] ^= 0xff;
+    Sha256(bytes)
 }
 
 impl Hooks for Control {
@@ -2022,6 +2245,7 @@ pub fn bind(
                                 result.why = checked.failures(&edited);
                                 result.refused =
                                     result.why.iter().any(|w| w.contains(control.marker()));
+                                report.checker = checked.checker;
                                 report.jobs = checked.jobs;
                                 report.pairs = checked.pairs;
                             }
@@ -2043,6 +2267,7 @@ pub fn bind(
                 match gate.check(inventory, &loaded.dir, &opts.work.join("run")) {
                     Ok(checked) => {
                         why.extend(checked.failures(inventory));
+                        report.checker = checked.checker;
                         report.jobs = checked.jobs;
                         report.pairs = checked.pairs;
                     }
@@ -2131,6 +2356,40 @@ pub mod testing {
         }
     }
 
+    /// The statement the fake checker states of a pair, as the inventory pins it.
+    pub const FAKE_STATEMENT: &str =
+        "∀ (o : Oracle), Refines moduleLayer moduleLayer o {before} {after} fun x => True";
+
+    /// The theorem the fake checker states it checked.
+    pub const FAKE_THEOREM: &str = "WPGatePair.refines";
+
+    /// The fake checker executable's digest.
+    pub fn fake_executable_sha256() -> Sha256 {
+        util::sha256(b"fake wpgate")
+    }
+
+    /// The package files the fake checker reports it imported.
+    pub fn fake_package_imports() -> Vec<ImportDigest> {
+        ["WPGate/Pair.olean", "WPGate/Refines.olean"]
+            .map(|path| ImportDigest { path: path.into(), sha256: util::sha256(path.as_bytes()) })
+            .to_vec()
+    }
+
+    /// The checker pin of the fake checker, at `commit`.
+    pub fn fake_checker(commit: &str) -> Checker {
+        Checker {
+            repository: "fake checker".into(),
+            commit: commit.into(),
+            executable_sha256: fake_executable_sha256(),
+            imports_sha256: package_imports_sha256(&fake_package_imports())
+                .expect("the fake imports name each path once"),
+            theorems: vec![solar_certify_schema::binding::ExpectedTheorem {
+                name: FAKE_THEOREM.into(),
+                statement: FAKE_STATEMENT.into(),
+            }],
+        }
+    }
+
     /// An edit of a fake Lean report; returning `None` writes no report.
     pub type ReportEdit = Box<dyn Fn(&LeanRequest, &mut LeanReport) -> Option<()> + Send + Sync>;
 
@@ -2165,24 +2424,41 @@ pub mod testing {
                     }))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let mut report = LeanReport {
-                module: request.pair.module.clone(),
-                tool: "wpgate".into(),
-                theorems: vec![solar_certify_schema::lean::TheoremResult {
-                    name: request.pair.theorem.clone(),
+            let theorem =
+                |name: &str, statement: Option<String>| solar_certify_schema::lean::TheoremResult {
+                    name: name.into(),
                     status: TheoremStatus::Checked,
                     axioms: vec!["propext".into(), "Quot.sound".into()],
-                    statement: None,
+                    statement,
                     why: None,
                     error: None,
                     class: None,
-                }],
-                probes: [("imports".to_string(), serde_json::Value::Array(imports))].into(),
+                };
+            let statement =
+                instantiate(FAKE_STATEMENT, &request.before_definition, &request.after_definition);
+            let mut theorems = vec![theorem(FAKE_THEOREM, Some(statement))];
+            if request.pair.theorem != FAKE_THEOREM {
+                theorems.push(theorem(&request.pair.theorem, None));
+            }
+            let package = serde_json::to_value(fake_package_imports()).expect("digests serialize");
+            let mut report = LeanReport {
+                module: request.pair.module.clone(),
+                tool: "wpgate".into(),
+                theorems,
+                probes: [
+                    ("imports".to_string(), serde_json::Value::Array(imports)),
+                    ("package_imports".to_string(), package),
+                ]
+                .into(),
             };
             if (self.edit)(request, &mut report).is_some() {
                 util::write(&request.report, report.write())?;
             }
             Ok(0)
+        }
+
+        fn executable_sha256(&self) -> Result<Sha256> {
+            Ok(fake_executable_sha256())
         }
     }
 }

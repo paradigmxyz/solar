@@ -7,18 +7,26 @@
 //! are the ones given, and the allowed patches are the checkout's commits between the base and
 //! `HEAD`.
 //!
+//! The checker is pinned from one probe run on the first pair: the executable's digest, the
+//! digest of the package files its report says it imported, and the statement of every theorem
+//! it reports, with the pair's two stage definitions abstracted to `{before}` and `{after}`.
+//!
 //! The inventory is written in the directory the sources are relative to, so the gate reads it
 //! with the same paths; it is checked as the gate loads it before it is written.
 
-use super::{Compile, is_id, job_closure, parallel, read_doc, source_path, validate};
+use super::{
+    Compile, LeanRequest, PairLean, is_id, job_closure, lean_sibling, package_imports_sha256,
+    parallel, read_doc, source_path, validate,
+};
 use crate::{Error, Result, util};
 use solar_certify_schema::{
     Body,
     binding::{
-        AllowedPatch, Base, BindingInventory, Checker, Expect, ExpectedCompiler, InputKind, Job,
-        Pair,
+        AllowedPatch, Base, BindingInventory, Checker, Expect, ExpectedCompiler, ExpectedTheorem,
+        ImportDigest, InputKind, Job, Pair,
     },
-    manifest::{SourceFile, StageKind, StageManifest},
+    lean::{LeanReport, TheoremStatus},
+    manifest::{SourceFile, StageEntry, StageKind, StageManifest},
 };
 use std::path::{Path, PathBuf};
 
@@ -82,6 +90,10 @@ pub struct Options {
     pub bases: Vec<Base>,
     /// How many compiles run at a time.
     pub parallel: usize,
+    /// The checker package's repository.
+    pub checker_repository: String,
+    /// The checker package's commit.
+    pub checker_commit: String,
 }
 
 /// What discovery found besides the inventory.
@@ -191,7 +203,7 @@ fn patches(checkout: &Path, base: &Base) -> Result<Vec<AllowedPatch>> {
 }
 
 /// Compiles every job once and writes the inventory the exports imply.
-pub fn discover(opts: &Options, compile: &dyn Compile) -> Result<Discovered> {
+pub fn discover(opts: &Options, compile: &dyn Compile, lean: &dyn PairLean) -> Result<Discovered> {
     let specs = read_jobs(&opts.jobs)?;
     let out_dir = opts.out.parent().map(Path::to_path_buf).unwrap_or_default();
     let (Ok(out_dir), Ok(base)) = (out_dir.canonicalize(), opts.base.canonicalize()) else {
@@ -221,6 +233,8 @@ pub fn discover(opts: &Options, compile: &dyn Compile) -> Result<Discovered> {
     let mut pairs = Vec::new();
     let mut no_contract = Vec::new();
     let mut commit: Option<String> = None;
+    // The first pair's export, which the checker probe runs on.
+    let mut probe: Option<(PathBuf, StageManifest, Pair)> = None;
     for (spec, compiled) in specs.iter().zip(compiled) {
         let compiled = compiled?;
         let source_sha256 = util::sha256_file(&base.join(&spec.source))?;
@@ -266,7 +280,7 @@ pub fn discover(opts: &Options, compile: &dyn Compile) -> Result<Discovered> {
             {
                 let Some(previous) = stage.previous.clone() else { continue };
                 let stem = stage.file.trim_end_matches(".json");
-                pairs.push(Pair {
+                let pair = Pair {
                     id: format!("{id}-{stem}"),
                     job: id.clone(),
                     pass: PASS.to_string(),
@@ -275,7 +289,12 @@ pub fn discover(opts: &Options, compile: &dyn Compile) -> Result<Discovered> {
                     file: stage.file.clone(),
                     module: String::new(),
                     theorem: THEOREM.to_string(),
-                });
+                };
+                if probe.is_none() {
+                    let export = opts.work.join(&spec.id).join("gen").join(&contract);
+                    probe = Some((export, manifest.clone(), pair.clone()));
+                }
+                pairs.push(pair);
             }
             let sources = relative_sources(&base, &manifest.sources)?;
             jobs.push(job(id, contract, Expect::Compiles, sources));
@@ -284,6 +303,10 @@ pub fn discover(opts: &Options, compile: &dyn Compile) -> Result<Discovered> {
     let Some(commit) = commit else {
         return Err(Error::refused("no job compiled, so no compiler commit is known"));
     };
+    let Some((export, manifest, pair)) = probe else {
+        return Err(Error::refused("no dce pair was found to probe the checker with"));
+    };
+    let checker = probe_checker(opts, lean, &export, &manifest, &pair)?;
     let mut allowed_patches = Vec::new();
     for base in &opts.bases {
         allowed_patches.extend(patches(&opts.checkout, base)?);
@@ -292,14 +315,7 @@ pub fn discover(opts: &Options, compile: &dyn Compile) -> Result<Discovered> {
         bases: opts.bases.clone(),
         allowed_patches,
         compiler: ExpectedCompiler { commit, binary_sha256: compile.binary_sha256() },
-        // NOTE: the checker is not probed, so this pin matches no checker.
-        checker: Checker {
-            repository: String::new(),
-            commit: String::new(),
-            executable_sha256: util::sha256(b""),
-            imports_sha256: util::sha256(b""),
-            theorems: Vec::new(),
-        },
+        checker,
         jobs,
         pairs,
     };
@@ -309,4 +325,96 @@ pub fn discover(opts: &Options, compile: &dyn Compile) -> Result<Discovered> {
     }
     util::write(&opts.out, inventory.clone().write())?;
     Ok(Discovered { inventory, no_contract })
+}
+
+/// Replaces every occurrence of the name `name` in `text` that is a whole name (not part of a
+/// longer one) by `with`.
+pub fn abstract_name(text: &str, name: &str, with: &str) -> String {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '\'' | '!' | '?');
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(name) {
+        let before = rest[..i].chars().next_back();
+        let after = rest[i + name.len()..].chars().next();
+        out.push_str(&rest[..i]);
+        if before.is_some_and(part) || after.is_some_and(part) {
+            out.push_str(name);
+        } else {
+            out.push_str(with);
+        }
+        rest = &rest[i + name.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Runs the checker once on `pair` of the export in `export` and reads its pin off the report:
+/// the executable's digest, the digest of the package files it imported, and every theorem's
+/// statement with the pair's two stage definitions abstracted.
+fn probe_checker(
+    opts: &Options,
+    lean: &dyn PairLean,
+    export: &Path,
+    manifest: &StageManifest,
+    pair: &Pair,
+) -> Result<Checker> {
+    let refuse = |why: String| Error::refused(format!("the checker probe on {}: {why}", pair.id));
+    let entry = |file: &str| {
+        manifest
+            .stages
+            .iter()
+            .find(|s| s.file == file)
+            .ok_or_else(|| refuse(format!("{file} is not a stage of the export")))
+    };
+    let (previous, file) = (entry(&pair.previous)?, entry(&pair.file)?);
+    let definition = |s: &StageEntry| format!("{}.{}", manifest.namespace, s.definition);
+    let dir = opts.work.join("checker-probe");
+    util::create_dir(&dir.join("build"))?;
+    let before = export.join(lean_sibling(&previous.file));
+    let after = export.join(lean_sibling(&file.file));
+    let executable_sha256 = lean.executable_sha256()?;
+    let request = LeanRequest {
+        pair: pair.clone(),
+        before_sha256: util::sha256_file(&before)?,
+        before,
+        after_sha256: util::sha256_file(&after)?,
+        after,
+        report: dir.join("lean_report.json"),
+        build_dir: dir.join("build"),
+        before_definition: definition(previous),
+        after_definition: definition(file),
+        checker_sha256: executable_sha256,
+    };
+    let exit = lean.check(&request)?;
+    if exit != 0 {
+        return Err(refuse(format!("Lean exited {exit}")));
+    }
+    let report: LeanReport = read_doc(&util::read(&request.report)?).map_err(refuse)?;
+    let files: Vec<ImportDigest> = report
+        .probes
+        .get("package_imports")
+        .ok_or_else(|| refuse("the report has no package_imports probe".to_string()))
+        .and_then(|v| {
+            serde_json::from_value(v.clone()).map_err(|e| refuse(format!("package_imports: {e}")))
+        })?;
+    let mut theorems = Vec::new();
+    for t in &report.theorems {
+        if t.status != TheoremStatus::Checked {
+            return Err(refuse(format!("theorem {} is {:?}", t.name, t.status)));
+        }
+        let Some(statement) = &t.statement else { continue };
+        let statement = abstract_name(statement, &request.before_definition, "{before}");
+        let statement = abstract_name(&statement, &request.after_definition, "{after}");
+        theorems.push(ExpectedTheorem { name: t.name.clone(), statement });
+    }
+    if !theorems.iter().any(|t| t.name == THEOREM) {
+        return Err(refuse(format!("the report states no theorem {THEOREM}")));
+    }
+    Ok(Checker {
+        repository: opts.checker_repository.clone(),
+        commit: opts.checker_commit.clone(),
+        executable_sha256,
+        imports_sha256: package_imports_sha256(&files).map_err(refuse)?,
+        theorems,
+    })
 }

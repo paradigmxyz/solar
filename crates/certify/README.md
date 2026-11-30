@@ -78,7 +78,8 @@ cargo run -p solar-certify -- bind INVENTORY.json --report REPORT.json [--wp-dir
     --inventory-sha256 SHA256 [--solar PATH] [--work DIR] [--lake LAKE] [--no-sandbox] [--runs N]
     [--jobs N] [--control NAME]
 cargo run -p solar-certify -- bind discover --jobs JOBS.json --solar BIN --base DIR --work DIR \
-    --out DIR/INVENTORY.json --base-commit COMMIT [--base-repository OWNER/NAME] [--parallel N]
+    --out DIR/INVENTORY.json --base-commit COMMIT [--base-repository OWNER/NAME] [--parallel N] \
+    --wp-dir DIR --checker-repository NAME --checker-commit COMMIT [--lake LAKE]
 ```
 
 `bind` checks a `binding_inventory` exactly and writes a `binding_report`; it exits 0 only when the
@@ -93,8 +94,9 @@ and parse come from the same bytes. solar is copied once into the new directory 
 any compile runs. Each job copies its closure into its own `jobs/<job>/input`, hashes the
 copies against the inventory and compiles from them, in that directory with the relative source,
 so a file changed after it was hashed is never compiled. wpgate runs through `lake exe`, which
-cannot run a copy: the digest of `.lake/build/bin/wpgate` is taken before and after each run
-and a change fails it. A job's input kind comes from its source's extension, and a declared
+cannot run a copy: the digest of `.lake/build/bin/wpgate` must be the pinned
+`checker.executable_sha256` before the first pair, before and after each pair and after the last,
+and any other digest fails the run. A job's input kind comes from its source's extension, and a declared
 input that disagrees is refused; the digest chain records the closure the export observed, which
 the job's declared closure must equal.
 
@@ -137,12 +139,19 @@ the job's declared closure must equal.
    only the `lean_report` it writes is read: the theorem checked, its axioms among `propext`,
    `Classical.choice` and `Quot.sound`, and `probes.imports` (`[{path, sha256}]`) the export's
    Lean files with the digests their check recorded, besides `.olean` files under the package's
-   `.lake/build`. The pair's files are hashed again before and
-   after Lean. A pair without a result is an omission.
+   `.lake/build`. The report's `probes.package_imports` (`[{path, sha256}]`), folded with
+   `manifest::closure_sha256` without remappings, must be the pinned `checker.imports_sha256`,
+   and every theorem of `checker.theorems` must be checked, on those axioms, with exactly its
+   pinned statement once `{before}` and `{after}` are replaced by the pair's two stage
+   definitions (`<namespace>.<definition>` from `stages.json`). The report records the checker
+   the gate observed (`checker`) when the executable did not change and every pair gave the
+   same imports digest. The pair's files are hashed again before and after Lean. A pair without
+   a result is an omission.
 5. The refusing controls (`bind::Control`), each in its own directory under `WORK/controls`,
    must each be refused for their own reason: `omitted-pair`, `extra-file`,
    `substituted-import`, `stale-import`, `failed-compile-leftover`, `stage0-mislabelled`,
-   `wrong-compiler`, `non-fresh-output` and `stale-binding-module`. `--control NAME` runs one
+   `wrong-compiler`, `non-fresh-output`, `stale-binding-module`, `wrong-checker-binary`,
+   `wrong-checker-imports` and `wrong-theorem-statement`. `--control NAME` runs one
    control as the gate's run instead, so its refusal fails the report and the command exits 1
    with the control's own reasons.
 
@@ -156,8 +165,12 @@ per exported contract of a source that compiled, one job `<id>` expected to fail
 compile exited non-zero, and one pair per MIR stage whose pass is `dce` (its previous stage and
 invocation from `stages.json`, theorem `WPGatePair.refines`, module empty). The compiler is the
 exports' commit and the binary's digest; the allowed patches are the checkout's commits between
-`--base-commit` and `HEAD`. A source that compiles without exporting a contract cannot be an
-inventory job and is printed. The inventory is validated as `bind` loads it before it is written.
+`--base-commit` and `HEAD`. The checker is pinned from one probe run of wpgate in `--wp-dir` on
+the first pair: the executable's digest, the imports digest of its report and the statement of
+every theorem it reports, with the pair's stage definitions abstracted to `{before}` and
+`{after}`; its repository and commit are `--checker-repository` and `--checker-commit`, and
+discovery refuses when no pair is found. A source that compiles without exporting a contract
+cannot be an inventory job and is printed. The inventory is validated as `bind` loads it before it is written.
 
 Every compile and Lean run goes through the step wrapper: the read-only home but its output or
 run directory (unless `--no-sandbox`), and with `CERTIFY_CGROUP_PARENT` a child cgroup capped at
