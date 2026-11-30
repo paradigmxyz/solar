@@ -83,9 +83,12 @@
 //!   whole EVM IR pipeline, so a pass that runs twice, such as `dce`, has invocations 0 and 1;
 //!   `backend-prepare`, `stack-schedule` and `legalize-revert` run once each.
 //!
-//! They are built from the compiler's data structures, never from the Lean text, and written
-//! only by [`write_manifest`], once every late value is known, `stages.json` last. Each stage is
-//! decided as the Lean one is, by comparing it with the last of its family, and a disagreement
+//! They are built from the compiler's data structures, never from the Lean text. Until every late
+//! value is known, each stage is kept pending in a serde-typed file of the hidden `.pending`
+//! directory of the contract's stage directory, its late values a typed list of patches by
+//! function, block and instruction; [`backend_words`] and [`write_manifest`] place them, and
+//! [`write_manifest`] writes the documents, `stages.json` last, and removes `.pending`. Each stage
+//! is decided as the Lean one is, by comparing it with the last of its family, and a disagreement
 //! between the two exporters is an error, so both number the stages alike.
 //!
 //! Exporting only reads the module and the program, so the generated code is the same with and
@@ -184,7 +187,6 @@ pub(crate) fn mir_pass(
     })?;
     let index = if before != MirPhase::Lowered {
         clear(gcx, &dir)?;
-        json::start(&dir);
         Some(0)
     } else {
         next_index(gcx, &dir, "Mir", "Stage0.lean", &body)?
@@ -445,8 +447,8 @@ pub(crate) fn schedule_map(gcx: Gcx<'_>, program: &ir::Module, map: &ScheduleMap
     }
     out.push_str("\n  ]\n}\n");
     write(gcx, &dir.join("Schedule.json"), out.as_bytes())?;
-    json::schedule(&dir, &contract, map);
-    Ok(())
+    json::schedule(&dir, &contract, map)
+        .map_err(|message| error(gcx, format_args!("in `{contract}`: {message}")))
 }
 
 /// A JSON string.
@@ -623,6 +625,7 @@ fn write(gcx: Gcx<'_>, path: &Path, bytes: &[u8]) -> Result {
 
 /// Removes the stage files an earlier compilation left in a contract's directory.
 fn clear(gcx: Gcx<'_>, dir: &Path) -> Result {
+    json::finish(dir).map_err(|message| error(gcx, message))?;
     let Ok(entries) = fs::read_dir(dir) else { return Ok(()) };
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -1925,5 +1928,5 @@ pub fn write_manifest(
     for (file, text) in documents {
         write(gcx, &dir.join(file), text.as_bytes())?;
     }
-    Ok(())
+    json::finish(&dir).map_err(|message| error(gcx, format_args!("in `{contract}`: {message}")))
 }

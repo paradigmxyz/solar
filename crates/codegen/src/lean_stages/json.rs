@@ -37,10 +37,7 @@ use solar_mir::{
     AllocationPlacement, AllocationSemantics, BlockId, Callee, Data, DataId, DataRef, DataSize,
     Function, FunctionId, InstId, InstKind, MirType, Module, Semantics, Terminator, Value, ValueId,
 };
-use std::{
-    path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
-};
+use std::{fs, path::Path};
 
 use crate::backend::evm::schedule_map::{Location, ScheduleMap};
 
@@ -107,8 +104,8 @@ impl Pending {
     }
 }
 
-/// One stage of a contract's export.
-#[derive(Debug)]
+/// One stage of a contract's export, as its pending file holds it.
+#[derive(Debug, Serialize, Deserialize)]
 struct Exported {
     kind: StageKind,
     index: u32,
@@ -120,7 +117,7 @@ struct Exported {
 
 impl Exported {
     fn file(&self) -> String {
-        format!("{}.json", stem(self.kind, self.index))
+        file(self.kind, self.index)
     }
 }
 
@@ -134,27 +131,84 @@ fn stem(kind: StageKind, index: u32) -> String {
     }
 }
 
-/// What this compilation exported of one contract so far.
-#[derive(Debug, Default)]
-struct Contract {
-    stages: Vec<Exported>,
-    schedule: Option<Schedule>,
+/// The file name of a stage's document, and of its pending file.
+fn file(kind: StageKind, index: u32) -> String {
+    format!("{}.json", stem(kind, index))
 }
 
-/// The contracts whose stages are pending, by their stage directory.
-// NOTE: the hooks run in codegen, possibly on several threads at once for different contracts,
-// and the driver writes the manifest after codegen, so the pending stages live beside both.
-static CONTRACTS: Mutex<Option<FxHashMap<PathBuf, Contract>>> = Mutex::new(None);
-
-fn with_contract<R>(dir: &Path, f: impl FnOnce(&mut Contract) -> R) -> R {
-    let mut guard = CONTRACTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let map = guard.get_or_insert_with(FxHashMap::default);
-    f(map.entry(dir.to_path_buf()).or_default())
+/// The stage a document's file name names.
+fn named(file: &str) -> Option<(StageKind, u32)> {
+    let stem = file.strip_suffix(".json")?;
+    let number = |rest: &str| {
+        (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| rest.parse().ok())
+            .flatten()
+            .filter(|&n| n > 0)
+    };
+    match stem {
+        "Stage0" => Some((StageKind::Mir, 0)),
+        "Sched" => Some((StageKind::Sched, 0)),
+        _ => {
+            if let Some(n) = stem.strip_prefix("Mir").and_then(number) {
+                Some((StageKind::Mir, n))
+            } else {
+                stem.strip_prefix("Evm").and_then(number).map(|n| (StageKind::Evm, n))
+            }
+        }
+    }
 }
 
-/// Forgets what an earlier compilation left pending for the contract of `dir`.
-pub(super) fn start(dir: &Path) {
-    with_contract(dir, |contract| *contract = Contract::default());
+/// The hidden directory of a contract's stage directory that holds its pending stages, one file
+/// each, and its pending schedule (`SCHEDULE`), until [`documents`] writes them. The parent
+/// module's `clear` removes it with the stages of an earlier compilation, and [`finish`] once
+/// the documents are written.
+pub(super) const PENDING: &str = ".pending";
+
+/// The pending schedule's file in [`PENDING`].
+const SCHEDULE: &str = "schedule.json";
+
+fn io_error(path: &Path, what: &str, e: impl std::fmt::Display) -> String {
+    format!("cannot {what} `{}`: {e}", path.display())
+}
+
+fn save<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<(), String> {
+    let pending = dir.join(PENDING);
+    fs::create_dir_all(&pending).map_err(|e| io_error(&pending, "create", e))?;
+    let path = pending.join(name);
+    let bytes = serde_json::to_vec(value).expect("a pending stage serializes");
+    fs::write(&path, bytes).map_err(|e| io_error(&path, "write", e))
+}
+
+fn load<T: serde::de::DeserializeOwned>(dir: &Path, name: &str) -> Result<T, String> {
+    let path = dir.join(PENDING).join(name);
+    // The pending files are this exporter's own output, not sources the source map loads.
+    #[allow(clippy::disallowed_methods)]
+    let bytes = fs::read(&path).map_err(|e| io_error(&path, "read", e))?;
+    serde_json::from_slice(&bytes).map_err(|e| io_error(&path, "read the pending stage", e))
+}
+
+/// The pending stages of the contract of `dir`, by kind and index, in order.
+fn pending_stages(dir: &Path) -> Result<Vec<(StageKind, u32)>, String> {
+    let pending = dir.join(PENDING);
+    let Ok(entries) = fs::read_dir(&pending) else { return Ok(Vec::new()) };
+    let mut stages = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| io_error(&pending, "read", e))?;
+        if let Some(stage) = entry.file_name().to_str().and_then(named) {
+            stages.push(stage);
+        }
+    }
+    stages.sort_unstable();
+    Ok(stages)
+}
+
+/// Removes the pending stages of the contract of `dir`.
+pub(super) fn finish(dir: &Path) -> Result<(), String> {
+    let pending = dir.join(PENDING);
+    match fs::remove_dir_all(&pending) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_error(&pending, "remove", e)),
+        _ => Ok(()),
+    }
 }
 
 /// Records the output of invocation `pass_run` of `pass` as a stage of kind `kind` when it
@@ -168,53 +222,43 @@ pub(super) fn stage(
     lean: Option<usize>,
     pending: Pending,
 ) -> Result<(), String> {
-    with_contract(dir, |contract| {
-        let last_of = |kinds: &[StageKind]| {
-            contract
-                .stages
-                .iter()
-                .filter(|s| kinds.contains(&s.kind))
-                .max_by_key(|s| (s.kind, s.index))
-        };
-        let (index, previous) = match kind {
-            StageKind::Mir if lean == Some(0) => (Some(0), None),
-            StageKind::Mir | StageKind::Evm => {
-                let family: &[StageKind] = if kind == StageKind::Mir {
-                    &[StageKind::Mir]
-                } else {
-                    &[StageKind::Sched, StageKind::Evm]
-                };
-                let Some(last) = last_of(family) else {
-                    return Err(format!("no stage before the output of `{pass}`"));
-                };
-                let next = if last.kind == kind { last.index + 1 } else { 1 };
-                ((!last.pending.same(&pending)).then_some(next), Some(last.file()))
-            }
-            StageKind::Sched => (Some(0), last_of(&[StageKind::Mir]).map(Exported::file)),
-        };
-        if index.map(|i| i as usize) != lean {
-            let name = |i: Option<u32>| i.map_or("unchanged".to_string(), |i| stem(kind, i));
-            return Err(format!(
-                "the JSON stage after `{pass}` is {}, the Lean stage {}",
-                name(index),
-                name(lean.map(u32_of)),
-            ));
+    let stages = pending_stages(dir)?;
+    let last_of = |kinds: &[StageKind]| stages.iter().rev().find(|(k, _)| kinds.contains(k));
+    let (index, previous) = match kind {
+        StageKind::Mir if lean == Some(0) => (Some(0), None),
+        StageKind::Mir | StageKind::Evm => {
+            let family: &[StageKind] = if kind == StageKind::Mir {
+                &[StageKind::Mir]
+            } else {
+                &[StageKind::Sched, StageKind::Evm]
+            };
+            let Some(&(last_kind, last_index)) = last_of(family) else {
+                return Err(format!("no stage before the output of `{pass}`"));
+            };
+            let last_file = file(last_kind, last_index);
+            let last: Exported = load(dir, &last_file)?;
+            let next = if last_kind == kind { last_index + 1 } else { 1 };
+            ((!last.pending.same(&pending)).then_some(next), Some(last_file))
         }
-        let Some(index) = index else { return Ok(()) };
-        let exported =
-            Exported { kind, index, pass: pass.to_string(), pass_run, previous, pending };
-        // NOTE: scheduling the runtime code again replaces its scheduled stage, as the Lean
-        // exporter rewrites `Sched.lean`.
-        match contract.stages.iter_mut().find(|s| s.kind == kind && s.index == index) {
-            Some(old) => *old = exported,
-            None => contract.stages.push(exported),
-        }
-        Ok(())
-    })
+        StageKind::Sched => (Some(0), last_of(&[StageKind::Mir]).map(|&(k, i)| file(k, i))),
+    };
+    if index.map(|i| i as usize) != lean {
+        let name = |i: Option<u32>| i.map_or("unchanged".to_string(), |i| stem(kind, i));
+        return Err(format!(
+            "the JSON stage after `{pass}` is {}, the Lean stage {}",
+            name(index),
+            name(lean.map(u32_of)),
+        ));
+    }
+    let Some(index) = index else { return Ok(()) };
+    // NOTE: scheduling the runtime code again replaces its scheduled stage, as the Lean exporter
+    // rewrites `Sched.lean`.
+    let exported = Exported { kind, index, pass: pass.to_string(), pass_run, previous, pending };
+    save(dir, &exported.file(), &exported)
 }
 
 /// Keeps the schedule map of a contract for its `schedule.json`.
-pub(super) fn schedule(dir: &Path, contract_name: &str, map: &ScheduleMap) {
+pub(super) fn schedule(dir: &Path, contract_name: &str, map: &ScheduleMap) -> Result<(), String> {
     let slot = |l: &Location| match l {
         Location::Value(v) => Slot::Value(u32_of(v.index())),
         Location::Ret => Slot::Ret,
@@ -255,7 +299,7 @@ pub(super) fn schedule(dir: &Path, contract_name: &str, map: &ScheduleMap) {
         })
         .collect();
     let schedule = Schedule { contract: contract_name.to_string(), functions };
-    with_contract(dir, |contract| contract.schedule = Some(schedule));
+    save(dir, SCHEDULE, &schedule)
 }
 
 fn u32_of(n: usize) -> u32 {
@@ -918,9 +962,12 @@ pub(super) fn backend_words(
     let name = |f: u32| {
         module.functions.get(function_id(f)).map_or_else(String::new, |f| f.name.to_string())
     };
-    with_contract(dir, |contract| {
-        for stage in &mut contract.stages {
-            let file = stage.file();
+    let mir = pending_stages(dir)?.into_iter().filter(|&(kind, _)| kind == StageKind::Mir);
+    for (kind, index) in mir {
+        let file = file(kind, index);
+        let mut exported: Exported = load(dir, &file)?;
+        {
+            let stage = &mut exported;
             let program = &mut stage.pending.program;
             let mut kept = Vec::new();
             for late in std::mem::take(&mut stage.pending.late) {
@@ -991,8 +1038,9 @@ pub(super) fn backend_words(
             }
             stage.pending.late = kept;
         }
-        Ok(())
-    })
+        save(dir, &file, &exported)?;
+    }
+    Ok(())
 }
 
 /// The word at a data site of a pending stage.
@@ -1021,8 +1069,8 @@ fn site_word<'a>(program: &'a mut Program, site: &Site) -> Option<&'a mut Word> 
 /// Places the offsets and sizes of program data that assembly fixed into the pending stages, as
 /// the parent module's `program_data` does into the Lean stages: `placed` is where final
 /// assembly put each entry, by key, with its length.
-fn program_data(contract: &mut Contract, placed: &[(String, usize, usize)]) -> Result<(), String> {
-    for stage in &mut contract.stages {
+fn program_data(stages: &mut [Exported], placed: &[(String, usize, usize)]) -> Result<(), String> {
+    for stage in stages {
         let file = stage.file();
         let mut kept = Vec::new();
         for late in std::mem::take(&mut stage.pending.late) {
@@ -1085,27 +1133,27 @@ fn digest(bytes: &[u8]) -> schema::Sha256 {
 }
 
 /// The documents of the contract of `dir`, by file name, once every late value is placed: each
-/// stage, `stages.json` and `schedule.json`. Forgets the contract's pending stages.
+/// stage, `schedule.json` and `stages.json`, last. [`finish`] removes the pending stages
+/// once they are written.
 pub(super) fn documents(
     dir: &Path,
     binding: &Binding<'_>,
     info: &super::ManifestInfo<'_>,
 ) -> Result<Vec<(String, String)>, String> {
-    let contract = {
-        let mut guard = CONTRACTS.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.as_mut().and_then(|map| map.remove(dir))
-    };
-    let Some(mut contract) = contract else {
+    let mut stages = pending_stages(dir)?
+        .into_iter()
+        .map(|(kind, index)| load::<Exported>(dir, &file(kind, index)))
+        .collect::<Result<Vec<_>, _>>()?;
+    if stages.is_empty() {
         return Err(format!("no pending stages of `{}`", binding.contract));
-    };
-    program_data(&mut contract, binding.data)?;
-    contract.stages.sort_by_key(|s| (s.kind, s.index));
-    if !contract.stages.iter().any(|s| s.kind == StageKind::Sched) {
+    }
+    program_data(&mut stages, binding.data)?;
+    if !stages.iter().any(|s| s.kind == StageKind::Sched) {
         return Err(format!("no scheduled runtime EVM IR for `{}`", binding.contract));
     }
     let mut files = Vec::new();
     let mut entries = Vec::new();
-    for stage in contract.stages {
+    for stage in stages {
         let file = stage.file();
         if !stage.pending.late.is_empty() {
             return Err(format!("`{file}` still has a value codegen places"));
@@ -1179,8 +1227,7 @@ pub(super) fn documents(
             })
             .collect(),
     };
-    let schedule =
-        contract.schedule.ok_or_else(|| format!("no schedule map of `{}`", binding.contract))?;
+    let schedule = load::<Schedule>(dir, SCHEDULE).map_err(|e| format!("no schedule map: {e}"))?;
     files.push(("schedule.json".to_string(), Envelope::new(schedule).to_json()));
     files.push(("stages.json".to_string(), Envelope::new(manifest).to_json()));
     Ok(files)
