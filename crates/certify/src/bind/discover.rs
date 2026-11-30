@@ -16,7 +16,7 @@
 
 use super::{
     Compile, LeanRequest, PairLean, is_id, job_closure, lean_sibling, package_imports_sha256,
-    parallel, read_doc, source_path, validate,
+    parallel, read_doc, source_path, step_unit, validate,
 };
 use crate::{Error, Result, util};
 use solar_certify_schema::{
@@ -147,7 +147,8 @@ fn compile_one(
         sources: vec![SourceFile { path: spec.source.clone(), sha256: source_sha256 }],
     };
     let gen_dir = dir.join("gen");
-    let exit = compile.compile(&job, source, &gen_dir)?;
+    let exit =
+        compile.compile(&job, source, &gen_dir, &step_unit("discover", &spec.id, "compile"))?;
     let mut contracts = Vec::new();
     if exit == 0
         && let Ok(entries) = std::fs::read_dir(&gen_dir)
@@ -384,6 +385,7 @@ fn probe_checker(
         before_definition: definition(previous),
         after_definition: definition(file),
         checker_sha256: executable_sha256,
+        unit: step_unit("discover", &pair.job, &format!("{}-lean", pair.id)),
     };
     let exit = lean.check(&request)?;
     if exit != 0 {
