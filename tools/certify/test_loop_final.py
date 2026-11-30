@@ -1217,6 +1217,39 @@ class ExpectedStatement(unittest.TestCase):
         )
         self.assertFalse(rec["strongest"])
 
+    def test_manifest_in_the_final_closure(self):
+        """The statement imports no stage manifest, and Final.lean does: the manifest stays in the
+        final's module closure (check_final's MODULE lines), so loop_final's stray-module check
+        accepts the run's generated modules and check_final's module axiom guard covers them."""
+        import re
+        import shutil
+        import tempfile
+
+        r = self.run_final(loop_final.shape_parts("n", self.shapes(), self.expected()))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("import n.gen.C.Manifest", (self.d / "S.lean").read_text())
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t) / "Certified" / "n"
+            (d / "gen" / "C").mkdir(parents=True)
+            shutil.copy(self.d / "S.lean", d / "Statement.lean")
+            shutil.copy(self.d / "F.lean", d / "Final.lean")
+            for f in ("Manifest", "Spec", "Bytecode"):
+                shutil.copy(self.gen / f"{f}.lean", d / "gen" / "C" / f"{f}.lean")
+            # n.Final's closure over the generated modules here, as check_final lists it.
+            closure, todo = set(), ["n.Final"]
+            while todo:
+                m = todo.pop()
+                if m in closure:
+                    continue
+                closure.add(m)
+                f = d.joinpath(*m.split(".")[1:]).with_suffix(".lean")
+                if f.is_file():
+                    todo += re.findall(r"^import (\S+)$", f.read_text(), re.MULTILINE)
+            out = "".join(f"MODULE {m} /x/{m}.olean replay\n" for m in sorted(closure))
+            self.assertEqual(loop_final.stray_modules(d, "n", out), [])
+            self.assertIn("n.gen.C.Manifest", closure)
+        self.assertIn("import n.gen.C.Manifest\n", (self.d / "F.lean").read_text())
+
     def test_one_function(self):
         sh = loop_final.shape_parts(
             "n",
