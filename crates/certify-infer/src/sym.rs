@@ -1,16 +1,82 @@
 //! Symbolic words and the paths through one block of the final EVM IR, as the loop's bound reads
 //! them: a word is a literal, a header stack word, an operation on words, a calldata or storage
 //! read, the call value or the calldata size.
+//!
+//! Every word nests at most [`MAX_DEPTH`] levels and spans at most [`MAX_NODES`] nodes, counted
+//! as a tree: a block that would build a larger one is refused. So the recursion over a word
+//! ([`evaluate`], [`render`], comparing, hashing and dropping it) stays within a thread's stack and
+//! its node budget, whatever the stage document holds.
 
-use crate::{fuel::Unsupported, program::I};
+use crate::{MAX_DEPTH, MAX_NODES, fuel::Unsupported, program::I};
 use alloy_primitives::U256;
 use std::{
     collections::{BTreeMap, VecDeque},
+    hash::{Hash, Hasher},
+    ops::Deref,
     rc::Rc,
 };
 
-/// A symbolic word.
-pub type W = Rc<Word>;
+/// A symbolic word, shared, with its nesting depth and its size as a tree.
+#[derive(Clone, Debug)]
+pub struct W(Rc<Node>);
+
+#[derive(Debug)]
+struct Node {
+    word: Word,
+    depth: usize,
+    size: usize,
+}
+
+impl W {
+    /// The word, or a refusal when it nests deeper than [`MAX_DEPTH`] or spans more than
+    /// [`MAX_NODES`] nodes.
+    pub fn new(word: Word) -> Result<Self, Unsupported> {
+        let children: &[Self] = match &word {
+            Word::Op(_, args) => args,
+            Word::Cdw(a) | Word::Sload(_, a) => std::slice::from_ref(a),
+            Word::Lit(_) | Word::Var(_) | Word::Cv | Word::Cds => &[],
+        };
+        let depth = 1 + children.iter().map(|c| c.0.depth).max().unwrap_or_default();
+        let size = children.iter().fold(1usize, |n, c| n.saturating_add(c.0.size));
+        if depth > MAX_DEPTH {
+            return Err(Unsupported(format!(
+                "a symbolic word nests deeper than {MAX_DEPTH} operations"
+            )));
+        }
+        if size > MAX_NODES {
+            return Err(Unsupported(format!("a symbolic word has more than {MAX_NODES} nodes")));
+        }
+        Ok(Self(Rc::new(Node { word, depth, size })))
+    }
+
+    /// A word without operands.
+    fn leaf(word: Word) -> Self {
+        Self(Rc::new(Node { word, depth: 1, size: 1 }))
+    }
+}
+
+impl Deref for W {
+    type Target = Word;
+
+    fn deref(&self) -> &Word {
+        &self.0.word
+    }
+}
+
+impl PartialEq for W {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+            || (self.0.size == other.0.size && self.0.word == other.0.word)
+    }
+}
+
+impl Eq for W {}
+
+impl Hash for W {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.word.hash(state);
+    }
+}
 
 /// The state a storage read sees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -41,11 +107,15 @@ pub enum Word {
 }
 
 pub(crate) fn lit(n: U256) -> W {
-    Rc::new(Word::Lit(n))
+    W::leaf(Word::Lit(n))
 }
 
-pub(crate) fn op(name: &'static str, args: Vec<W>) -> W {
-    Rc::new(Word::Op(name, args))
+pub(crate) fn header_word(k: usize) -> W {
+    W::leaf(Word::Var(k))
+}
+
+pub(crate) fn op(name: &'static str, args: Vec<W>) -> Result<W, Unsupported> {
+    W::new(Word::Op(name, args))
 }
 
 /// A symbolic stack, its top first.
@@ -212,20 +282,20 @@ fn run_path(
             I::Stack("pop") => {
                 pop(&mut st)?;
             }
-            I::Stack("calldatasize") => st.push_front(Rc::new(Word::Cds)),
+            I::Stack("calldatasize") => st.push_front(W::leaf(Word::Cds)),
             I::Stack(name) if BIN.contains(name) => {
                 let (a, b) = (pop(&mut st)?, pop(&mut st)?);
-                st.push_front(op(name, vec![a, b]));
+                st.push_front(op(name, vec![a, b])?);
             }
             I::Stack(name) if UN.contains(name) => {
                 let a = pop(&mut st)?;
-                st.push_front(op(name, vec![a]));
+                st.push_front(op(name, vec![a])?);
             }
             I::Stack(name) => return Err(Unsupported(format!("stack operation {name}"))),
-            I::Effect("callvalue", _) => st.push_front(Rc::new(Word::Cv)),
+            I::Effect("callvalue", _) => st.push_front(W::leaf(Word::Cv)),
             I::Effect("calldataload", _) => {
                 let a = pop(&mut st)?;
-                st.push_front(Rc::new(Word::Cdw(a)));
+                st.push_front(W::new(Word::Cdw(a))?);
             }
             I::Effect("sload", _) => {
                 let key = pop(&mut st)?;
@@ -239,7 +309,7 @@ fn run_path(
                             .to_string(),
                     ));
                 } else {
-                    st.push_front(Rc::new(Word::Sload(state, key)));
+                    st.push_front(W::new(Word::Sload(state, key))?);
                 }
             }
             I::Effect("sstore", _) => {

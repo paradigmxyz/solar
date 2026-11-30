@@ -181,3 +181,81 @@ fn a_call_s_loop_fuel() {
     assert_eq!(code, 1, "{line}");
     assert_data_eq!(doc.write(), Data::read_from(&dir.join("loop_fuel.json"), None).raw());
 }
+
+/// Runs `f` on a thread with a main thread's 8 MB stack.
+fn on_an_8mb_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new().stack_size(8 << 20).spawn(f).unwrap().join().unwrap()
+}
+
+/// `PUSH 1`, `n` `ISZERO`s and a jump on the result to a block that stops.
+fn iszero_chain(n: usize) -> Program {
+    let mut entry = vec![push(U256::from(1))];
+    entry.extend((0..n).map(|_| stack(Op::Iszero)));
+    entry.extend([Instr::Jumpi { target: 1 }, Instr::Stop]);
+    program(vec![entry, vec![Instr::Stop]])
+}
+
+/// A word nested past `MAX_DEPTH`, or spanning more than `MAX_NODES` nodes as a tree, is refused by
+/// name, not built and then evaluated: `PUSH 1` and 4000 `ISZERO`s, or 22 doublings (`DUP1 ADD`).
+#[test]
+fn deep_words_are_refused() {
+    let doubled = {
+        let mut entry = vec![push(U256::from(1))];
+        for _ in 0..22 {
+            entry.extend([stack(Op::Dup { index: 0 }), stack(Op::Add)]);
+        }
+        entry.extend([Instr::Jumpi { target: 1 }, Instr::Stop]);
+        program(vec![entry, vec![Instr::Stop]])
+    };
+    let r = on_an_8mb_stack(move || {
+        [iszero_chain(200), iszero_chain(4000), doubled]
+            .iter()
+            .map(|p| limit::restricted_fuel(p, &Facts::call(1, 0)).unwrap_err().to_string())
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            )
+    });
+    assert_data_eq!(
+        r,
+        str![[r#"
+calls of selector 0x1 reach 0 loop headers; the restriction takes exactly one
+a symbolic word nests deeper than 256 operations
+a symbolic word has more than 4194304 nodes
+"#]]
+    );
+}
+
+/// A counted loop at the end of an entry path of `n` jumps.
+fn long_entry(n: usize) -> Program {
+    let h = n + 1;
+    let mut blocks = vec![vec![push(U256::from(10)), push(U256::ZERO), Instr::Jump { target: 1 }]];
+    blocks.extend((1..=n).map(|b| vec![Instr::Jump { target: b as u32 + 1 }]));
+    blocks.push(vec![
+        stack(Op::Dup { index: 1 }),
+        stack(Op::Dup { index: 1 }),
+        stack(Op::Lt),
+        Instr::Jumpi { target: h as u32 + 1 },
+        Instr::Stop,
+    ]);
+    blocks.push(vec![push(U256::from(1)), stack(Op::Add), Instr::Jump { target: h as u32 }]);
+    program(blocks)
+}
+
+/// The walks over the control flow (the restriction's exploration, the entry scan and the walks
+/// over every path) take an entry path far longer than a thread's stack would hold as recursion.
+#[test]
+fn long_entry_paths_are_walked() {
+    let n = 20_000;
+    let r = on_an_8mb_stack(move || {
+        let p = long_entry(n);
+        let f = limit::restricted_fuel(&p, &Facts::call(1, 0)).unwrap();
+        let l = limit::loop_limit(&p, &f, 1, 0).unwrap();
+        ((f.header, f.body, f.exit, f.entry), l.shape.to_string(), l.bound)
+    });
+    assert_eq!(
+        r,
+        ((n + 1, 2, 2, n as u64 + 1), "up(k=0, j=1)".into(), EntryBound::Const(U256::from(10)))
+    );
+}
