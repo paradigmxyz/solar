@@ -522,6 +522,13 @@ pub struct UnstableOpts {
     #[cfg_attr(feature = "clap", arg(skip))]
     pub forget_gcx: bool,
 
+    /// The temporary directory `-Zemit-lean-stages` writes every contract's stages to until the
+    /// whole compilation succeeded, a sibling of its directory. The driver reserves it before
+    /// parsing; library callers that set `emit_lean_stages` reserve it with
+    /// `solar_codegen::lean_stages::reserve`.
+    #[cfg_attr(feature = "clap", arg(skip))]
+    pub lean_stages_staging: Option<PathBuf>,
+
     // ----------------------------------------
     // Please add new options above this point!
     // ----------------------------------------
@@ -591,6 +598,7 @@ impl UnstableOpts {
             emit_lean_stages: _,
             lean_stages_namespace: _,
             emit_certify_facts: _,
+            lean_stages_staging: _,
             validate_ir: _,
             time_passes: _,
             forget_gcx: _,
