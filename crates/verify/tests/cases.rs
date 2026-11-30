@@ -3143,3 +3143,8 @@ fn spec_import_using() {
         assert!(!stdout.contains("bad_pop"), "{stdout}");
     }
 }
+
+#[test]
+fn houdini_quantified() {
+    check("tests/cases/houdini_quantified.sol")
+}
