@@ -34,9 +34,10 @@ prints `certify: error: MESSAGE` and exits non-zero:
 5. solar: `SOLAR`, else this checkout's `target/debug/solar` (built unless
    `CERTIFY_SKIP_BUILD`); an ELF executable whose commit's compiler sources are this checkout's.
 6. The compile (`--emit=bin-runtime`) and the export (`-Zemit-lean-stages` and
-   `-Zemit-certify-facts`): the export must leave the bytecode as it is, the bytecode must be the
-   pin `bytecode.hex` (written when missing), and the stage manifest must name the source with
-   its SHA-256, the bytecode with its SHA-256, and every stage file with its own.
+   `-Zemit-certify-facts`, under the namespace a `shape.json` names in `export_ns`, whose last
+   segment must be the contract): the export must leave the bytecode as it is, the bytecode must
+   be the pin `bytecode.hex` (written when missing), and the stage manifest must name the source
+   with its SHA-256, the bytecode with its SHA-256, and every stage file with its own.
 7. The `certify_request`, naming every document with its SHA-256, the pins
    (`tools/certify/pins.json`, checked against the files it comes from) among them.
 
