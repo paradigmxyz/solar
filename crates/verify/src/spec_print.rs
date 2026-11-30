@@ -241,7 +241,7 @@ fn fn_spec(s: &FnSpec) -> String {
 }
 
 /// One ghost update `(g, [keys], e)`.
-fn ghost_set((g, keys, e): &GhostSet) -> String {
+fn ghost_set((g, (keys, e)): &GhostSet) -> String {
     let ks: Vec<String> = keys.iter().map(|k| paren(&term(k))).collect();
     format!("({}, [{}], {})", q(g), ks.join(", "), paren(&term(e)))
 }
