@@ -4437,6 +4437,7 @@ dependencies = [
  "alloy-primitives",
  "clap",
  "libc",
+ "nix",
  "serde",
  "serde_json",
  "sha2 0.11.1",
