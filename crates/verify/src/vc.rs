@@ -1197,7 +1197,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut parts = vec![guard.to_string()];
         for q in &facts {
             let w = ground::weaken(&self.qfacts[q], true, &idx);
-            if !ground::has_quant(&w) && w.as_atom() != Some("true") {
+            if w.as_atom() != Some("true") {
                 parts.push(format!("(=> {q} {w})"));
             }
         }
@@ -4641,7 +4641,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                             }
                             return;
                         }
-                        if !self.static_member(m, argv.len()) && !self.lock_modset.get() {
+                        // a delegatecall or callcode runs outside code on this contract's own
+                        // storage: it may write anything, under a held lock and in a library
+                        // summary's own writes too
+                        if !self.static_member(m, argv.len())
+                            && (!self.lock_modset.get() || matches!(m, "delegatecall" | "callcode"))
+                        {
                             *all = true;
                         }
                     }
@@ -10575,9 +10580,37 @@ impl<'p, 'a> Vc<'p, 'a> {
                         })
                         .map(|(k, v)| (k.clone(), v.ty.clone()))
                         .collect();
+                    // Where its own writes (external calls aside) miss the state of the host's
+                    // call-stable relations, only reentrant entry points change that state, and
+                    // each keeps them.
+                    let stable = !self.host.call_stable.is_empty() && {
+                        self.lock_modset.set(true);
+                        let own = self.modset(f, &mut FxHashSet::default());
+                        self.lock_modset.set(false);
+                        own.is_some_and(|own| {
+                            let host = self.host;
+                            host.call_stable.iter().all(|r| {
+                                // a spec function R calls may read any state: then no own
+                                // write at all
+                                let mut calls = false;
+                                walk::sub_exprs(r.expr, &mut |x| {
+                                    calls |= matches!(x.kind, ExprKind::Call(..))
+                                });
+                                if calls {
+                                    own.is_empty()
+                                } else {
+                                    self.spec_state_names(r.expr).iter().all(|n| !own.contains(n))
+                                }
+                            })
+                        })
+                    };
+                    let pre = stable.then(|| self.with_host(|s| s.env.clone()));
                     for (k, ty) in keys {
                         let v = self.fresh_var(&k[6..], &ty);
                         self.env.insert(k, v);
+                    }
+                    if let Some(pre) = pre {
+                        self.with_host(|s| s.assume_call_stable(pre))?;
                     }
                 }
                 let keyed = self.keyed_params(f);

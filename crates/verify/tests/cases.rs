@@ -3208,3 +3208,11 @@ fn ground_overflow() {
         assert!(matches!(out.status.code(), Some(0 | 1)), "{:?}\n{stderr}", out.status.code());
     }
 }
+
+/// A delegatecall in a library summary keeps no call-stable relation, in both modes.
+#[test]
+fn call_stable_library_delegate() {
+    let file = "tests/cases/call_stable_library_delegate.sol";
+    check(file);
+    check_name_mode(file);
+}

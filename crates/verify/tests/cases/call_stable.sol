@@ -7,6 +7,14 @@ interface ICallee {
     function poke() external;
 }
 
+/// A library function summarized by its contract that calls out, with no writes of its own.
+library Poker {
+    /// @custom:ensures true
+    function poke(ICallee c) internal {
+        c.poke();
+    }
+}
+
 /// @custom:call-stable counter >= old(counter)
 /// @custom:call-stable forall address a :: old(closed[a]) ==> closed[a]
 contract CallStable {
@@ -28,6 +36,21 @@ contract CallStable {
     function ok_across_call(ICallee c, address a) public {
         c.poke();
         scratch = 1;
+    }
+
+    /// A loop whose body calls out carries the relation since the loop's entry.
+    /// @custom:ensures old(closed[a]) ==> closed[a]
+    function ok_loop(ICallee c, address a, uint256 n) public {
+        for (uint256 i = 0; i < n; i++) {
+            c.poke();
+        }
+        scratch = 2;
+    }
+
+    /// @custom:ensures old(closed[a]) ==> closed[a]
+    function ok_library(ICallee c, address a) public {
+        Poker.poke(c);
+        scratch = 3;
     }
 
     // expect: call-stable relation not kept from entry to exit
