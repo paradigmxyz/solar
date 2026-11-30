@@ -4528,13 +4528,19 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Lit(..) => Ok(()),
             ExprKind::Ident(id) => {
                 let n = id.as_str();
+                // By the declaration the name resolves to where the hook is written (a base's
+                // private variable keeps its own key where a derived contract reuses the name).
+                let k = (!bound.iter().any(|b| b == n))
+                    .then(|| {
+                        self.prog.names.as_ref().and_then(|ns| self.resolve_at(ns, n, id.span))
+                    })
+                    .flatten()
+                    .unwrap_or_else(|| n.to_string());
                 let state = || {
                     !n.starts_with("__")
-                        && self
-                            .c
-                            .state
-                            .iter()
-                            .any(|s| s.name == n && (!s.ghost || s.ghost_decl.is_some()))
+                        && self.c.state.iter().any(|s| {
+                            (s.name == n || s.name == k) && (!s.ghost || s.ghost_decl.is_some())
+                        })
                 };
                 if bound.iter().any(|b| b == n) || state() {
                     Ok(())
@@ -5671,6 +5677,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ExprKind::Ident(c) => Some(format!("sel.{}.{}", c.as_str(), f.as_str())),
                     _ => None,
                 },
+                ExprKind::Ident(f) if self.env.contains_key(&self.key(f)) => {
+                    // The selector of the function a variable holds: reading it reads the
+                    // variable (and its hook), and it is that function's, which no name gives.
+                    self.eval(base)?;
+                    return Ok(self.fresh_var("selector", &Ty::Bytes(32)));
+                }
                 ExprKind::Ident(f) => Some(format!("sel.{}.{}", self.c.name, f.as_str())),
                 _ => None,
             };
@@ -5883,7 +5895,15 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Ident(id)
                 if self.env.get(&self.key(id)).is_some_and(|v| matches!(v.ty, Ty::Fn(_))) =>
             {
-                let v = self.env[&self.key(id)].clone();
+                let k = self.key(id);
+                // Calling a stored function pointer reads the variable that holds it.
+                if !self.spec
+                    && !self.bound.iter().any(|b| b == id.as_str())
+                    && let Some(h) = self.read_hook(&k)
+                {
+                    self.read_check(h, vec![], callee.span)?;
+                }
+                let v = self.env[&k].clone();
                 self.call_ptr(e, v, &argv)
             }
             ExprKind::Ident(id) => {
