@@ -1,7 +1,7 @@
 //! The facts the certification driver reads about each contract, for
-//! `-Zemit-certify-facts=DIR`: `DIR/<Contract>/interface.json` (a [`schema::interface::Interface`])
-//! and `DIR/<Contract>/source_facts.json` (a [`schema::source::SourceFacts`]), documents of the
-//! `solar-certify` schema.
+//! `-Zemit-certify-facts=DIR`: `DIR/<Contract>/interface.json` (a
+//! [`solar_certify_schema::interface::Interface`]) and `DIR/<Contract>/source_facts.json` (a
+//! [`solar_certify_schema::source::SourceFacts`]), documents of the `solar-certify` schema.
 //!
 //! Both are read from solar's own front end: the solc-compatible AST JSON of each source (with its
 //! types, resolved declarations and C3 linearizations), the contract's ABI and its storage layout.
