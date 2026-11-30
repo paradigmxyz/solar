@@ -5,6 +5,10 @@
 The case is w4 (set(v): x = v), whose final EVM IR is inlined below as solar exports it. Nothing
 here is trusted: the numbers a module states from this tool are checked by the Lean kernel
 (solidity-lean Verify/Gas/Path/W4Paths.lean against Verify/Gas/Path/W4.lean).
+
+StageSchema refuses each object of the stage document with an unknown key and with a wrongly
+typed field, and checks the message names the key. The tests build raw documents on purpose: they
+are the parser's input.
 """
 
 import copy
@@ -21,8 +25,14 @@ import gas_path as m
 W4 = json.loads(r'''{"schema":"solar-certify","version":"2.1","kind":"stage","body":{"contract":"Main","index":4,"pass":"cfg-simplify-early","program":{"evm":{"blocks":[{"instrs":[{"effect":{"arity":0,"effect":"callvalue"}},{"jumpi":{"target":1}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}},{"effect":{"arity":1,"effect":"calldataload"}},{"op":{"op":{"stack":{"op":{"push":{"value":"0xe0"}}}}}},{"op":{"op":{"stack":{"op":"shr"}}}},{"op":{"op":{"stack":{"op":{"dup":{"index":0}}}}}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x60fe47b1"}}}}}},{"op":{"op":{"stack":{"op":"sub"}}}},{"jumpi":{"target":1}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x24"}}}}}},{"op":{"op":{"stack":{"op":"calldatasize"}}}},{"op":{"op":{"stack":{"op":"lt"}}}},{"jumpi":{"target":1}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x4"}}}}}},{"effect":{"arity":1,"effect":"calldataload"}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}},{"effect":{"arity":2,"effect":"sstore"}},"stop"],"label":0},{"instrs":[{"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}},"revert"],"label":3}]}}}}''')
 
 
-def blocks(stage=W4):
-    return [b["instrs"] for b in stage["body"]["program"]["evm"]["blocks"]]
+def w4():
+    return m.Envelope.parse(W4).body.program
+
+
+def program(raw_blocks):
+    """A parsed Program from raw instruction lists, one block each."""
+    return m.Program.parse({"blocks": [{"label": n, "instrs": b} for n, b in enumerate(raw_blocks)]},
+                           "program")
 
 
 def push(v):
@@ -36,10 +46,10 @@ CDLOAD = {"effect": {"arity": 1, "effect": "calldataload"}}
 
 class W4Paths(unittest.TestCase):
     def setUp(self):
-        self.ps = m.paths(blocks())
+        self.ps = m.paths(w4())
 
     def test_six_paths(self):
-        got = sorted((p["end"], tuple(c for _, c in p["cases"]), p["required"], p["charged"])
+        got = sorted((p.end, tuple(w.case for w in p.cases), p.required, p.charged)
                      for p in self.ps)
         self.assertEqual(got, sorted([
             ("revert", (), 20, 20), ("revert", (), 53, 53), ("revert", (), 74, 74),
@@ -47,10 +57,10 @@ class W4Paths(unittest.TestCase):
             ("stop", ("reset",), 5077, 5077)]))
 
     def test_noop_sstore_debit_is_the_sentry(self):
-        noop = next(p for p in self.ps if p["cases"] == [(0, "noop")])
-        self.assertIn([2301, 2200], noop["debits"])
-        self.assertEqual(len(noop["debits"]), 22)
-        self.assertEqual(sum(c for _, c in noop["debits"][:20]), 77)
+        noop = next(p for p in self.ps if p.cases == [m.Write(0, "noop")])
+        self.assertIn([2301, 2200], noop.debits)
+        self.assertEqual(len(noop.debits), 22)
+        self.assertEqual(sum(c for _, c in noop.debits[:20]), 77)
 
     def test_required_folds_minimum_over_cost(self):
         self.assertEqual(m.required([(2, 2), (2301, 100), (0, 0)]), 2303)
@@ -71,6 +81,15 @@ class W4Paths(unittest.TestCase):
             m.main([str(g), "--final", "evm4", "--json", str(out)])
             self.assertEqual(json.loads(out.read_text())["max_required"], 22177)
 
+    def test_parsed_stage(self):
+        e = m.Envelope.parse(W4)
+        self.assertEqual((e.version, e.body.contract, e.body.index, e.body.pass_, e.body.kind),
+                         ("2.1", "Main", 4, "cfg-simplify-early", "evm"))
+        self.assertEqual([b.label for b in e.body.program.blocks], [0, 3])
+        self.assertEqual(e.body.program.blocks[0].instrs[1], m.Instr("jumpi", target=1))
+        self.assertEqual(e.body.program.blocks[0].instrs[2],
+                         m.Instr("op", op=m.MemoryOp("stack", op=m.Op("push", value=0))))
+
 
 class Refusals(unittest.TestCase):
     """Each refusal with a mutation that bites and the passing case above (W4Paths)."""
@@ -78,46 +97,142 @@ class Refusals(unittest.TestCase):
     def test_sentry_ignored_changes_the_noop_numbers(self):
         # The control the kernel refuses: without the sentry the noop path claims 2277 = charged,
         # and the module it writes fails to compile against W4.lean (receipt control-driver).
-        ps = m.paths(blocks(), sentry=False)
-        noop = next(p for p in ps if p["cases"] == [(0, "noop")])
-        self.assertEqual((noop["required"], noop["charged"]), (2277, 2277))
+        ps = m.paths(w4(), sentry=False)
+        noop = next(p for p in ps if p.cases == [m.Write(0, "noop")])
+        self.assertEqual((noop.required, noop.charged), (2277, 2277))
         self.assertIn("required o o = 2277", m.lean_check(ps, "Verify.Gas.Path.W4"))
 
     def test_loop_refused(self):
-        b = blocks()
-        b = copy.deepcopy(b)
-        b[1] = [{"jump": {"target": 0}}]
+        p = w4()
+        blocks = list(p.blocks)
+        blocks[1] = m.Block(3, (m.Instr("jump", target=0),))
         with self.assertRaisesRegex(m.PathError, "a loop"):
-            m.paths(b)
+            m.paths(m.Program(tuple(blocks)))
 
     def test_unfixed_slot_refused(self):
-        b = [[CDLOAD, push(1), SSTORE, "stop"]]
-        b[0] = [push(0), CDLOAD, CDLOAD, SSTORE, "stop"]
+        b = [[push(0), CDLOAD, CDLOAD, SSTORE, "stop"]]
         with self.assertRaisesRegex(m.PathError, "slot no push fixes"):
-            m.paths(b)
+            m.paths(program(b))
 
     def test_second_write_refused(self):
         b = [[push(1), push(0), SSTORE, push(2), push(0), SSTORE, "stop"]]
         with self.assertRaisesRegex(m.PathError, "written twice"):
-            m.paths(b)
+            m.paths(program(b))
 
     def test_gas_opcode_refused(self):
         b = [[{"effect": {"arity": 0, "effect": "gas"}}, "stop"]]
         with self.assertRaisesRegex(m.PathError, "outside the straight-line fragment"):
-            m.paths(b)
+            m.paths(program(b))
+
+    def test_call_refused_by_kind(self):
+        call = {"effect": {"arity": 7, "effect": {"call": {"kind": "staticcall"}}}}
+        with self.assertRaisesRegex(m.PathError, "staticcall is outside the straight-line fragment"):
+            m.paths(program([[call, "stop"]]))
 
     def test_read_then_write_is_warm(self):
         b = [[push(0), SLOAD, push(7), push(0), SSTORE, "stop"]]
-        got = {p["cases"][0][1]: (p["required"], p["charged"]) for p in m.paths(b)}
+        got = {p.cases[0].case: (p.required, p.charged) for p in m.paths(program(b))}
         # 2 (PUSH0) + 2100 (cold SLOAD) + 3 + 2 then SSTORE warm: noop 100, fresh 20000, reset 2900.
-        self.assertEqual(got["noop"], (2107 + 2301, 2107 + 100))
-        self.assertEqual(got["fresh"], (2107 + 20000, 2107 + 20000))
-        self.assertEqual(got["reset"], (2107 + 2900, 2107 + 2900))
+        self.assertEqual(got, {"noop": (2107 + 2301, 2107 + 100),
+                               "fresh": (2107 + 20000, 2107 + 20000),
+                               "reset": (2107 + 2900, 2107 + 2900)})
 
     def test_lean_check_needs_the_write_path(self):
         b = [[push(0), push(0), "revert"]]
         with self.assertRaisesRegex(m.PathError, "no single write path"):
-            m.lean_check(m.paths(b), "Verify.Gas.Path.W4")
+            m.lean_check(m.paths(program(b)), "Verify.Gas.Path.W4")
+
+
+def mutated(edit):
+    """W4's document after edit(doc), a function that changes a deep copy in place."""
+    doc = copy.deepcopy(W4)
+    edit(doc)
+    return doc
+
+
+def body(doc):
+    return doc["body"]
+
+
+def evm(doc):
+    return doc["body"]["program"]["evm"]
+
+
+def instrs(doc):
+    return evm(doc)["blocks"][0]["instrs"]
+
+
+class StageSchema(unittest.TestCase):
+    """Every object of the stage document is closed and typed: an unknown key and a wrongly typed
+    field are each refused, with the message naming the key. The passing control is W4 itself
+    (W4Paths.test_parsed_stage)."""
+
+    def refused(self, edit, pattern):
+        with self.assertRaisesRegex(m.SchemaError, pattern):
+            m.Envelope.parse(mutated(edit))
+
+    def test_envelope(self):
+        self.refused(lambda d: d.update(extra=1), r"^error: stage: unknown key 'extra'$")
+        self.refused(lambda d: d.update(version=2.1), r"stage\.version: expected a string, got a number")
+        self.refused(lambda d: d.update(version="3.0"), r"stage\.version: no stage decoder at version '3\.0'")
+        self.refused(lambda d: d.update(schema="other"), r"stage\.schema: expected 'solar-certify'")
+        self.refused(lambda d: d.update(kind="cert"), r"stage\.kind: expected 'stage'")
+        self.refused(lambda d: d.pop("body"), r"stage: missing key 'body'")
+
+    def test_stage_body(self):
+        self.refused(lambda d: body(d).update(notes=[]), r"stage\.body: unknown key 'notes'")
+        self.refused(lambda d: body(d).update(index="4"), r"stage\.body\.index: expected an integer, got a string")
+        self.refused(lambda d: body(d).update(index=True), r"stage\.body\.index: expected an integer, got a boolean")
+        self.refused(lambda d: body(d).update(contract=None), r"stage\.body\.contract: expected a string, got null")
+
+    def test_program(self):
+        self.refused(lambda d: body(d).update(program={"wasm": {}}), r"stage\.body\.program: unknown variant 'wasm'")
+        self.refused(lambda d: body(d).update(program=[]), r"stage\.body\.program: expected a variant")
+        self.refused(lambda d: evm(d).update(entry=0), r"stage\.body\.program\.evm: unknown key 'entry'")
+        self.refused(lambda d: evm(d).update(blocks={}), r"stage\.body\.program\.evm\.blocks: expected a list")
+        with self.assertRaisesRegex(m.PathError, r"stage\.body\.program\.mir: a lowered MIR stage"):
+            m.Envelope.parse(mutated(lambda d: body(d).update(program={"mir": {}})))
+
+    def test_block(self):
+        self.refused(lambda d: evm(d)["blocks"][0].update(phis=[]), r"blocks\[0\]: unknown key 'phis'")
+        self.refused(lambda d: evm(d)["blocks"][1].update(label="3"), r"blocks\[1\]\.label: expected an integer")
+
+    def test_instr(self):
+        self.refused(lambda d: instrs(d).__setitem__(1, {"jumpz": {"target": 1}}), r"instrs\[1\]: unknown variant 'jumpz'")
+        self.refused(lambda d: instrs(d).__setitem__(1, {"jumpi": {"target": "1"}}), r"instrs\[1\]\.jumpi\.target: expected an integer")
+        self.refused(lambda d: instrs(d).__setitem__(1, {"jumpi": {"target": 1, "cond": 0}}), r"instrs\[1\]\.jumpi: unknown key 'cond'")
+        self.refused(lambda d: instrs(d).__setitem__(18, "halt"), r"instrs\[18\]: unknown variant 'halt'")
+
+    def test_memory_op(self):
+        self.refused(lambda d: instrs(d).__setitem__(2, {"op": {"op": "stash"}}), r"instrs\[2\]\.op\.op: unknown variant 'stash'")
+        self.refused(lambda d: instrs(d).__setitem__(2, {"op": {"op": {"stack": {"op": "add"}, "x": 1}}}), r"instrs\[2\]\.op\.op: expected a variant")
+        self.refused(lambda d: instrs(d).__setitem__(2, {"op": {"op": {"stack": {"op": "add", "x": 1}}}}), r"instrs\[2\]\.op\.op\.stack: unknown key 'x'")
+
+    def test_op(self):
+        def at2(op):
+            return lambda d: instrs(d).__setitem__(2, {"op": {"op": {"stack": {"op": op}}}})
+
+        self.refused(at2({"push": {"value": 7}}), r"stack\.op\.push\.value: expected a string, got an integer")
+        self.refused(at2({"push": {"value": "0x07"}}), r"stack\.op\.push\.value: '0x07' is not a 256-bit word")
+        self.refused(at2({"push": {"value": "0x" + "f" * 65}}), r"stack\.op\.push\.value: .* is not a 256-bit word")
+        self.refused(at2({"push": {"value": "0x0", "width": 1}}), r"stack\.op\.push: unknown key 'width'")
+        self.refused(at2({"dup": {"index": 300}}), r"stack\.op\.dup\.index: 300 is outside \[0, 255\]")
+        self.refused(at2({"exchange": {"first": 32, "second": 0}}), r"stack\.op\.exchange\.first: 32 is outside \[0, 31\]")
+        self.refused(at2("shrx"), r"stack\.op: unknown variant 'shrx'")
+
+    def test_effect(self):
+        self.refused(lambda d: instrs(d).__setitem__(17, {"effect": {"arity": "2", "effect": "sstore"}}), r"instrs\[17\]\.effect\.arity: expected an integer")
+        self.refused(lambda d: instrs(d).__setitem__(17, {"effect": {"arity": 2, "effect": "sstore", "slot": 0}}), r"instrs\[17\]\.effect: unknown key 'slot'")
+        self.refused(lambda d: instrs(d).__setitem__(17, {"effect": {"arity": 2, "effect": "selfdestruct"}}), r"instrs\[17\]\.effect\.effect: unknown variant 'selfdestruct'")
+        self.refused(lambda d: instrs(d).__setitem__(17, {"effect": {"arity": 2, "effect": {"log": {"topics": "3"}}}}), r"effect\.effect\.log\.topics: expected an integer")
+        self.refused(lambda d: instrs(d).__setitem__(17, {"effect": {"arity": 2, "effect": {"call": {"kind": "post"}}}}), r"effect\.effect\.call\.kind: unknown variant 'post'")
+        self.refused(lambda d: instrs(d).__setitem__(17, {"effect": {"arity": 2, "effect": {"immutable": {"id": 0, "bytes": 32, "read": "raw"}}}}), r"immutable\.read: unknown variant 'raw'")
+
+    def test_load_names_the_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "Evm4.json").write_text(json.dumps(mutated(lambda x: x.update(extra=1))))
+            with self.assertRaisesRegex(m.SchemaError, r"Evm4\.json: unknown key 'extra'"):
+                m.load(d, "evm4")
 
 
 if __name__ == "__main__":

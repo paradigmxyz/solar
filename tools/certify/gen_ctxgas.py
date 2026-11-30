@@ -52,7 +52,7 @@ def exact_bound(gen, final):
         ps = gas_path.paths(gas_path.load(gen, final))
     except gas_path.PathError as e:
         raise CtxGasError(str(e)) from None
-    return max(p["required"] for p in ps), ps
+    return max(p.required for p in ps), ps
 
 
 def generate(
