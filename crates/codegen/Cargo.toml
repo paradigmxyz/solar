@@ -17,6 +17,7 @@ workspace = true
 
 [dependencies]
 solar-ast.workspace = true
+solar-certify-schema.workspace = true
 solar-config.workspace = true
 solar-data-structures.workspace = true
 solar-evmir.workspace = true
@@ -30,6 +31,7 @@ arrayvec.workspace = true
 derive_more.workspace = true
 either.workspace = true
 memchr.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 smallvec.workspace = true
