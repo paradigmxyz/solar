@@ -56,7 +56,8 @@ prints `certify: error: MESSAGE` and exits non-zero:
 
 ```bash
 cargo run -p solar-certify -- bind INVENTORY.json --report REPORT.json [--wp-dir DIR] \
-    [--solar PATH] [--work DIR] [--lake LAKE] [--no-sandbox] [--runs N] [--jobs N] [--control NAME]
+    --inventory-sha256 SHA256 [--solar PATH] [--work DIR] [--lake LAKE] [--no-sandbox] [--runs N]
+    [--jobs N] [--control NAME]
 cargo run -p solar-certify -- bind discover --jobs JOBS.json --solar BIN --base DIR --work DIR \
     --out DIR/INVENTORY.json --base-commit COMMIT [--base-repository OWNER/NAME] [--parallel N]
 ```
@@ -67,19 +68,30 @@ the inventory can be read. Every reason it fails is printed as `bind: REASON`; t
 `why` holds those outside any one job, pair or control (the inventory, the bases, the run's
 directory and the admission), and each job, pair and control holds its own.
 
-1. The inventory is read once: its SHA-256 is that of the bytes parsed. Duplicate job or pair ids,
-   pairs naming unknown or failing jobs, sources outside the inventory's directory (`..`,
-   absolute paths, symbolic links out of it) and malformed commits are refused.
+1. The inventory is read once: its SHA-256 is that of the bytes parsed, and must be
+   `--inventory-sha256`. Before anything runs the gate refuses: fewer than two `--runs`, a solar
+   binary whose SHA-256 is not the pinned `compiler.binary_sha256`, no job, duplicate job or pair
+   ids, a transition (job, previous, file) listed twice, pairs naming unknown or failing jobs,
+   sources outside the inventory's directory (`..`, absolute paths, symbolic links out of it),
+   malformed commits or digests, an option the gate owns or one that stops the compile
+   (`--version`, `--help`, `--emit*`, `-o`, `--out-dir*`, `-Zemit-lean-stages*`,
+   `-Zlean-stages-namespace*`, `-` for stdin), a job whose `sources` omit its source (a job that
+   must fail lists only its source), and a `source_closure_sha256` that is not
+   `manifest::closure_sha256` of the job's `sources` and the `[context:]prefix=path` remappings
+   of its options.
 2. The solar checkout's `HEAD` must be one base plus exactly the allowed patches of its
    repository, in order (`git rev-list --reverse BASE..HEAD`).
 3. Each job compiles `--runs` times (default 1), each run into a new directory
    `WORK/run/jobs/<id>/run<n>` (an existing one is refused),
-   after its source's digest is checked, with its options, the source as given and
-   `-Zemit-lean-stages=<dir>/gen`. Without `--solar` the driver builds solar with
+   after its source's digest and every closure file's digest on disk are checked (a changed file
+   fails the job without compiling) and the solar binary is hashed again, with its options, the
+   source as given, `--emit=bin-runtime` and `-Zemit-lean-stages=<dir>/gen`. Without `--solar` the driver builds solar with
    `SOLAR_BUILD_PROVENANCE=1`. A job that compiles must exit 0 and leave exactly the stage
    documents `stages.json` lists, each with its digest, a chain from `Stage0.json` (no previous;
    pass `input` for a MIR input, the lowering pass otherwise), the bytecode's digest, the
-   inventory's compiler commit, the binary that ran (and the pinned one), a clean tree, and each
+   inventory's compiler commit, the binary that ran (and the pinned one), a clean tree, the sources
+   it read equal to the job's closure exactly (and `stages.json`'s `source_closure_sha256`, when
+   present, the job's), and each
    stage's Lean file listed with its digest in `manifest.json`; it gets a `DigestChain` whose
    `options_sha256` is that of the options, one per line. A job that must fail must exit non-zero
    and leave no bindable file (`Stage*`, `Mir*`, `Sched*`, `Evm*`, `stages*`, `manifest*`,
