@@ -221,14 +221,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ExprKind::Unary(op, l) if op.kind.has_side_effects() => {
                             Self::in_place_roots(l, &mut written)
                         }
-                        ExprKind::Call(callee, args) if self.user_call(callee) => {
-                            for a in args.exprs() {
-                                written.extend(walk::root(a));
-                            }
-                            if let ExprKind::Member(b, _) = &callee.peel_parens().kind {
-                                written.extend(walk::root(b));
-                            }
-                        }
+                        // only what an internal callee writes through its memory parameter: an
+                        // external call ABI-copies its arguments.
+                        ExprKind::Call(..) => written.extend(self.call_mem_writes(x)),
                         _ => {}
                     })
                 });
