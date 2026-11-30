@@ -110,6 +110,19 @@ pub(crate) struct StateVar<'a> {
     pub span: Span,
 }
 
+/// `@custom:read-requires` on a state variable: every read of the variable (or of a part of
+/// it) by code owes `body` where it happens, with `binders` bound to the read's index values,
+/// outermost first (see `Vc::read_check`).
+pub(crate) struct ReadHook<'a> {
+    /// The declaration of the hooked variable (its `StateVar::span`).
+    pub decl: Span,
+    /// One binder per index level of the variable's type, outermost first: its name and type.
+    pub binders: Vec<(String, Ty)>,
+    pub body: Spec<'a>,
+    /// `@custom:read-exempt f ...`: a read of field `f` of an element (`v[k].f`) is no read.
+    pub exempt: Vec<String>,
+}
+
 pub(crate) struct Contract<'a> {
     pub name: String,
     pub kind: ContractKind,
@@ -147,6 +160,8 @@ pub(crate) struct Contract<'a> {
     /// keyed by its declaration (`hir::Names::key`, see `key_shared`); without them the
     /// verifier cannot tell them apart and refuses every function that runs in this contract.
     pub shared: Vec<String>,
+    /// `@custom:read-requires` hooks of the state variables in the hierarchy.
+    pub read_hooks: Vec<ReadHook<'a>>,
 }
 
 /// An enum declaration.
@@ -558,6 +573,8 @@ struct Builder<'s, 'a> {
     const_derived: FxHashSet<String>,
     /// Fixed array sizes that no constant resolves.
     unknown_sizes: Vec<Span>,
+    /// Hooks no proof can be about (see `Builder::read_hook`): the file is not verified.
+    hook_refused: Vec<(Span, String)>,
     decl_stmts: FxHashSet<Span>,
     contract_names: Vec<String>,
     stmt_specs: FxHashMap<Span, Vec<(String, Spec<'a>)>>,
@@ -586,7 +603,158 @@ pub(crate) fn custom_tags(docs: &ast::DocComments<'_>) -> Vec<(String, String, S
     v
 }
 
+/// Splits `@custom:read-requires` text into its binders (`T k, U j ::`, none when absent) and
+/// its condition.
+fn read_binders(text: &str) -> Result<(Vec<(String, String)>, String), String> {
+    let Some((head, body)) = text.split_once("::") else {
+        return Ok((vec![], text.trim().to_string()));
+    };
+    let word = |w: &str| head.split(|c: char| !c.is_alphanumeric() && c != '_').any(|x| x == w);
+    // A condition that is itself a quantifier has no binders.
+    if word("forall") || word("exists") {
+        return Ok((vec![], text.trim().to_string()));
+    }
+    let mut binders = vec![];
+    for part in head.split(',') {
+        let part = part.trim();
+        let Some((t, n)) = part.rsplit_once(char::is_whitespace) else {
+            return Err(format!("binder `{part}` must be `<type> <name>`"));
+        };
+        let n = n.trim();
+        if n.is_empty() || !n.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return Err(format!("binder `{part}` must be `<type> <name>`"));
+        }
+        binders.push((t.trim().to_string(), n.to_string()));
+    }
+    Ok((binders, body.trim().to_string()))
+}
+
 impl<'s, 'a> Builder<'s, 'a> {
+    /// The `@custom:read-requires [T k, ... ::] P` hook of state variable `v` (item `item`, of
+    /// type `ty`), with its `@custom:read-exempt` fields. Binders, when given, name the index
+    /// of each index level of `ty` (a mapping's key, an array's position), outermost first, and
+    /// must have those types. A public variable's getter reads it at any key from any state,
+    /// which no hook can be proved of: such a hook refuses the file.
+    fn read_hook(
+        &mut self,
+        item: &'a ast::Item<'a>,
+        v: &'a ast::VariableDefinition<'a>,
+        ty: &Ty,
+    ) -> Option<ReadHook<'a>> {
+        let mut hook: Option<ReadHook<'a>> = None;
+        let mut exempt = vec![];
+        let mut exempt_span = None;
+        for (tag, content, span) in custom_tags(&item.docs) {
+            match tag.as_str() {
+                "read-requires" | "read_requires" => {
+                    // Names of this form are the spec parser's own (quantifiers, `==>`).
+                    if content.contains("__") {
+                        self.hook_refused.push((
+                            span,
+                            "a @custom:read-requires condition may not name anything starting with `__`, so this file is not verified".into(),
+                        ));
+                        continue;
+                    }
+                    if hook.is_some() {
+                        self.errors.push((
+                            span,
+                            "a state variable takes one @custom:read-requires; join the conditions with &&".into(),
+                        ));
+                        continue;
+                    }
+                    let (binders, body) = match read_binders(&content) {
+                        Ok(x) => x,
+                        Err(e) => {
+                            self.errors.push((span, format!("bad @custom:read-requires: {e}")));
+                            continue;
+                        }
+                    };
+                    // The index type of each index level, outermost first.
+                    let mut keys = vec![];
+                    let mut cur = ty;
+                    loop {
+                        match cur {
+                            Ty::Map(k, val) => {
+                                keys.push((**k).clone());
+                                cur = val;
+                            }
+                            Ty::Arr(el, _) => {
+                                keys.push(Ty::Uint(256));
+                                cur = el;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if binders.len() > keys.len() {
+                        self.errors.push((
+                            span,
+                            format!(
+                                "@custom:read-requires names {} binders, but {} has {} index levels",
+                                binders.len(),
+                                ty.name(),
+                                keys.len()
+                            ),
+                        ));
+                        continue;
+                    }
+                    let mut typed = vec![];
+                    let mut bad = false;
+                    for ((t, n), k) in binders.iter().zip(&keys) {
+                        match crate::ty::parse_ty_text(t) {
+                            Some(bt) if &bt == k => typed.push((n.clone(), bt)),
+                            _ => {
+                                self.errors.push((
+                                    span,
+                                    format!(
+                                        "@custom:read-requires binder `{t} {n}` must have the index type {}",
+                                        k.name()
+                                    ),
+                                ));
+                                bad = true;
+                            }
+                        }
+                    }
+                    if bad {
+                        continue;
+                    }
+                    let Some(body) = self.parse_spec(&body, span) else { continue };
+                    hook = Some(ReadHook { decl: v.span, binders: typed, body, exempt: vec![] });
+                }
+                "read-exempt" | "read_exempt" => {
+                    exempt.extend(
+                        content.split([',', ' ']).filter(|x| !x.is_empty()).map(str::to_string),
+                    );
+                    exempt_span = Some(span);
+                }
+                _ => {}
+            }
+        }
+        if let Some(sp) = exempt_span
+            && hook.is_none()
+        {
+            self.errors.push((
+                sp,
+                "@custom:read-exempt needs a @custom:read-requires on the same variable".into(),
+            ));
+        }
+        let mut hook = hook?;
+        hook.exempt = exempt;
+        if v.mutability.is_some() {
+            self.errors.push((
+                hook.body.span,
+                "@custom:read-requires on a constant or immutable variable".into(),
+            ));
+            return None;
+        }
+        if v.visibility == Some(ast::Visibility::Public) {
+            self.hook_refused.push((
+                hook.body.span,
+                "@custom:read-requires on a public state variable: its getter reads it at any key from any state, so this file is not verified (make it internal and write the getter, whose reads are then checked)".into(),
+            ));
+        }
+        Some(hook)
+    }
+
     fn parse_spec(&mut self, text: &str, span: Span) -> Option<Spec<'a>> {
         let pre = match preprocess(text, &mut self.quants) {
             Ok(p) => p,
@@ -1075,6 +1243,7 @@ pub(crate) fn build<'s, 'a>(
         const_conflicts: FxHashSet::default(),
         const_derived: FxHashSet::default(),
         unknown_sizes: vec![],
+        hook_refused: vec![],
         decl_stmts: Default::default(),
         contract_names: vec![],
         stmt_specs: FxHashMap::default(),
@@ -1527,6 +1696,7 @@ pub(crate) fn build<'s, 'a>(
             base_args: FxHashMap::default(),
             custom_layout: lin.iter().any(|cn| items[cn].1.layout.is_some()),
             shared: vec![],
+            read_hooks: vec![],
         };
         let mut has_asm = false;
         // whether the contract's code creates contracts (`new C`; assembly may too)
@@ -1652,6 +1822,9 @@ pub(crate) fn build<'s, 'a>(
                 match &sub.kind {
                     ItemKind::Variable(v) => {
                         let ty = b.ty(&v.ty);
+                        if let Some(h) = b.read_hook(sub, v, &ty) {
+                            con.read_hooks.push(h);
+                        }
                         con.state.push(StateVar {
                             name: v.name.map(|n| n.as_str().to_string()).unwrap_or_default(),
                             ty,
@@ -1975,6 +2148,7 @@ pub(crate) fn build<'s, 'a>(
             base_args: FxHashMap::default(),
             custom_layout: false,
             shared: vec![],
+            read_hooks: vec![],
         };
         for (it, f, _) in &free_fns {
             con.funcs.push(b.func(FREE, it, f));
@@ -2082,6 +2256,7 @@ pub(crate) fn build<'s, 'a>(
                         .to_string(),
                 )
             }))
+            .chain(std::mem::take(&mut b.hook_refused))
             .collect(),
         refused_fns,
         absint: b.absint,

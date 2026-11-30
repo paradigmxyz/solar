@@ -350,6 +350,12 @@ pub(crate) struct Vc<'p, 'a> {
     /// Of those, each one constant on every normal exit of the constructor: the variable and
     /// the invariant that says so.
     pub(crate) ctor_fixed: Vec<(String, String)>,
+    /// The storage path whose next evaluation is no read for `@custom:read-requires`: a
+    /// write's target, or the base of an index chain the chain's own read checks (see
+    /// `read_check`). It applies to that one evaluation only.
+    hook_skip: Option<&'a Expr<'a>>,
+    /// The index values a skipped index chain of a hooked variable evaluated, outermost first.
+    hook_keys: Vec<String>,
 }
 
 fn is_atom(t: &str) -> bool {
@@ -482,6 +488,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             mem_escape_err: None,
             ctor_probe: vec![],
             ctor_fixed: vec![],
+            hook_skip: None,
+            hook_keys: vec![],
         }
     }
 
@@ -4396,6 +4404,216 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     // ---------------------------------------------------------------- lvalues
+    /// The value at the base of an assignment target: evaluating it is no read of a hooked
+    /// variable (see `read_check`), only its index expressions are.
+    fn eval_target(&mut self, base: &'a Expr<'a>) -> R<Val> {
+        self.hook_skip = Some(base.peel_parens());
+        let r = self.eval(base);
+        self.hook_skip = None;
+        r
+    }
+
+    /// The `@custom:read-requires` hook of state variable `k` of the running contract, unless a
+    /// local of its name holds it apart.
+    fn read_hook(&self, k: &str) -> Option<&'p crate::prog::ReadHook<'a>> {
+        let c = self.c;
+        if c.read_hooks.is_empty() || self.env.contains_key(&Self::st_key(k)) {
+            return None;
+        }
+        let sv = c.state.iter().find(|s| s.name == k && !s.ghost)?;
+        c.read_hooks.iter().find(|h| h.decl == sv.span)
+    }
+
+    /// The hook of the variable that the index chain `e` (`v[i]..[j]`, or `v`) reads, following
+    /// storage pointers to the location they were bound to.
+    fn hook_root(&self, e: &'a Expr<'a>) -> Option<&'p crate::prog::ReadHook<'a>> {
+        if self.c.read_hooks.is_empty() {
+            return None;
+        }
+        let mut cur = e.peel_parens();
+        for _ in 0..64 {
+            match &cur.kind {
+                ExprKind::Index(b, IndexKind::Index(Some(_))) => cur = b.peel_parens(),
+                ExprKind::Ident(id) => {
+                    if self.bound.iter().any(|b| b == id.as_str()) {
+                        return None;
+                    }
+                    let k = self.key(id);
+                    match self.aliases.get(&k) {
+                        Some(t) => cur = t.peel_parens(),
+                        None => return self.read_hook(&k),
+                    }
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// A read of the hooked variable of `h` by code at `span`, at the index values `keys`
+    /// (outermost first): its condition must hold in the current state with the binders bound
+    /// to them, and for every value of the binders past them (a read of a whole mapping or
+    /// array, or of an element of an outer level, reads every element under it).
+    ///
+    /// The condition is evaluated apart from the code around the read: in the state alone (the
+    /// state variables, ghosts and constants, with no local and no storage pointer in scope),
+    /// and every assumption its evaluation makes guards its own obligation only, never the code
+    /// after the read. It must stay in the fragment `hook_cond` admits.
+    fn read_check(
+        &mut self,
+        h: &'p crate::prog::ReadHook<'a>,
+        keys: Vec<String>,
+        span: Span,
+    ) -> R<()> {
+        let mut names: Vec<String> = h.binders.iter().map(|(n, _)| n.clone()).collect();
+        self.hook_cond(h.body.expr, &mut names)?;
+        let state = Self::storage_view(&self.env)
+            .into_iter()
+            .filter(|(k, _)| self.c.state.iter().any(|s| &s.name == k))
+            .collect();
+        let saved_env = std::mem::replace(&mut self.env, state);
+        let saved_ptrs = self.ptr_state();
+        self.set_ptr_state(Default::default());
+        let saved_guard = self.guard.clone();
+        let saved_skip = (self.hook_skip.take(), std::mem::take(&mut self.hook_keys));
+        let mut decls = vec![];
+        let mut guards = vec![];
+        for (i, (name, ty)) in h.binders.iter().enumerate() {
+            let t = match keys.get(i) {
+                Some(k) => k.clone(),
+                None => {
+                    self.n += 1;
+                    let sym = format!("|{name}!{}|", self.n);
+                    decls.push(format!("({sym} {})", ty.sort()));
+                    guards.extend(ty.range(&sym));
+                    sym
+                }
+            };
+            self.env.insert(name.clone(), Var { ty: ty.clone(), t, len: None });
+            self.bound.push(name.clone());
+        }
+        self.quant_facts.push(vec![]);
+        let b = self.eval_spec(h.body.expr);
+        guards.extend(self.quant_facts.pop().unwrap_or_default());
+        self.bound.truncate(self.bound.len() - h.binders.len());
+        let r = b.map(|b| {
+            let body = match &guards[..] {
+                [] => b.t,
+                _ => format!("(=> (and {}) {})", guards.join(" "), b.t),
+            };
+            let phi = if decls.is_empty() {
+                body
+            } else {
+                format!("(forall ({}) {body})", decls.join(" "))
+            };
+            // Under the guard the evaluation extended: its assumptions are this check's.
+            self.check(&phi, "read-requires does not hold at this read", span, Some(&h.body));
+        });
+        self.guard = saved_guard;
+        self.env = saved_env;
+        self.set_ptr_state(saved_ptrs);
+        (self.hook_skip, self.hook_keys) = saved_skip;
+        r
+    }
+
+    /// Whether read hook condition `e` (with `bound` the binders in scope) stays in the fragment
+    /// a read hook may use: literals; binders, and the state variables, ghosts and constants of
+    /// the contract by name; indexing, fields and `length`; the operators, `?:`, `==>` and
+    /// quantifiers; and conversions to elementary types. It calls no function, reads nothing of
+    /// the environment (`msg`, `block`, `this`, balances, code) and writes nothing, so its
+    /// evaluation depends on the state alone.
+    fn hook_cond(&self, e: &'a Expr<'a>, bound: &mut Vec<String>) -> R<()> {
+        let no = |what: String| Err((e.span, format!("a @custom:read-requires condition {what}")));
+        match &e.kind {
+            ExprKind::Lit(..) => Ok(()),
+            ExprKind::Ident(id) => {
+                let n = id.as_str();
+                let state = || {
+                    !n.starts_with("__")
+                        && self
+                            .c
+                            .state
+                            .iter()
+                            .any(|s| s.name == n && (!s.ghost || s.ghost_decl.is_some()))
+                };
+                if bound.iter().any(|b| b == n) || state() {
+                    Ok(())
+                } else {
+                    no(format!(
+                        "names only binders and the contract's state variables, ghosts and constants, not `{n}`"
+                    ))
+                }
+            }
+            ExprKind::Index(b, IndexKind::Index(Some(i))) => {
+                self.hook_cond(b, bound)?;
+                self.hook_cond(i, bound)
+            }
+            ExprKind::Member(b, m) => {
+                if ["balance", "code", "codehash", "selector", "address"].contains(&m.as_str()) {
+                    return no(format!("reads only state, not `.{m}`"));
+                }
+                self.hook_cond(b, bound)
+            }
+            ExprKind::Unary(op, x)
+                if matches!(op.kind, UnOpKind::Not | UnOpKind::Neg | UnOpKind::BitNot) =>
+            {
+                self.hook_cond(x, bound)
+            }
+            ExprKind::Binary(l, _, r) => {
+                self.hook_cond(l, bound)?;
+                self.hook_cond(r, bound)
+            }
+            ExprKind::Ternary(c, a, b) => {
+                self.hook_cond(c, bound)?;
+                self.hook_cond(a, bound)?;
+                self.hook_cond(b, bound)
+            }
+            ExprKind::Tuple(xs) if xs.len() == 1 => match xs[0].as_ref().unspan() {
+                Some(x) => self.hook_cond(x, bound),
+                None => no("has no empty tuple".into()),
+            },
+            ExprKind::Call(callee, args) => {
+                let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+                if !matches!(args.kind, ast::CallArgsKind::Unnamed(_)) {
+                    return no("calls no function".into());
+                }
+                match &callee.kind {
+                    // `a ==> b`, as the spec parser writes it.
+                    ExprKind::Ident(f) if f.as_str() == "__implies" && argv.len() == 2 => {
+                        self.hook_cond(argv[0], bound)?;
+                        self.hook_cond(argv[1], bound)
+                    }
+                    // A quantifier, as the spec parser writes it.
+                    ExprKind::Ident(f) if argv.len() == 1 && f.as_str().starts_with("__q") => {
+                        let Some(q) = f.as_str()[3..]
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|i| self.prog.quants.get(i))
+                        else {
+                            return no("calls no function".into());
+                        };
+                        let n = bound.len();
+                        bound.extend(q.binders.iter().map(|(_, x)| x.clone()));
+                        let r = self.hook_cond(argv[0], bound);
+                        bound.truncate(n);
+                        r
+                    }
+                    ExprKind::Type(t)
+                        if matches!(t.kind, ast::TypeKind::Elementary(_)) && argv.len() == 1 =>
+                    {
+                        self.hook_cond(argv[0], bound)
+                    }
+                    _ => {
+                        no("calls no function (a conversion to an elementary type is no call)"
+                            .into())
+                    }
+                }
+            }
+            ExprKind::Assign(..) | ExprKind::Delete(..) => no("writes nothing".into()),
+            _ => no("reads state with operators and quantifiers only".into()),
+        }
+    }
+
     fn assign(&mut self, l: &'a Expr<'a>, v: Val) -> R<()> {
         match &l.peel_parens().kind {
             ExprKind::Ident(id) if self.aliases.contains_key(&self.key(id)) => {
@@ -4414,7 +4632,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 Ok(())
             }
             ExprKind::Index(base, IndexKind::Index(Some(idx))) => {
-                let b = self.eval(base)?;
+                let b = self.eval_target(base)?;
                 let mut i = self.eval_index(idx)?;
                 if b.ty == Ty::Opaque {
                     // bytes written in place (see `bytes_store`)
@@ -4445,12 +4663,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.assign(base, nb)
             }
             ExprKind::Member(base, m) if m.name == sym::length => {
-                let mut b = self.eval(base)?;
+                let mut b = self.eval_target(base)?;
                 b.len = Some(v.t);
                 self.assign(base, b)
             }
             ExprKind::Member(base, m) => {
-                let b = self.eval(base)?;
+                let b = self.eval_target(base)?;
                 let Ty::Struct(sn) = &b.ty else {
                     return Err((l.span, "unsupported assignment target".into()));
                 };
@@ -4706,13 +4924,26 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     fn eval(&mut self, e: &'a Expr<'a>) -> R<Val> {
+        // Whether this evaluation is no read of a hooked variable (see `hook_skip`).
+        let skip = self.hook_skip.is_some_and(|x| std::ptr::eq(x, e));
+        if skip {
+            self.hook_skip = None;
+        }
         match &e.kind {
             ExprKind::Lit(lit, sub) => self.lit(lit, *sub, e.span),
             ExprKind::Ident(id)
                 if !self.bound.iter().any(|b| b == id.as_str())
                     && self.aliases.contains_key(&self.key(id)) =>
             {
-                self.with_alias(&self.key(id), |s, t| s.eval(t))
+                // A storage pointer reads its location where it is used.
+                self.with_alias(&self.key(id), |s, t| {
+                    if skip {
+                        s.hook_skip = Some(t.peel_parens());
+                    }
+                    let r = s.eval(t);
+                    s.hook_skip = None;
+                    r
+                })
             }
             ExprKind::Ident(id) => {
                 let n = id.as_str();
@@ -4720,6 +4951,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.check_raw_enum(&k, e.span)?;
                 if let Some(v) = self.env.get(&k) {
                     let v = v.clone();
+                    if !self.spec
+                        && !self.bound.iter().any(|b| b == n)
+                        && let Some(h) = self.read_hook(&k)
+                    {
+                        if skip {
+                            self.hook_keys.clear();
+                        } else {
+                            self.read_check(h, vec![], e.span)?;
+                        }
+                    }
                     if matches!(v.ty, Ty::Struct(_)) && self.c.state.iter().any(|s| s.name == k) {
                         self.assume_stored_struct(e, &v, e.span)?;
                     }
@@ -4857,8 +5098,34 @@ impl<'p, 'a> Vc<'p, 'a> {
                 Ok(Var { ty, t: format!("(ite {} {} {})", cv.t, av.t, bv.t), len: None })
             }
             ExprKind::Index(base, IndexKind::Index(Some(idx))) => {
-                let b = self.eval(base)?;
+                // An index chain of a hooked variable is one read, checked here at its
+                // outermost index with every index value of the chain.
+                // An element of a write's target or of a `delete` that is no such chain (a field's
+                // array) is no read either: neither is its base.
+                let hook = if self.spec { None } else { self.hook_root(e) };
+                if hook.is_some() || skip {
+                    self.hook_keys.clear();
+                    self.hook_skip = Some(base.peel_parens());
+                }
+                let b = self.eval(base);
+                let mut keys = vec![];
+                if hook.is_some() || skip {
+                    self.hook_skip = None;
+                    keys = std::mem::take(&mut self.hook_keys);
+                }
+                let b = b?;
                 let i = self.eval_index(idx)?;
+                if let Some(h) = hook {
+                    keys.push(match &b.ty {
+                        Ty::Map(k, _) => Self::coerce(k, i.clone()).t,
+                        _ => i.t.clone(),
+                    });
+                    if skip {
+                        self.hook_keys = keys;
+                    } else {
+                        self.read_check(h, keys, e.span)?;
+                    }
+                }
                 match &b.ty {
                     Ty::Map(k, v) => {
                         let i = Self::coerce(k, i);
@@ -4922,7 +5189,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     t => Err((e.span, format!("cannot index a value of type {}", t.name()))),
                 }
             }
-            ExprKind::Member(base, m) => self.member(e, base, m.as_str()),
+            ExprKind::Member(base, m) => self.member(e, base, m.as_str(), skip),
             ExprKind::Index(base, IndexKind::Range(lo, hi)) => {
                 // A calldata/bytes slice: its contents are not tracked; it reverts unless
                 // start <= end <= length.
@@ -4959,7 +5226,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 Ok(Self::val(Ty::Addr, v.t))
             }
             ExprKind::Delete(x) => {
-                let v = self.eval(x)?;
+                // A write, no read.
+                self.hook_skip = Some(x.peel_parens());
+                let v = self.eval(x);
+                self.hook_skip = None;
+                let v = v?;
                 let z = self.zero_var(&v.ty);
                 self.assign(x, z)?;
                 Ok(Self::val(Ty::Bool, "true"))
@@ -5390,7 +5661,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.fit(Self::val(ty, t), span)
     }
 
-    fn member(&mut self, e: &'a Expr<'a>, base: &'a Expr<'a>, m: &str) -> R<Val> {
+    /// Member `m` of `base`. `skip`: the evaluation is no read of a hooked variable (a write's
+    /// target or a `delete`), and neither is that of the base of a field.
+    fn member(&mut self, e: &'a Expr<'a>, base: &'a Expr<'a>, m: &str, skip: bool) -> R<Val> {
         if m == "selector" {
             // a function selector: an opaque bytes4 constant per named function
             let key = match &base.kind {
@@ -5480,7 +5753,12 @@ impl<'p, 'a> Vc<'p, 'a> {
             return Ok(Self::val(ty, num(if m == "max" { &hi } else { &lo })));
         }
         if !["length", "balance", "code", "codehash"].contains(&m) {
-            let b = self.eval(base)?;
+            // `@custom:read-exempt`: reading this field of an element is no read; nor is the base
+            // of a field a write targets or deletes.
+            let exempt = skip
+                || (!self.spec
+                    && self.hook_root(base).is_some_and(|h| h.exempt.iter().any(|f| f == m)));
+            let b = if exempt { self.eval_target(base)? } else { self.eval(base)? };
             if let Ty::Struct(sn) = &b.ty {
                 let fty = self
                     .prog
