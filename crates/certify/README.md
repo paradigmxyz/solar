@@ -185,10 +185,12 @@ is still admitted.
 ## Around Lean
 
 - `CERTIFY_CLEAN_BUILD=1` removes every build directory of the checkout and its path dependencies
-  (not `.lake/packages`), lake's configuration cache and the driver's `.lake/certify*` files
-  first; without it the run records the trusted-build caveat.
+  (not `.lake/packages`), lake's configuration cache and the driver's `.lake/certify*` files but
+  the runs' directories (`.lake/certify-runs`) first; without it the run records the
+  trusted-build caveat.
 - Every module builds through the hidden `solar-certify step` wrapper (after `CERTIFY_WRAP`): a
-  mount namespace whose home is read-only but the package's `.lake/build` (`sandbox.sh`), and,
+  mount namespace whose home is read-only but the package's `.lake/build` and the run's directory,
+  where each part writes its `<module>.report.json` (`sandbox.sh`), and,
   when `CERTIFY_CGROUP_PARENT` names a delegated cgroup, a child cgroup capped at
   `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB without swap (made as `admit.sh replay` makes its step:
   an absolute parent below the root that enables memory for its children and holds the driver's
@@ -209,23 +211,42 @@ is still admitted.
 - The negative controls (`--no-negatives` skips them): the expected classes come from the pinned
   checkout's `Certify/Negative/table.json`. For each mutation, the first stage with a
   site for it is edited, written beside the original with a copy of the stage manifest, and
-  named by `certify_request.<id>.json`, whose `negative` carries the id and expected class; the
-  mutant passes when Lean's report refuses a theorem with that class. Without the table no
-  control runs, the run records a caveat and cannot reach `CERTIFIED`.
+  named by `certify_request.<id>.json`, whose `negative` carries the id and expected class. The
+  mutant's modules are built in order until one fails, or all build and the final check runs; it
+  passes when a report its planned modules wrote (`<module>.report.json`, the modules plan's
+  `plan` probe lists them) or `check_final.json` refuses a theorem with that class. The modules
+  step's own report only plans and is never read for a class. Without the table no control runs,
+  the run records a caveat and cannot reach `CERTIFIED`.
 - solar-verify: the `pins` document's `BinaryPin` has no fields for `solar-verify.pin`'s
   `binary` and `tree`, so `provenance::check_solar_verify` reads them (and checks the binary's
   SHA-256) from `tools/certify/solar-verify.pin` until a schema minor version adds them.
 
+## The step sandbox needs unprivileged user namespaces
+
+Every Lean build of a run, and every compile and Lean check of `bind` without `--no-sandbox`,
+runs in a new user and mount namespace that the driver enters without privileges (`unshare`).
+Where the host forbids it, the driver refuses before the step starts, with
+`unprivileged user namespaces are unavailable`. On Ubuntu 24.04 AppArmor restricts them by default;
+allow them with
+
+```bash
+sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+```
+
+(and `/etc/sysctl.d/` to keep it across reboots). Elsewhere, `kernel.unprivileged_userns_clone=1`
+(Debian kernels) and a non-zero `user.max_user_namespaces` are the usual settings.
+
 ## Files of a run
 
-Relative to the run's directory (`run::Layout`):
+Relative to the run's directory (`run::run_dir`, `.lake/certify-runs/NAME` in the checkout;
+`run::Layout`):
 
 | file | kind | written by |
 |---|---|---|
 | `gen/<Contract>/stages.json` and its stages | `stage_manifest`, `stage` | solar `-Zemit-lean-stages` |
 | `facts/<Contract>/interface.json`, `source_facts.json` | `interface`, `source_facts` | solar `-Zemit-certify-facts` |
 | `certify_request.json` | `certify_request` | the driver |
-| `lean_report.json`, `replay_receipt.json` | `lean_report`, `replay_receipt` | Lean |
+| `lean_report.json` (the modules plan), `<module>.report.json` (each part), `check_final.json`, `replay_receipt.json` | `lean_report`, `replay_receipt` | Lean |
 | `record.json`, `verdict.json`, `MANIFEST.json` | `record`, `verdict`, `run_manifest` | the driver |
 | `receipts.sha256` | one `<sha256>  <path>` line per receipt | the driver |
 

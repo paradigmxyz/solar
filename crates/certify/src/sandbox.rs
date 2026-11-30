@@ -344,10 +344,11 @@ fn enter(plan: &Plan) -> io::Result<()> {
     drop_privileges(&plan.inner_uid_map, &plan.inner_gid_map)
 }
 
-/// The refusal when user namespaces cannot be used.
+/// The refusal when user namespaces cannot be used, with how to allow them where the cause is
+/// usually the host's policy (Ubuntu 24.04's AppArmor restriction).
 fn userns_refusal(e: &io::Error) -> Error {
     Error::refused(format!(
-        "unprivileged user namespaces are unavailable ({e}), so steps that may run untrusted Lean code cannot be sandboxed"
+        "unprivileged user namespaces are unavailable ({e}), so steps that may run untrusted Lean code cannot be sandboxed; the step sandbox needs them (on Ubuntu 24.04: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0)"
     ))
 }
 
@@ -401,6 +402,11 @@ pub fn spawn(cmd: &mut Command, cfg: &SandboxConfig) -> Result<Child> {
     check_userns()?;
     sandboxed(cmd, cfg)?;
     cmd.spawn().map_err(|e| {
+        // NOTE: the hook's unshare can still be refused after the probe passed (a policy that
+        // changed in between, a namespace limit reached), and fails the spawn with its error.
+        if matches!(e.raw_os_error(), Some(libc::EPERM | libc::EACCES | libc::ENOSPC)) {
+            return userns_refusal(&e);
+        }
         Error::refused(format!(
             "cannot start {} in the sandbox: {e}",
             cmd.get_program().to_string_lossy()
@@ -730,6 +736,17 @@ mod tests {
 
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn userns_refusal_names_the_fix() {
+        let e = io::Error::from_raw_os_error(libc::EACCES);
+        assert_data_eq!(
+            userns_refusal(&e).to_string(),
+            str![
+                "unprivileged user namespaces are unavailable (Permission denied (os error 13)), so steps that may run untrusted Lean code cannot be sandboxed; the step sandbox needs them (on Ubuntu 24.04: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0)"
+            ]
+        );
     }
 
     #[test]
