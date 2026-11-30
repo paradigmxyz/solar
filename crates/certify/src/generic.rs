@@ -220,15 +220,6 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
     // decided below; any other is a call through an internal function value (generic.py 1242).
     for f in &facts.features {
         if f.feature == "recursion" {
-            if !facts.recursion.iter().any(|r| r.span == f.span) {
-                block(
-                    &mut env,
-                    "recursion",
-                    line_of(&f.span),
-                    "unsupported: a call through an internal function value, so the call graph is not known to be acyclic".into(),
-                    f.creation_only,
-                );
-            }
             continue;
         }
         if DERIVED.contains(&f.feature.as_str()) {
@@ -324,6 +315,19 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
             )
         };
         block(&mut env, "recursion", line_of(&r.span), detail, false);
+    }
+
+    // Calls through internal function values, after the cycles (generic.py 1242-1248).
+    for f in &facts.features {
+        if f.feature == "recursion" && !facts.recursion.iter().any(|r| r.span == f.span) {
+            block(
+                &mut env,
+                "recursion",
+                line_of(&f.span),
+                "unsupported: a call through an internal function value, so the call graph is not known to be acyclic".into(),
+                f.creation_only,
+            );
+        }
     }
 
     if iface.functions.is_empty() {
@@ -838,4 +842,531 @@ pub fn routes(facts: &SourceFacts, iface: &Interface, env: &Envelope) -> Vec<Fun
 /// The constructor's argument widths in bits, when it takes word arguments.
 pub fn constructor_widths(env: &Envelope) -> Vec<u16> {
     env.ctor.iter().flatten().map(|w| w.width).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use snapbox::{assert_data_eq, str};
+
+    fn facts() -> SourceFacts {
+        let doc: Value = serde_json::from_str(include_str!(
+            "../../certify-schema/tests/fixtures/source_facts.json"
+        ))
+        .unwrap();
+        serde_json::from_value(doc["body"].clone()).unwrap()
+    }
+
+    fn iface() -> Interface {
+        serde_json::from_str(include_str!("../tests/fixtures/generic/interface.json")).unwrap()
+    }
+
+    fn span(line: u32) -> Value {
+        json!({"file": "Bump.sol", "start": line * 10, "end": line * 10 + 5, "line": line, "column": 1})
+    }
+
+    fn feature(name: &str, line: u32, detail: &str, creation: bool) -> Value {
+        json!({"feature": name, "span": span(line), "detail": detail, "creation_only": creation})
+    }
+
+    fn with(edit: impl FnOnce(&mut Value)) -> SourceFacts {
+        let mut v = serde_json::to_value(facts()).unwrap();
+        edit(&mut v);
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn line(facts: &SourceFacts, opts: &Options) -> String {
+        match blocked(facts, &iface(), opts) {
+            Some(b) => Outcome::Blocked(b).line(),
+            None => "none".into(),
+        }
+    }
+
+    #[test]
+    fn measured_recursion_is_admitted_and_the_counted_loop_blocks() {
+        assert_data_eq!(
+            line(&facts(), &Options::default()),
+            str![
+                "BLOCKED: loop (1x, first line 7: bump: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet)"
+            ]
+        );
+        let opts = Options { invariants: true, ..Options::default() };
+        assert!(line(&facts(), &opts).ends_with("; the supplied invariants file is not consumed)"));
+    }
+
+    #[test]
+    fn features_in_blocked_order() {
+        let f = with(|v| {
+            v["features"] = json!([
+                feature("environment", 2, "block.timestamp", false),
+                feature("value transfer", 3, "function f is payable", false),
+                feature(
+                    "inline assembly",
+                    4,
+                    "assembly blocks have no SolidCore source semantics here",
+                    false
+                ),
+                feature("external call", 5, "a.call()", false),
+                feature("external call", 6, "b.call()", false),
+                feature("recursion", 9, "f calls itself", false),
+            ]);
+            v["recursion"] = json!([
+                {"functions": ["Bump.a", "Bump.b"], "decreases": null, "span": span(8)},
+                {"functions": ["Bump.sum"], "decreases": null, "span": span(15)},
+            ]);
+            v["loops"][0]["kind"] = json!("doWhile");
+        });
+        assert_data_eq!(
+            line(&f, &Options::default()),
+            str![
+                "BLOCKED: external call (2x, first line 5: a.call()); inline assembly (1x, first line 4: assembly blocks have no SolidCore source semantics here); value transfer (1x, first line 3: function f is payable); loop (1x, first line 7: bump: outside the source erasure's counted loop: a do-while loop: the erasure covers counted for loops only); recursion (3x, first line 8: unsupported: a and b can call each other (only one function calling itself, with @custom:decreases, has cut points)); environment (1x, first line 2: block.timestamp)"
+            ]
+        );
+        let env = envelope(&f, &iface(), &Options::default());
+        let rec: Vec<_> = env
+            .reasons
+            .iter()
+            .filter(|r| r.reason.feature == "recursion")
+            .map(|r| r.reason.detail.as_str())
+            .collect();
+        assert_data_eq!(
+            rec.join("\n"),
+            str![[r#"
+unsupported: a and b can call each other (only one function calling itself, with @custom:decreases, has cut points)
+unsupported: sum can call itself (no @custom:decreases measure for its recursive call sites)
+unsupported: a call through an internal function value, so the call graph is not known to be acyclic
+"#]]
+        );
+    }
+
+    #[test]
+    fn loop_refusals() {
+        let refused = |edit: &dyn Fn(&mut Value)| {
+            let f = with(|v| edit(v));
+            envelope(&f, &iface(), &Options::default()).reasons[0].reason.detail.clone()
+        };
+        assert_data_eq!(
+            refused(&|v| v["loops"][0]["counter"]["cmp"] = json!("le")),
+            str![
+                "bump: outside the source erasure's counted loop: the loop's condition is `<=`, not `counter < bound`"
+            ]
+        );
+        assert_data_eq!(
+            refused(&|v| v["loops"][0]["function"] = json!("Bump.helper")),
+            str![
+                "helper: outside the source erasure's counted loop: a loop in helper: the erasure covers a loop in an external function's own body"
+            ]
+        );
+        assert_data_eq!(
+            refused(&|v| {
+                let l = v["loops"][0].clone();
+                v["loops"] = json!([l.clone(), l]);
+            }),
+            str![
+                "bump: outside the source erasure's counted loop: 2 loops in bump: the cut certificate covers one loop per function"
+            ]
+        );
+        assert_data_eq!(
+            refused(&|v| {
+                v["loops"][0]["kind"] = json!("while");
+                v["loops"][0]["counter"] = Value::Null;
+            }),
+            str![
+                "bump: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet"
+            ]
+        );
+    }
+
+    #[test]
+    fn closed_trip_counts_unroll() {
+        let f = with(|v| v["loops"][0]["trip_count"] = json!("4"));
+        let env = envelope(&f, &iface(), &Options::default());
+        assert!(env.reasons.is_empty());
+        assert_eq!(env.unrolled.len(), 1);
+        assert_eq!(env.unrolled[0].function, "bump");
+        assert_data_eq!(
+            serde_json::to_string(&routes(&f, &iface(), &env)).unwrap(),
+            str![[
+                r#"[{"function":"Bump.bump","selector":1,"route":{"unrolled":{"loop":0,"iterations":"4"}}}]"#
+            ]]
+        );
+        // The lifecycle tier unrolls nothing: runtime loops stay open.
+        let env = envelope(&f, &iface(), &Options { lifecycle: true, ..Options::default() });
+        assert!(env.reasons.is_empty());
+        assert!(env.unrolled.is_empty());
+        assert_eq!(env.open[0].location, "line 7");
+    }
+
+    #[test]
+    fn loop_routes() {
+        let f = facts();
+        let env = envelope(&f, &iface(), &Options::default());
+        assert_data_eq!(
+            serde_json::to_string(&routes(&f, &iface(), &env)).unwrap(),
+            str![[r#"[{"function":"Bump.bump","selector":1,"route":{"loopErasure":{"loop":0}}}]"#]]
+        );
+        let f = with(|v| {
+            v["loops"][0]["kind"] = json!("while");
+            v["loops"][0]["counter"] = Value::Null;
+        });
+        assert_data_eq!(
+            serde_json::to_string(&routes(&f, &iface(), &env)).unwrap(),
+            str![[r#"[{"function":"Bump.bump","selector":1,"route":{"while":{"loop":0}}}]"#]]
+        );
+        let f = with(|v| v["loops"][0]["kind"] = json!("doWhile"));
+        assert!(routes(&f, &iface(), &env).is_empty());
+    }
+
+    #[test]
+    fn creation_only_reasons_take_the_runtime_tier() {
+        let f = with(|v| {
+            v["loops"][0]["creation_only"] = json!(true);
+            v["features"] = json!([feature("value transfer", 3, "constructor  is payable", true)]);
+        });
+        let env = envelope(&f, &iface(), &Options::default());
+        assert!(env.blocked().is_none());
+        assert_eq!(env.ctor_loops.len(), 1);
+        assert_data_eq!(
+            env.runtime.unwrap().join("\n"),
+            str!["value transfer (line 3): constructor  is payable"]
+        );
+        // A specification keeps them blocking.
+        let opts = Options { natspec: true, ..Options::default() };
+        assert_data_eq!(
+            line(&f, &opts),
+            str!["BLOCKED: value transfer (1x, first line 3: constructor  is payable)"]
+        );
+    }
+
+    #[test]
+    fn no_functions() {
+        let mut i = iface();
+        i.functions.clear();
+        let f = with(|v| v["loops"] = json!([]));
+        assert_data_eq!(
+            Outcome::Blocked(blocked(&f, &i, &Options::default()).unwrap()).line(),
+            str!["BLOCKED: no functions (1x, first the contract has no external functions)"]
+        );
+    }
+
+    fn param(name: &str, ty: &str, words: Value) -> Param {
+        serde_json::from_value(json!({"name": name, "abi_type": ty, "words": words})).unwrap()
+    }
+
+    #[test]
+    fn constructor_words() {
+        let ok = ctor_word_params(&[
+            param("a", "uint256", json!([{"uint": {"bits": 256}}])),
+            param("", "uint8", json!([{"uint": {"bits": 8}}])),
+            param("o", "address", json!([{"uint": {"bits": 160}}])),
+        ])
+        .unwrap();
+        let widths: Vec<_> =
+            ok.iter().map(|w| format!("{} {} {}", w.name, w.ty, w.width)).collect();
+        assert_data_eq!(widths.join(", "), str!["a uint256 256, _ uint8 8, o address 160"]);
+        let why = ctor_word_params(&[
+            param("s", "string", Value::Null),
+            param("xs", "uint256[]", Value::Null),
+            param("ys", "uint256[2]", json!([{"uint": {"bits": 256}}, {"uint": {"bits": 256}}])),
+            param("t", "(uint256,bool)", json!([{"uint": {"bits": 256}}, "bool"])),
+            param("b", "bool", json!(["bool"])),
+            param("e", "uint8", json!([{"enum": {"count": 3}}])),
+            param("u", "uint256", json!([{"uint": {"bits": 256}}])),
+        ])
+        .unwrap_err();
+        assert_data_eq!(
+            why.join("\n"),
+            str![[r#"
+parameter s of type string: a dynamic constructor argument; the deployment is stated for static word arguments only
+parameter xs of type uint256[]: a dynamic constructor argument; the deployment is stated for static word arguments only
+parameter ys of type uint256[2]: a static array, not one static word (only uintN and address words are bound for every argument)
+parameter t of type (uint256,bool): a struct argument, not one static word (only uintN and address words are bound for every argument)
+parameter b of type bool: only uintN and address words are bound for every argument (Verify/Generic/CtorWords.lean, bindArgs_words); bool, intN and bytesN are not yet
+parameter e of type uint8: only uintN and address words are bound for every argument (Verify/Generic/CtorWords.lean, bindArgs_words); enums, contract and function types are not yet
+"#]]
+        );
+    }
+
+    #[test]
+    fn constructor_parameters_and_immutables() {
+        let mut i = iface();
+        i.constructor = Some(
+            serde_json::from_value(json!({
+                "inputs": [{"name": "a", "abi_type": "uint64", "words": [{"uint": {"bits": 64}}]}],
+                "payable": false,
+                "natspec": [],
+            }))
+            .unwrap(),
+        );
+        let f = with(|v| v["loops"] = json!([]));
+        let env = envelope(&f, &i, &Options::default());
+        assert!(env.blocked().is_none());
+        assert_eq!(constructor_widths(&env), vec![64]);
+        i.immutables = vec![
+            serde_json::from_value(json!({"id": 3, "name": "owner", "abi_type": "address"}))
+                .unwrap(),
+        ];
+        assert_data_eq!(
+            Outcome::Blocked(blocked(&f, &i, &Options::default()).unwrap()).line(),
+            str![
+                "BLOCKED: constructor parameters (1x, first immutable owner with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode)"
+            ]
+        );
+        // The lifecycle tier states the creation itself: no word parameters, no widths.
+        let env = envelope(&f, &i, &Options { lifecycle: true, ..Options::default() });
+        assert!(constructor_widths(&env).is_empty());
+    }
+
+    fn scan(hex: &str) -> String {
+        match scan_bytecode(hex) {
+            Ok(found) => {
+                found.iter().map(|(op, pc)| format!("{op}@{pc}")).collect::<Vec<_>>().join(" ")
+            }
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn bytecode_scan() {
+        // test_generic.py BytecodeScan: PUSH20 <placeholder> DELEGATECALL.
+        let lib = format!("73__{d}{}{d}__f4", "ab".repeat(17), d = '$');
+        assert_data_eq!(scan(&lib), str!["unlinked library@1 DELEGATECALL@21"]);
+        assert_data_eq!(scan("6001600201f1"), str!["CALL@5"]);
+        // Push data is skipped, INVALID ends the code, the first pc of each opcode is kept.
+        assert_data_eq!(scan("61f1f15a5afef1"), str!["GAS@3"]);
+        assert_data_eq!(scan("6080604052"), str![]);
+        assert_data_eq!(
+            scan("6g"),
+            str!["the runtime bytecode is not hex: invalid character 'g' at position 1"]
+        );
+        assert_data_eq!(
+            Outcome::Blocked(bytecode_blocked(&lib).unwrap().unwrap()).line(),
+            str![
+                "BLOCKED: bytecode (1x, first pc 21: the runtime bytecode has DELEGATECALL); unlinked library (1x, first byte 1: the runtime bytecode has an unlinked library placeholder)"
+            ]
+        );
+        assert!(bytecode_blocked("00").unwrap().is_none());
+    }
+
+    const NAME: &str = "meter_ca0b7786";
+    const CONTRACT: &str = "Meter";
+
+    fn bound() -> String {
+        format!(
+            "Certified/{NAME}/Source.lean is the front end's AST of {CONTRACT} in Certified/{NAME}/{NAME}.sol (solc 0.8.35)"
+        )
+    }
+
+    // test_generic.py full_record.
+    fn full_record() -> Value {
+        json!({
+            "final": {"statement": "x"},
+            "source_ast": bound(),
+            "statuses": {
+                "equivalence": "proved", "termination": "proved", "resources": "proved",
+                "spec": "none", "source": bound(), "provenance": "clean", "strongest": false,
+            },
+            "replay": {"closure": 10, "replayed_count": 10, "trusted_count": 0, "unaccounted": []},
+            "end_to_end_statement": {"T": "∀ s, P s"},
+        })
+    }
+
+    fn check(rec: &Value, tier: Tier) -> Strict {
+        strict(rec, NAME, CONTRACT, tier, "0.8.35")
+    }
+
+    #[test]
+    fn strict_source_bound() {
+        let s = check(&full_record(), Tier::Compiled);
+        assert!(s.holds);
+        assert!(s.components["source_bound"]);
+        let other_contract = bound().replace("AST of Meter", "AST of Gate");
+        let other_file = bound().replace("Source.lean", "Src.lean");
+        let cases: [(&str, Option<String>, Option<String>); 6] = [
+            ("empty", Some(String::new()), Some(bound())),
+            ("unknown", Some("unknown".into()), Some("unknown".into())),
+            ("missing", None, None),
+            ("other contract", Some(other_contract.clone()), Some(other_contract)),
+            ("other file", Some(other_file.clone()), Some(other_file)),
+            ("record disagrees", Some(bound()), Some(String::new())),
+        ];
+        for (label, src, ast) in cases {
+            let mut rec = full_record();
+            match src {
+                Some(s) => rec["statuses"]["source"] = json!(s),
+                None => {
+                    rec["statuses"].as_object_mut().unwrap().remove("source");
+                }
+            }
+            rec["source_ast"] = json!(ast);
+            let s = check(&rec, Tier::Compiled);
+            assert!(!s.components["source_bound"], "{label}");
+            assert!(!s.holds, "{label}");
+        }
+    }
+
+    #[test]
+    fn strict_tiers() {
+        let rec = full_record();
+        let s = check(&rec, Tier::Certified);
+        assert_data_eq!(
+            strict_outcome(NAME, Tier::Certified, &s, "r/record.json").line(),
+            str![
+                "REJECTED: strict tier: meter_ca0b7786 reached compiled, below the requested tier certified (false: spec, strongest)"
+            ]
+        );
+        assert_data_eq!(
+            strict_outcome(NAME, Tier::Compiled, &check(&rec, Tier::Compiled), "r/record.json")
+                .line(),
+            str!["COMPILED: meter_ca0b7786: the requested tier holds (record r/record.json)"]
+        );
+        let mut rec = full_record();
+        rec["statuses"]["spec"] = json!("proved: by SpecConnect");
+        rec["statuses"]["strongest"] = json!(true);
+        let s = check(&rec, Tier::Certified);
+        assert!(s.holds);
+        assert_eq!(reached_tier(&s.components), "certified");
+        rec["statuses"]["strongest"] = json!("true");
+        assert_eq!(reached_tier(&check(&rec, Tier::Functional).components), "functional");
+        // Replay accounting: a trusted constant, a partial replay, an empty closure.
+        for (k, v) in [
+            ("trusted_count", json!(1)),
+            ("replayed_count", json!(9)),
+            ("closure", json!(0)),
+            ("unaccounted", json!(["c"])),
+        ] {
+            let mut rec = full_record();
+            rec["replay"][k] = v;
+            assert!(!check(&rec, Tier::Compiled).components["replay_full"], "{k}");
+        }
+        let mut rec = full_record();
+        rec["statuses"]["equivalence"] = json!("open");
+        assert_eq!(reached_tier(&check(&rec, Tier::Compiled).components), "none");
+    }
+
+    #[test]
+    fn record_fields() {
+        let rec = full_record();
+        let s = check(&rec, Tier::Certified);
+        assert_data_eq!(
+            serde_json::to_string(&strict_record_fields(&rec, Tier::Certified, &s)).unwrap(),
+            str![[
+                r#"{"final":{"statement":"x"},"published_statement":{"T":"∀ s, P s"},"strict":{"components":{"equivalence":true,"provenance_clean":true,"published_statement":true,"replay_full":true,"resources":true,"source_bound":true,"spec":false,"strongest":false,"termination":true},"holds":false,"tier":"certified"},"tier_reached":"compiled"}"#
+            ]]
+        );
+        let inputs = RunInputs {
+            name: NAME.into(),
+            tier: Tier::Compiled,
+            source: "/w/Meter.sol".into(),
+            source_sha256: "ab".into(),
+            natspec: false,
+            invariants: None,
+            solc: ("0.8.35".into(), "/opt/solc".into(), Some("cd".into())),
+        };
+        assert_data_eq!(
+            serde_json::to_string(&generic_record_fields(&inputs)).unwrap(),
+            str![[
+                r#"{"invariants":{"file":null,"sha256":null},"options":["-Ogas","--evm-version","osaka"],"requested_tier":"compiled","schema":"solar-certify-generic/1","solc":{"path":"/opt/solc","sha256":"cd","version":"0.8.35"},"source":{"file":"/w/Meter.sol","sha256":"ab"},"spec":{"kind":"none","sha256":null}}"#
+            ]]
+        );
+    }
+
+    // test_any_caller.py.
+    const SENDER_CORE: &str = r#"{ functions := [{ name := "who", body := SolidCore.Solidity.Source.Stmt.block [SolidCore.Solidity.Source.Stmt.returnValues [SolidCore.Solidity.Source.Expr.caller]] }] }"#;
+    const PLAIN_CORE: &str = r#"{ functions := [{ name := "num", body := SolidCore.Solidity.Source.Stmt.block [SolidCore.Solidity.Source.Stmt.returnValues [SolidCore.Solidity.Source.Expr.word 7]] }] }"#;
+    const DIFFER: &str = "trees differ: source (Tree.halt true [OByte.byteOf (WExpr.caller) 0]) MIR (Tree.halt true [OByte.byteOf (WExpr.lit 8192) 0])";
+
+    fn probe(core: &str, sym: &[(&str, &str)]) -> BTreeMap<String, String> {
+        let mut res = BTreeMap::from([("core".to_string(), core.to_string())]);
+        for (sig, v) in sym {
+            res.insert(format!("fn {sig}"), "agree".into());
+            res.insert(format!("sym fn {sig}"), (*v).into());
+        }
+        res
+    }
+
+    fn sigs(s: &[&str]) -> Vec<String> {
+        s.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn caller_routes() {
+        let r = caller_route(&probe(SENDER_CORE, &[("who()", "agree")]), &sigs(&["who()"]));
+        assert_eq!(r, (Caller::Any, vec![]));
+        // No msg.sender: the fixed route, whatever the check for every caller says.
+        let r = caller_route(
+            &probe(PLAIN_CORE, &[("num()", "source tree undefined (erasure)")]),
+            &sigs(&["num()"]),
+        );
+        assert_eq!(r, (Caller::Fixed, vec![]));
+        // A constant sender: refused by name.
+        let (c, reasons) =
+            caller_route(&probe(SENDER_CORE, &[("who()", DIFFER)]), &sigs(&["who()"]));
+        assert_eq!(c, Caller::Fixed);
+        assert_data_eq!(
+            Outcome::Blocked(group(&reasons)).line(),
+            str![
+                "BLOCKED: msg.sender (1x, first who(): who(): the generic check for every caller refuses it (trees differ: source (Tree.halt true [OByte.byteOf (WExpr.caller) 0]) MIR (Tree.halt true [OByte.byteOf (WExpr.lit 8192) 0])); a contract that reads msg.sender needs the check for every caller)"
+            ]
+        );
+        // Only the refused function is named.
+        let (_, reasons) = caller_route(
+            &probe(SENDER_CORE, &[("who()", DIFFER), ("num()", "agree")]),
+            &sigs(&["who()", "num()"]),
+        );
+        assert_eq!(reasons.iter().map(|r| r.location.as_str()).collect::<Vec<_>>(), ["who()"]);
+        // No verdict: refused, never assumed.
+        let mut res = probe(SENDER_CORE, &[]);
+        res.insert("fn who()".into(), "agree".into());
+        let (_, reasons) = caller_route(&res, &sigs(&["who()"]));
+        assert!(reasons[0].detail.contains("(no verdict)"));
+        // The short spelling, and names that are not msg.sender.
+        let short = SENDER_CORE.replace("SolidCore.Solidity.Source.Expr.caller", "Expr.caller");
+        assert!(reads_sender(&short));
+        let field = PLAIN_CORE
+            .replace(r#"name := "num""#, r#"name := "caller", caller := 1, Foo.Expr.callerX := 2"#);
+        assert!(!reads_sender(&field));
+        assert!(!reads_sender("Foo.Expr.caller"));
+        assert!(!reads_sender("XSolidCore.Solidity.Source.Expr.caller"));
+        assert_eq!(
+            caller_route(&probe(&field, &[("num()", DIFFER)]), &sigs(&["num()"])).0,
+            Caller::Fixed
+        );
+    }
+
+    #[test]
+    fn decided_routes() {
+        let agree = probe(SENDER_CORE, &[("who()", "agree")]);
+        let s = sigs(&["who()"]);
+        let note = |res: &BTreeMap<String, String>, inputs, ctx: Result<String, String>| {
+            let d = decide_route(res, &s, inputs, || ctx);
+            format!("{:?} {:?} {} {}", d.caller, d.any_gas, d.reasons.len(), d.note)
+        };
+        let w = RouteInputs { witness: true, ..RouteInputs::default() };
+        let gaps = Err("the checker with contexts leaves blocks [3] unchecked".to_string());
+        let lines = [
+            note(&agree, w, Ok("200".into())),
+            note(&agree, w, gaps),
+            note(&agree, RouteInputs::default(), Ok("1".into())),
+            note(&agree, RouteInputs { probe_refused: true, ..w }, Ok("1".into())),
+            note(&agree, RouteInputs { ctor: true, ..w }, Ok("1".into())),
+            note(&agree, RouteInputs { runtime: true, ..w }, Ok("1".into())),
+            note(&probe(SENDER_CORE, &[("who()", DIFFER)]), w, Ok("1".into())),
+            note(&probe(PLAIN_CORE, &[("who()", DIFFER)]), w, Ok("1".into())),
+        ];
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+Any Some("200") 0 caller route: any (gas bound of the checker with contexts: 200)
+Fixed None 0 caller route: the fixed caller 0x2000 (the checker with contexts leaves blocks [3] unchecked)
+Fixed None 0 caller route: the fixed caller 0x2000 (no specification, so no published Expected statement to add it to)
+Fixed None 0 caller route: the fixed caller 0x2000 (the probe refused)
+Fixed None 0 caller route: the fixed caller 0x2000 (constructor arguments are stated on the fixed caller)
+Fixed None 0 caller route: the fixed caller 0x2000 (runtime-only tier: the constructor is neither run nor certified; SolidCore's runtime dispatcher, Generic.Loop.solidCoreRuntime, runs calls from it, from any storage; deployment outside the statement)
+Fixed None 1 caller route: BLOCKED (msg.sender)
+Fixed None 0 caller route: the fixed caller 0x2000 (the check for every caller refuses it)
+"#]]
+        );
+    }
 }
