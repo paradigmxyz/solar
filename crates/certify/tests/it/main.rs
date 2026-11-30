@@ -16,6 +16,7 @@ mod bind;
 
 const DRIVER: &str = env!("CARGO_BIN_EXE_solar-certify");
 
+mod replay;
 mod step;
 
 fn solar() -> Option<PathBuf> {

@@ -240,7 +240,9 @@ is still admitted.
   object (with each shard's `oom_kill` and the shard cgroups it left) to
   `replay_admission.json`, and whatever is left in C is killed (`cgroup.kill`) and C is removed with
   the coordinator leaf, as a build step's cgroup is; a refusal once C is made removes it; a shard
-  the OOM killer ran in, a shard cgroup left behind or a C that cannot be removed fails the run. The
+  the OOM killer ran in, a shard cgroup left behind or a C that cannot be removed fails the run. A
+  TERM, INT or HUP to the driver while the replay runs kills everything in C (`cgroup.kill`),
+  removes C and ends the driver with that signal, as the step wrapper does. The
   launcher also runs in the step sandbox (`lake::replay_sandbox`), entered straight from the held
   process with no wrapper and no PID namespace (from inside one, the namespace's waiting parent
   reads as pid 0 in `cgroup.procs`, and the replay could not move it out of C): the home is
