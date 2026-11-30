@@ -853,7 +853,7 @@ mod tests {
             SucceedsWitness { args: vec![Int::from(-1i8)], ..sw.clone() },
             SucceedsWitness { args: vec![Int::from(U256::MAX)], ..sw.clone() },
             SucceedsWitness { function: "D.set".into(), ..sw.clone() },
-            SucceedsWitness { function: "C.1x".into(), ..sw.clone() },
+            SucceedsWitness { function: "C.1x".into(), ..sw },
         ];
         let got: Vec<String> =
             cases.iter().map(|c| check(c, "C").unwrap_err().to_string()).collect();
