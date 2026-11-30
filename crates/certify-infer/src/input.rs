@@ -5,13 +5,15 @@ use crate::{
     asm::{self, Head, InferError, Inferred},
     ctx::{CtxCert, CtxError, Skip, ctx_gas, infer_ctx},
     frames::infer_frames,
+    fuel::Unsupported,
+    gas, stage_fuel,
 };
 use alloy_primitives::aliases::U512;
 use solar_certify_schema::{
     Body, Int, Sha256,
     cert::{AsmCert, AsmRoute, Cert, Ctx, Frames},
     manifest::{StageKind, StageManifest},
-    stage::{Program, Stage, evm},
+    stage::{Program, Stage, evm, mir},
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -105,6 +107,44 @@ impl Contract {
     pub fn asm_cert(&self) -> Result<AsmCert, InferError> {
         let (route, inferred) = asm::infer_route(&self.program, self.code())?;
         Ok(self.inferred(route, inferred))
+    }
+
+    /// The first lowered MIR module of the export in `dir` (the manifest's first MIR stage), which
+    /// the statement's fuel reads its loops' iterations from.
+    // NOTE: the export is the driver's input files, not compiler sources, so it is read directly.
+    #[allow(clippy::disallowed_methods)]
+    pub fn first_mir(&self, dir: &Path) -> Result<mir::Module, String> {
+        let first = self
+            .manifest
+            .stages
+            .iter()
+            .find(|s| s.kind == StageKind::Mir)
+            .ok_or("the stage export has no MIR stage")?;
+        let path = dir.join(&first.file);
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let doc = Stage::read(&text).map_err(|e| format!("{}: {e}", first.file))?;
+        let Program::Mir(module) = doc.program else {
+            return Err(format!("{} is not a MIR stage", first.file));
+        };
+        Ok(module)
+    }
+
+    /// The block fuel the published statement's gas bound is taken at
+    /// ([`stage_fuel::block_fuel`] at [`stage_fuel::loop_bound`] of `first`, the first lowered
+    /// MIR).
+    pub fn statement_fuel(&self, first: &mir::Module) -> Result<U512, Unsupported> {
+        Ok(stage_fuel::block_fuel(&self.program, stage_fuel::loop_bound(first)?))
+    }
+
+    /// [`Self::asm_cert`] with, given `fuel` (the final EVM IR's block fuel, such as
+    /// [`Self::statement_fuel`]), the gas bound `gasBoundL` of its certificate at that fuel.
+    pub fn asm_cert_at(&self, fuel: Option<U512>) -> Result<AsmCert, InferError> {
+        let (route, inferred) = asm::infer_route(&self.program, self.code())?;
+        let gas_bound = fuel.map(|f| int(gas::gas_bound(f, &inferred.cert.costs, inferred.top)));
+        let mut doc = self.inferred(route, inferred);
+        doc.gas_bound = gas_bound;
+        Ok(doc)
     }
 
     /// The certificate of the checker of recursive code (`AssembleRec.checkF`) for the one
