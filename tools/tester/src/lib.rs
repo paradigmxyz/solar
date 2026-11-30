@@ -366,6 +366,7 @@ fn per_file_config(config: &mut ui_test::Config, file: &Spanned<Vec<u8>>, cfg: M
     }
 
     assert_eq!(config.comment_start, "//");
+    clear_lean_stage_dirs(src);
     let is_codegen_test = path.components().any(|component| component.as_os_str() == "codegen")
         || path.file_stem().is_some_and(|stem| {
             stem == "codegen" && path.parent().and_then(Path::file_name) != Some(OsStr::new("cli"))
@@ -408,6 +409,17 @@ fn per_file_config(config: &mut ui_test::Config, file: &Spanned<Vec<u8>>, cfg: M
         line.starts_with("//@") && line.contains("compile-flags") && line.contains("-Zvalidate-ir")
     }) {
         config.program.args.retain(|arg| arg != "-Zvalidate-ir=true");
+    }
+}
+
+/// Removes the `-Zemit-lean-stages` directories a test's flags name, relative to the directory its
+/// compiler runs in: the compiler refuses one that an earlier run of the test left full.
+fn clear_lean_stage_dirs(src: &str) {
+    let flags = src.lines().filter(|line| line.trim_start().starts_with("//@"));
+    for dir in flags.flat_map(str::split_whitespace).filter_map(|flag| {
+        flag.strip_prefix("-Zemit-lean-stages=")
+    }) {
+        let _ = fs::remove_dir_all(dir);
     }
 }
 
