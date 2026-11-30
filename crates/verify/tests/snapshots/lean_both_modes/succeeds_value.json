@@ -1,0 +1,520 @@
+{
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "Value",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "entry": {
+                              "base": {
+                                "slot": {
+                                  "n": "1"
+                                }
+                              },
+                              "key": {
+                                "env": {
+                                  "v": "sender"
+                                }
+                              }
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "entry": {
+                                      "base": {
+                                        "slot": {
+                                          "n": "1"
+                                        }
+                                      },
+                                      "key": {
+                                        "env": {
+                                          "v": "sender"
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "sub"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Value.spend",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 499071943,
+                "succeedsIf": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "env": {
+                              "v": "value"
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "b": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "entry": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "1"
+                                    }
+                                  },
+                                  "key": {
+                                    "env": {
+                                      "v": "sender"
+                                    }
+                                  }
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          },
+                          "op": "le"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  }
+                ]
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "ret": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "entry": {
+                              "base": {
+                                "entry": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "2"
+                                    }
+                                  },
+                                  "key": {
+                                    "arg": {
+                                      "i": 0
+                                    }
+                                  }
+                                }
+                              },
+                              "key": {
+                                "env": {
+                                  "v": "sender"
+                                }
+                              }
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Value.allowance",
+                "params": [
+                  "address"
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "selector": 1046211257,
+                "succeedsIf": [
+                  {
+                    "bin": {
+                      "a": {
+                        "lit": {
+                          "v": "0"
+                        }
+                      },
+                      "b": {
+                        "env": {
+                          "v": "value"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ]
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "env": {
+                              "v": "value"
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Value.give",
+                "params": [],
+                "payable": true,
+                "requires": [],
+                "rets": [],
+                "selector": 2660672058,
+                "succeedsIf": [
+                  {
+                    "bin": {
+                      "a": {
+                        "env": {
+                          "v": "value"
+                        }
+                      },
+                      "b": {
+                        "lit": {
+                          "v": "0"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ]
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Value.either",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 4235789188,
+                "succeedsIf": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "env": {
+                              "v": "value"
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "op": "or"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "ctor_ghost_sets": [],
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [
+              "sender",
+              "value"
+            ],
+            "name": "Value.spend",
+            "selector": 499071943,
+            "slots": {
+              "flat": [
+                "1"
+              ],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": true
+          },
+          {
+            "env": [
+              "sender",
+              "value"
+            ],
+            "name": "Value.allowance",
+            "selector": 1046211257,
+            "slots": {
+              "flat": [],
+              "nested": [
+                "2"
+              ]
+            },
+            "succeeds_if_nonpayable": true
+          },
+          {
+            "env": [
+              "value"
+            ],
+            "name": "Value.give",
+            "selector": 2660672058,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [
+              "value"
+            ],
+            "name": "Value.either",
+            "selector": 4235789188,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          }
+        ],
+        "ghost_refused": [],
+        "name": "Value"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_both_modes/succeeds_value.sol",
+      "sourceSha256": "fab897801e4f2c32e8e11300df38567c1944f76297cdcc58463700180ee50191"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "1.2"
+}

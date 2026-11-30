@@ -1,0 +1,98 @@
+{
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [
+              "g"
+            ],
+            "invariants": [],
+            "name": "C",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "1"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "lit": {
+                          "v": "1"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "C.f",
+                "params": [
+                  "address"
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 4234695194,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_ghost_sets": [],
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [],
+            "name": "C.f",
+            "selector": 4234695194,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          }
+        ],
+        "ghost_refused": [
+          [
+            "C.f(address)",
+            "`f` makes an external call (which may re-enter code that updates ghost variables)"
+          ]
+        ],
+        "name": "C"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_both_modes/ghost_shadowed_receiver.sol",
+      "sourceSha256": "e61bc3b5b4e3e19da24895bb7e19467648d350628b3d36e31d6d4b09609649e0"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "1.2"
+}

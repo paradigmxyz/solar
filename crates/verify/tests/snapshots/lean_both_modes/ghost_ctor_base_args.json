@@ -1,0 +1,97 @@
+{
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [
+              "h"
+            ],
+            "invariants": [],
+            "name": "B2",
+            "specs": []
+          }
+        },
+        "ctor_ghost_sets": [],
+        "ctor_refused": null,
+        "facts": [],
+        "ghost_refused": [],
+        "name": "B2"
+      },
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": {
+              "ensures": [
+                {
+                  "bin": {
+                    "a": {
+                      "load": {
+                        "offset": {
+                          "lit": {
+                            "v": "0"
+                          }
+                        },
+                        "place": {
+                          "slot": {
+                            "n": "0"
+                          }
+                        },
+                        "size": 32,
+                        "ty": {
+                          "uint": {
+                            "bits": 256
+                          }
+                        }
+                      }
+                    },
+                    "b": {
+                      "lit": {
+                        "v": "1"
+                      }
+                    },
+                    "op": "eq"
+                  }
+                }
+              ],
+              "params": [],
+              "requires": []
+            },
+            "fns": [],
+            "ghosts": [
+              "h"
+            ],
+            "invariants": [],
+            "name": "C2",
+            "specs": []
+          }
+        },
+        "ctor_ghost_sets": [],
+        "ctor_refused": null,
+        "facts": [],
+        "ghost_refused": [
+          [
+            "C2.constructor",
+            "`constructor` calls `init`, which updates a ghost variable"
+          ]
+        ],
+        "name": "C2"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_both_modes/ghost_ctor_base_args.sol",
+      "sourceSha256": "62fe1099b5d54c8cb61dd0f6bff20f5a7ce6e9d3f410a962bd01a17eb0af48b8"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "1.2"
+}
