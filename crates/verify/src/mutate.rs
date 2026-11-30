@@ -690,18 +690,21 @@ fn parse_rows(json: &str) -> Result<Vec<VerifyRow>, serde_json::Error> {
     serde_json::from_str(json)
 }
 
-/// `(fn, status)` of each row of a `--json` run: none when it printed no rows, and none, with
-/// an error on stderr, when it printed rows that do not decode.
-fn json_rows(stdout: &[u8]) -> Vec<(String, String)> {
+/// `(fn, status)` of each row of a `--json` run, none when it printed no rows; an error when it
+/// printed rows that do not decode.
+fn try_json_rows(stdout: &[u8]) -> Result<Vec<(String, String)>, serde_json::Error> {
     let out = String::from_utf8_lossy(stdout);
-    let Some(json) = out.lines().find_map(|l| l.strip_prefix("JSON ")) else { return vec![] };
-    match parse_rows(json) {
-        Ok(rows) => rows.into_iter().map(|r| (r.func, r.status)).collect(),
-        Err(e) => {
-            eprintln!("error: the verifier's --json rows do not decode: {e}");
-            vec![]
-        }
-    }
+    let Some(json) = out.lines().find_map(|l| l.strip_prefix("JSON ")) else { return Ok(vec![]) };
+    Ok(parse_rows(json)?.into_iter().map(|r| (r.func, r.status)).collect())
+}
+
+/// As `try_json_rows`, ending the run (status 3) on rows that do not decode: what the verifier
+/// said is then unknown, and reading it as no rows would count every function as undecided.
+fn json_rows(stdout: &[u8]) -> Vec<(String, String)> {
+    try_json_rows(stdout).unwrap_or_else(|e| {
+        eprintln!("error: the verifier's --json rows do not decode: {e}");
+        std::process::exit(3)
+    })
 }
 
 /// solc's standard JSON input, as mutation testing writes it.
@@ -1036,6 +1039,9 @@ mod tests {
             r#"[{"file":"a.sol","fn":"C.f","status":"verified","ms":"3","checks":2,"msgs":[]}]"#,
         ] {
             assert!(parse_rows(bad).is_err(), "{bad}");
+            let line = format!("JSON {bad}\n");
+            assert!(try_json_rows(line.as_bytes()).is_err(), "{bad}");
         }
+        assert!(try_json_rows(b"no rows\n").unwrap().is_empty());
     }
 }
