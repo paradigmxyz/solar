@@ -208,7 +208,135 @@
             ]
           }
         },
+        "ctor_export": {
+          "ensures": [
+            {
+              "bin": {
+                "a": {
+                  "bin": {
+                    "a": {
+                      "bin": {
+                        "a": {
+                          "load": {
+                            "offset": {
+                              "lit": {
+                                "v": "0"
+                              }
+                            },
+                            "place": {
+                              "slot": {
+                                "n": "0"
+                              }
+                            },
+                            "size": 32,
+                            "ty": {
+                              "uint": {
+                                "bits": 256
+                              }
+                            }
+                          }
+                        },
+                        "b": {
+                          "arg": {
+                            "i": 0
+                          }
+                        },
+                        "op": "eq"
+                      }
+                    },
+                    "b": {
+                      "bin": {
+                        "a": {
+                          "load": {
+                            "offset": {
+                              "lit": {
+                                "v": "0"
+                              }
+                            },
+                            "place": {
+                              "slot": {
+                                "n": "1"
+                              }
+                            },
+                            "size": 20,
+                            "ty": "address"
+                          }
+                        },
+                        "b": {
+                          "env": {
+                            "v": "sender"
+                          }
+                        },
+                        "op": "eq"
+                      }
+                    },
+                    "op": "and"
+                  }
+                },
+                "b": {
+                  "bin": {
+                    "a": {
+                      "load": {
+                        "offset": {
+                          "lit": {
+                            "v": "0"
+                          }
+                        },
+                        "place": {
+                          "slot": {
+                            "n": "2"
+                          }
+                        },
+                        "size": 32,
+                        "ty": {
+                          "uint": {
+                            "bits": 256
+                          }
+                        }
+                      }
+                    },
+                    "b": {
+                      "lit": {
+                        "v": "0"
+                      }
+                    },
+                    "op": "eq"
+                  }
+                },
+                "op": "and"
+              }
+            }
+          ],
+          "fns": [],
+          "fuel": 0,
+          "params": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ],
+          "requires": [
+            {
+              "bin": {
+                "a": {
+                  "arg": {
+                    "i": 0
+                  }
+                },
+                "b": {
+                  "lit": {
+                    "v": "0"
+                  }
+                },
+                "op": "gt"
+              }
+            }
+          ],
+          "succeeds_if": []
+        },
         "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
         "ctor_refused": null,
         "facts": [
           {
@@ -288,7 +416,63 @@
             "specs": []
           }
         },
+        "ctor_export": {
+          "ensures": [
+            {
+              "bin": {
+                "a": {
+                  "load": {
+                    "offset": {
+                      "lit": {
+                        "v": "0"
+                      }
+                    },
+                    "place": {
+                      "slot": {
+                        "n": "0"
+                      }
+                    },
+                    "size": 32,
+                    "ty": {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  }
+                },
+                "b": {
+                  "bin": {
+                    "a": {
+                      "lit": {
+                        "v": "2"
+                      }
+                    },
+                    "b": {
+                      "arg": {
+                        "i": 0
+                      }
+                    },
+                    "op": "mul"
+                  }
+                },
+                "op": "eq"
+              }
+            }
+          ],
+          "fns": [],
+          "fuel": 0,
+          "params": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ],
+          "requires": [],
+          "succeeds_if": []
+        },
         "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
         "ctor_refused": null,
         "facts": [],
         "ghost_refused": [],
@@ -306,7 +490,9 @@
             "specs": []
           }
         },
+        "ctor_export": null,
         "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
         "ctor_refused": "`old` in a constructor's spec reads the state before deployment",
         "facts": [],
         "ghost_refused": [],
@@ -434,7 +620,95 @@
             ]
           }
         },
+        "ctor_export": {
+          "ensures": [
+            {
+              "bin": {
+                "a": {
+                  "load": {
+                    "offset": {
+                      "lit": {
+                        "v": "0"
+                      }
+                    },
+                    "place": {
+                      "slot": {
+                        "n": "0"
+                      }
+                    },
+                    "size": 32,
+                    "ty": {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  }
+                },
+                "b": {
+                  "call": {
+                    "args": [
+                      {
+                        "arg": {
+                          "i": 0
+                        }
+                      }
+                    ],
+                    "fn": "twice"
+                  }
+                },
+                "op": "eq"
+              }
+            }
+          ],
+          "fns": [
+            {
+              "body": {
+                "bin": {
+                  "a": {
+                    "lit": {
+                      "v": "2"
+                    }
+                  },
+                  "b": {
+                    "var": {
+                      "name": "a"
+                    }
+                  },
+                  "op": "mul"
+                }
+              },
+              "isOpaque": false,
+              "name": "twice",
+              "params": [
+                [
+                  "a",
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ]
+              ],
+              "ret": {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            }
+          ],
+          "fuel": 1,
+          "params": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ],
+          "requires": [],
+          "succeeds_if": []
+        },
         "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
         "ctor_refused": null,
         "facts": [
           {
@@ -463,5 +737,5 @@
   },
   "kind": "spec_export",
   "schema": "solar-certify",
-  "version": "1.2"
+  "version": "1.3"
 }

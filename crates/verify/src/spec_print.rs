@@ -4,47 +4,24 @@
 //!
 //! `--emit-lean-spec` builds the specs as the schema's typed tree (`spec_lean`), writes that
 //! tree as JSON, reads the JSON back and renders this text from what it read, so the module and
-//! `--emit-spec-json`'s document say the same thing. A few things the module shows are not
-//! fields of the document; [`LeanOnly`] holds them (see `crates/verify/LEAN.md`).
+//! `--emit-spec-json`'s document say the same thing. One thing the module shows is not a field
+//! of the document; [`LeanOnly`] holds it (see `crates/verify/README.md`).
 //!
 //! This file depends on the schema and the standard library only: the tests include it to render
 //! a document they read.
 
 use solar_certify_schema::spec::{
-    BinOp, ContractExport, EnvVar, FnSpec, GhostSet, Place, SpecExport, SpecFn, Term, Ty, UnOp,
+    BinOp, EnvVar, FnSpec, GhostSet, Place, SpecExport, SpecFn, Term, Ty, UnOp,
 };
 use std::fmt::Write;
 
-/// The constructor's spec as the module shows it beyond the document's `CtorSpec`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CtorLean {
-    /// The spec functions the constructor's spec calls (its own, never the bundle's).
-    pub fns: Vec<SpecFn>,
-    /// Their fuel.
-    pub fuel: u32,
-    /// Its succeeds-if conditions.
-    pub succeeds_if: Vec<Term>,
-}
-
-/// What a contract's module shows that its [`ContractExport`] does not hold.
+/// What a contract's module shows that its `ContractExport` does not hold. A document alone
+/// renders with the default: no struct invariant fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LeanOnly {
-    /// The constructor's spec functions, fuel and succeeds-if, when it has a spec.
-    pub ctor: CtorLean,
-    /// Whether the module states the constructor's ghost transition (`C_ctorGhostSets`), which
-    /// it does for a constructor with a body whose ghost updates are exported, even with none.
-    pub ctor_ghost: bool,
     /// For each invariant (by position), the field reads a struct invariant's field names stand
     /// for: the module writes each in one more pair of parentheses.
     pub fields: Vec<(usize, Vec<Term>)>,
-}
-
-impl LeanOnly {
-    /// What a document alone says of a contract: no constructor spec functions or succeeds-if,
-    /// a constructor ghost transition only when it sets a ghost, and no struct invariant fields.
-    pub(crate) fn of(c: &ContractExport) -> Self {
-        Self { ctor_ghost: !c.ctor_ghost_sets.is_empty(), ..Self::default() }
-    }
 }
 
 /// The 4-byte selector of a signature.
@@ -247,7 +224,7 @@ fn ghost_set((g, (keys, e)): &GhostSet) -> String {
 }
 
 /// The Lean module of `doc`, in namespace `module`, with what each contract's module shows
-/// beyond the document (`lean_only`, by position; [`LeanOnly::of`] for a contract it lacks).
+/// beyond the document (`lean_only`, by position; the default for a contract it lacks).
 pub(crate) fn module(doc: &SpecExport, module: &str, lean_only: &[LeanOnly]) -> String {
     let m = &doc.manifest;
     let mut out = String::new();
@@ -269,15 +246,8 @@ pub(crate) fn module(doc: &SpecExport, module: &str, lean_only: &[LeanOnly]) -> 
         q(&m.bytecode_sha256)
     );
     for (i, c) in doc.contracts.iter().enumerate() {
-        let derived;
-        let extra = match lean_only.get(i) {
-            Some(e) => e,
-            None => {
-                derived = LeanOnly::of(c);
-                &derived
-            }
-        };
-        contract(&mut out, c, extra);
+        let none = LeanOnly::default();
+        contract(&mut out, c, lean_only.get(i).unwrap_or(&none));
     }
     let trusted: Vec<String> = doc.trusted.iter().map(|t| q(t)).collect();
     let _ = writeln!(
@@ -289,7 +259,7 @@ pub(crate) fn module(doc: &SpecExport, module: &str, lean_only: &[LeanOnly]) -> 
     out
 }
 
-fn contract(out: &mut String, c: &ContractExport, extra: &LeanOnly) {
+fn contract(out: &mut String, c: &solar_certify_schema::spec::ContractExport, extra: &LeanOnly) {
     let spec = &c.bundle.spec;
     let name = &c.name;
     let invs: Vec<String> = spec
@@ -313,17 +283,16 @@ fn contract(out: &mut String, c: &ContractExport, extra: &LeanOnly) {
         ghosts.join(", "),
         specs.join(",\n    "),
     );
-    if let Some(ctor) = &spec.ctor {
-        let own = &extra.ctor;
+    if let Some(ctor) = &c.ctor_export {
         let _ = writeln!(
             out,
             "/-- `{name}`'s constructor spec: the spec functions it calls and their fuel, its parameters'\nABI types, then its requires, ensures and succeeds-if, over the constructor's arguments (`.arg`),\nthe deployment's environment (`.env`) and the storage the constructor leaves; nothing reads a\npre-state (`old` is refused). -/\ndef {name}_ctor : List SpecFn × Nat × List Ty × List Term × List Term × List Term :=\n  ([{}], {}, [{}], {}, {}, {})\n",
-            spec_fns(&own.fns).join(",\n    "),
-            own.fuel,
+            spec_fns(&ctor.fns).join(",\n    "),
+            ctor.fuel,
             tys(&ctor.params),
             list(&ctor.requires),
             list(&ctor.ensures),
-            list(&own.succeeds_if),
+            list(&ctor.succeeds_if),
         );
     } else if let Some(why) = &c.ctor_refused {
         let _ = writeln!(
@@ -362,7 +331,7 @@ fn contract(out: &mut String, c: &ContractExport, extra: &LeanOnly) {
         block(&sets),
         block(&refused),
     );
-    if extra.ctor_ghost {
+    if c.ctor_ghost_sets_declared {
         let sets: Vec<String> = c.ctor_ghost_sets.iter().map(ghost_set).collect();
         let _ = writeln!(
             out,
