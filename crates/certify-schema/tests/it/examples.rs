@@ -763,7 +763,8 @@ fn inventory() -> BindingInventory {
                 contract: "Counter".into(),
                 options: ["-Ogas", "--evm-version", "osaka"].map(String::from).to_vec(),
                 expect: Expect::Compiles,
-                source_closure_sha256: None,
+                source_closure_sha256: Some(sha(0xc5)),
+                sources: vec![SourceFile { path: "Counter.sol".into(), sha256: sha(0xc0) }],
             },
             Job {
                 id: "unsupported".into(),
@@ -774,6 +775,7 @@ fn inventory() -> BindingInventory {
                 options: vec![],
                 expect: Expect::Fails,
                 source_closure_sha256: None,
+                sources: vec![SourceFile { path: "Unsupported.mir".into(), sha256: sha(0xc1) }],
             },
         ],
         pairs: vec![Pair {

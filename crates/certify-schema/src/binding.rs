@@ -52,6 +52,11 @@ pub struct Job {
     /// (`manifest::closure_sha256`; since 1.9).
     #[serde(default)]
     pub source_closure_sha256: Option<Sha256>,
+    /// Every file of the closure with its digest, relative to the inventory, which the gate hashes
+    /// on disk before compiling and the export's `sources` must equal (since 1.11). For a job that
+    /// must fail, the top-level source only.
+    #[serde(default)]
+    pub sources: Vec<crate::manifest::SourceFile>,
 }
 
 /// A pass's input and output stage, bound by a Lean theorem.

@@ -3707,6 +3707,14 @@
         "source_sha256": {
           "$ref": "#/$defs/Sha256",
           "description": "The source's SHA-256."
+        },
+        "sources": {
+          "default": [],
+          "description": "Every file of the closure with its digest, relative to the inventory, which the gate hashes\non disk before compiling and the export's `sources` must equal (since 1.11). For a job that\nmust fail, the top-level source only.",
+          "items": {
+            "$ref": "#/$defs/SourceFile"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -8118,7 +8126,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.10. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.11. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,

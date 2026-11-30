@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.10",
+  "version": "1.11",
   "kind": "replay_receipt",
   "body": {
     "axioms": [
