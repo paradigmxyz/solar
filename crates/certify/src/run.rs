@@ -1405,4 +1405,65 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.json
 "#]]
         );
     }
+    #[test]
+    fn finish_writes_receipts() {
+        let manifest: StageManifest = fixture("stage_manifest.json");
+        let request: CertifyRequest = fixture("certify_request.json");
+        let report: LeanReport = fixture("lean_report.json");
+        let replay: ReplayReceipt = fixture("replay_receipt.json");
+        let verdict: Verdict = fixture("verdict.json");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Entry.sol"), "contract Entry {}\n").unwrap();
+        std::fs::write(dir.path().join("certify_request.json"), request.clone().write()).unwrap();
+        let mut exports = BTreeMap::new();
+        exports.insert("gen/Entry/stages.json".to_string(), sha256(b"m"));
+        let export = Export {
+            contract: "Entry".into(),
+            bytecode: manifest.bytecode.hex.to_string(),
+            manifest_sha256: sha256(b"m"),
+            manifest,
+            exports,
+            documents: Vec::new(),
+        };
+        let record =
+            record(&request, Status::Certified, &report, Some(replay), sha256(b"m"), vec![]);
+        assert_eq!(record.statuses["strongest"], serde_json::Value::Bool(true));
+        let finish_inputs = Finish {
+            code: Code {
+                commit: "43f3cbb9da114a05fba1ce93bf913514a50d644a".into(),
+                clean: true,
+                solidity_lean: "adbf49fa6d142c9e0c6e5c7ab43fe29c3de2424b".into(),
+                about: "Entry".into(),
+            },
+            command: vec!["solar-certify".into(), "run".into(), "Entry.sol".into()],
+            env: BTreeMap::new(),
+            options: vec!["-Ogas".into()],
+            source: "Entry.sol".into(),
+            compiler: "0.8.39".into(),
+            solar_sha256: sha256(b"solar"),
+            negatives: Vec::new(),
+            admission: Vec::new(),
+            receipts: vec!["certify_request.json".into()],
+        };
+        let layout = Layout::default();
+        let written = finish(dir.path(), &layout, &export, record, verdict, finish_inputs).unwrap();
+        let paths: Vec<&str> = written.receipts.keys().map(String::as_str).collect();
+        assert_data_eq!(
+            paths.join("\n"),
+            str![[r#"
+Entry.sol
+certify_request.json
+gen/Entry/stages.json
+record.json
+verdict.json
+"#]]
+        );
+        let receipts = std::fs::read_to_string(dir.path().join("receipts.sha256")).unwrap();
+        assert_eq!(receipts, receipts_file(&written.receipts));
+        let back =
+            RunManifest::read(&std::fs::read_to_string(dir.path().join("MANIFEST.json")).unwrap())
+                .unwrap();
+        assert_eq!(back, written);
+        Record::read(&std::fs::read_to_string(dir.path().join("record.json")).unwrap()).unwrap();
+    }
 }
