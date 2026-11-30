@@ -709,7 +709,8 @@ def lean_check(ps, module):
 
 def _stack(n):
     """A probe's stack: n words of 1 (top first)."""
-    return "[" + ", ".join("1" for _ in range(n)) + "]"
+    words = ", ".join("1" for _ in range(n))
+    return f"[{words}]"
 
 
 def price_check():
