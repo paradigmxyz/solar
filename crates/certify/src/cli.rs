@@ -234,6 +234,10 @@ pub struct BindArgs {
     /// Runs this many compiles or Lean checks at a time.
     #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     pub jobs: u64,
+    /// Runs this one refusing control as the gate's run, instead of the inventory and every
+    /// control; the report fails, and the command exits 1, when the gate refuses it.
+    #[arg(long, value_name = "NAME", value_parser = bind::Control::ALL.map(bind::Control::name))]
+    pub control: Option<String>,
 }
 
 /// What `bind` does instead of checking an inventory.
@@ -581,6 +585,7 @@ pub fn bind_command(
         work,
         runs: args.runs,
         jobs: usize::try_from(args.jobs).unwrap_or(usize::MAX),
+        control: args.control.as_deref().and_then(bind::Control::from_name),
     };
     let admissions = || {
         if runner.cgroup_parent.is_some() { runner.admissions() } else { Ok(Vec::new()) }
