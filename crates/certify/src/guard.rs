@@ -25,7 +25,7 @@ use std::{
 };
 
 /// Where the Lean side keeps the negative controls' expected classes, in the pinned checkout.
-pub const NEGATIVES_TABLE: &str = "Certify/Negative/negatives-table.json";
+pub const NEGATIVES_TABLE: &str = "Certify/Negative/table.json";
 
 /// The caveat of a run with `--no-negatives`, in `scripts/certify`'s words.
 pub const NEGATIVES_SKIPPED: &str = "negative tests skipped";
