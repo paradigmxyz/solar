@@ -172,10 +172,11 @@ theorem abi_heap {binders} (caller : MIR.State.Frame) :
   have store : MeteredPrefix tvWorldConfig journal ({before_store}) journal (afterStore env) 1 12 ∧
       MIR.HeapCursor.Entry {{caller with memory := (afterStore env).memory}} {floor} := by
     simpa [dispatchFrame, afterStore, MIR.ContinuedCounter.padTo, memoryCharge, memoryCost,
-      requiredWords, memoryWords] using step
+      requiredWords, memoryWords, memoryLimit] using step
   exact ⟨(metered_dispatch {args}).append store.1, store.2,
     MIR.FreshHeap.initialized {{caller with memory := List.replicate 96 0}} {floor} {extent}
-      (by simp [MIR.Universal.MemoryValid]) (by simp) (by decide) (by decide) (by decide)⟩
+      (by simp [MIR.Universal.MemoryValid, memoryLimit]) (by simp) (by decide) (by decide)
+      (by decide)⟩
 
 theorem abi_heap_out_of_gas {binders} (caller : MIR.State.Frame) (work balance : Nat)
     (short : balance < {charge}) :

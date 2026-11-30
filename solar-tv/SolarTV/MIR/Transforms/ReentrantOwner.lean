@@ -103,7 +103,7 @@ theorem outputMemory (word : Word) :
     readBytes (wordBytes word) 0 32 = wordBytes word := by
   refine ⟨rfl, ?_, ?_, ?_⟩
   · simp [writeBytes, List.take_of_length_le]
-  · simp [expand, requiredWords, memoryWords, wordBytes_length]
+  · simp [expand, requiredWords, memoryWords, memoryLimit, wordBytes_length]
   · simpa only [wordBytes_length] using LowerReturndata.readWhole (wordBytes word)
 
 end SolarTV.MIR.ReentrantOwner

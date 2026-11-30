@@ -133,16 +133,31 @@ def {side} (cfg : MIR.State.Config) (frame : MIR.State.Frame) : MIR.State.Run :=
     ).replace("↓MIR.State.reduceRun,", "↓MIR.State.reduceShapedRun,")
     unfold += (
         ", config, MIR.State.conclude, BitVec.ofNat_add, reserve, query, slot, floorOffset, floorMod"
-        ", MIR.ContinuedCounter.expandAligned"
+        ", expandWithin"
         ", ↓MIR.State.reduceOpcode"
     )
     # Failed side-condition proofs leave the operation opaque for later splits.
     discharge = (
         "try (first | omega | (simp (disch := try omega) only "
         "[Execution.writeBytes_length, MIR.ContinuedCounter.padLength,"
-        " MIR.ContinuedCounter.maxAligned, Nat.max_le] <;> omega))"
+        " MIR.ContinuedCounter.maxAligned, Nat.max_le, Execution.memoryLimit] <;> omega))"
     )
     code += f"""
+/-- Expansion within the work limit, for memory past 64 KiB. -/
+private theorem expandWithin (mem : List Execution.Byte) (offset size : Nat)
+    (nonempty : size > 0) (aligned : mem.length % 32 = 0) (ending : (offset+size)%32 = 0)
+    (bounded : mem.length ≤ Execution.memoryLimit) (fits : offset+size ≤ 65536) :
+    Execution.expand mem offset size = .ok (MIR.ContinuedCounter.padTo mem (offset+size)) := by
+  unfold Execution.expand Execution.requiredWords Execution.memoryWords MIR.ContinuedCounter.padTo
+  rw [ite_eq_right (by omega : size ≠ 0)]
+  by_cases active : offset+size ≤ mem.length
+  · rw [Nat.max_eq_left (by omega : (offset+size+31)/32 ≤ mem.length/32)]
+    simp [show 32*(mem.length/32) = mem.length by omega, Nat.not_lt.mpr bounded,
+      Nat.sub_eq_zero_of_le active]
+  · rw [Nat.max_eq_right (by omega : mem.length/32 ≤ (offset+size+31)/32)]
+    simp [show 32*((offset+size+31)/32) = offset+size by omega,
+      Nat.not_lt.mpr (Execution.memoryLimit_of_small fits)]
+
 attribute [local irreducible] Execution.readWord Execution.readBytes
   Execution.writeBytes Execution.wordBytes Execution.expand
 
@@ -157,13 +172,14 @@ theorem pair_correct (cfg : MIR.State.Config) (frame : MIR.State.Frame) (floor :
  simp only [config] at query
  have slot := MIR.FreshHeap.active_slot frame.memory valid.1.1 valid.1.2 valid.2.1
  rcases valid with ⟨⟨bounded,aligned⟩,active,cursor,lower,alignment,range⟩
+ simp only [Execution.memoryLimit] at bounded
  have floorOffset (offset : Word) (small : offset.toNat ≤ 65536) :
      (floor + offset).toNat = floor.toNat + offset.toNat := by
    simp [BitVec.toNat_add, Nat.mod_eq_of_lt (show floor.toNat + offset.toNat < 2^256 by omega)]
  have floorMod (offset : Nat) (small : offset ≤ 65536) :
      (floor.toNat + offset) % 2^256 = floor.toNat + offset :=
    Nat.mod_eq_of_lt (by omega)
- have reservedBounded : (Execution.writeBytes frame.memory 64 (Execution.wordBytes (floor+{size}))).length ≤ 65536 := by
+ have reservedBounded : (Execution.writeBytes frame.memory 64 (Execution.wordBytes (floor+{size}))).length ≤ 4194304 := by
    simpa using bounded
  have reservedAligned : (Execution.writeBytes frame.memory 64 (Execution.wordBytes (floor+{size}))).length % 32 = 0 := by
    simpa using aligned
