@@ -427,6 +427,188 @@ impl Roots {
             }
         }
     }
+
+    /// Creates the fresh step cgroup `name` of the delegated cgroup `parent` that `lake exe certify
+    /// replay --memory MB --shards N` runs in, as the Lean side requires of it
+    /// (`Certify/README.md`, "What certify replay requires of its cgroup"): `memory.max` is `N ×
+    /// MB` MiB plus [`REPLAY_HEADROOM_MB`] for the replay's coordinator and launcher (exactly `N ×
+    /// MB` let one step-wide OOM kill the coordinator), `memory.swap.max` is 0, both read back
+    /// exactly; the cgroup, its `cgroup.procs` and its `cgroup.subtree_control` belong to the
+    /// running user; the parent enables the memory controller in its subtree and the cgroup itself
+    /// does not (the replay moves the cgroup's processes into its coordinator leaf and enables it).
+    /// A cgroup of that name that holds a process or a child cgroup is not fresh and is refused.
+    pub fn create_replay(
+        &self,
+        parent: &str,
+        name: &str,
+        shards: u64,
+        mb: u64,
+    ) -> Result<StepCgroup> {
+        let refuse = |m: String| Error::refused(format!("replay cgroup: {m}"));
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+            return Err(Error::Other(format!("'{name}' is not a cgroup name")));
+        }
+        let parent_dir = self.scope_dir(parent)?;
+        let control = parent_dir.join("cgroup.subtree_control");
+        let enables = |path: &Path| {
+            read_value(path).is_some_and(|v| v.split_whitespace().any(|c| c == "memory"))
+        };
+        if !enables(&control) {
+            // NOTE: writing fails unless the parent holds no process itself; the read below
+            // decides either way.
+            let _ = std::fs::write(&control, "+memory");
+            if !enables(&control) {
+                return Err(refuse(format!(
+                    "{} does not enable the memory controller, so the replay's shard cgroups cannot be capped",
+                    control.display()
+                )));
+            }
+        }
+        let cgroup = format!("{}/{name}", parent.strip_suffix('/').unwrap_or(parent));
+        let dir = self.cgroup_dir(&cgroup);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(Error::io(format!("creating {}", dir.display()), e)),
+        }
+        let procs = dir.join("cgroup.procs");
+        let held =
+            read_value(&procs).ok_or_else(|| refuse(format!("cannot read {}", procs.display())))?;
+        let children = std::fs::read_dir(&dir)
+            .map_err(|e| Error::io(format!("reading {}", dir.display()), e))?
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_type().is_ok_and(|t| t.is_dir()));
+        if !held.trim().is_empty() || children {
+            return Err(refuse(format!(
+                "{cgroup} is not fresh: it holds a process or a child cgroup"
+            )));
+        }
+        let memory_max = replay_memory_max(shards, mb);
+        for (file, value) in
+            [("memory.max", memory_max.to_string()), ("memory.swap.max", "0".to_owned())]
+        {
+            let path = dir.join(file);
+            std::fs::write(&path, &value)
+                .map_err(|e| Error::io(format!("writing {}", path.display()), e))?;
+            let back = read_value(&path)
+                .ok_or_else(|| refuse(format!("cannot read {}", path.display())))?;
+            if back != value {
+                return Err(refuse(format!("{} reads back '{back}', not {value}", path.display())));
+            }
+        }
+        // SAFETY: getuid and getgid cannot fail.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let subtree = dir.join("cgroup.subtree_control");
+        for path in [&dir, &procs, &subtree] {
+            std::os::unix::fs::chown(path, Some(uid), Some(gid)).map_err(|e| {
+                refuse(format!("cannot give {} to the running user: {e}", path.display()))
+            })?;
+            let owner = std::fs::metadata(path)
+                .map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
+            if std::os::unix::fs::MetadataExt::uid(&owner) != uid {
+                return Err(refuse(format!("{} is not the running user's", path.display())));
+            }
+        }
+        if enables(&subtree) {
+            return Err(refuse(format!(
+                "{} enables the memory controller, so {cgroup} could hold no process",
+                subtree.display()
+            )));
+        }
+        let procs = CString::new(procs.as_os_str().as_bytes())
+            .map_err(|_| Error::Other(format!("{} holds a NUL byte", dir.display())))?;
+        Ok(StepCgroup { cgroup, dir, procs, memory_max })
+    }
+}
+
+/// What the replay's step cgroup holds beyond its shards' caps, in MiB: its coordinator and
+/// launcher (lake), which an exact `N × MB` cap let one step-wide OOM kill.
+pub const REPLAY_HEADROOM_MB: u64 = 1024;
+
+/// The `memory.max` of the replay's step cgroup, in bytes: `shards × mb` MiB plus
+/// [`REPLAY_HEADROOM_MB`].
+pub fn replay_memory_max(shards: u64, mb: u64) -> u64 {
+    shards.saturating_mul(mb).saturating_add(REPLAY_HEADROOM_MB).saturating_mul(1 << 20)
+}
+
+/// One shard's usage, as the replay's result reports it under `admission.shards`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct ShardUsage {
+    /// The shard's index.
+    pub shard: u64,
+    /// Its cgroup.
+    pub cgroup: String,
+    /// What its `memory.peak` read after its worker ran, when readable.
+    pub memory_peak: Option<u64>,
+    /// How many times the kernel's OOM killer ran in it, when readable.
+    pub oom_kill: Option<u64>,
+}
+
+/// The `admission` object of `lake exe certify replay`'s result: the cgroup it was admitted in,
+/// each shard's cgroup and usage, and the shard cgroups it could not remove.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct ReplayAdmission {
+    /// The replay's own cgroup (the driver's step cgroup).
+    pub cgroup: String,
+    /// Its `memory.max`, as the replay read it.
+    pub memory_max: u64,
+    /// Each shard's cap, in MiB.
+    pub memory_per_shard_mb: u64,
+    /// Each shard.
+    pub shards: Vec<ShardUsage>,
+    /// The shard cgroups the replay could not remove.
+    pub unreleased: Vec<String>,
+}
+
+impl ReplayAdmission {
+    /// Reads the admission from the replay's standard output: the last line that is a JSON object
+    /// with an `admission` (a refusal before admission has none).
+    pub fn from_output(stdout: &str) -> Option<Self> {
+        stdout.lines().rev().find_map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+            serde_json::from_value(v.get("admission")?.clone()).ok()
+        })
+    }
+
+    /// The run's admission records of the shards: each shard's cgroup, capped at
+    /// `memory_per_shard_mb` MiB without swap, with its `memory.peak`; `pid` is the replay's
+    /// launcher, the process the driver started.
+    pub fn shard_admissions(&self, pid: u32) -> Vec<Admission> {
+        self.shards
+            .iter()
+            .map(|s| Admission {
+                unit: format!("replay-shard-{}", s.shard),
+                cgroup: s.cgroup.clone(),
+                memory_max: self.memory_per_shard_mb.saturating_mul(1 << 20),
+                swap_max: 0,
+                pid,
+                processes: None,
+                memory_peak: s.memory_peak,
+            })
+            .collect()
+    }
+
+    /// Why the replay's memory did not hold up: a shard the OOM killer ran in, or a shard cgroup
+    /// left behind; `None` when neither.
+    pub fn trouble(&self) -> Option<String> {
+        if let Some(s) = self.shards.iter().find(|s| s.oom_kill.is_some_and(|n| n > 0)) {
+            return Some(format!(
+                "replay shard {} of {} was killed for memory (oom_kill {}, memory.peak {}, cap {} MiB)",
+                s.shard,
+                self.shards.len(),
+                s.oom_kill.unwrap_or(0),
+                s.memory_peak.map_or_else(|| "unknown".into(), |p| p.to_string()),
+                self.memory_per_shard_mb
+            ));
+        }
+        if !self.unreleased.is_empty() {
+            return Some(format!(
+                "the replay left its shard cgroups {}",
+                self.unreleased.join(", ")
+            ));
+        }
+        None
+    }
 }
 
 /// A step's child cgroup, made by [`Roots::create_step`].
@@ -527,6 +709,25 @@ impl StepCgroup {
             }
             std::fs::remove_dir(dir).map_err(|e| {
                 Error::refused(format!("cannot remove the step cgroup {}: {e}", dir.display()))
+            })
+        }
+        remove(&self.dir)
+    }
+
+    /// Removes the cgroup and the cgroups under it (such as the replay's coordinator leaf and any
+    /// shard cgroup it left), deepest first, once every process in them has exited; refuses,
+    /// naming it, at the first that cannot be removed.
+    pub fn remove_tree(self) -> Result<()> {
+        fn remove(dir: &Path) -> Result<()> {
+            let entries = std::fs::read_dir(dir)
+                .map_err(|e| Error::io(format!("reading {}", dir.display()), e))?;
+            for entry in entries.filter_map(|e| e.ok()) {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    remove(&entry.path())?;
+                }
+            }
+            std::fs::remove_dir(dir).map_err(|e| {
+                Error::refused(format!("cannot remove the cgroup {}: {e}", dir.display()))
             })
         }
         remove(&self.dir)
@@ -1136,6 +1337,133 @@ a step that exists: exit 1: cannot create the step cgroup [ROOT]/cgroup/system.s
 a step left populated: exit 1: cannot remove the step cgroup [ROOT]/cgroup/system.slice/step-1: Directory not empty (os error 39)
 
 "#]]
+        );
+    }
+
+    /// A fresh replay cgroup as the kernel makes it: empty `cgroup.procs` and
+    /// `cgroup.subtree_control`.
+    fn kernel_cgroup(f: &Fixture, cgroup: &str) {
+        f.write(&format!("cgroup{cgroup}/cgroup.procs"), "");
+        f.write(&format!("cgroup{cgroup}/cgroup.subtree_control"), "");
+    }
+
+    #[test]
+    fn replay_cgroup_on_a_fixture() {
+        let f = Fixture::new();
+        f.write("cgroup/run.slice/cgroup.subtree_control", "cpu memory\n");
+        kernel_cgroup(&f, "/run.slice/r");
+        let cg = f.roots.create_replay("/run.slice", "r", 2, 3000).unwrap();
+        let read = |p: &str| util::read_to_string(&f.path(p)).unwrap();
+        // Two shards of 3000 MiB and the coordinator's and launcher's 1024 MiB.
+        assert_eq!(cg.memory_max(), (2 * 3000 + 1024u64) << 20);
+        assert_eq!(read("cgroup/run.slice/r/memory.max"), ((2 * 3000 + 1024u64) << 20).to_string());
+        assert_eq!(read("cgroup/run.slice/r/memory.swap.max"), "0");
+        assert_eq!(cg.cgroup(), "/run.slice/r");
+
+        // The replay leaves its coordinator leaf; the cgroup goes with it once the kernel's files
+        // are gone (on a fixture, removed by hand), and a cgroup that cannot be removed is named.
+        f.write("cgroup/run.slice/r/certify-replay-7-coordinator/cgroup.procs", "");
+        let stuck = cg.clone().remove_tree().unwrap_err().to_string();
+        assert!(
+            stuck.starts_with(
+                "cannot remove the cgroup [ROOT]/cgroup/run.slice/r/certify-replay-7-coordinator"
+                    .replace("[ROOT]", &f.tmp.path().display().to_string())
+                    .as_str()
+            ),
+            "{stuck}"
+        );
+        for file in [
+            "memory.max",
+            "memory.swap.max",
+            "cgroup.procs",
+            "cgroup.subtree_control",
+            "certify-replay-7-coordinator/cgroup.procs",
+        ] {
+            std::fs::remove_file(f.path(&format!("cgroup/run.slice/r/{file}"))).unwrap();
+        }
+        cg.remove_tree().unwrap();
+        assert!(!f.path("cgroup/run.slice/r").exists());
+
+        let mut out = String::new();
+        let case = |out: &mut String, name: &str, setup: &dyn Fn(&Fixture)| {
+            let f = Fixture::new();
+            f.write("cgroup/run.slice/cgroup.subtree_control", "memory\n");
+            kernel_cgroup(&f, "/run.slice/r");
+            setup(&f);
+            let r = f.roots.create_replay("/run.slice", "r", 1, 100).map(|c| c.memory_max());
+            out.push_str(&f.line(name, r));
+        };
+        case(&mut out, "admitted", &|_| {});
+        case(&mut out, "no memory in the parent", &|f| {
+            let control = f.path("cgroup/run.slice/cgroup.subtree_control");
+            std::fs::write(&control, "cpu\n").unwrap();
+            std::fs::set_permissions(&control, std::fs::Permissions::from_mode(0o444)).unwrap();
+        });
+        case(&mut out, "not fresh", &|f| f.write("cgroup/run.slice/r/cgroup.procs", "123\n"));
+        case(&mut out, "a child cgroup", &|f| f.write("cgroup/run.slice/r/old/cgroup.procs", ""));
+        case(&mut out, "memory in its own subtree", &|f| {
+            f.write("cgroup/run.slice/r/cgroup.subtree_control", "memory\n");
+        });
+        case(&mut out, "memory.max does not read back", &|f| {
+            std::os::unix::fs::symlink("/dev/null", f.path("cgroup/run.slice/r/memory.max"))
+                .unwrap();
+        });
+        case(&mut out, "no parent", &|f| {
+            std::fs::remove_dir_all(f.path("cgroup/run.slice")).unwrap();
+        });
+        assert_data_eq!(
+            out,
+            str![[r#"
+admitted: 1178599424
+no memory in the parent: exit 1: replay cgroup: [ROOT]/cgroup/run.slice/cgroup.subtree_control does not enable the memory controller, so the replay's shard cgroups cannot be capped
+not fresh: exit 1: replay cgroup: /run.slice/r is not fresh: it holds a process or a child cgroup
+a child cgroup: exit 1: replay cgroup: /run.slice/r is not fresh: it holds a process or a child cgroup
+memory in its own subtree: exit 1: replay cgroup: [ROOT]/cgroup/run.slice/r/cgroup.subtree_control enables the memory controller, so /run.slice/r could hold no process
+memory.max does not read back: exit 1: replay cgroup: [ROOT]/cgroup/run.slice/r/memory.max reads back '', not 1178599424
+no parent: exit 1: box_admit: ABORT: scope cgroup [ROOT]/cgroup/run.slice does not exist
+
+"#]]
+        );
+    }
+
+    #[test]
+    fn replay_result_admission() {
+        let stdout = "Build completed successfully.\n{\"ok\":true,\"command\":\"replay\",\"admission\":{\"cgroup\":\"/run.slice/r\",\"memory_max\":7423918080,\"memory_per_shard_mb\":3000,\"shards\":[{\"shard\":0,\"cgroup\":\"/run.slice/r/certify-replay-7-shard-0\",\"memory_peak\":104857600,\"oom_kill\":0},{\"shard\":1,\"cgroup\":\"/run.slice/r/certify-replay-7-shard-1\",\"memory_peak\":null,\"oom_kill\":2}],\"unreleased\":[]}}\n";
+        let a = ReplayAdmission::from_output(stdout).unwrap();
+        let lines: Vec<String> = a
+            .shard_admissions(42)
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} {} {} {} {} {:?}",
+                    s.unit, s.cgroup, s.memory_max, s.swap_max, s.pid, s.memory_peak
+                )
+            })
+            .collect();
+        let mut clean = a.clone();
+        clean.shards[1].oom_kill = Some(0);
+        let mut left = clean.clone();
+        left.unreleased.push("/run.slice/r/certify-replay-7-shard-1".into());
+        assert_data_eq!(
+            format!(
+                "{}\n{}\n{:?}\n{}",
+                lines.join("\n"),
+                a.trouble().unwrap(),
+                clean.trouble(),
+                left.trouble().unwrap()
+            ),
+            str![[r#"
+replay-shard-0 /run.slice/r/certify-replay-7-shard-0 3145728000 0 42 Some(104857600)
+replay-shard-1 /run.slice/r/certify-replay-7-shard-1 3145728000 0 42 None
+replay shard 1 of 2 was killed for memory (oom_kill 2, memory.peak unknown, cap 3000 MiB)
+None
+the replay left its shard cgroups /run.slice/r/certify-replay-7-shard-1
+"#]]
+        );
+        // A refusal before admission has no admission object.
+        assert!(
+            ReplayAdmission::from_output("{\"ok\":false,\"error\":\"memory admission: x\"}\n")
+                .is_none()
         );
     }
 }

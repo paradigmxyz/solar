@@ -204,24 +204,43 @@ is still admitted.
   trusted-build caveat.
 - Every module builds through the hidden `solar-certify step` wrapper (after `CERTIFY_WRAP`): a
   mount namespace whose home is read-only but the package's `.lake/build` and the run's directory,
-  where each part writes its `<module>.report.json` (`sandbox.sh`), and,
-  when `CERTIFY_CGROUP_PARENT` names a delegated cgroup, a child cgroup capped at
-  `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB without swap (made as `admit.sh replay` makes its step:
-  an absolute parent below the root that enables memory for its children and holds the driver's
-  cgroup, a step that did not exist, caps read back, the step removed on a refusal), whose
-  admission goes to `admission/<step>.json` and into the manifest. However the step ends, what
-  is left in its cgroup is killed (`cgroup.kill`) and the cgroup is removed with the cgroups made
-  in it, deepest first, and one that cannot be removed fails the step; a TERM, INT or HUP to the
-  wrapper does the same and then ends it with that signal. Before any lake process starts, the run is
-  admitted against its own cgroup as `admit.sh JOBS MB` admits it: not the root cgroup, its
-  `memory.max` a byte count of at least `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MiB and its
-  `memory.swap.max` 0, one job included; the refusals before Lean and `--prepare-only` start no
-  lake, so they need no such cgroup. The package's oleans are snapshotted before the builds and
-  any change outside the module list Lean's report names fails the run (`guard_build.py`).
+  where each part writes its `<module>.report.json` (`sandbox.sh`), and a child cgroup of the
+  delegated cgroup `CERTIFY_CGROUP_PARENT` whose `memory.max` is the byte count
+  `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MiB and `memory.swap.max` 0, both read back, made as
+  `admit.sh replay` makes its step (an absolute parent below the root that enables memory for its
+  children and holds the driver's cgroup, and a step that did not exist; a refusal removes it);
+  the build starts held (`solar-certify hold`) and runs only once the cgroup admits it, and its
+  admission goes to `admission/<step>.json` and into the manifest. However the step ends, what is
+  left in its cgroup is killed (`cgroup.kill`) and the cgroup is removed with the cgroups made in
+  it, deepest first, and one that cannot be removed fails the step; a TERM, INT or HUP to the
+  wrapper does the same and then ends it with that signal. Without `CERTIFY_CGROUP_PARENT` no
+  Lean step runs. Before any lake process starts, the run is also admitted against its own cgroup
+  as `admit.sh JOBS MB` admits it: not the root cgroup, its `memory.max` a byte count of at least
+  `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MiB and its `memory.swap.max` 0, one job included; the
+  refusals before Lean and `--prepare-only` start no lake, so they need no such cgroup. The
+  package's oleans are snapshotted before the builds and any change outside the module list
+  Lean's report names fails the run (`guard_build.py`).
 - The kernel replay's receipt is checked once, by `run::check_replay`, wherever it is read (the
   proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem
   and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
   whole closure; any other receipt fails the run before the final check.
+- The kernel replay, `lake exe certify replay REQUEST --memory CERTIFY_REPLAY_MEMORY --shards
+  CERTIFY_REPLAY_SHARDS --document replay_receipt.json`, runs in a fresh step cgroup C of
+  `CERTIFY_CGROUP_PARENT`, as the Lean side's `Certify/README.md` requires: C's `memory.max` is
+  `N x MB` MiB plus 1024 MiB for the replay's coordinator and launcher (exactly `N x MB` let one
+  step-wide OOM kill the coordinator), its `memory.swap.max` 0, both read back exactly; C, its
+  `cgroup.procs` and its `cgroup.subtree_control` belong to the running user; the parent enables
+  the memory controller in its subtree and C does not (the replay moves C's processes into its
+  coordinator leaf and enables it there). Only lake, held until C admits it, and the replay it
+  starts enter C. After it exits, C's admission and each shard's (from the result's
+  `admission`: cgroup, cap and `memory.peak`) go to `admission/`, the result's `admission`
+  object (with each shard's `oom_kill` and the shard cgroups it left) to
+  `replay_admission.json`, and C is removed with the coordinator leaf; a shard the OOM killer ran
+  in, a shard cgroup left behind or a C that cannot be removed fails the run.
+- The final check, `lake exe certify check-final REQUEST PROOF_MODULE --report check_final.json`,
+  always gets the proof module: the first module `NAME.Final` imports (its file found through the
+  modules plan's `plan` probe) that is `NAME.<...>` but not `NAME.Statement`. Every option of a
+  Lean command is passed exactly once, with its value.
 - The negative controls (`--no-negatives` skips them): the expected classes come from the pinned
   checkout's `Certify/Negative/table.json`. For each mutation, the first stage with a
   site for it is edited, written beside the original with a copy of the stage manifest, and
