@@ -62,15 +62,27 @@ replay() {
     step="$parent/certify-replay-$$"
     sdir="$cgroot$step"
     # From here on every way out removes the step: a refusal or any other exit (EXIT), and TERM, INT
-    # or HUP, which then end this process with that signal (status 128 + its number).
+    # or HUP, which then end this process with that signal (status 128 + its number). The step is
+    # made with those signals deferred, so that when their traps run it is either not made or
+    # recorded in replay_step; a signal between the mkdir and the record would otherwise find no
+    # step to remove and leave it behind, empty. A step that cannot be made is never recorded, so
+    # the cleanup never removes a cgroup this process did not create.
     replay_home=$own
     replay_traps="$(trap -p EXIT TERM INT HUP)"
+    replay_deferred=
+    trap 'replay_deferred=${replay_deferred:-TERM}' TERM
+    trap 'replay_deferred=${replay_deferred:-INT}' INT
+    trap 'replay_deferred=${replay_deferred:-HUP}' HUP
     trap replay_cleanup EXIT
+    if mkdir "$sdir" 2> /dev/null; then
+        replay_made_hook "$sdir"
+        replay_step=$sdir
+    fi
     trap 'replay_signal TERM' TERM
     trap 'replay_signal INT' INT
     trap 'replay_signal HUP' HUP
-    mkdir "$sdir" 2> /dev/null || refuse "cannot create the step cgroup $sdir"
-    replay_step=$sdir
+    [[ -z "$replay_deferred" ]] || replay_signal "$replay_deferred"
+    [[ -n "$replay_step" ]] || refuse "cannot create the step cgroup $sdir"
     want=$(((shards * mb + 1024) * mib))
     { echo "$want" > "$sdir/memory.max"; } 2> /dev/null || refuse "cannot write $sdir/memory.max"
     { echo 0 > "$sdir/memory.swap.max"; } 2> /dev/null || refuse "cannot write $sdir/memory.swap.max"
@@ -99,6 +111,13 @@ replay() {
 replay_step=
 replay_home=
 replay_traps=
+# The first of TERM, INT and HUP that came while replay made its step, which it acts on once the
+# step is recorded.
+replay_deferred=
+
+# Runs between the step's mkdir and its record, with TERM, INT and HUP deferred: a no-op here and in
+# admit.sh. Only admit_test.sh's own entry redefines it, to hold a replay in that window.
+replay_made_hook() { :; }
 
 # Leave the step (back to the driver's cgroup), kill whatever is left running in it (the command,
 # and a coordinator's workers when it died before its own cleanup), and remove it with the cgroups

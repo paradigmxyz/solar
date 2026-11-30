@@ -151,6 +151,51 @@ if [[ -n "${CERTIFY_CGROUP_PARENT:-}" ]]; then
             ok "a replay ended by $sig left no process and no step, status $status"
         fi
     done
+    # A replay cancelled between making its step and recording it: this test's own entry (admit_lib.sh
+    # on the system's cgroups, with a replay_made_hook that holds the replay in that window) gets
+    # TERM, INT or HUP there. It ends with that signal, never runs its command, and leaves no step.
+    cat > "$tmp/window_admit.sh" <<EOF
+set -euo pipefail
+cgroot=/sys/fs/cgroup
+proc=/proc
+source '$here/admit_lib.sh'
+replay_made_hook() { touch '$tmp/made'; sleep 1; }
+admit_main "\$@"
+EOF
+    for sig in TERM INT HUP; do
+        rm -f "$tmp/made" "$tmp/ran-window"
+        env --default-signal=INT bash "$tmp/window_admit.sh" replay 1 64 -- touch "$tmp/ran-window" > "$tmp/out" 2>&1 &
+        wrapper=$!
+        for _ in $(seq 500); do
+            [[ -e "$tmp/made" ]] && break
+            sleep 0.01
+        done
+        step="/sys/fs/cgroup${CERTIFY_CGROUP_PARENT%/}/certify-replay-$wrapper"
+        [[ -e "$tmp/made" && -d "$step" ]] || bad "$sig: the replay did not reach the window after making $step"
+        kill -s "$sig" "$wrapper" 2> /dev/null || true
+        status=0
+        wait "$wrapper" || status=$?
+        if [[ $status -ne $((128 + $(kill -l "$sig"))) ]]; then
+            cat "$tmp/out" >&2
+            bad "$sig in the window: the replay ended with status $status, not $((128 + $(kill -l "$sig")))"
+        elif [[ -e "$tmp/ran-window" ]]; then
+            bad "$sig in the window: the cancelled replay ran its command"
+        elif [[ -d "$step" ]]; then
+            bad "$sig in the window: the step $step is still there"
+            rmdir "$step" 2> /dev/null || true
+        else
+            ok "a replay cancelled by $sig between making its step and recording it left no step, status $status"
+        fi
+    done
+    # admit.sh never runs a replay_made_hook from its environment: admit_lib.sh's own no-op wins.
+    rm -f "$tmp/hooked"
+    if env "BASH_FUNC_replay_made_hook%%=() { touch '$tmp/hooked'; }" bash "$tool" replay 1 64 -- true > "$tmp/out" 2>&1 &&
+        [[ ! -e "$tmp/hooked" ]]; then
+        ok "admit.sh ignores a replay_made_hook from its environment"
+    else
+        cat "$tmp/out" >&2
+        bad "admit.sh ran a replay_made_hook from its environment, or its replay failed"
+    fi
 else
     echo "skip: the replay signal cases need a delegated CERTIFY_CGROUP_PARENT this test runs inside"
 fi
