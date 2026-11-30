@@ -7,11 +7,17 @@
 //! `--emit-spec-json`'s document say the same thing. One thing the module shows is not a field
 //! of the document; [`LeanOnly`] holds it (see `crates/verify/README.md`).
 //!
+//! `def C : Bundle` is rendered from every field of the document's bundle, writing a function's
+//! `ghostSets` and the contract's `ctor` only when they are not at their Lean defaults (`[]`,
+//! `none`), where solar-verify's export leaves them: a bundle that holds either renders as
+//! another bundle than the module states. The constants beside the bundle (`C_ghostSets`,
+//! `C_ctor`, `C_ctorGhostSets`...) are rendered from the document's other fields.
+//!
 //! This file depends on the schema and the standard library only: the tests include it to render
 //! a document they read.
 
 use solar_certify_schema::spec::{
-    BinOp, EnvVar, FnSpec, GhostSet, Place, SpecExport, SpecFn, Term, Ty, UnOp,
+    BinOp, CtorSpec, EnvVar, FnSpec, GhostSet, Place, SpecExport, SpecFn, Term, Ty, UnOp,
 };
 use std::fmt::Write;
 
@@ -203,9 +209,17 @@ fn spec_fns(fns: &[SpecFn]) -> Vec<String> {
         .collect()
 }
 
+/// A Lean `FnSpec` record. `ghostSets` is written only when it is not its default `[]`, which
+/// solar-verify's export leaves it at (the ghost sets are `C_ghostSets`).
 fn fn_spec(s: &FnSpec) -> String {
+    let ghost_sets = if s.ghost_sets.is_empty() {
+        String::new()
+    } else {
+        let sets: Vec<String> = s.ghost_sets.iter().map(ghost_set).collect();
+        format!(",\n      ghostSets := [{}]", sets.join(", "))
+    };
     format!(
-        "{{ name := {},\n      selector := 0x{:08x},\n      params := [{}],\n      rets := [{}],\n      payable := {},\n      requires := {},\n      ensures := {},\n      succeedsIf := {} }}",
+        "{{ name := {},\n      selector := 0x{:08x},\n      params := [{}],\n      rets := [{}],\n      payable := {},\n      requires := {},\n      ensures := {},\n      succeedsIf := {}{ghost_sets} }}",
         q(&s.name),
         s.selector,
         tys(&s.params),
@@ -214,6 +228,18 @@ fn fn_spec(s: &FnSpec) -> String {
         list(&s.requires),
         list(&s.ensures),
         list(&s.succeeds_if)
+    )
+}
+
+/// A bundle's `ctor` field, written only when it is not its default `none`, which solar-verify's
+/// export leaves it at (the constructor's spec is `C_ctor`).
+fn ctor_field(ctor: Option<&CtorSpec>) -> String {
+    let Some(c) = ctor else { return String::new() };
+    format!(
+        ",\n    ctor := some\n    {{ params := [{}],\n      requires := {},\n      ensures := {} }}",
+        tys(&c.params),
+        list(&c.requires),
+        list(&c.ensures)
     )
 }
 
@@ -275,13 +301,14 @@ fn contract(out: &mut String, c: &solar_certify_schema::spec::ContractExport, ex
     let specs: Vec<String> = spec.specs.iter().map(fn_spec).collect();
     let _ = writeln!(
         out,
-        "/-- The specs of `{name}`. -/\ndef {name} : Bundle where\n  fuel := {}\n  spec :=\n  {{ name := {},\n    fns := [\n    {}],\n    invariants := [\n    {}],\n    ghosts := [{}],\n    specs := [\n    {}] }}\n\n/-- Every spec function call resolves and nests within the fuel. -/\ntheorem {name}_wf : {name}.WF = true := by decide +kernel\n",
+        "/-- The specs of `{name}`. -/\ndef {name} : Bundle where\n  fuel := {}\n  spec :=\n  {{ name := {},\n    fns := [\n    {}],\n    invariants := [\n    {}],\n    ghosts := [{}],\n    specs := [\n    {}]{} }}\n\n/-- Every spec function call resolves and nests within the fuel. -/\ntheorem {name}_wf : {name}.WF = true := by decide +kernel\n",
         c.bundle.fuel,
         q(&spec.name),
         spec_fns(&spec.fns).join(",\n    "),
         invs.join(",\n    "),
         ghosts.join(", "),
         specs.join(",\n    "),
+        ctor_field(spec.ctor.as_ref()),
     );
     if let Some(ctor) = &c.ctor_export {
         let _ = writeln!(
@@ -304,23 +331,12 @@ fn contract(out: &mut String, c: &solar_certify_schema::spec::ContractExport, ex
     if spec.ghosts.is_empty() {
         return;
     }
-    // A function whose ghost transition is refused is listed in `ghost_refused` by signature
-    // (`C.f(uint256)`), and not in the ghost sets.
-    let refused: Vec<u32> = c
-        .ghost_refused
+    let sets: Vec<String> = c
+        .ghost_sets
         .iter()
-        .filter_map(|(sig, _)| {
-            let (_, f) = sig.split_once('.')?;
-            f.contains('(').then(|| selector(f))
-        })
-        .collect();
-    let sets: Vec<String> = spec
-        .specs
-        .iter()
-        .filter(|s| !refused.contains(&s.selector))
-        .map(|s| {
-            let sets: Vec<String> = s.ghost_sets.iter().map(ghost_set).collect();
-            format!("({}, 0x{:08x}, [{}])", q(&s.name), s.selector, sets.join(",\n        "))
+        .map(|(name, (selector, sets))| {
+            let sets: Vec<String> = sets.iter().map(ghost_set).collect();
+            format!("({}, 0x{selector:08x}, [{}])", q(name), sets.join(",\n        "))
         })
         .collect();
     let refused: Vec<String> =
