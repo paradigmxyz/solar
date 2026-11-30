@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.11",
+  "version": "1.12",
   "kind": "stage_manifest",
   "body": {
     "arguments": [

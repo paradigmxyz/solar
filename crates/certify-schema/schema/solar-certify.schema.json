@@ -7968,7 +7968,24 @@
       "description": "The while route's header: its variables, parameters, exit condition, steps and initial values.",
       "properties": {
         "exit": {
-          "$ref": "#/$defs/WExpr"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WExpr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Deprecated since 1.12 and written `null`: see `exits`. A 1.10 or 1.11 document's one exit\nword."
+        },
+        "exits": {
+          "default": [],
+          "description": "The exit condition's words (since 1.12).",
+          "items": {
+            "$ref": "#/$defs/WExpr"
+          },
+          "type": "array"
         },
         "inits": {
           "items": {
@@ -7998,7 +8015,6 @@
       "required": [
         "names",
         "params",
-        "exit",
         "steps",
         "inits"
       ],
@@ -8126,7 +8142,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.11. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.12. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,

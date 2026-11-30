@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.11",
+  "version": "1.12",
   "kind": "interface",
   "body": {
     "concrete": true,

@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.11",
+  "version": "1.12",
   "kind": "loop_leaves",
   "body": {
     "cases": [
@@ -32,7 +32,51 @@
       }
     ],
     "function": "Bump.bump",
-    "header": null,
+    "header": {
+      "exit": null,
+      "exits": [
+        {
+          "arg": {
+            "i": 0
+          }
+        },
+        {
+          "lit": {
+            "n": "0"
+          }
+        }
+      ],
+      "inits": [
+        {
+          "lit": {
+            "n": "0"
+          }
+        }
+      ],
+      "names": [
+        "i"
+      ],
+      "params": [
+        "n"
+      ],
+      "steps": [
+        {
+          "bin": {
+            "a": {
+              "arg": {
+                "i": 0
+              }
+            },
+            "b": {
+              "lit": {
+                "n": "1"
+              }
+            },
+            "op": "add"
+          }
+        }
+      ]
+    },
     "iteration": [
       {
         "facts": [
@@ -63,6 +107,6 @@
     "nhw": 1,
     "selector": 1807200729,
     "tree": null,
-    "tree_source": "erasure"
+    "tree_source": "while source"
   }
 }

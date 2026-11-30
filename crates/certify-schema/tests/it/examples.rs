@@ -559,8 +559,19 @@ pub(crate) fn example(kind: Kind) -> Document {
                     out: Out::Exit { tree: Tree::Halt { ok: true, out: vec![], writes: vec![], logs: 0 } },
                 }],
                 tree: None,
-                tree_source: Some("erasure".into()),
-                header: None,
+                tree_source: Some("while source".into()),
+                header: Some(solar_certify_schema::invariant::WhileHeader {
+                    names: vec!["i".into()],
+                    params: vec!["n".into()],
+                    exit: None,
+                    exits: vec![k(), WExpr::Lit { n: Int::from(0) }],
+                    steps: vec![WExpr::Bin {
+                        op: solar_certify_schema::invariant::BinOp::Add,
+                        a: Box::new(k()),
+                        b: Box::new(WExpr::Lit { n: Int::from(1) }),
+                    }],
+                    inits: vec![WExpr::Lit { n: Int::from(0) }],
+                }),
             }
             .into()
         }

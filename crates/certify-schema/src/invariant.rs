@@ -215,7 +215,13 @@ pub struct Leaf {
 pub struct WhileHeader {
     pub names: Vec<String>,
     pub params: Vec<String>,
-    pub exit: WExpr,
+    /// Deprecated since 1.12 and written `null`: see `exits`. A 1.10 or 1.11 document's one exit
+    /// word.
+    #[serde(default)]
+    pub exit: Option<WExpr>,
+    /// The exit condition's words (since 1.12).
+    #[serde(default)]
+    pub exits: Vec<WExpr>,
     pub steps: Vec<WExpr>,
     pub inits: Vec<WExpr>,
 }
