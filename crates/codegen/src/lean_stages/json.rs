@@ -138,8 +138,6 @@ fn stem(kind: StageKind, index: u32) -> String {
 #[derive(Debug, Default)]
 struct Contract {
     stages: Vec<Exported>,
-    /// The invocations of each pass since the module reached the lowered phase.
-    runs: FxHashMap<String, u32>,
     schedule: Option<Schedule>,
 }
 
@@ -159,20 +157,18 @@ pub(super) fn start(dir: &Path) {
     with_contract(dir, |contract| *contract = Contract::default());
 }
 
-/// Records the output of an invocation of `pass` as a stage of kind `kind` when it differs
-/// from the last stage of its family. `lean` is the index the Lean exporter gave it, or `None`
-/// when it added no stage: the two must agree.
+/// Records the output of invocation `pass_run` of `pass` as a stage of kind `kind` when it
+/// differs from the last stage of its family. `lean` is the index the Lean exporter gave it, or
+/// `None` when it added no stage: the two must agree.
 pub(super) fn stage(
     dir: &Path,
     kind: StageKind,
     pass: &str,
+    pass_run: u32,
     lean: Option<usize>,
     pending: Pending,
 ) -> Result<(), String> {
     with_contract(dir, |contract| {
-        let runs = contract.runs.entry(pass.to_string()).or_insert(0);
-        let pass_run = *runs;
-        *runs += 1;
         let last_of = |kinds: &[StageKind]| {
             contract
                 .stages
