@@ -3,8 +3,8 @@
 //! Everything here reads the stage documents `solar -Zemit-lean-stages` writes
 //! ([`solar_certify_schema::stage`] and its `stages.json` manifest) and computes data the kernel
 //! re-checks: the assembly checker's certificate ([`asm`], [`frames`]) and the fixed-fuel
-//! resource numbers of a loop ([`fuel`], [`gas`]). Nothing in a certificate is a reason to pass:
-//! a wrong inference only fails the proof.
+//! resource numbers of a loop ([`fuel`], [`gas`]) and where its bound comes from ([`limit`],
+//! [`sym`]). Nothing in a certificate is a reason to pass: a wrong inference only fails the proof.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
@@ -14,7 +14,9 @@ pub mod frames;
 pub mod fuel;
 pub mod gas;
 pub mod input;
+pub mod limit;
 mod program;
+pub mod sym;
 
 pub use asm::{InferError, Inferred, infer, infer_known, infer_route, outside};
 pub use input::Contract;
