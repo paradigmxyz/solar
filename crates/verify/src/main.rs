@@ -983,7 +983,28 @@ fn spec_check(cli: &Cli) -> ! {
         "spec-check results:: {} held, {} violated, {} not tested",
         t.held, t.violated, t.untested
     );
-    std::process::exit(if t.violated == 0 { 0 } else { 1 });
+    if t.violated > 0 {
+        std::process::exit(1);
+    }
+    // Every target needs a verdict from samples it was exercised on: a check with no target, or
+    // with one untested or one whose requires no sample satisfied, did not test what it names.
+    if t.rows.is_empty() {
+        eprintln!("error: the spec check exercised nothing: no target to test");
+        std::process::exit(4);
+    }
+    let idle: Vec<&str> =
+        t.rows.iter().filter(|r| !r.exercised()).map(|r| r.label.as_str()).collect();
+    if !idle.is_empty() {
+        let all = if idle.len() == t.rows.len() { " (it exercised nothing)" } else { "" };
+        eprintln!(
+            "error: no sample exercised {} of {} targets{all}: {}",
+            idle.len(),
+            t.rows.len(),
+            idle.join(", ")
+        );
+        std::process::exit(4);
+    }
+    std::process::exit(0);
 }
 
 /// The program as verification builds it: names resolved by the compiler, and the contract
