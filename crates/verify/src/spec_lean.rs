@@ -1793,7 +1793,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                 bin(name, cur, rv)
             }
         };
-        Ok((g.into(), keys, t))
+        Ok((g.into(), (keys, t)))
     }
 }
 
