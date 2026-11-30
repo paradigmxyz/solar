@@ -416,9 +416,10 @@ fn per_file_config(config: &mut ui_test::Config, file: &Spanned<Vec<u8>>, cfg: M
 /// compiler runs in: the compiler refuses one that an earlier run of the test left full.
 fn clear_lean_stage_dirs(src: &str) {
     let flags = src.lines().filter(|line| line.trim_start().starts_with("//@"));
-    for dir in flags.flat_map(str::split_whitespace).filter_map(|flag| {
-        flag.strip_prefix("-Zemit-lean-stages=")
-    }) {
+    for dir in flags
+        .flat_map(str::split_whitespace)
+        .filter_map(|flag| flag.strip_prefix("-Zemit-lean-stages="))
+    {
         let _ = fs::remove_dir_all(dir);
     }
 }
