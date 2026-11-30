@@ -167,6 +167,13 @@ pub struct Cli {
 pub enum Cmd {
     /// Prepares a run: checks, checkout, compile, export and the request Lean reads.
     Run(RunArgs),
+    /// Checks `tools/certify/pins.json` against the files it is generated from, or regenerates
+    /// it from a solidity-lean checkout at the pin.
+    Pins {
+        /// Regenerate the file from this solidity-lean checkout instead of checking it.
+        #[arg(long, value_name = "DIR")]
+        write: Option<PathBuf>,
+    },
 }
 
 /// The arguments of `run`.
@@ -211,6 +218,7 @@ pub fn main() -> ExitCode {
     let root = workspace_root();
     let result = match cli.command {
         Cmd::Run(args) => run_prepare(&root, &env, &args, &command, &mut stdout, &mut stderr),
+        Cmd::Pins { write } => pins_command(&root, write.as_deref(), &mut stdout),
     };
     match result {
         Ok(exit) => ExitCode::from(u8::try_from(exit).unwrap_or(1)),
@@ -526,6 +534,26 @@ pub fn run_prepare(
     Ok(verdict.exit)
 }
 
+/// `pins`: checks the committed pins, or writes them from a solidity-lean checkout.
+pub fn pins_command(
+    root: &Path,
+    write: Option<&Path>,
+    out: &mut dyn std::io::Write,
+) -> Result<i32> {
+    let path = root.join(pins::PINS_PATH);
+    if let Some(solidity_lean) = write {
+        let generated = pins::generate_from_checkout(root, solidity_lean)?;
+        util::write(&path, pins::write_pins(&generated))?;
+        let _ = writeln!(out, "wrote {}", pins::PINS_PATH);
+        return Ok(0);
+    }
+    let committed = pins::read_pins(&path)?;
+    pins::validate(&committed)?;
+    pins::check_agrees(&committed, root)?;
+    let _ = writeln!(out, "{} agrees with its sources", pins::PINS_PATH);
+    Ok(0)
+}
+
 /// The tier's name as the verdict line writes it (lowercase).
 pub fn tier_name(tier: Tier) -> String {
     match tier {
@@ -656,7 +684,7 @@ CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixtur
         vars.extend_from_slice(env);
         let cli =
             Cli::parse_from(["solar-certify", "run", file.to_str().unwrap(), "--name", "foo"]);
-        let Cmd::Run(args) = cli.command;
+        let Cmd::Run(args) = cli.command else { unreachable!("a run") };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let e = run_prepare(root, &self::env(&vars), &args, &[], &mut out, &mut err).unwrap_err();
         let printed = format!("{}{}", String::from_utf8_lossy(&err), String::from_utf8_lossy(&out));
