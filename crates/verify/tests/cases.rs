@@ -2628,3 +2628,19 @@ fn read_requires_reserved() {
     assert!(run.stderr.contains("may not name anything starting with `__`"), "{}", run.stderr);
     assert!(!run.stdout.contains("Reserved.read"), "{}", run.stdout);
 }
+
+/// Calling a function pointer that a hooked variable holds, or taking its selector, is a read of
+/// the variable, in both modes.
+#[test]
+fn read_requires_pointer() {
+    let file = "tests/cases/read_requires_pointer.sol";
+    check(file);
+    check_name_mode(file);
+}
+
+/// A base's hook names the base's private variable where a derived contract declares another of
+/// its name. Name mode refuses names two variables share.
+#[test]
+fn read_requires_private() {
+    check("tests/cases/read_requires_private.sol")
+}
