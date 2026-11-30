@@ -2198,6 +2198,7 @@ const LEAN_CASES: &[(&str, &str)] = &[
     ("lean_export_same_name", "SameName"),
     ("lean_straight_line", "lean_straight_line"),
     ("lean_straight_line_scope", "lean_straight_line_scope"),
+    ("lean_export_struct_mapping", "StructMapping"),
 ];
 
 /// `--emit-spec-json` writes each top-level Lean export case's specs as a `spec_export` document
@@ -2238,6 +2239,42 @@ fn emit_spec_json_both_modes() {
             );
             spec_json_agrees(&stem, &module, &json, &lean);
         }
+    }
+}
+
+/// A spec that reads a mapping inside a struct (`snapshots/lean_export_struct_mapping.sol`) names
+/// the read in its facts' `unclassified`, in both modes, and lists the slots of the mappings it
+/// reads at a literal slot as before, so a consumer that needs every slot can refuse it.
+#[test]
+fn spec_json_names_unclassified_mapping_reads() {
+    use solar_certify_schema::{
+        Body, Int,
+        spec::{MappingSlots, SpecExport},
+    };
+    let f = Path::new("tests/snapshots/lean_export_struct_mapping.sol");
+    for hir in [true, false] {
+        let (_, json) = emit_both(f, "SolidCore.Spec.Export.StructMapping", hir);
+        let doc = SpecExport::read(&json).unwrap();
+        let facts = &doc.contracts[0].facts;
+        let owe = facts.iter().find(|f| f.name == "Ledger.owe").unwrap();
+        assert_eq!(
+            owe.unclassified,
+            ["mapping read through `.offset (.slot 2) (.lit 1)`, whose base is neither a literal \
+              slot nor a mapping of one"],
+            "hir={hir}"
+        );
+        assert_eq!(
+            owe.slots,
+            MappingSlots { flat: vec![Int::from(0)], nested: vec![Int::from(1)] },
+            "hir={hir}"
+        );
+        let pay = facts.iter().find(|f| f.name == "Ledger.pay").unwrap();
+        assert!(pay.unclassified.is_empty(), "hir={hir}");
+        assert_eq!(pay.slots, MappingSlots { flat: vec![Int::from(0)], nested: vec![] });
+        // A consumer that needs every mapping slot keeps `pay` and refuses `owe`.
+        let complete: Vec<&str> =
+            facts.iter().filter(|f| f.unclassified.is_empty()).map(|f| f.name.as_str()).collect();
+        assert_eq!(complete, ["Ledger.pay"], "hir={hir}");
     }
 }
 
