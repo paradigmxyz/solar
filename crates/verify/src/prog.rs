@@ -66,6 +66,9 @@ pub(crate) struct Func<'a> {
     pub broadcast_use: Vec<(String, Span)>,
     /// Trusted at a built-in summary (`Math.mulDiv`) rather than at specs of its own.
     pub summary: bool,
+    /// `@custom:decreases e` on a recursive opaque spec function: a measure that stays `>= 0`
+    /// and decreases at each recursive application, so its definition is well founded.
+    pub decreases: Option<Spec<'a>>,
 }
 
 impl Func<'_> {
@@ -871,8 +874,10 @@ impl<'s, 'a> Builder<'s, 'a> {
         let mut triggers = vec![];
         let mut broadcast_use = vec![];
         let mut summary = false;
+        let mut decreases = None;
         for (tag, content, span) in custom_tags(&item.docs) {
             match tag.as_str() {
+                "decreases" => decreases = self.parse_spec(&content, span),
                 "broadcast" => broadcast = true,
                 "trigger" => {
                     let terms: Vec<Spec<'a>> = crate::spec::split_top(&content, ",")
@@ -995,6 +1000,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             triggers,
             broadcast_use,
             summary,
+            decreases,
         }
     }
 
@@ -1885,6 +1891,7 @@ pub(crate) fn build<'s, 'a>(
                     triggers: vec![],
                     broadcast_use: vec![],
                     summary: false,
+                    decreases: None,
                 });
             }
         }
