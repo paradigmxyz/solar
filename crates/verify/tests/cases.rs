@@ -2900,3 +2900,8 @@ fn create_quiet_name_mode() {
 fn shl_spec() {
     check("tests/cases/shl_spec.sol")
 }
+
+#[test]
+fn struct_len() {
+    check("tests/cases/struct_len.sol")
+}
