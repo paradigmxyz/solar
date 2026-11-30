@@ -192,8 +192,10 @@ empty environment in memory-capped workers, refusing `sorryAx`, `Lean.ofReduceBo
 loop route passes the bytes; `scripts/certify` does not yet, so there freshness rests on
 `final.py` writing the literal and the kernel's equality check.
 
-Negative controls run on every run: [negative.sh](../tools/certify/negative.sh) edits the bytes and
-each stage artifact, and each must fail by a mismatch, not a timeout.
+Negative controls run unless a run passes `--no-negatives`, which records the caveat
+`negative tests skipped`; any caveat keeps a run below `CERTIFIED`.
+[negative.sh](../tools/certify/negative.sh) edits the bytes and each stage artifact, and each must
+fail by a mismatch, not a timeout.
 [final_neg.sh](../tools/certify/final_neg.sh) checks that stale or substituted bytes, the strongest
 status without resources or with a wrong gas bound, a wrong postcondition, no allowed status, a
 `sorry` proof and a vacuous specification each fail the published statement.
@@ -276,8 +278,10 @@ These hold for every result above, and each record lists its own:
   transfer, `fallback` and `receive`, immutables, account and environment reads, and recursion
   beyond the one supported pattern. Constructor parameters are inside the subset only when every
   one is a static `uintN` or `address` word and the contract has no specification: the
-  runtime statement is then `Compiled`, against the source deployed with each argument list (see
-  [Constructor parameters](../tools/certify/README.md#constructor-parameters)), and still says
+  runtime statement is then `Compiled`, against the source deployed with each argument list on
+  which the constructor returns: when the constructor can revert, the statement has the premise
+  `Generic.CtorReturns` for those words and exhibits one list that meets it (see
+  [Constructor parameters](../tools/certify/README.md#constructor-parameters)). It still says
   nothing about the creation bytecode. Any other constructor parameter is refused.
   Solidity before 0.8 is out of scope and will stay so: there are no 0.4, 0.6 or 0.7 semantics.
   A source whose pragma excludes 0.8, or that selects `abicoder v1`, is to be refused; the check
