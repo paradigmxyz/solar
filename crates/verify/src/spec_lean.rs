@@ -37,9 +37,11 @@
 use crate::{
     hir::{Meaning, Names, TypeKind as DeclKind},
     prog::{Contract, EnumMember, Func, Program, Spec, StateVar},
+    spec_print::{self, CtorLean, LeanOnly},
     ty::{Ty, parse_ty_text},
     walk,
 };
+use solar_certify_schema::{Int, Sha256, spec as S};
 use solar_parse::{
     ast::{
         self, BinOpKind, ElementaryType, Expr, ExprKind, IndexKind, ItemKind, LitKind, SourceUnit,
@@ -47,7 +49,7 @@ use solar_parse::{
     },
     interface::{Span, SpannedOption, data_structures::map::FxHashMap},
 };
-use std::fmt::Write;
+use std::collections::BTreeSet;
 
 /// What the manifest records besides the source.
 pub(crate) struct Opts {
@@ -129,25 +131,26 @@ fn slots_of(p: &Program<'_>, ty: &Ty, sp: Span) -> R<u64> {
     })
 }
 
-/// A Lean `Ty`.
-fn lean_ty(ty: &Ty, sp: Span) -> R<String> {
+/// A spec `Ty`.
+fn lean_ty(ty: &Ty, sp: Span) -> R<S::Ty> {
+    let no = || (sp, format!("values of type `{}` are not exported", ty.name()));
     Ok(match ty {
-        Ty::Bool => ".bool".into(),
-        Ty::Uint(n) => format!("(.uint {n})"),
-        Ty::Int(n) => format!("(.int {n})"),
-        Ty::Addr | Ty::Contract(_) => ".address".into(),
+        Ty::Bool => S::Ty::Bool,
+        Ty::Uint(n) => S::Ty::Uint { bits: *n },
+        Ty::Int(n) => S::Ty::Int { bits: *n },
+        Ty::Addr | Ty::Contract(_) => S::Ty::Address,
         // A `bytesN` value as storage holds it: its N bytes read as an unsigned number.
-        Ty::Bytes(n) => format!("(.fixedBytes {})", n / 8),
-        Ty::Enum(_, k) => format!("(.enum {k})"),
-        Ty::Lit => ".math".into(),
-        _ => return Err((sp, format!("values of type `{}` are not exported", ty.name()))),
+        Ty::Bytes(n) => S::Ty::FixedBytes { n: u8::try_from(n / 8).map_err(|_| no())? },
+        Ty::Enum(_, k) => S::Ty::Enum { count: u16::try_from(*k).map_err(|_| no())? },
+        Ty::Lit => S::Ty::Math,
+        _ => return Err(no()),
     })
 }
 
 /// The ABI type of a parameter or return value: `bytesN` is left-aligned, unlike `uintN`.
-fn abi_ty<'a>(p: &Program<'a>, v: &'a ast::VariableDefinition<'a>, sp: Span) -> R<String> {
+fn abi_ty<'a>(p: &Program<'a>, v: &'a ast::VariableDefinition<'a>, sp: Span) -> R<S::Ty> {
     if let TypeKind::Elementary(ElementaryType::FixedBytes(n)) = &v.ty.kind {
-        return Ok(format!("(.fixedBytes {})", n.bytes()));
+        return Ok(S::Ty::FixedBytes { n: n.bytes() });
     }
     let ty = crate::vc::ty_of(p, &[], &v.ty);
     if let Ty::Int(n) | Ty::Uint(n) = ty
@@ -173,9 +176,9 @@ fn bytes_key(t: &ast::Type<'_>) -> bool {
 /// A translated spec expression: a value, a storage location not yet read, or a ghost variable
 /// with the keys applied so far.
 enum Val {
-    Term(String),
-    Place { place: String, offset: String, ty: Ty },
-    Ghost { name: String, keys: Vec<String>, ty: Ty },
+    Term(S::Term),
+    Place { place: S::Place, offset: S::Term, ty: Ty },
+    Ghost { name: String, keys: Vec<S::Term>, ty: Ty },
 }
 
 /// An operand of a bit operator, as solar-verify's spec evaluation sees it (see `Cx::signed_bits`).
@@ -206,15 +209,6 @@ fn disagree(n: &str) -> String {
     )
 }
 
-/// One spec function the specs call.
-struct SpecFnOut {
-    name: String,
-    params: Vec<(String, String)>,
-    ret: String,
-    body: String,
-    opaque: bool,
-}
-
 struct Cx<'p, 'a> {
     p: &'p Program<'a>,
     c: &'p Contract<'a>,
@@ -236,10 +230,10 @@ struct Cx<'p, 'a> {
     in_fn: bool,
     /// Inside a straight-line spec function body: each local (or reassigned parameter) declared
     /// with its name at the span, with the term of its value there, innermost last.
-    lets: Vec<(String, Span, String, Ty)>,
+    lets: Vec<(String, Span, S::Term, Ty)>,
     allow_old: bool,
     allow_result: bool,
-    fns: Vec<SpecFnOut>,
+    fns: Vec<S::SpecFn>,
     visiting: Vec<String>,
     /// The contract whose declarations the spec being exported is written in (None: at file
     /// level). Its names resolve there, as Solidity resolves that contract's code: an enum (see
@@ -256,16 +250,25 @@ struct Cx<'p, 'a> {
     at: Span,
 }
 
-fn paren(s: &str) -> String {
-    format!("({s})")
+fn lit(v: impl Into<Int>) -> S::Term {
+    S::Term::Lit { v: v.into() }
 }
 
-fn bin(op: &str, a: &str, b: &str) -> String {
-    format!(".bin .{op} {} {}", paren(a), paren(b))
+fn big(v: &num_bigint::BigInt) -> S::Term {
+    S::Term::Lit { v: v.to_string().parse().expect("a BigInt prints as a decimal integer") }
+}
+
+fn bin(op: S::BinOp, a: S::Term, b: S::Term) -> S::Term {
+    S::Term::Bin { op, a: Box::new(a), b: Box::new(b) }
+}
+
+/// A position as the spec language's `Nat` index.
+fn index_of(i: usize, sp: Span) -> R<u32> {
+    u32::try_from(i).map_err(|_| (sp, format!("position {i} is too large")))
 }
 
 impl<'p, 'a> Cx<'p, 'a> {
-    fn value(&self, v: Val, sp: Span) -> R<String> {
+    fn value(&self, v: Val, sp: Span) -> R<S::Term> {
         match v {
             Val::Term(t) => Ok(t),
             Val::Place { place, offset, ty } => {
@@ -276,19 +279,23 @@ impl<'p, 'a> Cx<'p, 'a> {
                         ty.name()
                     ),
                 ))?;
-                Ok(format!(".load {} {} {n} {}", paren(&place), paren(&offset), lean_ty(&ty, sp)?))
+                Ok(S::Term::Load {
+                    place,
+                    offset: Box::new(offset),
+                    size: n,
+                    ty: lean_ty(&ty, sp)?,
+                })
             }
             Val::Ghost { name, keys, ty } => {
                 if matches!(ty, Ty::Map(..) | Ty::Arr(..) | Ty::Struct(_)) {
                     return Err((sp, format!("ghost `{name}` read as a whole")));
                 }
-                let keys: Vec<String> = keys.iter().map(|k| paren(k)).collect();
-                Ok(format!(".ghost {name:?} [{}]", keys.join(", ")))
+                Ok(S::Term::Ghost { name, keys })
             }
         }
     }
 
-    fn term(&mut self, e: &'a Expr<'a>) -> R<String> {
+    fn term(&mut self, e: &'a Expr<'a>) -> R<S::Term> {
         let v = self.expr(e)?;
         self.value(v, e.span)
     }
@@ -373,18 +380,18 @@ impl<'p, 'a> Cx<'p, 'a> {
             if self.in_fn && matches!(self.means(n, sp), Some(Meaning::Var(_))) {
                 return Err((sp, disagree(n)));
             }
-            return Ok(Val::Term(format!(".var {n:?}")));
+            return Ok(Val::Term(S::Term::Var { name: n.into() }));
         }
         if !self.in_fn
             && let Some(f) = self.f
         {
             match self.local_of(f, n, sp)? {
-                Some(Local::Arg(i)) => return Ok(Val::Term(format!(".arg {i}"))),
+                Some(Local::Arg(i)) => return Ok(Val::Term(S::Term::Arg { i: index_of(i, sp)? })),
                 Some(Local::Ret(i)) => {
                     if !self.allow_result {
                         return Err((sp, format!("return value `{n}` outside a postcondition")));
                     }
-                    return Ok(Val::Term(format!(".ret {i}")));
+                    return Ok(Val::Term(S::Term::Ret { i: index_of(i, sp)? }));
                 }
                 None => {}
             }
@@ -395,19 +402,19 @@ impl<'p, 'a> Cx<'p, 'a> {
                         "`result` needs a postcondition of a function with one return value".into(),
                     ));
                 }
-                return Ok(Val::Term(".ret 0".into()));
+                return Ok(Val::Term(S::Term::Ret { i: 0 }));
             }
         }
         if self.ghost_rhs && n == "__time" {
             return Err((sp, "a ghost update reads `__time`, which is state".into()));
         }
         match n {
-            "__time" => return Ok(Val::Term(".env .time".into())),
+            "__time" => return Ok(Val::Term(S::Term::Env { v: S::EnvVar::Time })),
             // the Lean semantics has no return data of the latest call
             _ if crate::vc::RD_BUILTINS.contains(&n) => {
                 return Err((sp, format!("`{n}` (the latest call's return data) is not exported")));
             }
-            "this" => return Ok(Val::Term(".env .self".into())),
+            "this" => return Ok(Val::Term(S::Term::Env { v: S::EnvVar::SelfAddress })),
             _ => {}
         }
         if let Some(sv) = self.state_var(n, sp)? {
@@ -422,7 +429,7 @@ impl<'p, 'a> Cx<'p, 'a> {
             }
             if sv.constant {
                 if let Some(v) = sv.init.and_then(Self::lit_u64) {
-                    return Ok(Val::Term(format!(".lit {v}")));
+                    return Ok(Val::Term(lit(v)));
                 }
                 return Err((sp, format!("constant `{n}` without a literal value")));
             }
@@ -434,8 +441,8 @@ impl<'p, 'a> Cx<'p, 'a> {
             }
             let s = self.slot(sv).ok_or((sp, format!("no storage slot for `{n}`")))?;
             return Ok(Val::Place {
-                place: format!(".slot {}", s.slot),
-                offset: format!(".lit {}", s.offset),
+                place: S::Place::Slot { n: s.slot.into() },
+                offset: lit(s.offset),
                 ty: s.ty.clone(),
             });
         }
@@ -577,11 +584,11 @@ impl<'p, 'a> Cx<'p, 'a> {
     /// What `b.m` is in the declarations of `scope` when `b` is no variable there: an enum
     /// member's index, a supported global, or why it is refused (None: neither an enum nor a global
     /// there).
-    fn member_in(&self, scope: Option<&str>, b: &str, m: &str) -> Option<Result<String, String>> {
+    fn member_in(&self, scope: Option<&str>, b: &str, m: &str) -> Option<Result<S::Term, String>> {
         match self.p.enum_member(scope, b, m) {
             // An enum member, such as `Color.Blue`, is its index: the value `(.enum k)` reads
             // from storage.
-            EnumMember::Index(i) => return Some(Ok(format!(".lit {i}"))),
+            EnumMember::Index(i) => return Some(Ok(lit(i))),
             EnumMember::Refused(why) => return Some(Err(why)),
             EnumMember::NotVisible => {}
         }
@@ -589,17 +596,18 @@ impl<'p, 'a> Cx<'p, 'a> {
     }
 
     /// The supported global `b.m`, or why it is refused (None: `b` is no such global).
-    fn global(b: &str, m: &str) -> Option<Result<String, String>> {
+    fn global(b: &str, m: &str) -> Option<Result<S::Term, String>> {
+        let env = |v| Some(Ok(S::Term::Env { v }));
         match (b, m) {
-            ("msg", "sender") => Some(Ok(".env .sender".into())),
-            ("msg", "value") => Some(Ok(".env .value".into())),
-            ("block", "timestamp") => Some(Ok(".env .timestamp".into())),
+            ("msg", "sender") => env(S::EnvVar::Sender),
+            ("msg", "value") => env(S::EnvVar::Value),
+            ("block", "timestamp") => env(S::EnvVar::Timestamp),
             ("msg" | "block" | "tx", _) => Some(Err(format!("`{b}.{m}` not exported"))),
             _ => None,
         }
     }
 
-    fn index(&mut self, b: Val, key: String, sp: Span) -> R<Val> {
+    fn index(&mut self, b: Val, key: S::Term, sp: Span) -> R<Val> {
         Ok(match b {
             Val::Ghost { name, mut keys, ty: Ty::Map(_, v) } => {
                 keys.push(key);
@@ -610,8 +618,8 @@ impl<'p, 'a> Cx<'p, 'a> {
                     return Err((sp, format!("mapping key of type `{}` not exported", kt.name())));
                 }
                 Val::Place {
-                    place: format!(".entry {} {}", paren(&place), paren(&key)),
-                    offset: ".lit 0".into(),
+                    place: S::Place::Entry { base: Box::new(place), key: Box::new(key) },
+                    offset: lit(0u32),
                     ty: *v,
                 }
             }
@@ -622,29 +630,36 @@ impl<'p, 'a> Cx<'p, 'a> {
                 match value_bytes(&e) {
                     Some(n) if n <= 16 => {
                         let per = 32 / n;
-                        let lit = |v: u32| format!(".lit {v}");
-                        let offset = bin("mul", &bin("mod", &key, &lit(per)), &lit(n));
+                        let offset =
+                            bin(S::BinOp::Mul, bin(S::BinOp::Mod, key.clone(), lit(per)), lit(n));
+                        let base = Box::new(place);
                         let place = match len {
-                            None => format!(".packedElem {} {} {per}", paren(&place), paren(&key)),
-                            Some(_) => format!(
-                                ".offset {} {}",
-                                paren(&place),
-                                paren(&bin("div", &key, &lit(per)))
-                            ),
+                            None => {
+                                S::Place::PackedElem { base, index: Box::new(key), per_slot: per }
+                            }
+                            Some(_) => S::Place::Offset {
+                                base,
+                                k: Box::new(bin(S::BinOp::Div, key, lit(per))),
+                            },
                         };
                         Val::Place { place, offset, ty: *e }
                     }
                     _ => {
                         let s = slots_of(self.p, &e, sp)?;
+                        let base = Box::new(place);
                         let place = match len {
-                            None => format!(".elem {} {} {s}", paren(&place), paren(&key)),
-                            Some(_) => format!(
-                                ".offset {} {}",
-                                paren(&place),
-                                paren(&bin("mul", &key, &format!(".lit {s}")))
-                            ),
+                            None => S::Place::Elem {
+                                base,
+                                index: Box::new(key),
+                                slots: u32::try_from(s)
+                                    .map_err(|_| (sp, format!("an element of {s} slots")))?,
+                            },
+                            Some(_) => S::Place::Offset {
+                                base,
+                                k: Box::new(bin(S::BinOp::Mul, key, lit(s))),
+                            },
                         };
-                        Val::Place { place, offset: ".lit 0".into(), ty: *e }
+                        Val::Place { place, offset: lit(0u32), ty: *e }
                     }
                 }
             }
@@ -656,21 +671,21 @@ impl<'p, 'a> Cx<'p, 'a> {
         let sp = e.span;
         Ok(match &e.kind {
             ExprKind::Lit(l, _) => match &l.kind {
-                LitKind::Number(n) => Val::Term(format!(".lit {n}")),
-                LitKind::Bool(b) => Val::Term(format!(".lit {}", u8::from(*b))),
+                LitKind::Number(n) => Val::Term(lit(*n)),
+                LitKind::Bool(b) => Val::Term(lit(u8::from(*b))),
                 _ => return Err((sp, "literal not exported".into())),
             },
             ExprKind::Ident(i) => self.ident(i.as_str(), sp)?,
             ExprKind::Tuple(xs) if let [SpannedOption::Some(x)] = &xs[..] => self.expr(x)?,
             ExprKind::Ternary(c, a, b) => {
                 let (c, a, b) = (self.term(c)?, self.term(a)?, self.term(b)?);
-                Val::Term(format!(".ite {} {} {}", paren(&c), paren(&a), paren(&b)))
+                Val::Term(S::Term::Ite { c: Box::new(c), a: Box::new(a), b: Box::new(b) })
             }
             ExprKind::Unary(op, x) => {
                 let t = self.term(x)?;
                 match op.kind {
-                    UnOpKind::Not => Val::Term(format!(".un .not {}", paren(&t))),
-                    UnOpKind::Neg => Val::Term(format!(".un .neg {}", paren(&t))),
+                    UnOpKind::Not => Val::Term(S::Term::Un { op: S::UnOp::Not, e: Box::new(t) }),
+                    UnOpKind::Neg => Val::Term(S::Term::Un { op: S::UnOp::Neg, e: Box::new(t) }),
                     k => return Err((sp, format!("operator `{}` not exported", k.to_str()))),
                 }
             }
@@ -681,12 +696,12 @@ impl<'p, 'a> Cx<'p, 'a> {
                         .ok_or((sp, "shift by a computed amount is not exported".to_string()))?;
                     // solar-verify takes a literal amount only up to u32::MAX: past it, `<<` is
                     // an uninterpreted function and `>>` reads 2^k as 2^256 (`Vc::arith`).
-                    if u32::try_from(k).is_err() {
+                    let Ok(k32) = u32::try_from(k) else {
                         return Err((
                             sp,
                             format!("shift by {k}, past 2^32: solar-verify does not compute it"),
                         ));
-                    }
+                    };
                     // solar-verify writes `x << k` of a signed `x` (an `intN` value, or an
                     // untyped one written negated) as the unbounded `x * 2^k`, and of any other
                     // as that product modulo 2^256, which is the spec language's `.shl`
@@ -709,37 +724,41 @@ impl<'p, 'a> Cx<'p, 'a> {
                     if signed {
                         // 2^k as a literal for a word's shifts, else as a power (never built).
                         let p = if k < 256 {
-                            format!(".lit {}", crate::ty::pow2(k as u32))
+                            big(&crate::ty::pow2(k32))
                         } else {
-                            bin("pow", ".lit 2", &format!(".lit {k}"))
+                            bin(S::BinOp::Pow, lit(2u32), lit(k))
                         };
-                        return Ok(Val::Term(bin("mul", &t, &p)));
+                        return Ok(Val::Term(bin(S::BinOp::Mul, t, p)));
                     }
-                    let f = if op.kind == Shl { "shl" } else { "shr" };
-                    return Ok(Val::Term(format!(".{f} {} {k}", paren(&t))));
+                    let e = Box::new(t);
+                    return Ok(Val::Term(if op.kind == Shl {
+                        S::Term::Shl { e, k: k32 }
+                    } else {
+                        S::Term::Shr { e, k: k32 }
+                    }));
                 }
                 let name = match op.kind {
-                    Add => "add",
-                    Sub => "sub",
-                    Mul => "mul",
-                    Div => "div",
-                    Rem => "mod",
-                    Pow => "pow",
-                    BitAnd => "band",
-                    BitOr => "bor",
-                    BitXor => "bxor",
-                    Eq => "eq",
-                    Ne => "ne",
-                    Lt => "lt",
-                    Le => "le",
-                    Gt => "gt",
-                    Ge => "ge",
-                    And => "and",
-                    Or => "or",
+                    Add => S::BinOp::Add,
+                    Sub => S::BinOp::Sub,
+                    Mul => S::BinOp::Mul,
+                    Div => S::BinOp::Div,
+                    Rem => S::BinOp::Mod,
+                    Pow => S::BinOp::Pow,
+                    BitAnd => S::BinOp::Band,
+                    BitOr => S::BinOp::Bor,
+                    BitXor => S::BinOp::Bxor,
+                    Eq => S::BinOp::Eq,
+                    Ne => S::BinOp::Ne,
+                    Lt => S::BinOp::Lt,
+                    Le => S::BinOp::Le,
+                    Gt => S::BinOp::Gt,
+                    Ge => S::BinOp::Ge,
+                    And => S::BinOp::And,
+                    Or => S::BinOp::Or,
                     k => return Err((sp, format!("operator `{}` not exported", k.to_str()))),
                 };
                 let (a, b) = (self.term(l)?, self.term(r)?);
-                let t = bin(name, &a, &b);
+                let t = bin(name, a, b);
                 if matches!(op.kind, BitAnd | BitOr | BitXor) {
                     return Ok(Val::Term(self.signed_bits(l, r, t, sp)?));
                 }
@@ -752,11 +771,8 @@ impl<'p, 'a> Cx<'p, 'a> {
                 {
                     // `type(uintN).max` and `.min`: the type's bounds.
                     return match m {
-                        "max" => Ok(Val::Term(format!(
-                            ".lit {}",
-                            crate::ty::pow2(u32::from(n.bits())) - 1
-                        ))),
-                        "min" => Ok(Val::Term(".lit 0".into())),
+                        "max" => Ok(Val::Term(big(&(crate::ty::pow2(u32::from(n.bits())) - 1)))),
+                        "min" => Ok(Val::Term(lit(0u32))),
                         _ => Err((sp, format!("member `.{m}` of a type not exported"))),
                     };
                 }
@@ -778,7 +794,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                                 .and_then(|ns| ns.type_decl(d))
                                 .is_some_and(|t| t.kind == DeclKind::Enum) =>
                         {
-                            let t = format!(".lit {}", self.enum_index(d, b, m, sp)?);
+                            let t = lit(self.enum_index(d, b, m, sp)?);
                             return match self.member_in(scope, b, m) {
                                 Some(Ok(u)) if u != t => Err((sp, disagree(b))),
                                 None => Err((sp, disagree(b))),
@@ -813,7 +829,8 @@ impl<'p, 'a> Cx<'p, 'a> {
                                     return Err((
                                         sp,
                                         format!(
-                                            "`{b}.{m}` means `{t}` where the spec is written but not in `{c}`"
+                                            "`{b}.{m}` means `{}` where the spec is written but not in `{c}`",
+                                            spec_print::term(&t)
                                         ),
                                     ));
                                 }
@@ -841,7 +858,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                 }
                 match self.expr(base)? {
                     Val::Place { place, ty: Ty::Arr(_, None), .. } if m == "length" => {
-                        Val::Term(format!(".len {}", paren(&place)))
+                        Val::Term(S::Term::Len { place })
                     }
                     Val::Place { place, ty: Ty::Struct(sn), .. } => {
                         let fields = self
@@ -857,8 +874,11 @@ impl<'p, 'a> Cx<'p, 'a> {
                             .ok_or((sp, format!("no field `{m}` in `{sn}`")))?;
                         let (slot, off) = pos[i];
                         Val::Place {
-                            place: format!(".offset {} (.lit {slot})", paren(&place)),
-                            offset: format!(".lit {off}"),
+                            place: S::Place::Offset {
+                                base: Box::new(place),
+                                k: Box::new(lit(slot)),
+                            },
+                            offset: lit(off),
                             ty: tys[i].clone(),
                         }
                     }
@@ -886,7 +906,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                         && let Some(v) = Self::lit_u64(a)
                         && (bits >= 64 || v < (1u64 << bits))
                     {
-                        return Ok(Val::Term(format!(".lit {v}")));
+                        return Ok(Val::Term(lit(v)));
                     }
                     return Ok(Val::Term(self.conversion(t, a, sp)?));
                 }
@@ -900,11 +920,11 @@ impl<'p, 'a> Cx<'p, 'a> {
                         return Err((sp, "`old` outside a postcondition".into()));
                     }
                     let t = self.term(argv[0])?;
-                    return Ok(Val::Term(format!(".old {}", paren(&t))));
+                    return Ok(Val::Term(S::Term::Old { e: Box::new(t) }));
                 }
                 if n == "__implies" && argv.len() == 2 {
                     let (a, b) = (self.term(argv[0])?, self.term(argv[1])?);
-                    return Ok(Val::Term(bin("implies", &a, &b)));
+                    return Ok(Val::Term(bin(S::BinOp::Implies, a, b)));
                 }
                 if let Some(idx) = n.strip_prefix("__q").and_then(|i| i.parse::<usize>().ok()) {
                     let q = self.p.quants[idx].clone();
@@ -922,9 +942,13 @@ impl<'p, 'a> Cx<'p, 'a> {
                     self.bound_tys.truncate(self.bound_tys.len() - tys.len());
                     self.quants.truncate(self.quants.len() - tys.len());
                     let mut t = body?;
-                    let k = if q.forall { "all" } else { "ex" };
-                    for (name, ty) in tys.iter().rev() {
-                        t = format!(".{k} {name:?} {ty} {}", paren(&t));
+                    for (x, ty) in tys.into_iter().rev() {
+                        let body = Box::new(t);
+                        t = if q.forall {
+                            S::Term::All { x, ty, body }
+                        } else {
+                            S::Term::Ex { x, ty, body }
+                        };
                     }
                     return Ok(Val::Term(t));
                 }
@@ -1037,10 +1061,10 @@ impl<'p, 'a> Cx<'p, 'a> {
                 }
                 let mut ts = vec![];
                 for a in &argv {
-                    ts.push(paren(&self.term(a)?));
+                    ts.push(self.term(a)?);
                 }
                 self.spec_fn(f, sp)?;
-                Val::Term(format!(".call {n:?} [{}]", ts.join(", ")))
+                Val::Term(S::Term::Call { r#fn: n.into(), args: ts })
             }
             _ => return Err((sp, "expression not exported".into())),
         })
@@ -1053,7 +1077,13 @@ impl<'p, 'a> Cx<'p, 'a> {
     /// the result's low `n` bits as a signed `n`-bit value, `n` the width that holds both typed
     /// operands (`intN`: `N`; `uintN`: `N + 1`), else 256; otherwise the word itself. An operand
     /// whose sign solar-verify decides by a term the export does not know is refused.
-    fn signed_bits(&mut self, l: &'a Expr<'a>, r: &'a Expr<'a>, t: String, sp: Span) -> R<String> {
+    fn signed_bits(
+        &mut self,
+        l: &'a Expr<'a>,
+        r: &'a Expr<'a>,
+        t: S::Term,
+        sp: Span,
+    ) -> R<S::Term> {
         let (Some(a), Some(b)) = (self.bit_operand(l)?, self.bit_operand(r)?) else {
             return Err((
                 sp,
@@ -1076,16 +1106,14 @@ impl<'p, 'a> Cx<'p, 'a> {
             (Some(x), Some(y)) => x.max(y).min(256),
             _ => 256,
         };
-        let lit = |v: num_bigint::BigInt| format!(".lit {v}");
-        let low = if n == 256 { t } else { bin("mod", &t, &lit(crate::ty::pow2(n))) };
-        let half = lit(crate::ty::pow2(n - 1));
-        let full = lit(crate::ty::pow2(n));
-        Ok(format!(
-            ".ite {} {} {}",
-            paren(&bin("ge", &low, &half)),
-            paren(&bin("sub", &low, &full)),
-            paren(&low)
-        ))
+        let low = if n == 256 { t } else { bin(S::BinOp::Mod, t, big(&crate::ty::pow2(n))) };
+        let half = big(&crate::ty::pow2(n - 1));
+        let full = big(&crate::ty::pow2(n));
+        Ok(S::Term::Ite {
+            c: Box::new(bin(S::BinOp::Ge, low.clone(), half)),
+            a: Box::new(bin(S::BinOp::Sub, low.clone(), full)),
+            b: Box::new(low),
+        })
     }
 
     /// The term of the conversion `T(a)` to an integer or address type `T`, as solar-verify
@@ -1097,7 +1125,7 @@ impl<'p, 'a> Cx<'p, 'a> {
     /// `Int.tmod`, so `x mod m` is written `(x tmod m + m) tmod m`, which equals it for `m > 0`.
     /// A conversion from or to `bytesN` or `bool`, or of an operand whose type the export cannot
     /// tell, is refused.
-    fn conversion(&mut self, t: &ast::Type<'_>, a: &'a Expr<'a>, sp: Span) -> R<String> {
+    fn conversion(&mut self, t: &ast::Type<'_>, a: &'a Expr<'a>, sp: Span) -> R<S::Term> {
         let target = match &t.kind {
             TypeKind::Elementary(ElementaryType::UInt(n)) => Ty::Uint(n.bits()),
             TypeKind::Elementary(ElementaryType::Int(n)) => Ty::Int(n.bits()),
@@ -1125,14 +1153,16 @@ impl<'p, 'a> Cx<'p, 'a> {
         if keep {
             return Ok(x);
         }
-        let lit = |v: num_bigint::BigInt| format!(".lit {v}");
-        let emod = |t: &str, m: &str| bin("mod", &bin("add", &bin("mod", t, m), m), m);
+        use S::BinOp::{Add, Mod, Sub};
+        let emod = |t: S::Term, m: &S::Term| {
+            bin(Mod, bin(Add, bin(Mod, t, m.clone()), m.clone()), m.clone())
+        };
         Ok(match target {
-            Ty::Uint(n) => emod(&x, &lit(crate::ty::pow2(u32::from(n)))),
+            Ty::Uint(n) => emod(x, &big(&crate::ty::pow2(u32::from(n)))),
             Ty::Int(n) => {
-                let half = lit(crate::ty::pow2(u32::from(n) - 1));
-                let m = lit(crate::ty::pow2(u32::from(n)));
-                bin("sub", &emod(&bin("add", &x, &half), &m), &half)
+                let half = big(&crate::ty::pow2(u32::from(n) - 1));
+                let m = big(&crate::ty::pow2(u32::from(n)));
+                bin(Sub, emod(bin(Add, x, half.clone()), &m), half)
             }
             _ => x,
         })
@@ -1384,7 +1414,7 @@ impl<'p, 'a> Cx<'p, 'a> {
         self.at = at;
         self.visiting.pop();
         let body = b?;
-        self.fns.push(SpecFnOut { name: f.name.clone(), params, ret, body, opaque: f.opaque });
+        self.fns.push(S::SpecFn { name: f.name.clone(), params, ret, body, is_opaque: f.opaque });
         Ok(())
     }
 }
@@ -1396,7 +1426,7 @@ impl<'p, 'a> Cx<'p, 'a> {
     /// variable stands for the term of its latest assignment, and the function's value is `e`
     /// with them substituted, exactly as the body computes it in the spec language's integers.
     /// Anything else (branches, loops, blocks, `unchecked`, other statements) is refused.
-    fn straight_line(&mut self, f: &'p Func<'a>, sp: Span) -> R<String> {
+    fn straight_line(&mut self, f: &'p Func<'a>, sp: Span) -> R<S::Term> {
         let no = || (sp, format!("`{}` has no single-return body", f.name));
         use ast::StateMutability::*;
         if !matches!(f.item.header.state_mutability(), Pure | View) {
@@ -1416,7 +1446,7 @@ impl<'p, 'a> Cx<'p, 'a> {
         f: &'p Func<'a>,
         stmts: &'a [ast::Stmt<'a>],
         ret: &'a Expr<'a>,
-    ) -> R<String> {
+    ) -> R<S::Term> {
         let refuse = |at: Span, why: &str| {
             (at, format!("body of spec function `{}` not exported: {why}", f.name))
         };
@@ -1479,11 +1509,11 @@ impl<'p, 'a> Cx<'p, 'a> {
                         Some(op) => {
                             use BinOpKind::*;
                             let name = match op.kind {
-                                Add => "add",
-                                Sub => "sub",
-                                Mul => "mul",
-                                Div => "div",
-                                Rem => "mod",
+                                Add => S::BinOp::Add,
+                                Sub => S::BinOp::Sub,
+                                Mul => S::BinOp::Mul,
+                                Div => S::BinOp::Div,
+                                Rem => S::BinOp::Mod,
                                 _ => {
                                     return Err(refuse(
                                         st.span,
@@ -1493,7 +1523,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                             };
                             let cur = self.ident(n, x.span)?;
                             let cur = self.value(cur, x.span)?;
-                            bin(name, &cur, &rv)
+                            bin(name, cur, rv)
                         }
                     };
                     self.lets.push((n.to_string(), decl, t, ty));
@@ -1511,8 +1541,8 @@ impl<'p, 'a> Cx<'p, 'a> {
 }
 
 impl<'p, 'a> Cx<'p, 'a> {
-    /// The ghost updates of `f` (an entry point or a constructor), each `(g, keys, e)` as Lean
-    /// text, in program order; or why `f`'s ghost transition is not exported. Exported only when
+    /// The ghost updates of `f` (an entry point or a constructor), each `(g, keys, e)`, in
+    /// program order; or why `f`'s ghost transition is not exported. Exported only when
     /// it is complete: every ghost update a successful call of `f` runs is a ghost tag on a
     /// statement at the top of `f`'s body, before any `return`; `f`'s modifiers each run the body
     /// exactly once; and nothing `f` runs (its body, its modifiers and their arguments, the
@@ -1522,7 +1552,7 @@ impl<'p, 'a> Cx<'p, 'a> {
     /// `GhostReach`). Each right side reads only the arguments (of parameters neither the body nor
     /// a modifier argument assigns: solar-verify reads their current values), the environment,
     /// literals and ghosts, as solar-verify evaluates it: unbounded, in spec mode.
-    fn ghost_sets(&mut self, f: &'p Func<'a>, reach: &GhostReach) -> R<Vec<String>> {
+    fn ghost_sets(&mut self, f: &'p Func<'a>, reach: &GhostReach) -> R<Vec<S::GhostSet>> {
         let sp = f.item.header.span;
         let Some(body) = &f.item.body else { return Ok(vec![]) };
         let ghost_of = |e: &'a Expr<'a>| -> bool {
@@ -1693,7 +1723,7 @@ impl<'p, 'a> Cx<'p, 'a> {
     }
 
     /// One ghost update `g[k..] = e` (or `op=`) of `f`, as `(g, [k..], e)`.
-    fn ghost_set(&mut self, f: &'p Func<'a>, u: &'p Spec<'a>) -> R<String> {
+    fn ghost_set(&mut self, f: &'p Func<'a>, u: &'p Spec<'a>) -> R<S::GhostSet> {
         let ExprKind::Assign(l, op, r) = &u.expr.kind else {
             return Err((u.span, "ghost update is not an assignment".into()));
         };
@@ -1747,31 +1777,30 @@ impl<'p, 'a> Cx<'p, 'a> {
         };
         let g = g.as_str();
         let rv = self.term(r)?;
-        let ks: Vec<String> = keys.iter().map(|k| paren(k)).collect();
-        let cur = format!(".ghost {g:?} [{}]", ks.join(", "));
         let t = match op {
             None => rv,
             Some(op) => {
                 use BinOpKind::*;
                 let name = match op.kind {
-                    Add => "add",
-                    Sub => "sub",
-                    Mul => "mul",
-                    Div => "div",
-                    Rem => "mod",
+                    Add => S::BinOp::Add,
+                    Sub => S::BinOp::Sub,
+                    Mul => S::BinOp::Mul,
+                    Div => S::BinOp::Div,
+                    Rem => S::BinOp::Mod,
                     _ => return Err((u.span, "ghost update with that compound operator".into())),
                 };
-                bin(name, &cur, &rv)
+                let cur = S::Term::Ghost { name: g.into(), keys: keys.clone() };
+                bin(name, cur, rv)
             }
         };
-        Ok(format!("({g:?}, [{}], {})", ks.join(", "), paren(&t)))
+        Ok((g.into(), keys, t))
     }
 }
 
-/// The constructor `f`'s spec as Lean text `([params], [requires], [ensures], [succeedsIf])`: as a
-/// function's, over its arguments, the deployment's environment and the storage it leaves. `old`
-/// would read the state before the constructor runs, which no observable shows: refused.
-fn ctor_spec<'p, 'a>(cx: &mut Cx<'p, 'a>, program: &'p Program<'a>, f: &'p Func<'a>) -> R<String> {
+/// The constructor `f`'s spec `(params, requires, ensures, succeedsIf)`: as a function's, over its
+/// arguments, the deployment's environment and the storage it leaves. `old` would read the state
+/// before the constructor runs, which no observable shows: refused.
+fn ctor_spec<'p, 'a>(cx: &mut Cx<'p, 'a>, program: &'p Program<'a>, f: &'p Func<'a>) -> R<CtorOut> {
     let sp = f.item.header.span;
     for s in f.requires.iter().chain(&f.ensures).chain(&f.succeeds) {
         let mut old = false;
@@ -1799,7 +1828,7 @@ fn ctor_spec<'p, 'a>(cx: &mut Cx<'p, 'a>, program: &'p Program<'a>, f: &'p Func<
                     format!("a spec reads dynamic parameter `{pn}`: not exported"),
                 ));
             }
-            params.push("(.uint 256)".to_string());
+            params.push(S::Ty::Uint { bits: 256 });
             continue;
         }
         let reference = v.data_location == Some(ast::DataLocation::Memory)
@@ -1825,14 +1854,11 @@ fn ctor_spec<'p, 'a>(cx: &mut Cx<'p, 'a>, program: &'p Program<'a>, f: &'p Func<
     })();
     cx.f = None;
     let (requires, ensures, succeeds) = r?;
-    Ok(format!(
-        "([{}], {}, {}, {})",
-        params.join(", "),
-        list(&requires),
-        list(&ensures),
-        list(&succeeds)
-    ))
+    Ok((params, requires, ensures, succeeds))
 }
+
+/// A constructor's spec: its parameters' types, requires, ensures and succeeds-if.
+type CtorOut = (Vec<S::Ty>, Vec<S::Term>, Vec<S::Term>, Vec<S::Term>);
 
 /// What a piece of code does that bears on a ghost transition (see `GhostReach::scan`).
 #[derive(Default)]
@@ -2149,12 +2175,13 @@ fn keccak_quantified(tys: Option<&[&Ty]>) -> String {
 
 /// The depth of nested spec function calls, with the functions in the order `spec_fn` exports
 /// them (callees first): each one more than its deepest callee.
-fn fuel(fns: &[SpecFnOut]) -> usize {
+fn fuel(fns: &[S::SpecFn]) -> usize {
     let mut depth: FxHashMap<&str, usize> = FxHashMap::default();
     for f in fns {
+        let called = calls(&f.body);
         let d = fns
             .iter()
-            .filter(|g| f.body.contains(&format!(".call {:?}", g.name)))
+            .filter(|g| called.contains(g.name.as_str()))
             .map(|g| depth.get(g.name.as_str()).copied().unwrap_or(0))
             .max()
             .unwrap_or(0);
@@ -2260,43 +2287,214 @@ fn assigns(f: &Func<'_>, name: &str, names: Option<&Names>) -> bool {
     hit
 }
 
-/// Each spec function as a Lean `SpecFn` record.
-fn spec_fns_text(fns: &[SpecFnOut]) -> Vec<String> {
-    fns.iter()
-        .map(|f| {
-            let ps: Vec<String> = f.params.iter().map(|(n, t)| format!("({}, {t})", q(n))).collect();
-            format!(
-                "{{ name := {},\n      params := [{}],\n      ret := {},\n      body := {},\n      isOpaque := {} }}",
-                q(&f.name),
-                ps.join(", "),
-                f.ret,
-                f.body,
-                f.opaque
-            )
-        })
-        .collect()
+/// A node of a term: a term or a place.
+enum Node<'t> {
+    Term(&'t S::Term),
+    Place(&'t S::Place),
 }
 
-/// Lean list items, one per line (`[]` for none).
-fn block(items: &[String]) -> String {
-    if items.is_empty() { "[]".into() } else { format!("[\n    {}]", items.join(",\n    ")) }
-}
-
-fn q(s: &str) -> String {
-    format!("{s:?}")
-}
-
-fn list(ts: &[String]) -> String {
-    if ts.is_empty() {
-        "[]".to_string()
-    } else {
-        let ts: Vec<String> = ts.iter().map(|t| paren(t)).collect();
-        format!("[\n        {}]", ts.join(",\n        "))
+/// Visits every term and place of `t`, `t` first.
+fn visit<'t>(t: &'t S::Term, f: &mut impl FnMut(Node<'t>)) {
+    f(Node::Term(t));
+    match t {
+        S::Term::Lit { .. }
+        | S::Term::Arg { .. }
+        | S::Term::Ret { .. }
+        | S::Term::Var { .. }
+        | S::Term::Env { .. } => {}
+        S::Term::Load { place, offset, .. } => {
+            visit_place(place, f);
+            visit(offset, f);
+        }
+        S::Term::Len { place } => visit_place(place, f),
+        S::Term::Ghost { keys: ts, .. } | S::Term::Call { args: ts, .. } => {
+            ts.iter().for_each(|t| visit(t, f))
+        }
+        S::Term::Old { e }
+        | S::Term::Un { e, .. }
+        | S::Term::Shl { e, .. }
+        | S::Term::Shr { e, .. } => visit(e, f),
+        S::Term::All { body, .. } | S::Term::Ex { body, .. } => visit(body, f),
+        S::Term::Bin { a, b, .. } => {
+            visit(a, f);
+            visit(b, f);
+        }
+        S::Term::Ite { c, a, b } => {
+            visit(c, f);
+            visit(a, f);
+            visit(b, f);
+        }
     }
 }
 
+fn visit_place<'t>(p: &'t S::Place, f: &mut impl FnMut(Node<'t>)) {
+    f(Node::Place(p));
+    match p {
+        S::Place::Slot { .. } => {}
+        S::Place::Offset { base, k: t }
+        | S::Place::Entry { base, key: t }
+        | S::Place::Elem { base, index: t, .. }
+        | S::Place::PackedElem { base, index: t, .. } => {
+            visit_place(base, f);
+            visit(t, f);
+        }
+    }
+}
+
+/// The spec functions `t` calls.
+fn calls(t: &S::Term) -> BTreeSet<&str> {
+    let mut out = BTreeSet::new();
+    visit(t, &mut |n| {
+        if let Node::Term(S::Term::Call { r#fn, .. }) = n {
+            out.insert(r#fn.as_str());
+        }
+    });
+    out
+}
+
+/// `t` with every `.var x` of a name `subst` maps replaced by its term.
+fn substitute(t: &S::Term, subst: &[(String, S::Term)]) -> S::Term {
+    let sub = |t: &S::Term| Box::new(substitute(t, subst));
+    let subs = |ts: &[S::Term]| ts.iter().map(|t| substitute(t, subst)).collect();
+    match t {
+        S::Term::Var { name } => match subst.iter().find(|(n, _)| n == name) {
+            Some((_, v)) => v.clone(),
+            None => t.clone(),
+        },
+        S::Term::Lit { .. } | S::Term::Arg { .. } | S::Term::Ret { .. } | S::Term::Env { .. } => {
+            t.clone()
+        }
+        S::Term::Load { place, offset, size, ty } => S::Term::Load {
+            place: substitute_place(place, subst),
+            offset: sub(offset),
+            size: *size,
+            ty: ty.clone(),
+        },
+        S::Term::Len { place } => S::Term::Len { place: substitute_place(place, subst) },
+        S::Term::Ghost { name, keys } => S::Term::Ghost { name: name.clone(), keys: subs(keys) },
+        S::Term::Call { r#fn, args } => S::Term::Call { r#fn: r#fn.clone(), args: subs(args) },
+        S::Term::Old { e } => S::Term::Old { e: sub(e) },
+        S::Term::Un { op, e } => S::Term::Un { op: *op, e: sub(e) },
+        S::Term::Bin { op, a, b } => S::Term::Bin { op: *op, a: sub(a), b: sub(b) },
+        S::Term::Shl { e, k } => S::Term::Shl { e: sub(e), k: *k },
+        S::Term::Shr { e, k } => S::Term::Shr { e: sub(e), k: *k },
+        S::Term::Ite { c, a, b } => S::Term::Ite { c: sub(c), a: sub(a), b: sub(b) },
+        S::Term::All { x, ty, body } => {
+            S::Term::All { x: x.clone(), ty: ty.clone(), body: sub(body) }
+        }
+        S::Term::Ex { x, ty, body } => {
+            S::Term::Ex { x: x.clone(), ty: ty.clone(), body: sub(body) }
+        }
+    }
+}
+
+fn substitute_place(p: &S::Place, subst: &[(String, S::Term)]) -> S::Place {
+    let base = |b: &S::Place| Box::new(substitute_place(b, subst));
+    let sub = |t: &S::Term| Box::new(substitute(t, subst));
+    match p {
+        S::Place::Slot { .. } => p.clone(),
+        S::Place::Offset { base: b, k } => S::Place::Offset { base: base(b), k: sub(k) },
+        S::Place::Entry { base: b, key } => S::Place::Entry { base: base(b), key: sub(key) },
+        S::Place::Elem { base: b, index, slots } => {
+            S::Place::Elem { base: base(b), index: sub(index), slots: *slots }
+        }
+        S::Place::PackedElem { base: b, index, per_slot } => {
+            S::Place::PackedElem { base: base(b), index: sub(index), per_slot: *per_slot }
+        }
+    }
+}
+
+/// The order `FnFacts.env` lists environment reads in: `EnvVar`'s.
+fn env_rank(v: S::EnvVar) -> u8 {
+    match v {
+        S::EnvVar::Sender => 0,
+        S::EnvVar::Value => 1,
+        S::EnvVar::Timestamp => 2,
+        S::EnvVar::SelfAddress => 3,
+        S::EnvVar::Time => 4,
+    }
+}
+
+/// The conjuncts of `t` (its `.and` operands, recursively).
+fn conjuncts<'t>(t: &'t S::Term, out: &mut Vec<&'t S::Term>) {
+    match t {
+        S::Term::Bin { op: S::BinOp::And, a, b } => {
+            conjuncts(a, out);
+            conjuncts(b, out);
+        }
+        _ => out.push(t),
+    }
+}
+
+/// Whether `t` is `msg.value == 0` (either way round).
+fn value_is_zero(t: &S::Term) -> bool {
+    let value = |t: &S::Term| matches!(t, S::Term::Env { v: S::EnvVar::Value });
+    let zero = |t: &S::Term| matches!(t, S::Term::Lit { v } if v.as_str() == "0");
+    matches!(t, S::Term::Bin { op: S::BinOp::Eq, a, b }
+        if (value(a) && zero(b)) || (zero(a) && value(b)))
+}
+
+/// What the driver needs of `spec`'s terms: the mapping slots its requires, ensures and
+/// succeeds-if read (directly or through the spec functions of `fns` they call), with a slot
+/// read as a mapping of mappings listed as nested only; whether it is non-payable with a
+/// succeeds-if conjunct `msg.value == 0`; and the environment it reads.
+fn facts(spec: &S::FnSpec, fns: &[S::SpecFn]) -> S::FnFacts {
+    let slot = |p: &S::Place| match p {
+        S::Place::Slot { n } => n.as_str().parse::<num_bigint::BigInt>().ok(),
+        _ => None,
+    };
+    let (mut flat, mut nested) = (BTreeSet::new(), BTreeSet::new());
+    let mut env = vec![];
+    let mut todo: Vec<&S::Term> =
+        spec.requires.iter().chain(&spec.ensures).chain(&spec.succeeds_if).collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    while let Some(t) = todo.pop() {
+        visit(t, &mut |n| match n {
+            Node::Place(S::Place::Entry { base, .. }) => {
+                if let Some(n) = slot(base) {
+                    flat.insert(n);
+                } else if let S::Place::Entry { base, .. } = &**base
+                    && let Some(n) = slot(base)
+                {
+                    nested.insert(n);
+                }
+            }
+            Node::Term(S::Term::Env { v }) if !env.contains(v) => env.push(*v),
+            Node::Term(S::Term::Call { r#fn, .. }) if seen.insert(r#fn.as_str()) => {
+                todo.extend(fns.iter().filter(|f| f.name == *r#fn).map(|f| &f.body));
+            }
+            _ => {}
+        });
+    }
+    env.sort_by_key(|v| env_rank(*v));
+    let int = |n: &num_bigint::BigInt| -> Int { n.to_string().parse().expect("a decimal integer") };
+    let nonpayable = !spec.payable
+        && spec.succeeds_if.iter().any(|t| {
+            let mut cs = vec![];
+            conjuncts(t, &mut cs);
+            cs.into_iter().any(value_is_zero)
+        });
+    S::FnFacts {
+        name: spec.name.clone(),
+        selector: spec.selector,
+        slots: S::MappingSlots {
+            flat: flat.difference(&nested).map(int).collect(),
+            nested: nested.iter().map(int).collect(),
+        },
+        succeeds_if_nonpayable: nonpayable,
+        env,
+    }
+}
+
+/// The export of a source's specs: the `spec_export` document, and what the Lean module shows
+/// of each contract beyond it.
+pub(crate) struct Export {
+    pub doc: S::SpecExport,
+    pub lean_only: Vec<LeanOnly>,
+}
+
 /// Exports `program`'s specs, or the first construct that cannot be exported.
-pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) -> R<String> {
+pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) -> R<Export> {
     let mut bytes_keys = vec![];
     let file_consts: Vec<Span> = unit
         .items
@@ -2318,24 +2516,18 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             }
         }
     }
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "import Verify.Spec.Contract\n\n/-!\nSpecs of `{}`, exported by solar-verify {} with `--emit-lean-spec`.\nGenerated: do not edit.\n-/\n\nnamespace {}\n\nopen SolidCore.Spec\n",
-        opts.source,
-        env!("CARGO_PKG_VERSION"),
-        opts.module
-    );
-    let opts_txt: Vec<String> = opts.options.iter().map(|o| q(o)).collect();
-    let _ = writeln!(
-        out,
-        "/-- What the specs were exported from and are about. -/\ndef manifest : Manifest :=\n  {{ source := {},\n    sourceSha256 := {},\n    compiler := {},\n    options := [{}],\n    bytecodeSha256 := {} }}\n",
-        q(&opts.source),
-        q(&opts.source_sha256),
-        q(&opts.compiler),
-        opts_txt.join(", "),
-        q(&opts.bytecode_sha256)
-    );
+    let manifest = S::SpecManifest {
+        source: opts.source.clone(),
+        source_sha256: opts
+            .source_sha256
+            .parse::<Sha256>()
+            .map_err(|e| (Span::DUMMY, format!("the source's digest: {e}")))?,
+        compiler: opts.compiler.clone(),
+        options: opts.options.clone(),
+        bytecode_sha256: opts.bytecode_sha256.clone(),
+    };
+    let mut contracts = vec![];
+    let mut lean_only = vec![];
     let mut trusted: Vec<String> = vec![];
     for c in program.contracts.iter().filter(|c| !c.kind.is_interface() && !c.kind.is_library()) {
         let csp = c.funcs.first().map(|f| f.item.header.span).unwrap_or(Span::DUMMY);
@@ -2363,6 +2555,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         };
         // Contract invariants, then struct invariants over every stored value of the struct.
         let mut invs = vec![];
+        let mut fields = vec![];
         for s in &c.invariants {
             // Each is written on the contract of the hierarchy that declares it: the first, bases
             // first, whose own invariants include it (None, file level, if none does).
@@ -2405,12 +2598,14 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                 // Written on the struct, where it is declared.
                 cx.scope = program.scope_at(s.span);
                 cx.at = s.span;
-                invs.push(struct_inv(&mut cx, sv, &sn, key.as_ref(), s)?);
+                let (t, read) = struct_inv(&mut cx, sv, &sn, key.as_ref(), s)?;
+                fields.push((invs.len(), read));
+                invs.push(t);
             }
         }
         // Function specs, for every external entry point.
         let mut specs = vec![];
-        let mut spec_fns: Vec<(&Func<'_>, u32, String)> = vec![];
+        let mut spec_fns: Vec<(&Func<'_>, String)> = vec![];
         for f in c
             .funcs
             .iter()
@@ -2454,7 +2649,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                             format!("a spec reads dynamic parameter `{pn}`: not exported"),
                         ));
                     }
-                    params.push("(.uint 256)".to_string());
+                    params.push(S::Ty::Uint { bits: 256 });
                     continue;
                 }
                 params.push(abi_ty(program, v, v.span)?);
@@ -2499,35 +2694,32 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                 .map(|v| abi_name(program, v))
                 .collect::<Option<Vec<_>>>()
                 .ok_or((sp, "parameter type without an ABI name".to_string()))?;
-            let sel = selector(&format!("{}({})", f.name, sig.join(",")));
-            spec_fns.push((f, sel, format!("{}.{}({})", c.name, f.name, sig.join(","))));
+            let sel = spec_print::selector(&format!("{}({})", f.name, sig.join(",")));
+            spec_fns.push((f, format!("{}.{}({})", c.name, f.name, sig.join(","))));
             let payable = f.item.header.state_mutability() == ast::StateMutability::Payable;
-            specs.push(format!(
-                "{{ name := {},\n      selector := 0x{sel:08x},\n      params := [{}],\n      rets := [{}],\n      payable := {payable},\n      requires := {},\n      ensures := {},\n      succeedsIf := {} }}",
-                q(&format!("{}.{}", c.name, f.name)),
-                params.join(", "),
-                rets.join(", "),
-                list(&requires),
-                list(&ensures),
-                list(&succeeds)
-            ));
+            specs.push(S::FnSpec {
+                name: format!("{}.{}", c.name, f.name),
+                selector: sel,
+                params,
+                rets,
+                payable,
+                requires,
+                ensures,
+                succeeds_if: succeeds,
+                ghost_sets: vec![],
+            });
         }
         let ghosts: Vec<String> =
-            c.state.iter().filter(|s| s.ghost_decl.is_some()).map(|s| q(&s.name)).collect();
+            c.state.iter().filter(|s| s.ghost_decl.is_some()).map(|s| s.name.clone()).collect();
         // Each exported function's ghost updates (and the constructor's), or why not.
-        let mut ghost_out = vec![];
         let mut ghost_refused = vec![];
         let mut ctor_ghost = None;
         if !ghosts.is_empty() {
             let reach = GhostReach::new(program, c);
-            for (f, sel, sig) in &spec_fns {
+            for (spec, (f, sig)) in specs.iter_mut().zip(&spec_fns) {
                 match cx.ghost_sets(f, &reach) {
-                    Ok(sets) => ghost_out.push(format!(
-                        "({}, 0x{sel:08x}, [{}])",
-                        q(&format!("{}.{}", c.name, f.name)),
-                        sets.join(",\n        ")
-                    )),
-                    Err((_, why)) => ghost_refused.push(format!("({}, {})", q(sig), q(&why))),
+                    Ok(sets) => spec.ghost_sets = sets,
+                    Err((_, why)) => ghost_refused.push((sig.clone(), why)),
                 }
             }
             if let Some(f) =
@@ -2535,11 +2727,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             {
                 match cx.ghost_sets(f, &reach) {
                     Ok(sets) => ctor_ghost = Some(sets),
-                    Err((_, why)) => ghost_refused.push(format!(
-                        "({}, {})",
-                        q(&format!("{}.constructor", c.name)),
-                        q(&why)
-                    )),
+                    Err((_, why)) => ghost_refused.push((format!("{}.constructor", c.name), why)),
                 }
             }
         }
@@ -2559,56 +2747,39 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                 r.map(|t| (t, own, own_fuel))
             });
         let fuel = fuel(&cx.fns);
-        let fns_txt = spec_fns_text(&cx.fns);
-        let invs: Vec<String> = invs.iter().map(|t| paren(t)).collect();
-        let _ = writeln!(
-            out,
-            "/-- The specs of `{name}`. -/\ndef {name} : Bundle where\n  fuel := {fuel}\n  spec :=\n  {{ name := {},\n    fns := [\n    {}],\n    invariants := [\n    {}],\n    ghosts := [{}],\n    specs := [\n    {}] }}\n\n/-- Every spec function call resolves and nests within the fuel. -/\ntheorem {name}_wf : {name}.WF = true := by decide +kernel\n",
-            q(&c.name),
-            fns_txt.join(",\n    "),
-            invs.join(",\n    "),
-            ghosts.join(", "),
-            specs.join(",\n    "),
-            name = c.name,
-        );
-        match ctor_spec {
-            Some(Ok((t, own, own_fuel))) => {
-                let _ = writeln!(
-                    out,
-                    "/-- `{name}`'s constructor spec: the spec functions it calls and their fuel, its parameters'\nABI types, then its requires, ensures and succeeds-if, over the constructor's arguments (`.arg`),\nthe deployment's environment (`.env`) and the storage the constructor leaves; nothing reads a\npre-state (`old` is refused). -/\ndef {name}_ctor : List SpecFn × Nat × List Ty × List Term × List Term × List Term :=\n  ([{}], {}, {})\n",
-                    spec_fns_text(&own).join(",\n    "),
-                    own_fuel,
-                    &t[1..t.len() - 1],
-                    name = c.name,
-                );
+        let mut extra =
+            LeanOnly { ctor_ghost: ctor_ghost.is_some(), fields, ..LeanOnly::default() };
+        let (ctor, ctor_refused) = match ctor_spec {
+            Some(Ok(((params, requires, ensures, succeeds_if), fns, fuel))) => {
+                extra.ctor = CtorLean { fns, fuel: count(fuel)?, succeeds_if };
+                (Some(S::CtorSpec { params, requires, ensures }), None)
             }
-            Some(Err((_, why))) => {
-                let _ = writeln!(
-                    out,
-                    "/-- Why `{name}`'s constructor spec is not exported. -/\ndef {name}_ctorRefused : String := {}\n",
-                    q(&why),
-                    name = c.name,
-                );
-            }
-            None => {}
-        }
-        if !ghosts.is_empty() {
-            let _ = writeln!(
-                out,
-                "/-- The complete ghost transition of each of `{name}`'s exported functions, by name and\nselector: its ghost updates in program order, `(g, keys, e)` setting ghost `g` at `keys` to `e`,\nwhich reads the call's arguments (`.arg`), its environment (`.env`), literals and the ghost\nstate the previous sets left (`.ghost`; the pre-state's before the first), and no storage. A\nfunction listed with none leaves the ghost state as it was. -/\ndef {name}_ghostSets : List (String × Nat × List (String × List Term × Term)) := {}\n\n/-- The functions (by signature) whose ghost transition is not stated, with why. -/\ndef {name}_ghostRefused : List (String × String) := {}\n",
-                block(&ghost_out),
-                block(&ghost_refused),
-                name = c.name,
-            );
-            if let Some(sets) = &ctor_ghost {
-                let _ = writeln!(
-                    out,
-                    "/-- The constructor's ghost transition, from `Ghost.zero`, as `{name}_ghostSets`'s. -/\ndef {name}_ctorGhostSets : List (String × List Term × Term) := {}\n",
-                    block(sets),
-                    name = c.name,
-                );
-            }
-        }
+            Some(Err((_, why))) => (None, Some(why)),
+            None => (None, None),
+        };
+        let fns = std::mem::take(&mut cx.fns);
+        let facts = specs.iter().map(|s| facts(s, &fns)).collect();
+        contracts.push(S::ContractExport {
+            name: c.name.clone(),
+            bundle: S::Bundle {
+                spec: S::ContractSpec {
+                    name: c.name.clone(),
+                    fns,
+                    invariants: invs,
+                    ghosts,
+                    specs,
+                    ctor,
+                },
+                fuel: count(fuel)?,
+            },
+            facts,
+            ctor_refused,
+            ghost_refused,
+            ctor_ghost_sets: ctor_ghost.unwrap_or_default(),
+            ctor_ghost_sets_declared: false,
+            ctor_export: None,
+        });
+        lean_only.push(extra);
     }
     let mut assumes: Vec<String> = program
         .stmt_specs
@@ -2619,17 +2790,15 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         .collect();
     assumes.sort();
     trusted.extend(assumes);
-    let trusted: Vec<String> = trusted.iter().map(|t| q(t)).collect();
-    let _ = writeln!(
-        out,
-        "/-- Trusted-base items these specs' proofs rely on beyond the verdict\n(`SolidCore.Spec.Assumptions`). -/\ndef trusted : List String := [{}]\n\nend {}",
-        trusted.join(", "),
-        opts.module
-    );
-    Ok(out)
+    Ok(Export { doc: S::SpecExport { manifest, contracts, trusted }, lean_only })
 }
 
-fn specs_of<'p, 'a>(cx: &mut Cx<'p, 'a>, list: &[Spec<'a>], post: bool) -> R<Vec<String>> {
+/// A count as the spec language's `Nat`.
+fn count(n: usize) -> R<u32> {
+    u32::try_from(n).map_err(|_| (Span::DUMMY, format!("a count of {n}")))
+}
+
+fn specs_of<'p, 'a>(cx: &mut Cx<'p, 'a>, list: &[Spec<'a>], post: bool) -> R<Vec<S::Term>> {
     cx.allow_old = post;
     cx.allow_result = post;
     // Each is written where its tag is, such as on a function of a base or an interface.
@@ -2655,19 +2824,24 @@ fn struct_inside(ty: &Ty) -> Option<String> {
 }
 
 /// A struct invariant over the struct stored in `var`, or in every entry of the mapping `var`
-/// (keyed by `key`): its field names read the stored fields.
+/// (keyed by `key`): its field names read the stored fields. Returns the invariant and the
+/// field reads its field names stand for.
 fn struct_inv<'p, 'a>(
     cx: &mut Cx<'p, 'a>,
     var: &StateVar<'a>,
     sn: &str,
     key: Option<&Ty>,
     s: &Spec<'a>,
-) -> R<String> {
+) -> R<(S::Term, Vec<S::Term>)> {
     let sp = s.span;
     let base = cx.slot(var).ok_or((sp, format!("no slot for `{}`", var.name)))?;
+    let slot = S::Place::Slot { n: base.slot.into() };
     let place = match key {
-        None => format!(".slot {}", base.slot),
-        Some(_) => format!(".entry (.slot {}) (.var \"__key\")", base.slot),
+        None => slot,
+        Some(_) => S::Place::Entry {
+            base: Box::new(slot),
+            key: Box::new(S::Term::Var { name: "__key".into() }),
+        },
     };
     let fields = cx.p.struct_fields(sn).ok_or((sp, format!("unknown struct `{sn}`")))?.clone();
     let tys: Vec<Ty> = fields.iter().map(|f| f.1.clone()).collect();
@@ -2676,8 +2850,8 @@ fn struct_inv<'p, 'a>(
     for (i, (n, ty)) in fields.iter().enumerate() {
         let (slot, off) = pos[i];
         let v = Val::Place {
-            place: format!(".offset ({place}) (.lit {slot})"),
-            offset: format!(".lit {off}"),
+            place: S::Place::Offset { base: Box::new(place.clone()), k: Box::new(lit(slot)) },
+            offset: lit(off),
             ty: ty.clone(),
         };
         fld.push((n.clone(), cx.value(v, sp)?));
@@ -2686,14 +2860,17 @@ fn struct_inv<'p, 'a>(
     cx.bound.extend(fld.iter().map(|f| f.0.clone()));
     let r = cx.term(s.expr);
     cx.bound.truncate(cx.bound.len() - fld.len());
-    let mut t = r?;
-    for (n, v) in &fld {
-        t = t.replace(&format!(".var {n:?}"), &paren(v));
-    }
-    Ok(match key {
-        None => t,
-        Some(k) => format!(".all \"__key\" {} {}", lean_ty(k, sp)?, paren(&t)),
-    })
+    // NOTE: every `.var` of a field's name is its field, as the export has always read a struct
+    // invariant (a binder of that name inside it included).
+    let t = substitute(&r?, &fld);
+    let read = fld.into_iter().map(|f| f.1).collect();
+    Ok((
+        match key {
+            None => t,
+            Some(k) => S::Term::All { x: "__key".into(), ty: lean_ty(k, sp)?, body: Box::new(t) },
+        },
+        read,
+    ))
 }
 
 /// Whether a spec mentions an identifier.
@@ -2724,18 +2901,12 @@ fn abi_name<'a>(p: &Program<'a>, v: &'a ast::VariableDefinition<'a>) -> Option<S
     })
 }
 
-/// The 4-byte selector of a signature.
-fn selector(sig: &str) -> u32 {
-    let h = alloy_primitives::keccak256(sig.as_bytes());
-    u32::from_be_bytes([h[0], h[1], h[2], h[3]])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn selectors() {
-        assert_eq!(selector("transfer(address,uint256)"), 0xa9059cbb);
+        assert_eq!(spec_print::selector("transfer(address,uint256)"), 0xa9059cbb);
     }
 }
