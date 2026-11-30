@@ -382,6 +382,12 @@ pub fn compile_and_export(
         Error::refused(format!("{source} has no contract {contract} with runtime bytecode (above)"))
     })?;
     check_hex(&format!("the runtime bytecode solar emits for {contract}"), &bytecode)?;
+    // NOTE: the pin is compared before the export, so that a stale pin fails without exporting;
+    // it is written only once the export left the bytecode as it is.
+    let pinned = dir.join("bytecode.hex").exists();
+    if pinned {
+        check_pin(&dir, run, &bytecode)?;
+    }
 
     for d in [&layout.stages_dir, &layout.facts_dir] {
         let p = dir.join(d);
@@ -422,7 +428,9 @@ pub fn compile_and_export(
     if with_flags != bytecode {
         return Err(Error::refused("-Zemit-lean-stages changed the bytecode"));
     }
-    check_pin(&dir, run, &bytecode)?;
+    if !pinned {
+        check_pin(&dir, run, &bytecode)?;
+    }
 
     let source_bytes = util::read(&root.join(source))?;
     let manifest_rel = layout.stage_manifest(&contract);

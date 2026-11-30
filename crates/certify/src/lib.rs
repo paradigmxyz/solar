@@ -12,6 +12,7 @@
 #[cfg(test)]
 use {snapbox as _, tempfile as _};
 
+pub mod cli;
 pub mod error;
 pub mod lake;
 pub mod negatives;
