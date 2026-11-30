@@ -922,6 +922,7 @@ pub fn run_prepare(
     // The loop checker's certificate, with the gas bound the statement states: a final EVM IR
     // outside its fragment or without a stack bound is BLOCKED too (generic.loop_checker_gas).
     let mut asm_doc = None;
+    let mut ctx_doc = None;
     if blocked.is_none() {
         let stages_dir = dir.join(layout.stage_manifest(&export.contract));
         let stages_dir = stages_dir.parent().expect("a file has a parent");
@@ -932,6 +933,17 @@ pub fn run_prepare(
                     let _ = writeln!(out, "asm_cert: no gas bound: {why}");
                 }
                 asm_doc = Some(doc);
+                // The checker with contexts and gas, for the statement about every caller: Lean
+                // decides the caller route, and without this document refuses that statement.
+                match inputs::asm_cert_contexts(&dir, stages_dir)? {
+                    inputs::Contexts::Cert(doc) => ctx_doc = Some(doc),
+                    inputs::Contexts::Refused(why) => {
+                        let _ = writeln!(out, "asm_cert_contexts: none: {why}");
+                        caveats.push(format!(
+                            "caller route: no asm_cert of the checker with contexts ({why}), so Lean refuses the statement about every caller"
+                        ));
+                    }
+                }
             }
         }
     }
@@ -968,6 +980,7 @@ pub fn run_prepare(
     request.routes = generic::routes(&facts, &iface, &envelope);
     request.constructor_widths = generic::constructor_widths(&envelope);
     request.documents.extend(asm_doc);
+    request.documents.extend(ctx_doc);
     // A tier with a specification states solar-verify's export of the source's NatSpec, from the
     // pinned solar-verify, with the succeeds witness generic.py chooses before its probe.
     let mut spec_exporter = None;
