@@ -59,6 +59,8 @@ struct Row {
     func: String,
     #[serde(rename = "declared")]
     _declared: String,
+    #[serde(rename = "decl")]
+    _decl: String,
     #[serde(rename = "label")]
     _label: String,
     #[serde(rename = "kind")]
@@ -167,7 +169,9 @@ fn broken_assumption_is_caught() {
     assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
     assert!(r.stdout.starts_with("false-proof  original"), "{}", r.stdout);
     assert!(
-        r.stdout.contains("FALSE PROOF in Assumed.pick: ensures does not hold"),
+        r.stdout.contains(
+            "FALSE PROOF in Assumed.pick (tests/soundness/assumed.sol:9:5): ensures does not hold"
+        ),
         "{}",
         r.stdout
     );
@@ -284,7 +288,9 @@ fn overload_witness_is_not_a_false_proof() {
     }
     let r = original("tests/soundness/overloads.sol", &[]);
     assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
-    assert!(r.stdout.starts_with("conditional  original"), "{}", r.stdout);
+    // the witness is f(int256)'s, which verification refused: a refusal, credited to no proof
+    assert!(r.stdout.starts_with("refused      original"), "{}", r.stdout);
+    assert!(!r.stdout.contains("FALSE PROOF"), "{}", r.stdout);
 }
 
 /// A proof that reaches a refused callee through a function pointer, or through a modifier
@@ -576,4 +582,98 @@ fn ci_script_refuses_empty_requests() {
         assert_eq!(r.code, Some(1), "{files} {per_file}\n{}\n{}", r.stdout, r.stderr);
         assert!(r.stdout.contains(&format!("{what} must be a positive number")), "{}", r.stdout);
     }
+}
+
+/// A proved overload whose sibling is not proved still needs evidence of its own.
+#[test]
+fn proved_overload_beside_refused_one_needs_evidence() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/overload_partial.sol", &[]);
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("OverloadPartial.f ("), "{}", r.stderr);
+}
+
+/// A claimed proof of one overload is checked against that declaration's samples: the
+/// verifier that claims the first f is caught, though the second f is refused.
+#[cfg(unix)]
+#[test]
+fn lie_about_one_overload_is_caught() {
+    if z3_missing() {
+        return;
+    }
+    // claims the first function the verifier failed
+    let liar = shim(
+        "liar-first",
+        "\"$SOLAR_VERIFY_REAL\" \"$@\" | sed -e '0,/\"status\":\"failed\"/s//\"status\":\"verified\"/'",
+    );
+    let r = original(
+        "tests/soundness/overload_lie.sol",
+        &[
+            ("SOLAR_VERIFY_MUTATE_VERIFIER", liar.to_str().unwrap()),
+            ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify")),
+        ],
+    );
+    assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.starts_with("false-proof  original"), "{}", r.stdout);
+    assert!(r.stdout.contains("FALSE PROOF in OverloadLie.f ("), "{}", r.stdout);
+}
+
+/// Mutants that prove nothing got no verdict from the oracle, and don't count toward the minimum.
+#[cfg(unix)]
+#[test]
+fn mutants_that_prove_nothing_are_no_verdict() {
+    if z3_missing() {
+        return;
+    }
+    // the original as it is; every mutant refused
+    let refuse = shim(
+        "refuse-mutants",
+        "case \"$*\" in *orig-*) exec \"$SOLAR_VERIFY_REAL\" \"$@\";; esac; \"$SOLAR_VERIFY_REAL\" \"$@\" | sed -e 's/\"status\":\"verified\"/\"status\":\"failed\"/g'",
+    );
+    let env = [
+        ("SOLAR_VERIFY_MUTATE_VERIFIER", refuse.to_str().unwrap()),
+        ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify")),
+    ];
+    let r = run(
+        &[
+            "mutate",
+            "--soundness",
+            "--quick",
+            "--per-fn",
+            "2",
+            "--runs",
+            "32",
+            "examples/Counter.sol",
+        ],
+        &env,
+    );
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("unproved"), "{}", r.stdout);
+    assert!(r.stderr.contains("0 of"), "{}", r.stderr);
+}
+
+/// An oracle row that names a proved function but a declaration verification did not report
+/// could be credited to the wrong proof: the run gives no result (exit 3).
+#[cfg(unix)]
+#[test]
+fn oracle_rows_must_match_declarations() {
+    if z3_missing() {
+        return;
+    }
+    // moves every declaration the oracle reports one line down
+    let skew = shim(
+        "skew",
+        "\"$SOLAR_VERIFY_REAL\" \"$@\" | sed -E 's/(\"decl\":\"[^\"]*:)([0-9]+):/\\1999\\2:/g'",
+    );
+    let r = original(
+        "examples/Counter.sol",
+        &[
+            ("SOLAR_VERIFY_MUTATE_ORACLE", skew.to_str().unwrap()),
+            ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify")),
+        ],
+    );
+    assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("a declaration verification did not report"), "{}", r.stdout);
 }
