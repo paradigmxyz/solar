@@ -428,8 +428,8 @@ impl Roots {
         }
     }
 
-    /// Creates the fresh step cgroup `name` of the delegated cgroup `parent` that `lake exe certify
-    /// replay --memory MB --shards N` runs in, as the Lean side requires of it
+    /// Creates the fresh step cgroup `name` of the delegated cgroup `parent` that the frozen
+    /// checker's `replay --memory MB --shards N` runs in, as the Lean side requires of it
     /// (`Certify/README.md`, "What certify replay requires of its cgroup"): `memory.max` is `N ×
     /// MB` MiB plus [`REPLAY_HEADROOM_MB`] for the replay's coordinator and launcher (exactly `N ×
     /// MB` let one step-wide OOM kill the coordinator), `memory.swap.max` is 0, both read back
@@ -572,7 +572,7 @@ pub struct ShardUsage {
     pub oom_kill: Option<u64>,
 }
 
-/// The `admission` object of `lake exe certify replay`'s result: the cgroup it was admitted in,
+/// The `admission` object of the frozen checker's `replay` result: the cgroup it was admitted in,
 /// each shard's cgroup and usage, and the shard cgroups it could not remove.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct ReplayAdmission {

@@ -1,6 +1,6 @@
-//! The kernel replay on signals: a TERM, INT or HUP to the driver while `lake exe certify replay`
-//! runs kills the replay and everything in its cgroup, releases the cgroup and ends the driver
-//! with that signal, as the step wrapper does, rather than leaving the replay running.
+//! The kernel replay on signals: a TERM, INT or HUP to the driver while the frozen checker's
+//! `replay` runs kills the replay and everything in its cgroup, releases the cgroup and ends the
+//! driver with that signal, as the step wrapper does, rather than leaving the replay running.
 //!
 //! The driver here is this test binary, running [`replay_on_a_fixture`] on a cgroup fixture tree
 //! with the ending signals blocked from its start, so that only the replay's own wait takes them

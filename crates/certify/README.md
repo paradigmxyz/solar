@@ -228,8 +228,8 @@ is still admitted.
   proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem
   and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
   whole closure; any other receipt fails the run before the final check.
-- The kernel replay, `lake exe certify replay REQUEST --memory CERTIFY_REPLAY_MEMORY --shards
-  CERTIFY_REPLAY_SHARDS --document replay_receipt.json`, runs in a fresh step cgroup C of
+- The kernel replay, `lake env .lake/certify-tool/certify replay REQUEST --memory
+  CERTIFY_REPLAY_MEMORY --shards CERTIFY_REPLAY_SHARDS --document replay_receipt.json`, runs in a fresh step cgroup C of
   `CERTIFY_CGROUP_PARENT`, as the Lean side's `Certify/README.md` requires: C's `memory.max` is
   `N x MB` MiB plus 1024 MiB for the replay's coordinator and launcher (exactly `N x MB` let one
   step-wide OOM kill the coordinator), its `memory.swap.max` 0, both read back exactly; C, its
@@ -256,8 +256,8 @@ is still admitted.
   it and the driver's hold command stay readable and executable there, unchanged: under a read-only
   mount, not hidden by a fresh temporary directory (`/tmp` and the like), not writable, executable
   files on a file system without `noexec`.
-- The final check, `lake exe certify check-final REQUEST PROOF_MODULE HEX --report
-  check_final.json`, always gets the proof module: the first module `NAME.Final` imports (its
+- The final check, `lake env .lake/certify-tool/certify check-final REQUEST PROOF_MODULE HEX
+  --report check_final.json`, always gets the proof module: the first module `NAME.Final` imports (its
   file found through the modules plan's `plan` probe) that is `NAME.<...>` but not
   `NAME.Statement`; and HEX, the run's runtime bytecode as the stage manifest's `bytecode.hex`
   holds it (lowercase), so its fresh-byte gate checks that the statement module's

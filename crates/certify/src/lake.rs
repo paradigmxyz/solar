@@ -9,10 +9,10 @@
 //! - `lake env CERTIFY modules REQUEST`: writes the run's thin modules and a `lean_report` at the
 //!   request's `report` path, whose `modules` probe is the ordered list of modules to build;
 //! - `lake build MODULE`, once per module of that list, one module at a time;
-//! - `lake exe certify replay REQUEST --memory MB --shards N --document FILE`: writes a
+//! - `lake env CERTIFY replay REQUEST --memory MB --shards N --document FILE`: writes a
 //!   `replay_receipt`, run in a fresh step cgroup of the delegated `CERTIFY_CGROUP_PARENT`
 //!   ([`ReplayCgroup`]);
-//! - `lake exe certify check-final REQUEST PROOF_MODULE HEX --report FILE`: writes the final
+//! - `lake env CERTIFY check-final REQUEST PROOF_MODULE HEX --report FILE`: writes the final
 //!   check's `lean_report`, the proof module being the module `NAME.Final` imports besides
 //!   `NAME.Statement` ([`final_proof_module`]) and HEX the run's runtime bytecode
 //!   ([`LakeLean::runtime_bytecode`]), so its fresh-byte gate runs.
@@ -541,7 +541,7 @@ impl LakeLean {
         Invocation { argv, env, dir: self.project.clone() }
     }
 
-    /// `lake exe certify replay REQUEST --memory MB --shards N --document FILE --toolchain DIR`,
+    /// `lake env CERTIFY replay REQUEST --memory MB --shards N --document FILE --toolchain DIR`,
     /// never through `CERTIFY_WRAP`: each shard's cap, the shard count, where the receipt document
     /// goes, and the frozen checker's toolchain, whose `bin/lean` the replay checks its kernel
     /// against.
@@ -562,7 +562,7 @@ impl LakeLean {
         Invocation { argv, env: s.env(), dir: self.project.clone() }
     }
 
-    /// `lake exe certify check-final REQUEST PROOF_MODULE HEX --report FILE`, never through
+    /// `lake env CERTIFY check-final REQUEST PROOF_MODULE HEX --report FILE`, never through
     /// `CERTIFY_WRAP`: HEX is `runtime`, lowercase.
     pub fn check_final_invocation(
         &self,
@@ -655,7 +655,7 @@ impl Lean for LakeLean {
     fn replay(&mut self, request: &Path) -> Result<ReplayReceipt> {
         self.frozen()?;
         no_planted_bins(&self.project)?;
-        let what = "lake exe certify replay";
+        let what = certify_step("replay");
         let Some(cgroup) = &self.replay_cgroup else {
             return Err(Error::refused(format!(
                 "{what} runs only in a fresh step cgroup of a delegated cgroup: set CERTIFY_CGROUP_PARENT"
@@ -670,7 +670,7 @@ impl Lean for LakeLean {
             s.replay_shards,
             s.replay_memory_mb,
         )?;
-        self.read_answer(status, &out, what)
+        self.read_answer(status, &out, &what)
     }
 
     fn check_final(&mut self, request: &Path, plan: &LeanReport) -> Result<LeanReport> {
@@ -679,9 +679,10 @@ impl Lean for LakeLean {
         let runtime = match &self.runtime_bytecode {
             Some(h) if !h.0.is_empty() => h,
             _ => {
-                return Err(Error::refused(
-                    "lake exe certify check-final needs the run's runtime bytecode (the stage manifest's bytecode.hex) for its fresh-byte gate",
-                ));
+                return Err(Error::refused(format!(
+                    "{} needs the run's runtime bytecode (the stage manifest's bytecode.hex) for its fresh-byte gate",
+                    certify_step("check-final")
+                )));
             }
         };
         let proof = final_proof_module(plan, &self.project)?;
@@ -689,12 +690,12 @@ impl Lean for LakeLean {
         self.answer(
             &self.check_final_invocation(request, &proof, runtime),
             &out,
-            "lake exe certify check-final",
+            &certify_step("check-final"),
         )
     }
 }
 
-/// Where `lake exe certify replay` runs: a fresh step cgroup of the delegated cgroup `parent`
+/// Where the frozen checker's `replay` runs: a fresh step cgroup of the delegated cgroup `parent`
 /// ([`Roots::create_replay`]), which only the replay's launcher (lake) and the replay itself
 /// enter, and where the admissions go.
 #[derive(Clone, Debug)]
@@ -1671,7 +1672,7 @@ built modules <tmp>/lean/run/request.json
         assert_data_eq!(
             e,
             str![
-                "lake exe certify replay runs only in a fresh step cgroup of a delegated cgroup: set CERTIFY_CGROUP_PARENT"
+                "lake env .lake/certify-tool/certify replay runs only in a fresh step cgroup of a delegated cgroup: set CERTIFY_CGROUP_PARENT"
             ]
         );
         // The final check needs the runtime bytecode for its fresh-byte gate.
@@ -1679,7 +1680,7 @@ built modules <tmp>/lean/run/request.json
         assert_data_eq!(
             e,
             str![
-                "lake exe certify check-final needs the run's runtime bytecode (the stage manifest's bytecode.hex) for its fresh-byte gate"
+                "lake env .lake/certify-tool/certify check-final needs the run's runtime bytecode (the stage manifest's bytecode.hex) for its fresh-byte gate"
             ]
         );
         assert!(log.exists());
