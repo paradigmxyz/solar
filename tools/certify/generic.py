@@ -908,6 +908,10 @@ def envelope(
             }
         )
 
+    import language
+
+    for n, why in language.blocks(ast):
+        block("language version", n, why)
     for n in ast.get("nodes", []):
         if n.get("nodeType") == "ImportDirective":
             block(
