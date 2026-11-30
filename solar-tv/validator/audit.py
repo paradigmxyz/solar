@@ -629,6 +629,10 @@ def record(
                     assumptions.append(
                         "the MIR message model uses the low 160 target bits and ignores offsets for zero-size ranges; the GAS request, value, nonempty ranges and child result are retained"
                     )
+                if any(side.get("effective_code_addresses") for side in stats):
+                    assumptions.append(
+                        "MIR EXTCODESIZE and address warming use the same low 160 target bits"
+                    )
                 if any(side.get("discarded_code_sizes") for side in stats):
                     assumptions.append(
                         "CODESIZE requires a defined code image; each discarded result feeds only empty memory ranges or dead scalar definitions"

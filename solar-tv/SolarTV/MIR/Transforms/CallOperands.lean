@@ -26,6 +26,20 @@ theorem target_width (cfg : Config) (frame : Frame) (fuel opcode : Nat)
     rw [BitVec.setWidth_setWidth_of_le _ (by decide : 160 ≤ 256), BitVec.setWidth_eq]
   rcases supported with rfl | rfl | rfl | rfl <;> simp [external, same]
 
+set_option maxRecDepth 2048 in
+theorem code_size_target_width (cfg : Config) (frame : Frame) (address : Word) :
+    contextOperation cfg frame 0x3b [address] =
+      contextOperation cfg frame 0x3b [(address.setWidth 160).setWidth 256] := by
+  have same : ((address.setWidth 160).setWidth 256).setWidth 160 = address.setWidth 160 := by
+    rw [BitVec.setWidth_setWidth_of_le _ (by decide : 160 ≤ 256), BitVec.setWidth_eq]
+  let readSize (target : BitVec 160) : Step :=
+    if target == cfg.environment.address then .error "MIR root runtime code is unknown"
+    else value {frame with world := warmAddress frame.world target}
+      (BitVec.ofNat 256 (account frame.world target).code.length)
+  change readSize (address.setWidth 160) =
+    readSize (((address.setWidth 160).setWidth 256).setWidth 160)
+  rw [same]
+
 def effectiveOffset (offset size : Word) : Word :=
   if size = 0 then 0 else offset
 

@@ -56,6 +56,8 @@ AXIOMS = """
 #print axioms MIR.ScalarReuse.phi_carry
 #print axioms MIR.LowerSlices.fields
 #print axioms MIR.CallOperands.target_width
+#print axioms MIR.CallOperands.code_size_target_width
+#print axioms MIR.LowerIntegers.widenLow
 #print axioms MIR.CallOperands.call_ranges_with_value
 #print axioms MIR.CallOperands.call_ranges_without_value
 #print axioms MIR.CallOperands.code_size
@@ -634,11 +636,44 @@ def canonicalize_branches(blocks, retained, stats, definitions, fork):
     retained.update(edits)
 
 
-def effective_call(inst, retained, definitions, fork, stats):
+def address_base(address, retained):
+    producer = definition(address, retained)
+    low = widened_input(producer, address)
+    if low is not None and low["type"]["bits"] == 160:
+        cut = definition(low, retained)
+        if (
+            cut.get("kind") == "low_bits"
+            and cut["bits"] == 160
+            and cut["args"][0]["type"] == WORD
+        ):
+            return cut["args"][0]
+    if producer.get("name") == "and":
+        left, right = producer["args"]
+        mask = literal(2**160 - 1, WORD)
+        if left == mask and right["type"] == WORD:
+            return right
+        if right == mask and left["type"] == WORD:
+            return left
+    return address
+
+
+def effective_request(inst, retained, definitions, fork, stats):
     op = inst["operation"]
     if op["kind"] != "opcode":
         return inst
     name = op["name"]
+    if name == "extcodesize":
+        args = op["args"]
+        if (
+            inst["type"] == WORD
+            and len(args) == 1
+            and args[0]["type"] == WORD
+            and definitions[name]["forks"][fork]["available"]
+            and (base := address_base(args[0], retained)) != args[0]
+        ):
+            stats["effective_code_addresses"] += 1
+            return {**inst, "operation": {**op, "args": [base]}}
+        return inst
     if name in {"call", "callcode"}:
         input_offset = 3
     elif name in {"delegatecall", "staticcall"}:
@@ -667,17 +702,9 @@ def effective_call(inst, retained, definitions, fork, stats):
         or not definitions[name]["forks"][fork]["available"]
     ):
         return inst
-    destination = args[1]
-    low = widened_input(definition(destination, retained), destination)
-    if low is not None and low["type"]["bits"] == 160:
-        cut = definition(low, retained)
-        if (
-            cut.get("kind") == "low_bits"
-            and cut["bits"] == 160
-            and cut["args"][0]["type"] == WORD
-        ):
-            args[1] = cut["args"][0]
-            stats["effective_call_targets"] += 1
+    if (base := address_base(args[1], retained)) != args[1]:
+        args[1] = base
+        stats["effective_call_targets"] += 1
     zero = literal(0, WORD)
     for offset in (input_offset, input_offset + 2):
         if args[offset + 1] == zero and args[offset] != zero:
@@ -827,7 +854,7 @@ def normalize(body, definitions, fork, *, empty_targets=None):
                 ):
                     return_sizes.add(result)
                 instructions.append(
-                    effective_call(inst, retained, definitions, fork, stats)
+                    effective_request(inst, retained, definitions, fork, stats)
                 )
                 continue
             if inst["type"] == FLAG:
