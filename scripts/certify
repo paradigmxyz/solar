@@ -1127,7 +1127,7 @@ echo "== 7. negative tests"
 if [[ $negatives -eq 1 ]]; then
     bash "$here/negative.sh" "$lean_dir" "$examples" "$name" "$contract" || die "a negative test of $name fails (above)"
     if [[ -f "$dir/shape.json" ]]; then
-        CERTIFY_LEAN="lake env lean -M $memory" bash "$here/final_neg.sh" "$lean_dir" "$examples" "$name" "$contract" "$plain" ||
+        bash "$here/final_neg.sh" "$lean_dir" "$examples" "$name" "$contract" "$plain" ||
             die "a variant of the published statement checks"
     fi
 else

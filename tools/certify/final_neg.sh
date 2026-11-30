@@ -21,7 +21,7 @@
 # (refused by the kernel replay). For a
 # contract with no specification (kind compiled): the strongest status claimed with a vacuous
 # one, a gas bound below the proof's, and a postcondition on a compiled statement.
-# CERTIFY_LEAN_MEMORY caps each Lean process (MB, default 3000); CERTIFY_WRAP is a command prefix.
+# LEAN_MEMORY caps each Lean process (MB, default 3000); CERTIFY_WRAP is a command prefix.
 set -euo pipefail
 
 # The first 160 bytes of stdin, without a trailing partial UTF-8 character: a byte cut can land
@@ -34,7 +34,7 @@ die() { echo "final_neg: error: $*" >&2; exit 1; }
 lean_dir=$1 examples=$2 name=$3 contract=$4 hex=$5
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 read -r -a wrap <<<"${CERTIFY_WRAP:-}"
-mem="${CERTIFY_LEAN_MEMORY:-3000}"
+mem="${LEAN_MEMORY:-3000}"
 shape="$lean_dir/$examples/$name/shape.json"
 [[ -f "$shape" ]] || die "$shape is missing"
 work="$lean_dir/.lake/certify-final-neg-$name"
