@@ -16,6 +16,7 @@ mod smt;
 mod sources;
 mod spec;
 mod spec_lean;
+mod spec_print;
 mod speccheck;
 mod transcript;
 mod ty;
@@ -61,6 +62,8 @@ struct Cli {
     /// `--show-inferred`: report what inference concluded about each loop.
     show_inferred: bool,
     emit_lean_spec: Option<PathBuf>,
+    /// `--emit-spec-json FILE`: write the specs as a `spec_export` document (see `spec_lean`).
+    emit_spec_json: Option<PathBuf>,
     lean_spec_module: Option<String>,
     lean_spec_compiler: String,
     lean_spec_bytecode_sha256: String,
@@ -115,6 +118,7 @@ fn parse_cli() -> Cli {
         no_infer: false,
         show_inferred: false,
         emit_lean_spec: None,
+        emit_spec_json: None,
         lean_spec_module: None,
         lean_spec_compiler: String::new(),
         lean_spec_bytecode_sha256: String::new(),
@@ -149,6 +153,7 @@ fn parse_cli() -> Cli {
             "--seed" => c.seed = it.next().and_then(|x| x.parse().ok()).unwrap_or(0),
             "--instrument" => c.instrument = it.next().map(PathBuf::from),
             "--emit-lean-spec" => c.emit_lean_spec = it.next().map(PathBuf::from),
+            "--emit-spec-json" => c.emit_spec_json = it.next().map(PathBuf::from),
             "--emit-loop-heads" => c.emit_loop_heads = it.next().map(PathBuf::from),
             "--check-loop-heads" => c.check_loop_heads = it.next().map(PathBuf::from),
             "--lean-spec-module" => c.lean_spec_module = it.next(),
@@ -171,6 +176,9 @@ fn parse_cli() -> Cli {
                      --emit-lean-spec OUT.lean  write the specs as a Lean module over solidity-lean's SolidCore.Spec\n\
                      \x20          (with --lean-spec-module NAME, --lean-spec-compiler TEXT,\n\
                      \x20          --lean-spec-bytecode-sha256 HEX)\n\
+                     --emit-spec-json OUT.json  write the same specs as a spec_export document of the\n\
+                     \x20          certification schema (crates/certify-schema); with --emit-lean-spec in\n\
+                     \x20          the same run, both describe the same bundle\n\
                      --spec-check  test the trusted contracts (@custom:trusted bodies, interface\n\
                      \x20          specs, the Math.mulDiv summary) against their code in the file\n\
                      --spec-check-runs N  samples per tested function (default 256); --seed N\n\
@@ -460,10 +468,8 @@ fn run() {
                 eprintln!("hir: names {}", if names.is_some() { "read" } else { "unavailable" });
             }
             // The Lean export names types by their names.
-            let names = match &cli.emit_lean_spec {
-                Some(_) => names.map(hir::Names::types_by_name),
-                None => names,
-            };
+            let spec_out = cli.emit_lean_spec.is_some() || cli.emit_spec_json.is_some();
+            let names = if spec_out { names.map(hir::Names::types_by_name) } else { names };
             let mut program = prog::build(&sess, &arena, &loaded.units, names.as_ref());
             if let Some(mut names) = names {
                 names.attach(&program);
@@ -473,8 +479,8 @@ fn run() {
                 instrument(&sess, &program, &loaded.file, out);
                 std::process::exit(if program.errors.is_empty() { 0 } else { 1 });
             }
-            if let Some(out) = &cli.emit_lean_spec {
-                std::process::exit(emit_lean_spec(&sess, &cli, &program, &loaded.units, &loaded.file, path, out));
+            if spec_out {
+                std::process::exit(emit_lean_spec(&sess, &cli, &program, &loaded.units, &loaded.file, path));
             }
             if !child {
                 for (sp, msg) in &program.errors {
@@ -899,9 +905,10 @@ fn instrument(
     );
 }
 
-/// Write the specs of `file` as a Lean module (see `spec_lean.rs`). Nothing is written when the
-/// file has front-end errors, ghost code that is not erasable, or a spec the export does not
-/// translate.
+/// Write the specs of `file` as a Lean module (`--emit-lean-spec`) and as a `spec_export`
+/// document (`--emit-spec-json`), see `spec_lean.rs`. The module is rendered from the document
+/// as read back from its JSON, so the two say the same thing. Nothing is written when the file has
+/// front-end errors, ghost code that is not erasable, or a spec the export does not translate.
 fn emit_lean_spec(
     sess: &Session,
     cli: &Cli,
@@ -909,9 +916,9 @@ fn emit_lean_spec(
     units: &[&ast::SourceUnit<'_>],
     source: &solar_parse::interface::source_map::SourceFile,
     file: &Path,
-    out: &Path,
 ) -> i32 {
     use sha2::Digest;
+    use solar_certify_schema::{Body, spec::SpecExport};
     let mut errors = 0;
     for (sp, msg) in &program.errors {
         report(sess, msg, *sp, &[]);
@@ -945,10 +952,27 @@ fn emit_lean_spec(
         bytecode_sha256: cli.lean_spec_bytecode_sha256.clone(),
     };
     match spec_lean::export(program, unit, &opts) {
-        Ok(text) => {
-            if let Err(e) = std::fs::write(out, text) {
-                sess.dcx.err(format!("cannot write {}: {e}", out.display())).emit();
-                return 1;
+        Ok(export) => {
+            let json = export.doc.write();
+            let doc = match SpecExport::read(&json) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    sess.dcx.err(format!("the spec export does not read back: {e}")).emit();
+                    return 1;
+                }
+            };
+            let mut outs = vec![];
+            if let Some(out) = &cli.emit_spec_json {
+                outs.push((out, json));
+            }
+            if let Some(out) = &cli.emit_lean_spec {
+                outs.push((out, spec_print::module(&doc, &opts.module, &export.lean_only)));
+            }
+            for (out, text) in outs {
+                if let Err(e) = std::fs::write(out, text) {
+                    sess.dcx.err(format!("cannot write {}: {e}", out.display())).emit();
+                    return 1;
+                }
             }
             0
         }
