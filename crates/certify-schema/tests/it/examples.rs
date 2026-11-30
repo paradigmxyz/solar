@@ -400,20 +400,7 @@ pub(crate) fn example(kind: Kind) -> Document {
                                         ty: Ty::Bool,
                                     }),
                                 }],
-                                ghost_sets: vec![(
-                                    "calls".into(),
-                                    (
-                                        vec![Term::Env { v: EnvVar::Sender }],
-                                        Term::Bin {
-                                            op: BinOp::Add,
-                                            a: Box::new(Term::Ghost {
-                                                name: "calls".into(),
-                                                keys: vec![Term::Env { v: EnvVar::Sender }],
-                                            }),
-                                            b: Box::new(Term::Lit { v: Int::from(1) }),
-                                        },
-                                    ),
-                                )],
+                                ghost_sets: vec![],
                             }],
                             ctor: None,
                         },
@@ -425,9 +412,30 @@ pub(crate) fn example(kind: Kind) -> Document {
                         slots: MappingSlots { flat: vec![Int::from(0)], nested: vec![] },
                         succeeds_if_nonpayable: true,
                         env: vec![EnvVar::Value],
+                        unclassified: vec![],
                     }],
                     ctor_refused: None,
                     ghost_refused: vec![],
+                    ghost_sets: vec![(
+                        "Entry.echo".into(),
+                        (
+                            0x8f51edf8,
+                            vec![(
+                                "calls".into(),
+                                (
+                                    vec![Term::Env { v: EnvVar::Sender }],
+                                    Term::Bin {
+                                        op: BinOp::Add,
+                                        a: Box::new(Term::Ghost {
+                                            name: "calls".into(),
+                                            keys: vec![Term::Env { v: EnvVar::Sender }],
+                                        }),
+                                        b: Box::new(Term::Lit { v: Int::from(1) }),
+                                    },
+                                ),
+                            )],
+                        ),
+                    )],
                     ctor_ghost_sets: vec![(
                         "deployed".into(),
                         (vec![], Term::Lit { v: Int::from(1) }),

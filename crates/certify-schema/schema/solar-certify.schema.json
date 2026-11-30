@@ -1165,7 +1165,7 @@
       "properties": {
         "bundle": {
           "$ref": "#/$defs/Bundle",
-          "description": "The bundle."
+          "description": "The bundle, as the Lean module's `def C : Bundle` states it."
         },
         "ctor_export": {
           "anyOf": [
@@ -1243,6 +1243,61 @@
           },
           "type": "array"
         },
+        "ghost_sets": {
+          "description": "The ghost transition of each function `ghost_refused` does not name, in\n`bundle.spec.specs`' order, when the contract has ghosts (the Lean module's\n`C_ghostSets`).",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "items": {
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "prefixItems": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "maxItems": 2,
+                          "minItems": 2,
+                          "prefixItems": [
+                            {
+                              "items": {
+                                "$ref": "#/$defs/Term"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "$ref": "#/$defs/Term"
+                            }
+                          ],
+                          "type": "array"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "type": "array"
+                  }
+                ],
+                "type": "array"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
         "name": {
           "description": "The Lean name of its bundle.",
           "type": "string"
@@ -1256,13 +1311,14 @@
         "ctor_refused",
         "facts",
         "ghost_refused",
+        "ghost_sets",
         "name"
       ],
       "type": "object"
     },
     "ContractSpec": {
       "additionalProperties": false,
-      "description": "`ContractSpec`.",
+      "description": "`ContractSpec`. solar-verify's export leaves `ctor` `None`, as the Lean module's bundle does,\nand states the constructor's spec in [`ContractExport::ctor_export`].",
       "properties": {
         "ctor": {
           "anyOf": [
@@ -2190,6 +2246,13 @@
         "succeeds_if_nonpayable": {
           "description": "Whether a succeeds-if condition of a non-payable function has the conjunct\n`msg.value == 0`.",
           "type": "boolean"
+        },
+        "unclassified": {
+          "description": "Every mapping read of those conditions whose base is neither a literal slot nor a mapping\nof one (a mapping in a struct or an array), in words. Their slots are not in `slots`: a\nconsumer that needs every mapping slot refuses a function that lists one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -2197,13 +2260,14 @@
         "name",
         "selector",
         "slots",
-        "succeeds_if_nonpayable"
+        "succeeds_if_nonpayable",
+        "unclassified"
       ],
       "type": "object"
     },
     "FnSpec": {
       "additionalProperties": false,
-      "description": "`FnSpec`: one function's spec.",
+      "description": "`FnSpec`: one function's spec. solar-verify's export leaves `ghost_sets` empty, as the Lean\nmodule's bundle does, and states each function's ghost transition in\n[`ContractExport::ghost_sets`].",
       "properties": {
         "ensures": {
           "items": {
@@ -8368,7 +8432,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 2.0. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 2.1. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -8383,7 +8447,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8407,7 +8471,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8431,7 +8495,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8455,7 +8519,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8479,7 +8543,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8503,7 +8567,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8527,7 +8591,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8551,7 +8615,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8575,7 +8639,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8599,7 +8663,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8623,7 +8687,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8647,7 +8711,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8671,7 +8735,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8695,7 +8759,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8719,7 +8783,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8743,7 +8807,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8767,7 +8831,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8791,7 +8855,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8815,7 +8879,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8839,7 +8903,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8863,7 +8927,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8887,7 +8951,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8911,7 +8975,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [
@@ -8935,7 +8999,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.0"
+          "const": "2.1"
         }
       },
       "required": [

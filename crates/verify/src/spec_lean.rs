@@ -2488,6 +2488,7 @@ fn facts(spec: &S::FnSpec, fns: &[S::SpecFn]) -> S::FnFacts {
         },
         succeeds_if_nonpayable: nonpayable,
         env,
+        unclassified: vec![],
     }
 }
 
@@ -2791,6 +2792,7 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             facts,
             ctor_refused,
             ghost_refused,
+            ghost_sets: vec![],
             ctor_ghost_sets_declared: ctor_ghost.is_some(),
             ctor_ghost_sets: ctor_ghost.unwrap_or_default(),
             ctor_export,

@@ -1,6 +1,10 @@
 //! solar-verify's export of a source's specifications, mirroring solidity-lean's
 //! `SolidCore.Spec` (`Verify/Spec/Syntax.lean`, `Verify/Spec/Contract.lean`) constructor for
 //! constructor, with the facts the driver needs about each function beside it.
+//!
+//! A [`ContractExport`]'s `bundle` is the Lean module's `def C : Bundle` exactly; what the
+//! module states in its own constants (`C_ghostSets`, `C_ctor`, `C_ctorGhostSets`...) is in
+//! the export's other fields. [`v2_0`] reads the shape of version 2.0.
 
 use crate::{Int, Sha256};
 use serde::{Deserialize, Serialize};
@@ -143,7 +147,14 @@ pub struct SpecFn {
 /// `[ghost, [keys, value]]`.
 pub type GhostSet = (String, (Vec<Term>, Term));
 
-/// `FnSpec`: one function's spec.
+/// One function's complete ghost transition: its name, its selector and its ghost assignments in
+/// program order. Lean's `String × Nat × List (String × List Term × Term)` is
+/// `String × (Nat × List ...)`, so it is written `[name, [selector, sets]]`.
+pub type FnGhostSets = (String, (u32, Vec<GhostSet>));
+
+/// `FnSpec`: one function's spec. solar-verify's export leaves `ghost_sets` empty, as the Lean
+/// module's bundle does, and states each function's ghost transition in
+/// [`ContractExport::ghost_sets`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -171,7 +182,8 @@ pub struct CtorSpec {
     pub ensures: Vec<Term>,
 }
 
-/// `ContractSpec`.
+/// `ContractSpec`. solar-verify's export leaves `ctor` `None`, as the Lean module's bundle does,
+/// and states the constructor's spec in [`ContractExport::ctor_export`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -242,6 +254,10 @@ pub struct FnFacts {
     pub succeeds_if_nonpayable: bool,
     /// The environment its spec reads (`sender`, `value`, `timestamp`...).
     pub env: Vec<EnvVar>,
+    /// Every mapping read of those conditions whose base is neither a literal slot nor a mapping
+    /// of one (a mapping in a struct or an array), in words. Their slots are not in `slots`: a
+    /// consumer that needs every mapping slot refuses a function that lists one.
+    pub unclassified: Vec<String>,
 }
 
 /// One contract's export.
@@ -251,7 +267,7 @@ pub struct FnFacts {
 pub struct ContractExport {
     /// The Lean name of its bundle.
     pub name: String,
-    /// The bundle.
+    /// The bundle, as the Lean module's `def C : Bundle` states it.
     pub bundle: Bundle,
     /// Facts about each spec, in `bundle.spec.specs`' order.
     pub facts: Vec<FnFacts>,
@@ -259,6 +275,10 @@ pub struct ContractExport {
     pub ctor_refused: Option<String>,
     /// Functions whose ghost updates are not exported, and why.
     pub ghost_refused: Vec<(String, String)>,
+    /// The ghost transition of each function `ghost_refused` does not name, in
+    /// `bundle.spec.specs`' order, when the contract has ghosts (the Lean module's
+    /// `C_ghostSets`).
+    pub ghost_sets: Vec<FnGhostSets>,
     /// The constructor's ghost assignments.
     pub ctor_ghost_sets: Vec<GhostSet>,
     /// Whether the export declares the constructor's ghost assignments at all, which an empty
@@ -299,4 +319,247 @@ pub struct SpecExport {
     pub contracts: Vec<ContractExport>,
     /// What the export trusts, in words.
     pub trusted: Vec<String>,
+}
+
+/// The `spec_export` shape of version 2.0, and its reading as the current one.
+///
+/// At 2.0 the bundle held each function's ghost assignments (`FnSpec.ghost_sets`) and the
+/// constructor's spec (`ContractSpec.ctor`), which the Lean module's `def C : Bundle` leaves at
+/// their defaults and states in `C_ghostSets` and `C_ctor`; and the facts had no
+/// `unclassified`. [`upgrade`] moves each function's ghost assignments to
+/// [`ContractExport::ghost_sets`] as the Lean module lists them, drops a constructor spec that
+/// `ctor_export` holds, and refuses what it cannot carry over faithfully.
+pub mod v2_0 {
+    use super::{
+        Bundle, CtorExport, CtorSpec, EnvVar, FnSpec, GhostSet, MappingSlots, Place, SpecFn,
+        SpecManifest, Term,
+    };
+    use serde::{Deserialize, Serialize};
+    use std::collections::BTreeSet;
+
+    /// `FnFacts` at 2.0: without `unclassified`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct FnFacts {
+        pub name: String,
+        pub selector: u32,
+        pub slots: MappingSlots,
+        pub succeeds_if_nonpayable: bool,
+        pub env: Vec<EnvVar>,
+    }
+
+    /// `ContractExport` at 2.0: without `ghost_sets`, which the bundle's `FnSpec`s held.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct ContractExport {
+        pub name: String,
+        pub bundle: Bundle,
+        pub facts: Vec<FnFacts>,
+        pub ctor_refused: Option<String>,
+        pub ghost_refused: Vec<(String, String)>,
+        pub ctor_ghost_sets: Vec<GhostSet>,
+        pub ctor_ghost_sets_declared: bool,
+        pub ctor_export: Option<CtorExport>,
+    }
+
+    /// `SpecExport` at 2.0.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(missing_docs)]
+    pub struct SpecExport {
+        pub manifest: SpecManifest,
+        pub contracts: Vec<ContractExport>,
+        pub trusted: Vec<String>,
+    }
+
+    /// `export` as the current version states it, or why it cannot be:
+    ///
+    /// - each function's ghost assignments move to `ghost_sets` with its name and selector, for
+    ///   every function `ghost_refused` does not name, when the contract has ghosts, as the Lean
+    ///   module's `C_ghostSets` listed them; a function `ghost_refused` names, or one of a contract
+    ///   without ghosts, that has ghost assignments is refused;
+    /// - a constructor spec that is `ctor_export`'s parameters, requires and ensures is dropped
+    ///   from the bundle; one that differs from `ctor_export` is refused, and one without a
+    ///   `ctor_export` stays;
+    /// - `unclassified` is empty, and a function whose conditions read a mapping whose base is
+    ///   neither a literal slot nor a mapping of one, which 2.0's facts did not report, is refused.
+    pub fn upgrade(export: SpecExport) -> Result<super::SpecExport, String> {
+        let SpecExport { manifest, contracts, trusted } = export;
+        let contracts = contracts.into_iter().map(contract).collect::<Result<_, _>>()?;
+        Ok(super::SpecExport { manifest, contracts, trusted })
+    }
+
+    fn contract(c: ContractExport) -> Result<super::ContractExport, String> {
+        let ContractExport {
+            name,
+            mut bundle,
+            facts,
+            ctor_refused,
+            ghost_refused,
+            ctor_ghost_sets,
+            ctor_ghost_sets_declared,
+            ctor_export,
+        } = c;
+        // A function `ghost_refused` names by signature (`C.f(uint256)`); `C.constructor` is the
+        // constructor.
+        let refused: Vec<u32> = ghost_refused
+            .iter()
+            .filter_map(|(sig, _)| {
+                let (_, f) = sig.split_once('.')?;
+                f.contains('(').then(|| selector(f))
+            })
+            .collect();
+        let spec = &mut bundle.spec;
+        let mut ghost_sets = vec![];
+        for s in &mut spec.specs {
+            let sets = std::mem::take(&mut s.ghost_sets);
+            if refused.contains(&s.selector) || spec.ghosts.is_empty() {
+                if !sets.is_empty() {
+                    return Err(format!(
+                        "{}: {} has ghost assignments the Lean module does not state",
+                        name, s.name
+                    ));
+                }
+                continue;
+            }
+            ghost_sets.push((s.name.clone(), (s.selector, sets)));
+        }
+        match (spec.ctor.take(), &ctor_export) {
+            (Some(ctor), Some(e)) => {
+                let held = CtorSpec {
+                    params: e.params.clone(),
+                    requires: e.requires.clone(),
+                    ensures: e.ensures.clone(),
+                };
+                if ctor != held {
+                    return Err(format!(
+                        "{name}: the bundle's constructor spec is not `ctor_export`'s"
+                    ));
+                }
+            }
+            (ctor, _) => spec.ctor = ctor,
+        }
+        for s in &spec.specs {
+            if let Some(base) = unclassified(s, &spec.fns) {
+                return Err(format!(
+                    "{name}: {} reads a mapping held in {base}, which version 2.0's facts do \
+                     not report; export it again",
+                    s.name
+                ));
+            }
+        }
+        let facts = facts
+            .into_iter()
+            .map(|f| super::FnFacts {
+                name: f.name,
+                selector: f.selector,
+                slots: f.slots,
+                succeeds_if_nonpayable: f.succeeds_if_nonpayable,
+                env: f.env,
+                unclassified: vec![],
+            })
+            .collect();
+        Ok(super::ContractExport {
+            name,
+            bundle,
+            facts,
+            ctor_refused,
+            ghost_refused,
+            ghost_sets,
+            ctor_ghost_sets,
+            ctor_ghost_sets_declared,
+            ctor_export,
+        })
+    }
+
+    /// The 4-byte selector of a signature.
+    fn selector(sig: &str) -> u32 {
+        let h = alloy_primitives::keccak256(sig.as_bytes());
+        u32::from_be_bytes([h[0], h[1], h[2], h[3]])
+    }
+
+    /// The base of a mapping read of `spec`'s conditions (or of the spec functions of `fns` they
+    /// call) that is neither a literal slot nor a mapping of one, if there is one, in words.
+    fn unclassified(spec: &FnSpec, fns: &[SpecFn]) -> Option<&'static str> {
+        let mut todo: Vec<&Term> =
+            spec.requires.iter().chain(&spec.ensures).chain(&spec.succeeds_if).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(t) = todo.pop() {
+            let mut found = None;
+            term(
+                t,
+                &mut |p| {
+                    if let Place::Entry { base, .. } = p
+                        && !matches!(&**base, Place::Slot { .. })
+                        && !matches!(&**base, Place::Entry { base, .. } if matches!(&**base, Place::Slot { .. }))
+                    {
+                        found.get_or_insert(match &**base {
+                            Place::Offset { .. } => "a struct field",
+                            Place::Elem { .. } | Place::PackedElem { .. } => "an array element",
+                            _ => "a mapping entry deeper than a mapping of a literal slot",
+                        });
+                    }
+                },
+                &mut |f| {
+                    if seen.insert(f) {
+                        todo.extend(fns.iter().filter(|g| g.name == f).map(|g| &g.body));
+                    }
+                },
+            );
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// Visits every place of `t` with `place`, and names every spec function it calls to `call`.
+    fn term<'t>(t: &'t Term, place: &mut impl FnMut(&'t Place), call: &mut impl FnMut(&'t str)) {
+        match t {
+            Term::Lit { .. }
+            | Term::Arg { .. }
+            | Term::Ret { .. }
+            | Term::Var { .. }
+            | Term::Env { .. } => {}
+            Term::Load { place: p, offset, .. } => {
+                places(p, place, call);
+                term(offset, place, call);
+            }
+            Term::Len { place: p } => places(p, place, call),
+            Term::Ghost { keys: ts, .. } => ts.iter().for_each(|t| term(t, place, call)),
+            Term::Call { r#fn, args } => {
+                call(r#fn);
+                args.iter().for_each(|t| term(t, place, call));
+            }
+            Term::Old { e } | Term::Un { e, .. } | Term::Shl { e, .. } | Term::Shr { e, .. } => {
+                term(e, place, call)
+            }
+            Term::All { body, .. } | Term::Ex { body, .. } => term(body, place, call),
+            Term::Bin { a, b, .. } => {
+                term(a, place, call);
+                term(b, place, call);
+            }
+            Term::Ite { c, a, b } => {
+                term(c, place, call);
+                term(a, place, call);
+                term(b, place, call);
+            }
+        }
+    }
+
+    fn places<'t>(p: &'t Place, place: &mut impl FnMut(&'t Place), call: &mut impl FnMut(&'t str)) {
+        place(p);
+        match p {
+            Place::Slot { .. } => {}
+            Place::Offset { base, k: t }
+            | Place::Entry { base, key: t }
+            | Place::Elem { base, index: t, .. }
+            | Place::PackedElem { base, index: t, .. } => {
+                places(base, place, call);
+                term(t, place, call);
+            }
+        }
+    }
 }

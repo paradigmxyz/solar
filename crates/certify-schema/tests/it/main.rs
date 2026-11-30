@@ -5,15 +5,17 @@ mod strict;
 
 use snapbox::assert_data_eq;
 use solar_certify_schema::{
-    Body, DECODERS, Document, Envelope, Kind, ReadError, VERSION, Version, stage::Stage,
+    Body, DECODERS, Document, Envelope, Kind, ReadError, VERSION, Version, spec::v2_0, stage::Stage,
 };
 use std::{collections::BTreeMap, path::PathBuf};
 
 /// Every released version and the SHA-256 of its schema file in `schema/history/`. A released
 /// version's entry here, in `schema/versions.json` and its history file never change; a new
 /// version adds a line here when it is released.
-const RELEASED: &[(&str, &str)] =
-    &[("2.0", "0466be22cee6df88abdda7fc5d5b819dcb5f642c43b644398df900e64947a159")];
+const RELEASED: &[(&str, &str)] = &[
+    ("2.0", "0466be22cee6df88abdda7fc5d5b819dcb5f642c43b644398df900e64947a159"),
+    ("2.1", "8a3304a64f36ac155c93e23a3942f5234daa7e91c6f5c358d3516797b1a88774"),
+];
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
@@ -181,7 +183,12 @@ fn body_of(document: Document) -> serde_json::Value {
 fn triples_nest_as_lean_writes_them() {
     let spec = body_of(examples::example(Kind::SpecExport));
     let contract = &spec["contracts"][0];
-    let set = &contract["bundle"]["spec"]["specs"][0]["ghostSets"][0];
+    assert_eq!(contract["bundle"]["spec"]["specs"][0]["ghostSets"], serde_json::json!([]));
+    let transition = &contract["ghost_sets"][0];
+    assert_eq!(transition.as_array().unwrap().len(), 2);
+    assert_eq!(transition[0], "Entry.echo");
+    assert_eq!(transition[1][0], 0x8f51edf8u32);
+    let set = &transition[1][1][0];
     assert_eq!(set[0], "calls");
     assert_eq!(set.as_array().unwrap().len(), 2);
     assert_eq!(set[1][0], serde_json::json!([{"env": {"v": "sender"}}]));
@@ -365,15 +372,148 @@ fn binding_report_matches_its_inventory() {
     refuse(&|r| r.jobs[1].leftovers = vec!["gen/Unsupported/Stage0.json".into()]);
 }
 
-/// Documents Lean wrote with its own `ToJson` on real Lean values (`tests/lean/`): each reads in
-/// Rust and writes back byte for byte, so the two sides agree on every shape they hold (nested
-/// frame calls and ghost assignments, the while header's exit list).
+/// Documents Lean wrote at version 2.0 with its own `ToJson` on real Lean values (`tests/lean/`):
+/// each reads in Rust, and its body writes back byte for byte, at the current version for the
+/// kinds whose shape 2.1 kept and with the 2.0 types for `spec_export`, so the two sides agree on
+/// every shape they hold (nested frame calls and ghost assignments, the while header's exit
+/// list).
 #[test]
 fn lean_written_documents_round_trip() {
-    for name in ["frames", "ghost_sets", "while_header"] {
+    for name in ["frames", "while_header"] {
         let text = String::from_utf8(read(&format!("tests/lean/{name}.json"))).unwrap();
         let doc = Envelope::from_json(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(doc.to_json(), text, "{name} does not write back as Lean wrote it");
+        assert_eq!(doc.version.to_string(), "2.0");
+        let current =
+            text.replacen(r#""version": "2.0""#, &format!(r#""version": "{VERSION}""#), 1);
+        assert_eq!(doc.to_json(), current, "{name} does not write back as Lean wrote it");
+    }
+
+    let text = String::from_utf8(read("tests/lean/ghost_sets.json")).unwrap();
+    let lean: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let body = serde_json::to_string(&lean["body"]).unwrap();
+    let old: v2_0::SpecExport = solar_certify_schema::strict::from_str(&body).unwrap();
+    let mut again = serde_json::to_value(&old).unwrap();
+    solar_certify_schema::sort_keys(&mut again);
+    assert_eq!(
+        serde_json::to_string_pretty(&again).unwrap(),
+        serde_json::to_string_pretty(&lean["body"]).unwrap(),
+        "ghost_sets does not write back as Lean wrote it"
+    );
+    // At 2.1 the function's ghost assignments are its ghost transition beside the bundle; the
+    // constructor spec, which no `ctor_export` holds, stays in the bundle.
+    let Document::SpecExport(doc) = Envelope::from_json(&text).unwrap().document else {
+        panic!("not a spec export")
+    };
+    let c = &doc.contracts[0];
+    assert!(c.bundle.spec.specs.iter().all(|s| s.ghost_sets.is_empty()));
+    assert_eq!(c.ghost_sets.len(), 1);
+    let (name, (selector, sets)) = &c.ghost_sets[0];
+    assert_eq!(
+        (name.as_str(), *selector, sets.len()),
+        ("Vault.deposit", c.bundle.spec.specs[0].selector, 2)
+    );
+    assert_eq!(old.contracts[0].bundle.spec.specs[0].ghost_sets, *sets);
+    assert!(c.bundle.spec.ctor.is_some());
+}
+
+/// The 2.0 `spec_export` example (`tests/fixtures/v2.0/spec_export.json`) reads as the current
+/// example states it: the function's ghost assignments become its ghost transition beside the
+/// bundle, with its name and selector, and the facts list no unclassified mapping read.
+#[test]
+fn spec_export_2_0_reads_as_2_1() {
+    let text = String::from_utf8(read("tests/fixtures/v2.0/spec_export.json")).unwrap();
+    let doc = Envelope::from_json(&text).unwrap();
+    assert_eq!(doc.version.to_string(), "2.0");
+    assert_eq!(doc.document, examples::example(Kind::SpecExport));
+}
+
+/// What a 2.0 `spec_export` cannot carry over to 2.1 is refused, with why; a constructor spec
+/// `ctor_export` holds leaves the bundle.
+#[test]
+fn spec_export_2_0_refuses_what_2_1_cannot_state() {
+    let text = String::from_utf8(read("tests/fixtures/v2.0/spec_export.json")).unwrap();
+    let base: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let read = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = base.clone();
+        edit(&mut v["body"]["contracts"][0]);
+        Envelope::from_json(&v.to_string())
+    };
+    let refused = |edit: &dyn Fn(&mut serde_json::Value), why: &str| {
+        let e = read(edit).unwrap_err();
+        assert!(matches!(e, ReadError::Json(_)) && e.to_string().contains(why), "{e}");
+    };
+    // A function the Lean module refuses, or of a contract without ghosts, with assignments.
+    refused(
+        &|c| c["ghost_refused"] = serde_json::json!([["Entry.echo(bool,uint256)", "why"]]),
+        "Entry.echo has ghost assignments the Lean module does not state",
+    );
+    refused(
+        &|c| c["bundle"]["spec"]["ghosts"] = serde_json::json!([]),
+        "Entry.echo has ghost assignments the Lean module does not state",
+    );
+    // A mapping read in a struct, which 2.0's facts do not report.
+    refused(
+        &|c| {
+            c["bundle"]["spec"]["specs"][0]["requires"] = serde_json::json!([{"load": {
+                "place": {"entry": {
+                    "base": {"offset": {"base": {"slot": {"n": "3"}}, "k": {"lit": {"v": "1"}}}},
+                    "key": {"arg": {"i": 0}},
+                }},
+                "offset": {"lit": {"v": "0"}}, "size": 32, "ty": "bool",
+            }}])
+        },
+        "reads a mapping held in a struct field",
+    );
+    // A constructor spec `ctor_export` holds leaves the bundle; one it does not hold is refused.
+    let ctor = serde_json::json!({"params": [], "requires": [], "ensures": []});
+    let ctor_export = serde_json::json!({
+        "fns": [], "fuel": 0, "params": [], "requires": [], "ensures": [], "succeeds_if": [],
+    });
+    let doc = read(&|c| {
+        c["bundle"]["spec"]["ctor"] = ctor.clone();
+        c["ctor_export"] = ctor_export.clone();
+    })
+    .unwrap();
+    let Document::SpecExport(doc) = doc.document else { panic!("not a spec export") };
+    assert!(doc.contracts[0].bundle.spec.ctor.is_none());
+    assert!(doc.contracts[0].ctor_export.is_some());
+    refused(
+        &|c| {
+            c["bundle"]["spec"]["ctor"] = serde_json::json!({
+                "params": ["bool"], "requires": [], "ensures": [],
+            });
+            c["ctor_export"] = ctor_export.clone();
+        },
+        "the bundle's constructor spec is not `ctor_export`'s",
+    );
+    // The current shape is not 2.0's, and 2.0's is not the current one.
+    let current = Envelope::new(examples::example(Kind::SpecExport)).to_json();
+    assert!(
+        Envelope::from_json(&current.replacen(r#""version": "2.1""#, r#""version": "2.0""#, 1))
+            .is_err()
+    );
+    assert!(
+        Envelope::from_json(&text.replacen(r#""version": "2.0""#, r#""version": "2.1""#, 1))
+            .is_err()
+    );
+}
+
+/// Every kind but `spec_export` reads at 2.0 as the same document it is at 2.1.
+#[test]
+fn other_kinds_read_at_2_0_as_at_2_1() {
+    let mut examples: Vec<Document> = Kind::ALL.iter().map(|&k| examples::example(k)).collect();
+    examples.extend([
+        examples::evm_stage(),
+        examples::recursive_asm_cert(),
+        examples::blocked_verdict(),
+    ]);
+    for document in examples.into_iter().filter(|d| d.kind() != Kind::SpecExport) {
+        let text = Envelope::new(document.clone()).to_json();
+        let old = text.replacen(&format!(r#""version": "{VERSION}""#), r#""version": "2.0""#, 1);
+        assert_ne!(old, text);
+        let read = Envelope::from_json(&old).unwrap_or_else(|e| panic!("{}: {e}", document.kind()));
+        assert_eq!(read.version.to_string(), "2.0");
+        assert_eq!(read.document, document, "{}", document.kind());
     }
 }
 
@@ -399,7 +539,7 @@ fn compact_documents_keep_the_key_order() {
     assert_eq!(
         admission,
         concat!(
-            r#"{"schema":"solar-certify","version":"2.0","kind":"admission","body":"#,
+            r#"{"schema":"solar-certify","version":"2.1","kind":"admission","body":"#,
             r#"{"cgroup":"/system.slice/entry-ship.service","memory_max":42949672960,"#,
             r#""memory_peak":null,"pid":20587,"processes":4,"swap_max":0,"unit":"certify"}}"#,
             "\n"
