@@ -303,11 +303,8 @@ pub struct Leaf {
 
 /// The while route's source header (`GenWhile.srcJson`): what the `@custom:invariant` translation
 /// reads.
-///
-/// It is written as the schema's 1.12 header, with the deprecated `exit` as `null` and the words
-/// in `exits`; a 1.10 or 1.11 header's `exit`, one word or a list, reads into `exits`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "WireHeader", into = "WireHeader")]
+#[serde(deny_unknown_fields)]
 pub struct WhileHeader {
     /// The header's names, in its order (`namesOf`): header word `j` is argument `nargs + j`.
     pub names: Vec<String>,
@@ -319,49 +316,6 @@ pub struct WhileHeader {
     pub steps: Vec<Word>,
     /// The word each header word holds before the loop (`initsOf`).
     pub inits: Vec<Word>,
-}
-
-/// [`WhileHeader`] as written: the schema's fields, with the deprecated `exit`.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireHeader {
-    names: Vec<String>,
-    params: Vec<String>,
-    #[serde(default)]
-    exit: Option<OneOrMany>,
-    #[serde(default)]
-    exits: Vec<Word>,
-    steps: Vec<Word>,
-    inits: Vec<Word>,
-}
-
-/// A 1.10 or 1.11 header's `exit`: one word, or a list of them.
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum OneOrMany {
-    One(Word),
-    Many(Vec<Word>),
-}
-
-impl From<WireHeader> for WhileHeader {
-    fn from(w: WireHeader) -> Self {
-        let WireHeader { names, params, exit, mut exits, steps, inits } = w;
-        if exits.is_empty() {
-            exits = match exit {
-                Some(OneOrMany::One(x)) => vec![x],
-                Some(OneOrMany::Many(xs)) => xs,
-                None => vec![],
-            };
-        }
-        Self { names, params, exits, steps, inits }
-    }
-}
-
-impl From<WhileHeader> for WireHeader {
-    fn from(h: WhileHeader) -> Self {
-        let WhileHeader { names, params, exits, steps, inits } = h;
-        Self { names, params, exit: None, exits, steps, inits }
-    }
 }
 
 /// The leaves of one loop's cut-point check (the proposed `loop_leaves` document).
