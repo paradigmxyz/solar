@@ -7,12 +7,20 @@
 //! prints `certify: error: MESSAGE` and exits with the refusal's status.
 
 use crate::{
-    Error, Result, pins,
+    Error, Result,
+    lake::{self, LakeLean, LakeSettings},
+    pins,
     run::{self, Layout, Solar},
     util,
+    verdict::{self, Outcome},
 };
 use clap::{Parser, Subcommand, ValueEnum};
-use solar_certify_schema::request::Tier;
+use solar_certify_schema::{
+    Body,
+    lean::{LeanReport, TheoremStatus},
+    request::Tier,
+    run::{Code, Status},
+};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -178,6 +186,12 @@ pub struct RunArgs {
     /// The tier to ask for.
     #[arg(long, value_enum, default_value = "certified")]
     pub tier: TierArg,
+    /// Stops after the request: prints the PREPARED line, runs no proof.
+    #[arg(long)]
+    pub prepare_only: bool,
+    /// The lake program.
+    #[arg(long, default_value = "lake")]
+    pub lake: PathBuf,
     /// solar's options; default: the run's options file, else -Ogas --evm-version osaka.
     #[arg(last = true, allow_hyphen_values = true)]
     pub options: Vec<String>,
@@ -185,6 +199,7 @@ pub struct RunArgs {
 
 /// Runs the binary with the process's arguments and environment.
 pub fn main() -> ExitCode {
+    let command: Vec<String> = std::env::args().collect();
     let cli = Cli::parse();
     let env = Env::from_process();
     let mut stdout = std::io::stdout().lock();
@@ -195,14 +210,16 @@ pub fn main() -> ExitCode {
     }
     let root = workspace_root();
     let result = match cli.command {
-        Cmd::Run(args) => run_prepare(&root, &env, &args, &mut stdout, &mut stderr),
+        Cmd::Run(args) => run_prepare(&root, &env, &args, &command, &mut stdout, &mut stderr),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(exit) => ExitCode::from(u8::try_from(exit).unwrap_or(1)),
         Err(e) => {
-            // The checkout's refusals are the driver's error lines already, as checkout.sh's were.
+            // The admission and isolation checks name themselves, as their scripts did, and the
+            // checkout's refusals are the driver's error lines already, as checkout.sh's were.
             let msg = e.to_string();
-            if msg.starts_with("certify: error: ") {
+            let named = ["certify: error: ", "box_admit: ", "lean_iso: ", "guard_build: "];
+            if named.iter().any(|p| msg.starts_with(p)) {
                 let _ = writeln!(stderr, "{msg}");
             } else {
                 let _ = writeln!(stderr, "certify: error: {msg}");
@@ -350,15 +367,17 @@ pub fn solar_commit(version_out: &str) -> Option<String> {
     })
 }
 
-/// `run` up to the request: every step before Lean. Prints the steps' lines to `out` and the
-/// request's path last.
+/// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
+/// record, verdict and receipt manifest. Prints the steps' lines to `out` and the verdict's line
+/// last; returns the exit status.
 pub fn run_prepare(
     root: &Path,
     env: &Env,
     args: &RunArgs,
+    command: &[String],
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
-) -> Result<()> {
+) -> Result<i32> {
     let mut caveats = check_env(env)?;
     if !args.file.is_file() {
         return Err(Error::refused(format!("no such file {}", args.file.display())));
@@ -437,7 +456,7 @@ pub fn run_prepare(
     };
 
     let _ = writeln!(out, "== 2. solar");
-    let (solar, commit, solar_caveats) = solar_binary(root, env)?;
+    let (solar_path, commit, solar_caveats) = solar_binary(root, env)?;
     caveats.extend(solar_caveats);
     let _ = writeln!(out, "solar {commit}");
 
@@ -445,7 +464,7 @@ pub fn run_prepare(
         writeln!(out, "== 3. compile {source_rel} and export its stages ({})", options.join(" "));
     let layout = Layout::default();
     let export = run::compile_and_export(
-        &Solar { path: solar },
+        &Solar { path: solar_path.clone() },
         &lean_dir,
         &run_rel,
         &source_rel,
@@ -477,12 +496,138 @@ pub fn run_prepare(
         &source_bytes,
         &layout,
     );
-    let (path, _) = run::write_request(&dir, &layout, &request)?;
-    for c in &caveats {
-        let _ = writeln!(out, "caveat: {c}");
+    let (request_path, _) = run::write_request(&dir, &layout, &request)?;
+    let _ = writeln!(out, "request: {run_rel}/{}", layout.request);
+    let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
+    let names = |record: Option<String>| verdict::Names {
+        name: name.clone(),
+        contract: Some(export.contract.clone()),
+        record,
+        ..Default::default()
+    };
+    if args.prepare_only {
+        let outcome = Outcome::Prepared { lean_dir: lean_dir.display().to_string(), inputs: head };
+        let verdict = verdict::verdict(&outcome, &names(None));
+        util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        let _ = writeln!(out, "{}", verdict.line);
+        return Ok(verdict.exit);
     }
-    let _ = writeln!(out, "request: {}", path.display());
-    Ok(())
+
+    let _ = writeln!(out, "== 4. Lean");
+    let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
+    let log = lean_dir.join(format!(".lake/certify-{name}.log"));
+    let mut lean = LakeLean::new(args.lake.clone(), lean_dir.clone(), settings, log);
+    lean.replay_receipt = Some(dir.join(&layout.replay));
+    let tier = tier_name(request.tier);
+    let record_rel = format!("{run_rel}/{}", layout.record);
+    let (status, outcome, report, replay) = match lake::prove(&mut lean, &request_path) {
+        Ok(proved) => {
+            let published = run::Published::of_run(&request.name);
+            let replay = Some(&proved.replay);
+            let status =
+                run::decide(request.tier, &proved.check_final, replay, &published, &caveats);
+            let outcome =
+                outcome_of(status, &name, &tier, &record_rel, &proved.check_final, &caveats);
+            (status, outcome, proved.check_final, Some(proved.replay))
+        }
+        Err(Error::Refused { message, .. }) => {
+            let report = LeanReport {
+                module: request.module.clone(),
+                tool: "solar-certify".into(),
+                theorems: Vec::new(),
+                probes: BTreeMap::new(),
+            };
+            (Status::Rejected, Outcome::Rejected(message), report, None)
+        }
+        Err(e) => return Err(e),
+    };
+    let record = run::record(&request, status, &report, replay, export.manifest_sha256, caveats);
+    let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));
+    let mut receipts = vec![layout.request.clone()];
+    if dir.join(&layout.replay).is_file() {
+        receipts.push(layout.replay.clone());
+    }
+    let (clean, _) = git(root, &["diff", "--quiet", "HEAD", "--"])?;
+    let finish = run::Finish {
+        code: Code {
+            commit: commit.clone(),
+            clean,
+            solidity_lean: head,
+            about: format!("{name}: {} by solar-certify", export.contract),
+        },
+        command: command.to_vec(),
+        env: env.0.clone(),
+        options,
+        source: source_in_run,
+        compiler: export.manifest.compiler.version.clone(),
+        solar_sha256: util::sha256_file(&solar_path)?,
+        negatives: Vec::new(),
+        admission: Vec::new(),
+        receipts,
+    };
+    run::finish(&dir, &layout, &export, record, verdict.clone(), finish)?;
+    let _ = writeln!(out, "{}", verdict.line);
+    Ok(verdict.exit)
+}
+
+/// The tier's name as the verdict line writes it (lowercase).
+pub fn tier_name(tier: Tier) -> String {
+    match tier {
+        Tier::Compiled => "compiled",
+        Tier::Functional => "functional",
+        Tier::OpenFunctional => "open_functional",
+        Tier::Certified => "certified",
+        Tier::Lifecycle => "lifecycle",
+    }
+    .into()
+}
+
+/// The outcome of a run whose Lean steps all answered, by the status [`run::decide`] gave.
+pub fn outcome_of(
+    status: Status,
+    name: &str,
+    tier: &str,
+    record: &str,
+    report: &LeanReport,
+    caveats: &[String],
+) -> Outcome {
+    match status {
+        Status::Certified | Status::Tier => {
+            Outcome::Tier { tier: tier.into(), name: name.into(), record: record.into() }
+        }
+        Status::Rejected => {
+            let why = report
+                .theorems
+                .iter()
+                .find(|t| matches!(t.status, TheoremStatus::Failed | TheoremStatus::Refuted))
+                .map(|t| {
+                    format!(
+                        "{}: {}",
+                        t.name,
+                        t.why.clone().unwrap_or_else(|| "does not check".into())
+                    )
+                })
+                .unwrap_or_default();
+            Outcome::Rejected(why)
+        }
+        _ => {
+            let mut missing: Vec<String> = report
+                .theorems
+                .iter()
+                .filter(|t| t.status != TheoremStatus::Checked)
+                .map(|t| t.name.clone())
+                .collect();
+            if caveats.iter().any(|c| c.starts_with("provenance:")) {
+                missing.push("provenance".into());
+            }
+            Outcome::BelowTier {
+                name: name.into(),
+                reached: "none".into(),
+                tier: tier.into(),
+                missing,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -557,7 +702,7 @@ CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixtur
             Cli::parse_from(["solar-certify", "run", file.to_str().unwrap(), "--name", "foo"]);
         let Cmd::Run(args) = cli.command;
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let e = run_prepare(root, &self::env(&vars), &args, &mut out, &mut err).unwrap_err();
+        let e = run_prepare(root, &self::env(&vars), &args, &[], &mut out, &mut err).unwrap_err();
         let printed = format!("{}{}", String::from_utf8_lossy(&err), String::from_utf8_lossy(&out));
         match e.to_string().as_str() {
             "no solar binary at /nonexistent-solar" => Ok(printed),
