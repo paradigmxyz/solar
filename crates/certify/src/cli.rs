@@ -585,11 +585,7 @@ pub fn bind_command(
     };
     let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
     let cgroup_parent = env.get("CERTIFY_CGROUP_PARENT").map(str::to_string);
-    if cgroup_parent.is_none() && env.in_ci() {
-        return Err(Error::refused(
-            "bind: CERTIFY_CGROUP_PARENT must name a delegated cgroup in CI",
-        ));
-    }
+    let unadmitted = bind_unadmitted(env, &settings);
     let work = args.work.clone().unwrap_or_else(|| report.with_extension("d"));
     let runner = bind::StepRunner {
         cgroup_parent,
@@ -629,6 +625,7 @@ pub fn bind_command(
             .unwrap_or_default()
             .parse()
             .map_err(|e| Error::refused(format!("bind: --inventory-sha256: {e}")))?,
+        unadmitted,
     };
     let admissions = || {
         if runner.cgroup_parent.is_some() { runner.admissions() } else { Ok(Vec::new()) }
@@ -660,6 +657,9 @@ pub fn discover_command(
     err: &mut dyn std::io::Write,
 ) -> Result<i32> {
     let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
+    if let Some(why) = bind_unadmitted(env, &settings) {
+        return Err(Error::refused(format!("bind discover: admission: {why}")));
+    }
     let runner = bind::StepRunner {
         cgroup_parent: env.get("CERTIFY_CGROUP_PARENT").map(str::to_string),
         memory_mb: settings.memory_mb,
@@ -704,6 +704,22 @@ pub fn discover_command(
         found.no_contract.len()
     );
     Ok(0)
+}
+
+/// Why the binding gate's compiles and Lean checks cannot be admitted, as a run's Lean steps are,
+/// or none when they can: each runs in a child cgroup of `CERTIFY_CGROUP_PARENT` capped without
+/// swap and admitted before it runs, and the gate itself passes the admission a run passes before
+/// Lean (`admit.sh JOBS MB`, [`Roots::admit_jobs`](crate::resources::Roots::admit_jobs)).
+fn bind_unadmitted(env: &Env, settings: &LakeSettings) -> Option<String> {
+    if env.get("CERTIFY_CGROUP_PARENT").is_none() {
+        return Some(
+            "CERTIFY_CGROUP_PARENT is not set: every compile and Lean check runs only in a capped child cgroup of a delegated cgroup, admitted before it runs".into(),
+        );
+    }
+    crate::resources::Roots::system()
+        .admit_jobs(&settings.jobs.to_string(), &settings.memory_mb.to_string())
+        .err()
+        .map(|e| e.to_string())
 }
 
 /// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
