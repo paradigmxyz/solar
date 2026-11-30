@@ -2880,3 +2880,18 @@ fn builtin_shadow_unresolved() {
         check_name_mode(file);
     }
 }
+
+#[test]
+fn create_quiet() {
+    check("tests/cases/create_quiet.sol")
+}
+
+#[test]
+fn create_quiet_writes() {
+    check("tests/cases/create_quiet_writes.sol")
+}
+
+#[test]
+fn create_quiet_name_mode() {
+    name_mode_bad("tests/cases/create_quiet.sol");
+}
