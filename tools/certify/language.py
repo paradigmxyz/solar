@@ -15,6 +15,7 @@ import atexit
 import dataclasses
 import hashlib
 import json
+import os
 import pathlib
 import shutil
 import tempfile
@@ -148,3 +149,21 @@ def admitted_solc(solc, version, pin=None):
     copy.write_bytes(data)
     copy.chmod(0o500)
     return str(copy), None
+
+
+def admit(a, version):
+    """Check the solc `a.solc` names (`admitted_solc`) and make every later step run the checked
+    copy: `a.solc` for the driver's own steps, and `SOLC`, which spec_connect.pinned_solc (the
+    loop and spec routes) and the bind scripts read first. The refusal string, or None."""
+    solc, why = admitted_solc(a.solc, version)
+    if why:
+        return why
+    a.solc = solc
+    os.environ["SOLC"] = solc
+    return None
+
+
+def read_source(src):
+    """The source's text as solc reads it: its UTF-8 bytes with no newline translation, so solc's
+    byte offsets count in it (`pathlib.Path.read_text` turns CRLF into LF)."""
+    return pathlib.Path(src).read_bytes().decode()
