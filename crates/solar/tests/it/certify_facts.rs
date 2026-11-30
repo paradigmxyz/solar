@@ -5,8 +5,9 @@ use solar::interface::source_map::{FileLoader, RealFileLoader};
 use solar_certify_schema::{Body, interface::Interface, source::SourceFacts};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 const SOLAR: &str = env!("CARGO_BIN_EXE_solar");
@@ -42,6 +43,34 @@ fn solar(source: &str, extra: &[&str]) -> Vec<u8> {
         .expect("run compiler");
     assert!(output.status.success(), "{source}: {}", String::from_utf8_lossy(&output.stderr));
     output.stdout
+}
+
+/// The standard JSON output for `source`, its ASTs selected when `selection` names `ast`.
+fn standard_json(source: &str, selection: &[&str], extra: &[&str]) -> String {
+    let content = RealFileLoader.load_file(&Path::new(ROOT).join(source)).unwrap();
+    let (ast, contract): (Vec<&str>, Vec<&str>) = selection.iter().partition(|s| **s == "ast");
+    let input = serde_json::json!({
+        "language": "Solidity",
+        "sources": { source: { "content": content } },
+        "settings": { "outputSelection": { "*": { "": ast, "*": contract } } },
+    });
+    let mut child = Command::new(SOLAR)
+        .current_dir(ROOT)
+        .arg("--standard-json")
+        .args(extra)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run compiler");
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{source} {selection:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
 }
 
 /// Every contract's documents, read back and written again, in one text.
@@ -82,5 +111,23 @@ fn certify_facts() {
             .join("tests/it/certify_facts")
             .join(format!("{name}.snap"));
         snapbox::assert_data_eq!(documents(&dir), snapbox::Data::read_from(&expected, None));
+    }
+}
+
+/// Standard JSON writes the same documents as the command line, whether or not it selects the
+/// ASTs, and the option changes none of its output.
+#[test]
+fn certify_facts_standard_json() {
+    let source = "tools/certify/examples/counter.sol";
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = tmp.path().join("cli");
+    solar(source, &[&format!("-Zemit-certify-facts={}", cli.display())]);
+    for selection in [&["abi"][..], &["abi", "ast"]] {
+        let dir = tmp.path().join(selection.join("-"));
+        let plain = standard_json(source, selection, &[]);
+        let flag = format!("-Zemit-certify-facts={}", dir.display());
+        let with = standard_json(source, selection, &[&flag]);
+        assert_eq!(with, plain, "{selection:?}: -Zemit-certify-facts changes the output");
+        assert_eq!(documents(&dir), documents(&cli), "{selection:?}");
     }
 }
