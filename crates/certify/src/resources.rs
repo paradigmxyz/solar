@@ -780,7 +780,7 @@ a sample of an inner pid that is gone: exit 1: box_admit: ABORT: inner pid 100 i
         });
         case(&mut out, "a receipt that differs", &|f| f.write("run/bind.json", "{\"bind\": 2}\n"));
         case(&mut out, "a receipt not listed", &|f| {
-            let s = std::fs::read_to_string(f.path("run/receipts.sha256")).unwrap();
+            let s = util::read_to_string(&f.path("run/receipts.sha256")).unwrap();
             let kept: String = s
                 .lines()
                 .filter(|l| !l.ends_with(" axioms.out"))
@@ -789,15 +789,15 @@ a sample of an inner pid that is gone: exit 1: box_admit: ABORT: inner pid 100 i
             f.write("run/receipts.sha256", &kept);
         });
         case(&mut out, "a malformed receipts.sha256", &|f| {
-            let s = std::fs::read_to_string(f.path("run/receipts.sha256")).unwrap();
+            let s = util::read_to_string(&f.path("run/receipts.sha256")).unwrap();
             f.write("run/receipts.sha256", &format!("{s}not a digest line\n"));
         });
         case(&mut out, "a receipt outside the run", &|f| {
-            let s = std::fs::read_to_string(f.path("run/receipts.sha256")).unwrap();
+            let s = util::read_to_string(&f.path("run/receipts.sha256")).unwrap();
             f.write("run/receipts.sha256", &format!("{s}{}  ../x\n", "0".repeat(64)));
         });
         case(&mut out, "a listed receipt that is missing", &|f| {
-            let s = std::fs::read_to_string(f.path("run/receipts.sha256")).unwrap();
+            let s = util::read_to_string(&f.path("run/receipts.sha256")).unwrap();
             f.write("run/receipts.sha256", &format!("{s}{} *extra.out\n", "0".repeat(64)));
         });
         case(&mut out, "negative tests with failures", &|f| {
@@ -920,7 +920,7 @@ a trailing slash: Some(47244640256)
         f.write("cgroup/system.slice/cgroup.subtree_control", "cpu\n");
         let step = f.roots.create_step("/system.slice", "step-1", 1 << 30).unwrap();
         assert_eq!(step.cgroup(), "/system.slice/step-1");
-        let read = |p: &str| std::fs::read_to_string(f.path(p)).unwrap();
+        let read = |p: &str| util::read_to_string(&f.path(p)).unwrap();
         assert_eq!(read("cgroup/system.slice/cgroup.subtree_control"), "+memory");
         assert_eq!(read("cgroup/system.slice/step-1/memory.max"), "1073741824");
         assert_eq!(read("cgroup/system.slice/step-1/memory.swap.max"), "0");
