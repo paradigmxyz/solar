@@ -230,12 +230,12 @@ pub(crate) fn infer_frames_in(
                     tty.extend_from_slice(keep);
                     out.push((t, h_dyn + keep.len() as i64, high + h_dyn - need, tty));
                 }
-            } else if ends_dyn(b) {
-                if let Some(t) = rets.iter().find(|t| frame.contains(t)) {
-                    return err(format!(
-                        "block {b}, outside the recursive function, returns to its block {t}"
-                    ));
-                }
+            } else if ends_dyn(b)
+                && let Some(t) = rets.iter().find(|t| frame.contains(t))
+            {
+                return err(format!(
+                    "block {b}, outside the recursive function, returns to its block {t}"
+                ));
             }
             for e in edges {
                 if e.target < n && frame.contains(&e.target) && !frame.contains(&b) {

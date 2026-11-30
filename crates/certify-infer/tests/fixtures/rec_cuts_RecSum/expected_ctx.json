@@ -1,0 +1,11 @@
+{
+  "ctx": {
+    "err": "error: block 1 jumps to itself in another context"
+  },
+  "ctxgas": {
+    "err": "error: block 1 jumps to itself in another context"
+  },
+  "ctxgas_slice2": {
+    "err": "error: block 1 jumps to itself in another context"
+  }
+}
