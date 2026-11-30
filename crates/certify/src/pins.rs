@@ -19,7 +19,7 @@ use solar_certify_schema::{
 };
 use std::{
     collections::BTreeMap,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::Write as _,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -47,11 +47,21 @@ pub struct Env {
 }
 
 impl Env {
-    /// The process's environment (variables whose name or value is not UTF-8 are left out).
+    /// The process's environment ([`Self::from_vars_os`]).
     pub fn from_process() -> Self {
+        Self::from_vars_os(std::env::vars_os())
+    }
+
+    /// The environment of `vars`. A variable whose name is not UTF-8 is left out (the driver reads
+    /// none such); one whose value is not UTF-8 is kept, lossily, so that it counts as set as the
+    /// shell reads it (`GITHUB_ACTIONS`), equals no word and parses as nothing.
+    pub fn from_vars_os(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Self {
         Self {
-            vars: std::env::vars_os()
-                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            vars: vars
+                .into_iter()
+                .filter_map(|(k, v)| {
+                    Some((k.into_string().ok()?, v.to_string_lossy().into_owned()))
+                })
                 .collect(),
         }
     }
@@ -976,6 +986,23 @@ tools/certify/solar-verify.pin: no string commit
         let root = Path::new(PIN_ROOT);
         let pins = generate_from_checkout(root, Path::new(&dir)).unwrap();
         crate::util::write(&root.join(PINS_PATH), write_pins(&pins)).unwrap();
+    }
+
+    #[test]
+    fn values_that_are_not_utf8_count_as_set() {
+        use std::os::unix::ffi::OsStringExt;
+        let os = |k: &str, v: &[u8]| (OsString::from(k), OsString::from_vec(v.to_vec()));
+        let env =
+            Env::from_vars_os([os("GITHUB_ACTIONS", b"\xff"), os("CERTIFY_ALLOW_UNPINNED", b"1")]);
+        assert!(env.is_ci());
+        assert_eq!(
+            refuse_hatches_in_ci(&env).unwrap_err().to_string(),
+            "certify: error: CERTIFY_ALLOW_UNPINNED is refused in CI"
+        );
+        let env = Env::from_vars_os([os("CI", b"tru\xff"), os("CERTIFY_ALLOW_UNPINNED", b"\xff")]);
+        assert!(!env.is_ci());
+        assert!(!env.is_one("CERTIFY_ALLOW_UNPINNED"));
+        assert!(env.get("CERTIFY_ALLOW_UNPINNED").is_some());
     }
 
     #[test]

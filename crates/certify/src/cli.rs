@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use solar_certify_schema::request::Tier;
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     io::Write as _,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
@@ -44,18 +45,45 @@ pub const ENV_VARS: &[&str] = &[
     "CARGO_TARGET_DIR",
 ];
 
+/// The variables of [`ENV_VARS`] whose value the driver only tests for presence or compares with a
+/// word (`CI=true`, `GITHUB_ACTIONS` set, `CERTIFY_ALLOW_UNPINNED=1`...): one that is not UTF-8
+/// counts as set and equals no word, as the shell reads it. The driver parses the value of every
+/// other one, which must be UTF-8 ([`check_encoding`]).
+pub const PRESENCE_VARS: &[&str] = &[
+    "CI",
+    "GITHUB_ACTIONS",
+    "CERTIFY_ALLOW_UNPINNED",
+    "CERTIFY_ALLOW_FOREIGN_SOLAR",
+    "CERTIFY_SKIP_BUILD",
+    "CERTIFY_CLEAN_BUILD",
+];
+
+/// Refuses a variable of [`ENV_VARS`] that `get` finds set to a value that is not UTF-8, unless it
+/// is one of [`PRESENCE_VARS`].
+pub fn check_encoding(get: impl Fn(&str) -> Option<OsString>) -> Result<()> {
+    for var in ENV_VARS.iter().filter(|v| !PRESENCE_VARS.contains(v)) {
+        if get(var).is_some_and(|v| v.to_str().is_none()) {
+            return Err(Error::refused(format!("{var} is not UTF-8")));
+        }
+    }
+    Ok(())
+}
+
 /// The environment a run sees: the variables of [`ENV_VARS`] that are set. Taken once, so that
 /// every check reads the same values and tests pass their own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Env(pub BTreeMap<String, String>);
 
 impl Env {
-    /// The process's environment, restricted to [`ENV_VARS`].
+    /// The process's environment, restricted to [`ENV_VARS`]. A value that is not UTF-8 is kept,
+    /// lossily, so that it counts as set ([`check_encoding`] refuses one the driver parses).
     pub fn from_process() -> Self {
         Self(
             ENV_VARS
                 .iter()
-                .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+                .filter_map(|k| {
+                    std::env::var_os(k).map(|v| (k.to_string(), v.to_string_lossy().into_owned()))
+                })
                 .collect(),
         )
     }
@@ -143,6 +171,10 @@ pub fn main() -> ExitCode {
     let env = Env::from_process();
     let mut stdout = std::io::stdout().lock();
     let mut stderr = std::io::stderr().lock();
+    if let Err(e) = check_encoding(|k| std::env::var_os(k)) {
+        let _ = writeln!(stderr, "certify: error: {e}");
+        return ExitCode::from(u8::try_from(e.exit()).unwrap_or(1));
+    }
     let root = workspace_root();
     let result = match cli.command {
         Cmd::Run(args) => run_prepare(&root, &env, &args, &mut stdout, &mut stderr),
@@ -554,6 +586,28 @@ solidity-lean <head> at <tmp>/upstream
 certify: error: CERTIFY_PIN_BASE 1 is not the pin <pin> of tools/certify/solidity-lean.rev
 certify: error: CERTIFY_PIN_BASE needs SOLIDITY_LEAN_DIR
 certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW_UNPINNED=1 accepts it)
+"#]]
+        );
+    }
+
+    #[test]
+    fn encoding() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = || Some(OsString::from_vec(b"\xff".to_vec()));
+        for var in PRESENCE_VARS {
+            check_encoding(|k| if k == *var { bad() } else { None }).unwrap();
+        }
+        let refused: Vec<String> = ["SOLIDITY_LEAN_DIR", "LEAN_MEMORY", "CERTIFY_EXAMPLES"]
+            .map(|var| {
+                check_encoding(|k| if k == var { bad() } else { None }).unwrap_err().to_string()
+            })
+            .into();
+        snapbox::assert_data_eq!(
+            refused.join("\n"),
+            snapbox::str![[r#"
+SOLIDITY_LEAN_DIR is not UTF-8
+LEAN_MEMORY is not UTF-8
+CERTIFY_EXAMPLES is not UTF-8
 "#]]
         );
     }
