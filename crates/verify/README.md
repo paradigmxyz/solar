@@ -59,8 +59,8 @@ Flags:
   against its specs and its `assert`s (see Soundness mutation testing).
 
 A spec check exits 1 when a spec is violated, and 4 when it has no target, or a target it could not
-test or whose requires no sample satisfied: every target needs a verdict from samples that
-exercised it.
+test, whose requires no sample satisfied, or whose postconditions no sample that returned
+decided: every target needs a verdict from samples that exercised it.
 
 Imports resolve as with `solar` and solc, so a project needs no flattening: pass remappings as
 `PREFIX=PATH` (or `CONTEXT:PREFIX=PATH`), and `--base-path PATH` and `--include-path PATH` (`-I`).
@@ -733,8 +733,8 @@ The unmodified file runs first, as a control. Each mutant is:
 The exit status is the first that applies: 1 a false proof; 5 a crash, of the original or a
 mutant; 3 a run without an oracle result; 4 no evidence; 2 the verifier rejects the original as a
 whole; 0 otherwise. Only 0 passes. No evidence is: the original proves nothing; a proof of the
-original that no sample exercised (in every overload of its name: a sample whose requires held
-and that returned, or one that shows a violation); or fewer than `--min-mutants N` mutants
+original that no sample exercised (that very declaration: a sample whose requires held
+and that returned with every postcondition decided, or one that shows a violation); or fewer than `--min-mutants N` mutants
 (default 1, never 0) with a verdict, which an empty plan always is. A verdict is a witness
 (`false-proof`, `conditional`, `refused`) or every proof of the mutant exercised without one
 (`unwitnessed`).
