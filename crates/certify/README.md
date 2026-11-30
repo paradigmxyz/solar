@@ -61,8 +61,11 @@ prints `certify: error: MESSAGE` and exits non-zero:
   mount namespace whose home is read-only but the package's `.lake/build` (`sandbox.sh`), and,
   when `CERTIFY_CGROUP_PARENT` names a delegated cgroup, a child cgroup capped at
   `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB without swap, whose admission goes to
-  `admission/<step>.json` and into the manifest. Without a delegated subtree the run is admitted
-  against its own cgroup (`admit.sh`). The package's oleans are snapshotted before the builds and
+  `admission/<step>.json` and into the manifest. Before any lake process starts, the run is
+  admitted against its own cgroup as `admit.sh JOBS MB` admits it: not the root cgroup, its
+  `memory.max` a byte count of at least `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MiB and its
+  `memory.swap.max` 0, one job included; the refusals before Lean and `--prepare-only` start no
+  lake, so they need no such cgroup. The package's oleans are snapshotted before the builds and
   any change outside the module list Lean's report names fails the run (`guard_build.py`).
 - The kernel replay's receipt is checked once, by `run::check_replay`, wherever it is read (the
   proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem
