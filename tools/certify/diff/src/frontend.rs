@@ -21,7 +21,8 @@ pub struct Fields {
 pub fn fields(lean_dir: &Path) -> Result<Fields, String> {
     let code = "import sys, json\nsys.path.insert(0, sys.argv[1])\nimport solc_ast_to_lean_source as m\nprint(json.dumps({'child': sorted(m.SOURCE_CHILD_FIELDS), 'scalar': sorted(m.SOURCE_SCALAR_FIELDS | m.ANALYSIS_SCALAR_FIELDS)}))";
     let out = Command::new("python3")
-        .args(["-I", "-c", code])
+        .args(["-I", "-B", "-c", code])
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(lean_dir.join("scripts"))
         .output()
         .map_err(|e| e.to_string())?;
@@ -162,6 +163,20 @@ fn index(v: &Value, out: &mut HashMap<i64, String>) {
         Value::Array(a) => a.iter().for_each(|c| index(c, out)),
         _ => {}
     }
+}
+
+/// Every mismatch between two ASTs on the importer's fields. Imported units are compared by the
+/// references into them.
+pub fn compare(fields: &Fields, a: &Value, b: &Value) -> Vec<Mismatch> {
+    let mut w = Walk { f: fields, ids_a: HashMap::new(), ids_b: HashMap::new(), out: vec![] };
+    index(a, &mut w.ids_a);
+    index(b, &mut w.ids_b);
+    w.node("", a, b);
+    w.out
+}
+
+struct Compared {
+    out: Vec<Mismatch>,
 }
 
 pub struct Mismatch {
@@ -321,7 +336,8 @@ fn lean_text(
     contract: &str,
 ) -> Result<String, String> {
     let out = Command::new("python3")
-        .arg("-I")
+        .args(["-I", "-B"])
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(lean_dir.join("scripts/solc_ast_to_lean_source.py"))
         .arg(sol)
         .args(["--contract", contract, "--namespace", "DiffHarness.Src", "--body-only", "--solc"])
@@ -358,12 +374,7 @@ pub fn check(lean_dir: &Path, solc: &Path, solar: &Path, sol: &Path, contract: &
     let mut report = json!({ "source": sol, "contract": contract });
     match (&a, &b) {
         (Ok(a), Ok(b)) => {
-            let mut w =
-                Walk { f: &fields, ids_a: HashMap::new(), ids_b: HashMap::new(), out: vec![] };
-            index(a, &mut w.ids_a);
-            index(b, &mut w.ids_b);
-            // Imported units are compared by name only, by the references into them.
-            w.node("", a, b);
+            let w = Compared { out: compare(&fields, a, b) };
             let mut by_class: BTreeMap<String, usize> = BTreeMap::new();
             for m in &w.out {
                 *by_class.entry(format!("{}.{}", m.node, m.field)).or_default() += 1;

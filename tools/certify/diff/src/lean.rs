@@ -15,8 +15,10 @@ use std::{
 
 /// The front end's Lean AST of `contract` in `sol`, in namespace `DiffHarness.Src`.
 pub fn import(lean_dir: &Path, solc: &Path, sol: &Path, contract: &str) -> Result<String, String> {
+    // -B: nothing is written under the checkout (no bytecode cache next to the front end).
     let out = Command::new("python3")
-        .arg("-I")
+        .args(["-I", "-B"])
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(lean_dir.join("scripts/solc_ast_to_lean_source.py"))
         .arg(sol)
         .args(["--contract", contract, "--namespace", "DiffHarness.Src", "--body-only", "--solc"])
