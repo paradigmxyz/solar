@@ -8006,9 +8006,10 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// May the body of `f` change the memory object its parameter `n` refers to? Syntactic and
-    /// conservative: a write rooted at `n`, passing it on to a call, assembly that may write
-    /// memory other than the scratch space (see `yul::asm_keeps_memory`), or copying the
-    /// reference into another variable (which may then write it) all count.
+    /// conservative: a write rooted at `n`, passing it on to a call that may hand the reference
+    /// back (see `may_return_ref`), assembly that may write memory other than the scratch space
+    /// (see `yul::asm_keeps_memory`), or copying the reference into another variable (which may
+    /// then write it) all count.
     ///
     /// A callee's parameter is written when its own body writes it or passes it on to one that
     /// is, so the answer is the least fixed point over the calls reachable from `f`: call cycles
@@ -8147,6 +8148,75 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
     }
 
+    /// Whether a call through `callee` with `nargs` arguments may return a memory reference one
+    /// of its arguments shares, or run an internal function whose writes `effects` does not
+    /// follow: an internal or library function (or one a pointer may hold) that returns a
+    /// reference type, a struct constructor, or a call through a function-typed struct field.
+    /// An external call, a creation, a type conversion and a builtin return none.
+    fn may_return_ref(&self, callee: &'a Expr<'a>, nargs: usize) -> bool {
+        let refty = |f: &Func<'_>| {
+            f.rets.iter().any(|(_, t)| matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque))
+        };
+        match &callee.peel_parens().kind {
+            ExprKind::Ident(i) => {
+                let n = i.as_str();
+                if self.prog.struct_fields(n).is_some() || self.var_named(n) {
+                    return true;
+                }
+                let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
+                let scope = self.walk_scope.borrow().last().copied().unwrap_or(self.c);
+                let named: Vec<&Func<'a>> = scope
+                    .funcs
+                    .iter()
+                    .chain(free)
+                    .filter(|f| f.name == n && f.params.len() == nargs)
+                    .collect();
+                if named.is_empty() {
+                    // a builtin or conversion returns no reference; else a pointer.
+                    return !self.names_no_pointer(n);
+                }
+                named.into_iter().any(refty)
+            }
+            ExprKind::Member(base, m) => {
+                let m = m.as_str();
+                if let ExprKind::Ident(b) = &base.peel_parens().kind {
+                    let b = b.as_str();
+                    if b == "abi" && !self.bound_name(b) && self.prog.contract(b).is_none() {
+                        return false;
+                    }
+                    // `super.f` or `A.f` of the hierarchy: any definition of that name.
+                    if b == "super" || self.c.lin.iter().any(|x| x == b) {
+                        return self
+                            .c
+                            .funcs
+                            .iter()
+                            .chain(self.c.overridden.iter())
+                            .any(|f| f.name == m && refty(f));
+                    }
+                    if let Some(lib) =
+                        self.prog.contract(b).filter(|c| c.kind == ast::ContractKind::Library)
+                    {
+                        return lib
+                            .funcs
+                            .iter()
+                            .any(|f| f.name == m && f.params.len() == nargs && refty(f));
+                    }
+                }
+                if self.prog.using_fns(m, nargs).into_iter().any(|(_, f)| refty(f)) {
+                    return true;
+                }
+                // an internal function pointer held in a struct field; else `T(addr).f(..)`,
+                // `addr.call(..)` and the like: external, ABI-copied.
+                self.prog.structs.iter().any(|(_, fs)| {
+                    fs.iter().any(|(n, t)| n == m && matches!(t, Ty::Fn(_) | Ty::Opaque))
+                })
+            }
+            // call options apply only to external calls and creations.
+            ExprKind::New(_) | ExprKind::Type(_) | ExprKind::CallOptions(..) => false,
+            _ => true,
+        }
+    }
+
     fn mem_param_written_body(
         &self,
         f: &'p Func<'a>,
@@ -8163,12 +8233,18 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
             match &x.kind {
                 ExprKind::Call(callee, args) => {
-                    if args.exprs().any(is_n) && !self.reads_mem_args(f, callee, args.len()) {
-                        hit = true;
-                    }
+                    // What a callee writes through the parameter `n` is passed as is the
+                    // call edge `effects` records. Passing `n` on writes it here only when
+                    // the call may hand the reference back (see `may_return_ref`); an
+                    // external call copies its arguments.
+                    let mut passed =
+                        args.exprs().any(is_n) && !self.reads_mem_args(f, callee, args.len());
                     if let ExprKind::Member(b, _) = &callee.peel_parens().kind
                         && is_n(b)
                     {
+                        passed = true;
+                    }
+                    if passed && self.may_return_ref(callee, args.len()) {
                         hit = true;
                     }
                 }
