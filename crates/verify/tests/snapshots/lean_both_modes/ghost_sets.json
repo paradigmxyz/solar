@@ -108,64 +108,7 @@
                     }
                   }
                 ],
-                "ghostSets": [
-                  [
-                    "total",
-                    [
-                      [],
-                      {
-                        "bin": {
-                          "a": {
-                            "ghost": {
-                              "keys": [],
-                              "name": "total"
-                            }
-                          },
-                          "b": {
-                            "arg": {
-                              "i": 0
-                            }
-                          },
-                          "op": "add"
-                        }
-                      }
-                    ]
-                  ],
-                  [
-                    "per",
-                    [
-                      [
-                        {
-                          "env": {
-                            "v": "sender"
-                          }
-                        }
-                      ],
-                      {
-                        "bin": {
-                          "a": {
-                            "ghost": {
-                              "keys": [
-                                {
-                                  "env": {
-                                    "v": "sender"
-                                  }
-                                }
-                              ],
-                              "name": "per"
-                            }
-                          },
-                          "b": {
-                            "arg": {
-                              "i": 0
-                            }
-                          },
-                          "op": "add"
-                        }
-                      }
-                    ]
-                  ]
-                ],
+                "ghostSets": [],
                 "name": "G.add",
                 "params": [
                   {
@@ -1081,30 +1024,7 @@
                     }
                   }
                 ],
-                "ghostSets": [
-                  [
-                    "total",
-                    [
-                      [],
-                      {
-                        "bin": {
-                          "a": {
-                            "ghost": {
-                              "keys": [],
-                              "name": "total"
-                            }
-                          },
-                          "b": {
-                            "arg": {
-                              "i": 0
-                            }
-                          },
-                          "op": "add"
-                        }
-                      }
-                    ]
-                  ]
-                ],
+                "ghostSets": [],
                 "name": "G.over",
                 "params": [
                   {
@@ -1181,40 +1101,7 @@
                     }
                   }
                 ],
-                "ghostSets": [
-                  [
-                    "total",
-                    [
-                      [],
-                      {
-                        "bin": {
-                          "a": {
-                            "ghost": {
-                              "keys": [],
-                              "name": "total"
-                            }
-                          },
-                          "b": {
-                            "bin": {
-                              "a": {
-                                "lit": {
-                                  "v": "2"
-                                }
-                              },
-                              "b": {
-                                "arg": {
-                                  "i": 0
-                                }
-                              },
-                              "op": "mul"
-                            }
-                          },
-                          "op": "add"
-                        }
-                      }
-                    ]
-                  ]
-                ],
+                "ghostSets": [],
                 "name": "G.over",
                 "params": [
                   {
@@ -1398,7 +1285,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1408,7 +1296,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1418,7 +1307,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1428,7 +1318,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1438,7 +1329,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1448,7 +1340,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1458,7 +1351,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1468,7 +1362,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1478,7 +1373,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1488,7 +1384,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1498,7 +1395,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1508,7 +1406,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1518,7 +1417,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1528,7 +1428,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1538,7 +1439,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1548,7 +1450,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1558,7 +1461,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1568,7 +1472,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           }
         ],
         "ghost_refused": [
@@ -1625,6 +1530,156 @@
             "`iface_call` makes an external call (which may re-enter code that updates ghost variables)"
           ]
         ],
+        "ghost_sets": [
+          [
+            "G.add",
+            [
+              268690130,
+              [
+                [
+                  "total",
+                  [
+                    [],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [],
+                            "name": "total"
+                          }
+                        },
+                        "b": {
+                          "arg": {
+                            "i": 0
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ],
+                [
+                  "per",
+                  [
+                    [
+                      {
+                        "env": {
+                          "v": "sender"
+                        }
+                      }
+                    ],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [
+                              {
+                                "env": {
+                                  "v": "sender"
+                                }
+                              }
+                            ],
+                            "name": "per"
+                          }
+                        },
+                        "b": {
+                          "arg": {
+                            "i": 0
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ]
+              ]
+            ]
+          ],
+          [
+            "G.none",
+            [
+              2826427295,
+              []
+            ]
+          ],
+          [
+            "G.over",
+            [
+              1792336465,
+              [
+                [
+                  "total",
+                  [
+                    [],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [],
+                            "name": "total"
+                          }
+                        },
+                        "b": {
+                          "arg": {
+                            "i": 0
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ]
+              ]
+            ]
+          ],
+          [
+            "G.over",
+            [
+              3854491229,
+              [
+                [
+                  "total",
+                  [
+                    [],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [],
+                            "name": "total"
+                          }
+                        },
+                        "b": {
+                          "bin": {
+                            "a": {
+                              "lit": {
+                                "v": "2"
+                              }
+                            },
+                            "b": {
+                              "arg": {
+                                "i": 0
+                              }
+                            },
+                            "op": "mul"
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ]
+              ]
+            ]
+          ],
+          [
+            "G.dbl",
+            [
+              1563060323,
+              []
+            ]
+          ]
+        ],
         "name": "G"
       }
     ],
@@ -1639,5 +1694,5 @@
   },
   "kind": "spec_export",
   "schema": "solar-certify",
-  "version": "2.0"
+  "version": "2.1"
 }
