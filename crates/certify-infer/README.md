@@ -28,7 +28,6 @@ The Lean text of the resource module (its block facts and proof trees) is still 
 
 The source-level part of the fixed-fuel stage (the counted loop's shape from the solc AST, which
 gives `M` and where the limit is read) is the caller's: `loop_fuel` takes it as a `LoopBound`.
-`fixed_fuel` documents (schema 1.5 and before) are no longer written.
 
 ## Tests
 
