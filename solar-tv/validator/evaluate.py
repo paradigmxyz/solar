@@ -479,7 +479,8 @@ def evaluate_case(
                 audit.write(target, record)
         if (
             row["layer"] == "evmir"
-            and row["pass"] in {
+            and row["pass"]
+            in {
                 "cfg-simplify",
                 "terminal-dedup",
                 "inline-returns",
