@@ -1015,7 +1015,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         // constant holding a literal) is a constant: the real keccak256, so every way of
         // computing it agrees.
         if let [a] = argv
-            && let Some(bytes) = Self::known_bytes(a).or_else(|| self.const_bytes(a, 0))
+            && let Some(bytes) = self.known_bytes(a).or_else(|| self.const_bytes(a, 0))
         {
             let h = alloy_primitives::keccak256(&bytes);
             let t = num(&BigInt::from_bytes_be(num_bigint::Sign::Plus, h.as_slice()));
@@ -1074,7 +1074,7 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// The bytes `e` stands for when the source gives them: a string or hex literal, its
     /// conversion to `bytes` or `string`, or `abi.encodePacked` of such literals.
-    fn known_bytes(e: &Expr<'_>) -> Option<Vec<u8>> {
+    fn known_bytes(&self, e: &Expr<'_>) -> Option<Vec<u8>> {
         match &e.peel_parens().kind {
             ExprKind::Lit(lit, _) => match &lit.kind {
                 ast::LitKind::Str(_, b, _) => Some(b.as_byte_str().to_vec()),
@@ -1090,15 +1090,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ) =>
                 {
                     let xs: Vec<_> = args.exprs().collect();
-                    if xs.len() == 1 { Self::known_bytes(xs[0]) } else { None }
+                    if xs.len() == 1 { self.known_bytes(xs[0]) } else { None }
                 }
                 ExprKind::Member(b, m)
                     if matches!(&b.kind, ExprKind::Ident(i) if i.name == sym::abi)
+                        && self.prog.global("abi")
                         && m.as_str() == "encodePacked" =>
                 {
                     let mut out = vec![];
                     for x in args.exprs() {
-                        out.extend(Self::known_bytes(x)?);
+                        out.extend(self.known_bytes(x)?);
                     }
                     Some(out)
                 }
