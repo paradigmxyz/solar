@@ -419,7 +419,9 @@ pub(crate) fn head5(text: &str, sep: char) -> String {
 
 // --- the lakefile stanza ---
 
-/// Whether `name` is in the driver's name grammar: `[a-z][a-z0-9_]*_[0-9a-f]{8}`.
+/// Whether `name` is in the driver's name grammar: `[a-z][a-z0-9_]*_[0-9a-f]{8}`. The one rule
+/// for a run's name: the driver's `run` ([`crate::run::check_name`]), its library stanza
+/// ([`lakefile_lib`]) and the inputs commits ([`name_of`]) all read it.
 pub fn is_run_name(name: &str) -> bool {
     let b = name.as_bytes();
     let n = b.len();
@@ -462,7 +464,8 @@ pub fn py_repr(s: &str) -> String {
     out
 }
 
-fn check_name(name: &str) -> std::result::Result<(), String> {
+/// [`is_run_name`], with the refusal that names the grammar.
+pub fn check_name(name: &str) -> std::result::Result<(), String> {
     if is_run_name(name) {
         Ok(())
     } else {
