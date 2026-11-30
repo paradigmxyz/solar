@@ -44,7 +44,7 @@ use solar_certify_schema::{
     request::CertifyRequest,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     fs::OpenOptions,
     path::{Path, PathBuf},
@@ -736,6 +736,12 @@ pub struct ScriptedLean {
     pub replay: Option<ReplayReceipt>,
     /// The final check's answer.
     pub check_final: Option<LeanReport>,
+    /// The report each module's build writes, by module, as a part writes
+    /// `<module>.report.json` into [`Self::report_dir`].
+    pub parts: BTreeMap<String, LeanReport>,
+    /// Where the builds write their parts' reports and the final check its `check_final.json`;
+    /// nowhere when unset.
+    pub report_dir: Option<PathBuf>,
     /// Each call, in order: the step and its argument.
     pub calls: Vec<String>,
 }
@@ -755,6 +761,9 @@ impl Lean for ScriptedLean {
     fn build(&mut self, modules: &[String]) -> Result<()> {
         for m in modules {
             self.calls.push(format!("build {m}"));
+            if let (Some(dir), Some(report)) = (&self.report_dir, self.parts.get(m)) {
+                util::write(&dir.join(format!("{m}.report.json")), report.clone().write())?;
+            }
             if self.failing_module.as_deref() == Some(m) {
                 return Err(Error::refused(format!("{m} does not check")));
             }
@@ -769,6 +778,9 @@ impl Lean for ScriptedLean {
 
     fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
         self.calls.push(format!("check-final {}", request.display()));
+        if let (Some(dir), Some(report)) = (&self.report_dir, &self.check_final) {
+            util::write(&dir.join("check_final.json"), report.clone().write())?;
+        }
         Self::answer(&self.check_final, "check-final")
     }
 }
@@ -958,7 +970,7 @@ LEAN_MEMORY=4000
             failing_module: None,
             replay: Some(receipt()),
             check_final: Some(report("check_final.json")),
-            calls: Vec::new(),
+            ..Default::default()
         }
     }
 

@@ -196,6 +196,61 @@ impl Control {
     }
 }
 
+/// The modules a `modules` report plans, in order: the `module` of each entry of its `plan`
+/// probe (`[{module, path, part}]`), each of which writes `<module>.report.json` in the run's
+/// directory.
+pub fn planned_modules(report: &LeanReport) -> Result<Vec<String>> {
+    let refuse = |why: &str| Error::refused(format!("the plan of {} {why}", report.module));
+    let plan = report
+        .probes
+        .get("plan")
+        .ok_or_else(|| refuse("is missing (no plan probe)"))?
+        .as_array()
+        .ok_or_else(|| refuse("is not a list"))?;
+    plan.iter()
+        .map(|entry| {
+            let module = entry.get("module").and_then(|m| m.as_str()).unwrap_or_default();
+            if !lake::is_module_name(module) {
+                return Err(refuse(&format!("holds {entry}, not a part with a module name")));
+            }
+            Ok(module.to_string())
+        })
+        .collect()
+}
+
+/// Where the part `module` writes its report: `<module>.report.json` in the run's directory
+/// `dir`.
+pub fn part_report(dir: &Path, module: &str) -> PathBuf {
+    dir.join(format!("{module}.report.json"))
+}
+
+/// Where the final check writes its report: `check_final.json` in the run's directory `dir`.
+pub fn check_final_report(dir: &Path) -> PathBuf {
+    dir.join("check_final.json")
+}
+
+/// The classes of the refusals a control's Lean steps wrote in the run's directory `dir`: each
+/// planned module's report, then the final check's, in order and each class once; none when none
+/// of them wrote a report.
+pub fn control_classes(dir: &Path, plan: &[String]) -> Option<Vec<String>> {
+    let reports: Vec<LeanReport> = plan
+        .iter()
+        .map(|m| part_report(dir, m))
+        .chain([check_final_report(dir)])
+        .filter_map(|p| LeanReport::read(&util::read_to_string(&p).ok()?).ok())
+        .collect();
+    if reports.is_empty() {
+        return None;
+    }
+    let mut classes: Vec<String> = Vec::new();
+    for c in reports.iter().flat_map(refused_classes) {
+        if !classes.contains(&c) {
+            classes.push(c);
+        }
+    }
+    Some(classes)
+}
+
 /// The classes of the theorems a report did not accept.
 pub fn refused_classes(report: &LeanReport) -> Vec<String> {
     let mut classes: Vec<String> = report
@@ -258,8 +313,10 @@ pub fn write_mutants(
     Ok(mutants)
 }
 
-/// Runs each mutant through Lean (its modules, then their builds, whose failure is expected) and
-/// reads the classes from the report it names.
+/// Runs each mutant through Lean (its modules, then their builds, whose failure is expected, and
+/// the final check when every module built) and reads the classes from the reports its parts and
+/// the final check wrote ([`control_classes`]), never from the modules step's own report, which
+/// only plans. The reports an earlier run or control left there are removed first.
 pub fn run_controls(
     lean: &mut dyn StepLean,
     mutants: &[(PathBuf, CertifyRequest)],
@@ -269,23 +326,37 @@ pub fn run_controls(
         .iter()
         .map(|(path, request)| {
             let negative = request.negative.clone().expect("a mutant carries its control");
-            let report_path = path.parent().unwrap_or(Path::new("")).join(&request.report);
+            let dir = path.parent().unwrap_or(Path::new(""));
             let got = (|| -> Option<Vec<String>> {
                 let modules = lean.modules(path).ok()?;
+                let plan = planned_modules(&modules).ok()?;
+                for stale in
+                    plan.iter().map(|m| part_report(dir, m)).chain([check_final_report(dir)])
+                {
+                    if stale.exists() {
+                        std::fs::remove_file(&stale).ok()?;
+                    }
+                }
+                let mut built = false;
                 if let Ok(list) = lake::module_list(&modules) {
+                    built = true;
                     for module in &list {
                         lean.set_build_prefix(prefix(&format!(
                             "negative-{}-{module}",
                             negative.id
                         )));
                         if lean.build(std::slice::from_ref(module)).is_err() {
+                            built = false;
                             break;
                         }
                     }
                     lean.set_build_prefix(Vec::new());
                 }
-                let text = util::read_to_string(&report_path).ok()?;
-                LeanReport::read(&text).ok().map(|r| refused_classes(&r))
+                if built {
+                    // Every part accepted the mutant: the final check may still refuse it.
+                    let _ = lean.check_final(path);
+                }
+                control_classes(dir, &plan)
             })();
             Control { id: negative.id, expected: negative.expected_class, got }
         })
@@ -331,6 +402,76 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
         report.theorems[0].status = TheoremStatus::Failed;
         report.theorems[0].class = Some("mismatch".into());
         assert_eq!(refused_classes(&report), ["mismatch"]);
+    }
+
+    #[test]
+    fn controls_read_the_parts_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("certify_request.evm-add-sub.json");
+        let mut request: CertifyRequest = fixture("certify_request.json");
+        request.negative = Some(solar_certify_schema::request::Negative {
+            id: "evm-add-sub".into(),
+            expected_class: "mismatch".into(),
+        });
+        let report = |module: &str, class: Option<&str>| {
+            let mut r: LeanReport = fixture("lean_report.json");
+            r.module = module.into();
+            r.theorems.truncate(1);
+            if let Some(class) = class {
+                r.theorems[0].status = TheoremStatus::Refused;
+                r.theorems[0].class = Some(class.into());
+            } else {
+                r.theorems[0].status = TheoremStatus::Checked;
+            }
+            r
+        };
+        // The modules step plans two parts; its own report holds no refusal.
+        let mut modules = report("x", None);
+        modules.theorems.clear();
+        modules.probes.insert("modules".into(), serde_json::json!(["x.Source", "x.Shape"]));
+        modules.probes.insert(
+            "plan".into(),
+            serde_json::json!([
+                {"module": "x.Source", "path": "Certified/x/Source.lean", "part": "source"},
+                {"module": "x.Shape", "path": "Certified/x/Shape.lean", "part": "shape"},
+            ]),
+        );
+        let mut lean = lake::ScriptedLean {
+            modules: Some(modules),
+            failing_module: Some("x.Shape".into()),
+            check_final: Some(report("x.Final", Some("statement"))),
+            report_dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        lean.parts.insert("x.Source".into(), report("x.Source", None));
+        lean.parts.insert("x.Shape".into(), report("x.Shape", Some("mismatch")));
+        // A report an earlier run left is not this control's.
+        util::write(
+            &part_report(dir.path(), "x.Source"),
+            report("x.Source", Some("stale")).write(),
+        )
+        .unwrap();
+        let mutants = vec![(path, request)];
+        let prefix = |_: &str| Vec::new();
+        let refused = run_controls(&mut lean, &mutants, &prefix);
+        // The parts accept the mutant, so the final check's refusal is the one read.
+        lean.failing_module = None;
+        lean.parts.insert("x.Shape".into(), report("x.Shape", None));
+        let late = run_controls(&mut lean, &mutants, &prefix);
+        assert_data_eq!(
+            format!("{}\n{}\n{}", refused[0].line(), late[0].line(), lean.calls.join("\n")),
+            str![[r#"
+negative evm-add-sub: refused as mismatch
+negative evm-add-sub: refused as statement (expected mismatch)
+modules [..]/certify_request.evm-add-sub.json
+build x.Source
+build x.Shape
+modules [..]/certify_request.evm-add-sub.json
+build x.Source
+build x.Shape
+check-final [..]/certify_request.evm-add-sub.json
+"#]]
+        );
     }
 
     #[test]
