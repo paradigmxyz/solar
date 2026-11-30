@@ -9746,8 +9746,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         );
                     }
                     let ret = ret.unwrap();
-                    let sig: Vec<String> = f.params.iter().map(|p| p.1.name()).collect();
-                    let fname = format!("|fn.{}.{}({})|", c.name, f.name, sig.join(","));
+                    let fname = Self::pure_fn_name(c, f);
                     let key = format!("{fname}/{}", args.len());
                     if self.declared_funs.insert(key) {
                         let a: Vec<String> = f.params.iter().map(|p| p.1.sort()).collect();
@@ -10104,6 +10103,14 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut rets = result?;
         self.ret_alias = self.ret_alias_out.take();
         self.storage_param_out = rets.split_off(f.rets.len());
+        // A deterministic pure function's result is its spec-level application: specs and loop
+        // invariants that name f(args) see what this call returned (on the paths it returned).
+        if !self.spec
+            && rets.len() == 1
+            && let Some(uf) = self.pure_app(c, f, &args)
+        {
+            self.assume(&format!("(= {} {uf})", rets[0].t));
+        }
         // The callee's state (not its locals of a state variable's name) becomes the caller's
         // state (not the caller's locals of that name).
         let callee_store = Self::storage_view(&callee_env);
@@ -10122,6 +10129,340 @@ impl<'p, 'a> Vc<'p, 'a> {
             Ok(())
         })?;
         Ok(rets)
+    }
+
+    /// The name of the uninterpreted function a pure function `f` of `c` stands for in specs:
+    /// `|fn.C.f(T..)|` by its parameter types as the verifier lowers them, with its
+    /// declaration added when another function of `c` of that name lowers to the same types
+    /// (an override, or overloads on a user-defined value type, a contract type and an
+    /// address), so that two declarations never share one.
+    fn pure_fn_name(c: &Contract<'a>, f: &Func<'a>) -> String {
+        let sig = |g: &Func<'a>| g.params.iter().map(|p| p.1.name()).collect::<Vec<_>>().join(",");
+        let s = sig(f);
+        let base = format!("fn.{}.{}({s})", c.name, f.name);
+        let shared = f.span.is_dummy()
+            || c.funcs
+                .iter()
+                .chain(&c.overridden)
+                .any(|g| g.name == f.name && g.span != f.span && sig(g) == s);
+        if shared {
+            format!("|{base}@{}.{}|", f.contract, f.span.lo().0)
+        } else {
+            format!("|{base}|")
+        }
+    }
+
+    /// The spec-level application `|fn.C.f(T..)|(args)` of a deterministic pure function with
+    /// scalar parameters and one scalar result (what specs see of a pure function without a
+    /// single `return`), declared on first use.
+    fn pure_app(&mut self, c: &'p Contract<'a>, f: &'p Func<'a>, args: &[Val]) -> Option<String> {
+        let scalar = |t: &Ty| t.sort() == "Int" || t.sort() == "Bool";
+        if f.spec_body.is_some()
+            || f.opaque
+            || f.rets.len() != 1
+            || !scalar(&f.rets[0].1)
+            || !f.params.iter().all(|p| scalar(&p.1))
+            || args.len() != f.params.len()
+            || f.span.is_dummy()
+            || !self.deterministic(f, &mut FxHashSet::default())
+        {
+            return None;
+        }
+        let ret = f.rets[0].1.clone();
+        let fname = Self::pure_fn_name(c, f);
+        if self.declared_funs.insert(format!("{fname}/{}", args.len())) {
+            let a: Vec<String> = f.params.iter().map(|p| p.1.sort()).collect();
+            self.smt.send(&format!(
+                "(declare-fun {fname} ({}) {})
+",
+                a.join(" "),
+                ret.sort()
+            ));
+            self.ret_bound(&fname, &ret);
+        }
+        Some(if args.is_empty() {
+            fname
+        } else {
+            let ts: Vec<String> = f
+                .params
+                .iter()
+                .zip(args)
+                .map(|((_, ty), a)| Self::coerce(ty, a.clone()).t)
+                .collect();
+            format!("({fname} {})", ts.join(" "))
+        })
+    }
+
+    /// Whether `f` computes a function of its arguments alone: pure, no modifier, no external
+    /// call, creation or call through a pointer, no environment read (`msg`, `block`, `tx`,
+    /// `this`, `gasleft`), assembly of arithmetic only, and the same of every function it calls.
+    fn deterministic(&self, f: &'p Func<'a>, seen: &mut FxHashSet<String>) -> bool {
+        // Each declaration once: by its contract and item, as overloads share a name.
+        if f.span.is_dummy() {
+            return false;
+        }
+        if !seen.insert(format!("{}@{}", f.contract, f.span.lo().0)) {
+            return true;
+        }
+        let Some(body) = &f.item.body else { return false };
+        if !matches!(f.item.header.state_mutability(), ast::StateMutability::Pure)
+            || !f.item.header.modifiers.is_empty()
+        {
+            return false;
+        }
+        const ARITH: &[&str] = &[
+            "add",
+            "sub",
+            "mul",
+            "div",
+            "sdiv",
+            "mod",
+            "smod",
+            "exp",
+            "not",
+            "lt",
+            "gt",
+            "slt",
+            "sgt",
+            "eq",
+            "iszero",
+            "and",
+            "or",
+            "xor",
+            "byte",
+            "shl",
+            "shr",
+            "sar",
+            "addmod",
+            "mulmod",
+            "signextend",
+            "clz",
+        ];
+        // Assembly that computes only arithmetic of its operands, none of which is a reference
+        // (`refs`: a variable with a data location, whose Yul value is an address, a memory
+        // allocation's or calldata's, that no value of the arguments fixes).
+        fn asm_arith(b: &ast::yul::Block<'_>, refs: &FxHashSet<String>, ok: &mut bool) {
+            fn ex(e: &ast::yul::Expr<'_>, refs: &FxHashSet<String>, ok: &mut bool) {
+                match &e.kind {
+                    ast::yul::ExprKind::Call(c) => {
+                        *ok &= ARITH.contains(&c.name.as_str());
+                        for a in c.arguments.iter() {
+                            ex(a, refs, ok);
+                        }
+                    }
+                    ast::yul::ExprKind::Path(p) => *ok &= !refs.contains(p.first().as_str()),
+                    ast::yul::ExprKind::Lit(_) => {}
+                }
+            }
+            for s in b.stmts.iter() {
+                use ast::yul::StmtKind as K;
+                match &s.kind {
+                    K::Block(b) => asm_arith(b, refs, ok),
+                    // Assigning a reference sets the address it holds, so a target that is a
+                    // reference makes the function no function of its arguments either.
+                    K::AssignSingle(t, e) => {
+                        *ok &= !refs.contains(t.first().as_str());
+                        ex(e, refs, ok);
+                    }
+                    K::AssignMulti(ts, e) => {
+                        *ok &= ts.iter().all(|t| !refs.contains(t.first().as_str()));
+                        ex(e, refs, ok);
+                    }
+                    K::Expr(e) => ex(e, refs, ok),
+                    K::VarDecl(_, Some(e)) => ex(e, refs, ok),
+                    K::VarDecl(_, None) => {}
+                    K::If(c, b) => {
+                        ex(c, refs, ok);
+                        asm_arith(b, refs, ok);
+                    }
+                    K::Switch(sw) => {
+                        ex(&sw.selector, refs, ok);
+                        for c in sw.cases.iter() {
+                            asm_arith(&c.body, refs, ok);
+                        }
+                    }
+                    _ => *ok = false,
+                }
+            }
+        }
+        let mut ok = true;
+        let mut callees: Vec<&'p Func<'a>> = vec![];
+        let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
+        let owner = self.prog.contract(&f.contract);
+        // a function-typed local or parameter of that name holds any function.
+        let ptrs = Self::fn_ptr_names(f.item);
+        // every variable the function declares, which may hide a library's name.
+        let vars = Self::var_names(f.item);
+        let refs = Self::ref_names(f.item);
+        // a state variable that is no constant (an immutable the constructor has yet to set,
+        // say) is no argument.
+        let state_var = |n: &str| {
+            owner.into_iter().chain([self.c]).any(|c| {
+                c.state.iter().any(|s| !s.constant && crate::hir::Names::name_of(&s.name) == n)
+            })
+        };
+        for s in body.stmts.iter() {
+            walk::all_stmts(s, &mut |s| {
+                match &s.kind {
+                    StmtKind::Assembly(a) => asm_arith(&a.block, &refs, &mut ok),
+                    StmtKind::Try(_) | StmtKind::Emit(..) => ok = false,
+                    _ => {}
+                }
+                walk::stmt_exprs(s, &mut |e| {
+                    walk::sub_exprs(e, &mut |x| match &x.kind {
+                        ExprKind::Ident(i)
+                            if matches!(
+                                i.as_str(),
+                                "msg" | "block" | "tx" | "this" | "gasleft"
+                            ) =>
+                        {
+                            ok = false
+                        }
+                        ExprKind::Ident(i) if state_var(i.as_str()) => ok = false,
+                        ExprKind::New(_) => ok = false,
+                        ExprKind::Call(callee, args) => {
+                            let n = args.len();
+                            match &callee.peel_parens().kind {
+                                ExprKind::Ident(i) => {
+                                    // the running contract's override of a virtual function may
+                                    // be what runs.
+                                    let named: Vec<&'p Func<'a>> = owner
+                                        .map(|c| &c.funcs[..])
+                                        .unwrap_or(&[])
+                                        .iter()
+                                        .chain(&self.c.funcs)
+                                        .chain(free)
+                                        .filter(|g| g.name == i.as_str() && g.params.len() == n)
+                                        .collect();
+                                    if (named.is_empty() && !self.names_no_pointer(i.as_str()))
+                                        || ptrs.contains(i.as_str())
+                                    {
+                                        ok = false;
+                                    }
+                                    callees.extend(named);
+                                }
+                                ExprKind::Member(b, m) => {
+                                    match self.member_callees(&vars, callee, b, m.as_str(), n) {
+                                        Some(gs) => callees.extend(gs),
+                                        None => ok = false,
+                                    }
+                                }
+                                ExprKind::Type(_) | ExprKind::New(_) => {}
+                                _ => ok = false,
+                            }
+                        }
+                        _ => {}
+                    })
+                });
+            });
+        }
+        ok && callees.into_iter().all(|g| self.deterministic(g, seen))
+    }
+
+    /// The functions a member call `b.m(..)` with `n` arguments in a deterministic function
+    /// may run, when each is an internal library or free function; None when it may be anything
+    /// else (an external call, a call through a function-typed field). `abi`'s encoders and
+    /// decoder run no function. With the compiler's names, the function its callee resolves to;
+    /// without them, a call `L.m(..)` of a library `L` that no variable's name hides, as
+    /// any of `L`'s functions of that name and arity.
+    fn member_callees(
+        &self,
+        vars: &FxHashSet<String>,
+        callee: &'a Expr<'a>,
+        b: &'a Expr<'a>,
+        m: &str,
+        n: usize,
+    ) -> Option<Vec<&'p Func<'a>>> {
+        let internal = |g: &Func<'a>| {
+            matches!(
+                g.item.header.visibility(),
+                None | Some(ast::Visibility::Internal | ast::Visibility::Private)
+            )
+        };
+        let base = match &b.peel_parens().kind {
+            ExprKind::Ident(l) => Some(l.as_str()),
+            _ => None,
+        };
+        // a name no variable takes: the function's own, or a state variable or constant.
+        let free_name = |l: &str| {
+            !vars.contains(l)
+                && !self
+                    .prog
+                    .contracts
+                    .iter()
+                    .any(|c| c.state.iter().any(|s| crate::hir::Names::name_of(&s.name) == l))
+        };
+        if let Some(names) = &self.prog.names {
+            let Some(item) = names.callee(callee.span).map(|c| c.item) else {
+                return (base == Some("abi") && free_name("abi")).then(Vec::new);
+            };
+            let g = self
+                .prog
+                .contracts
+                .iter()
+                .filter(|c| c.kind == ast::ContractKind::Library)
+                .flat_map(|c| c.funcs.iter())
+                .find(|g| !item.is_dummy() && g.span == item && g.name == m)?;
+            return internal(g).then(|| vec![g]);
+        }
+        let l = base.filter(|l| free_name(l))?;
+        if l == "abi" {
+            return Some(vec![]);
+        }
+        let lib = self.prog.contract(l).filter(|c| c.kind == ast::ContractKind::Library)?;
+        let gs: Vec<&'p Func<'a>> =
+            lib.funcs.iter().filter(|g| g.name == m && g.params.len() == n).collect();
+        (!gs.is_empty() && gs.iter().all(|g| internal(g))).then_some(gs)
+    }
+
+    /// The names of every variable function `item` declares: parameters, returns and locals.
+    /// The names of the variables `item` declares with a data location (memory, calldata or
+    /// storage references), whose values in assembly are addresses.
+    fn ref_names(item: &'a ast::ItemFunction<'a>) -> FxHashSet<String> {
+        let name = |v: &ast::VariableDefinition<'_>| {
+            v.data_location.is_some().then(|| v.name.map(|n| n.as_str().to_string())).flatten()
+        };
+        let mut names: FxHashSet<String> = item
+            .header
+            .parameters
+            .iter()
+            .chain(item.header.returns().iter())
+            .filter_map(name)
+            .collect();
+        for s in item.body.iter().flat_map(|b| b.stmts.iter()) {
+            walk::all_stmts(s, &mut |s| match &s.kind {
+                StmtKind::DeclSingle(v) => names.extend(name(v)),
+                StmtKind::DeclMulti(vs, _) => {
+                    names.extend(vs.iter().filter_map(|v| v.as_ref().unspan()).filter_map(&name))
+                }
+                _ => {}
+            });
+        }
+        names
+    }
+
+    fn var_names(item: &'a ast::ItemFunction<'a>) -> FxHashSet<String> {
+        let name = |v: &ast::VariableDefinition<'_>| v.name.map(|n| n.as_str().to_string());
+        let mut names: FxHashSet<String> = item
+            .header
+            .parameters
+            .iter()
+            .chain(item.header.returns().iter())
+            .filter_map(name)
+            .collect();
+        for s in item.body.iter().flat_map(|b| b.stmts.iter()) {
+            walk::all_stmts(s, &mut |s| match &s.kind {
+                StmtKind::DeclSingle(v) => names.extend(name(v)),
+                StmtKind::DeclMulti(vs, _) => {
+                    names.extend(vs.iter().filter_map(|v| v.as_ref().unspan()).filter_map(&name))
+                }
+                StmtKind::Try(t) => {
+                    names.extend(t.clauses.iter().flat_map(|c| c.args.iter()).filter_map(&name))
+                }
+                _ => {}
+            });
+        }
+        names
     }
 
     /// The length of untracked bytes t: a function of the value, as .length reads it.
