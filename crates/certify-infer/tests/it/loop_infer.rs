@@ -5,12 +5,12 @@
 #![allow(clippy::disallowed_methods)]
 
 use alloy_primitives::U256;
-use snapbox::{Data, assert_data_eq};
+use snapbox::{Data, assert_data_eq, str};
 use solar_certify_infer::{
     invariant::{
-        Engine, Fm, Options, Target, all_seqs, annotation, bnorm, engine, fmt_f, halt_goals,
-        halt_goals_w, hyp, infer, lean_f, lean_w, parse_legacy_f, smt, translate, weval,
-        while_candidate,
+        Engine, Fm, Options, Outcome, Target, all_seqs, annotation, bnorm, engine, fmt_f,
+        halt_goals, halt_goals_w, hyp, infer, lean_f, lean_w, parse_legacy_f, smt, translate,
+        weval, while_candidate,
     },
     leaves::{LoopLeaves, OByte, Out, Tree, WhileHeader, Word, json, word},
 };
@@ -88,7 +88,7 @@ fn differential() {
         let (leaves, opts) = read_case(&dir);
         let out = infer(&leaves, &opts).unwrap();
         let mut rep = out.report.clone();
-        rep["exit"] = out.code().into();
+        rep.insert("exit", json::J::Num(out.code().to_string()));
         let text = serde_json::to_string_pretty(&rep).unwrap() + "\n";
         assert_data_eq!(text, Data::read_from(&dir.join("expected_report.json"), None).raw());
         if let Some(c) = out.candidate_json() {
@@ -113,6 +113,38 @@ fn leaves_round_trip() {
     let big = r#"{"format":"loop leaves 1","sel":1,"n":0,"nhw":0,"cases":[],"le":[[[],["back",[["lit",115792089237316195423570985008687907853269984665640564039457584007913129639935]]]]],"li":[]}"#;
     let l = LoopLeaves::parse(big).unwrap();
     assert_eq!(l.entry[0].out, Out::Back { words: vec![Word::lit(U256::MAX)] });
+}
+
+/// A candidate's words past 2^64 are JSON numbers, as Python's `json` writes them, and read back.
+#[test]
+fn big_candidate_round_trips() {
+    let two64 = Word::lit(U256::from(1u128 << 64));
+    let inv = vec![Fm::Le(a(0), two64.clone()), Fm::Lin(a(0), a(1), a(2), lit_w())];
+    let out = Outcome {
+        report: Default::default(),
+        found: Some((inv.clone(), lit_w())),
+        source: Some("candidate".into()),
+        log: vec![],
+    };
+    let c = out.candidate_json().unwrap();
+    assert_data_eq!(
+        format!("{}\n{}", c["I"], c["mu"]),
+        str![[r#"
+[["le",["arg",0],["lit",18446744073709551616]],["lin",["arg",0],["arg",1],["arg",2],["lit",115792089237316195423570985008687907853269984665640564039457584007913129639935]]]
+["lit",115792089237316195423570985008687907853269984665640564039457584007913129639935]
+"#]]
+    );
+    let j = json::parse(&serde_json::to_string_pretty(&c).unwrap()).unwrap();
+    let json::J::Arr(fs) = &j["I"] else { panic!("no I: {j}") };
+    assert_eq!(fs.iter().map(|f| parse_legacy_f(f).unwrap()).collect::<Vec<_>>(), inv);
+    assert_eq!(word(&j["mu"]).unwrap(), lit_w());
+    // Earlier builds wrote such words as strings: those still read.
+    let old = json::parse(r#"["lit", "18446744073709551616"]"#).unwrap();
+    assert_eq!(word(&old).unwrap(), two64);
+}
+
+fn lit_w() -> Word {
+    Word::lit(w())
 }
 
 /// A header writes its exit words as `exits`, and a header with the 1.x drafts' `exit` is refused.

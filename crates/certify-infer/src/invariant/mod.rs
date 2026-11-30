@@ -642,21 +642,6 @@ pub fn lean_f(f: &Fm) -> Result<String, Unsupported> {
     })
 }
 
-/// A formula in the positional JSON of the leaves (`["lin", a, b, c, d]`), for reports.
-pub fn legacy_f(f: &Fm) -> String {
-    match f {
-        Fm::Fact(e, b) => format!("[\"fact\", {}, {b}]", e.legacy()),
-        Fm::Le(a, b) => format!("[\"le\", {}, {}]", a.legacy(), b.legacy()),
-        Fm::Lt(a, b) => format!("[\"lt\", {}, {}]", a.legacy(), b.legacy()),
-        Fm::Eq(a, b) => format!("[\"eq\", {}, {}]", a.legacy(), b.legacy()),
-        Fm::Lin(a, b, c, d) => {
-            format!("[\"lin\", {}, {}, {}, {}]", a.legacy(), b.legacy(), c.legacy(), d.legacy())
-        }
-        Fm::Or(f, g) => format!("[\"or\", {}, {}]", legacy_f(f), legacy_f(g)),
-        Fm::Not(f) => format!("[\"not\", {}]", legacy_f(f)),
-    }
-}
-
 /// A positional formula (`["le", a, b]`), as candidates are written today.
 pub fn parse_legacy_f(j: &crate::leaves::json::J) -> Result<Fm, crate::leaves::LeavesError> {
     use crate::leaves::{LeavesError, json::J, word};

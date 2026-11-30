@@ -19,7 +19,8 @@
 //! [`LoopLeaves`] serializes in the schema's style (externally tagged objects, integers as decimal
 //! strings, like [`solar_certify_schema::invariant::WExpr`]). [`LoopLeaves::parse`] also reads the
 //! positional `loop leaves 1` JSON the Lean exporters write today (`["lit", 5]`, `["back",
-//! [...]]`), with exact integers.
+//! [...]]`), with exact integers: JSON numbers of any size, as Python's `json` writes them
+//! ([`Word::legacy_json`] writes them the same way).
 
 use alloy_primitives::U256;
 use serde::{Deserialize, Serialize};
@@ -112,6 +113,31 @@ impl Word {
                 WExpr::Hash { a: Box::new(a.to_schema()), b: Box::new(b.to_schema()) }
             }
             Self::Caller => WExpr::Caller,
+        }
+    }
+
+    /// The positional JSON value the Lean exporters write (`GenInfer.wj`), integers as JSON
+    /// numbers of any size.
+    pub fn legacy_json(&self) -> json::J {
+        use json::J;
+        let tag = |t: &str, mut xs: Vec<J>| {
+            xs.insert(0, J::Str(t.into()));
+            J::Arr(xs)
+        };
+        match self {
+            Self::Lit { n } => tag("lit", vec![J::Num(n.to_string())]),
+            Self::Arg { i } => tag("arg", vec![J::Num(i.to_string())]),
+            Self::Init { slot } => tag("init", vec![J::Num(slot.to_string())]),
+            Self::Un { op, a } => tag("un", vec![J::Str(un_name(*op).into()), a.legacy_json()]),
+            Self::Bin { op, a, b } => {
+                tag("bin", vec![J::Str(bin_name(*op).into()), a.legacy_json(), b.legacy_json()])
+            }
+            Self::Sinit { k } => tag("sinit", vec![k.legacy_json()]),
+            Self::Sel { c, a, b } => {
+                tag("sel", vec![c.legacy_json(), a.legacy_json(), b.legacy_json()])
+            }
+            Self::Hash { a, b } => tag("hash", vec![a.legacy_json(), b.legacy_json()]),
+            Self::Caller => tag("caller", vec![]),
         }
     }
 
@@ -423,10 +449,12 @@ fn tag(j: &json::J) -> Result<(&str, &[json::J]), LeavesError> {
 }
 
 fn big(j: &json::J) -> Result<U256, LeavesError> {
-    match j {
-        json::J::Num(s) => s.parse().map_err(|_| LeavesError(format!("not a word: {s}"))),
-        _ => err("expected a number"),
+    // NOTE: earlier builds wrote candidate words past 2^53 as decimal strings; those still read.
+    let (json::J::Num(s) | json::J::Str(s)) = j else { return err("expected a number") };
+    if s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
+        return err(format!("not a word: {s}"));
     }
+    U256::from_str_radix(s, 10).map_err(|_| LeavesError(format!("not a word: {s}")))
 }
 
 fn num<T: std::str::FromStr>(j: &json::J) -> Result<T, LeavesError> {
@@ -577,13 +605,18 @@ mod dec {
     }
 }
 
-/// A JSON reader that keeps every number's digits (the Lean exporters write words of any size as
-/// bare numbers).
+/// A JSON reader and writer that keeps every number's digits (the Lean exporters and Python's
+/// `json` write words of any size as bare numbers).
 pub mod json {
+    use serde::{Serialize, Serializer, ser::Error as _};
+    use serde_json::{Value, value::RawValue};
+    use std::fmt;
+
     /// A JSON value with numbers as their text.
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
     #[allow(missing_docs)]
     pub enum J {
+        #[default]
         Null,
         Bool(bool),
         Num(String),
@@ -599,6 +632,73 @@ pub mod json {
                 Self::Obj(kv) => kv.iter().find(|(x, _)| x == k).map(|(_, v)| v),
                 _ => None,
             }
+        }
+
+        /// Sets an object's field (nothing on any other value). A new field goes before the first
+        /// greater name, which keeps sorted fields sorted, as a `serde_json::Value`'s are.
+        pub fn insert(&mut self, k: &str, v: Self) {
+            let Self::Obj(kv) = self else { return };
+            if let Some((_, slot)) = kv.iter_mut().find(|(x, _)| x == k) {
+                *slot = v;
+                return;
+            }
+            let at = kv.iter().position(|(x, _)| x.as_str() > k).unwrap_or(kv.len());
+            kv.insert(at, (k.into(), v));
+        }
+    }
+
+    impl From<Value> for J {
+        fn from(v: Value) -> Self {
+            match v {
+                Value::Null => Self::Null,
+                Value::Bool(b) => Self::Bool(b),
+                Value::Number(n) => Self::Num(n.to_string()),
+                Value::String(s) => Self::Str(s),
+                Value::Array(xs) => Self::Arr(xs.into_iter().map(Self::from).collect()),
+                Value::Object(kv) => {
+                    Self::Obj(kv.into_iter().map(|(k, v)| (k, v.into())).collect())
+                }
+            }
+        }
+    }
+
+    /// Numbers are written as their text, so words of any size stay JSON numbers with
+    /// `serde_json`'s serializer.
+    impl Serialize for J {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            match self {
+                Self::Null => s.serialize_unit(),
+                Self::Bool(b) => s.serialize_bool(*b),
+                Self::Num(n) => {
+                    RawValue::from_string(n.clone()).map_err(S::Error::custom)?.serialize(s)
+                }
+                Self::Str(x) => s.serialize_str(x),
+                Self::Arr(xs) => s.collect_seq(xs),
+                Self::Obj(kv) => s.collect_map(kv.iter().map(|(k, v)| (k, v))),
+            }
+        }
+    }
+
+    /// The compact JSON text.
+    impl fmt::Display for J {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(&serde_json::to_string(self).map_err(|_| fmt::Error)?)
+        }
+    }
+
+    /// An object's field, or `Null` (as `serde_json::Value` indexes).
+    impl std::ops::Index<&str> for J {
+        type Output = Self;
+
+        fn index(&self, k: &str) -> &Self {
+            static NULL: J = J::Null;
+            self.get(k).unwrap_or(&NULL)
+        }
+    }
+
+    impl PartialEq<&str> for J {
+        fn eq(&self, other: &&str) -> bool {
+            matches!(self, Self::Str(s) if s == other)
         }
     }
 
