@@ -2135,3 +2135,13 @@ fn reveal_view() {
 fn use_range() {
     check("tests/cases/use_range.sol")
 }
+
+#[test]
+fn entry_call_invs() {
+    check("tests/cases/entry_call_invs.sol")
+}
+
+#[test]
+fn entry_call_invs_derived() {
+    check("tests/cases/entry_call_invs_derived.sol")
+}

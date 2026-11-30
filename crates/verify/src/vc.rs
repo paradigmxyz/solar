@@ -8628,6 +8628,23 @@ impl<'p, 'a> Vc<'p, 'a> {
                         Some(r),
                     );
                 }
+                // An entry point's contract was proved from a state satisfying the contract
+                // invariants: an internal call of it owes them too.
+                if f.is_entry() && !library {
+                    let c = self.c;
+                    for inv in &c.invariants {
+                        let v = self.eval_state_spec(inv.expr)?;
+                        self.check_inv(
+                            &v.t,
+                            &format!(
+                                "contract invariant must hold at an internal call of entry point `{}` (its contract assumes it)",
+                                f.name
+                            ),
+                            span,
+                            inv,
+                        );
+                    }
+                }
                 // Its body is not executed here, so whether it reverts is known only through
                 // its succeeds-if: without one, the call may revert. A callee that can call back
                 // into the function being proved would make that proof rest on itself (and the
