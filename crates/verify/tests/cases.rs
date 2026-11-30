@@ -2105,3 +2105,8 @@ fn ctor_fixed() {
 fn widen() {
     check("tests/cases/widen.sol")
 }
+
+#[test]
+fn reveal_range() {
+    check("tests/cases/reveal_range.sol")
+}

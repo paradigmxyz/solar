@@ -238,8 +238,12 @@ pub(crate) struct Vc<'p, 'a> {
     ranges: FxHashMap<String, crate::interval::Interval>,
     defs: FxHashMap<String, String>,
     warnings: Vec<(String, Option<Span>)>,
-    /// `@custom:reveal f(..)` being evaluated: unfold opaque `f` once
-    reveal: Option<String>,
+    /// `@custom:reveal f(..)` being evaluated: unfold the opaque function declared by
+    /// `f` once (the declaration the call resolves to, never another of its name).
+    reveal: Option<&'p Func<'a>>,
+    /// While set, every function a spec's call resolves to, with the call's span (see
+    /// `resolve_reveal`).
+    call_log: Option<Vec<(Span, &'p Contract<'a>, &'p Func<'a>)>>,
     /// Where the return data builtins may be read now.
     rd_spec: RdSpec,
     /// structs whose invariant was already checked against the zero value in this function
@@ -433,6 +437,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             defs: Default::default(),
             warnings: vec![],
             reveal: None,
+            call_log: None,
             rd_spec: RdSpec::Off,
             zero_checked: FxHashSet::default(),
             cur_fn: None,
@@ -1539,7 +1544,8 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// `@custom:reveal f(args)`: the opaque spec function's body, as a fact about this application.
     fn reveal(&mut self, sp: &Spec<'a>) -> R<()> {
-        let ExprKind::Call(callee, _) = &sp.expr.peel_parens().kind else {
+        let call = sp.expr.peel_parens();
+        let ExprKind::Call(callee, _) = &call.kind else {
             return Err((sp.span, "@custom:reveal takes a call of an opaque spec function".into()));
         };
         let name = match &callee.kind {
@@ -1547,13 +1553,71 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Member(_, m) => m.as_str().to_string(),
             _ => return Err((sp.span, "unsupported reveal".into())),
         };
-        let a = self.eval_spec(sp.expr)?;
-        self.reveal = Some(name);
+        // The application, opaque, and the one declaration its call resolves to.
+        let (a, _, f) = self.resolve_reveal(sp, call.span, &name)?;
+        if !f.opaque {
+            return Err((
+                sp.span,
+                format!(
+                    "@custom:reveal of `{name}`, which is not an opaque spec function (`@custom:opaque`)"
+                ),
+            ));
+        }
+        if f.spec_body.is_none() {
+            return Err((
+                sp.span,
+                format!(
+                    "@custom:reveal of `{name}`, whose body is not a spec body (a single `return e;` outside `unchecked`)"
+                ),
+            ));
+        }
+        self.reveal = Some(f);
         let b = self.eval_spec(sp.expr);
         self.reveal = None;
         let b = b?;
-        self.assume(&format!("(= {} {})", a.t, b.t));
+        // The application lies in its return type's range while the body is evaluated over the
+        // integers: they are equal only where the body lies in that range.
+        let eq = format!("(= {} {})", a.t, b.t);
+        match a.ty.range(&b.t) {
+            Some(r) => self.assume(&format!("(=> {r} {eq})")),
+            None => self.assume(&eq),
+        }
         Ok(())
+    }
+
+    /// Evaluates a reveal's application as specs evaluate any call, and returns it with the one
+    /// function declaration its call (at `call`) resolves to. Fails when the call resolves
+    /// to no function of the program, or to more than one.
+    #[allow(clippy::type_complexity)]
+    fn resolve_reveal(
+        &mut self,
+        sp: &Spec<'a>,
+        call: Span,
+        name: &str,
+    ) -> R<(Val, &'p Contract<'a>, &'p Func<'a>)> {
+        let saved = self.call_log.replace(vec![]);
+        let a = self.eval_spec(sp.expr);
+        let log = std::mem::replace(&mut self.call_log, saved).unwrap_or_default();
+        let a = a?;
+        let mut hits = log.into_iter().filter(|(s, ..)| *s == call);
+        match (hits.next(), hits.next()) {
+            (Some((_, c, f)), None) => Ok((a, c, f)),
+            (Some((_, c, f)), Some((_, c2, f2))) if std::ptr::eq(f, f2) && std::ptr::eq(c, c2) => {
+                Ok((a, c, f))
+            }
+            (None, _) => Err((
+                sp.span,
+                format!(
+                    "@custom:reveal of `{name}`: the call resolves to no function of the program"
+                ),
+            )),
+            _ => Err((
+                sp.span,
+                format!(
+                    "@custom:reveal of `{name}`: cannot tell which function the call resolves to"
+                ),
+            )),
+        }
     }
 
     /// Prove, then keep as a fact (Verus `assert`).
@@ -8186,7 +8250,12 @@ impl<'p, 'a> Vc<'p, 'a> {
             // replaced by its contract: what it does to pinned instances is unknown
             self.forget_foreign();
         }
-        if self.spec && f.opaque && self.reveal.as_deref() != Some(f.name.as_str()) {
+        if self.spec
+            && let Some(log) = &mut self.call_log
+        {
+            log.push((span, c, f));
+        }
+        if self.spec && f.opaque && !self.reveal.is_some_and(|r| std::ptr::eq(r, f)) {
             let ret = f
                 .rets
                 .first()
