@@ -233,7 +233,7 @@ pub fn spacer(
         let status = if first.is_empty() { "no answer".into() } else { first.to_string() };
         return Ok(SpacerAnswer { status, model: None, chc });
     }
-    for s in smt::sexp_parse(&out) {
+    for s in smt::sexp_parse(&out)? {
         for d in s.list().unwrap_or_default() {
             let Some(d) = d.list() else { continue };
             if d.len() >= 5 && d[0].atom() == Some("define-fun") && d[1].atom() == Some("Inv") {

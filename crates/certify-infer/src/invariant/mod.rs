@@ -644,13 +644,17 @@ pub fn lean_f(f: &Fm) -> Result<String, Unsupported> {
 
 /// A positional formula (`["le", a, b]`), as candidates are written today.
 pub fn parse_legacy_f(j: &crate::leaves::json::J) -> Result<Fm, crate::leaves::LeavesError> {
-    use crate::leaves::{LeavesError, json::J, word};
+    legacy_f_at(j, 0)
+}
+
+fn legacy_f_at(j: &crate::leaves::json::J, depth: usize) -> Result<Fm, crate::leaves::LeavesError> {
+    use crate::leaves::{LeavesError, deeper, json::J, word_at};
+    let d = deeper(depth)?;
     let J::Arr(xs) = j else { return Err(LeavesError("expected a formula".into())) };
     let Some(J::Str(t)) = xs.first() else { return Err(LeavesError("expected a formula".into())) };
-    let w = |i: usize| xs.get(i).ok_or_else(|| LeavesError(format!("bad {t}"))).and_then(word);
-    let f = |i: usize| {
-        xs.get(i).ok_or_else(|| LeavesError(format!("bad {t}"))).and_then(parse_legacy_f)
-    };
+    let get = |i: usize| xs.get(i).ok_or_else(|| LeavesError(format!("bad {t}")));
+    let w = |i: usize| get(i).and_then(|x| word_at(x, d));
+    let f = |i: usize| get(i).and_then(|x| legacy_f_at(x, d));
     Ok(match t.as_str() {
         "fact" => Fm::Fact(w(1)?, matches!(xs.get(2), Some(J::Bool(true)))),
         "le" => Fm::Le(w(1)?, w(2)?),

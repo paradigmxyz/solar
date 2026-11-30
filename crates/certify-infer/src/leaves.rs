@@ -485,14 +485,32 @@ fn words(j: &json::J) -> Result<Vec<Word>, LeavesError> {
     arr(j)?.iter().map(word).collect()
 }
 
-fn args<const N: usize>(xs: &[json::J], what: &str) -> Result<[json::J; N], LeavesError> {
-    <[json::J; N]>::try_from(xs.to_vec()).map_err(|_| LeavesError(format!("bad {what}")))
+fn args<'a, const N: usize>(
+    xs: &'a [json::J],
+    what: &str,
+) -> Result<&'a [json::J; N], LeavesError> {
+    <&[json::J; N]>::try_from(xs).map_err(|_| LeavesError(format!("bad {what}")))
+}
+
+/// Refuses a value `depth` levels into a positional one past [`crate::MAX_DEPTH`]: the readers
+/// recurse once per level, and a value built in memory has no reader's bound.
+pub(crate) fn deeper(depth: usize) -> Result<usize, LeavesError> {
+    if depth >= crate::MAX_DEPTH {
+        return err(format!("nested deeper than {} levels", crate::MAX_DEPTH));
+    }
+    Ok(depth + 1)
 }
 
 /// A positional word (`GenInfer.wj`).
 pub fn word(j: &json::J) -> Result<Word, LeavesError> {
+    word_at(j, 0)
+}
+
+/// A positional word `depth` levels into a value.
+pub(crate) fn word_at(j: &json::J, depth: usize) -> Result<Word, LeavesError> {
+    let d = deeper(depth)?;
     let (t, xs) = tag(j)?;
-    let b = |x: &json::J| word(x).map(Box::new);
+    let b = |x: &json::J| word_at(x, d).map(Box::new);
     Ok(match t {
         "lit" => Word::Lit { n: big(&args::<1>(xs, t)?[0])? },
         "arg" => Word::Arg { i: num(&args::<1>(xs, t)?[0])? },
@@ -500,36 +518,37 @@ pub fn word(j: &json::J) -> Result<Word, LeavesError> {
         "un" => {
             let [op, a] = args::<2>(xs, t)?;
             let json::J::Str(op) = op else { return err("bad un") };
-            let op = un_of(&op).ok_or_else(|| LeavesError(format!("unknown unary {op}")))?;
-            Word::Un { op, a: b(&a)? }
+            let op = un_of(op).ok_or_else(|| LeavesError(format!("unknown unary {op}")))?;
+            Word::Un { op, a: b(a)? }
         }
         "bin" => {
             let [op, a, c] = args::<3>(xs, t)?;
             let json::J::Str(op) = op else { return err("bad bin") };
-            let op = bin_of(&op).ok_or_else(|| LeavesError(format!("unknown binary {op}")))?;
-            Word::Bin { op, a: b(&a)?, b: b(&c)? }
+            let op = bin_of(op).ok_or_else(|| LeavesError(format!("unknown binary {op}")))?;
+            Word::Bin { op, a: b(a)?, b: b(c)? }
         }
         "sinit" => Word::Sinit { k: b(&args::<1>(xs, t)?[0])? },
         "sel" => {
             let [c, a, e] = args::<3>(xs, t)?;
-            Word::Sel { c: b(&c)?, a: b(&a)?, b: b(&e)? }
+            Word::Sel { c: b(c)?, a: b(a)?, b: b(e)? }
         }
         "hash" => {
             let [a, c] = args::<2>(xs, t)?;
-            Word::Hash { a: b(&a)?, b: b(&c)? }
+            Word::Hash { a: b(a)?, b: b(c)? }
         }
         "caller" => Word::Caller,
         _ => return err(format!("unknown word {t}")),
     })
 }
 
-fn obyte(j: &json::J) -> Result<OByte, LeavesError> {
+fn obyte(j: &json::J, depth: usize) -> Result<OByte, LeavesError> {
+    let d = deeper(depth)?;
     let (t, xs) = tag(j)?;
     Ok(match t {
         "blit" => OByte::Lit { b: num(&args::<1>(xs, t)?[0])? },
         "byteOf" => {
             let [e, i] = args::<2>(xs, t)?;
-            OByte::ByteOf { e: word(&e)?, i: num(&i)? }
+            OByte::ByteOf { e: word_at(e, d)?, i: num(i)? }
         }
         _ => return err(format!("unknown byte {t}")),
     })
@@ -537,26 +556,35 @@ fn obyte(j: &json::J) -> Result<OByte, LeavesError> {
 
 /// A positional tree (`GenInfer.tj`).
 pub fn tree(j: &json::J) -> Result<Tree, LeavesError> {
+    tree_at(j, 0)
+}
+
+fn tree_at(j: &json::J, depth: usize) -> Result<Tree, LeavesError> {
+    let d = deeper(depth)?;
     let (t, xs) = tag(j)?;
     Ok(match t {
         "halt" => {
             let [ok, out, ws, logs] = args::<4>(xs, t)?;
             Tree::Halt {
-                ok: boolean(&ok)?,
-                out: arr(&out)?.iter().map(obyte).collect::<Result<_, _>>()?,
-                writes: arr(&ws)?
+                ok: boolean(ok)?,
+                out: arr(out)?.iter().map(|o| obyte(o, d)).collect::<Result<_, _>>()?,
+                writes: arr(ws)?
                     .iter()
                     .map(|w| {
                         let [k, v] = args::<2>(arr(w)?, "write")?;
-                        Ok((word(&k)?, word(&v)?))
+                        Ok((word_at(k, d)?, word_at(v, d)?))
                     })
                     .collect::<Result<_, _>>()?,
-                logs: num(&logs)?,
+                logs: num(logs)?,
             }
         }
         "ite" => {
             let [c, a, e] = args::<3>(xs, t)?;
-            Tree::Ite { c: word(&c)?, t: Box::new(tree(&a)?), e: Box::new(tree(&e)?) }
+            Tree::Ite {
+                c: word_at(c, d)?,
+                t: Box::new(tree_at(a, d)?),
+                e: Box::new(tree_at(e, d)?),
+            }
         }
         _ => return err(format!("unknown tree {t}")),
     })
@@ -568,7 +596,7 @@ pub fn facts(j: &json::J) -> Result<Vec<Fact>, LeavesError> {
         .iter()
         .map(|p| {
             let [e, b] = args::<2>(arr(p)?, "fact")?;
-            Ok(Fact { e: word(&e)?, b: boolean(&b)? })
+            Ok(Fact { e: word(e)?, b: boolean(b)? })
         })
         .collect()
 }
@@ -579,13 +607,13 @@ pub fn leaves(j: &json::J) -> Result<Vec<Leaf>, LeavesError> {
         .iter()
         .map(|p| {
             let [k, o] = args::<2>(arr(p)?, "leaf")?;
-            let (t, xs) = tag(&o)?;
+            let (t, xs) = tag(o)?;
             let out = match t {
                 "exit" => Out::Exit { tree: tree(&args::<1>(xs, t)?[0])? },
                 "back" => Out::Back { words: words(&args::<1>(xs, t)?[0])? },
                 _ => return err(format!("unknown out {t}")),
             };
-            Ok(Leaf { facts: facts(&k)?, out })
+            Ok(Leaf { facts: facts(k)?, out })
         })
         .collect()
 }
@@ -702,9 +730,10 @@ pub mod json {
         }
     }
 
-    /// Parses one JSON value.
+    /// Parses one JSON value, refusing one nested deeper than [`crate::MAX_DEPTH`] or with more
+    /// than [`crate::MAX_NODES`] values.
     pub fn parse(text: &str) -> Result<J, String> {
-        let mut p = P { s: text.as_bytes(), i: 0 };
+        let mut p = P { s: text.as_bytes(), i: 0, depth: 0, nodes: 0 };
         let v = p.value()?;
         p.ws();
         if p.i != p.s.len() {
@@ -716,6 +745,8 @@ pub mod json {
     struct P<'a> {
         s: &'a [u8],
         i: usize,
+        depth: usize,
+        nodes: usize,
     }
 
     impl P<'_> {
@@ -746,57 +777,18 @@ pub mod json {
 
         fn value(&mut self) -> Result<J, String> {
             self.ws();
+            self.nodes += 1;
+            if self.nodes > crate::MAX_NODES {
+                return Err(format!("more than {} values at byte {}", crate::MAX_NODES, self.i));
+            }
             match self.s.get(self.i) {
                 None => Err("unexpected end".into()),
                 Some(b'n') => self.lit("null", J::Null),
                 Some(b't') => self.lit("true", J::Bool(true)),
                 Some(b'f') => self.lit("false", J::Bool(false)),
                 Some(b'"') => self.string().map(J::Str),
-                Some(b'[') => {
-                    self.i += 1;
-                    let mut xs = Vec::new();
-                    self.ws();
-                    if self.s.get(self.i) == Some(&b']') {
-                        self.i += 1;
-                        return Ok(J::Arr(xs));
-                    }
-                    loop {
-                        xs.push(self.value()?);
-                        self.ws();
-                        match self.s.get(self.i) {
-                            Some(b',') => self.i += 1,
-                            Some(b']') => {
-                                self.i += 1;
-                                return Ok(J::Arr(xs));
-                            }
-                            _ => return Err(format!("expected ',' or ']' at byte {}", self.i)),
-                        }
-                    }
-                }
-                Some(b'{') => {
-                    self.i += 1;
-                    let mut kv = Vec::new();
-                    self.ws();
-                    if self.s.get(self.i) == Some(&b'}') {
-                        self.i += 1;
-                        return Ok(J::Obj(kv));
-                    }
-                    loop {
-                        self.ws();
-                        let k = self.string()?;
-                        self.eat(b':')?;
-                        kv.push((k, self.value()?));
-                        self.ws();
-                        match self.s.get(self.i) {
-                            Some(b',') => self.i += 1,
-                            Some(b'}') => {
-                                self.i += 1;
-                                return Ok(J::Obj(kv));
-                            }
-                            _ => return Err(format!("expected ',' or '}}' at byte {}", self.i)),
-                        }
-                    }
-                }
+                Some(b'[') => self.nested(Self::array),
+                Some(b'{') => self.nested(Self::object),
                 Some(c) if *c == b'-' || c.is_ascii_digit() => {
                     let start = self.i;
                     self.i += 1;
@@ -808,6 +800,69 @@ pub mod json {
                     Ok(J::Num(String::from_utf8_lossy(&self.s[start..self.i]).into_owned()))
                 }
                 Some(_) => Err(format!("unexpected byte at {}", self.i)),
+            }
+        }
+
+        /// A list or object one level down, refused past [`crate::MAX_DEPTH`] (the reader
+        /// recurses once per level).
+        fn nested(&mut self, f: fn(&mut Self) -> Result<J, String>) -> Result<J, String> {
+            if self.depth == crate::MAX_DEPTH {
+                return Err(format!(
+                    "nested deeper than {} levels at byte {}",
+                    crate::MAX_DEPTH,
+                    self.i
+                ));
+            }
+            self.depth += 1;
+            let v = f(self);
+            self.depth -= 1;
+            v
+        }
+
+        fn array(&mut self) -> Result<J, String> {
+            self.i += 1;
+            let mut xs = Vec::new();
+            self.ws();
+            if self.s.get(self.i) == Some(&b']') {
+                self.i += 1;
+                return Ok(J::Arr(xs));
+            }
+            loop {
+                xs.push(self.value()?);
+                self.ws();
+                match self.s.get(self.i) {
+                    Some(b',') => self.i += 1,
+                    Some(b']') => {
+                        self.i += 1;
+                        return Ok(J::Arr(xs));
+                    }
+                    _ => return Err(format!("expected ',' or ']' at byte {}", self.i)),
+                }
+            }
+        }
+
+        fn object(&mut self) -> Result<J, String> {
+            self.i += 1;
+            let mut kv = Vec::new();
+            self.ws();
+            if self.s.get(self.i) == Some(&b'}') {
+                self.i += 1;
+                return Ok(J::Obj(kv));
+            }
+            loop {
+                self.ws();
+                let k = self.string()?;
+                self.eat(b':')?;
+                kv.push((k, self.value()?));
+                self.ws();
+                match self.s.get(self.i) {
+                    Some(b',') => self.i += 1,
+                    Some(b'}') => {
+                        self.i += 1;
+                        return Ok(J::Obj(kv));
+                    }
+                    _ => return Err(format!("expected ',' or '}}' at byte {}", self.i)),
+                }
             }
         }
 
