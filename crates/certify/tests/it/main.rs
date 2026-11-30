@@ -231,6 +231,12 @@ fn refusals_before_lean() {
     std::fs::remove_file(s.counter_dir().join("loops")).unwrap();
     std::fs::write(s.counter_dir().join("bytecode.hex"), "").unwrap();
     lines.push(s.expect("bytecode-pin-empty", &allow, &[&counter]));
+    std::fs::remove_file(s.counter_dir().join("bytecode.hex")).unwrap();
+    for var in solar_certify::cli::FIXTURE_ROOT_VARS {
+        let mut fixture = allow.clone();
+        fixture.push((var, "/nonexistent-fixture".into()));
+        lines.push(s.expect(&var.to_lowercase(), &fixture, &[&counter]));
+    }
 
     assert_data_eq!(
         lines.join("\n"),
@@ -259,6 +265,10 @@ options-stray-value: certify: error: the solar options: osaka is neither a flag 
 options-empty-word: certify: error: the solar options: '''' is not one word of visible characters (exit 1)
 loops-malformed: certify: error: Examples/counter/loops is not a number: 'many' (exit 1)
 bytecode-pin-empty: certify: error: the pinned Examples/counter/bytecode.hex is empty (exit 1)
+certify_cgroup_root: certify: error: CERTIFY_CGROUP_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh (exit 1)
+certify_proc_root: certify: error: CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh (exit 1)
+certify_test_cgroup_root: certify: error: CERTIFY_TEST_CGROUP_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh (exit 1)
+certify_test_proc_root: certify: error: CERTIFY_TEST_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh (exit 1)
 "#]]
     );
 }
