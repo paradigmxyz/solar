@@ -1210,6 +1210,48 @@ fn refuses_each_inventory_before_running() {
             "--version",
         ),
         (
+            "a language option",
+            Box::new(|i| i.jobs[0].options.extend(["--language".into(), "yul".into()])),
+            "option `--language` is the gate's",
+        ),
+        (
+            "another input file",
+            Box::new(|i| i.jobs[0].options.push("Other.sol".into())),
+            "option `Other.sol` is another input file",
+        ),
+        (
+            "an absolute closure path",
+            Box::new(|i| {
+                i.jobs[0]
+                    .sources
+                    .push(SourceFile { path: "/etc/hosts".into(), sha256: sha(&"1".repeat(64)) });
+                i.jobs[0].source_closure_sha256 = job_closure(&i.jobs[0]).ok();
+            }),
+            "source `/etc/hosts` escapes the inventory's directory",
+        ),
+        (
+            "a closure path with a parent component",
+            Box::new(|i| {
+                i.jobs[0].sources.push(SourceFile {
+                    path: "x/../Counter.sol".into(),
+                    sha256: sha(&"1".repeat(64)),
+                });
+                i.jobs[0].source_closure_sha256 = job_closure(&i.jobs[0]).ok();
+            }),
+            "source `x/../Counter.sol` escapes the inventory's directory",
+        ),
+        (
+            "a closure path with a current-directory component",
+            Box::new(|i| {
+                i.jobs[0].sources.push(SourceFile {
+                    path: "./Counter.sol".into(),
+                    sha256: sha(&"1".repeat(64)),
+                });
+                i.jobs[0].source_closure_sha256 = job_closure(&i.jobs[0]).ok();
+            }),
+            "escapes the inventory's directory",
+        ),
+        (
             "a closure without the source",
             Box::new(|i| {
                 i.jobs[0].sources.clear();
