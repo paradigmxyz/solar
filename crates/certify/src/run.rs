@@ -36,8 +36,24 @@ pub const DEFAULT_HEARTBEATS: u64 = 2_000_000;
 pub const ALLOWED_AXIOMS: [&str; 3] = ["Classical.choice", "Quot.sound", "propext"];
 
 /// The options the driver sets itself, which a run may not, alone or as `FLAG=VALUE`.
-const DRIVER_OPTIONS: &[&str] =
-    &["--emit", "-Zemit-lean-stages", "-Zemit-certify-facts", "--out-dir"];
+const DRIVER_OPTIONS: &[&str] = &[
+    "--emit",
+    "-Zemit-lean-stages",
+    "-Zemit-certify-facts",
+    "-Zlean-stages-namespace",
+    "--out-dir",
+];
+
+/// Where the driver keeps each run's directory, relative to the solidity-lean checkout: outside
+/// its source tree, so that the exporter's files never meet the modules Lean writes for the run
+/// (`Certified/NAME/...`) or a committed export.
+pub const RUNS_DIR: &str = ".lake/certify-runs";
+
+/// The directory of run `name`, relative to the solidity-lean checkout: the export, the request
+/// and every document it names, Lean's reports, the record and the verdict.
+pub fn run_dir(name: &str) -> String {
+    format!("{RUNS_DIR}/{name}")
+}
 
 /// The words the driver sets itself, which a run may not, only alone.
 const DRIVER_WORDS: &[&str] = &["-o", "-", "--stdin"];
@@ -234,7 +250,7 @@ pub fn bin_runtime(what: &str, json: &str, key: &str) -> Result<String> {
     }
 }
 
-/// Where a run's files live, relative to its directory (the run's `Certified/NAME`).
+/// Where a run's files live, relative to its directory ([`run_dir`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     /// The directory `-Zemit-lean-stages` writes to; the stage manifest is
@@ -355,15 +371,18 @@ pub struct Export {
 
 /// Step 3: in `root` (the solidity-lean checkout), compiles `source` (relative to `root`) with
 /// `options`, picks the contract, exports its stages and facts into the run's directory `run`
-/// (relative to `root`) under the namespace its `shape.json` names ([`export_namespace`]), refuses
-/// when the export flags change the bytecode or when it is not the
-/// pin `run/bytecode.hex` (written when missing), and checks the stage manifest against the source
-/// and the bytecode. `stderr` gets solar's diagnostics and the detail of a refusal.
+/// (relative to `root`) under the run's own namespace (`SolarTV.Export.NAME`), or the one the
+/// run's `inputs/shape.json` names ([`export_namespace`]), refuses when the export flags change the
+/// bytecode or when it is not the pin `inputs/bytecode.hex` (written when missing), and checks the
+/// stage manifest against the source, the bytecode and the namespace. `stderr` gets solar's
+/// diagnostics and the detail of a refusal.
 #[allow(clippy::too_many_arguments)]
 pub fn compile_and_export(
     solar: &Solar,
     root: &Path,
+    inputs: &str,
     run: &str,
+    name: &str,
     source: &str,
     contract: Option<&str>,
     options: &[String],
@@ -371,6 +390,8 @@ pub fn compile_and_export(
     stderr: &mut dyn std::io::Write,
 ) -> Result<Export> {
     let dir = root.join(run);
+    let inputs_dir = root.join(inputs);
+    let namespace = crate::scan::run_prefix(name)?;
     let plain = solar.compile(root, source, options, &[])?;
     if plain.status != 0 {
         let _ = stderr.write_all(plain.stderr.as_bytes());
@@ -398,9 +419,9 @@ pub fn compile_and_export(
     check_hex(&format!("the runtime bytecode solar emits for {contract}"), &bytecode)?;
     // NOTE: the pin is compared before the export, so that a stale pin fails without exporting;
     // it is written only once the export left the bytecode as it is.
-    let pinned = dir.join("bytecode.hex").exists();
+    let pinned = inputs_dir.join("bytecode.hex").exists();
     if pinned {
-        check_pin(&dir, run, &bytecode)?;
+        check_pin(&inputs_dir, inputs, &bytecode)?;
     }
 
     for d in [&layout.stages_dir, &layout.facts_dir] {
@@ -410,13 +431,14 @@ pub fn compile_and_export(
                 .map_err(|e| Error::io(format!("removing {}", p.display()), e))?;
         }
     }
-    let mut flags = vec![
+    // A run whose statement names its export's namespace is exported under that one.
+    let namespace =
+        export_namespace(&inputs_dir.join("shape.json"), inputs, &contract)?.unwrap_or(namespace);
+    let flags = [
         format!("-Zemit-lean-stages={run}/{}", layout.stages_dir),
         format!("-Zemit-certify-facts={run}/{}", layout.facts_dir),
+        format!("-Zlean-stages-namespace={namespace}"),
     ];
-    if let Some(prefix) = export_namespace(&dir.join("shape.json"), run, &contract)? {
-        flags.push(format!("-Zlean-stages-namespace={prefix}"));
-    }
     let exported = solar.compile(root, source, options, &flags)?;
     if exported.status != 0 {
         let errors: Vec<&str> =
@@ -446,7 +468,7 @@ pub fn compile_and_export(
         return Err(Error::refused("-Zemit-lean-stages changed the bytecode"));
     }
     if !pinned {
-        check_pin(&dir, run, &bytecode)?;
+        check_pin(&inputs_dir, inputs, &bytecode)?;
     }
 
     let source_bytes = util::read(&root.join(source))?;
@@ -457,6 +479,13 @@ pub fn compile_and_export(
     }
     let manifest_bytes = util::read(&manifest_path)?;
     let manifest = check_stage_manifest(&manifest_path, source, &source_bytes, &bytecode)?;
+    let want = crate::scan::of_contract(&contract, &namespace);
+    if manifest.namespace != want {
+        return Err(Error::refused(format!(
+            "the export's namespace is {}, not the run's {want}",
+            manifest.namespace
+        )));
+    }
     let manifest_sha256 = sha256(&manifest_bytes);
 
     let mut exports = BTreeMap::new();
@@ -492,16 +521,16 @@ pub fn compile_and_export(
 }
 
 /// The prefix `-Zlean-stages-namespace` takes for a run whose `shape.json` (at `path`, named
-/// `run/shape.json` in messages) names its export's namespace (`export_ns`, such as
+/// `dir/shape.json` in messages) names its export's namespace (`export_ns`, such as
 /// `SolarTV.Export.NAME.C`): the namespace without its last segment, which must be `contract` or
 /// `«contract»`. `None` without a `shape.json`, an `export_ns` or with an empty one. Ports
 /// `scripts/certify`'s step 3: the run is exported under the namespace its statement names, so its
 /// modules never meet another export of a contract with the same name in one Lean environment.
-pub fn export_namespace(path: &Path, run: &str, contract: &str) -> Result<Option<String>> {
+pub fn export_namespace(path: &Path, dir: &str, contract: &str) -> Result<Option<String>> {
     if !path.is_file() {
         return Ok(None);
     }
-    let unreadable = || Error::refused(format!("cannot read {run}/shape.json"));
+    let unreadable = || Error::refused(format!("cannot read {dir}/shape.json"));
     let shape: serde_json::Value =
         serde_json::from_slice(&util::read(path)?).map_err(|_| unreadable())?;
     let ns = match shape.as_object().ok_or_else(unreadable)?.get("export_ns") {

@@ -39,7 +39,8 @@ pub fn no_table_caveat() -> String {
 
 /// `CERTIFY_CLEAN_BUILD=1`: removes every build directory of the checkout and its path
 /// dependencies (outside `.lake/packages`, whose git-pinned packages stay trusted by directory),
-/// lake's configuration cache and the driver's own files in `.lake`, so every module of the
+/// lake's configuration cache and the driver's own files in `.lake` but the runs' directories
+/// ([`crate::run::RUNS_DIR`], the run's own export and request among them), so every module of the
 /// package is compiled again from its source. A link among them is removed, not followed.
 pub fn clean_build(lean_dir: &Path) -> Result<()> {
     fn walk(dir: &Path, packages: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
@@ -71,12 +72,11 @@ pub fn clean_build(lean_dir: &Path) -> Result<()> {
     // The package's own build and lake's configuration cache by name, as `rm -rf` does: a link
     // there (which the walk does not enter) is removed, never followed.
     doomed.extend([lake.join("build"), lake.join("config")]);
+    let runs = lean_dir.join(crate::run::RUNS_DIR);
     if let Ok(entries) = std::fs::read_dir(&lake) {
-        doomed.extend(
-            entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
-                p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("certify"))
-            }),
-        );
+        doomed.extend(entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
+            *p != runs && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("certify"))
+        }));
     }
     for path in doomed {
         let removed = match std::fs::symlink_metadata(&path) {
@@ -341,6 +341,7 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
             ".lake/build/lib",
             ".lake/config",
             ".lake/certify-guard",
+            ".lake/certify-runs/x_00000000",
             ".lake/packages/mathlib/.lake/build",
             "vendor/evm/.lake/build",
         ] {
@@ -355,6 +356,7 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
             ".lake/config",
             ".lake/certify-guard",
             ".lake/certify-x.log",
+            ".lake/certify-runs/x_00000000",
             ".lake/packages/mathlib/.lake/build",
             "vendor/evm/.lake/build",
         ] {
@@ -368,6 +370,7 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
 .lake/config: false
 .lake/certify-guard: false
 .lake/certify-x.log: false
+.lake/certify-runs/x_00000000: true
 .lake/packages/mathlib/.lake/build: true
 vendor/evm/.lake/build: false
 "#]]
