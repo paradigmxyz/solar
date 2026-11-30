@@ -42,7 +42,7 @@ builds() {
 
 replay() {
     [[ $# -ge 4 && "$3" == -- ]] || refuse "usage: admit.sh replay SHARDS MB -- COMMAND..."
-    local shards=$1 mb=$2 parent pdir ctl own step sdir want got status=0 d
+    local shards=$1 mb=$2 parent pdir ctl own step sdir want got pid status=0
     shift 3
     [[ "$shards" =~ ^[1-9][0-9]*$ ]] || refuse "CERTIFY_REPLAY_SHARDS must be a positive integer"
     [[ "$mb" =~ ^[1-9][0-9]*$ ]] || refuse "CERTIFY_REPLAY_MEMORY must be a positive integer"
@@ -61,7 +61,16 @@ replay() {
         refuse "the driver's cgroup $own is not inside CERTIFY_CGROUP_PARENT $parent, so it cannot move the replay there"
     step="$parent/certify-replay-$$"
     sdir="$cgroot$step"
+    # From here on every way out removes the step: a refusal or any other exit (EXIT), and TERM, INT
+    # or HUP, which then end this process with that signal (status 128 + its number).
+    replay_home=$own
+    replay_traps="$(trap -p EXIT TERM INT HUP)"
+    trap replay_cleanup EXIT
+    trap 'replay_signal TERM' TERM
+    trap 'replay_signal INT' INT
+    trap 'replay_signal HUP' HUP
     mkdir "$sdir" 2> /dev/null || refuse "cannot create the step cgroup $sdir"
+    replay_step=$sdir
     want=$(((shards * mb + 1024) * mib))
     { echo "$want" > "$sdir/memory.max"; } 2> /dev/null || refuse "cannot write $sdir/memory.max"
     { echo 0 > "$sdir/memory.swap.max"; } 2> /dev/null || refuse "cannot write $sdir/memory.swap.max"
@@ -73,11 +82,32 @@ replay() {
     got="$(pid_cgroup "$BASHPID")" || refuse "cannot read the cgroup of the replay's process $BASHPID"
     [[ "$got" == "$step" ]] || refuse "the replay's process is in $got, not its step cgroup $step"
     echo "replay admitted: $step, memory.max $want ($shards x $mb MB + 1024 MB), memory.swap.max 0" >&2
-    "$@" || status=$?
-    # Leave the step (back to the driver's cgroup), kill whatever the replay left running in it (a
-    # coordinator that died before its own cleanup leaves its workers), and remove it with what the
-    # replay made in it.
-    { echo "$BASHPID" > "$cgroot$own/cgroup.procs"; } 2> /dev/null || true
+    # The command runs in the background so that a signal interrupts the wait and its trap runs at
+    # once, rather than after the command returns; it keeps this process's standard input.
+    "$@" <&0 &
+    pid=$!
+    wait "$pid" || status=$?
+    replay_cleanup
+    replay_step=
+    trap - EXIT TERM INT HUP
+    eval "$replay_traps"
+    return "$status"
+}
+
+# The replay's step cgroup (empty until replay made it) and the driver's cgroup it moves back to,
+# global for the traps, which run outside replay's scope; and the traps replay replaced.
+replay_step=
+replay_home=
+replay_traps=
+
+# Leave the step (back to the driver's cgroup), kill whatever is left running in it (the command,
+# and a coordinator's workers when it died before its own cleanup), and remove it with the cgroups
+# made in it, deepest first. A no-op once the step is gone, so every trap and the normal exit can
+# run it, and it removes a step that setup left half made.
+replay_cleanup() {
+    local sdir=$replay_step d
+    [[ -n "$sdir" && -d "$sdir" ]] || return 0
+    { echo "$BASHPID" > "$cgroot$replay_home/cgroup.procs"; } 2> /dev/null || true
     if grep -qx 'populated 1' "$sdir/cgroup.events" 2> /dev/null; then
         { echo 1 > "$sdir/cgroup.kill"; } 2> /dev/null || true
         for _ in $(seq 100); do
@@ -85,13 +115,22 @@ replay() {
             sleep 0.02
         done
     fi
-    for d in "$sdir"/*/; do
-        [[ -d "$d" ]] && rmdir "$d" 2> /dev/null || true
-    done
+    while IFS= read -r d; do
+        rmdir "$d" 2> /dev/null || true
+    done < <(find "$sdir" -mindepth 1 -depth -type d 2> /dev/null)
     rmdir "$sdir" 2> /dev/null || echo "certify: warning: cannot remove the step cgroup $sdir" >&2
-    return "$status"
 }
 
+# A signal SIG ends the replay: clean up, put the caller's traps back and end this process with SIG
+# itself, so whoever waits for it sees the signal (a shell reports 128 + its number).
+replay_signal() {
+    replay_cleanup
+    replay_step=
+    trap - EXIT TERM INT HUP
+    eval "$replay_traps"
+    kill -s "$1" "$BASHPID"
+    exit $((128 + $(kill -l "$1")))
+}
 
 admit_main() {
     [[ $# -ge 1 ]] || refuse "usage: admit.sh JOBS MB | admit.sh replay SHARDS MB -- COMMAND..."

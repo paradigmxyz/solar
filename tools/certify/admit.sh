@@ -15,8 +15,10 @@
 #       SHARDS * MB MiB plus 1024 MiB for the replay's coordinator and its launcher, and
 #       memory.swap.max 0, both read back; this process moves into it and checks
 #       that it is there, then runs COMMAND, whose replay checks its cgroup again, delegates in it
-#       and caps each shard at MB MiB (Certify/README.md in solidity-lean). Afterwards the step and
-#       the cgroups the replay made in it are removed. Without CERTIFY_CGROUP_PARENT the replay is
+#       and caps each shard at MB MiB (Certify/README.md in solidity-lean). However it ends (COMMAND
+#       exits, a refusal once the step exists, or TERM, INT or HUP), whatever is left in the step is
+#       killed and the step and the cgroups made in it are removed; COMMAND's status is kept, and
+#       a signal ends admit.sh with that signal. Without CERTIFY_CGROUP_PARENT the replay is
 #       refused: it never runs uncapped.
 #
 # admit.sh reads only the system's cgroups (/sys/fs/cgroup and /proc). Its checks are admit_lib.sh's;

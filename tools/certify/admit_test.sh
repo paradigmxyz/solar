@@ -113,6 +113,48 @@ for var in CERTIFY_CGROUP_ROOT CERTIFY_PROC_ROOT CERTIFY_TEST_CGROUP_ROOT CERTIF
 done
 if [[ -e "$tmp/ran-prod" ]]; then bad "a production replay ran its command on a fixture"; else ok "no production replay ran its command on a fixture"; fi
 
+# On the system's cgroups, given a delegated CERTIFY_CGROUP_PARENT this test runs inside: a replay
+# ended by TERM, INT or HUP while its command and a worker (in a cgroup of its own below the step)
+# run kills both, removes its step and ends with that signal. The replay starts with INT at its
+# default disposition, as from a terminal, rather than ignored as a background job's.
+if [[ -n "${CERTIFY_CGROUP_PARENT:-}" ]]; then
+    for sig in TERM INT HUP; do
+        rm -f "$tmp/ready" "$tmp/worker"
+        env --default-signal=INT bash "$tool" replay 1 64 -- bash -c '
+            d=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)
+            mkdir "$d/worker"
+            sleep 600 &
+            echo $! > "$d/worker/cgroup.procs"
+            echo $! > "$1/worker"
+            touch "$1/ready"
+            wait' _ "$tmp" > "$tmp/out" 2>&1 &
+        wrapper=$!
+        for _ in $(seq 500); do
+            [[ -e "$tmp/ready" ]] && break
+            sleep 0.01
+        done
+        step="/sys/fs/cgroup${CERTIFY_CGROUP_PARENT%/}/certify-replay-$wrapper"
+        [[ -d "$step/worker" ]] || bad "$sig: the replay did not start its worker in $step/worker"
+        kill -s "$sig" "$wrapper" 2> /dev/null || true
+        status=0
+        wait "$wrapper" || status=$?
+        worker="$(cat "$tmp/worker" 2> /dev/null || true)"
+        if [[ $status -ne $((128 + $(kill -l "$sig"))) ]]; then
+            cat "$tmp/out" >&2
+            bad "$sig: the replay ended with status $status, not $((128 + $(kill -l "$sig")))"
+        elif [[ -n "$worker" ]] && kill -0 "$worker" 2> /dev/null; then
+            bad "$sig: the replay's worker $worker is still running"
+            kill -s KILL "$worker" 2> /dev/null || true
+        elif [[ -d "$step" ]]; then
+            bad "$sig: the step $step is still there"
+        else
+            ok "a replay ended by $sig left no process and no step, status $status"
+        fi
+    done
+else
+    echo "skip: the replay signal cases need a delegated CERTIFY_CGROUP_PARENT this test runs inside"
+fi
+
 if [[ $fails -ne 0 ]]; then
     echo "admit tests: $fails failed" >&2
     exit 1

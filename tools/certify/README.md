@@ -325,9 +325,12 @@ admit.sh and scripts/certify read only the system's cgroups (/sys/fs/cgroup, /pr
 refuses (exit 1) before anything else while a fixture root variable is set (`CERTIFY_CGROUP_ROOT`,
 `CERTIFY_PROC_ROOT`, `CERTIFY_TEST_CGROUP_ROOT`, `CERTIFY_TEST_PROC_ROOT`). Their checks live in
 [admit_lib.sh](admit_lib.sh); [admit_test.sh](admit_test.sh) runs each refusal on fixture cgroup
-and /proc trees through its own entry to that library, and checks the production refusals. After the
-replay's command, `admit.sh replay` kills whatever it left in the step cgroup (`cgroup.kill`)
-before removing the step. [test.sh](test.sh) runs the driver itself, so it runs inside a capped
+and /proc trees through its own entry to that library, and checks the production refusals. However
+the replay ends (its command exits, a refusal once the step exists, or TERM, INT or HUP, after which
+`admit.sh replay` ends with that signal), `admit.sh replay` kills whatever is left in the step cgroup
+(`cgroup.kill`) and removes the step with the cgroups made in it; given a delegated
+`CERTIFY_CGROUP_PARENT` it runs inside, admit_test.sh also sends each signal to a running replay and
+checks that. [test.sh](test.sh) runs the driver itself, so it runs inside a capped
 cgroup without swap (`systemd-run --scope -p MemoryMax=16G -p MemorySwapMax=0 tools/certify/test.sh`).
 
 A run in a memory-limited cgroup scope is admitted and accounted for by
