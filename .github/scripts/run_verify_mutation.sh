@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Sampled mutation testing of solar-verify's soundness (see crates/verify/README.md, Soundness
-# mutation testing). Draws MUTATION_FILES seed files from the verifier's examples and cases, and
-# MUTATION_PER_FILE mutants from each, both by MUTATION_SEED; verifies every mutant and tests what
-# it proves. Fails on any false proof; writes the logs and a receipt per false proof to
-# MUTATION_OUT. Rerun a failure locally with the seed it prints.
+# mutation testing). Draws seed files from the verifier's examples and cases in an order fixed by
+# MUTATION_SEED, and runs MUTATION_PER_FILE mutants of each until MUTATION_FILES files have
+# completed; a file the verifier refuses as a whole does not count. Fails on a false proof, a run
+# without an oracle result, a timeout, or too few completed files. The log names only the file and
+# the seed: rerun it locally to see the mutant and the counterexample.
 set -euo pipefail
 
 bin=$(realpath "${SOLAR_VERIFY:-target/release/solar-verify}")
@@ -12,44 +13,55 @@ files=${MUTATION_FILES:-6}
 per_file=${MUTATION_PER_FILE:-12}
 out=$(realpath -m "${MUTATION_OUT:-target/verify-mutation}")
 jobs=$(nproc)
-mkdir -p "$out/receipts"
+mkdir -p "$out"
 
 cd crates/verify
 # imports.sol needs the remappings of its args line.
 mapfile -t pool < <(ls examples/*.sol tests/cases/*.sol | grep -v '^tests/cases/imports\.sol$' | sort)
-mapfile -t picked < <(printf '%s\n' "${pool[@]}" |
-    shuf -n "$files" --random-source=<(openssl enc -aes-256-ctr -pass "pass:$seed" -nosalt </dev/zero 2>/dev/null))
-echo "seed=$seed files=$files per_file=$per_file of ${#pool[@]}" | tee "$out/run.txt"
+mapfile -t order < <(printf '%s\n' "${pool[@]}" |
+    shuf --random-source=<(openssl enc -aes-256-ctr -pass "pass:$seed" -nosalt </dev/zero 2>/dev/null))
+echo "seed=$seed files=$files per_file=$per_file of ${#pool[@]}"
 
+done_files=0
 fail=0
-for f in "${picked[@]}"; do
+for f in "${order[@]}"; do
+    [[ $done_files -ge $files ]] && break
     log="$out/$(basename "$f" .sol).log"
     code=0
     timeout 900 "$bin" mutate --soundness --sample "$per_file" --seed "$seed" --runs 64 \
-        --timeout 5000 --jobs "$jobs" --receipts "$out/receipts" "$f" >"$log" 2>&1 || code=$?
+        --timeout 5000 --jobs "$jobs" "$f" >"$log" 2>&1 || code=$?
     case $code in
-        0) ;;
+        0) done_files=$((done_files + 1)) ;;
         1)
-            echo "::error file=crates/verify/$f::false proof: rerun with mutate --soundness --sample $per_file --seed $seed"
-            grep 'FALSE PROOF' "$log" || true
+            done_files=$((done_files + 1))
+            echo "::error file=crates/verify/$f::false proof; rerun: solar-verify mutate --soundness --sample $per_file --seed $seed --runs 64 $f"
             fail=1
             ;;
         2)
             if grep -q 'the file does not verify' "$log"; then
                 echo "skipped $f: the verifier refuses the whole file"
-            else
-                echo "::error file=crates/verify/$f::mutate --soundness failed"
-                tail -5 "$log"
-                fail=1
+                continue
             fi
+            echo "::error file=crates/verify/$f::mutate --soundness could not run"
+            fail=1
             ;;
-        124) echo "::warning file=crates/verify/$f::timed out after 15 minutes" ;;
+        3)
+            echo "::error file=crates/verify/$f::runs without an oracle result"
+            fail=1
+            ;;
+        124)
+            echo "::error file=crates/verify/$f::timed out after 15 minutes"
+            fail=1
+            ;;
         *)
             echo "::error file=crates/verify/$f::mutate --soundness exited with $code"
-            tail -5 "$log"
             fail=1
             ;;
     esac
-    echo "$f: $(grep 'soundness results' "$log" || echo 'no results')" | tee -a "$out/run.txt"
+    echo "$f: $(grep 'soundness results' "$log" | sed 's/^soundness results:: //' || echo 'no results')"
 done
+if [[ $done_files -lt $files ]]; then
+    echo "::error ::only $done_files of $files files completed"
+    fail=1
+fi
 exit "$fail"
