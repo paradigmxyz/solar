@@ -183,22 +183,8 @@ fn emit_lean_manifests(
             (file.name.display().to_string(), file.src.as_bytes())
         })
         .collect();
-    // The executable is this compiler's own output, not a source the source map loads.
-    #[allow(clippy::disallowed_methods)]
-    let binary = std::env::current_exe().and_then(std::fs::read).map_err(|e| {
-        gcx.dcx().err(format!("-Zemit-lean-stages: cannot read the running executable: {e}")).emit()
-    })?;
-    let info = solar_codegen::lean_stages::ManifestInfo {
-        compiler: solar_config::version::solc_compat_version(),
-        arguments: &arguments,
-        sources,
-        build: solar_codegen::lean_stages::BuildInfo {
-            commit: solar_config::version::commit_sha(),
-            tree_clean: solar_config::version::tree_clean(),
-            profile: solar_config::version::BUILD_PROFILE,
-            binary_sha256: <sha2::Sha256 as sha2::Digest>::digest(&binary).into(),
-        },
-    };
+    let binary = running_executable(gcx)?;
+    let info = lean_manifest_info(&arguments, sources, &binary);
     let mut written = BTreeMap::new();
     for (&id, artifact) in artifacts {
         let name = gcx.hir.contract(id).name.as_str();
@@ -230,6 +216,58 @@ fn emit_lean_manifests(
     Ok(())
 }
 
+/// The bytes of the running executable, whose digest the stage manifest records.
+fn running_executable(gcx: Gcx<'_>) -> Result<Vec<u8>> {
+    // The executable is this compiler's own output, not a source the source map loads.
+    #[allow(clippy::disallowed_methods)]
+    std::env::current_exe().and_then(std::fs::read).map_err(|e| {
+        gcx.dcx().err(format!("-Zemit-lean-stages: cannot read the running executable: {e}")).emit()
+    })
+}
+
+/// What a stage manifest binds besides a contract's own outputs.
+fn lean_manifest_info<'a>(
+    arguments: &'a [String],
+    sources: Vec<(String, &'a [u8])>,
+    binary: &[u8],
+) -> solar_codegen::lean_stages::ManifestInfo<'a> {
+    solar_codegen::lean_stages::ManifestInfo {
+        compiler: solar_config::version::solc_compat_version(),
+        arguments,
+        sources,
+        build: solar_codegen::lean_stages::BuildInfo {
+            commit: solar_config::version::commit_sha(),
+            tree_clean: solar_config::version::tree_clean(),
+            profile: solar_config::version::BUILD_PROFILE,
+            binary_sha256: <sha2::Sha256 as sha2::Digest>::digest(binary).into(),
+        },
+    }
+}
+
+/// Writes the stage manifest of a MIR input, when `-Zemit-lean-stages` exported its stages.
+/// Only an input without program data or immutables has one: assembly records where it places
+/// either for a contract, not for a MIR input.
+fn emit_mir_input_manifest(
+    gcx: Gcx<'_>,
+    file: &solar_interface::source_map::SourceFile,
+    module: &Module,
+    runtime: &[u8],
+    libraries: bool,
+) -> Result {
+    if gcx.sess.opts.unstable.emit_lean_stages.is_none()
+        || !module.data.is_empty()
+        || module.iter_immutables().next().is_some()
+    {
+        return Ok(());
+    }
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let sources = vec![(file.name.display().to_string(), file.src.as_bytes())];
+    let binary = running_executable(gcx)?;
+    let info = lean_manifest_info(&arguments, sources, &binary);
+    let name = module.name.as_str();
+    solar_codegen::lean_stages::write_manifest(gcx, name, runtime, libraries, &[], &[], &info)
+}
+
 fn emit_ir_input(gcx: Gcx<'_>) -> Result {
     let source = &gcx.sources.first().expect("IR source should be loaded").file;
     if gcx.sess.opts.language.is_mir() {
@@ -257,7 +295,7 @@ fn emit_ir_input(gcx: Gcx<'_>) -> Result {
                     module.to_text(),
                 )?;
             }
-            emit_mir_input_artifacts(gcx, &name, module)?;
+            emit_mir_input_artifacts(gcx, source, &name, module)?;
         }
     } else {
         debug_assert!(gcx.sess.opts.language.is_evm_ir());
@@ -298,7 +336,12 @@ fn emit_ir_input(gcx: Gcx<'_>) -> Result {
 /// Compiles a MIR input module when `--emit` asks for contract outputs or `-Zdump` for code
 /// generation dumps, and emits them as for a contract named after the file and the module. MIR
 /// declares no parameter types, so the module's ABI is empty.
-fn emit_mir_input_artifacts(gcx: Gcx<'_>, file: &str, mut module: Module) -> Result {
+fn emit_mir_input_artifacts(
+    gcx: Gcx<'_>,
+    source: &solar_interface::source_map::SourceFile,
+    file: &str,
+    mut module: Module,
+) -> Result {
     let sess = gcx.sess;
     let [mut emit_abi, mut emit_hashes, mut emit_bin, mut emit_bin_runtime] = [false; 4];
     for &output in &sess.opts.emit {
@@ -340,6 +383,7 @@ fn emit_mir_input_artifacts(gcx: Gcx<'_>, file: &str, mut module: Module) -> Res
             let message = "MIR input that links libraries has no bytecode to emit";
             return Err(sess.dcx.err(message).emit());
         }
+        emit_mir_input_manifest(gcx, source, &module, &artifact.runtime, false)?;
         Some(artifact)
     } else {
         None
