@@ -3336,3 +3336,13 @@ fn refute_skolem_exact() {
         check_name_mode(file);
     }
 }
+
+#[test]
+fn refute_frame() {
+    check("tests/cases/refute_frame.sol")
+}
+
+#[test]
+fn refute_multicall() {
+    check("tests/cases/refute_multicall.sol")
+}
