@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.DynamicSink",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "constructor_shared_abi_encode.sol",
@@ -124,7 +126,7 @@
         "pass": "terminal-layout",
         "pass_run": 0,
         "previous": "Evm4.json",
-        "sha256": "0bbeb15dabbcb126496b2db894ce5c72a3af32f283e4e28cca17f48ed34f7ab1"
+        "sha256": "1b3135edd37a189d35838bf151d3ccec4732add3cdac21bb531852d7da367274"
       }
     ]
   }

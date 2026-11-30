@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.ComputedAddressCancellation",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "computed_address_cancellation.sol",
@@ -94,7 +96,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 1,
         "previous": "Evm3.json",
-        "sha256": "3cb0fb09627667cb14f88117b6e9912ffc93ee23213493f64cf6feb5855648f4"
+        "sha256": "f42454577d580713ff4bbb52c8f1a82a8811efaffb9c06951cc4959eac4eeaa7"
       }
     ]
   }

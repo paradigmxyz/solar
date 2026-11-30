@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.ForwardingImplementation",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "proxy_forwarding_cross_block.sol",
@@ -124,7 +126,7 @@
         "pass": "stack-reschedule",
         "pass_run": 0,
         "previous": "Evm4.json",
-        "sha256": "c2c17ff51fb5aa6d17e16fe3dae1736d9d18d84a052854333f665fc7e4ba4660"
+        "sha256": "a8f86d9b1e1dba51158bbbc3d97e510caaa9a7bc4b3c48057382c806845c845a"
       }
     ]
   }

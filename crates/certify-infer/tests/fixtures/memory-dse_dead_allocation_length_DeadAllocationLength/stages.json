@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.DeadAllocationLength",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "dead_allocation_length.sol",
@@ -114,7 +116,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 1,
         "previous": "Evm5.json",
-        "sha256": "908483da29aaa2b6c38399e96058ffb758fc66f72657f9499d06204cc78537b3"
+        "sha256": "068a13bf16f5524f5294971766b0c017cc4fb47a9e654a2e50c0d9fc788e276f"
       }
     ]
   }

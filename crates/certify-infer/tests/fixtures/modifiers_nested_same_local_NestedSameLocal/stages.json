@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.NestedSameLocal",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "nested_same_local.sol",
@@ -144,7 +146,7 @@
         "pass": "loop-layout",
         "pass_run": 0,
         "previous": "Evm7.json",
-        "sha256": "6adacb3a4b1d08ed4884b199e0d83ffee4ca1a44d330905f67ba85c1546f2f3a"
+        "sha256": "e55f74117a91e52aaad9f2054bd7a22bebe39cfc15c5922878630c16ac54e261"
       }
     ]
   }

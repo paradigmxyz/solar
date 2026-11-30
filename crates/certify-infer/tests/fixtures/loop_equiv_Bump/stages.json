@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.Bump",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "Bump.sol",
@@ -134,7 +136,7 @@
         "pass": "terminal-layout",
         "pass_run": 0,
         "previous": "Evm6.json",
-        "sha256": "4acc8b61bbe73dd36d809eacdb7422072663d078e708afade3b1a8f187423b00"
+        "sha256": "0c9dff8a60476f0d3ba283d882088f93cdcb025c948f7b2502d1824f28f50596"
       }
     ]
   }

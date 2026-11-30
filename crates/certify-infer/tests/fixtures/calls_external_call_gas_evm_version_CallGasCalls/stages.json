@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -35,6 +35,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.CallGasCalls",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "external_call_gas_evm_version.sol",
@@ -190,7 +192,7 @@
         "pass": "inline-returns",
         "pass_run": 0,
         "previous": "Evm11.json",
-        "sha256": "c5cb72cf45010891e845f63a4f2e2c2a18334d83f99c3fd9806ed8f773edbded"
+        "sha256": "e2af4ee6fcaabe79719748c9766281270ed476e30a8416169faf3c6ae35e79a2"
       }
     ]
   }

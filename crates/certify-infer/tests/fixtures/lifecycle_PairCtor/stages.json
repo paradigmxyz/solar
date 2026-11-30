@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.PairCtor",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "PairCtor.sol",
@@ -114,7 +116,7 @@
         "pass": "block-layout",
         "pass_run": 2,
         "previous": "Evm5.json",
-        "sha256": "fda41c86979512d6b8aa7d081521722e7d9d6edbab16ae17ccb6502e07f76cc1"
+        "sha256": "acb285e9e700b4c5ef0f5eb47420f0c5c8ca9b3cdf616d0f60c323fe8919e101"
       }
     ]
   }

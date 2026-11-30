@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.AbiPackedCalldataScalarValidation",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "abi_packed_calldata_scalar_validation.sol",
@@ -174,7 +176,7 @@
         "pass": "reorder-expressions",
         "pass_run": 0,
         "previous": "Evm11.json",
-        "sha256": "426e8baa24ab7a80910afbcfa2b0ad067f6197affb570e6a23e6262efd17edc8"
+        "sha256": "8c115c0bed2afa09053aa472d7c3b99b2599342d302dd45c52bf55908ab5bfe4"
       }
     ]
   }
