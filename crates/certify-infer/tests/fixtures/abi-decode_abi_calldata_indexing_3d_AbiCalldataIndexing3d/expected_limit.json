@@ -1,0 +1,23 @@
+[
+  {
+    "fuel": {
+      "err": "stack operation sgt"
+    },
+    "nargs": 0,
+    "sel": "0xe272a16e"
+  },
+  {
+    "fuel": {
+      "err": "stack operation sgt"
+    },
+    "nargs": 1,
+    "sel": "0xe272a16e"
+  },
+  {
+    "fuel": {
+      "err": "stack operation sgt"
+    },
+    "nargs": 2,
+    "sel": "0xe272a16e"
+  }
+]
