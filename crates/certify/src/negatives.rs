@@ -482,8 +482,9 @@ fn edit_evm(m: Mutation, p: &mut evm::Program) -> Result<(), EditError> {
             p.blocks[b].instrs[i + 2] = pop;
         }
         Mutation::NoNarrowCheck => {
+            // 2^k - 1 for k = 8, 16, ..., 248, as negative.sh's masks.
             let mask =
-                |w: Word| (1..31).any(|k| w.0 == (U256::from(1u8) << (8 * k)) - U256::from(1u8));
+                |w: Word| (1..=31).any(|k| w.0 == (U256::from(1u8) << (8 * k)) - U256::from(1u8));
             let (b, i) = find(p, |s, i| {
                 pushed(&s[i]).is_some_and(mask)
                     && matches!(
@@ -1392,6 +1393,49 @@ mod tests {
         assert_eq!(
             Mutation::MirWrote.apply(&after, None),
             Err(EditError::NeedsInput(Mutation::MirWrote))
+        );
+    }
+
+    #[test]
+    fn narrow_checks_up_to_uint248() {
+        // negative.sh's masks are 2^k - 1 for k = 8, 16, ..., 248: a uint248 product's range
+        // test pushes 31 bytes.
+        let mut out = String::new();
+        for k in [8u32, 248] {
+            let mask = Word((U256::from(1u8) << k) - U256::from(1u8));
+            let stage = Stage {
+                contract: "C".into(),
+                index: 3,
+                pass: "legalize-revert".into(),
+                program: Program::Evm(evm::Program {
+                    blocks: vec![evm::Block {
+                        label: 0,
+                        instrs: vec![
+                            push(mask),
+                            stack(Op::Dup { index: 0 }),
+                            stack(Op::Gt),
+                            Instr::Jumpi { target: 0 },
+                        ],
+                    }],
+                }),
+            };
+            out.push_str(&summary(&stage, None, &[Mutation::NoNarrowCheck]));
+        }
+        assert_data_eq!(
+            out,
+            str![[r#"
+== evm-no-narrow-check
+- bb0 {"op":{"op":{"stack":{"op":{"push":{"value":"0xff"}}}}}}
+- bb0 {"op":{"op":{"stack":{"op":{"dup":{"index":0}}}}}}
+- bb0 {"op":{"op":{"stack":{"op":"gt"}}}}
++ bb0 {"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}}
+== evm-no-narrow-check
+- bb0 {"op":{"op":{"stack":{"op":{"push":{"value":"0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}}}}}}
+- bb0 {"op":{"op":{"stack":{"op":{"dup":{"index":0}}}}}}
+- bb0 {"op":{"op":{"stack":{"op":"gt"}}}}
++ bb0 {"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}}
+
+"#]]
         );
     }
 
