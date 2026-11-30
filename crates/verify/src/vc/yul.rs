@@ -2891,10 +2891,16 @@ impl<'p, 'a> Vc<'p, 'a> {
         if self.depth > 8 {
             return not_spec("recursion");
         }
+        // Arguments bind as the parameters' types take them (see `bind_as`): a value holding a real
+        // only by the implicit conversion of an integer.
+        let mut bound = vec![];
+        for ((_, ty), a) in self.keyed_params(f).iter().zip(args) {
+            bound.push(Self::bind_as(ty, a, span)?);
+        }
         let saved_env = self.env.clone();
         let saved_c = std::mem::replace(&mut self.c, c);
-        for ((n, ty), a) in self.keyed_params(f).iter().zip(args) {
-            self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
+        for ((n, ty), a) in self.keyed_params(f).iter().zip(bound) {
+            self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t, len: a.len });
         }
         for (n, ty) in &self.keyed_rets(f) {
             let z = self.zero_var(ty);
@@ -2965,6 +2971,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.c = saved_c;
         let mut out = r?;
         for (v, (_, ty)) in out.iter_mut().zip(&f.rets) {
+            *v = Self::bind_as(ty, v, span)?;
             v.ty = ty.clone();
         }
         Ok(out)
