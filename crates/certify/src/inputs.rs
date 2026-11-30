@@ -30,7 +30,8 @@ pub enum Asm {
     /// The `asm_cert` document, written, and why it has no gas bound when it has none.
     Cert(DocumentRef, Option<String>),
     /// The final EVM IR is outside the checker's fragment, or its stack has no bound the checker
-    /// accepts (`generic.loop_checker_gas`): the run ends `BLOCKED`.
+    /// accepts (`generic.loop_checker_gas`) or no entry heights it can state (a negative one):
+    /// the run ends `BLOCKED`.
     Blocked(Vec<Blocked>),
 }
 
@@ -58,7 +59,10 @@ pub fn asm_cert(dir: &Path, stages: &Path) -> Result<Asm> {
         };
         let doc = match c.asm_cert_at(fuel) {
             Ok(doc) => doc,
-            Err(solar_certify_infer::InferError::Unbounded(s)) => {
+            Err(
+                solar_certify_infer::InferError::Unbounded(s)
+                | solar_certify_infer::InferError::Underflow(s),
+            ) => {
                 return Ok(Asm::Blocked(group(&[Reason::new("stack bound", "", s)])));
             }
             Err(e) => return Err(Error::refused(format!("asm_cert: {e}"))),
@@ -225,6 +229,24 @@ f.json: feature 0 has no name or detail, which the statement reads
             lines.join("\n"),
             str!["echo(bool,uint256) mutates=false specified=true succeeds=false"]
         );
+    }
+
+    #[test]
+    fn negative_heights_block_the_run() {
+        // The ERC20-like export whose heights fall below zero (certify-infer's underflow test).
+        let stages = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../certify-infer/tests/underflow/erc20_like_Token");
+        let dir = tempfile::tempdir().unwrap();
+        let Asm::Blocked(blocked) = asm_cert(dir.path(), &stages).unwrap() else {
+            panic!("not blocked")
+        };
+        assert_data_eq!(
+            crate::verdict::blocked_text(&blocked),
+            str![
+                "stack bound (1x, first the stack heights of the final EVM IR have no entry height the assembly checker accepts: bb2 is entered with -1 words from bb7, whose run from its lowest entry height, 2 words (from bb9), takes more words than that; bb7 returns by a dynamic jump, which the checker sends to every return label (bb2, bb9), so a return from one call site reaches the others, whose frames hold more words)"
+            ]
+        );
+        assert!(!dir.path().join(ASM_CERT).exists());
     }
 
     #[test]
