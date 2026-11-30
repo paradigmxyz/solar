@@ -445,6 +445,14 @@ pub struct UnstableOpts {
     )]
     pub lean_stages_namespace: Option<String>,
 
+    /// Write the facts certification reads about each contract to DIR, as documents of the
+    /// `solar-certify` schema in a directory per contract: `interface.json` (its selectors, ABI
+    /// words, events, constructor, immutables, storage layout, linearization and NatSpec) and
+    /// `source_facts.json` (its loops, recursion and the constructs outside the certified
+    /// subset). Compilation output is unchanged.
+    #[cfg_attr(feature = "clap", arg(long, value_name = "DIR"))]
+    pub emit_certify_facts: Option<PathBuf>,
+
     /// Validate MIR and EVM IR after each pass. Enabled by default in debug builds.
     /// Accepts `true` or `false`.
     #[cfg_attr(
@@ -582,6 +590,7 @@ impl UnstableOpts {
             solar_tv_capture: _,
             emit_lean_stages: _,
             lean_stages_namespace: _,
+            emit_certify_facts: _,
             validate_ir: _,
             time_passes: _,
             forget_gcx: _,
