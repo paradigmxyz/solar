@@ -212,9 +212,34 @@ impl Smt {
         self.transcript.get(at..).unwrap_or("")
     }
 
-    /// Forget solver errors seen so far (at the start of a function's scope).
+    /// Forget solver errors seen so far (once a function's scope is popped).
     pub(crate) fn clear_error(&mut self) {
         self.error = None;
+    }
+
+    /// Waits until the solver has run every command sent so far, and returns the first error it
+    /// reported for one: a rejected command leaves the solver's assertions other than the ones
+    /// meant, even when no query follows it, so nothing proved under them counts.
+    pub(crate) fn sync_error(&mut self) -> Option<String> {
+        if self.z3.is_some() {
+            self.raw("(echo \"sv-sync\")\n");
+            self.flush();
+            let deadline = Instant::now() + Duration::from_millis(self.timeout_ms + 30_000);
+            loop {
+                let Some(response) = self.response(deadline) else {
+                    self.error.get_or_insert_with(|| "the solver did not answer".into());
+                    break;
+                };
+                if matches!(response.as_atom(), Some("sv-sync" | "\"sv-sync\"")) {
+                    break;
+                }
+                if response.head() == Some("error") {
+                    eprintln!("internal: z3 {response}");
+                    self.error.get_or_insert_with(|| response.to_string());
+                }
+            }
+        }
+        self.error.clone()
     }
 
     pub(crate) fn check(&mut self, guard: &str, goal: &str, cex: &[(String, String)]) -> Res {
@@ -492,5 +517,25 @@ fn run_solver(
         "unsat" => Some(true),
         "sat" => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command the solver rejects is reported, even with no query after it.
+    #[test]
+    fn sync_reports_rejected_command() {
+        let Ok(mut smt) = Smt::new(1000, false) else {
+            assert!(std::env::var_os("SOLAR_VERIFY_REQUIRE_Z3").is_none(), "z3 not found");
+            return;
+        };
+        assert_eq!(smt.sync_error(), None);
+        smt.send("(declare-const x Int)\n(declare-const a (Array Int Int))\n(assert (= (to_real a) 1.0))\n");
+        assert!(smt.sync_error().is_some_and(|e| e.contains("error")));
+        smt.clear_error();
+        smt.send("(assert (= x 1))\n");
+        assert_eq!(smt.sync_error(), None);
     }
 }

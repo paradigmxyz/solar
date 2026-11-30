@@ -356,6 +356,11 @@ pub(crate) struct Vc<'p, 'a> {
     hook_skip: Option<&'a Expr<'a>>,
     /// The index values a skipped index chain of a hooked variable evaluated, outermost first.
     hook_keys: Vec<String>,
+    /// The expressions being evaluated, innermost last: where a rational value is used (see
+    /// `real_use_ok`).
+    eval_stack: Vec<&'a Expr<'a>>,
+    /// Evaluating a `@custom:check`, which runs as a `require` of code: no rational goes there.
+    in_check: bool,
 }
 
 fn is_atom(t: &str) -> bool {
@@ -490,6 +495,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             ctor_fixed: vec![],
             hook_skip: None,
             hook_keys: vec![],
+            eval_stack: vec![],
+            in_check: false,
         }
     }
 
@@ -1083,7 +1090,10 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// false reverts and every later step may use it. If the solver proves it here anyway, say
     /// so: the runtime check can become a proof.
     fn runtime_check(&mut self, sp: &Spec<'a>) -> R<()> {
-        let v = self.eval_spec(sp.expr)?;
+        let outer = std::mem::replace(&mut self.in_check, true);
+        let v = self.eval_spec(sp.expr);
+        self.in_check = outer;
+        let v = v?;
         self.mem_escape_hit();
         self.checks += 1;
         if self.guard != "false" && v.t != "true" {
@@ -1940,7 +1950,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.horn_hints.clear();
             }
         }
+        let span = f.item.header.name.map_or(f.item.header.span, |n| n.span);
+        r = r.and(self.solver_error(span));
         self.smt.send("(pop 1)\n");
+        self.smt.clear_error();
         if let Some(e) = self.unresolved.take() {
             r = r.and(Err(e));
         }
@@ -1957,13 +1970,22 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
     }
 
+    /// The refusal of the function whose scope is open when the solver rejected a command of
+    /// it, or of the contract's declarations before it, even with no query after it: what the
+    /// solver holds is then not the encoding meant, so nothing proved under it counts.
+    fn solver_error(&mut self, span: Span) -> R<()> {
+        match self.smt.sync_error() {
+            Some(e) => Err((span, format!("the solver rejected a command of this encoding: {e}"))),
+            None => Ok(()),
+        }
+    }
+
     /// Open the solver scope of `f` and reset the per-function state; returns where the
     /// scope's transcript starts.
     fn begin_fn(&mut self, f: &'p Func<'a>) -> usize {
         self.smt.send(&format!("(push 1)\n; ===== {}.{}\n", self.c.name, f.name));
         let at = self.smt.transcript_len();
         self.clear_scope();
-        self.smt.clear_error();
         self.fails.clear();
         self.warnings.clear();
         self.zero_checked.clear();
@@ -4054,7 +4076,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             "__implies",
             "payable",
         ];
-        BUILTINS.contains(&n) || n.starts_with("__q") || self.prog.is_type_name(n)
+        BUILTINS.contains(&n)
+            || (n == "real" && !self.prog.declares("real"))
+            || n.starts_with("__q")
+            || self.prog.is_type_name(n)
     }
 
     /// What a call through a function pointer may write: what any internal function of its
@@ -4609,6 +4634,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                     {
                         self.hook_cond(argv[0], bound)
                     }
+                    // The spec builtin `real` (see `call`).
+                    ExprKind::Ident(f)
+                        if f.as_str() == "real"
+                            && argv.len() == 1
+                            && !self.prog.declares("real") =>
+                    {
+                        self.hook_cond(argv[0], bound)
+                    }
                     _ => {
                         no("calls no function (a conversion to an elementary type is no call)"
                             .into())
@@ -4633,6 +4666,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                     .get(&k)
                     .map(|x| x.ty.clone())
                     .ok_or((l.span, format!("assignment to unknown `{n}`")))?;
+                if !Self::real_fits(&ty, &v) {
+                    return Err((
+                        l.span,
+                        format!("`{n}` and the value assigned to it are not both rational"),
+                    ));
+                }
                 self.check_stored_struct(l, &v, l.span)?;
                 self.bind(&k, ty, v);
                 Ok(())
@@ -4640,6 +4679,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Index(base, IndexKind::Index(Some(idx))) => {
                 let b = self.eval_target(base)?;
                 let mut i = self.eval_index(idx)?;
+                if b.ty == Ty::Opaque && v.ty.has_real() {
+                    return Err((l.span, "a rational value stored where no rational goes".into()));
+                }
                 if b.ty == Ty::Opaque {
                     // bytes written in place (see `bytes_store`)
                     self.creation_code.clear();
@@ -4661,6 +4703,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                     );
                 }
                 self.check_stored_struct(l, &v, l.span)?;
+                let v = match &b.ty {
+                    Ty::Map(_, el) | Ty::Arr(el, _) => Self::coerce(el, v),
+                    _ => v,
+                };
+                if matches!(&b.ty, Ty::Map(_, el) | Ty::Arr(el, _) if !Self::real_fits(el, &v)) {
+                    return Err((
+                        l.span,
+                        "the value stored and its place are not both rational".into(),
+                    ));
+                }
                 let nb = Var {
                     ty: b.ty.clone(),
                     t: format!("(store {} {} {})", b.t, i.t, v.t),
@@ -4669,6 +4721,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.assign(base, nb)
             }
             ExprKind::Member(base, m) if m.name == sym::length => {
+                if v.ty.has_real() {
+                    return Err((l.span, "a rational value stored where no rational goes".into()));
+                }
                 let mut b = self.eval_target(base)?;
                 b.len = Some(v.t);
                 self.assign(base, b)
@@ -4685,6 +4740,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                     .clone();
                 if !fields.iter().any(|(f, _)| f == m.as_str()) {
                     return Err((l.span, format!("struct `{sn}` has no field `{m}`")));
+                }
+                if fields.iter().any(|(f, fty)| f == m.as_str() && !Self::real_fits(fty, &v)) {
+                    return Err((
+                        l.span,
+                        format!("field `{m}` and the value stored are not both rational"),
+                    ));
                 }
                 let mut vals = vec![];
                 for (f, fty) in &fields {
@@ -4709,7 +4770,11 @@ impl<'p, 'a> Vc<'p, 'a> {
     pub(crate) fn eval_spec(&mut self, e: &'a Expr<'a>) -> R<Val> {
         let s = self.spec;
         self.spec = true;
+        // A spec is an expression of its own: the code being evaluated around it uses none of
+        // its values (see `real_use_ok`).
+        let stack = std::mem::take(&mut self.eval_stack);
         let r = self.eval(e);
+        self.eval_stack = stack;
         self.spec = s;
         r
     }
@@ -4930,6 +4995,70 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     fn eval(&mut self, e: &'a Expr<'a>) -> R<Val> {
+        self.eval_stack.push(e);
+        let r = self.eval_inner(e);
+        self.eval_stack.pop();
+        if let Ok(v) = &r
+            && v.ty == Ty::Real
+        {
+            if self.in_check {
+                return Err((
+                    e.span,
+                    "a rational value in a @custom:check, which runs as a `require` of code".into(),
+                ));
+            }
+            if self.prog.declares("real") {
+                return Err((e.span, "a rational value, while the code declares something named `real`: rational values are not supported then".into()));
+            }
+            if !Self::real_use_ok(e, self.eval_stack.last().copied()) {
+                return Err((e.span, "a rational value used where no rational goes: only `+ - * /`, comparisons, `?:`, `old` and a rational ghost's update take one".into()));
+            }
+        }
+        r
+    }
+
+    /// Whether the rational value of `e` may be used by `parent`, the expression whose evaluation
+    /// asked for it (None at a spec's top): only as an operand of `parent` itself, in a place
+    /// that takes a rational. The solver reads an integer where a rational is given (z3 converts
+    /// it), so a rational reaching any other place (an index, also of an assignment's target, an
+    /// argument, a cast, a hash) would be given a meaning of its own: it is refused. Where a value
+    /// is stored, `assign` checks its type against the place's.
+    fn real_use_ok(e: &'a Expr<'a>, parent: Option<&'a Expr<'a>>) -> bool {
+        use BinOpKind::*;
+        let is = |x: &Expr<'a>| std::ptr::eq(x, e);
+        match parent.map(|p| &p.kind) {
+            // A ghost update `x = e`.
+            None => matches!(e.kind, ExprKind::Assign(..)),
+            Some(ExprKind::Binary(l, op, r)) => {
+                (is(l) || is(r))
+                    && matches!(op.kind, Add | Sub | Mul | Div | Eq | Ne | Lt | Le | Gt | Ge)
+            }
+            Some(ExprKind::Unary(op, x)) => {
+                is(x)
+                    && matches!(
+                        op.kind,
+                        UnOpKind::Neg
+                            | UnOpKind::PreInc
+                            | UnOpKind::PostInc
+                            | UnOpKind::PreDec
+                            | UnOpKind::PostDec
+                    )
+            }
+            Some(ExprKind::Ternary(_, a, b)) => is(a) || is(b),
+            Some(ExprKind::Tuple(xs)) => {
+                matches!(&xs[..], [x] if x.as_ref().unspan().is_some_and(|x| is(x)))
+            }
+            // The value stored, or the target's value a compound assignment reads.
+            Some(ExprKind::Assign(l, _, r)) => is(l) || is(r),
+            Some(ExprKind::Call(callee, args)) => {
+                matches!(&callee.kind, ExprKind::Ident(i) if matches!(i.as_str(), "old" | "real"))
+                    && args.exprs().any(is)
+            }
+            _ => false,
+        }
+    }
+
+    fn eval_inner(&mut self, e: &'a Expr<'a>) -> R<Val> {
         // Whether this evaluation is no read of a hooked variable (see `hook_skip`).
         let skip = self.hook_skip.is_some_and(|x| std::ptr::eq(x, e));
         if skip {
@@ -5080,6 +5209,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if self.spec {
                     let av = self.eval(a)?;
                     let bv = self.eval(b)?;
+                    let (av, bv) = if av.ty == Ty::Real || bv.ty == Ty::Real {
+                        Self::widen_pair(av, bv)
+                    } else {
+                        (av, bv)
+                    };
+                    if (av.ty == Ty::Real) != (bv.ty == Ty::Real) {
+                        return Err((
+                            e.span,
+                            "`?:` of a rational and a value that is no number".into(),
+                        ));
+                    }
                     return Ok(Var {
                         ty: av.ty.clone(),
                         t: format!("(ite {} {} {})", cv.t, av.t, bv.t),
@@ -5299,6 +5439,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let r = Self::val(v.ty.clone(), format!("(- {})", v.t));
                 self.fit(r, e.span)
             }
+            UnOpKind::BitNot if v.ty == Ty::Real => {
+                Err((e.span, "`~` of a rational value is not supported".into()))
+            }
             UnOpKind::BitNot => match v.ty {
                 Ty::Uint(n) | Ty::Bytes(n) => Ok(Self::val(
                     v.ty.clone(),
@@ -5349,6 +5492,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let a = self.eval(l)?;
                 let b = self.eval(r)?;
                 let (a, b) = Self::widen_pair(a, b);
+                if (a.ty == Ty::Real) != (b.ty == Ty::Real) {
+                    return Err((
+                        e.span,
+                        "a rational compared with a value that is no number".into(),
+                    ));
+                }
                 let t = match op {
                     Eq => format!("(= {} {})", a.t, b.t),
                     Ne => format!("(not (= {} {}))", a.t, b.t),
@@ -5378,6 +5527,34 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.arith(op, a, b, e.span)
             }
         }
+    }
+
+    /// Rational arithmetic: `+`, `-`, `*` and `/`, an integer operand read as a rational. Division
+    /// is exact, and `x / 0` is 0 (a definition, as in Lean and Isabelle: it makes no claim about
+    /// any division, since nothing else is known of it). Every other operator is refused.
+    fn real_arith(&mut self, op: BinOpKind, a: Val, b: Val, span: Span) -> R<Val> {
+        use BinOpKind::*;
+        if !self.spec {
+            return Err((span, "rational arithmetic outside a spec".into()));
+        }
+        let (a, b) = Self::widen_pair(a, b);
+        if a.ty != Ty::Real || b.ty != Ty::Real {
+            return Err((span, "rational arithmetic on a value that is no number".into()));
+        }
+        let (x, y) = (a.t, b.t);
+        let t = match op {
+            Add => format!("(+ {x} {y})"),
+            Sub => format!("(- {x} {y})"),
+            Mul => format!("(* {x} {y})"),
+            Div => format!("(ite (= {y} 0.0) 0.0 (/ {x} {y}))"),
+            _ => {
+                return Err((
+                    span,
+                    format!("operator {} on rational values is not supported", op.to_str()),
+                ));
+            }
+        };
+        Ok(Self::val(Ty::Real, t))
     }
 
     /// The exact value of an expression made of number literals only, as solc computes it:
@@ -5476,6 +5653,9 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     fn arith(&mut self, op: BinOpKind, a: Val, b: Val, span: Span) -> R<Val> {
         use BinOpKind::*;
+        if a.ty == Ty::Real || b.ty == Ty::Real {
+            return self.real_arith(op, a, b, span);
+        }
         let (a, b) =
             if matches!(op, BitAnd | BitOr | BitXor) { Self::widen_pair(a, b) } else { (a, b) };
         let ty = if matches!(op, Pow | Shl | Shr | Sar) {
@@ -5996,6 +6176,31 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let r = self.eval(argv[0]);
                         self.env = saved;
                         return Ok(vec![r?]);
+                    }
+                    // The spec builtin, unless the code declares something of its name, which the
+                    // call may then mean.
+                    "real"
+                        if self.spec
+                            && argv.len() == 1
+                            && matches!(args.kind, ast::CallArgsKind::Unnamed(_))
+                            && !self.prog.declares("real") =>
+                    {
+                        if self.in_check {
+                            return Err((
+                                e.span,
+                                "`real` is proof-only, and a @custom:check runs as a `require` of code".into(),
+                            ));
+                        }
+                        let a = self.eval(argv[0])?;
+                        let what = a.ty.name();
+                        let r = Self::coerce(&Ty::Real, a);
+                        if r.ty != Ty::Real {
+                            return Err((
+                                e.span,
+                                format!("real() of a value of type {what}, which is no integer"),
+                            ));
+                        }
+                        return Ok(vec![r]);
                     }
                     "__implies" => {
                         let a = self.eval(argv[0])?;
@@ -7852,6 +8057,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         for (tytxt, name) in &q.binders {
             let ty = parse_ty_text(tytxt)
                 .ok_or((body.span, format!("unknown binder type `{tytxt}`")))?;
+            // A real binder is a real, and only where the code declares nothing named `real`.
+            if ty.has_real() && (ty != Ty::Real || self.prog.declares("real")) {
+                return Err((body.span, format!("binder type `{tytxt}` is not supported here")));
+            }
             self.n += 1;
             let sym = format!("|{name}!{}|", self.n);
             decls.push(format!("({sym} {})", ty.sort()));
@@ -8040,7 +8249,6 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.c.name, f.name
         ));
         self.clear_scope();
-        self.smt.clear_error();
         self.fails.clear();
         self.checks = 1;
         self.broadcast_on.clear();
@@ -8107,10 +8315,12 @@ impl<'p, 'a> Vc<'p, 'a> {
             Ok(())
         })();
         let r = r.and(self.mem_escape_exit(f));
+        let r = r.and(self.solver_error(f.item.header.span));
         self.smt.send(
             "(pop 1)
 ",
         );
+        self.smt.clear_error();
         FnReport {
             name: format!("{}.{} [reentrancy guard]", self.c.name, f.name),
             checks: self.checks,
@@ -9370,8 +9580,18 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// An implicit conversion of v to type ty: a `bytesM` widens to a wider `bytesN` by padding
     /// on the right. Every other implicit conversion keeps the value.
+    /// Whether value `v` may be stored where a value of type `ty` goes, as far as reals are
+    /// concerned: when either holds a real, `v` has the type after the implicit conversion.
+    fn real_fits(ty: &Ty, v: &Val) -> bool {
+        !(ty.has_real() || v.ty.has_real()) || &Self::coerce(ty, v.clone()).ty == ty
+    }
+
     fn coerce(ty: &Ty, v: Val) -> Val {
         match (ty, &v.ty) {
+            // An integer as a rational; nothing else is one.
+            (Ty::Real, Ty::Uint(_) | Ty::Int(_) | Ty::Lit) => {
+                Var { ty: Ty::Real, t: format!("(to_real {})", v.t), len: None }
+            }
             // A string literal converts to `bytesN` implicitly too, its bytes left-aligned.
             (Ty::Bytes(n), Ty::Opaque) if let Some(t) = Self::str_bytes(*n as usize, &v.t) => {
                 Var { ty: ty.clone(), t, len: None }
@@ -9398,6 +9618,10 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// Two operands of one operator, the narrower `bytesN` widened to the other's type.
     fn widen_pair(a: Val, b: Val) -> (Val, Val) {
         match (&a.ty, &b.ty) {
+            (Ty::Real, Ty::Real) => (a, b),
+            (Ty::Real, _) | (_, Ty::Real) => {
+                (Self::coerce(&Ty::Real, a), Self::coerce(&Ty::Real, b))
+            }
             (Ty::Bytes(_), Ty::Opaque) => {
                 let ty = a.ty.clone();
                 (a, Self::coerce(&ty, b))

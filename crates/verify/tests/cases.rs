@@ -2629,6 +2629,63 @@ fn read_requires_reserved() {
     assert!(!run.stdout.contains("Reserved.read"), "{}", run.stdout);
 }
 
+#[test]
+fn real_ghost() {
+    check("tests/cases/real_ghost.sol")
+}
+
+/// Code that reads a real ghost is no erasable ghost code: nothing in the file is verified.
+#[test]
+fn real_ghost_code() {
+    let run = run_verifier(&["--dry-run", "tests/cases/real_ghost_code.sol"]);
+    assert_ne!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains("ghost code is not erasable"), "{}", run.stderr);
+    assert!(!run.stdout.contains("RealInCode.leak"), "{}", run.stdout);
+}
+
+/// `real` is the mathematical reals: a quantifier over it ranges over irrational numbers.
+#[test]
+fn real_domain() {
+    check("tests/cases/real_domain.sol")
+}
+
+/// A rational value reaches no integer place, and a rational place takes no value of another sort,
+/// in both modes.
+#[test]
+fn real_sinks_write() {
+    let file = "tests/cases/real_sinks_write.sol";
+    check(file);
+    check_name_mode(file);
+}
+
+/// Where the code declares something named `real`, `real(x)` is its call and no rational is read
+/// into the proof by that name, in both modes.
+#[test]
+fn real_declared() {
+    let file = "tests/cases/real_declared.sol";
+    check(file);
+    check_name_mode(file);
+}
+
+/// `real` in a `@custom:check`: the function that assumes the check is refused, in both modes, and
+/// `--instrument` fails rather than write a `require` of it.
+#[test]
+fn real_check() {
+    let file = "tests/cases/real_check.sol";
+    check(file);
+    check_name_mode(file);
+    let out =
+        std::env::temp_dir().join(format!("solar-verify-real-check-{}.sol", std::process::id()));
+    let run = run_verifier(&["--instrument", out.to_str().unwrap(), file]);
+    let _ = std::fs::remove_file(&out);
+    assert_ne!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("real() is proof-only, and the check becomes a require"),
+        "{}",
+        run.stderr
+    );
+}
+
 /// Calling a function pointer that a hooked variable holds, or taking its selector, is a read of
 /// the variable, in both modes.
 #[test]
