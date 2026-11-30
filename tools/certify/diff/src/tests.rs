@@ -393,3 +393,16 @@ fn lean_run_refuses_stray_results() {
     let none = "DEPLOY returned st=\nEND\n";
     assert!(lean::parse_output(none, true, "", &one_call()).is_err(), "a missing result");
 }
+
+/// Report files that differ only by case are one file on a case-insensitive volume.
+#[test]
+fn list_refuses_case_colliding_report_files() {
+    for (bad, why) in [
+        ("Foo\tA.sol\tA\nfoo\tB.sol\tB\n", "Foo and foo"),
+        ("a/B\tA.sol\tA\nA/b\tB.sol\tB\n", "a/B and A/b"),
+        ("ALL\tA.sol\tA\n", "the run's all.json"),
+    ] {
+        let e = parse_list(bad).expect_err(why);
+        assert!(e.contains("taken"), "{why}: {e}");
+    }
+}

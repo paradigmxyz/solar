@@ -205,8 +205,10 @@ pub(crate) fn parse_list(text: &str) -> Result<Vec<Row>, String> {
         if let Err(why) = check_id(id) {
             return Err(format!("line {}: id {id:?} {why}", n + 1));
         }
+        // Compared without case: on a case-insensitive volume Foo.json and foo.json are one file.
         let file = report_file(id);
-        if RUN_FILES.contains(&file.as_str()) || !files.insert(file.clone()) {
+        let key = file.to_ascii_lowercase();
+        if RUN_FILES.contains(&key.as_str()) || !files.insert(key) {
             return Err(format!(
                 "line {}: id {id} names report file {file}, which is taken",
                 n + 1
