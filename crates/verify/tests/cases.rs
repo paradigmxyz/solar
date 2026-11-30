@@ -3277,3 +3277,62 @@ fn pointer_and_stability() {
         check_name_mode(file);
     }
 }
+
+#[test]
+fn refute() {
+    check("tests/cases/refute.sol")
+}
+
+#[test]
+fn hash_array() {
+    check("tests/cases/hash_array.sol")
+}
+
+#[test]
+fn det_pointer() {
+    check("tests/cases/det_pointer.sol");
+    name_mode_rejects(
+        "tests/cases/det_pointer.sol",
+        &["DetPointer.bad_struct_pointer", "DetPointer.bad_nested_words"],
+    );
+}
+
+#[test]
+fn call_counters_absent() {
+    check("tests/cases/call_counters_absent.sol");
+    name_mode_rejects(
+        "tests/cases/call_counters_absent.sol",
+        &[
+            "CallCountersAbsent.bad_summary",
+            "CallCountersAbsent.bad_loop",
+            "CallCountersAbsent.bad_self",
+            "CallCountersAbsent.bad_no_value",
+        ],
+    );
+}
+
+/// Determinism keys by declaration, and the refuter reports only counterexamples to the goal it
+/// was asked, in both modes.
+#[test]
+fn det_and_refute() {
+    for file in [
+        "tests/cases/det_override.sol",
+        "tests/cases/refute_antecedent.sol",
+        "tests/cases/refute_or_valid.sol",
+    ] {
+        check(file);
+        check_name_mode(file);
+    }
+}
+
+/// The refuter reports a counterexample only where skolemizing the goal kept its meaning, in both
+/// modes.
+#[test]
+fn refute_skolem_exact() {
+    for file in
+        ["tests/cases/refute_exists_antecedent.sol", "tests/cases/refute_not_forall_antecedent.sol"]
+    {
+        check(file);
+        check_name_mode(file);
+    }
+}
