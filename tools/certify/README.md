@@ -126,13 +126,18 @@ an external call. The contract and the code it inlines have none of:
   below), which still block until the published statement applies their join, and loops only
   creation runs (below);
 - recursion: a function or modifier that can reach itself through internal calls or modifier
-  invocations (directly or through others), and calls through internal function values, whose
-  callee the source does not name. The generic stage proofs need a cut point at every back edge,
-  and a recursive call site has none. [RECURSION.md](RECURSION.md) sketches what supporting it
-  would take.
+  invocations (directly or through others), including the free and library functions the
+  contract runs inline, and calls through internal function values, whose callee the source does
+  not name. The generic stage proofs need a cut point at every back edge, and a recursive call
+  site has none. One function calling itself directly with a `@custom:decreases` measure passes
+  the envelope and takes the recursion route (`rec_final.py`), which is not part of the subset:
+  it has proofs for one program only, RecSum's `sum` (`testdata/rec_cuts/RecSum.sol`), selected
+  by contract and function name (`rec_final.PROGRAMS`) and bound to its pinned AST and export;
+  it refuses any other body at step `program`, and a run on it ends `BLOCKED` even when its final
+  checks. [RECURSION.md](RECURSION.md) sketches what supporting more would take.
 
 A natspec spec may in addition read only `msg.value` from the environment. Nothing in the subset
-is selected by contract name or hash.
+is selected by contract name or hash; the recursion route above is, and is outside it.
 
 ### Constructor parameters
 
