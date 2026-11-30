@@ -72,9 +72,9 @@ impl SandboxConfig {
     pub fn home_from_env(rw: impl Into<PathBuf>) -> Result<Self> {
         match std::env::var_os("HOME") {
             Some(home) if !home.is_empty() => Ok(Self::home(home, rw)),
-            _ => Err(Error::refused(
-                "certify: error: HOME is not set, so the sandbox has no home to make read-only",
-            )),
+            _ => {
+                Err(Error::refused("HOME is not set, so the sandbox has no home to make read-only"))
+            }
         }
     }
 
@@ -312,7 +312,7 @@ fn enter(plan: &Plan) -> io::Result<()> {
 /// The refusal when user namespaces cannot be used.
 fn userns_refusal(e: &io::Error) -> Error {
     Error::refused(format!(
-        "certify: error: unprivileged user namespaces are unavailable ({e}), so steps that may run untrusted Lean code cannot be sandboxed"
+        "unprivileged user namespaces are unavailable ({e}), so steps that may run untrusted Lean code cannot be sandboxed"
     ))
 }
 
@@ -367,7 +367,7 @@ pub fn spawn(cmd: &mut Command, cfg: &SandboxConfig) -> Result<Child> {
     sandboxed(cmd, cfg)?;
     cmd.spawn().map_err(|e| {
         Error::refused(format!(
-            "certify: error: cannot start {} in the sandbox: {e}",
+            "cannot start {} in the sandbox: {e}",
             cmd.get_program().to_string_lossy()
         ))
     })
@@ -838,7 +838,7 @@ a link to a directory: ok
         assert_data_eq!(
             e.to_string(),
             str![
-                "certify: error: cannot start /nonexistent/program in the sandbox: No such file or directory (os error 2)"
+                "cannot start /nonexistent/program in the sandbox: No such file or directory (os error 2)"
             ]
         );
         let mut fails = Command::new("false");
