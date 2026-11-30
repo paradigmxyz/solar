@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod bytes;
 mod foreign;
+mod ground;
 mod horn;
 mod infer;
 mod libraw;
@@ -281,6 +282,14 @@ pub(crate) struct Vc<'p, 'a> {
     /// Houdini's per-candidate answers (refuted or not) by guard and term, for the function
     /// being verified.
     houdini_memo: FxHashMap<String, bool>,
+    /// Every symbol `def` named in the function's scope, with its term (for grounded queries).
+    all_defs: FxHashMap<String, String>,
+    /// The quantified facts assumed in the function's scope, by their activation symbol: each
+    /// is asserted as `(=> (and |qon| q) phi)` and the guard holds `q` (see `ground`).
+    qfacts: FxHashMap<String, crate::sexp::Sexp>,
+    /// The contracts of pure functions' spec applications, by function symbol: binder symbols
+    /// and the body over them (see `pure_contract_axiom`).
+    pure_axioms: FxHashMap<String, Option<(Vec<String>, crate::sexp::Sexp)>>,
     /// Where the function being verified starts in the solver transcript.
     fn_transcript_at: usize,
     rets: Vec<String>,
@@ -497,6 +506,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             unfolding_spans: vec![],
             unfolding: vec![],
             houdini_memo: FxHashMap::default(),
+            all_defs: FxHashMap::default(),
+            qfacts: FxHashMap::default(),
+            pure_axioms: FxHashMap::default(),
             fn_transcript_at: 0,
             rets: vec![],
             aliases: Default::default(),
@@ -901,6 +913,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let x = self.fresh(base);
         self.smt.send(&format!("(declare-const {x} {sort})\n(assert (= {x} {term}))\n"));
+        if term.len() < 20_000 {
+            self.all_defs.insert(x.clone(), term.to_string());
+        }
         if sort == "Int" {
             if term.len() < 4000 {
                 self.defs.insert(x.clone(), term.to_string());
@@ -1077,6 +1092,20 @@ impl<'p, 'a> Vc<'p, 'a> {
         if phi == "true" || self.guard == "false" {
             return;
         }
+        // A quantified fact goes behind an activation symbol, asserted one way only: queries
+        // switch it on with |qon|, and a grounded query replaces it by its instances.
+        let mut phi = phi.to_string();
+        if self.smt.qon
+            && self.bound.is_empty()
+            && phi.contains("(forall")
+            && let Some(sx) = ground::parse1(&phi)
+        {
+            let q = self.fresh("q");
+            self.smt
+                .send(&format!("(declare-const {q} Bool)\n(assert (=> (and |qon| {q}) {phi}))\n"));
+            self.qfacts.insert(q.clone(), sx);
+            phi = q;
+        }
         let g = format!("(and {} {phi})", self.guard);
         self.guard = self.def("g", "Bool", &g);
     }
@@ -1098,8 +1127,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.smt.settled(&guard, phi, role, why);
             return;
         }
-        let cex = self.cex_terms.clone();
         let guard = self.guard.clone();
+        let ms = (self.smt.timeout_ms() / 6).clamp(500, 10_000);
+        if self.ground_proves(&guard, phi, ms) {
+            self.smt.settled(&guard, phi, role, "proved by a grounded query");
+            return;
+        }
+        let cex = self.cex_terms.clone();
         let parent = self.smt.next_query();
         self.smt.role = Some(role);
         let (cex, note) = match self.smt.check(&guard, phi, &cex) {
@@ -1131,6 +1165,48 @@ impl<'p, 'a> Vc<'p, 'a> {
             cex,
             note,
         });
+    }
+    /// Whether the grounded weakening of the query (see `ground`) is unsat within `ms`, which
+    /// proves `goal` under `guard`.
+    pub(super) fn ground_proves(&mut self, guard: &str, goal: &str, ms: u64) -> bool {
+        if self.qfacts.is_empty() || guard == "false" {
+            return false;
+        }
+        let facts = ground::path_facts(guard, &self.all_defs, &self.qfacts);
+        if facts.is_empty() {
+            return false;
+        }
+        let Some(g0) = ground::parse1(goal) else { return false };
+        let bound_free = |idx: ground::Indices| -> ground::Indices {
+            idx.into_iter()
+                .map(|(k, v)| (k, v.into_iter().filter(|t| !t.contains('!')).collect()))
+                .collect()
+        };
+        let idx0 = bound_free(ground::indices(&g0, &self.all_defs, 200_000));
+        let mut n = self.n;
+        let mut decls = vec![];
+        let g1 = ground::skolemize(&g0, &idx0, &mut |sort| {
+            n += 1;
+            let c = format!("|sk@{n}|");
+            decls.push(format!("(declare-const {c} {sort})\n"));
+            c
+        });
+        self.n = n;
+        let Some(g1) = g1 else { return false };
+        let idx = bound_free(ground::indices(&g1, &self.all_defs, 200_000));
+        let mut parts = vec![guard.to_string()];
+        for q in &facts {
+            let w = ground::weaken(&self.qfacts[q], true, &idx);
+            if !ground::has_quant(&w) && w.as_atom() != Some("true") {
+                parts.push(format!("(=> {q} {w})"));
+            }
+        }
+        for d in decls {
+            self.smt.send(&d);
+        }
+        let g = format!("(and {})", parts.join(" "));
+        let goal = g1.to_string();
+        matches!(self.smt.check_ground(&g, &goal, ms), Res::Unsat)
     }
     fn split_prove(
         &mut self,
@@ -1178,8 +1254,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             );
             let guard = self.guard.clone();
             let ms = (self.smt.timeout_ms() / 2).min(10_000);
-            self.smt.role = Some(Role::Side);
-            if matches!(self.smt.check_quick(&guard, &all, ms), Res::Unsat) {
+            let gms = (self.smt.timeout_ms() / 6).clamp(500, 10_000);
+            if self.ground_proves(&guard, &all, gms) || {
+                self.smt.role = Some(Role::Side);
+                matches!(self.smt.check_quick(&guard, &all, ms), Res::Unsat)
+            } {
                 for (t, inv) in &items {
                     self.mem_escape_hit();
                     self.checks += 1;
@@ -1630,6 +1709,278 @@ impl<'p, 'a> Vc<'p, 'a> {
         let pats = broadcast::patterns(&name, &syms, &post, &pats, span)?;
         let pats: Vec<String> = pats.iter().map(|p| format!(":pattern {p}")).collect();
         Ok(format!("(forall ({}) (! {body} {}))", decls.join(" "), pats.join(" ")))
+    }
+
+    /// The contract of pure function `f` as a fact about its spec-level application `fname`:
+    /// for all arguments in range where its requires and succeeds-if hold, the application
+    /// satisfies its ensures. Sound because such a call returns normally (succeeds-if, which
+    /// includes termination) and every value it returns satisfies the ensures; a function
+    /// without a succeeds-if, or whose succeeds-if holds only up to a marked statement, carries
+    /// nothing, since the application of an input on which it reverts is arbitrary. Left out of
+    /// the proofs the function's own proof rests on.
+    fn pure_contract_axiom(
+        &mut self,
+        c: &'p Contract<'a>,
+        f: &'p Func<'a>,
+        fname: &str,
+    ) -> R<Option<(Vec<String>, crate::sexp::Sexp)>> {
+        if f.ensures.is_empty() || f.succeeds.is_empty() || f.rets.len() != 1 {
+            return Ok(None);
+        }
+        // A succeeds-if that holds only up to a `@custom:succeeds-to-here` statement says
+        // nothing of a return.
+        let marks = &self.prog.succeeds_marks;
+        let mut marked = false;
+        for s in self.fn_stmts(f) {
+            walk::all_stmts(s, &mut |x| marked |= marks.contains(&x.span));
+        }
+        if marked {
+            return Ok(None);
+        }
+        let k = broadcast::key(f);
+        if let Some(cur) = &self.cur_key
+            && (*cur == k || broadcast::reaches(self.prog, (c, f), cur))
+        {
+            return Ok(None);
+        }
+        // Not where `f`'s proof may rest on the function being proved, through calls, specs or
+        // lemmas (proofs that assume each other prove nothing), and only where the application
+        // names `f` alone: another declaration of the same symbol has a contract of its own.
+        if let Some((_, cur)) = &self.cur_fn
+            && (*cur == f.name || self.proof_reaches(f, cur))
+        {
+            return Ok(None);
+        }
+        let sig = |g: &Func<'_>| g.params.iter().map(|p| p.1.name()).collect::<Vec<_>>();
+        if c.funcs
+            .iter()
+            .chain(c.overridden.iter())
+            .any(|g| !std::ptr::eq(g, f) && g.name == f.name && sig(g) == sig(f))
+        {
+            return Ok(None);
+        }
+        let home = self.prog.contract(&f.contract).unwrap_or(c);
+        let saved_env = std::mem::take(&mut self.env);
+        let saved_old = self.old.take();
+        let saved_c = std::mem::replace(&mut self.c, home);
+        let saved_rets = std::mem::take(&mut self.rets);
+        let nbound = self.bound.len();
+        let mut decls = vec![];
+        let mut syms = vec![];
+        let r = (|| -> R<_> {
+            let mut pre = vec![];
+            for (n, ty) in &f.params {
+                self.n += 1;
+                let sym = format!("|{n}!{}|", self.n);
+                decls.push(format!("({sym} {})", ty.sort()));
+                pre.extend(ty.range(&sym));
+                self.env.insert(n.clone(), Var { ty: ty.clone(), t: sym.clone(), len: None });
+                self.bound.push(n.clone());
+                syms.push(sym);
+            }
+            let app = if syms.is_empty() {
+                fname.to_string()
+            } else {
+                format!("({fname} {})", syms.join(" "))
+            };
+            // the return is keyed by its declaration, as at a call.
+            let (rn, rty) = self.keyed_rets(f).remove(0);
+            self.env.insert(rn.clone(), Var { ty: rty, t: app.clone(), len: None });
+            self.rets = vec![rn];
+            for rq in f.requires.iter().chain(&f.succeeds) {
+                pre.push(self.eval_spec(rq.expr)?.t);
+            }
+            let mut post = vec![];
+            for en in &f.ensures {
+                post.push(self.eval_spec(en.expr)?.t);
+            }
+            Ok((pre, post, app))
+        })();
+        self.env = saved_env;
+        self.old = saved_old;
+        self.c = saved_c;
+        self.rets = saved_rets;
+        self.bound.truncate(nbound);
+        let (pre, post, _app) = r?;
+        let _ = decls;
+        let body = format!("(=> (and true {}) (and true {}))", pre.join(" "), post.join(" "));
+        Ok(ground::parse1(&body).map(|b| (syms, b)))
+    }
+
+    /// Whether the proof of `g` may rest on a function named `target`, so that it may not
+    /// assume `target`'s proof: through the functions its body and modifiers call or name, any
+    /// function a pointer may hold, the functions its specs, statement specs and broadcast
+    /// lemmas name, the specs of its contract and of every contract it names, and the struct
+    /// invariants, transitively. Names are matched alone, over every contract's functions, so
+    /// overloads and dispatch can only add paths.
+    fn proof_reaches(&self, g: &'p Func<'a>, target: &str) -> bool {
+        fn words(t: &str, out: &mut Vec<String>) {
+            out.extend(
+                t.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_string),
+            );
+        }
+        let fns =
+            || self.prog.contracts.iter().flat_map(|c| c.funcs.iter().chain(c.overridden.iter()));
+        // What every proof may read: the struct invariants, and the functions named other than
+        // as a call's callee, which a function pointer may hold.
+        let mut common = vec![];
+        for specs in self.prog.struct_invs.values() {
+            for s in specs {
+                words(&s.text, &mut common);
+            }
+        }
+        for f in fns() {
+            for s in self.fn_stmts(f) {
+                walk::all_stmts(s, &mut |s| {
+                    walk::stmt_exprs(s, &mut |e| {
+                        let mut callees: FxHashSet<Span> = FxHashSet::default();
+                        walk::sub_exprs(e, &mut |x| {
+                            if let ExprKind::Call(c, _) = &x.kind {
+                                callees.insert(c.peel_parens().span);
+                            }
+                        });
+                        walk::sub_exprs(e, &mut |x| match &x.kind {
+                            ExprKind::Ident(i) | ExprKind::Member(_, i)
+                                if !callees.contains(&x.span) =>
+                            {
+                                common.push(i.as_str().to_string())
+                            }
+                            _ => {}
+                        });
+                    });
+                });
+            }
+        }
+        for c in &self.prog.contracts {
+            for sv in &c.state {
+                if let Some(init) = sv.init {
+                    walk::sub_exprs(init, &mut |x| {
+                        if let ExprKind::Ident(i) | ExprKind::Member(_, i) = &x.kind {
+                            common.push(i.as_str().to_string());
+                        }
+                    });
+                }
+            }
+        }
+        // The specs of contract `cn` and of the contracts it inherits from.
+        let contract_words = |cn: &str, out: &mut Vec<String>| {
+            let Some(c) = self.prog.contract(cn) else { return };
+            for base in c.lin.iter().filter_map(|b| self.prog.contract(b)).chain([c]) {
+                for s in base
+                    .invariants
+                    .iter()
+                    .chain(&base.lock_stable)
+                    .chain(&base.call_stable)
+                    .chain(&base.lock_expr)
+                    .chain(base.read_hooks.iter().map(|h| &h.body))
+                {
+                    words(&s.text, out);
+                }
+                for (n, _) in &base.broadcast_use {
+                    words(n, out);
+                }
+            }
+        };
+        let mut seen_fns: FxHashSet<*const Func<'a>> = FxHashSet::default();
+        let mut seen_names: FxHashSet<String> = FxHashSet::default();
+        let mut stack: Vec<&'p Func<'a>> = vec![g];
+        seen_fns.insert(g);
+        let mut names = common;
+        while let Some(f) = stack.pop() {
+            // Its modifiers' arguments, which run before its body.
+            for a in f.item.header.modifiers.iter().flat_map(|m| m.arguments.exprs()) {
+                walk::sub_exprs(a, &mut |x| {
+                    if let ExprKind::Ident(i) | ExprKind::Member(_, i) = &x.kind {
+                        names.push(i.as_str().to_string());
+                    }
+                });
+            }
+            // Its body and modifiers, and the statement specs in them.
+            let mut spans = vec![f.span];
+            for s in self.fn_stmts(f) {
+                spans.push(s.span);
+                walk::all_stmts(s, &mut |s| {
+                    walk::stmt_exprs(s, &mut |e| {
+                        walk::sub_exprs(e, &mut |x| {
+                            if let ExprKind::Ident(i) | ExprKind::Member(_, i) = &x.kind {
+                                names.push(i.as_str().to_string());
+                            }
+                        })
+                    })
+                });
+            }
+            let inside = |sp: &Span| !sp.is_dummy() && spans.iter().any(|s| s.contains(*sp));
+            for (sp, specs) in self.prog.stmt_specs.iter().chain(&self.prog.block_tail) {
+                if inside(sp) {
+                    for (_, s) in specs {
+                        words(&s.text, &mut names);
+                    }
+                }
+            }
+            for (sp, specs) in &self.prog.absint {
+                if inside(sp) {
+                    for s in specs {
+                        words(&s.text, &mut names);
+                    }
+                }
+            }
+            // Its own specs.
+            for s in f
+                .requires
+                .iter()
+                .chain(&f.ensures)
+                .chain(&f.succeeds)
+                .chain(&f.checks)
+                .chain(&f.decreases)
+                .chain(f.triggers.iter().flatten())
+            {
+                words(&s.text, &mut names);
+            }
+            for (_, t) in &f.orphans {
+                words(t, &mut names);
+            }
+            for (n, _) in &f.broadcast_use {
+                words(n, &mut names);
+            }
+            if let Some(b) = f.spec_body {
+                walk::sub_exprs(b, &mut |x| {
+                    if let ExprKind::Ident(i) | ExprKind::Member(_, i) = &x.kind {
+                        names.push(i.as_str().to_string());
+                    }
+                });
+            }
+            contract_words(&f.contract, &mut names);
+            while let Some(n) = names.pop() {
+                if n == target {
+                    return true;
+                }
+                if !seen_names.insert(n.clone()) {
+                    continue;
+                }
+                // A contract's specs and functions, and a group's members.
+                if self.prog.contract(&n).is_some() {
+                    contract_words(&n, &mut names);
+                    if let Some(c) = self.prog.contract(&n) {
+                        names.extend(c.funcs.iter().map(|h| h.name.clone()));
+                    }
+                }
+                for c in &self.prog.contracts {
+                    for grp in c.groups.iter().filter(|grp| grp.name == n) {
+                        for m in &grp.members {
+                            words(m, &mut names);
+                        }
+                    }
+                }
+                for h in fns().filter(|h| h.name == n) {
+                    if seen_fns.insert(h) {
+                        stack.push(h);
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn resolve_lemma(
@@ -2205,6 +2556,15 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.cur_fn = Some((f.contract.clone(), f.name.clone()));
         self.cur_fn_span = Some(f.span);
         self.houdini_memo.clear();
+        self.all_defs.clear();
+        self.qfacts.clear();
+        self.pure_axioms.clear();
+        // the switch of the quantified facts: on in every query but grounded ones (only where
+        // specs quantify, so other programs' queries read as before)
+        self.smt.qon = !self.smt.recording() && !self.prog.quants.is_empty();
+        if self.smt.qon {
+            self.smt.send("(declare-const |qon| Bool)\n");
+        }
         self.fn_transcript_at = self.smt.transcript_len();
         self.cur_key = Some(broadcast::key(f));
         self.broadcast_on.clear();
@@ -2675,6 +3035,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 items.push((self.eval_state_spec(inv.expr)?.t, inv));
             }
             self.check_invs(items, kind, f.item.header.span);
+            if !ctor && !c.call_stable.is_empty() {
+                for rel in &c.call_stable {
+                    let v = self.eval_call_stable(rel.expr)?;
+                    self.check(
+                        &v.t,
+                        "call-stable relation not kept from entry to exit",
+                        f.item.header.span,
+                        Some(rel),
+                    );
+                }
+                self.check_call_stable_preorder(f.item.header.span)?;
+            }
             // Transient storage is cleared when the transaction ends, and the next one starts
             // from that state: invariants over it must also hold with it cleared.
             let trans: Vec<(String, Ty)> = c
@@ -5938,6 +6310,20 @@ impl<'p, 'a> Vc<'p, 'a> {
         match op {
             UnOpKind::Not => Ok(Self::val(Ty::Bool, format!("(not {})", v.t))),
             UnOpKind::Neg => {
+                // Unchecked `-x` wraps only at the type's minimum, where it is the minimum
+                // again: an `ite` on that one value, rather than a `mod` over the type's
+                // range, lets path facts that bound x settle it.
+                if self.unchecked
+                    && !self.spec
+                    && let Ty::Int(_) = v.ty
+                    && let Some((lo, _)) = v.ty.bounds()
+                {
+                    let t = match self.iv(&v.t) {
+                        Some((l, _)) if l > lo => format!("(- {})", v.t),
+                        _ => format!("(ite (= {} {}) {} (- {}))", v.t, num(&lo), num(&lo), v.t),
+                    };
+                    return Ok(Self::val(v.ty, t));
+                }
                 let r = Self::val(v.ty.clone(), format!("(- {})", v.t));
                 self.fit(r, e.span)
             }
@@ -8959,6 +9345,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.checks = 1;
         self.broadcast_on.clear();
         self.mem_escape_err = None;
+        // no grounded queries here: quantified facts are assumed as they are.
+        self.smt.qon = false;
+        self.qfacts.clear();
         let r = (|| -> R<()> {
             let lemmas = broadcast::active(self.prog, self.c, f)?;
             self.broadcast(lemmas, true)?;
@@ -9389,6 +9778,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.bind("__balance", bal.ty.clone(), nb);
             }
             if !open.is_empty() {
+                let pre_call = self.env.clone();
                 let mut seen = FxHashSet::default();
                 let mut names: Option<BTreeSet<String>> = Some(BTreeSet::new());
                 self.lock_modset.set(true);
@@ -9419,6 +9809,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let v = self.eval_spec(p.expr)?;
                     self.assume(&format!("(=> {pre} {})", v.t));
                 }
+                self.assume_call_stable(pre_call)?;
             }
         }
         if !self.spec && !is_static && !locked {
@@ -9432,6 +9823,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 "contract invariant must hold before an external call (reentrancy)",
                 span,
             );
+            let pre_call = self.env.clone();
             // reentrant calls run in this transaction, at this block.timestamp: __time is
             // unchanged; they run in frames of their own, so this frame's ghosts are unchanged too.
             for sv in c.state.iter().filter(|s| {
@@ -9447,8 +9839,103 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let v = self.eval_state_spec(inv.expr)?;
                 self.assume(&v.t);
             }
+            self.assume_call_stable(pre_call)?;
         }
         Ok(rets.iter().map(|t| self.fresh_var("ext_ret", t)).collect())
+    }
+
+    /// After an external call that may reenter, from the state `pre` before it: every
+    /// `@custom:call-stable` relation holds between `pre` (its `old`) and the state now. The
+    /// callee changes this contract's state only through whole runs of its entry points, each
+    /// of which keeps the relation (proved at its exit, by induction on the reentrancy depth),
+    /// and the relation is reflexive (no run) and transitive (several runs).
+    fn assume_call_stable(&mut self, pre: Env) -> R<()> {
+        let c = self.c;
+        // A delegatecall runs code of any kind in this contract's storage, not whole runs of its
+        // entry points, so it keeps no relation.
+        if c.call_stable.is_empty() || self.delegate {
+            return Ok(());
+        }
+        let saved = self.old.replace(pre);
+        let r = (|| -> R<()> {
+            for rel in &c.call_stable {
+                let v = self.eval_call_stable(rel.expr)?;
+                self.assume(&v.t);
+            }
+            Ok(())
+        })();
+        self.old = saved;
+        r
+    }
+
+    /// A `@custom:call-stable` relation, now and in `old`, over this contract's own state alone:
+    /// nothing else is in scope while it is evaluated (no balance, code, environment, local or
+    /// storage pointer), so a relation that reads anything else, through a helper too, is
+    /// refused rather than taken as kept across calls that may change it.
+    fn eval_call_stable(&mut self, e: &'a Expr<'a>) -> R<Val> {
+        let c = self.c;
+        let own = |env: &Env| -> Env {
+            Self::storage_view(env)
+                .into_iter()
+                // the contract's own state, not the synthetic world the verifier keeps beside it
+                // (`__balance` of every account, the code epoch), which other accounts move
+                .filter(|(k, _)| !k.starts_with("__") && c.state.iter().any(|s| &s.name == k))
+                .collect()
+        };
+        let now = own(&self.env);
+        let old = self.old.as_ref().map(own);
+        let saved_env = std::mem::replace(&mut self.env, now);
+        let saved_old = std::mem::replace(&mut self.old, old);
+        let saved_ptrs = self.ptr_state();
+        self.set_ptr_state(Default::default());
+        let r = self.eval_spec(e);
+        self.env = saved_env;
+        self.old = saved_old;
+        self.set_ptr_state(saved_ptrs);
+        r
+    }
+
+    /// The `@custom:call-stable` relations are preorders: reflexive and transitive over any
+    /// states of the contract (checked from the exit of every entry point).
+    fn check_call_stable_preorder(&mut self, span: Span) -> R<()> {
+        let c = self.c;
+        let saved_env = self.env.clone();
+        let view = Self::storage_view(&saved_env);
+        let saved_old = self.old.take();
+        let saved_guard = std::mem::replace(&mut self.guard, "true".into());
+        let r = (|| -> R<()> {
+            let mut states = vec![];
+            for _ in 0..3 {
+                let mut e = view.clone();
+                for sv in c.state.iter().filter(|s| !s.constant && !s.immutable) {
+                    let v = self.fresh_var(&sv.name, &sv.ty);
+                    e.insert(sv.name.clone(), v);
+                }
+                states.push(e);
+            }
+            let at = |s: &mut Self, from: usize, to: usize, rel: &'p Spec<'a>| -> R<String> {
+                s.old = Some(states[from].clone());
+                s.env = states[to].clone();
+                Ok(s.eval_call_stable(rel.expr)?.t)
+            };
+            for rel in &c.call_stable {
+                let refl = at(self, 0, 0, rel)?;
+                let (r01, r12, r02) =
+                    (at(self, 0, 1, rel)?, at(self, 1, 2, rel)?, at(self, 0, 2, rel)?);
+                self.check(&refl, "call-stable relation must be reflexive", span, Some(rel));
+                self.check(
+                    &format!("(=> (and {r01} {r12}) {r02})"),
+                    "call-stable relation must be transitive",
+                    span,
+                    Some(rel),
+                );
+            }
+            Ok(())
+        })();
+        self.env = saved_env;
+        self.old = saved_old;
+        self.guard = saved_guard;
+        r
     }
 
     /// A view call's results as a function of the call (contract, function, target and
@@ -9883,15 +10370,45 @@ impl<'p, 'a> Vc<'p, 'a> {
                             ret.sort()
                         ));
                         self.ret_bound(&fname, &ret);
+                        let ax = self.pure_contract_axiom(c, f, &fname)?;
+                        self.pure_axioms.insert(fname.clone(), ax);
                     }
                     let t = if args.is_empty() {
-                        fname
+                        fname.clone()
                     } else {
                         format!(
                             "({fname} {})",
                             args.iter().map(|a| a.t.clone()).collect::<Vec<_>>().join(" ")
                         )
                     };
+                    // its contract, at these arguments (quantifier-free), or for all arguments
+                    // where they mention a quantifier's variables
+                    if let Some(Some((syms, body))) = self.pure_axioms.get(&fname) {
+                        let fact = if self.bound.is_empty() {
+                            let to: Vec<String> = args.iter().map(|a| a.t.clone()).collect();
+                            Some(ground::subst_atoms(body, syms, &to).to_string())
+                        } else if self.declared_funs.insert(format!("{fname}/contract")) {
+                            let decls: Vec<String> = syms
+                                .iter()
+                                .zip(&f.params)
+                                .map(|(s, p)| format!("({s} {})", p.1.sort()))
+                                .collect();
+                            Some(if syms.is_empty() {
+                                body.to_string()
+                            } else {
+                                format!(
+                                    "(forall ({}) (! {body} :pattern (({fname} {}))))",
+                                    decls.join(" "),
+                                    syms.join(" ")
+                                )
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(fact) = fact {
+                            self.smt.send(&format!("(assert {fact})\n"));
+                        }
+                    }
                     if self.bound.is_empty()
                         && let Some(r) = ret.range(&t)
                     {
