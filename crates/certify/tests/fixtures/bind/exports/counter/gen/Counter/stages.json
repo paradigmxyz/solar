@@ -42,7 +42,7 @@
         "pass": "lower-evm-shaped",
         "pass_run": 0,
         "previous": null,
-        "sha256": "de6b5685c479b9e1f83142e396027f9b5976239ffae6a5aba5b1c5c5be87dcd5"
+        "sha256": "02b5bc8e23a39894a1b0cf7ef023c994c3bc3b31e391a1b17e604293c1d4a687"
       },
       {
         "definition": "sched",
@@ -52,7 +52,7 @@
         "pass": "stack-schedule",
         "pass_run": 0,
         "previous": "Stage0.json",
-        "sha256": "4c27088f954ef5ed7905b9feb05fd97373ee712d7af1b228ef7324cbc7d18bb6"
+        "sha256": "a972ed3b4e736e1a758286ebdde4724090dd2b6665577844371f943ce9511035"
       },
       {
         "definition": "evm1",
@@ -62,7 +62,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 0,
         "previous": "Sched.json",
-        "sha256": "b2f2d8b6f60b4024da531632df386c7516a5b9901fafd395fe7b9c1bfa0f558e"
+        "sha256": "10cf0cd634af3cffc4f310fb275378570d028bdcc5371de9e2c13a0fd97ccf2f"
       },
       {
         "definition": "evm2",
@@ -72,11 +72,11 @@
         "pass": "terminal-layout",
         "pass_run": 0,
         "previous": "Evm1.json",
-        "sha256": "f36f83d3863b14ba10e328a908d3b69c3ca9de0159941e6a39b1cf002cd35189"
+        "sha256": "19587eace5a1642dd61f7476207c4cf3bcb9c9c524a09a5017b104378f152744"
       }
     ]
   },
   "kind": "stage_manifest",
   "schema": "solar-certify",
-  "version": "1.2"
+  "version": "2.1"
 }

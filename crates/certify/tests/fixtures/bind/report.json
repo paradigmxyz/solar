@@ -14,6 +14,10 @@
         "repository": "paradigmxyz/solar"
       }
     ],
+    "checker": {
+      "executable_sha256": "190b992c00dc19085e27565d5bbd944f24e57ea3b7101e864138672e4ca51458",
+      "imports_sha256": "00e1e9035bb5225f9d71d2c74555fa73543462173d891393f57d84acb73c901e"
+    },
     "controls": [
       {
         "control": "omitted-pair",
@@ -86,6 +90,46 @@
         "why": [
           "pair `counter-schedule`: build directory pairs/counter-schedule/build is not new: File exists (os error 17)"
         ]
+      },
+      {
+        "control": "wrong-checker-binary",
+        "edit": "the inventory pins another checker executable digest",
+        "refused": true,
+        "why": [
+          "pair `counter-schedule`: checker executable has SHA-256 190b992c00dc19085e27565d5bbd944f24e57ea3b7101e864138672e4ca51458, the inventory pins e60b992c00dc19085e27565d5bbd944f24e57ea3b7101e864138672e4ca51458"
+        ]
+      },
+      {
+        "control": "wrong-checker-imports",
+        "edit": "the inventory pins another checker imports digest",
+        "refused": true,
+        "why": [
+          "pair `counter-schedule`: checker imports have SHA-256 00e1e9035bb5225f9d71d2c74555fa73543462173d891393f57d84acb73c901e, the inventory pins ffe1e9035bb5225f9d71d2c74555fa73543462173d891393f57d84acb73c901e"
+        ]
+      },
+      {
+        "control": "wrong-theorem-statement",
+        "edit": "the first checker theorem's pinned statement has ` ∧ True` appended",
+        "refused": true,
+        "why": [
+          "pair `counter-schedule`: checker theorem WPGatePair.refines states \"∀ (o : Oracle), Refines moduleLayer moduleLayer o SolarTV.Export.Counter.stage0 SolarTV.Export.Counter.sched fun x => True\", not the pinned statement \"∀ (o : Oracle), Refines moduleLayer moduleLayer o SolarTV.Export.Counter.stage0 SolarTV.Export.Counter.sched fun x => True ∧ True\""
+        ]
+      },
+      {
+        "control": "missing-compiler-digest",
+        "edit": "the inventory's `compiler.binary_sha256` is removed",
+        "refused": true,
+        "why": [
+          "the inventory's compiler.binary_sha256 is missing: the gate runs only a pinned compiler"
+        ]
+      },
+      {
+        "control": "null-compiler-digest",
+        "edit": "the inventory's `compiler.binary_sha256` is `null`",
+        "refused": true,
+        "why": [
+          "the inventory's compiler.binary_sha256 is null: the gate runs only a pinned compiler"
+        ]
       }
     ],
     "exit": 0,
@@ -99,7 +143,7 @@
           "options_sha256": "e8dcb59d1d2c9325d924f23afb16523ebcef2750f7fa447cf67b494f81a9038c",
           "remappings": [],
           "runtime_sha256": "e0f13940d26306a6b010bc18d3f1f1d88fb710a6a50026af4039a7839b058651",
-          "source_closure_sha256": "2a214f987e51198cdecbff0ddd3d0ea0d3e52900ea6d27a9cb0ce3adfbf5998a",
+          "source_closure_sha256": "b7907e54a75298101760157984e01e8f6192788818d895850a180327588d5798",
           "source_sha256": "e4a12f356ef0cc654e8f573c6697b872b84e592d8e66453e40f2bdfd8f54224d",
           "sources": [
             {
@@ -107,23 +151,23 @@
               "sha256": "e4a12f356ef0cc654e8f573c6697b872b84e592d8e66453e40f2bdfd8f54224d"
             }
           ],
-          "stage_manifest_sha256": "eb0f5d5361b2df289fc80a32392cfacc1145adca2ed2fdc226fbdbff51fe6e16",
+          "stage_manifest_sha256": "8c269142574bf3857c881ac3242444906867387bce7af5111a9859bec35395b2",
           "stages": [
             {
               "file": "Stage0.json",
-              "sha256": "de6b5685c479b9e1f83142e396027f9b5976239ffae6a5aba5b1c5c5be87dcd5"
+              "sha256": "02b5bc8e23a39894a1b0cf7ef023c994c3bc3b31e391a1b17e604293c1d4a687"
             },
             {
               "file": "Sched.json",
-              "sha256": "4c27088f954ef5ed7905b9feb05fd97373ee712d7af1b228ef7324cbc7d18bb6"
+              "sha256": "a972ed3b4e736e1a758286ebdde4724090dd2b6665577844371f943ce9511035"
             },
             {
               "file": "Evm1.json",
-              "sha256": "b2f2d8b6f60b4024da531632df386c7516a5b9901fafd395fe7b9c1bfa0f558e"
+              "sha256": "10cf0cd634af3cffc4f310fb275378570d028bdcc5371de9e2c13a0fd97ccf2f"
             },
             {
               "file": "Evm2.json",
-              "sha256": "f36f83d3863b14ba10e328a908d3b69c3ca9de0159941e6a39b1cf002cd35189"
+              "sha256": "19587eace5a1642dd61f7476207c4cf3bcb9c9c524a09a5017b104378f152744"
             }
           ]
         },
@@ -142,7 +186,7 @@
           "options_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "remappings": [],
           "runtime_sha256": "1b4375345a13d65db47dfb1ac116193cd347ec70dc97b315dbece5cb52782e8a",
-          "source_closure_sha256": "5340f55b1d1b3afece6854cdb8449682805845b1b2b726a167e062724aaca819",
+          "source_closure_sha256": "ff37993c30ed068e6ac6d9fcf42a5d39adfc856f8e03594836869966b11d179a",
           "source_sha256": "4f6391cbe4546248a6bd1ffb871b31821e9920ba7cfdba3e956809d14153e768",
           "sources": [
             {
@@ -150,27 +194,27 @@
               "sha256": "4f6391cbe4546248a6bd1ffb871b31821e9920ba7cfdba3e956809d14153e768"
             }
           ],
-          "stage_manifest_sha256": "6b0dde0bb4c6be8024247cd73e3f5d1fce634d7efdf8fd52ad5745047f2fda26",
+          "stage_manifest_sha256": "a843a5a364dc579913ec60eb07d5f86a17d1c7d544ae3c4f640556e86a78158d",
           "stages": [
             {
               "file": "Stage0.json",
-              "sha256": "1d3af3994d4a7273aac3bc0fecd632a2cf5aedc2a8db29bf25f0847fdc4c2276"
+              "sha256": "f307ee26beab0509369223d6513841bf2723a45d526ab19366462d3c37360021"
             },
             {
               "file": "Mir1.json",
-              "sha256": "5529bc4688b7ee4f36fae4d4127cb535c9fb1ca076e2768b1204a55ac54cc6a5"
+              "sha256": "9f459d568a3fe7c39bf1a4cdfb574ea8211c64a0f0d1ac34f604b0f596e5fb2a"
             },
             {
               "file": "Sched.json",
-              "sha256": "a7c9079f7be6f1c6a73e3203e346fff4a691cd859bd30a2064c3ef3e56bf1669"
+              "sha256": "cadbfd8fb845b5a4f681894342a0e17ba43bf69ddc4cdcbcd24ecbf012553e54"
             },
             {
               "file": "Evm1.json",
-              "sha256": "0f3d46724985b11632087f28fef90750655b5c03ae07288f15c566ca2e2316a5"
+              "sha256": "c98fb94ca75b31b6bd3a2c675db0de6bdb6e707c00b2d042dee1606a21f5c8c9"
             },
             {
               "file": "Evm2.json",
-              "sha256": "71ebad3f6b4e274ea51fdb741d02b2298b514248fa6067d69938a6c0481b1e96"
+              "sha256": "28993bf52657e404928482de5b862f97d4d87dc97fd8ae4dd1e98f7e3ec427fe"
             }
           ]
         },
@@ -194,7 +238,7 @@
     "ok": true,
     "pairs": [
       {
-        "file_sha256": "4c27088f954ef5ed7905b9feb05fd97373ee712d7af1b228ef7324cbc7d18bb6",
+        "file_sha256": "a972ed3b4e736e1a758286ebdde4724090dd2b6665577844371f943ce9511035",
         "fresh_imports": true,
         "imports": [
           {
@@ -209,11 +253,11 @@
         "lean_report_sha256": "[LEAN_REPORT]",
         "outcome": "pass",
         "pair": "counter-schedule",
-        "previous_sha256": "de6b5685c479b9e1f83142e396027f9b5976239ffae6a5aba5b1c5c5be87dcd5",
+        "previous_sha256": "02b5bc8e23a39894a1b0cf7ef023c994c3bc3b31e391a1b17e604293c1d4a687",
         "why": []
       },
       {
-        "file_sha256": "b2f2d8b6f60b4024da531632df386c7516a5b9901fafd395fe7b9c1bfa0f558e",
+        "file_sha256": "10cf0cd634af3cffc4f310fb275378570d028bdcc5371de9e2c13a0fd97ccf2f",
         "fresh_imports": true,
         "imports": [
           {
@@ -228,11 +272,11 @@
         "lean_report_sha256": "[LEAN_REPORT]",
         "outcome": "pass",
         "pair": "counter-evm1",
-        "previous_sha256": "4c27088f954ef5ed7905b9feb05fd97373ee712d7af1b228ef7324cbc7d18bb6",
+        "previous_sha256": "a972ed3b4e736e1a758286ebdde4724090dd2b6665577844371f943ce9511035",
         "why": []
       },
       {
-        "file_sha256": "5529bc4688b7ee4f36fae4d4127cb535c9fb1ca076e2768b1204a55ac54cc6a5",
+        "file_sha256": "9f459d568a3fe7c39bf1a4cdfb574ea8211c64a0f0d1ac34f604b0f596e5fb2a",
         "fresh_imports": true,
         "imports": [
           {
@@ -247,7 +291,7 @@
         "lean_report_sha256": "[LEAN_REPORT]",
         "outcome": "pass",
         "pair": "input-prepare",
-        "previous_sha256": "1d3af3994d4a7273aac3bc0fecd632a2cf5aedc2a8db29bf25f0847fdc4c2276",
+        "previous_sha256": "f307ee26beab0509369223d6513841bf2723a45d526ab19366462d3c37360021",
         "why": []
       }
     ],
@@ -255,5 +299,5 @@
   },
   "kind": "binding_report",
   "schema": "solar-certify",
-  "version": "1.11"
+  "version": "2.1"
 }
