@@ -458,6 +458,13 @@ impl Solar {
         argv.push(format!("-Zemit-lean-stages={}", gen_dir.display()));
         argv
     }
+
+    /// The step name of a job's compile into `gen_dir` (`<run>/gen`): the job and the run, so the
+    /// admission records of repeated runs do not overwrite each other.
+    pub fn unit(job: &Job, gen_dir: &Path) -> String {
+        let run = gen_dir.parent().and_then(Path::file_name).unwrap_or_default();
+        format!("bind-compile-{}-{}", job.id, run.to_string_lossy())
+    }
 }
 
 impl Compile for Solar {
@@ -473,7 +480,7 @@ impl Compile for Solar {
                 self.sha256
             )));
         }
-        self.runner.run(&format!("bind-compile-{}", job.id), out, Some(out), &[], &argv)
+        self.runner.run(&Self::unit(job, gen_dir), out, Some(out), &[], &argv)
     }
 
     fn binary_sha256(&self) -> Sha256 {

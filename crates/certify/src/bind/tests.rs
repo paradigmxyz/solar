@@ -848,6 +848,10 @@ fn wpgate_and_solar_arguments() {
             .join(" "),
         str!["/bin/solar in/Input.mir --emit=bin-runtime -Zemit-lean-stages=/w/gen"]
     );
+    let job = &s.inventory().jobs[0];
+    let units = ["run0", "run1"]
+        .map(|run| Solar::unit(job, &Path::new("/w/jobs/counter").join(run).join("gen")));
+    assert_data_eq!(units.join(" "), str!["bind-compile-counter-run0 bind-compile-counter-run1"]);
 }
 
 /// The real compile through the step wrapper, with the workspace's solar when it exports stage
