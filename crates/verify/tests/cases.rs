@@ -2338,6 +2338,42 @@ fn spec_json_names_unclassified_mapping_reads() {
     }
 }
 
+/// `--jobs 2` with `--emit-spec-json` and `--emit-lean-spec`, together or alone, writes the same
+/// files as `--jobs 1`: the exports never run in `--jobs` children, which would exit 0 without
+/// writing them.
+#[test]
+fn spec_exports_with_jobs() {
+    let f = "tests/snapshots/lean_both_modes/ghost_sets.sol";
+    let dir = scratch("spec-exports-jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let emit = |jobs: &str, json: bool, lean: bool| {
+        let (j, l) = (
+            dir.join(format!("{jobs}-{json}-{lean}.json")),
+            dir.join(format!("{jobs}-{json}-{lean}.lean")),
+        );
+        let mut args = vec!["--jobs", jobs];
+        let (js, ls) = (j.to_str().unwrap().to_string(), l.to_str().unwrap().to_string());
+        if json {
+            args.extend(["--emit-spec-json", &js]);
+        }
+        if lean {
+            args.extend(["--emit-lean-spec", &ls]);
+        }
+        args.push(f);
+        let run = run_verifier(&args);
+        assert_eq!(run.code, Some(0), "--jobs {jobs}: {}{}", run.stdout, run.stderr);
+        let read = |p: &Path, wanted: bool| {
+            assert_eq!(p.exists(), wanted, "--jobs {jobs}: {}", p.display());
+            wanted.then(|| std::fs::read_to_string(p).unwrap())
+        };
+        (read(&j, json), read(&l, lean))
+    };
+    for (json, lean) in [(true, false), (false, true), (true, true)] {
+        assert_eq!(emit("2", json, lean), emit("1", json, lean), "json={json} lean={lean}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The declarations of a Lean module by name (`C`, `C_ghostSets`, `C_wf`...), each the
 /// paragraph that declares it, with its doc comment.
 fn decls(module: &str) -> BTreeMap<String, String> {
