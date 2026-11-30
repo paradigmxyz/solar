@@ -31,12 +31,13 @@ struct SolarOutput {
     version: String,
 }
 
+/// A contract solar does not deploy (an interface, an abstract contract) has no bytecode.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SolarContract {
-    bin: String,
+    bin: Option<String>,
     #[serde(rename = "bin-runtime")]
-    bin_runtime: String,
+    bin_runtime: Option<String>,
 }
 
 pub struct Solc {
@@ -119,5 +120,7 @@ pub fn solar(solar: &Path, sol: &Path, name: &str, options: &[String]) -> Result
     let parsed: SolarOutput =
         serde_json::from_slice(&out.stdout).map_err(|e| format!("solar output: {e}"))?;
     let c = contract(parsed.contracts, &file, name)?;
-    Ok(Solar { bin: unhex(&c.bin)?, runtime: unhex(&c.bin_runtime)? })
+    let bin = c.bin.ok_or_else(|| format!("solar gives no bin for {name}"))?;
+    let runtime = c.bin_runtime.ok_or_else(|| format!("solar gives no bin-runtime for {name}"))?;
+    Ok(Solar { bin: unhex(&bin)?, runtime: unhex(&runtime)? })
 }
