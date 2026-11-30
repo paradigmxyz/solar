@@ -37,7 +37,9 @@ class RelocatedReturnTests(unittest.TestCase):
             for row in evaluate.captures(cls.folder)
             if row["module"] == "ERC20Mock_runtime"
             and row["pass"] == "block-layout"
-            and (row["region"] or {}).get("name") == "bb67"
+            # Both entry proofs use the complete module pair. Select the
+            # physical-entry capture even when the mint block stays in place.
+            and row["region"] == {"kind": "region", "name": "bb0", "stack_height": 0}
         ]
         (cls.paths,) = pairs
         cls.world = cls.folder / "world.json"
@@ -196,17 +198,13 @@ class RelocatedReturnTests(unittest.TestCase):
                 )
                 before = result["minimum_gas_before"]
                 after = result["minimum_gas_after"]
-                self.assertLessEqual(after, before)
+                self.assertEqual(after, before)
                 samples = {r["gas"]: r["observations"] for r in result["samples"]}
                 low = samples[after - 1]
                 self.assertEqual([row[:2] for row in low], [["out-of-gas", []]] * 2)
                 for observation in samples[before]:
                     self.assertEqual(observation[0], halt)
                     self.assertEqual(bytes(observation[1]).hex(), data)
-                if name in {"cold", "overflow"}:
-                    self.assertEqual(before - after, 11)
-                    self.assertEqual(samples[after][0][0], "out-of-gas")
-                    self.assertEqual(samples[after][1][0], halt)
                 if name == "cold":
                     # Exhaustion can occur after the first SSTORE, which must roll back.
                     self.assertEqual(dict(low[0][4][1][4])["2"], "9")
@@ -214,7 +212,7 @@ class RelocatedReturnTests(unittest.TestCase):
                     self.assertEqual(low[0][5], [])
                     self.assertEqual(low[1][5], [])
                 if name == "sentry":
-                    self.assertEqual(before, after)
+                    self.assertEqual(before, 2917)
 
     def test_symbolic_burn_replays_the_gas_boundaries(self):
         entry = erc20_layout.ENTRIES["burn"]
@@ -290,10 +288,7 @@ class RelocatedReturnTests(unittest.TestCase):
                         proof, entry, images, paths["Success"], fixture, executable
                     )
                 if name == "sentry":
-                    self.assertEqual(before - after, 11)
-                    self.assertEqual(
-                        [r[0] for r in samples[after]], ["out-of-gas", "success"]
-                    )
+                    self.assertEqual((before, after), (2994, 2994))
 
     def check_burn_rollback(self, proof, entry, images, routes, fixture, executable):
         def probe(image, pc, gas):

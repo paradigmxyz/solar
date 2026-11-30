@@ -7721,3 +7721,31 @@ budgets can differ.
 | `coverage.json` with all per-pass counts and input fingerprints | `ac57c6cfb1e7e02679b2d8a4e231e6c9433b1e8015d9dec130dbfdd71d4fa96e` |
 | `remaining.json` with the 12 scoped receipt bindings | `df9170754b7a316d22316b65f1c5c0434413d8d34e2f1dc2e06dfdab80768e3d` |
 | `rust-replay.json` with nine concrete comparisons | `5c19f66d91da672e35d46bc22c34f25b35ffe2977da21eeebaaf0182dd64e008` |
+
+## ERC20Mock storage-write gas boundaries
+
+The earlier `block-layout` order moved a label push and jump from after
+`mint`'s second `SSTORE` to before it. The warm fixture exposed an
+11-gas increase at the storage stipend check. Rust replay succeeded in
+the original image and exhausted gas in the reordered image for entry
+budgets from 2,917 through 2,927.
+
+Gas-mode layout now preserves an existing hot fallthrough from a
+storage-writing block into a shared join. The ERC20Mock regression
+checks the first complete `block-layout` pair from physical entry.
+Lean checks Cancun gas refinement for the symbolic `mint` and `burn`
+routes, including storage prices, the sentry checks and rollback.
+The Rust 1.100 replay compares both assembled images at the measured
+boundaries. The compiler also emits the same ABI and bytecode when
+only the capture hook is toggled.
+
+| Fixture | Minimum before layout | Minimum after layout |
+| --- | ---: | ---: |
+| Cold `mint` | 29,209 | 29,209 |
+| Warm `mint` sentry | 2,917 | 2,917 |
+| Cold `burn` | 12,175 | 12,175 |
+| Warm `burn` sentry | 2,994 | 2,994 |
+
+The `target/tv-ci-layout/mint-replay.json` receipt binds both images and
+both Rust binaries. Its SHA-256 is
+`a349c5ec578d90fcc0d09eb9490a4207f1d1e30b23b02c5e0f9437fad5817901`.
