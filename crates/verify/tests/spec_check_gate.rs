@@ -1,0 +1,68 @@
+//! `--spec-check` fails when it tested nothing: no target, or a target no sample exercised.
+//!
+//! The tests need z3 and are skipped without it (set `SOLAR_VERIFY_Z3`, or
+//! `SOLAR_VERIFY_REQUIRE_Z3=1` to fail instead).
+#![allow(unused_crate_dependencies)]
+
+use std::process::Command;
+
+fn run(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+        .args(args)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run solar-verify");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn z3_missing() -> bool {
+    let z3 = std::env::var("SOLAR_VERIFY_Z3").unwrap_or_else(|_| "z3".into());
+    if Command::new(&z3).arg("-version").output().is_ok() {
+        return false;
+    }
+    assert!(
+        std::env::var_os("SOLAR_VERIFY_REQUIRE_Z3").is_none(),
+        "z3 not found (`{z3}`) and SOLAR_VERIFY_REQUIRE_Z3 is set"
+    );
+    eprintln!("skipped: z3 not found (`{z3}`); set SOLAR_VERIFY_Z3 to run this test");
+    true
+}
+
+/// A file with nothing the spec check can test exits 4.
+#[test]
+fn no_target_fails() {
+    let (code, out, err) =
+        run(&["--spec-check", "--spec-check-runs", "16", "examples/Counter.sol"]);
+    assert_eq!(code, Some(4), "{out}\n{err}");
+    assert!(err.contains("no target to test"), "{err}");
+}
+
+/// A target whose requires no sample satisfies tested nothing: exit 4, naming it.
+#[test]
+fn vacuous_target_fails() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) = run(&[
+        "--spec-check",
+        "--spec-check-runs",
+        "32",
+        "tests/spec_check_gate/vacuous_trusted.sol",
+    ]);
+    assert_eq!(code, Some(4), "{out}\n{err}");
+    assert!(err.contains("no sample exercised 1 of 1 targets: VacuousTrusted.pick"), "{err}");
+}
+
+/// Control: targets that samples exercise pass.
+#[test]
+fn exercised_targets_pass() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) = run(&["--spec-check", "tests/cases/speccheck_oz.sol"]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+}
