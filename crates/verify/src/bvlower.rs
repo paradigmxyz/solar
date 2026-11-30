@@ -351,7 +351,13 @@ impl Analysis {
             }
             Operator::Abs => {
                 let (low, high) = self.interval(&arguments[0], scope)?;
-                Kind::Int((BigInt::zero(), low.abs().max(high.abs())))
+                Kind::Int(if !low.is_negative() {
+                    (low, high)
+                } else if !high.is_positive() {
+                    (-high, -low)
+                } else {
+                    (BigInt::zero(), low.abs().max(high.abs()))
+                })
             }
             Operator::Ite => {
                 self.check_formula(&arguments[0], scope)?;
@@ -906,7 +912,15 @@ pub(crate) fn lower(script: &str) -> Option<(String, usize, u32)> {
             Ok(()) => {
                 kept.insert(index);
             }
-            Err(_) => dropped += 1,
+            Err(why) => {
+                dropped += 1;
+                if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() {
+                    eprintln!(
+                        "bvlower: dropped {}: {why}",
+                        abbreviate(&command.as_list().unwrap()[1])
+                    );
+                }
+            }
         }
     }
     let width = (*analysis.max_bits.borrow() + 2) as u32;
@@ -968,6 +982,15 @@ mod tests {
         assert_eq!(dropped, 0);
         assert_eq!(width, 11);
         assert!(lowered.contains("(_ BitVec 11)") && lowered.contains("bvadd"), "{lowered}");
+    }
+
+    #[test]
+    fn abs_of_a_positive_divisor() {
+        // a spec's signed division by (abs 2) lowers: the divisor is positive
+        let query = "(declare-const |x| Int)\n(assert (and (<= 0 |x|) (<= |x| 255)))\n\
+                     (assert (not (= (div (- |x|) (abs 2)) (- (div |x| 2)))))\n(check-sat)\n";
+        let (_, dropped, _) = lower(query).unwrap();
+        assert_eq!(dropped, 0);
     }
 
     #[test]
