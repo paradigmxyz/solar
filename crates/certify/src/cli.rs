@@ -7,7 +7,7 @@
 //! prints `certify: error: MESSAGE` and exits with the refusal's status.
 
 use crate::{
-    Error, Result, guard,
+    Error, Result, generic, guard,
     lake::{LakeLean, LakeSettings},
     pins, provenance,
     run::{self, Layout, Solar},
@@ -19,9 +19,11 @@ use crate::{
 use clap::{Parser, Subcommand, ValueEnum};
 use solar_certify_schema::{
     Body,
+    interface::Interface,
     lean::{LeanReport, TheoremStatus},
     request::Tier,
     run::{Code, Status},
+    source::SourceFacts,
 };
 use std::{
     collections::BTreeMap,
@@ -400,6 +402,33 @@ pub fn run_prepare(
     let _ = write!(out, "{}", run::export_summary(&export.manifest));
     let source_bytes = util::read(&source)?;
     let source_in_run = format!("{name}.sol");
+    // The generic route's envelope, before any build: a source outside the subset, or a runtime
+    // bytecode with opcodes outside the fragment, ends the run BLOCKED (exit 3).
+    let facts: SourceFacts = read_doc(&dir.join(layout.source_facts(&export.contract)))?;
+    let iface: Interface = read_doc(&dir.join(layout.interface(&export.contract)))?;
+    let tier_req: Tier = args.tier.into();
+    let generic_opts = generic::Options {
+        natspec: matches!(tier_req, Tier::Functional | Tier::Certified),
+        lifecycle: tier_req == Tier::Lifecycle,
+        invariants: false,
+    };
+    let envelope = generic::envelope(&facts, &iface, &generic_opts);
+    let blocked = match envelope.blocked() {
+        Some(b) => Some(b),
+        None => generic::bytecode_blocked(&export.bytecode).map_err(Error::refused)?,
+    };
+    if let Some(blocked) = blocked {
+        let outcome = Outcome::Blocked(blocked);
+        let names = verdict::Names {
+            name,
+            contract: Some(export.contract),
+            ..Default::default()
+        };
+        let verdict = verdict::verdict(&outcome, &names);
+        util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        let _ = writeln!(out, "{}", verdict.line);
+        return Ok(verdict.exit);
+    }
     // The pins travel with the request, so Lean checks the same inputs the driver did.
     let pins_text = util::read_to_string(&root.join(pins::PINS_PATH))?;
     let pins_doc = pins::read_pins(&root.join(pins::PINS_PATH))?;
@@ -419,6 +448,9 @@ pub fn run_prepare(
         &source_bytes,
         &layout,
     );
+    // The routes and constructor widths, as the generic route decides them from the facts.
+    request.routes = generic::routes(&facts, &iface, &envelope);
+    request.constructor_widths = generic::constructor_widths(&envelope);
     // solc's compact AST of the source, from the pinned solc, for Lean's source front end.
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let solc_path = env.get("SOLC").map(PathBuf::from);
@@ -549,7 +581,21 @@ pub fn run_prepare(
             }
         }
     }
-    let record = run::record(&request, status, &report, replay, export.manifest_sha256, caveats);
+    let mut record =
+        run::record(&request, status, &report, replay, export.manifest_sha256, caveats);
+    record.rest.extend(generic::generic_record_fields(&generic::RunInputs {
+        name: name.clone(),
+        tier: request.tier,
+        source: source_in_run.clone(),
+        source_sha256: util::sha256_hex(&source_bytes),
+        natspec: generic_opts.natspec,
+        invariants: None,
+        solc: (
+            pins_doc.solc.version.clone(),
+            String::new(),
+            Some(pins_doc.solc.sha256.to_string()),
+        ),
+    }));
     let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));
     let mut receipts = vec![layout.request.clone()];
     if dir.join(&layout.replay).is_file() {
@@ -631,6 +677,12 @@ pub fn pins_command(
     pins::check_agrees(&committed, root)?;
     let _ = writeln!(out, "{} agrees with its sources", pins::PINS_PATH);
     Ok(0)
+}
+
+/// Reads a schema document of its kind.
+fn read_doc<T: Body>(path: &Path) -> Result<T> {
+    T::read(&util::read_to_string(path)?)
+        .map_err(|e| Error::refused(format!("{}: {e}", path.display())))
 }
 
 /// The tier's name as the verdict line writes it (lowercase).

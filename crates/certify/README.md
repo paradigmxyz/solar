@@ -44,7 +44,12 @@ prints `certify: error: MESSAGE` and exits non-zero:
    `-Zemit-certify-facts`): the export must leave the bytecode as it is, the bytecode must be the
    pin `bytecode.hex` (written when missing), and the stage manifest must name the source with
    its SHA-256, the bytecode with its SHA-256, and every stage file with its own.
-7. The `certify_request`, naming every document with its SHA-256.
+7. The generic route's envelope (`generic`): a source outside the subset, read from
+   `source_facts`, or a runtime bytecode with opcodes outside the fragment ends the run `BLOCKED`
+   (exit 3) before any build.
+8. The `certify_request`, naming every document with its SHA-256: the export, `pins.json`, and
+   `solc_ast.json` from the pinned solc (`SOLC`, else the checkout's or the home's cache), with the
+   routes and constructor widths the generic route chooses.
 
 ## Around Lean
 
