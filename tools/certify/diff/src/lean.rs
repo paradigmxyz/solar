@@ -178,6 +178,11 @@ pub(crate) fn balanced(text: &str) -> Result<(), String> {
     }
 }
 
+/// How a list of constructor words is written in the Lean file and its output.
+pub(crate) fn ctor_key(w: &[U256]) -> String {
+    w.iter().map(word_hex).collect::<Vec<_>>().join(",")
+}
+
 fn call_line(c: &Call, ws: &Option<Vec<U256>>) -> String {
     let st: Vec<String> =
         c.storage.iter().map(|(k, v)| format!("{}:{}", word_hex(k), word_hex(v))).collect();
@@ -200,10 +205,7 @@ pub fn file(
     ctors: &[Vec<U256>],
 ) -> String {
     let lines: Vec<String> = calls.iter().map(|(c, w)| call_line(c, w)).collect();
-    let ctor_lines: Vec<String> = ctors
-        .iter()
-        .map(|w| format!("\"{}\"", w.iter().map(word_hex).collect::<Vec<_>>().join(",")))
-        .collect();
+    let ctor_lines: Vec<String> = ctors.iter().map(|w| format!("\"{}\"", ctor_key(w))).collect();
     format!(
         r#"import SolidCore.Refinement.Statement
 import SolidCore.Refinement.Generic.StageFrom
@@ -373,6 +375,7 @@ pub fn run(
     work: &Path,
     src: &str,
     calls: &[Call],
+    ctors: &[Vec<U256>],
     mem_mb: u64,
     timeout: Duration,
 ) -> Result<Run, String> {
@@ -431,7 +434,8 @@ pub fn run(
         .take(12)
         .collect::<Vec<_>>()
         .join("\n");
-    let parsed = parse_output(&out, status.success(), &tail, calls)?;
+    let keys: Vec<String> = ctors.iter().map(|w| ctor_key(w)).collect();
+    let parsed = parse_output(&out, status.success(), &tail, calls, &keys)?;
     Ok(Run {
         deploy: parsed.deploy,
         deploy_args: parsed.deploy_args,
@@ -460,6 +464,7 @@ pub(crate) fn parse_output(
     exited_ok: bool,
     tail: &str,
     calls: &[Call],
+    ctors: &[String],
 ) -> Result<Parsed, String> {
     let mut deploy = None;
     let mut deploy_args = BTreeMap::new();
@@ -474,14 +479,28 @@ pub(crate) fn parse_output(
     };
     let mut ended = false;
     for line in out.lines() {
+        // END is the last record: nothing at all may follow it.
+        if ended {
+            if line.trim().is_empty() {
+                continue;
+            }
+            return Err(format!("Lean printed after END: {line}"));
+        }
         if line == "CONTRACT refused" {
             return Err("SolidCore's type checker refuses the imported contract".into());
         }
         if let Some(d) = line.strip_prefix("DEPLOYW ") {
             let (w, d) = d.split_once(' ').ok_or("bad DEPLOYW")?;
-            deploy_args.insert(w.to_string(), parse_deploy(d)?);
+            if !ctors.iter().any(|c| c == w) {
+                return Err(format!("Lean printed a deployment with words {w} not asked for"));
+            }
+            if deploy_args.insert(w.to_string(), parse_deploy(d)?).is_some() {
+                return Err(format!("Lean printed the deployment with words {w} twice"));
+            }
         } else if let Some(d) = line.strip_prefix("DEPLOY ") {
-            deploy = Some(parse_deploy(d)?);
+            if deploy.replace(parse_deploy(d)?).is_some() {
+                return Err("Lean printed the deployment twice".into());
+            }
         } else if let Some(r) = line.strip_prefix("R ") {
             let (i, rest) = r.split_once(' ').ok_or("bad R line")?;
             let i: usize = i.parse().map_err(|_| "bad index")?;
@@ -500,6 +519,9 @@ pub(crate) fn parse_output(
     }
     if !exited_ok {
         return Err(format!("Lean exited with an error: {tail}"));
+    }
+    if let Some(w) = ctors.iter().find(|w| !deploy_args.contains_key(*w)) {
+        return Err(format!("Lean printed no deployment with words {w}"));
     }
     let all = |v: Vec<Option<Outcome>>| {
         v.into_iter()

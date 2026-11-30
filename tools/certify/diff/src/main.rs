@@ -499,7 +499,13 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
     let with_ws: Vec<(Call, Option<Vec<U256>>)> =
         sent.iter().map(|&i| (calls[i].1.clone(), calls[i].2.clone())).collect();
     let only: Vec<Call> = sent.iter().map(|&i| calls[i].1.clone()).collect();
-    let ctor_words: Vec<Vec<U256>> = starts.iter().filter_map(|(_, w)| w.clone()).collect();
+    // Each list of constructor words once: Lean prints one deployment per list asked for.
+    let mut ctor_words: Vec<Vec<U256>> = vec![];
+    for w in starts.iter().filter_map(|(_, w)| w.clone()) {
+        if !ctor_words.contains(&w) {
+            ctor_words.push(w);
+        }
+    }
     let src = lean::file(&body, &o.contract, o.fuel, &with_ws, &ctor_words);
     let work = o.work.join(&o.contract);
     let mut lrun = lean::run(
@@ -508,6 +514,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         &work,
         &src,
         &only,
+        &ctor_words,
         o.lean_mem_mb,
         Duration::from_secs(o.lean_timeout),
     )?;
@@ -589,10 +596,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         let sc = if ctor.is_empty() {
             deploy_solidcore.clone()
         } else {
-            let key = ws_of(args)
-                .ok()
-                .flatten()
-                .map(|w| w.iter().map(word_hex).collect::<Vec<_>>().join(","));
+            let key = ws_of(args).ok().flatten().map(|w| lean::ctor_key(&w));
             match key.and_then(|k| lrun.deploy_args.get(&k).cloned()) {
                 Some(lean::Deploy::Returned(m)) => Some(m),
                 _ => None,

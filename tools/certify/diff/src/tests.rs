@@ -414,8 +414,8 @@ const RUN_OUT: &str =
 /// A Lean run that printed everything but exited with an error is refused.
 #[test]
 fn lean_run_needs_a_successful_exit() {
-    assert!(lean::parse_output(RUN_OUT, true, "", &one_call()).is_ok());
-    let e = lean::parse_output(RUN_OUT, false, "error: x", &one_call()).expect_err("exit 1");
+    assert!(lean::parse_output(RUN_OUT, true, "", &one_call(), &[]).is_ok());
+    let e = lean::parse_output(RUN_OUT, false, "error: x", &one_call(), &[]).expect_err("exit 1");
     assert!(e.contains("exited with an error"), "{e}");
 }
 
@@ -423,11 +423,14 @@ fn lean_run_needs_a_successful_exit() {
 #[test]
 fn lean_run_refuses_stray_results() {
     let twice = RUN_OUT.replace("END", "R 0 ok 1 out=00 logs= st= ## ok 1 out=00 logs= st=\nEND");
-    assert!(lean::parse_output(&twice, true, "", &one_call()).is_err(), "a result twice");
+    assert!(lean::parse_output(&twice, true, "", &one_call(), &[]).is_err(), "a result twice");
     let stray = RUN_OUT.replace("END", "R 7 ok 1 out=00 logs= st= ## ok 1 out=00 logs= st=\nEND");
-    assert!(lean::parse_output(&stray, true, "", &one_call()).is_err(), "a result out of range");
+    assert!(
+        lean::parse_output(&stray, true, "", &one_call(), &[]).is_err(),
+        "a result out of range"
+    );
     let none = "DEPLOY returned st=\nEND\n";
-    assert!(lean::parse_output(none, true, "", &one_call()).is_err(), "a missing result");
+    assert!(lean::parse_output(none, true, "", &one_call(), &[]).is_err(), "a missing result");
 }
 
 /// Report files that differ only by case are one file on a case-insensitive volume.
@@ -457,4 +460,34 @@ fn stopped_report_writes_functions() {
     assert!(text.contains("\"functions\":null"), "{text}");
     let back: Doc = serde_json::from_str(&text).unwrap();
     assert_eq!(back, doc);
+}
+
+/// One deployment row per requested list of constructor words, and nothing after END.
+#[test]
+fn lean_run_refuses_stray_deployments() {
+    let w = || vec!["1,0".to_string()];
+    let ok = RUN_OUT.replace("END", "DEPLOYW 1,0 returned st=0:1\nEND");
+    assert!(lean::parse_output(&ok, true, "", &one_call(), &w()).is_ok());
+    assert!(lean::parse_output(RUN_OUT, true, "", &one_call(), &w()).is_err(), "a missing row");
+    let twice = ok.replace("END", "DEPLOYW 1,0 returned st=0:2\nEND");
+    assert!(lean::parse_output(&twice, true, "", &one_call(), &w()).is_err(), "a row twice");
+    let stray = ok.replace("END", "DEPLOYW 2,0 returned st=\nEND");
+    assert!(
+        lean::parse_output(&stray, true, "", &one_call(), &w()).is_err(),
+        "a row not asked for"
+    );
+    let deploy2 = ok.replace("END", "DEPLOY returned st=0:9\nEND");
+    assert!(lean::parse_output(&deploy2, true, "", &one_call(), &w()).is_err(), "DEPLOY twice");
+    for after in [
+        "R 0 ok 1 out=00 logs= st= ## ok 1 out=00 logs= st=",
+        "DEPLOYW 1,0 returned st=",
+        "END",
+        "x",
+    ] {
+        let late = format!("{ok}{after}\n");
+        assert!(
+            lean::parse_output(&late, true, "", &one_call(), &w()).is_err(),
+            "after END: {after}"
+        );
+    }
 }
