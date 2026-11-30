@@ -57,6 +57,15 @@ Only status 0 may let a certification record be written.
 `corpus --list LIST.tsv --out-dir DIR --jobs N` runs `check` on each row (`id`, source,
 contract) and writes one report per row and `summary.tsv`.
 
+`frontend --list LIST.tsv --out-dir DIR` compares solar's own front end with solc's:
+
+- solar's solc-compatible AST, which solar builds from its HIR (types, resolved declarations,
+  linearizations), against solc's AST. Only the fields the importer reads are compared, read from
+  the importer itself. References are compared by the declaration they resolve to, and type
+  identifiers with their AST ids left out.
+- The importer's Lean output from each AST.
+- Whether each compiler accepts the source.
+
 ```sh
 cargo build --release --manifest-path tools/certify/diff/Cargo.toml
 tools/certify/diff/target/release/solar-certify-diff check --source tools/certify/examples/counter.sol \

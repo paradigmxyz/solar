@@ -17,6 +17,7 @@
 mod abi;
 mod compile;
 mod evm;
+mod frontend;
 mod lean;
 mod obs;
 
@@ -554,6 +555,32 @@ fn main() {
             std::fs::write(out_dir.join("summary.tsv"), tsv).unwrap();
             let worst = rs.iter().map(|r| r.1).max().unwrap_or(0);
             std::process::exit(worst);
+        }
+        "frontend" => {
+            let get = |k: &str| extra.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
+            let list = get("--list").unwrap_or_else(|| usage());
+            let out_dir = PathBuf::from(get("--out-dir").unwrap_or_else(|| usage()));
+            std::fs::create_dir_all(&out_dir).unwrap();
+            let mut all = vec![];
+            for l in std::fs::read_to_string(&list).expect("reading the list").lines() {
+                let c: Vec<&str> = l.split('\t').collect();
+                if c.len() < 3 || l.starts_with('#') {
+                    continue;
+                }
+                let r = frontend::check(&o.lean_dir, &o.solc, &o.solar, Path::new(c[1]), c[2]);
+                eprintln!(
+                    "{}: ast {} importer same={}",
+                    c[0], r["ast_mismatches"], r["importer"]["same"]
+                );
+                std::fs::write(
+                    out_dir.join(format!("{}.json", c[0].replace('/', "__"))),
+                    serde_json::to_string_pretty(&r).unwrap(),
+                )
+                .unwrap();
+                all.push(json!({ "id": c[0], "report": r }));
+            }
+            std::fs::write(out_dir.join("all.json"), serde_json::to_string_pretty(&all).unwrap())
+                .unwrap();
         }
         _ => usage(),
     }
