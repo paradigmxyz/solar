@@ -492,8 +492,63 @@ fn refuses_a_changed_source() {
     let inventory = s.inventory();
     util::write(&s.root().join("inputs/Counter.sol"), "contract Other {}").unwrap();
     let bound = s.run_plain(inventory);
-    assert_refused(&bound, job_why(&bound, "counter"), "source Counter.sol has SHA-256");
+    assert_refused(&bound, job_why(&bound, "counter"), "closure file Counter.sol has SHA-256");
     assert_eq!(bound.report.jobs[0].exit, -1, "the source is checked before the compile");
+}
+
+/// A source changed after the job copied and hashed its closure has no effect: every run
+/// compiles the copy.
+#[test]
+fn compiles_the_hashed_copy_of_a_source() {
+    let s = Scratch::new();
+    let original = s.root().join("inputs/Counter.sol");
+    let changed = original.clone();
+    let bound = s.run(
+        s.inventory(),
+        move |_, _| util::write(&changed, "contract Other {}").unwrap(),
+        Some(FakeLean::new().edit),
+    );
+    assert_eq!(util::read_to_string(&original).unwrap(), "contract Other {}");
+    let job = bound.report.jobs.iter().find(|j| j.job == "counter").unwrap();
+    assert!(job.why.is_empty(), "{:?}", job.why);
+    assert_eq!(job.chain.as_ref().unwrap().source_sha256, s.inventory().jobs[0].source_sha256);
+}
+
+/// The binary a run executes is its read-only snapshot, so a binary swapped after it was hashed
+/// is never run.
+#[test]
+fn runs_the_snapshot_of_a_swapped_binary() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new();
+    let binary = s.root().join("solar-built");
+    util::write(&binary, "first").unwrap();
+    let runner = StepRunner {
+        cgroup_parent: None,
+        memory_mb: 0,
+        admission_dir: s.root().join("admission"),
+        sandbox: false,
+        roots: Roots::system(),
+    };
+    let dir = s.root().join("work.solar");
+    let solar = Solar::snapshot(&binary, &dir, runner.clone()).unwrap();
+    util::write(&binary, "swapped").unwrap();
+    assert_eq!(solar.path, dir.join("solar"));
+    assert_eq!(util::read(&solar.path).unwrap(), b"first");
+    assert_eq!(solar.sha256, util::sha256(b"first"));
+    assert_eq!(std::fs::metadata(&solar.path).unwrap().permissions().mode() & 0o777, 0o555);
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o555);
+    assert!(Solar::snapshot(&binary, &dir, runner).is_err(), "the directory must be new");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn refuses_an_executable_changed_during_a_run() {
+    let path = Path::new("/wp/.lake/build/bin/wpgate");
+    let (a, b) = (util::sha256(b"a"), util::sha256(b"b"));
+    assert!(executable_unchanged(path, Some(a), Some(a)).is_ok());
+    assert!(executable_unchanged(path, None, Some(a)).is_ok());
+    assert!(executable_unchanged(path, Some(a), Some(b)).is_err());
+    assert!(executable_unchanged(path, Some(a), None).is_err());
 }
 
 #[test]
