@@ -881,7 +881,7 @@ mod tests {
             snapbox::str![[r#"
 {
   "schema": "solar-certify",
-  "version": "1.5",
+  "version": "1.6",
   "kind": "pins",
   "body": {
     "packages": [
