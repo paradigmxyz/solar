@@ -3,8 +3,9 @@
 //! It compiles each job of a jobs file once, each into a new directory, and writes the
 //! `binding_inventory` those exports imply: one job per exported contract of a source that compiled
 //! (expected to compile), one job per source that failed (expected to fail, with its observed
-//! exit), and one pair per stage whose pass is `dce`, bound by `WPGatePair.refines`. The bases are
-//! the ones given, and the allowed patches are the checkout's commits between the base and `HEAD`.
+//! exit), and one pair per MIR stage whose pass is `dce`, bound by `WPGatePair.refines`. The bases
+//! are the ones given, and the allowed patches are the checkout's commits between the base and
+//! `HEAD`.
 //!
 //! The inventory is written in the directory the sources are relative to, so the gate reads it
 //! with the same paths; it is checked as the gate loads it before it is written.
@@ -16,7 +17,7 @@ use solar_certify_schema::{
     binding::{
         AllowedPatch, Base, BindingInventory, Expect, ExpectedCompiler, InputKind, Job, Pair,
     },
-    manifest::StageManifest,
+    manifest::{StageKind, StageManifest},
 };
 use std::path::{Path, PathBuf};
 
@@ -236,7 +237,10 @@ pub fn discover(opts: &Options, compile: &dyn Compile) -> Result<Discovered> {
                 }
                 Some(_) => {}
             }
-            for stage in manifest.stages.iter().filter(|s| s.pass == PASS) {
+            // NOTE: only MIR stages: the theorem binds MIR dce, not the EVM IR pass of that name.
+            for stage in
+                manifest.stages.iter().filter(|s| s.pass == PASS && s.kind == StageKind::Mir)
+            {
                 let Some(previous) = stage.previous.clone() else { continue };
                 let stem = stage.file.trim_end_matches(".json");
                 pairs.push(Pair {

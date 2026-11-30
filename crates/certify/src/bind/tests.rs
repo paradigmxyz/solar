@@ -993,9 +993,10 @@ fn discovers_the_inventory_the_exports_imply() {
         bases: vec![Base { repository: "paradigmxyz/solar".into(), commit: s.base.clone() }],
         parallel: 4,
     };
-    // NOTE: the fixtures run no dce, so one stage of `counter` is relabelled as one.
+    // NOTE: the fixtures run no dce, so a MIR stage of `input` and the schedule of `counter`
+    // are relabelled as one; only the MIR stage is a pair.
     let compile = compiler(|j, d| {
-        if j.id == "counter" {
+        if j.id == "input" || j.id == "counter" {
             edit_manifest(d, |m| m.stages[1].pass = "dce".into())
         }
     });
@@ -1026,7 +1027,7 @@ unsupported Unsupported Sol Fails ["--emit=bin-runtime"]
         .collect();
     assert_data_eq!(
         pairs.join("\n"),
-        str!["counter-Counter-Sched dce Stage0.json->Sched.json run 0 WPGatePair.refines"]
+        str!["input-Input-Mir1 dce Stage0.json->Mir1.json run 0 WPGatePair.refines"]
     );
     assert!(inventory.pairs.iter().all(|p| p.pass == "dce" && p.module.is_empty()));
     assert_eq!(inventory.compiler.commit, COMMIT);
