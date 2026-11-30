@@ -353,7 +353,7 @@ pub(crate) fn run_block(
     (edges, items, top)
 }
 
-fn meet(a: &[Ty], b: &[Ty]) -> Vec<Ty> {
+pub(crate) fn meet(a: &[Ty], b: &[Ty]) -> Vec<Ty> {
     a.iter().zip(b).map(|(x, y)| if x == y { *x } else { None }).collect()
 }
 
@@ -542,7 +542,7 @@ impl Common {
     }
 }
 
-fn pad(ty: &[Ty], need: i64) -> Vec<Ty> {
+pub(crate) fn pad(ty: &[Ty], need: i64) -> Vec<Ty> {
     let need = need.max(0) as usize;
     (0..need).map(|i| at(ty, i)).collect()
 }
@@ -757,7 +757,7 @@ pub fn outside(program: &Program, dyn_: bool) -> Option<(usize, String)> {
                 _ => false,
             };
             if !ok {
-                return Some((b, format!("{i:?}")));
+                return Some((b, i.py_repr()));
             }
         }
     }

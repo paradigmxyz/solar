@@ -18,8 +18,8 @@ pub(crate) enum I {
     Stack(&'static str),
     Store,
     Load,
-    /// Any other memory operation.
-    Mem,
+    /// Any other memory operation, by its name.
+    Mem(&'static str),
     /// An effect without fields, by its name, and its arity.
     Effect(&'static str, u32),
     Log(u32, u32),
@@ -44,6 +44,33 @@ impl I {
         match *self {
             Self::Jump(t) | Self::Jumpi(t) | Self::PushLabel(t) => Some(t),
             _ => None,
+        }
+    }
+
+    /// The instruction as the inference's messages name it: its tag and operands, as a tuple.
+    pub(crate) fn py_repr(&self) -> String {
+        match self {
+            Self::Push(v) => format!("('push', {v})"),
+            Self::Dup(i) => format!("('dup', {i})"),
+            Self::Swap(i) => format!("('swap', {i})"),
+            Self::Stack(op) => format!("('stack', '{op}')"),
+            Self::Store => "('store',)".to_string(),
+            Self::Load => "('load',)".to_string(),
+            Self::Mem(op) => format!("('mem', '{op}')"),
+            Self::Effect(name, arity) => format!("('effect', '{name}', {arity})"),
+            Self::Log(topics, arity) => format!("('log', {topics}, {arity})"),
+            Self::Env(name, arity) => format!("('env', '{name}', {arity})"),
+            Self::Jump(t) => format!("('jump', {t})"),
+            Self::Jumpi(t) => format!("('jumpi', {t})"),
+            Self::PushLabel(t) => format!("('pushLabel', {t})"),
+            Self::JumpDyn => "('jumpDyn',)".to_string(),
+            Self::JumpiDyn => "('jumpiDyn',)".to_string(),
+            Self::Stop => "('stop',)".to_string(),
+            Self::Ret => "('ret',)".to_string(),
+            Self::Revert => "('revert',)".to_string(),
+            Self::Invalid => "('other', '.invalid')".to_string(),
+            Self::JumpTable(t) => format!("('other', '.jumpTable {t:?}')"),
+            Self::Other(s) => format!("('other', '{s}')"),
         }
     }
 
@@ -156,7 +183,10 @@ fn classify(i: &Instr) -> I {
         },
         Instr::Op { op: MemoryOp::Store } => I::Store,
         Instr::Op { op: MemoryOp::Load } => I::Load,
-        Instr::Op { op: _ } => I::Mem,
+        Instr::Op { op: MemoryOp::StoreByte } => I::Mem("storeByte"),
+        Instr::Op { op: MemoryOp::Size } => I::Mem("size"),
+        Instr::Op { op: MemoryOp::Copy } => I::Mem("copy"),
+        Instr::Op { op: MemoryOp::Hash } => I::Mem("hash"),
         Instr::Effect { effect: Effect::Log { topics }, arity } => I::Log(*topics, *arity),
         Instr::Effect { effect: Effect::Env { name }, arity } => I::Env(name.clone(), *arity),
         Instr::Effect { effect, arity } => match effect_name(effect) {
