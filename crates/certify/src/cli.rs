@@ -627,12 +627,13 @@ pub fn run_prepare(
         &root.join(pins::TOOLCHAIN_SHA256_PATH),
         &receipts,
     )?;
-    lean.freeze_checker(&toolchain, vec![exe.clone()])?;
-    // Every Lean process a build's lake starts runs in a further sandbox where the build directory
-    // is read-only but its own outputs (lean_iso.sh's), through the sysroot whose lean it is.
+    // Every Lean process a build's lake starts, the checker's build first, runs in a further
+    // sandbox where the build directory is read-only but its own outputs (lean_iso.sh's), through
+    // the sysroot whose lean it is.
     let iso_bin =
         crate::sandbox::sysroot(&toolchain, &lean_dir.join(".lake/certify-sysroot"), &exe)?;
     lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
+    lean.freeze_checker(&toolchain, vec![exe.clone()])?;
     lean.replay_receipt = Some(dir.join(&layout.replay));
     let tier = tier_name(request.tier);
     let record_rel = format!("{run_rel}/{}", layout.record);
