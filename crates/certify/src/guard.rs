@@ -8,7 +8,7 @@ use crate::{
     Error, Result,
     lake::{self, Lean, Proved},
     negatives::{EditError, Mutation, Table},
-    run::Export,
+    run::{self, Export},
     sandbox::BuildSnapshot,
     util,
 };
@@ -112,6 +112,7 @@ pub fn prove_guarded(
     request: &Path,
     lib: &Path,
     prefix: &dyn Fn(&str) -> Vec<String>,
+    published: &run::Published,
 ) -> Result<Proved> {
     let modules = lean.modules(request)?;
     let built = lake::module_list(&modules)?;
@@ -134,7 +135,7 @@ pub fn prove_guarded(
     })?;
     status?;
     let replay = lean.replay(request)?;
-    lake::check_receipt(&replay)?;
+    lake::check_receipt(&replay, published)?;
     let check_final = lean.check_final(request)?;
     lake::check_final_report(&check_final)?;
     Ok(Proved { modules, built, replay, check_final })
@@ -370,11 +371,12 @@ vendor/evm/.lake/build: false
             ..Default::default()
         };
         let prefix = |unit: &str| vec!["step".to_string(), unit.to_string()];
-        let proved = prove_guarded(&mut lean, Path::new("req.json"), &lib, &prefix);
+        let published = run::Published::of_run("entry_f4f02513");
+        let proved = prove_guarded(&mut lean, Path::new("req.json"), &lib, &prefix, &published);
         assert_data_eq!(
             format!("{:?}\n{}", proved.map(|p| p.built), lean.calls.join("\n")),
             str![[r#"
-Err(Refused { message: "the kernel replay of the closure of Certified.entry_f4f02513.Final.final is not accounted for: 36504 of 36504 constants replayed (2 listed)", exit: 1 })
+Err(Refused { message: "the kernel replay of the closure of Certified.entry_f4f02513.Final.final is not accounted for: the replay lists 2 constants of a closure of 36504", exit: 1 })
 modules req.json
 build Certified.x.Proofs
 replay req.json
