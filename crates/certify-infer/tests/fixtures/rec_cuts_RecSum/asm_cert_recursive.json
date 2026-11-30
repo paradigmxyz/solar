@@ -1,7 +1,4 @@
 {
-  "schema": "solar-certify",
-  "version": "1.5",
-  "kind": "asm_cert",
   "body": {
     "bytecode_sha256": "54fc908d64d9873de4a6b50ea2fb25aaa652411a6c34c1a065791a3a63a882ba",
     "cert": {
@@ -79,17 +76,21 @@
         [
           3,
           [
-            false
-          ],
-          null
+            [
+              false
+            ],
+            null
+          ]
         ],
         [
           4,
           [
-            true,
-            false
-          ],
-          0
+            [
+              true,
+              false
+            ],
+            0
+          ]
         ]
       ]
     },
@@ -107,6 +108,9 @@
     "route": "recursive",
     "skipped": [],
     "stage": "Evm6.json",
-    "stage_sha256": "b7b1b389710af1f8e880cbe1ac73cbfe92452a599b9483c330b3eead57b375e5"
-  }
+    "stage_sha256": "4756ba534c73d9846f0f844d48ea9fd1809d6307a009d3bc4682f733b6353650"
+  },
+  "kind": "asm_cert",
+  "schema": "solar-certify",
+  "version": "2.1"
 }
