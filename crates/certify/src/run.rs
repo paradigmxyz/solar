@@ -809,7 +809,13 @@ pub fn check_replay(replay: &ReplayReceipt, published: &Published) -> Result<(),
             return Err(format!("replay shard {} of {} exits {}", s.shard, s.of, s.exit));
         }
     }
-    let proofs: u64 = replay.shards.iter().map(|s| s.proofs_checked).sum();
+    // NOTE: a plain sum would wrap in an optimized build, so shards whose counts overflow could add
+    // up to the closure's theorem count; the sum is checked instead.
+    let Some(proofs) =
+        replay.shards.iter().try_fold(0u64, |sum, s| sum.checked_add(s.proofs_checked))
+    else {
+        return Err("the replay's shards checked more proofs than a count can hold".into());
+    };
     if proofs != replay.theorem_proofs {
         return Err(format!(
             "the replay's shards checked {proofs} proofs, not the closure's {}",
@@ -1021,6 +1027,34 @@ mod tests {
         r.theorem_proofs = 1;
         r.shards[0].proofs_checked = 1;
         r
+    }
+
+    /// Shard counts that overflow are refused whatever the build's overflow checks, never wrapped
+    /// into the closure's theorem count.
+    #[test]
+    fn shard_counts_do_not_wrap() {
+        let report: LeanReport = fixture("lean_report.json");
+        let p = published();
+        let mut r = receipt();
+        let shard = r.shards[0].clone();
+        r.shards = [u64::MAX, 2, 0, 0]
+            .into_iter()
+            .enumerate()
+            .map(|(k, n)| {
+                let mut s = shard.clone();
+                s.shard = k as u32;
+                s.of = 4;
+                s.proofs_checked = n;
+                s
+            })
+            .collect();
+        // u64::MAX + 2 wraps to the closure's 1 theorem proof.
+        assert_eq!(u64::MAX.wrapping_add(2), r.theorem_proofs);
+        assert_eq!(
+            check_replay(&r, &p).unwrap_err(),
+            "the replay's shards checked more proofs than a count can hold"
+        );
+        assert_ne!(decide(Tier::Certified, &report, Some(&r), &p, &[]), Status::Certified);
     }
 
     #[test]
