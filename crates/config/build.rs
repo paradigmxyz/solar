@@ -80,16 +80,16 @@ fn emit_version(solc_version: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     // What a build's provenance records: the full commit, empty outside git, whether no tracked
     // file had changes, and the profile.
-    // NOTE: debug builds do not track HEAD (above), so their commit is the one this script last
-    // ran at.
     let full_sha = if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         sha.to_ascii_lowercase()
     } else {
         String::new()
     };
     println!("cargo:rustc-env=SOLAR_COMMIT_SHA={full_sha}");
-    let tree_clean = !full_sha.is_empty() && vergen_env("VERGEN_GIT_DIRTY") == "false";
+    let provenance = provenance_tracking();
+    let tree_clean = provenance && !full_sha.is_empty() && sources_clean() == Some(true);
     println!("cargo:rustc-env=SOLAR_TREE_CLEAN={tree_clean}");
+    println!("cargo:rustc-env=SOLAR_BUILD_PROVENANCE_TRACKED={provenance}");
     println!("cargo:rustc-env=SOLAR_BUILD_PROFILE={profile}");
 
     let mut cargo_features = env::var("VERGEN_CARGO_FEATURES").unwrap();
@@ -130,9 +130,8 @@ fn emit_version(solc_version: &str) -> Result<(), Box<dyn std::error::Error>> {
 /// `HEAD`, its reflog and index, the ref `HEAD` names, and the packed refs. A linked worktree
 /// has its own `HEAD` and index in its git directory and shares refs in the common directory.
 /// Outside git, nothing is watched.
-// NOTE: an edit to a tracked file that is not yet staged changes none of these, so
-// `SOLAR_TREE_CLEAN` reads it at the next commit, checkout, reset or `git add`; watching every
-// tracked file would rebuild the whole compiler on every edit.
+// NOTE: an edit that is not yet staged changes none of these; only a provenance build
+// (`provenance_tracking`) also watches the sources, and only it may claim a clean tree.
 #[cfg(feature = "version")]
 fn watch_git() {
     let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") else { return };
@@ -172,6 +171,57 @@ fn watch_git() {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
+}
+
+/// The switch that makes a build record whether its sources were clean.
+#[cfg(feature = "version")]
+const PROVENANCE_ENV: &str = "SOLAR_BUILD_PROVENANCE";
+
+/// The sources a provenance build watches and checks: everything the compiler is built from.
+#[cfg(feature = "version")]
+const SOURCES: &[&str] = &["crates", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
+
+/// Whether this build tracks its provenance (`SOLAR_BUILD_PROVENANCE=1`, which the
+/// certification driver sets when it builds solar). Only such a build watches its sources, so
+/// that the tree state it records is computed afresh whenever one of them changes, and only it
+/// may record a clean tree; any other build records a dirty one.
+#[cfg(feature = "version")]
+fn provenance_tracking() -> bool {
+    println!("cargo:rerun-if-env-changed={PROVENANCE_ENV}");
+    if env::var_os(PROVENANCE_ENV).is_none_or(|value| value != "1") {
+        return false;
+    }
+    let Some(root) = workspace_root() else { return true };
+    for source in SOURCES {
+        let path = root.join(source);
+        // A missing path would rerun this script on every build.
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    true
+}
+
+/// The workspace root, two levels above this crate.
+#[cfg(feature = "version")]
+fn workspace_root() -> Option<std::path::PathBuf> {
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR").ok()?;
+    Some(Path::new(&manifest_dir).parent()?.parent()?.to_path_buf())
+}
+
+/// Whether the sources (`SOURCES`) have no change from `HEAD`: no modified, staged, deleted or
+/// untracked file among them. `None` when git cannot tell.
+#[cfg(feature = "version")]
+fn sources_clean() -> Option<bool> {
+    let root = workspace_root()?;
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["status", "--porcelain", "--untracked-files=all", "--"])
+        .args(SOURCES)
+        .output()
+        .ok()?;
+    output.status.success().then_some(output.stdout.is_empty())
 }
 
 #[cfg(feature = "version")]
