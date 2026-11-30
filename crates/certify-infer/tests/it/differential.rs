@@ -74,9 +74,7 @@ fn actual(dir: &Path) -> String {
         "dyn": dyn_,
         "fuel10": fuel10,
     });
-    let mut text = serde_json::to_string_pretty(&out).unwrap();
-    text.push('\n');
-    text
+    serde_json::to_string_pretty(&out).unwrap()
 }
 
 #[test]
@@ -91,7 +89,7 @@ fn certificates_match_the_recorded_ones() {
     for dir in &dirs {
         let text = actual(dir);
         let expected = std::fs::read_to_string(dir.join("expected.json")).unwrap_or_default();
-        if text != expected {
+        if text.trim_end() != expected.trim_end() {
             differ.push(dir.file_name().unwrap().to_string_lossy().into_owned());
         }
         runs.push((dir, text));

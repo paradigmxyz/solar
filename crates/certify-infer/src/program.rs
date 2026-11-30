@@ -4,7 +4,7 @@
 use alloy_primitives::U256;
 use solar_certify_schema::stage::{
     evm::{Instr, MemoryOp, Op, Program},
-    machine::Effect,
+    machine::{CallKind, Effect, ImmutableRead},
 };
 use std::collections::BTreeSet;
 
@@ -118,6 +118,30 @@ fn effect_name(e: &Effect) -> Option<&'static str> {
     })
 }
 
+/// An effect with fields as the Lean stage text writes it, for messages.
+fn lean_effect(e: &Effect) -> String {
+    match e {
+        Effect::Call { kind } => {
+            let kind = match kind {
+                CallKind::Call => "call",
+                CallKind::Callcode => "callcode",
+                CallKind::Delegatecall => "delegatecall",
+                CallKind::Staticcall => "staticcall",
+            };
+            format!(".call .{kind}")
+        }
+        Effect::Immutable { id, bytes, read } => {
+            let read = match read {
+                ImmutableRead::Word => ".word".to_string(),
+                ImmutableRead::SignExtend { byte } => format!("(.signExtend {byte})"),
+                ImmutableRead::ShiftLeft { bits } => format!("(.shiftLeft {bits})"),
+            };
+            format!(".immutable {id} {bytes} {read}")
+        }
+        e => format!("{e:?}"),
+    }
+}
+
 fn classify(i: &Instr) -> I {
     let t = |t: &u32| *t as usize;
     match i {
@@ -125,7 +149,9 @@ fn classify(i: &Instr) -> I {
             Op::Push { value } => I::Push(value.0),
             Op::Dup { index } => I::Dup(*index),
             Op::Swap { index } => I::Swap(*index),
-            Op::Exchange { first, second } => I::Other(format!("exchange {first} {second}")),
+            Op::Exchange { first, second } => {
+                I::Other(format!(".op (.stack (.exchange {first} {second}))"))
+            }
             op => I::Stack(op_name(op).expect("an operation without immediates")),
         },
         Instr::Op { op: MemoryOp::Store } => I::Store,
@@ -135,7 +161,7 @@ fn classify(i: &Instr) -> I {
         Instr::Effect { effect: Effect::Env { name }, arity } => I::Env(name.clone(), *arity),
         Instr::Effect { effect, arity } => match effect_name(effect) {
             Some(name) => I::Effect(name, *arity),
-            None => I::Other(format!("effect {effect:?} {arity}")),
+            None => I::Other(format!(".effect ({}) {arity}", lean_effect(effect))),
         },
         Instr::Jump { target } => I::Jump(t(target)),
         Instr::Jumpi { target } => I::Jumpi(t(target)),
