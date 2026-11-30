@@ -111,55 +111,59 @@
                 "ghostSets": [
                   [
                     "total",
-                    [],
-                    {
-                      "bin": {
-                        "a": {
-                          "ghost": {
-                            "keys": [],
-                            "name": "total"
-                          }
-                        },
-                        "b": {
-                          "arg": {
-                            "i": 0
-                          }
-                        },
-                        "op": "add"
+                    [
+                      [],
+                      {
+                        "bin": {
+                          "a": {
+                            "ghost": {
+                              "keys": [],
+                              "name": "total"
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
                       }
-                    }
+                    ]
                   ],
                   [
                     "per",
                     [
+                      [
+                        {
+                          "env": {
+                            "v": "sender"
+                          }
+                        }
+                      ],
                       {
-                        "env": {
-                          "v": "sender"
+                        "bin": {
+                          "a": {
+                            "ghost": {
+                              "keys": [
+                                {
+                                  "env": {
+                                    "v": "sender"
+                                  }
+                                }
+                              ],
+                              "name": "per"
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
                         }
                       }
-                    ],
-                    {
-                      "bin": {
-                        "a": {
-                          "ghost": {
-                            "keys": [
-                              {
-                                "env": {
-                                  "v": "sender"
-                                }
-                              }
-                            ],
-                            "name": "per"
-                          }
-                        },
-                        "b": {
-                          "arg": {
-                            "i": 0
-                          }
-                        },
-                        "op": "add"
-                      }
-                    }
+                    ]
                   ]
                 ],
                 "name": "G.add",
@@ -1080,23 +1084,25 @@
                 "ghostSets": [
                   [
                     "total",
-                    [],
-                    {
-                      "bin": {
-                        "a": {
-                          "ghost": {
-                            "keys": [],
-                            "name": "total"
-                          }
-                        },
-                        "b": {
-                          "arg": {
-                            "i": 0
-                          }
-                        },
-                        "op": "add"
+                    [
+                      [],
+                      {
+                        "bin": {
+                          "a": {
+                            "ghost": {
+                              "keys": [],
+                              "name": "total"
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
                       }
-                    }
+                    ]
                   ]
                 ],
                 "name": "G.over",
@@ -1178,33 +1184,35 @@
                 "ghostSets": [
                   [
                     "total",
-                    [],
-                    {
-                      "bin": {
-                        "a": {
-                          "ghost": {
-                            "keys": [],
-                            "name": "total"
-                          }
-                        },
-                        "b": {
-                          "bin": {
-                            "a": {
-                              "lit": {
-                                "v": "2"
-                              }
-                            },
-                            "b": {
-                              "arg": {
-                                "i": 0
-                              }
-                            },
-                            "op": "mul"
-                          }
-                        },
-                        "op": "add"
+                    [
+                      [],
+                      {
+                        "bin": {
+                          "a": {
+                            "ghost": {
+                              "keys": [],
+                              "name": "total"
+                            }
+                          },
+                          "b": {
+                            "bin": {
+                              "a": {
+                                "lit": {
+                                  "v": "2"
+                                }
+                              },
+                              "b": {
+                                "arg": {
+                                  "i": 0
+                                }
+                              },
+                              "op": "mul"
+                            }
+                          },
+                          "op": "add"
+                        }
                       }
-                    }
+                    ]
                   ]
                 ],
                 "name": "G.over",
@@ -1631,5 +1639,5 @@
   },
   "kind": "spec_export",
   "schema": "solar-certify",
-  "version": "1.3"
+  "version": "2.0"
 }
