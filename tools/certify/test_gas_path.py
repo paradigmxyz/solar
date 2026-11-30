@@ -12,6 +12,7 @@ are the parser's input.
 """
 
 import copy
+import dataclasses
 import json
 import pathlib
 import sys
@@ -233,6 +234,62 @@ class StageSchema(unittest.TestCase):
             (pathlib.Path(d) / "Evm4.json").write_text(json.dumps(mutated(lambda x: x.update(extra=1))))
             with self.assertRaisesRegex(m.SchemaError, r"Evm4\.json: unknown key 'extra'"):
                 m.load(d, "evm4")
+
+
+# SelfBalance.bal() (return address(this).balance), the final EVM IR solar 698bec18 exports with
+# -Ogas --evm-version osaka: SELFBALANCE is the environment read effect env {name: selfbalance}.
+SELFBALANCE = json.loads(r'''{"schema":"solar-certify","version":"2.1","kind":"stage","body":{"contract":"SelfBalance","index":3,"pass":"cfg-simplify-early","program":{"evm":{"blocks":[{"instrs":[{"effect":{"arity":0,"effect":"callvalue"}},{"jumpi":{"target":1}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}},{"effect":{"arity":1,"effect":"calldataload"}},{"op":{"op":{"stack":{"op":{"push":{"value":"0xe0"}}}}}},{"op":{"op":{"stack":{"op":"shr"}}}},{"op":{"op":{"stack":{"op":{"dup":{"index":0}}}}}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x3d79d1c8"}}}}}},{"op":{"op":{"stack":{"op":"sub"}}}},{"jumpi":{"target":1}},{"effect":{"arity":0,"effect":{"env":{"name":"selfbalance"}}}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}},{"op":{"op":"store"}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x20"}}}}}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}},"ret"],"label":0},{"instrs":[{"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}},{"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}},"revert"],"label":3}]}}}}''')
+
+
+class Prices(unittest.TestCase):
+    """The price table: SELFBALANCE priced at EthLib's FAST_STEP (5), the table read by the
+    paths, and the Lean module that checks it against EthLib's step (price_check)."""
+
+    def test_selfbalance_export_accepted_at_5(self):
+        ps = m.paths(m.Envelope.parse(SELFBALANCE).body.program)
+        ret = next(p for p in ps if p.end == "return")
+        # CALLVALUE PUSH1 JUMPI PUSH0 CALLDATALOAD PUSH1 SHR DUP1 PUSH4 SUB PUSH1 JUMPI SELFBALANCE
+        # PUSH0 MSTORE(3 + 3 memory) PUSH1 PUSH0 RETURN, by the bytes 34601a57...5ff3.
+        self.assertEqual(ret.debits[12], [5, 5])
+        self.assertEqual((ret.required, ret.charged), (66, 66))
+        self.assertEqual(m.price("selfbalance"), 5)
+
+    def test_env_read_by_name(self):
+        e = m.Effect.parse({"env": {"name": "selfbalance"}}, "e")
+        self.assertEqual(e.label, "selfbalance")
+
+    def test_unpriced_env_read_refused(self):
+        b = [[{"effect": {"arity": 1, "effect": {"env": {"name": "balance"}}}}, "stop"]]
+        with self.assertRaisesRegex(m.PathError, "balance is outside the straight-line fragment"):
+            m.paths(program([[push(0)] + b[0]]))
+        b = [[{"effect": {"arity": 0, "effect": {"env": {"name": "slotnum"}}}}, "stop"]]
+        with self.assertRaisesRegex(m.PathError, "no gas rule for effect slotnum"):
+            m.paths(program(b))
+
+    def test_table_is_one_per_opcode(self):
+        self.assertEqual(len({p.byte for p in m.PRICES}), len(m.PRICES))
+        self.assertEqual(len(m.PRICE), len(m.PRICES))
+
+    def test_price_check_states_every_entry(self):
+        text = m.price_check()
+        for p in m.PRICES:
+            self.assertIn(f"theorem price_{p.name}", text)
+        self.assertIn("theorem price_selfbalance : probe [0x47] [] = some 5 := by decide +kernel", text)
+        self.assertIn("theorem price_mstore_1024 : probe [0x52] [1024, 1] = some 104", text)
+        self.assertIn("probeAt [0x55] [0, 5] 5 true 2300 = none", text)
+
+    def test_price_check_follows_the_table(self):
+        # The refusing control's input: an entry changed by one changes the number the module
+        # states, which the kernel then refuses (receipts: price-check control).
+        old = m.PRICE["selfbalance"]
+        try:
+            m.PRICE["selfbalance"] = dataclasses.replace(old, gas=old.gas + 1)
+            idx = m.PRICES.index(old)
+            m.PRICES = m.PRICES[:idx] + (m.PRICE["selfbalance"],) + m.PRICES[idx + 1:]
+            self.assertIn("probe [0x47] [] = some 6", m.price_check())
+        finally:
+            m.PRICE["selfbalance"] = old
+            m.PRICES = m.PRICES[:idx] + (old,) + m.PRICES[idx + 1:]
 
 
 if __name__ == "__main__":

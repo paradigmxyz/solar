@@ -37,21 +37,78 @@ import re
 import sys
 from typing import NamedTuple
 
-STIPEND = 2300
-COLD_SLOAD = 2100
-WARM = 100
-SET = 20000
-RESET = 2900  # 5000 - COLD_SLOAD
+@dataclasses.dataclass(frozen=True)
+class Price:
+    """One opcode's static price at Fusaka: its mnemonic, its byte, the gas EthLib's step charges
+    for it (memory expansion apart), the words it pops and how it computes (None: a word gas_path
+    does not track). PRICES is checked against EthLib's own step (price_check writes the Lean
+    module, solidity-lean Verify/Gas/Path/PriceCheck.lean, that runs each one)."""
 
-STACK3 = {"add", "sub", "lt", "gt", "slt", "sgt", "eq", "iszero", "and", "or", "xor", "not",
-          "shl", "shr", "sar", "byte"}
-STACK5 = {"mul", "div", "sdiv", "mod", "smod", "signextend"}
-STACK8 = {"addmod", "mulmod"}
-ENV2 = {"calldatasize", "callvalue", "caller", "origin", "address", "codesize", "returndatasize",
-        "chainid", "timestamp", "number", "coinbase", "gaslimit", "basefee", "prevrandao",
-        "selfbalance", "pc", "msize"}
+    name: str
+    byte: int
+    gas: int
+    pops: int
+    kind: str = "stack"
+
+
+PRICES = (
+    Price("stop", 0x00, 0, 0, "end"),
+    Price("add", 0x01, 3, 2), Price("mul", 0x02, 5, 2), Price("sub", 0x03, 3, 2),
+    Price("div", 0x04, 5, 2), Price("sdiv", 0x05, 5, 2), Price("mod", 0x06, 5, 2),
+    Price("smod", 0x07, 5, 2), Price("addmod", 0x08, 8, 3), Price("mulmod", 0x09, 8, 3),
+    Price("signextend", 0x0B, 5, 2),
+    Price("lt", 0x10, 3, 2), Price("gt", 0x11, 3, 2), Price("slt", 0x12, 3, 2),
+    Price("sgt", 0x13, 3, 2), Price("eq", 0x14, 3, 2), Price("iszero", 0x15, 3, 1),
+    Price("and", 0x16, 3, 2), Price("or", 0x17, 3, 2), Price("xor", 0x18, 3, 2),
+    Price("not", 0x19, 3, 1), Price("byte", 0x1A, 3, 2), Price("shl", 0x1B, 3, 2),
+    Price("shr", 0x1C, 3, 2), Price("sar", 0x1D, 3, 2), Price("clz", 0x1E, 5, 1),
+    Price("address", 0x30, 2, 0, "env"), Price("origin", 0x32, 2, 0, "env"),
+    Price("caller", 0x33, 2, 0, "env"), Price("callvalue", 0x34, 2, 0, "env"),
+    Price("calldataload", 0x35, 3, 1, "env"), Price("calldatasize", 0x36, 2, 0, "env"),
+    Price("codesize", 0x38, 2, 0, "env"), Price("gasprice", 0x3A, 2, 0, "env"),
+    Price("returndatasize", 0x3D, 2, 0, "env"), Price("blockhash", 0x40, 20, 1, "env"),
+    Price("coinbase", 0x41, 2, 0, "env"), Price("timestamp", 0x42, 2, 0, "env"),
+    Price("number", 0x43, 2, 0, "env"), Price("prevrandao", 0x44, 2, 0, "env"),
+    Price("gaslimit", 0x45, 2, 0, "env"), Price("chainid", 0x46, 2, 0, "env"),
+    Price("selfbalance", 0x47, 5, 0, "env"), Price("basefee", 0x48, 2, 0, "env"),
+    Price("blobhash", 0x49, 3, 1, "env"), Price("blobbasefee", 0x4A, 2, 0, "env"),
+    Price("pop", 0x50, 2, 1),
+    Price("mload", 0x51, 3, 1, "memory"), Price("mstore", 0x52, 3, 2, "memory"),
+    Price("jump", 0x56, 8, 1, "control"), Price("jumpi", 0x57, 10, 2, "control"),
+    Price("pc", 0x58, 2, 0, "env"), Price("msize", 0x59, 2, 0, "env"),
+    Price("jumpdest", 0x5B, 1, 0, "control"),
+    Price("push0", 0x5F, 2, 0), Price("push", 0x60, 3, 0), Price("dup", 0x80, 3, 1),
+    Price("swap", 0x90, 3, 2),
+    Price("return", 0xF3, 0, 2, "end"), Price("revert", 0xFD, 0, 2, "end"),
+)
+PRICE = {p.name: p for p in PRICES}
+
+
+def price(name):
+    """The static price of the opcode NAME (a KeyError for one PRICES does not list)."""
+    return PRICE[name].gas
+
+
+@dataclasses.dataclass(frozen=True)
+class StoragePrices:
+    """SLOAD's and SSTORE's prices at Fusaka (EIP-2929, EIP-2200): a cold slot's first access, a
+    warm access, setting a zero slot, resetting a nonzero one (the cold surcharge apart) and the
+    sentry, the gas at or below which SSTORE fails whatever its price."""
+
+    cold: int = 2100
+    warm: int = 100
+    set: int = 20000
+    reset: int = 2900
+    sentry: int = 2300
+
+
+STORAGE = StoragePrices()
+# Words gas_path tracks through stack operations, by mnemonic: the ones the dispatcher's checks fold.
+FOLDED = {"add", "sub", "mul", "lt", "gt", "eq", "and", "or", "xor", "shl", "shr"}
 REFUSED = {"gas", "call", "callcode", "delegatecall", "staticcall", "create", "create2",
-           "selfdestruct", "exp", "balance", "extcodesize", "extcodehash", "extcodecopy"}
+           "selfdestruct", "exp", "balance", "extcodesize", "extcodehash", "extcodecopy", "keccak256",
+           "log", "tload", "tstore", "calldatacopy", "codecopy", "mcopy", "returndatacopy",
+           "immutable", "mstore8"}
 MASK = (1 << 256) - 1
 CASES = ("noop", "fresh", "reset")
 
@@ -280,8 +337,13 @@ class Effect:
 
     @property
     def label(self):
-        """The name the gas rules use: a call by its kind (staticcall, ...), else the name."""
-        return self.call if self.call is not None else self.name
+        """The name the gas rules use: a call by its kind (staticcall, ...), an environment read
+        by its mnemonic (selfbalance, chainid, ...), else the name."""
+        if self.call is not None:
+            return self.call
+        if self.env is not None:
+            return self.env
+        return self.name
 
 
 @dataclasses.dataclass(frozen=True)
@@ -466,7 +528,8 @@ def paths(program, sentry=True):
                 raise PathError(f"error: block {b} entered twice on a path: a loop")
             seen = seen + [b]
             if b in entered:
-                debits = debits + [(1, 1)]
+                jd = price("jumpdest")
+                debits = debits + [(jd, jd)]
         instrs = blocks[b].instrs
         for j in range(idx, len(instrs)):
             i = instrs[j]
@@ -484,7 +547,7 @@ def paths(program, sentry=True):
                 if off is None:
                     raise PathError(f"error: block {b} instruction {j}: {d} at an offset no push fixes")
                 words = max(mem, (off + 32 + 31) // 32)
-                c = 3 + mem_cost(words) - mem_cost(mem)
+                c = price(d) + mem_cost(words) - mem_cost(mem)
                 mem = words
                 if d == "mstore":
                     step(c, 2, False)
@@ -493,30 +556,33 @@ def paths(program, sentry=True):
 
             if i.name == "op" and i.op.name == "stack":
                 o = i.op.op
+                pr = PRICE.get(o.name)
                 if o.name == "push":
-                    step(2 if o.value == 0 else 3, 0, o.value)
+                    step(price("push0" if o.value == 0 else "push"), 0, o.value)
                 elif o.name == "dup":
-                    step(3, 0, stack[-1 - o.index])
+                    step(price("dup"), 0, stack[-1 - o.index])
                 elif o.name == "swap":
                     n = o.index + 1
                     stack = stack[:]
                     stack[-1], stack[-1 - n] = stack[-1 - n], stack[-1]
-                    debits = debits + [(3, 3)]
+                    c = price("swap")
+                    debits = debits + [(c, c)]
                 elif o.name == "pop":
-                    step(2, 1, False)
-                elif o.name in STACK3:
+                    step(price("pop"), 1, False)
+                elif pr is not None and pr.kind == "stack":
                     a = stack[-1] if stack else None
                     bb = stack[-2] if len(stack) > 1 else None
-                    ar = 1 if o.name in ("iszero", "not") else 2
-                    v = (1 if a == 0 else 0) if o.name == "iszero" and a is not None else (
-                        (~a) & MASK if o.name == "not" and a is not None else fold(o.name, a, bb))
-                    step(3, ar, v)
-                elif o.name in STACK5:
-                    step(5, 2, fold(o.name, stack[-1], stack[-2]))
-                elif o.name in STACK8:
-                    step(8, 3, None)
-                elif o.name in ENV2:
-                    step(2, 0, None)
+                    if o.name == "iszero":
+                        v = None if a is None else int(a == 0)
+                    elif o.name == "not":
+                        v = None if a is None else (~a) & MASK
+                    elif o.name in FOLDED:
+                        v = fold(o.name, a, bb)
+                    else:
+                        v = None
+                    step(pr.gas, pr.pops, v)
+                elif pr is not None and pr.kind == "env":
+                    step(pr.gas, pr.pops, None)
                 elif o.name in REFUSED:
                     raise PathError(f"error: block {b} instruction {j}: {o.name} is outside the straight-line fragment")
                 else:
@@ -531,26 +597,26 @@ def paths(program, sentry=True):
                     raise PathError(f"error: block {b} instruction {j}: no gas rule for memory {i.op.name}")
             elif i.name == "effect":
                 d = i.effect.label
-                if d in ENV2:
-                    step(2, 0, None)
-                elif d == "calldataload":
-                    step(3, 1, None)
+                pr = PRICE.get(d)
+                if pr is not None and pr.kind == "env":
+                    step(pr.gas, pr.pops, None)
                 elif d in ("sload", "sstore"):
                     key = stack[-1] if stack else None
                     if key is None:
                         raise PathError(f"error: block {b} instruction {j}: {d} at a slot no push fixes")
                     st = slots.get(key)
                     if d == "sload":
-                        step(COLD_SLOAD if st is None else WARM, 1, None)
+                        step(STORAGE.cold if st is None else STORAGE.warm, 1, None)
                         slots = {**slots, key: st or "read"}
                         continue
                     if st == "written":
                         raise PathError(f"error: block {b} instruction {j}: slot {key} written twice on a path")
-                    cold = 0 if st == "read" else COLD_SLOAD
+                    cold = 0 if st == "read" else STORAGE.cold
                     rest = (stack[:-2], slots | {key: "written"})
-                    for case, price in zip(CASES, (cold + WARM, cold + SET, cold + RESET)):
-                        m = max(STIPEND + 1, price) if sentry else price
-                        go(b, j + 1, rest[0], debits + [(m, price)], seen, branches, rest[1], mem,
+                    prices = (cold + STORAGE.warm, cold + STORAGE.set, cold + STORAGE.reset)
+                    for case, cost in zip(CASES, prices):
+                        m = max(STORAGE.sentry + 1, cost) if sentry else cost
+                        go(b, j + 1, rest[0], debits + [(m, cost)], seen, branches, rest[1], mem,
                            cases + [Write(key, case)])
                     return
                 elif d in ("mstore", "mload"):
@@ -565,7 +631,8 @@ def paths(program, sentry=True):
                 if not stack:
                     raise PathError(f"error: block {b} instruction {j}: JUMPI on an empty stack")
                 cond = stack[-1]
-                taken_debits = debits + [(3, 3), (10, 10)]
+                ps, ji = price("push"), price("jumpi")
+                taken_debits = debits + [(ps, ps), (ji, ji)]
                 rest = stack[:-1]
                 if cond != 0:
                     go(i.target, 0, rest, taken_debits, seen, branches + [(b, j, "taken")], slots, mem, cases)
@@ -575,7 +642,8 @@ def paths(program, sentry=True):
                     continue
                 return
             elif i.name == "jump":
-                go(i.target, 0, stack, debits + [(3, 3), (8, 8)], seen, branches, slots, mem, cases)
+                ps, jp = price("push"), price("jump")
+                go(i.target, 0, stack, debits + [(ps, ps), (jp, jp)], seen, branches, slots, mem, cases)
                 return
             elif i.name in ("stop", "revert", "ret"):
                 if i.name != "stop":
@@ -584,9 +652,11 @@ def paths(program, sentry=True):
                     if off is None or size is None:
                         raise PathError(f"error: block {b}: {i.name} with an offset or size no push fixes")
                     words = max(mem, (off + size + 31) // 32) if size else mem
-                    debits = debits + [(mem_cost(words) - mem_cost(mem),) * 2]
+                    c = price("return" if i.name == "ret" else i.name) + mem_cost(words) - mem_cost(mem)
+                    debits = debits + [(c, c)]
                 else:
-                    debits = debits + [(0, 0)]
+                    c = price("stop")
+                    debits = debits + [(c, c)]
                 out.append(GasPath(blocks=seen, branches=branches, cases=cases,
                                    end="return" if i.name == "ret" else i.name,
                                    debits=debit_list(debits), required=required(debits),
@@ -637,15 +707,73 @@ def lean_check(ps, module):
     return "\n".join(out) + "\n"
 
 
+def _stack(n):
+    """A probe's stack: n words of 1 (top first)."""
+    return "[" + ", ".join("1" for _ in range(n)) + "]"
+
+
+def price_check():
+    """The Lean module that checks PRICES and STORAGE against EthLib's own step: one theorem per
+    entry, PriceProbe.probe on a frame at that opcode equal to the price the table states (plus
+    memory expansion by mem_cost, at two offsets), each decided by the kernel's evaluation of
+    EthLib's step. A table entry EthLib does not charge fails its theorem."""
+    rows = []
+    for p in PRICES:
+        if p.kind == "memory":
+            for off in (0, 1024):
+                words = (off + 32 + 31) // 32
+                stack = f"[{off}" + (", 1]" if p.pops == 2 else "]")
+                rows.append((f"{p.name}_{off}", f"[0x{p.byte:02x}]", stack, p.gas + mem_cost(words)))
+            continue
+        if p.kind == "end" and p.pops == 2:
+            # offset 0, size 64: two words of memory.
+            rows.append((f"{p.name}_64", f"[0x{p.byte:02x}]", "[0, 64]", p.gas + mem_cost(2)))
+            rows.append((f"{p.name}_0", f"[0x{p.byte:02x}]", "[0, 0]", p.gas))
+            continue
+        code = {"push": "[0x60, 0x01]", "jump": "[0x56, 0x5b]", "jumpi": "[0x57, 0x5b]"}.get(
+            p.name, f"[0x{p.byte:02x}]")
+        rows.append((p.name, code, _stack(p.pops), p.gas))
+    st = STORAGE
+    out = ["import Verify.Gas.Path.PriceProbe", "",
+           "-- Generated by solar's tools/certify/gas_path.py (--price-check) from its price table; do not edit.",
+           "-- Each number is the table's; the kernel evaluates EthLib's step at Fusaka and checks it.", "",
+           "namespace Verify.Gas.Path.PriceCheck", "open Verify.Gas.Path.PriceProbe", ""]
+    for name, code, stack, gas in rows:
+        out.append(f"theorem price_{name} : probe {code} {stack} = some {gas} := by decide +kernel")
+    sto = [
+        ("sload_cold", "probe [0x54] [0]", f"some {st.cold}"),
+        ("sload_warm", "probeAt [0x54] [0] 0 true gasStart", f"some {st.warm}"),
+        ("sstore_noop_warm", "probeAt [0x55] [0, 5] 5 true gasStart", f"some {st.warm}"),
+        ("sstore_noop_cold", "probeAt [0x55] [0, 5] 5 false gasStart", f"some {st.cold + st.warm}"),
+        ("sstore_fresh_cold", "probe [0x55] [0, 1]", f"some {st.cold + st.set}"),
+        ("sstore_reset_cold", "probeAt [0x55] [0, 6] 5 false gasStart", f"some {st.cold + st.reset}"),
+        ("sstore_at_sentry", f"probeAt [0x55] [0, 5] 5 true {st.sentry}", "none"),
+        ("sstore_past_sentry", f"probeAt [0x55] [0, 5] 5 true {st.sentry + 1}", f"some {st.warm}"),
+    ]
+    for name, lhs, rhs in sto:
+        out.append(f"theorem price_{name} : {lhs} = {rhs} := by decide +kernel")
+    out.append("")
+    out.extend(f"#print axioms price_{name}" for name, *_ in rows + sto)
+    out.extend(("", "end Verify.Gas.Path.PriceCheck"))
+    return "\n".join(out) + "\n"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("gen")
-    ap.add_argument("--final", required=True)
+    ap.add_argument("gen", nargs="?")
+    ap.add_argument("--final")
+    ap.add_argument("--price-check", metavar="OUT.lean",
+                    help="write the Lean module checking the price table against EthLib and stop")
     ap.add_argument("--json")
     ap.add_argument("--lean-check")
     ap.add_argument("--out")
     ap.add_argument("--no-sentry", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    if a.price_check:
+        pathlib.Path(a.price_check).write_text(price_check())
+        return
+    if a.gen is None or a.final is None:
+        ap.error("GEN and --final are required without --price-check")
     try:
         ps = paths(load(a.gen, a.final), sentry=not a.no_sentry)
         text = json.dumps({"paths": [p.to_json() for p in ps],
