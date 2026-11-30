@@ -206,7 +206,7 @@ The kernel checks the theorem, not the record's prose.
 No contract has a result that meets this page's rule yet: a theorem at a pinned commit and a
 receipt of a run that checked it. The rows below say how close each one is. Each row is a run of [scripts/certify](../scripts/certify) at the pins: this repository at
 `6cd28f94e` and solidity-lean at `58b02fcf`. Every run built the compiler from this checkout and
-set neither provenance escape hatch. The counter run also rebuilt its Lean package from source
+set neither `CERTIFY_ALLOW_*` override. The counter run also rebuilt its Lean package from source
 (`CERTIFY_CLEAN_BUILD=1`): without that, a run prints `CHECKED`, never `CERTIFIED`.
 
 | Contract | Result at the pins | Theorem |
