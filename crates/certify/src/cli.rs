@@ -11,6 +11,7 @@ use crate::{
     lake::{LakeLean, LakeSettings},
     pins, provenance,
     run::{self, Layout, Solar},
+    solc,
     step::{self, Step},
     util,
     verdict::{self, Outcome},
@@ -52,6 +53,7 @@ pub const ENV_VARS: &[&str] = &[
     "CARGO_BUILD_JOBS",
     "CARGO_TARGET_DIR",
     "CERTIFY_CGROUP_PARENT",
+    "SOLC",
 ];
 
 /// The environment a run sees: the variables of [`ENV_VARS`] that are set. Taken once, so that
@@ -184,7 +186,15 @@ pub fn main() -> ExitCode {
         Err(e) => {
             // The admission and isolation checks name themselves, as their scripts did.
             let msg = e.to_string();
-            let named = ["certify: error: ", "box_admit: ", "lean_iso: ", "guard_build: "];
+            // A refusal that is a verdict line (BLOCKED, REJECTED) is printed as it is.
+            let named = [
+                "certify: error: ",
+                "box_admit: ",
+                "lean_iso: ",
+                "guard_build: ",
+                "BLOCKED: ",
+                "REJECTED: ",
+            ];
             if named.iter().any(|p| msg.starts_with(p)) {
                 let _ = writeln!(stderr, "{msg}");
             } else {
@@ -390,20 +400,48 @@ pub fn run_prepare(
     let _ = write!(out, "{}", run::export_summary(&export.manifest));
     let source_bytes = util::read(&source)?;
     let source_in_run = format!("{name}.sol");
-    let request = run::request(
+    // The pins travel with the request, so Lean checks the same inputs the driver did.
+    let pins_text = util::read_to_string(&root.join(pins::PINS_PATH))?;
+    let pins_doc = pins::read_pins(&root.join(pins::PINS_PATH))?;
+    util::write(&dir.join("pins.json"), &pins_text)?;
+    let pins_sha = util::sha256(pins_text.as_bytes());
+    let mut request = run::request(
         &export,
         &run::RequestInputs {
             name: &name,
             module: format!("{examples}.{name}"),
             tier: args.tier.into(),
             source: &source_in_run,
-            pins: None,
+            pins: Some(("pins.json", pins_sha)),
             heartbeats,
             max_rec_depth,
         },
         &source_bytes,
         &layout,
     );
+    // solc's compact AST of the source, from the pinned solc, for Lean's source front end.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let solc_path = env.get("SOLC").map(PathBuf::from);
+    match solc::find_solc(
+        solc_path.as_deref(),
+        Some(&lean_dir),
+        home.as_deref(),
+        &pins_doc.solc.version,
+    ) {
+        Ok(solc_bin) => {
+            let out_path = dir.join("solc_ast.json");
+            solc::solc_ast(&solc_bin, &pins_doc.solc, &source, &source_in_run, &out_path)?;
+            request.documents.push(solar_certify_schema::request::DocumentRef {
+                kind: solar_certify_schema::Kind::SolcAst,
+                path: "solc_ast.json".into(),
+                sha256: util::sha256_file(&out_path)?,
+            });
+        }
+        Err(_) => caveats.push(format!(
+            "source: no pinned solc {} (set SOLC), so no solc_ast document",
+            pins_doc.solc.version
+        )),
+    }
     let (request_path, _) = run::write_request(&dir, &layout, &request)?;
     let _ = writeln!(out, "request: {run_rel}/{}", layout.request);
     let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
