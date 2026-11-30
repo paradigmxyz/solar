@@ -226,6 +226,11 @@ pub(crate) fn example(kind: Kind) -> Document {
             bytecode: Bytecode { hex: RUNTIME.parse().unwrap(), sha256: sha(0xb9), code_end: 53 },
             data: vec![],
             immutables: vec![],
+            remappings: vec![],
+            source_closure_sha256: Some(solar_certify_schema::manifest::closure_sha256(
+                &[SourceFile { path: "Entry.sol".into(), sha256: sha(0xf4) }],
+                &[],
+            )),
         }
         .into(),
         Kind::Schedule => Schedule {
@@ -738,6 +743,7 @@ fn inventory() -> BindingInventory {
                 contract: "Counter".into(),
                 options: ["-Ogas", "--evm-version", "osaka"].map(String::from).to_vec(),
                 expect: Expect::Compiles,
+                source_closure_sha256: None,
             },
             Job {
                 id: "unsupported".into(),
@@ -747,6 +753,7 @@ fn inventory() -> BindingInventory {
                 contract: "Unsupported".into(),
                 options: vec![],
                 expect: Expect::Fails,
+                source_closure_sha256: None,
             },
         ],
         pairs: vec![Pair {
@@ -782,6 +789,9 @@ fn binding_report() -> Document {
                     stage_manifest_sha256: sha(0x5a),
                     stages: vec![StageDigest { file: "Mir3.json".into(), sha256: sha(0x33) }],
                     runtime_sha256: sha(0xb9),
+                    sources: vec![SourceFile { path: "Counter.sol".into(), sha256: sha(0xc0) }],
+                    remappings: vec![],
+                    source_closure_sha256: Some(sha(0xc5)),
                 }),
                 leftovers: vec![],
                 outcome: Outcome::Pass,

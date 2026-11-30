@@ -54,7 +54,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = Version { major: 1, minor: 8 };
+pub const VERSION: Version = Version { major: 1, minor: 9 };
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

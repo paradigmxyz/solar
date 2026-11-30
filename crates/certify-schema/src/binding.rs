@@ -48,6 +48,10 @@ pub struct Job {
     pub options: Vec<String>,
     /// What the compile must do.
     pub expect: Expect,
+    /// The source closure's digest the compile must read, when the inventory pins it
+    /// (`manifest::closure_sha256`; since 1.9).
+    #[serde(default)]
+    pub source_closure_sha256: Option<Sha256>,
 }
 
 /// A pass's input and output stage, bound by a Lean theorem.
@@ -157,6 +161,15 @@ pub struct DigestChain {
     pub stages: Vec<StageDigest>,
     /// The runtime bytecode's SHA-256.
     pub runtime_sha256: Sha256,
+    /// Every source the compile read, imports included (since 1.9).
+    #[serde(default)]
+    pub sources: Vec<crate::manifest::SourceFile>,
+    /// The remappings it resolved imports with (since 1.9).
+    #[serde(default)]
+    pub remappings: Vec<crate::manifest::Remapping>,
+    /// The digest of that closure (since 1.9).
+    #[serde(default)]
+    pub source_closure_sha256: Option<Sha256>,
 }
 
 /// What became of one check.

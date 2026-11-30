@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.8",
+  "version": "1.9",
   "kind": "binding_inventory",
   "body": {
     "allowed_patches": [
@@ -32,6 +32,7 @@
           "osaka"
         ],
         "source": "Counter.sol",
+        "source_closure_sha256": null,
         "source_sha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
       },
       {
@@ -41,6 +42,7 @@
         "input": "mir",
         "options": [],
         "source": "Unsupported.mir",
+        "source_closure_sha256": null,
         "source_sha256": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
       }
     ],

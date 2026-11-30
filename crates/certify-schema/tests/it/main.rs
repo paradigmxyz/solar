@@ -142,6 +142,21 @@ fn requests_of_1_1_read_at_1_2() {
     );
 }
 
+/// The closure digest is the documented text's SHA-256, independent of the sources' order.
+#[test]
+fn closure_digest() {
+    use solar_certify_schema::manifest::{Remapping, SourceFile, closure_sha256};
+    let a = SourceFile { path: "a.sol".into(), sha256: "11".repeat(32).parse().unwrap() };
+    let b = SourceFile { path: "B.sol".into(), sha256: "22".repeat(32).parse().unwrap() };
+    let r = Remapping { context: String::new(), prefix: "lib/".into(), path: "deps/lib/".into() };
+    let one = closure_sha256(&[a.clone(), b.clone()], std::slice::from_ref(&r));
+    assert_eq!(one, closure_sha256(&[b.clone(), a.clone()], std::slice::from_ref(&r)));
+    let text =
+        format!("{}  B.sol\n{}  a.sol\nremap :lib/=deps/lib/\n", "22".repeat(32), "11".repeat(32));
+    assert_eq!(one.to_string(), sha256_hex(text.as_bytes()));
+    assert_ne!(one, closure_sha256(&[a, b], &[]));
+}
+
 #[test]
 fn kinds_are_named_once() {
     let mut names: Vec<_> = Kind::ALL.iter().map(|k| k.name()).collect();

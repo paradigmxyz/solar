@@ -1472,13 +1472,41 @@
           "$ref": "#/$defs/Sha256",
           "description": "The SHA-256 of the options, one per line."
         },
+        "remappings": {
+          "default": [],
+          "description": "The remappings it resolved imports with (since 1.9).",
+          "items": {
+            "$ref": "#/$defs/Remapping"
+          },
+          "type": "array"
+        },
         "runtime_sha256": {
           "$ref": "#/$defs/Sha256",
           "description": "The runtime bytecode's SHA-256."
         },
+        "source_closure_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The digest of that closure (since 1.9)."
+        },
         "source_sha256": {
           "$ref": "#/$defs/Sha256",
           "description": "The source's SHA-256."
+        },
+        "sources": {
+          "default": [],
+          "description": "Every source the compile read, imports included (since 1.9).",
+          "items": {
+            "$ref": "#/$defs/SourceFile"
+          },
+          "type": "array"
         },
         "stage_manifest_sha256": {
           "$ref": "#/$defs/Sha256",
@@ -3645,6 +3673,18 @@
           "description": "The source, relative to the inventory.",
           "type": "string"
         },
+        "source_closure_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The source closure's digest the compile must read, when the inventory pins it\n(`manifest::closure_sha256`; since 1.9)."
+        },
         "source_sha256": {
           "$ref": "#/$defs/Sha256",
           "description": "The source's SHA-256."
@@ -5020,6 +5060,30 @@
       ],
       "type": "object"
     },
+    "Remapping": {
+      "additionalProperties": false,
+      "description": "An import remapping: in files under `context` (empty for all), an import starting with\n`prefix` resolves under `path`.",
+      "properties": {
+        "context": {
+          "description": "The context.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The target path.",
+          "type": "string"
+        },
+        "prefix": {
+          "description": "The prefix.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "context",
+        "prefix",
+        "path"
+      ],
+      "type": "object"
+    },
     "ReplayChecker": {
       "additionalProperties": false,
       "description": "The checker that replayed.",
@@ -6121,6 +6185,26 @@
         "optimization": {
           "description": "The optimization goal (`gas`, `size`, `none`...).",
           "type": "string"
+        },
+        "remappings": {
+          "default": [],
+          "description": "The import remappings the compile resolved imports with, in order (since 1.9).",
+          "items": {
+            "$ref": "#/$defs/Remapping"
+          },
+          "type": "array"
+        },
+        "source_closure_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The digest of the transitive source closure (since 1.9): [`closure_sha256`] of `sources`\n(every file the compile read, imports included) and `remappings`."
         },
         "sources": {
           "description": "The sources compiled, in the order solar read them.",
@@ -7650,7 +7734,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.8. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.9. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,

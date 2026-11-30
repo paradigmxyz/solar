@@ -145,6 +145,44 @@ pub struct StageManifest {
     pub data: Vec<DataEntry>,
     /// Immutable placeholders, by offset.
     pub immutables: Vec<ImmutablePlaceholder>,
+    /// The import remappings the compile resolved imports with, in order (since 1.9).
+    #[serde(default)]
+    pub remappings: Vec<Remapping>,
+    /// The digest of the transitive source closure (since 1.9): [`closure_sha256`] of `sources`
+    /// (every file the compile read, imports included) and `remappings`.
+    #[serde(default)]
+    pub source_closure_sha256: Option<Sha256>,
+}
+
+/// An import remapping: in files under `context` (empty for all), an import starting with
+/// `prefix` resolves under `path`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Remapping {
+    /// The context.
+    pub context: String,
+    /// The prefix.
+    pub prefix: String,
+    /// The target path.
+    pub path: String,
+}
+
+/// The digest of a source closure: the SHA-256 of one line `<sha256>  <path>\n` per source, sorted
+/// by path (bytewise), followed by one line `remap <context>:<prefix>=<path>\n` per remapping in
+/// order.
+pub fn closure_sha256(sources: &[SourceFile], remappings: &[Remapping]) -> Sha256 {
+    use sha2::Digest;
+    let mut sorted: Vec<&SourceFile> = sources.iter().collect();
+    sorted.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    let mut text = String::new();
+    for s in sorted {
+        text.push_str(&format!("{}  {}\n", s.sha256, s.path));
+    }
+    for r in remappings {
+        text.push_str(&format!("remap {}:{}={}\n", r.context, r.prefix, r.path));
+    }
+    Sha256(sha2::Sha256::digest(text.as_bytes()).into())
 }
 
 /// Where a value sits on the scheduled stack.

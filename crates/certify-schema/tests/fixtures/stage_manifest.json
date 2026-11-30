@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.8",
+  "version": "1.9",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -28,6 +28,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.entry_f4f02513.Entry",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": "35bc5f6c31010708af261000a7209a1b695aabd5248386ef807b59109e558dbe",
     "sources": [
       {
         "path": "Entry.sol",
