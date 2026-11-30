@@ -2100,3 +2100,8 @@ fn self_calls() {
 fn ctor_fixed() {
     check("tests/cases/ctor_fixed.sol")
 }
+
+#[test]
+fn widen() {
+    check("tests/cases/widen.sol")
+}

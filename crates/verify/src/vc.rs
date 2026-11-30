@@ -4563,7 +4563,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let (g, en) = self.merge(vec![s1, s2]);
                 self.guard = g;
                 self.env = en;
-                let ty = if av.ty == Ty::Lit { bv.ty.clone() } else { av.ty.clone() };
+                let ty = Self::common_ty(&av.ty, &bv.ty);
                 Ok(Var { ty, t: format!("(ite {} {} {})", cv.t, av.t, bv.t), len: None })
             }
             ExprKind::Index(base, IndexKind::Index(Some(idx))) => {
@@ -4920,10 +4920,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                 (Ty::Lit, _) => Ty::Uint(256),
                 _ => a.ty.clone(),
             }
-        } else if a.ty == Ty::Lit {
-            b.ty.clone()
         } else {
-            a.ty.clone()
+            Self::common_ty(&a.ty, &b.ty)
         };
         // A signed (or negative) left operand: spec math is unbounded, so its bit operations
         // and left shifts must keep the sign rather than read it as a 256-bit word.
@@ -8702,6 +8700,17 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         found
+    }
+
+    /// The type two operands convert to: the wider of two integer types of one signedness (a
+    /// `uint16 * uint256` is computed at 256 bits); a literal takes the other's type.
+    fn common_ty(a: &Ty, b: &Ty) -> Ty {
+        match (a, b) {
+            (Ty::Lit, t) => t.clone(),
+            (Ty::Uint(n), Ty::Uint(m)) => Ty::Uint(*n.max(m)),
+            (Ty::Int(n), Ty::Int(m)) => Ty::Int(*n.max(m)),
+            (t, _) => t.clone(),
+        }
     }
 
     /// An implicit conversion of v to type ty: a `bytesM` widens to a wider `bytesN` by padding
