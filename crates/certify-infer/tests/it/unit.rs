@@ -16,7 +16,8 @@ use solar_certify_schema::{
 use std::{collections::BTreeMap, path::Path};
 
 fn fixture(name: &str) -> Contract {
-    Contract::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
+    Contract::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name))
+        .unwrap()
 }
 
 /// The cut points of the recursive example's function: its entry (block 1: return label, n) and
@@ -94,7 +95,9 @@ fn recursive_frames() {
     assert_eq!((i.maxs[1], i.maxs[4]), (986, 987));
     assert_data_eq!(
         frames.lean(),
-        str!["{ blocks := [1, 4, 5], calls := [(3, [some false], none), (4, [some true, some false], some 0)] }"]
+        str![
+            "{ blocks := [1, 4, 5], calls := [(3, [some false], none), (4, [some true, some false], some 0)] }"
+        ]
     );
 }
 
@@ -106,7 +109,9 @@ fn a_return_through_every_label_names_the_cycle() {
     let e = asm::infer(&c.program, c.code(), true, None, &BTreeMap::new()).unwrap_err();
     assert_data_eq!(
         e.to_string(),
-        str!["error: the stack heights of the final EVM IR have no bound the assembly checker accepts: the cycle bb4 -> bb6 -> bb3 -> bb4 gains stack words on every round; bb3 returns by a dynamic jump, which the checker sends to every return label, so a return re-enters an earlier call's return site higher"]
+        str![
+            "error: the stack heights of the final EVM IR have no bound the assembly checker accepts: the cycle bb4 -> bb6 -> bb3 -> bb4 gains stack words on every round; bb3 returns by a dynamic jump, which the checker sends to every return label, so a return re-enters an earlier call's return site higher"
+        ]
     );
 }
 
@@ -176,7 +181,9 @@ fn fuel_counts_a_revert_exit() {
 fn fuel_takes_exactly_one_loop_with_one_header() {
     let err = |p: Program| fuel::fuel(&p, U256::from(1)).unwrap_err().to_string();
     assert!(err(program(vec![vec![Instr::Stop]])).contains("0 loops"));
-    assert!(err(program(vec![vec![jumpi(0)], vec![jumpi(1)], vec![Instr::Stop]])).contains("2 loops"));
+    assert!(
+        err(program(vec![vec![jumpi(0)], vec![jumpi(1)], vec![Instr::Stop]])).contains("2 loops")
+    );
     // bb1 and bb2 form the loop, entered at both from bb0.
     let two_entries =
         program(vec![vec![jumpi(2), jump(1)], vec![jump(2)], vec![jumpi(1)], vec![Instr::Stop]]);
@@ -227,7 +234,9 @@ fn word_limit_is_out_of_gas() {
     let f = fuel::fuel(&c.program, m).unwrap();
     assert_data_eq!(
         fuel::verdict_line(&Ok((ob.clone(), f, m))).1,
-        str!["REJECTED: resource: out of gas: the fixed bound 148422299984391899293933288584136160286321466344418074985776731181343049572471246606 is at least 2^64 (115792089237316195423570985008687907853269984665640564039457584007913129639935 iterations, word limit, of at most 2 blocks)"]
+        str![
+            "REJECTED: resource: out of gas: the fixed bound 148422299984391899293933288584136160286321466344418074985776731181343049572471246606 is at least 2^64 (115792089237316195423570985008687907853269984665640564039457584007913129639935 iterations, word limit, of at most 2 blocks)"
+        ]
     );
 }
 

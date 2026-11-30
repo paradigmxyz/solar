@@ -74,9 +74,7 @@ impl Contract {
                 .map(|&m| u32::try_from(m).expect("a height is natural"))
                 .collect(),
             knowns: inferred.knowns.map(|k| {
-                k.into_iter()
-                    .map(|ws| ws.into_iter().map(|w| w.map(Int::from)).collect())
-                    .collect()
+                k.into_iter().map(|ws| ws.into_iter().map(|w| w.map(Int::from)).collect()).collect()
             }),
             ctxs: None,
             frames: None,

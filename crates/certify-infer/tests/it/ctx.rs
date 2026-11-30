@@ -34,12 +34,10 @@ fn cert(c: &CtxCert) -> Value {
         .map(|row| {
             row.iter()
                 .map(|x| {
-                    let labs: Vec<Value> = x
-                        .labs
-                        .iter()
-                        .map(|l| l.as_ref().map_or(Value::Null, |l| ss(l)))
-                        .collect();
-                    let succ: Vec<Value> = x.succ.iter().map(|(t, j)| json!([s(t), s(j)])).collect();
+                    let labs: Vec<Value> =
+                        x.labs.iter().map(|l| l.as_ref().map_or(Value::Null, |l| ss(l))).collect();
+                    let succ: Vec<Value> =
+                        x.succ.iter().map(|(t, j)| json!([s(t), s(j)])).collect();
                     json!({
                         "need": s(x.need),
                         "max": s(x.max),
@@ -92,8 +90,11 @@ fn actual(dir: &Path) -> String {
 #[allow(clippy::disallowed_methods)]
 fn context_certificates_match_the_recorded_ones() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let mut dirs: Vec<_> =
-        std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
+    let mut dirs: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect();
     dirs.sort();
     let mut differ = Vec::new();
     let mut runs = Vec::new();
