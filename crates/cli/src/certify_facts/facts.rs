@@ -811,12 +811,7 @@ impl<'c, 'a> Facts<'c, 'a> {
                 fns
             };
             let doc = if fns.len() == 1 { doc_text(fns[0]) } else { "" };
-            let decreases = doc.find("@custom:decreases").and_then(|i| {
-                let rest = doc[i + "@custom:decreases".len()..]
-                    .trim_start_matches([' ', '\t', '\r', '\n']);
-                let measure = rest.split('\n').next().unwrap_or("").trim_end();
-                (!measure.is_empty()).then(|| measure.to_string())
-            });
+            let decreases = decreases_measure(doc);
             recursion.push(Recursion {
                 functions: names.clone(),
                 decreases: decreases.clone(),
@@ -1058,4 +1053,19 @@ fn env_read(line: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// The measure of a function's `@custom:decreases` clause, as the recursion route reads it
+/// (`@custom:decreases\s+(\S[^\n]*)`, stripped): only the exact tag, followed by whitespace and a
+/// measure, counts, so the driver's `@custom:decreases\s+\S` holds exactly when there is one.
+fn decreases_measure(doc: &str) -> Option<String> {
+    const TAG: &str = "@custom:decreases";
+    doc.match_indices(TAG).find_map(|(i, _)| {
+        let rest = &doc[i + TAG.len()..];
+        let measure = rest.trim_start_matches(py_space);
+        if measure.len() == rest.len() || measure.is_empty() {
+            return None;
+        }
+        Some(py_strip(measure.split('\n').next().unwrap_or("")).to_string())
+    })
 }
