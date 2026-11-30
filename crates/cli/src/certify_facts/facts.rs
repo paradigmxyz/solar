@@ -567,7 +567,7 @@ impl<'c, 'a> Facts<'c, 'a> {
         let lin_ids: FxHashSet<i64> = lin.iter().filter_map(|c| int(c, "id")).collect();
         for c in &lin {
             for spec in arr(c, "baseContracts") {
-                if spec.get("arguments").is_some_and(|a| !a.is_null()) {
+                if py_truthy(spec.get("arguments")) {
                     let base = obj(spec, "baseName").map_or("", |b| s(b, "name"));
                     block(
                         "inheritance: base constructor arguments",
@@ -590,7 +590,7 @@ impl<'c, 'a> Facts<'c, 'a> {
                     if s(m, "kind") == "baseConstructorSpecifier"
                         || r.is_some_and(|r| lin_ids.contains(&r))
                     {
-                        if m.get("arguments").is_some_and(|a| !a.is_null()) {
+                        if py_truthy(m.get("arguments")) {
                             block(
                                 "inheritance: base constructor arguments",
                                 m,
@@ -1068,4 +1068,18 @@ fn decreases_measure(doc: &str) -> Option<String> {
         }
         Some(py_strip(measure.split('\n').next().unwrap_or("")).to_string())
     })
+}
+
+/// Whether a JSON value is true as Python tests it: present and not null, false, zero or empty.
+/// The driver tests a base constructor call's `arguments` so, and an empty call (`B()`) passes
+/// none.
+fn py_truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
 }
