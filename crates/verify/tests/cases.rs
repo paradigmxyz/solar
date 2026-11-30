@@ -2998,3 +2998,36 @@ fn hash_shadow() {
 fn frame_ghost() {
     check("tests/cases/frame_ghost.sol")
 }
+
+#[test]
+fn fn_decreases() {
+    check("tests/cases/fn_decreases.sol")
+}
+
+/// Recursion that ghost code reaches is refused, measured or not: nothing in the file is verified,
+/// in both modes.
+#[test]
+fn ghost_recursion_measured() {
+    let file = "tests/cases/ghost_recursion_measured.sol";
+    for name_mode in [false, true] {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args(["--json", file]).env("NO_COLOR", "1");
+        if name_mode {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let out = cmd.output().expect("run solar-verify");
+        let (stdout, stderr) =
+            (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_ne!(out.status.code(), Some(0), "{stderr}");
+        assert!(stderr.contains("ghost function `count` is recursive"), "{stderr}");
+        assert!(!stdout.contains("\"verified\""), "{stdout}");
+    }
+}
+
+/// A call of another overload is no recursion for a termination measure, in both modes.
+#[test]
+fn measure_overload() {
+    let file = "tests/cases/measure_overload.sol";
+    check(file);
+    check_name_mode(file);
+}

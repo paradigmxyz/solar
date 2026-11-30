@@ -97,19 +97,37 @@ error: ghost code is not erasable: local `calls` has the name of a ghost variabl
    ╰ note: non-interference: a ghost variable needs a name no real declaration uses
 
 error: ghost code is not erasable: loop in ghost function `divergent` has no `@custom:decreases` variant
-   ╭▸ tests/snapshots/ghost_errors.sol:81:9
+   ╭▸ tests/snapshots/ghost_errors.sol:86:9
    │
-81 │         while (true) {}
+86 │         while (true) {}
    │         ━━━━━━━━━━━━━━━
    │
    ├ note: in Lemmas.divergent
    ╰ note: non-interference: ghost code terminates: every loop it runs needs a `@custom:decreases` variant
 
 error: ghost code is not erasable: ghost function `recursive` is recursive
-   ╭▸ tests/snapshots/ghost_errors.sol:85:5
+   ╭▸ tests/snapshots/ghost_errors.sol:90:5
    │
-85 │     function recursive(uint256 n) internal pure {
+90 │     function recursive(uint256 n) internal pure {
    │     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
    │
    ├ note: in Lemmas.recursive
    ╰ note: non-interference: ghost code terminates: ghost functions may not be recursive
+
+error: ghost code is not erasable: ghost function `down` is recursive
+    ╭▸ tests/snapshots/ghost_errors.sol:101:5
+    │
+101 │     function down(uint256 n) internal pure returns (uint256) {
+    │     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    │
+    ├ note: in MeasuredCycle.down
+    ╰ note: non-interference: ghost code terminates: ghost functions may not be recursive
+
+error: ghost code is not erasable: ghost function `across` is recursive
+    ╭▸ tests/snapshots/ghost_errors.sol:106:5
+    │
+106 │     function across(uint256 n) internal pure returns (uint256) {
+    │     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    │
+    ├ note: in MeasuredCycle.across
+    ╰ note: non-interference: ghost code terminates: ghost functions may not be recursive

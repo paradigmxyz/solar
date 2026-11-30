@@ -68,6 +68,11 @@ contract GhostErrors {
         /// @custom:use Lemmas.recursive(n)
         y = y;
     }
+
+    function callsMeasuredCycle(uint256 n) external {
+        /// @custom:ghost calls = MeasuredCycle.down(n)
+        y = y;
+    }
 }
 
 interface I {
@@ -86,5 +91,19 @@ library Lemmas {
         if (n > 0) {
             recursive(n - 1);
         }
+    }
+}
+
+// A measure on one function of a cycle does not make the cycle terminate: it is checked only at
+// the calls the function makes of itself.
+library MeasuredCycle {
+    /// @custom:decreases n
+    function down(uint256 n) internal pure returns (uint256) {
+        if (n == 0) return 0;
+        return across(n);
+    }
+
+    function across(uint256 n) internal pure returns (uint256) {
+        return down(n);
     }
 }
