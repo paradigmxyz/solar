@@ -260,8 +260,10 @@ pub fn check_env(env: &Env) -> Result<Vec<String>> {
             "{var} is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh"
         )));
     }
-    positive(env, "CERTIFY_LAKE_JOBS", 1)?;
+    let jobs = positive(env, "CERTIFY_LAKE_JOBS", 1)?;
     let memory = positive(env, "LEAN_MEMORY", 3000)?;
+    // Several Lean processes at once start only when their caps fit the run's cgroup limit.
+    crate::resources::Roots::system().admit_jobs(&jobs.to_string(), &memory.to_string())?;
     positive(env, "CERTIFY_REPLAY_MEMORY", memory)?;
     if env.in_ci() {
         for var in ["CERTIFY_ALLOW_UNPINNED", "CERTIFY_ALLOW_FOREIGN_SOLAR"] {
