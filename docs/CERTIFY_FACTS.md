@@ -56,8 +56,9 @@ the ABI), each with the feature and detail the driver's `BLOCKED` line prints an
 creation reaches it: `imports`, `inheritance: base constructor arguments`,
 `inheritance: modifier on a base constructor`, `external call`, `contract creation`,
 `inline assembly` (with the Yul builtins, statements and Solidity names it uses), `loop`,
-`value transfer`, `constructor parameters`, `fallback`, `account read`, `environment`,
-`recursion`, `ABI types` and its `dynamic parameter`, `dynamic return`, `nested dynamic type` and
+`value transfer`, `constructor parameters`, `fallback`, `account read`, `environment` (also
+for a `@custom:` line that reads the block, the transaction or gas, which the driver reports when
+the NatSpec is the specification), `recursion`, `ABI types` and its `dynamic parameter`, `dynamic return`, `nested dynamic type` and
 `bytesN below 32 bytes` kinds, and `no functions`. A `loop` is not listed when only creation runs
 it or when every runtime loop has a closed trip count; the driver routes those loops itself.
 Features of the ABI carry the span of the entry point's declaration.

@@ -840,6 +840,30 @@ impl<'c, 'a> Facts<'c, 'a> {
         for call in values {
             block("recursion", call, "unsupported: a call through an internal function value, so the call graph is not known to be acyclic".into(), false);
         }
+        // Spec clauses that read the environment, which the published statement fixes: every
+        // `@custom:` line of the documentation of a contract, function or variable of the
+        // linearization, as the driver reads them when the NatSpec is the specification.
+        for n in lin.iter().flat_map(|c| walk(c)) {
+            if !matches!(nt(n), "ContractDefinition" | "FunctionDefinition" | "VariableDeclaration")
+            {
+                continue;
+            }
+            for line in py_lines(doc_text(n)) {
+                if !line.contains("@custom:") {
+                    continue;
+                }
+                let Some(read) = env_read(line) else { continue };
+                let clause: String = py_strip(line).chars().take(120).collect();
+                block(
+                    "environment",
+                    n,
+                    format!(
+                        "a spec clause reads the environment ({read}), which the statement fixes: {clause}"
+                    ),
+                    false,
+                );
+            }
+        }
         // The ABI.
         let items = abi.as_array().map_or(&[][..], Vec::as_slice);
         let mut any = false;
@@ -967,4 +991,71 @@ fn invariants(cx: &Cx<'_>, lp: &Value) -> Vec<String> {
     }
     out.reverse();
     out
+}
+
+/// Whether Python's `\s` (`str.isspace`) matches `c`: Unicode `White_Space` and the
+/// separators U+001C to U+001F.
+fn py_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// Whether Python's `\w` matches `c`.
+// NOTE: `str.isalnum` and Rust's alphanumeric classes differ on a few marks and letter numbers,
+// which spec clauses do not use.
+fn py_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// `text` without leading and trailing whitespace, as Python's `str.strip` trims it.
+fn py_strip(text: &str) -> &str {
+    text.trim_matches(py_space)
+}
+
+/// The lines of `text`, split at every line boundary Python's `str.splitlines` splits at.
+///
+/// A `\r\n` gives an extra empty line, which no caller distinguishes from none.
+fn py_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c| {
+        matches!(
+            c,
+            '\n' | '\r'
+                | '\u{b}'
+                | '\u{c}'
+                | '\u{1c}'
+                | '\u{1d}'
+                | '\u{1e}'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
+    })
+}
+
+/// The first environment read in `line`, as the driver's
+/// `\b(block\.\w+|tx\.\w+|gasleft|blockhash|chainid|basefee|coinbase|prevrandao)\b` finds it.
+fn env_read(line: &str) -> Option<&str> {
+    const MEMBERS: [&str; 2] = ["block.", "tx."];
+    const NAMES: [&str; 6] =
+        ["gasleft", "blockhash", "chainid", "basefee", "coinbase", "prevrandao"];
+    let word_at = |i: usize| line[i..].chars().next().is_some_and(py_word);
+    for (i, _) in line.char_indices() {
+        // Every alternative starts with a word character, so `\b` holds where none precedes.
+        if line[..i].chars().next_back().is_some_and(py_word) || !word_at(i) {
+            continue;
+        }
+        let rest = &line[i..];
+        for prefix in MEMBERS {
+            if let Some(after) = rest.strip_prefix(prefix) {
+                let len: usize =
+                    after.chars().take_while(|&c| py_word(c)).map(char::len_utf8).sum();
+                if len > 0 {
+                    return Some(&rest[..prefix.len() + len]);
+                }
+            }
+        }
+        if let Some(name) = NAMES.iter().find(|n| rest.starts_with(**n) && !word_at(i + n.len())) {
+            return Some(&rest[..name.len()]);
+        }
+    }
+    None
 }
