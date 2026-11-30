@@ -144,9 +144,9 @@ impl Scratch {
 }
 
 impl Scratch {
-    /// Runs `run --prepare-only` on `counter.sol` with the escape hatches a scratch checkout
-    /// needs and `args`; returns the run's directory, its standard output and its standard error.
-    fn prepare(&self, args: &[&str]) -> (PathBuf, String, String) {
+    /// Runs `run --prepare-only` on `file` with the escape hatches a scratch checkout needs and
+    /// `args`; returns the run's directory, its standard output and its standard error.
+    fn prepare(&self, file: &str, args: &[&str]) -> (PathBuf, String, String) {
         let mut cmd = Command::new(DRIVER);
         for var in solar_certify::cli::ENV_VARS {
             cmd.env_remove(var);
@@ -156,12 +156,12 @@ impl Scratch {
             .env("CERTIFY_ALLOW_UNPINNED", "1")
             .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
             .env("CERTIFY_EXAMPLES", "Examples")
-            .args(["run", &self.path("counter.sol"), "--prepare-only"])
+            .args(["run", &self.path(file), "--prepare-only"])
             .args(args);
         let out = cmd.output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        let name = self.counter_dir().file_name().unwrap().to_string_lossy().into_owned();
+        let name = solar_certify::run::default_name(&self.tmp.path().join(file)).unwrap();
         let dir = self.tmp.path().join("lean").join(solar_certify::run::run_dir(&name));
         (dir, stdout, stderr)
     }
@@ -316,7 +316,7 @@ fn the_request_carries_the_pins() {
         return;
     };
     let s = Scratch::new(solar);
-    let (dir, stdout, stderr) = s.prepare(&[]);
+    let (dir, stdout, stderr) = s.prepare("counter.sol", &["--tier", "compiled"]);
     assert!(stdout.lines().any(|l| l.starts_with("request: ")), "{stdout}\n{stderr}");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let pins = std::fs::read(root.join("tools/certify/pins.json")).unwrap();
@@ -347,7 +347,7 @@ fn the_export_takes_the_shape_s_namespace() {
     let mut lines = Vec::new();
     for ns in ["SolarTV.Export.RunA.Counter", "SolarTV.Export.RunA.«Counter»", "Counter"] {
         std::fs::write(&shape, serde_json::json!({ "export_ns": ns }).to_string()).unwrap();
-        let (dir, stdout, stderr) = s.prepare(&[]);
+        let (dir, stdout, stderr) = s.prepare("counter.sol", &["--tier", "compiled"]);
         assert!(stdout.lines().any(|l| l.starts_with("request: ")), "{stdout}\n{stderr}");
         let manifest = StageManifest::read(
             &std::fs::read_to_string(dir.join("gen/Counter/stages.json")).unwrap(),
@@ -442,7 +442,7 @@ fn recdepth_and_heartbeats() {
         ("heartbeats", "4000000\n"),
     ] {
         std::fs::write(s.counter_dir().join(file), text).unwrap();
-        let (dir, stdout, stderr) = s.prepare(&[]);
+        let (dir, stdout, stderr) = s.prepare("counter.sol", &["--tier", "compiled"]);
         assert!(stdout.lines().any(|l| l.starts_with("request: ")), "{stdout}\n{stderr}");
         let request = CertifyRequest::read(
             &std::fs::read_to_string(dir.join("certify_request.json")).unwrap(),
@@ -488,7 +488,7 @@ fn prepares_outside_the_lean_tree() {
         return;
     };
     let s = Scratch::new(solar);
-    let (dir, stdout, stderr) = s.prepare(&["--tier", "compiled"]);
+    let (dir, stdout, stderr) = s.prepare("counter.sol", &["--tier", "compiled"]);
     assert!(stdout.lines().any(|l| l.starts_with("PREPARED: ")), "{stdout}\n{stderr}");
     let name = s.counter_dir().file_name().unwrap().to_string_lossy().into_owned();
     let request =
@@ -518,6 +518,31 @@ stage_manifest gen/Counter/stages.json
 interface facts/Counter/interface.json
 source_facts facts/Counter/source_facts.json
 pins pins.json
+asm_cert asm_cert.json
 "#]]
     );
+}
+
+/// The request carries the loop checker's certificate with the gas bound the Python driver's
+/// statement states: for `encode_library_push`, whose copy loop runs twice, `checkK` at the
+/// cut-point route's fixed fuel of 12 blocks, 6099621 gas (not the loop-free 2033221).
+#[test]
+fn asm_cert_takes_the_python_drivers_bound() {
+    use solar_certify_schema::{Body, cert::AsmCert};
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    let case =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../verify/tests/cases/encode_library_push.sol");
+    std::fs::copy(case, s.tmp.path().join("encode_library_push.sol")).unwrap();
+    let (dir, stdout, stderr) = s.prepare(
+        "encode_library_push.sol",
+        &["--tier", "compiled", "--contract", "EncodeLibraryPush"],
+    );
+    assert!(stdout.lines().any(|l| l.starts_with("PREPARED: ")), "{stdout}\n{stderr}");
+    let cert = AsmCert::read(&std::fs::read_to_string(dir.join("asm_cert.json")).unwrap()).unwrap();
+    assert_data_eq!(format!("{:?} {}", cert.route, cert.gas_bound.unwrap()), str!["Known 6099621"]);
 }

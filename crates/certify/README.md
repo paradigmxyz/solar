@@ -61,13 +61,27 @@ prints `certify: error: MESSAGE` and exits non-zero:
    as it is, the bytecode must be the pin `bytecode.hex` (written when missing), and the stage
    manifest must name the source with its SHA-256, the bytecode with its SHA-256, the run's
    namespace, and every stage file with its own.
-7. The generic route's envelope (`generic`): a source outside the subset, read from
-   `source_facts`, or a runtime bytecode with opcodes outside the fragment ends the run `BLOCKED`
+7. The generic route's envelope (`generic`): a `source_facts` document without what the statement
+   reads (each feature's name, line and detail, each loop's function and line) is refused; a source
+   outside the subset, a runtime bytecode with opcodes outside the fragment, or a final EVM IR
+   outside the loop checker's fragment or without a stack bound it accepts ends the run `BLOCKED`
    (exit 3) before any build.
-8. The `certify_request`, naming every document with its SHA-256: the export, `pins.json`
-   (`tools/certify/pins.json`, checked against the files it comes from), and `solc_ast.json` from
-   the pinned solc (`SOLC`, else the checkout's or the home's cache), with the routes and
-   constructor widths the generic route chooses.
+8. The `certify_request`, naming every document with its SHA-256: the export (`stage_manifest`,
+   `interface`, `source_facts`), `pins.json` (checked against the files it comes from),
+   `solc_ast.json` from the pinned solc (`SOLC`, else the checkout's or the home's cache), and
+   `asm_cert.json`: the loop checker's certificate
+   `solar-certify-infer` infers (route `loop`, else `known`, as `asm_cert.py` picked) with the gas
+   bound `gasBoundL` at the block fuel `certify.py` fixed (the final EVM IR's blocks times the
+   square of one more than its call sites, times one more than the iterations the first lowered
+   MIR's loops run), the bound the Python driver's statement states. A functional or certified run
+   adds `spec_export.json` from the pinned solar-verify (`tools/certify/solar-verify.pin`, run
+   with `--emit-spec-json` on the run's copy of the source), and is refused, as `generic.py`
+   refused it, when no function has a spec. The request carries the routes and constructor widths
+   the generic route chooses. Not yet: `any_caller` and the zero-call succeeds witness, which
+   `generic.py` decides from its Lean probe (the request states the fixed caller, and a spec
+   without succeeds-if conditions is recorded as a caveat); `loop_fuel` and `loop_candidate`,
+   since the loop routes that need them are `BLOCKED` before the request; and `backend_output`,
+   since the driver runs no backend.
 
 ## The binding gate
 

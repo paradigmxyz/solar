@@ -122,6 +122,7 @@ opt-level = "s"
 solar = { version = "=0.3.1", path = "crates/solar", package = "solar-compiler", default-features = false }
 solar-ast = { version = "=0.3.1", path = "crates/ast", default-features = false }
 solar-certify-schema = { version = "=0.3.1", path = "crates/certify-schema", default-features = false }
+solar-certify-infer = { version = "=0.3.1", path = "crates/certify-infer" }
 solar-cli = { version = "=0.3.1", path = "crates/cli", default-features = false }
 solar-codegen = { version = "=0.3.1", path = "crates/codegen", default-features = false }
 solar-config = { version = "=0.3.1", path = "crates/config", default-features = false }

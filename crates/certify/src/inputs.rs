@@ -1,0 +1,280 @@
+//! What a run's request carries beyond the export, each computed as the Python driver did: the
+//! loop checker's `asm_cert` with its gas bound (`solar_certify_infer`, at the statement's fuel),
+//! solar-verify's `spec_export` for a tier with a specification, the succeeds witness that needs
+//! no probe, and the checks that the `source_facts` document carries what the statement reads.
+
+use crate::{
+    Error, Result, solc,
+    util::{self, sha256},
+    verdict::{Reason, group},
+};
+use solar_certify_infer::Contract;
+use solar_certify_schema::{
+    Body, Kind, Sha256,
+    interface::{Interface, Mutability},
+    request::DocumentRef,
+    run::Blocked,
+    source::SourceFacts,
+};
+use std::{panic::AssertUnwindSafe, path::Path, process::Command};
+
+/// Where the run's `asm_cert` goes, relative to the run's directory.
+pub const ASM_CERT: &str = "asm_cert.json";
+
+/// Where the run's `spec_export` goes, relative to the run's directory.
+pub const SPEC_EXPORT: &str = "spec_export.json";
+
+/// The loop checker's certificate of a run, or what blocks it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asm {
+    /// The `asm_cert` document, written, and why it has no gas bound when it has none.
+    Cert(DocumentRef, Option<String>),
+    /// The final EVM IR is outside the checker's fragment, or its stack has no bound the checker
+    /// accepts (`generic.loop_checker_gas`): the run ends `BLOCKED`.
+    Blocked(Vec<Blocked>),
+}
+
+/// The `asm_cert` of the export in `stages` (one contract's `stages.json` directory), relative to
+/// the run's directory `dir`: the route `infer_route` picks (`checkL`, else `checkK`) and the gas
+/// bound `gasBoundL` at the block fuel `certify.py` fixed (the first lowered MIR's loop
+/// iterations), written to [`ASM_CERT`]. The inference is untrusted; Lean checks the certificate
+/// and that the final EVM IR ends within the fuel.
+pub fn asm_cert(dir: &Path, stages: &Path) -> Result<Asm> {
+    let inferred = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<Asm> {
+        let c = Contract::read(stages).map_err(Error::refused)?;
+        if let Some((block, instr)) = solar_certify_infer::outside(&c.program, false) {
+            return Ok(Asm::Blocked(group(&[Reason::new(
+                "assembly fragment",
+                "",
+                format!(
+                    "the final EVM IR is outside the loop checker's fragment: block {block}: {instr}"
+                ),
+            )])));
+        }
+        let fuel = c.first_mir(stages).map_err(Error::refused)?;
+        let (fuel, why) = match c.statement_fuel(&fuel) {
+            Ok(f) => (Some(f), None),
+            Err(e) => (None, Some(format!("no fixed fuel for the final EVM IR: {e}"))),
+        };
+        let doc = match c.asm_cert_at(fuel) {
+            Ok(doc) => doc,
+            Err(solar_certify_infer::InferError::Unbounded(s)) => {
+                return Ok(Asm::Blocked(group(&[Reason::new("stack bound", "", s)])));
+            }
+            Err(e) => return Err(Error::refused(format!("asm_cert: {e}"))),
+        };
+        let text = doc.write();
+        util::write(&dir.join(ASM_CERT), &text)?;
+        let doc = DocumentRef {
+            kind: Kind::AsmCert,
+            path: ASM_CERT.into(),
+            sha256: sha256(text.as_bytes()),
+        };
+        Ok(Asm::Cert(doc, why))
+    }));
+    inferred.unwrap_or_else(|_| {
+        Err(Error::refused(
+            "the assembly inference failed on the final EVM IR (it panicked, above)",
+        ))
+    })
+}
+
+/// The functions the succeeds witness is chosen from, from the interface's NatSpec as
+/// `generic.py` reads the ABI's (`mutates`, `specified`, `succeeds`; lines 1305-1312).
+pub fn candidates(iface: &Interface) -> Vec<solc::Candidate> {
+    iface
+        .functions
+        .iter()
+        .map(|f| {
+            let has = |tags: &[&str]| f.natspec.iter().any(|t| tags.contains(&t.tag.as_str()));
+            solc::Candidate {
+                name: f.name.clone(),
+                sig: f.signature.clone(),
+                selector: f.selector,
+                arity: f.inputs.len() as u32,
+                mutates: !matches!(f.mutability, Mutability::View | Mutability::Pure),
+                specified: has(&["custom:ensures", "custom:requires"]),
+                succeeds: has(&["custom:succeeds-if", "custom:succeeds_if"]),
+            }
+        })
+        .collect()
+}
+
+/// solar-verify's `spec_export` of the run's source: `verify` (the pinned binary) runs in the
+/// run's directory `dir` on `source` (the copy there, relative to it), bound to the compiler and
+/// the runtime bytecode's digest, and writes [`SPEC_EXPORT`]. Refused when it fails or writes
+/// anything but a `spec_export` document; `stderr` gets its diagnostics then.
+pub fn spec_export(
+    verify: &Path,
+    dir: &Path,
+    source: &str,
+    compiler: &str,
+    bytecode_sha256: &Sha256,
+    stderr: &mut dyn std::io::Write,
+) -> Result<DocumentRef> {
+    let out = dir.join(SPEC_EXPORT);
+    let _ = std::fs::remove_file(&out);
+    let ran = Command::new(verify)
+        .current_dir(dir)
+        .args(["--emit-spec-json", SPEC_EXPORT, "--lean-spec-compiler", compiler])
+        .args(["--lean-spec-bytecode-sha256", &bytecode_sha256.to_string(), source])
+        .output()
+        .map_err(|e| Error::io(format!("running {}", verify.display()), e))?;
+    if !ran.status.success() || !out.is_file() {
+        let _ = stderr.write_all(&ran.stderr);
+        let why = String::from_utf8_lossy(&ran.stderr);
+        let first = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("no output");
+        return Err(Error::refused(format!(
+            "solar-verify does not export the specs of {source}: {}",
+            crate::verdict::clip(first, 200)
+        )));
+    }
+    let text = util::read_to_string(&out)?;
+    solar_certify_schema::spec::SpecExport::read(&text)
+        .map_err(|e| Error::refused(format!("{SPEC_EXPORT}: {e}")))?;
+    Ok(DocumentRef {
+        kind: Kind::SpecExport,
+        path: SPEC_EXPORT.into(),
+        sha256: sha256(text.as_bytes()),
+    })
+}
+
+/// Checks that the `source_facts` document `rel` is about `contract` and carries what the
+/// statement reads of each feature (its name, line and detail; whether only creation reaches it)
+/// and each loop (its function, line, trip count when literal, and whether only creation runs
+/// it): a feature or loop without a name, function or line is refused.
+pub fn check_facts(facts: &SourceFacts, contract: &str, rel: &str) -> Result<()> {
+    let refuse =
+        |what: String| Err(Error::refused(format!("{rel}: {what}, which the statement reads")));
+    if facts.contract != contract {
+        return refuse(format!("the facts of {}, not of {contract}", facts.contract));
+    }
+    for (i, f) in facts.features.iter().enumerate() {
+        if f.feature.is_empty() || f.detail.is_empty() {
+            return refuse(format!("feature {i} has no name or detail"));
+        }
+        if f.span.line == 0 {
+            return refuse(format!("feature {i} ({}) has no line", f.feature));
+        }
+    }
+    for (i, l) in facts.loops.iter().enumerate() {
+        if l.function.is_empty() {
+            return refuse(format!("loop {i} has no function"));
+        }
+        if l.span.line == 0 {
+            return refuse(format!("loop {i} (in {}) has no line", l.function));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapbox::{assert_data_eq, str};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn fixture<T: Body>(name: &str) -> T {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../certify-schema/tests/fixtures")
+            .join(name);
+        T::read(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn facts_carry_what_the_statement_reads() {
+        let facts: SourceFacts = fixture("source_facts.json");
+        check_facts(&facts, &facts.contract, "facts/C/source_facts.json").unwrap();
+        let mut no_line = facts.clone();
+        if let Some(l) = no_line.loops.first_mut() {
+            l.span.line = 0;
+        }
+        let mut no_detail = facts.clone();
+        if let Some(f) = no_detail.features.first_mut() {
+            f.detail.clear();
+        }
+        assert!(!facts.loops.is_empty() && !facts.features.is_empty());
+        let lines = [
+            check_facts(&facts, "Other", "f.json").unwrap_err().to_string(),
+            check_facts(&no_line, &facts.contract, "f.json").unwrap_err().to_string(),
+            check_facts(&no_detail, &facts.contract, "f.json").unwrap_err().to_string(),
+        ];
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+f.json: the facts of Bump, not of Other, which the statement reads
+f.json: loop 0 (in Bump.bump) has no line, which the statement reads
+f.json: feature 0 has no name or detail, which the statement reads
+"#]]
+        );
+    }
+
+    #[test]
+    fn candidates_read_the_natspec() {
+        let iface: Interface = fixture("interface.json");
+        let lines: Vec<String> = candidates(&iface)
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} mutates={} specified={} succeeds={}",
+                    c.sig, c.mutates, c.specified, c.succeeds
+                )
+            })
+            .collect();
+        assert_data_eq!(
+            lines.join("\n"),
+            str!["echo(bool,uint256) mutates=false specified=true succeeds=false"]
+        );
+    }
+
+    #[test]
+    fn spec_export_runs_the_pinned_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../certify-schema/tests/fixtures/spec_export.json");
+        let verify = dir.path().join("solar-verify");
+        // A stand-in that records its arguments and writes the schema's example export.
+        std::fs::write(
+            &verify,
+            format!(
+                "#!/bin/sh\necho \"$@\" > args\n[ \"$1\" = --emit-spec-json ] || exit 2\ncp '{}' \"$2\"\n",
+                fixture.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&verify, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sha = sha256(b"code");
+        let doc =
+            spec_export(&verify, dir.path(), "x_00000000.sol", "0.8.39", &sha, &mut Vec::new())
+                .unwrap();
+        assert_eq!(doc.sha256, util::sha256_file(&fixture).unwrap());
+        assert_data_eq!(
+            format!(
+                "{} {}\n{}",
+                doc.kind,
+                doc.path,
+                std::fs::read_to_string(dir.path().join("args")).unwrap()
+            ),
+            str![[r#"
+spec_export spec_export.json
+--emit-spec-json spec_export.json --lean-spec-compiler 0.8.39 --lean-spec-bytecode-sha256 5694d08a2e53ffcae0c3103e5ad6f6076abd960eb1f8a56577040bc1028f702b x_00000000.sol
+
+"#]]
+        );
+        std::fs::write(
+            &verify,
+            "#!/bin/sh\necho 'error: cannot export to Lean: a loop' >&2\nexit 1\n",
+        )
+        .unwrap();
+        let mut stderr = Vec::new();
+        let refused =
+            spec_export(&verify, dir.path(), "x_00000000.sol", "0.8.39", &sha, &mut stderr)
+                .unwrap_err();
+        assert_data_eq!(
+            refused.to_string(),
+            str![
+                "solar-verify does not export the specs of x_00000000.sol: error: cannot export to Lean: a loop"
+            ]
+        );
+    }
+}

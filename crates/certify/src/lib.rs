@@ -20,6 +20,7 @@ pub mod cli;
 pub mod error;
 pub mod generic;
 pub mod guard;
+pub mod inputs;
 pub mod lake;
 pub mod negatives;
 pub mod pins;

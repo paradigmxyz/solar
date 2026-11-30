@@ -4442,6 +4442,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "snapbox",
+ "solar-certify-infer",
  "solar-certify-schema",
  "tempfile",
 ]

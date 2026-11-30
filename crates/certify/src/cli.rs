@@ -7,7 +7,7 @@
 //! prints `certify: error: MESSAGE` and exits with the refusal's status.
 
 use crate::{
-    Error, Result, bind, generic, guard,
+    Error, Result, bind, generic, guard, inputs,
     lake::{LakeLean, LakeSettings},
     pins, provenance,
     run::{self, Layout, Solar},
@@ -864,11 +864,28 @@ pub fn run_prepare(
         lifecycle: tier_req == Tier::Lifecycle,
         invariants: false,
     };
+    inputs::check_facts(&facts, &export.contract, &layout.source_facts(&export.contract))?;
     let envelope = generic::envelope(&facts, &iface, &generic_opts);
-    let blocked = match envelope.blocked() {
+    let mut blocked = match envelope.blocked() {
         Some(b) => Some(b),
         None => generic::bytecode_blocked(&export.bytecode).map_err(Error::refused)?,
     };
+    // The loop checker's certificate, with the gas bound the statement states: a final EVM IR
+    // outside its fragment or without a stack bound is BLOCKED too (generic.loop_checker_gas).
+    let mut asm_doc = None;
+    if blocked.is_none() {
+        let stages_dir = dir.join(layout.stage_manifest(&export.contract));
+        let stages_dir = stages_dir.parent().expect("a file has a parent");
+        match inputs::asm_cert(&dir, stages_dir)? {
+            inputs::Asm::Blocked(b) => blocked = Some(b),
+            inputs::Asm::Cert(doc, why) => {
+                if let Some(why) = why {
+                    let _ = writeln!(out, "asm_cert: no gas bound: {why}");
+                }
+                asm_doc = Some(doc);
+            }
+        }
+    }
     if let Some(blocked) = blocked {
         let outcome = Outcome::Blocked(blocked);
         let names = verdict::Names { name, contract: Some(export.contract), ..Default::default() };
@@ -901,6 +918,26 @@ pub fn run_prepare(
     // The routes and constructor widths, as the generic route decides them from the facts.
     request.routes = generic::routes(&facts, &iface, &envelope);
     request.constructor_widths = generic::constructor_widths(&envelope);
+    request.documents.extend(asm_doc);
+    // A tier with a specification states solar-verify's export of the source's NatSpec, from the
+    // pinned solar-verify, with the succeeds witness generic.py chooses before its probe.
+    if generic_opts.natspec {
+        match solc::spec_witness(&inputs::candidates(&iface))? {
+            solc::SpecWitness::Function(_) => {}
+            solc::SpecWitness::Synthesized => caveats.push(
+                "succeeds witness: no function has @custom:succeeds-if, and the zero-call witness needs SolidCore's probe runs, which the driver does not have before Lean".into(),
+            ),
+        }
+        let verify = provenance::check_solar_verify(root, &pins::Env::new(env.0.clone()))?;
+        request.documents.push(inputs::spec_export(
+            &verify.binary,
+            &dir,
+            &source_in_run,
+            &export.manifest.compiler.version,
+            &export.manifest.bytecode.sha256,
+            err,
+        )?);
+    }
     // solc's compact AST of the source, from the pinned solc, for Lean's source front end.
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let solc_path = env.get("SOLC").map(PathBuf::from);
