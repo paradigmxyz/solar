@@ -1023,17 +1023,51 @@ PYEOF
     # final's axioms are the three admitted.
     proof_mod="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["proof_module"])' "$dir/shape.json")"
     no_planted_bins
-    if ! lake env "$certify_bin" check-final "$name" "$proof_mod" > "$log" 2> "$log.err"; then
+    if ! lake env "$certify_bin" check-final "$name" "$proof_mod" "$plain" > "$log" 2> "$log.err"; then
         cat "$log" "$log.err" >&2
         die "the checker refuses the published statement of $name"
     fi
     python3 - "$log" <<'PYEOF' || die "cannot read the checker's result"
 import json, sys
-r = json.load(open(sys.argv[1]))
-g = r["module_axioms"]
-print(f"STATEMENT {r['statement']} := {r['statement_value']}")
-print(f"MODULE-AXIOMS {g['declarations']} declarations in {g['modules']} modules of {g['root']}: within propext, Classical.choice and Quot.sound")
-print("check-final: " + r["message"])
+from dataclasses import dataclass, fields
+
+
+@dataclass(frozen=True)
+class ModuleAxioms:
+    declarations: int
+    modules: int
+    root: str
+
+
+@dataclass(frozen=True)
+class CheckFinal:
+    statement: str
+    statement_value: str
+    message: str
+    fresh: str
+    module_axioms: ModuleAxioms
+
+
+def typed(cls, doc):
+    # The fields cls names, each of its declared type; the result has others this does not read.
+    out = {}
+    for f in fields(cls):
+        v = doc[f.name]
+        v = typed(f.type, v) if isinstance(f.type, type) and hasattr(f.type, "__dataclass_fields__") else v
+        if not isinstance(v, f.type):
+            raise TypeError(f"{cls.__name__}.{f.name} is not {f.type.__name__}")
+        out[f.name] = v
+    return cls(**out)
+
+
+r = typed(CheckFinal, json.load(open(sys.argv[1])))
+if not r.fresh.startswith("FRESH "):
+    sys.exit(f"check-final did not gate the statement's bytes on this run's: {r.fresh!r}")
+g = r.module_axioms
+print(f"STATEMENT {r.statement} := {r.statement_value}")
+print(f"MODULE-AXIOMS {g.declarations} declarations in {g.modules} modules of {g.root}: within propext, Classical.choice and Quot.sound")
+print(r.fresh)
+print("check-final: " + r.message)
 PYEOF
     # Every module of final's closure that is not upstream must come from a committed, unchanged
     # source, or be one of this contract's own modules: an untracked, ignored or edited file
