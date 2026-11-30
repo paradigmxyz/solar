@@ -976,3 +976,97 @@ fn accepts_only_package_build_products_besides_the_export() {
         str!["imported Core.olean is not one of the export's Lean files"]
     );
 }
+
+#[test]
+fn discovers_the_inventory_the_exports_imply() {
+    let s = Scratch::new();
+    let inputs = s.root().join("inputs");
+    util::write(
+        &inputs.join("jobs.json"),
+        r#"{"jobs": [
+            {"id": "counter", "source": "Counter.sol", "options": ["-Ogas", "--evm-version", "osaka"], "expect": ""},
+            {"id": "input", "source": "Input.mir", "options": ["--emit=bin-runtime"]},
+            {"id": "unsupported", "source": "Unsupported.sol", "options": ["--emit=bin-runtime"]}
+        ]}"#,
+    )
+    .unwrap();
+    let opts = discover::Options {
+        jobs: inputs.join("jobs.json"),
+        base: inputs.clone(),
+        work: s.root().join("discover"),
+        out: inputs.join("inventory.json"),
+        checkout: s.checkout(),
+        bases: vec![Base { repository: "paradigmxyz/solar".into(), commit: s.base.clone() }],
+        parallel: 4,
+    };
+    // NOTE: the fixtures run no dce, so one stage of `counter` is relabelled as one.
+    let compile = compiler(|j, d| {
+        if j.id == "counter" {
+            edit_manifest(d, |m| m.stages[1].pass = "dce".into())
+        }
+    });
+    let found = discover::discover(&opts, &compile).unwrap();
+    let inventory = &found.inventory;
+    let jobs: Vec<String> = inventory
+        .jobs
+        .iter()
+        .map(|j| format!("{} {} {:?} {:?} {:?}", j.id, j.contract, j.input, j.expect, j.options))
+        .collect();
+    assert_data_eq!(
+        jobs.join("\n"),
+        str![[r#"
+counter-Counter Counter Sol Compiles ["-Ogas", "--evm-version", "osaka"]
+input-Input Input Mir Compiles ["--emit=bin-runtime"]
+unsupported Unsupported Sol Fails ["--emit=bin-runtime"]
+"#]]
+    );
+    let pairs: Vec<String> = inventory
+        .pairs
+        .iter()
+        .map(|p| {
+            format!(
+                "{} {} {}->{} run {} {}",
+                p.id, p.pass, p.previous, p.file, p.pass_run, p.theorem
+            )
+        })
+        .collect();
+    assert_data_eq!(
+        pairs.join("\n"),
+        str!["counter-Counter-Sched dce Stage0.json->Sched.json run 0 WPGatePair.refines"]
+    );
+    assert!(inventory.pairs.iter().all(|p| p.pass == "dce" && p.module.is_empty()));
+    assert_eq!(inventory.compiler.commit, COMMIT);
+    assert_eq!(inventory.compiler.binary_sha256, sha(BINARY));
+    assert_eq!(
+        inventory.allowed_patches,
+        vec![AllowedPatch {
+            repository: "paradigmxyz/solar".into(),
+            commit: s.patch,
+            title: "patch".into()
+        }]
+    );
+    assert!(found.no_contract.is_empty());
+    // The written inventory is the one returned, and the gate loads it.
+    let loaded = load(&opts.out).unwrap();
+    assert_eq!(loaded.inventory.as_ref().unwrap(), inventory);
+    // A second discovery refuses the existing run directory.
+    assert!(discover::discover(&opts, &compile).is_err());
+}
+
+#[test]
+fn discovery_writes_the_inventory_beside_its_sources() {
+    let s = Scratch::new();
+    let inputs = s.root().join("inputs");
+    util::write(&inputs.join("jobs.json"), r#"{"jobs": []}"#).unwrap();
+    let opts = discover::Options {
+        jobs: inputs.join("jobs.json"),
+        base: inputs.clone(),
+        work: s.root().join("discover"),
+        out: s.root().join("inventory.json"),
+        checkout: s.checkout(),
+        bases: Vec::new(),
+        parallel: 1,
+    };
+    let e = discover::discover(&opts, &compiler(|_, _| {})).unwrap_err();
+    assert!(e.to_string().contains("must be written in the base"), "{e}");
+}

@@ -38,6 +38,8 @@ use std::{
     },
 };
 
+pub mod discover;
+
 /// The axioms a binding theorem may rest on.
 pub const ALLOWED_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 
