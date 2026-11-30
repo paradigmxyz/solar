@@ -127,7 +127,8 @@ pub fn check_hex(what: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         return Err(Error::refused(format!("{what} is empty")));
     }
-    let hex = value.len() % 2 == 0 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let hex = value.len().is_multiple_of(2)
+        && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     if !hex {
         let head: String = value.chars().take(80).collect();
         return Err(Error::refused(format!("{what} is not hex bytes: '{head}'")));
@@ -1006,7 +1007,7 @@ the replay checked 36503 of 36504 constants
         assert_ne!(decide(Tier::Certified, &report, None, &[]), Status::Certified);
         let caveat = ["provenance: x".to_string()];
         assert_ne!(decide(Tier::Certified, &report, Some(&replay), &caveat), Status::Certified);
-        let mut failed = report.clone();
+        let mut failed = report;
         failed.theorems[0].status = TheoremStatus::Failed;
         assert_eq!(decide(Tier::Compiled, &failed, Some(&replay), &[]), Status::Rejected);
     }
