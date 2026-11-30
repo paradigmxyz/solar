@@ -259,6 +259,33 @@ pub struct ContractExport {
     pub ghost_refused: Vec<(String, String)>,
     /// The constructor's ghost assignments.
     pub ctor_ghost_sets: Vec<GhostSet>,
+    /// Whether the export declares the constructor's ghost assignments at all, which an empty
+    /// `ctor_ghost_sets` cannot tell (since 1.3).
+    #[serde(default)]
+    pub ctor_ghost_sets_declared: bool,
+    /// The constructor's export, when it has a spec (since 1.3).
+    #[serde(default)]
+    pub ctor_export: Option<CtorExport>,
+}
+
+/// The constructor's export: the spec functions its spec calls with their fuel, and its
+/// parameters, requires, ensures and succeeds-if conditions (the Lean module's `C_ctor`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CtorExport {
+    /// The spec functions its spec calls.
+    pub fns: Vec<SpecFn>,
+    /// The fuel they unfold with.
+    pub fuel: u32,
+    /// Its parameters.
+    pub params: Vec<Ty>,
+    /// Its requires conditions.
+    pub requires: Vec<Term>,
+    /// Its ensures conditions.
+    pub ensures: Vec<Term>,
+    /// Its succeeds-if conditions.
+    pub succeeds_if: Vec<Term>,
 }
 
 /// solar-verify's export of a source's specifications (`--emit-spec-json`).

@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "1.3",
   "kind": "spec_export",
   "body": {
     "contracts": [
@@ -103,7 +103,9 @@
             ]
           }
         },
+        "ctor_export": null,
         "ctor_ghost_sets": [],
+        "ctor_ghost_sets_declared": false,
         "ctor_refused": null,
         "facts": [
           {

@@ -736,6 +736,18 @@
           "$ref": "#/$defs/Bundle",
           "description": "The bundle."
         },
+        "ctor_export": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CtorExport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The constructor's export, when it has a spec (since 1.3)."
+        },
         "ctor_ghost_sets": {
           "description": "The constructor's ghost assignments.",
           "items": {
@@ -758,6 +770,11 @@
             "type": "array"
           },
           "type": "array"
+        },
+        "ctor_ghost_sets_declared": {
+          "default": false,
+          "description": "Whether the export declares the constructor's ghost assignments at all, which an empty\n`ctor_ghost_sets` cannot tell (since 1.3).",
+          "type": "boolean"
         },
         "ctor_refused": {
           "description": "Why the constructor's spec is not exported, if it is not.",
@@ -899,6 +916,62 @@
         "cmp",
         "limit",
         "checked"
+      ],
+      "type": "object"
+    },
+    "CtorExport": {
+      "additionalProperties": false,
+      "description": "The constructor's export: the spec functions its spec calls with their fuel, and its\nparameters, requires, ensures and succeeds-if conditions (the Lean module's `C_ctor`).",
+      "properties": {
+        "ensures": {
+          "description": "Its ensures conditions.",
+          "items": {
+            "$ref": "#/$defs/Term"
+          },
+          "type": "array"
+        },
+        "fns": {
+          "description": "The spec functions its spec calls.",
+          "items": {
+            "$ref": "#/$defs/SpecFn"
+          },
+          "type": "array"
+        },
+        "fuel": {
+          "description": "The fuel they unfold with.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "params": {
+          "description": "Its parameters.",
+          "items": {
+            "$ref": "#/$defs/Ty"
+          },
+          "type": "array"
+        },
+        "requires": {
+          "description": "Its requires conditions.",
+          "items": {
+            "$ref": "#/$defs/Term"
+          },
+          "type": "array"
+        },
+        "succeeds_if": {
+          "description": "Its succeeds-if conditions.",
+          "items": {
+            "$ref": "#/$defs/Term"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "fns",
+        "fuel",
+        "params",
+        "requires",
+        "ensures",
+        "succeeds_if"
       ],
       "type": "object"
     },
@@ -6040,7 +6113,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.2. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.3. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,

@@ -353,6 +353,8 @@ pub(crate) fn example(kind: Kind) -> Document {
                     ctor_refused: None,
                     ghost_refused: vec![],
                     ctor_ghost_sets: vec![],
+                    ctor_ghost_sets_declared: false,
+                    ctor_export: None,
                 }],
                 trusted: vec![],
             }
