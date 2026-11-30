@@ -154,9 +154,47 @@ fn is_stage_file(name: &str) -> bool {
         || numbered("Evm", ".json")
 }
 
-/// The directory of a contract's stages, when `-Zemit-lean-stages` is set.
+/// Where a compilation writes its stages until [`finish`] publishes them, under the
+/// `-Zemit-lean-stages` directory.
+const STAGING: &str = ".staging";
+
+/// The directory a contract's stages are written to during the compilation, when
+/// `-Zemit-lean-stages` is set: `<dir>/.staging/<contract>`, which [`finish`] moves to
+/// `<dir>/<contract>` once the whole compilation succeeded.
 fn contract_dir(gcx: Gcx<'_>, contract: &str) -> Option<PathBuf> {
-    gcx.sess.opts.unstable.emit_lean_stages.as_deref().map(|dir| dir.join(contract))
+    gcx.sess.opts.unstable.emit_lean_stages.as_deref().map(|dir| dir.join(STAGING).join(contract))
+}
+
+/// Publishes the stages of a compilation, or discards them.
+///
+/// Contract jobs run in parallel, so when one fails, how far the others got, and so which of
+/// their stages exist, depends on timing: a failed compilation's stages are neither complete nor
+/// reproducible. Only a compilation that succeeded moves each staged contract directory to
+/// `<dir>/<contract>`, replacing what an earlier compilation left there. A failed one removes
+/// the staging directory and the earlier stages of the contracts it staged, so it leaves nothing
+/// that a stage proof could bind.
+pub fn finish(gcx: Gcx<'_>, succeeded: bool) -> Result {
+    let Some(root) = gcx.sess.opts.unstable.emit_lean_stages.as_deref() else { return Ok(()) };
+    let staging = root.join(STAGING);
+    let mut names: Vec<_> = match fs::read_dir(&staging) {
+        Ok(entries) => entries.flatten().map(|entry| entry.file_name()).collect(),
+        Err(_) => return Ok(()),
+    };
+    names.sort();
+    let io = |what: &str, path: &Path, e: std::io::Error| {
+        error(gcx, format_args!("cannot {what} `{}`: {e}", path.display()))
+    };
+    for name in names {
+        let target = root.join(&name);
+        if target.exists() {
+            fs::remove_dir_all(&target).map_err(|e| io("remove", &target, e))?;
+        }
+        if succeeded {
+            let source = staging.join(&name);
+            fs::rename(&source, &target).map_err(|e| io("publish", &source, e))?;
+        }
+    }
+    fs::remove_dir_all(&staging).map_err(|e| io("remove", &staging, e))
 }
 
 /// The contract whose runtime code a scheduled EVM IR program is, from its name.
@@ -218,7 +256,9 @@ fn json_stage(
 }
 
 /// Writes a module that is already lowered when its compilation reaches the first lowered pass,
-/// such as a `@phase lowered` MIR input, as `Stage0.lean` with pass `input`. No pass advanced
+/// or the backend when no pass ran on it, such as a `@phase lowered` MIR input, as
+/// `Stage0.lean` with pass `input`. The backend calls it before its own preparation edits the
+/// module, so that edit is the `backend-prepare` stage, never part of the input. No pass advanced
 /// its phase, so [`mir_pass`] never writes a first stage for it, and the stages of the passes
 /// that follow would have nothing to be compared with. A module that a pass lowered in this
 /// compilation already has its `Stage0.lean`, and is left alone.
@@ -229,9 +269,8 @@ pub(crate) fn mir_input(gcx: Gcx<'_>, module: &Module) -> Result {
         return Ok(());
     }
     let shifts = gcx.sess.opts.evm_version.has_bitwise_shifting();
-    let body = mir_module(module, shifts).map_err(|message| {
-        error(gcx, format_args!("MIR input `{contract}`: {message}"))
-    })?;
+    let body = mir_module(module, shifts)
+        .map_err(|message| error(gcx, format_args!("MIR input `{contract}`: {message}")))?;
     clear(gcx, &dir)?;
     write_stage(gcx, &dir, Stage::mir(0, "input"), contract, &body)
 }
@@ -243,14 +282,18 @@ fn started(dir: &Path) -> bool {
     if started.iter().any(|seen| seen == dir) {
         return false;
     }
+    // The first stage of this compilation: whatever a killed compilation left staged is not ours.
+    if started.is_empty()
+        && let Some(staging) = dir.parent()
+    {
+        let _ = fs::remove_dir_all(staging);
+    }
     started.push(dir.to_path_buf());
     true
 }
 
 /// Writes the module stack scheduling compiles when the backend's preparation changed it.
 pub(crate) fn mir_prepared(gcx: Gcx<'_>, module: &Module) -> Result {
-    // A lowered input that no MIR pass ran on reaches the backend without a first stage.
-    mir_input(gcx, module)?;
     mir_pass(gcx, "backend-prepare", 0, MirPhase::Lowered, module)
 }
 
