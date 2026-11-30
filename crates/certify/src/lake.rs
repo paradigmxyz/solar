@@ -393,26 +393,34 @@ impl LakeLean {
         }
     }
 
-    /// Builds the package's certify executable (`lake build certify`, through `CERTIFY_WRAP`)
-    /// from the pinned checkout, before any module of the run exists, keeps a copy at
-    /// [`frozen_certify`], outside the build directory, and removes the package's
-    /// `.lake/build/bin`; then fingerprints the copy, the digest-checked `toolchain` and the
-    /// `watched` files ([`fingerprint`]). Every certify step runs that copy from then on.
+    /// Builds the package's certify executable (`lake build certify`, through `CERTIFY_WRAP`,
+    /// lake the sysroot's ([`IsoLean`]) with its variables, as every build's is) from the pinned
+    /// checkout, before any module of the run exists, keeps a copy at [`frozen_certify`], outside
+    /// the build directory, and removes the package's `.lake/build/bin`; then fingerprints the
+    /// copy, the digest-checked `toolchain` and the `watched` files ([`fingerprint`]). Every
+    /// certify step runs that copy from then on. Without the sysroot it builds nothing.
     pub fn freeze_checker(&mut self, toolchain: &Path, watched: Vec<PathBuf>) -> Result<()> {
+        let Some(iso) = &self.iso else {
+            return Err(Error::refused(
+                "the certify executable builds only from the sysroot whose lean sandboxes every Lean process lake starts",
+            ));
+        };
         let bin = self.project.join(".lake/build/bin");
         let certify = frozen_certify(&self.project);
         let tool = certify.parent().expect("a file has a parent");
         remove_tree(tool)?;
         remove_tree(&bin)?;
         let s = &self.settings;
+        let mut env = s.env();
+        env.extend(iso.env.iter().cloned());
         let mut argv = s.wrap.clone();
         argv.extend([
-            self.lake(),
+            iso.bin.join("lake").display().to_string(),
             format!("-KleanMemory={}", s.memory_mb),
             "build".into(),
             "certify".into(),
         ]);
-        let inv = Invocation { argv, env: s.env(), dir: self.project.clone() };
+        let inv = Invocation { argv, env, dir: self.project.clone() };
         let status = inv.run(&self.log)?;
         if status != Some(0) {
             return Err(Error::refused(format!(
@@ -1160,6 +1168,7 @@ no shard: the kernel replay of the closure of Certified.r.Final.final is not acc
         exec(&driver, "#!/bin/sh\n".into());
         let mut l =
             LakeLean::new(lake, project.clone(), LakeSettings::default(), root.join("lake.log"));
+        l.iso = Some(IsoLean { bin: root.into(), env: Vec::new() });
         let not_frozen = refusal(l.replay(&request));
         l.freeze_checker(&toolchain, vec![driver.clone()]).unwrap();
         let frozen = frozen_certify(&project);
@@ -1247,5 +1256,51 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
         missing.iso = Some(sysroot(t.path(), None));
         let e = refusal(missing.build(&["A".into()]));
         assert!(e.starts_with("A does not check (exit status 127; see "), "{e}");
+    }
+
+    /// The freeze's `lake build certify` runs the sysroot's lake, whose lean is the further
+    /// sandbox, with its variables, never the plain lake; without the sysroot nothing builds.
+    #[test]
+    fn the_freeze_builds_through_the_sysroot() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let exec = |path: &Path, text: String| {
+            util::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let ran = root.join("ran");
+        let plain = root.join("lake");
+        exec(&plain, format!("#!/bin/sh\necho \"plain lake $*\" >> {}\nexit 1\n", ran.display()));
+        let bin = root.join("sysroot/bin");
+        exec(
+            &bin.join("lake"),
+            format!(
+                "#!/bin/sh\necho \"sysroot lake $* (CERTIFY_REAL_LEAN=$CERTIFY_REAL_LEAN)\" >> {}\nmkdir -p .lake/build/bin && printf '#!/bin/sh\\n' > .lake/build/bin/certify\n",
+                ran.display()
+            ),
+        );
+        let project = root.join("lean");
+        util::write(&project.join("lakefile.lean"), "import Lake\n").unwrap();
+        let toolchain =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/provenance/toolchain");
+        let mut l =
+            LakeLean::new(plain, project.clone(), LakeSettings::default(), root.join("lake.log"));
+        let mut out =
+            vec![format!("no sysroot: {}", refusal(l.freeze_checker(&toolchain, Vec::new())))];
+        l.iso = Some(IsoLean::new(bin, &toolchain, &project.join(".lake/build")));
+        l.freeze_checker(&toolchain, Vec::new()).unwrap();
+        out.push(format!("frozen: {}", frozen_certify(&project).is_file()));
+        out.push(util::read_to_string(&ran).unwrap_or_default());
+        let out = out.join("\n").replace(root.to_str().unwrap(), "<tmp>");
+        assert_data_eq!(
+            out,
+            str![[r#"
+no sysroot: the certify executable builds only from the sysroot whose lean sandboxes every Lean process lake starts
+frozen: true
+sysroot lake -KleanMemory=3000 build certify (CERTIFY_REAL_LEAN=[..]/tests/fixtures/provenance/toolchain/bin/lean)
+
+"#]]
+        );
     }
 }
