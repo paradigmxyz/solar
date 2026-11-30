@@ -659,7 +659,7 @@ impl<'c, 'a> Facts<'c, 'a> {
     pub(super) fn source_facts(&mut self, abi: &Value) -> SourceFacts {
         let cx = self.cx;
         let lin = self.lin.clone();
-        let mut features: Vec<Feature> = Vec::new();
+        let mut features: Vec<Feature> = super::language::features(cx);
         let mut block = |feature: &str, n: &Value, detail: String, creation: bool| {
             features.push(Feature {
                 feature: feature.to_string(),
@@ -668,9 +668,6 @@ impl<'c, 'a> Facts<'c, 'a> {
                 creation_only: creation,
             });
         };
-        super::language::blocks(cx)
-            .into_iter()
-            .for_each(|(n, why)| block("language version", n, why, false));
         for n in nodes(self.ast).filter(|n| nt(n) == "ImportDirective") {
             block("imports", n, "the source imports other files; the driver takes one self-contained file and never flattens (a frozen import closure is not supported yet)".into(), false);
         }
