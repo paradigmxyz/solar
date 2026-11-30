@@ -3031,3 +3031,25 @@ fn measure_overload() {
     check(file);
     check_name_mode(file);
 }
+
+#[test]
+fn pure_link_error() {
+    check("tests/cases/pure_link_error.sol")
+}
+
+/// Overloads that call each other are no recursion of one function, in either name-resolution
+/// mode.
+#[test]
+fn measure_overload_mutual() {
+    check("tests/cases/measure_overload_mutual.sol");
+    if z3_missing() {
+        return;
+    }
+    let (got, stderr) = name_mode("tests/cases/measure_overload_mutual.sol");
+    let st = got.get("R.bad_f").map(String::as_str);
+    assert!(
+        matches!(st, Some("failed" | "unsupported")),
+        "{st:?}
+{stderr}"
+    );
+}
