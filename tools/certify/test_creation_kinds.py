@@ -69,7 +69,10 @@ def facts_features(path):
     """The features of the `source_facts` document at PATH, decoded through the document's
     envelope (kind, schema, version, body) and the body's `features` list."""
     doc = json.loads(pathlib.Path(path).read_text())
-    if set(doc) != {"body", "kind", "schema", "version"} or doc["kind"] != "source_facts":
+    if (
+        set(doc) != {"body", "kind", "schema", "version"}
+        or doc["kind"] != "source_facts"
+    ):
         raise ValueError(f"{path}: not a source_facts document")
     return [Feature.decode(f) for f in doc["body"]["features"]]
 
@@ -79,7 +82,9 @@ def reasons(contract):
     the admitted (contract, runtime tier reasons) when it is admitted."""
     ast, contracts = generic.solc_ast(str(SOLC), SRC)
     try:
-        _, fns, _ = generic.envelope(SRC.read_text(), ast, contracts, contract, None, False, False, [])
+        _, fns, _ = generic.envelope(
+            SRC.read_text(), ast, contracts, contract, None, False, False, []
+        )
     except generic.Blocked as b:
         return [Reason.decode(r).triple() for r in b.reasons]
     return ("admitted", fns.runtime["why"] if getattr(fns, "runtime", None) else None)
@@ -91,9 +96,21 @@ class CreationKinds(unittest.TestCase):
         self.assertEqual(
             reasons("Allocates"),
             [
-                ("memory allocation", "new uint256[] allocates memory; it creates no contract", False),
-                ("memory allocation", "new bytes allocates memory; it creates no contract", False),
-                ("memory allocation", "new string allocates memory; it creates no contract", False),
+                (
+                    "memory allocation",
+                    "new uint256[] allocates memory; it creates no contract",
+                    False,
+                ),
+                (
+                    "memory allocation",
+                    "new bytes allocates memory; it creates no contract",
+                    False,
+                ),
+                (
+                    "memory allocation",
+                    "new string allocates memory; it creates no contract",
+                    False,
+                ),
             ],
         )
 
@@ -106,7 +123,13 @@ class CreationKinds(unittest.TestCase):
     def test_create2_refused(self):
         self.assertEqual(
             reasons("Creates2"),
-            [("contract creation", "new Child{salt: ...} creates a contract (CREATE2)", False)],
+            [
+                (
+                    "contract creation",
+                    "new Child{salt: ...} creates a contract (CREATE2)",
+                    False,
+                )
+            ],
         )
 
     def test_constructor_creation_refused(self):
@@ -123,19 +146,35 @@ class FactsParity(unittest.TestCase):
     def test_export_names_the_same_features(self):
         with tempfile.TemporaryDirectory() as d:
             subprocess.run(
-                [os.environ["SOLAR"], str(SRC), "--emit=bin", f"-Zemit-certify-facts={d}"],
+                [
+                    os.environ["SOLAR"],
+                    str(SRC),
+                    "--emit=bin",
+                    f"-Zemit-certify-facts={d}",
+                ],
                 check=True,
                 capture_output=True,
             )
             for contract in ("Allocates", "Creates", "Creates2", "Made"):
                 got = [
                     f.triple()
-                    for f in facts_features(pathlib.Path(d) / contract / "source_facts.json")
+                    for f in facts_features(
+                        pathlib.Path(d) / contract / "source_facts.json"
+                    )
                     if f.feature in ("memory allocation", "contract creation")
                 ]
                 ast, contracts = generic.solc_ast(str(SOLC), SRC)
                 try:
-                    generic.envelope(SRC.read_text(), ast, contracts, contract, None, False, False, [])
+                    generic.envelope(
+                        SRC.read_text(),
+                        ast,
+                        contracts,
+                        contract,
+                        None,
+                        False,
+                        False,
+                        [],
+                    )
                     want = None
                 except generic.Blocked as b:
                     want = [

@@ -52,7 +52,6 @@ base and input commits, the Lean toolchain digest, solc, the options, the source
 invariant digests, the statuses, the strict predicate's components and the replay receipt.
 """
 
-import dataclasses
 import argparse
 import collections
 import dataclasses
@@ -145,7 +144,6 @@ BAD_OPS = {
 }
 
 
-
 @dataclasses.dataclass(frozen=True)
 class AstTypeName:
     """The type name of a `NewExpression` in solc's AST JSON (an open schema: other fields are
@@ -164,7 +162,9 @@ class AstTypeName:
             node_type=_str(d.get("nodeType")),
             name=_opt_str(d.get("name")),
             path_name=_opt_str(path.get("name")) if isinstance(path, dict) else None,
-            type_string=_opt_str(desc.get("typeString")) if isinstance(desc, dict) else None,
+            type_string=_opt_str(desc.get("typeString"))
+            if isinstance(desc, dict)
+            else None,
         )
 
 
