@@ -738,7 +738,7 @@ fn run() {
                 std::process::exit(if program.errors.is_empty() { 0 } else { 1 });
             }
             if spec_out {
-                std::process::exit(emit_lean_spec(&sess, &cli, &program, &loaded.units, &loaded.file, path));
+                std::process::exit(emit_lean_spec(&sess, &cli, &program, &loaded, path));
             }
             if !child {
                 for (sp, msg) in &program.errors {
@@ -1376,16 +1376,17 @@ fn instrument(
 /// document (`--emit-spec-json`), see `spec_lean.rs`. The module is rendered from the document
 /// as read back from its JSON, so the two say the same thing. Nothing is written when the file has
 /// front-end errors, ghost code that is not erasable, or a spec the export does not translate.
+/// A file that imports others is exported with the closure it was read from (`closure_of`).
 fn emit_lean_spec(
     sess: &Session,
     cli: &Cli,
     program: &prog::Program<'_>,
-    units: &[&ast::SourceUnit<'_>],
-    source: &solar_parse::interface::source_map::SourceFile,
+    loaded: &sources::Loaded<'_>,
     file: &Path,
 ) -> i32 {
     use sha2::Digest;
     use solar_certify_schema::{Body, spec::SpecExport};
+    let source = &*loaded.file;
     let mut errors = 0;
     for (sp, msg) in &program.errors {
         report(sess, msg, *sp, &[]);
@@ -1395,9 +1396,17 @@ fn emit_lean_spec(
     if errors > 0 {
         return 1;
     }
-    // The manifest binds one source file: a spec that reaches into imported files is not bound.
-    let [unit] = units else {
-        sess.dcx.err("cannot export to Lean: the file imports other files").emit();
+    // The manifest binds the file; a file that imports others is bound with every file it was read
+    // from, as the stage manifest binds its compile, so a spec that reaches into them is bound too.
+    let closure = match closure_of(&loaded.files, &cli.imports) {
+        Ok(closure) => closure,
+        Err(why) => {
+            sess.dcx.err(format!("cannot export to Lean: {why}")).emit();
+            return 1;
+        }
+    };
+    let Some(&unit) = loaded.units.last() else {
+        sess.dcx.err("cannot export to Lean: no file was loaded").emit();
         return 1;
     };
     let digest: String =
@@ -1419,7 +1428,8 @@ fn emit_lean_spec(
         bytecode_sha256: cli.lean_spec_bytecode_sha256.clone(),
     };
     match spec_lean::export(program, unit, &opts) {
-        Ok(export) => {
+        Ok(mut export) => {
+            export.doc.closure = closure;
             let json = export.doc.write();
             let doc = match SpecExport::read(&json) {
                 Ok(doc) => doc,
@@ -1448,4 +1458,39 @@ fn emit_lean_spec(
             1
         }
     }
+}
+
+/// The closure a file was read from, as the stage manifest binds a compile's: every loaded file by
+/// the path solar names it with and the SHA-256 of its bytes, the import remappings in order, and
+/// `manifest::closure_sha256` of both. `None` for a file that imports none; an error for a
+/// closure that cannot be bound (a remapping that does not parse, a path loaded twice).
+fn closure_of(
+    files: &[std::sync::Arc<solar_parse::interface::source_map::SourceFile>],
+    imports: &sources::ImportOpts,
+) -> Result<Option<solar_certify_schema::spec::SpecClosure>, String> {
+    use sha2::Digest;
+    use solar_certify_schema::{
+        Sha256,
+        manifest::{Remapping, SourceFile, closure_sha256},
+        spec::SpecClosure,
+    };
+    if files.len() <= 1 {
+        return Ok(None);
+    }
+    let sources: Vec<SourceFile> = files
+        .iter()
+        .map(|f| SourceFile {
+            path: f.name.display().to_string(),
+            sha256: Sha256(sha2::Sha256::digest(f.src.as_bytes()).into()),
+        })
+        .collect();
+    let remappings: Vec<Remapping> = imports
+        .parsed_remappings()?
+        .into_iter()
+        .map(|r| Remapping { context: r.context, prefix: r.prefix, path: r.path })
+        .collect();
+    let source_closure_sha256 = closure_sha256(&sources, &remappings)?;
+    let closure = SpecClosure { sources, remappings, source_closure_sha256 };
+    closure.validate().map_err(|why| format!("the closure does not hold: {}", why.join("; ")))?;
+    Ok(Some(closure))
 }

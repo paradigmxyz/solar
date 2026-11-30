@@ -3881,3 +3881,88 @@ fn interface_id_dump_lean() {
     assert!(raw.is_empty(), "{raw:#?}");
     assert!(lean.contains("(.num 33540519)"), "{lean}");
 }
+
+/// The spec export of a file that imports others names the closure it was read from: every file by
+/// the path solar names it with and the SHA-256 of its bytes, the remappings in order, and their
+/// `closure_sha256`, as the stage manifest of the same compile names it. Editing an imported file
+/// changes the closure; an import the remappings do not resolve writes no export; a file that
+/// imports none names no closure.
+#[test]
+fn spec_export_closure() {
+    use sha2::Digest;
+    use solar_certify_schema::{
+        Body, Sha256,
+        manifest::{Remapping, SourceFile, closure_sha256},
+        spec::SpecExport,
+    };
+    let export = |root: &Path, args: &[&str]| {
+        let out = std::env::temp_dir().join(format!(
+            "solar-verify-spec-closure-{}-{}.json",
+            std::process::id(),
+            args.len()
+        ));
+        let _ = std::fs::remove_file(&out);
+        let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .current_dir(root)
+            .args(["--emit-spec-json", out.to_str().unwrap()])
+            .args(args)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run solar-verify");
+        let doc = std::fs::read_to_string(&out).ok().map(|json| SpecExport::read(&json).unwrap());
+        let _ = std::fs::remove_file(&out);
+        (o.status.code(), doc)
+    };
+    let dir = "tests/snapshots/imports/spec_closure";
+    let remap = format!("bounds/={dir}/bounds/");
+    let entry = format!("{dir}/Entry.sol");
+    let here = Path::new(".");
+    let (code, doc) = export(here, &[&remap, &entry]);
+    assert_eq!(code, Some(0));
+    let closure = doc.unwrap().closure.expect("an export with imports names its closure");
+    let file = |p: &str| SourceFile {
+        path: p.to_string(),
+        sha256: Sha256(sha2::Sha256::digest(std::fs::read(p).unwrap()).into()),
+    };
+    let sources = vec![
+        file(&format!("{dir}/lib/Base.sol")),
+        file(&format!("{dir}/bounds/Clamp.sol")),
+        file(&entry),
+    ];
+    let remappings = vec![Remapping {
+        context: String::new(),
+        prefix: "bounds/".into(),
+        path: format!("{dir}/bounds/"),
+    }];
+    assert_eq!(closure.sources, sources);
+    assert_eq!(closure.remappings, remappings);
+    assert_eq!(closure.source_closure_sha256, closure_sha256(&sources, &remappings).unwrap());
+
+    // An edited import is another closure.
+    let tmp =
+        std::env::temp_dir().join(format!("solar-verify-spec-closure-{}", std::process::id()));
+    let copy = tmp.join(dir);
+    std::fs::create_dir_all(copy.join("lib")).unwrap();
+    std::fs::create_dir_all(copy.join("bounds")).unwrap();
+    for f in ["Entry.sol", "lib/Base.sol", "bounds/Clamp.sol"] {
+        std::fs::copy(Path::new(dir).join(f), copy.join(f)).unwrap();
+    }
+    let base = copy.join("lib/Base.sol");
+    let text = std::fs::read_to_string(&base).unwrap();
+    std::fs::write(&base, text.replace("x + 1", "x + 1 + 0")).unwrap();
+    let (code, edited) = export(&tmp, &[&remap, &entry]);
+    assert_eq!(code, Some(0));
+    let edited = edited.unwrap().closure.unwrap();
+    assert_ne!(edited.sources[0].sha256, closure.sources[0].sha256);
+    assert_ne!(edited.source_closure_sha256, closure.source_closure_sha256);
+    // Without the remapping the library does not resolve, and nothing is written.
+    let (code, missing) = export(&tmp, &[&entry]);
+    assert_ne!(code, Some(0));
+    assert!(missing.is_none());
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // A file that imports none names no closure.
+    let (code, one) = export(Path::new("../.."), &["tools/certify/examples/counter.sol"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(one.unwrap().closure, None);
+}
