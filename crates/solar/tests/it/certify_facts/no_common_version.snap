@@ -1,0 +1,164 @@
+== NoCommonVersion/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "NoCommonVersion",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "NoCommonVersion",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "get",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1833756220,
+        "signature": "get()",
+        "span": {
+          "column": 5,
+          "end": 385,
+          "file": "crates/solar/tests/it/certify_facts/no_common_version.sol",
+          "line": 9,
+          "start": 309
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "NoCommonVersion",
+      "Pinned"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Pinned",
+        "name": "value",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== NoCommonVersion/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "NoCommonVersion",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "`pragma solidity 0.8.26` and `pragma solidity 0.8.19` admit no common 0.8 release: no one compiler version compiles every source of the compilation",
+        "feature": "language version",
+        "span": {
+          "column": 1,
+          "end": 55,
+          "file": "crates/solar/tests/it/certify_facts/auxiliary/pinned_0_8_26.sol",
+          "line": 2,
+          "start": 32
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "the source imports other files; the driver takes one self-contained file and never flattens (a frozen import closure is not supported yet)",
+        "feature": "imports",
+        "span": {
+          "column": 1,
+          "end": 266,
+          "file": "crates/solar/tests/it/certify_facts/no_common_version.sol",
+          "line": 6,
+          "start": 227
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== Pinned/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Pinned",
+    "events": [],
+    "fallback": null,
+    "functions": [],
+    "immutables": [],
+    "linearization": [
+      "Pinned"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Pinned",
+        "name": "value",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== Pinned/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Pinned",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "`pragma solidity 0.8.26` and `pragma solidity 0.8.19` admit no common 0.8 release: no one compiler version compiles every source of the compilation",
+        "feature": "language version",
+        "span": {
+          "column": 1,
+          "end": 55,
+          "file": "crates/solar/tests/it/certify_facts/auxiliary/pinned_0_8_26.sol",
+          "line": 2,
+          "start": 32
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "the contract has no external functions",
+        "feature": "no functions",
+        "span": {
+          "column": 1,
+          "end": 104,
+          "file": "crates/solar/tests/it/certify_facts/auxiliary/pinned_0_8_26.sol",
+          "line": 4,
+          "start": 57
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
