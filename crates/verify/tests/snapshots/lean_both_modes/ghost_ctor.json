@@ -33,48 +33,14 @@
         "ctor_refused": null,
         "facts": [],
         "ghost_refused": [],
+        "ghost_sets": [],
         "name": "B1"
       },
       {
         "bundle": {
           "fuel": 0,
           "spec": {
-            "ctor": {
-              "ensures": [
-                {
-                  "bin": {
-                    "a": {
-                      "load": {
-                        "offset": {
-                          "lit": {
-                            "v": "0"
-                          }
-                        },
-                        "place": {
-                          "slot": {
-                            "n": "0"
-                          }
-                        },
-                        "size": 32,
-                        "ty": {
-                          "uint": {
-                            "bits": 256
-                          }
-                        }
-                      }
-                    },
-                    "b": {
-                      "lit": {
-                        "v": "2"
-                      }
-                    },
-                    "op": "eq"
-                  }
-                }
-              ],
-              "params": [],
-              "requires": []
-            },
+            "ctor": null,
             "fns": [],
             "ghosts": [
               "g"
@@ -133,6 +99,7 @@
             "the constructor of base `B1` updates a ghost variable"
           ]
         ],
+        "ghost_sets": [],
         "name": "C1"
       }
     ],
@@ -147,5 +114,5 @@
   },
   "kind": "spec_export",
   "schema": "solar-certify",
-  "version": "2.0"
+  "version": "2.1"
 }
