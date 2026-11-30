@@ -1,1 +1,378 @@
-//! TODO(generic): filled in by its own commit.
+//! The generic route's decisions that need no compiler run: what blocks a source before any
+//! build, the scan of the runtime bytecode, the strict tier predicate and the record's fields,
+//! and the routes, caller and constructor widths the request carries.
+//!
+//! Each rule mirrors `tools/certify/generic.py`; comments cite its lines where a rule is subtle.
+
+use crate::verdict::{Reason, group};
+use solar_certify_schema::{
+    interface::{Interface, Param, WordType},
+    run::Blocked,
+    source::{Cmp, LoopKind, SourceFacts, SourceLoop},
+};
+
+/// What the run asks for, as far as the envelope depends on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// A NatSpec specification is requested (`--spec natspec`).
+    pub natspec: bool,
+    /// The lifecycle tier is requested.
+    pub lifecycle: bool,
+    /// An invariants file was supplied.
+    pub invariants: bool,
+}
+
+/// One reason with whether only creation reaches it (`creation` in generic.py's `block`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvReason {
+    /// The reason.
+    pub reason: Reason,
+    /// Whether it is about code only creation runs.
+    pub creation: bool,
+}
+
+/// A loop only creation runs (generic.py `Fns.ctor_loops`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtorLoop {
+    /// Its index in `source_facts.loops`.
+    pub index: usize,
+    /// Where it is (`line 7`).
+    pub location: String,
+    /// The function holding it.
+    pub function: String,
+}
+
+/// A runtime loop with a closed trip count that the generic route unrolls (generic.py
+/// `Fns.unrolled`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unrolled {
+    /// Its index in `source_facts.loops`.
+    pub index: usize,
+    /// Where it is.
+    pub location: String,
+    /// The function holding it.
+    pub function: String,
+    /// Its trip count.
+    pub iterations: solar_certify_schema::Int,
+}
+
+/// A constructor word parameter (generic.py `ctor_word_params`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtorWord {
+    /// Its name, `_` when it has none.
+    pub name: String,
+    /// Its ABI type.
+    pub ty: String,
+    /// Its width in bits.
+    pub width: u16,
+}
+
+/// What the source envelope decides (generic.py `envelope`, lines 882-1376).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Envelope {
+    /// The reasons that block the run, in the order they were found.
+    pub reasons: Vec<EnvReason>,
+    /// Loops only creation runs.
+    pub ctor_loops: Vec<CtorLoop>,
+    /// Runtime loops the generic route unrolls.
+    pub unrolled: Vec<Unrolled>,
+    /// Runtime loops left open on the lifecycle tier.
+    pub open: Vec<Reason>,
+    /// The constructor's word parameters, when it has parameters that are all words.
+    pub ctor: Option<Vec<CtorWord>>,
+    /// The runtime-only tier's reasons, when every reason is about creation alone (generic.py
+    /// lines 1347-1373).
+    pub runtime: Option<Vec<String>>,
+}
+
+impl Envelope {
+    /// What blocks the run, grouped as the `BLOCKED` line lists it, or `None`.
+    pub fn blocked(&self) -> Option<Vec<Blocked>> {
+        if self.reasons.is_empty() {
+            return None;
+        }
+        let reasons: Vec<Reason> = self.reasons.iter().map(|r| r.reason.clone()).collect();
+        Some(group(&reasons))
+    }
+}
+
+/// The location generic.py's `line_of` gives a span.
+fn line_of(span: &solar_certify_schema::interface::Span) -> String {
+    format!("line {}", span.line)
+}
+
+/// The bare name of `Contract.f`.
+fn bare(function: &str) -> &str {
+    function.rsplit('.').next().unwrap_or(function)
+}
+
+/// The features the envelope derives itself rather than reading from `source_facts.features`.
+const DERIVED: &[&str] = &["loop", "recursion", "no functions", "constructor parameters"];
+
+/// The operator of a loop condition.
+fn cmp_op(c: Cmp) -> &'static str {
+    match c {
+        Cmp::Lt => "<",
+        Cmp::Le => "<=",
+        Cmp::Ne => "!=",
+        Cmp::Gt => ">",
+        Cmp::Ge => ">=",
+    }
+}
+
+/// Why a loop is certainly outside the counted-loop erasure, or `None` when only the erasure can
+/// tell (tools/certify/loop_cuts.py `_loop_refusal`, the parts `source_facts` decides).
+fn loop_refusal(l: &SourceLoop, count: usize, external: bool) -> Option<String> {
+    let name = bare(&l.function);
+    if !external {
+        // loop_cuts.py: a loop in a modifier, the constructor or a callee.
+        return Some(format!(
+            "a loop in {name}: the erasure covers a loop in an external function's own body"
+        ));
+    }
+    let several = || {
+        Some(format!("{count} loops in {name}: the cut certificate covers one loop per function"))
+    };
+    match l.kind {
+        LoopKind::While if count > 1 => several(),
+        LoopKind::While => None,
+        LoopKind::DoWhile => {
+            Some("a do-while loop: the erasure covers counted for loops only".into())
+        }
+        LoopKind::For if count > 1 => several(),
+        LoopKind::For => match &l.counter {
+            None => Some(
+                "the left side of the loop's condition is not a variable: the erasure needs `counter < bound`"
+                    .into(),
+            ),
+            Some(c) if c.cmp != Cmp::Lt => Some(format!(
+                "the loop's condition is `{}`, not `counter < bound`",
+                cmp_op(c.cmp)
+            )),
+            Some(_) => None,
+        },
+    }
+}
+
+/// The constructor's parameters as static words, or one refusal per parameter outside them
+/// (generic.py `ctor_word_params`, lines 1776-1834). The type named in a refusal is the ABI
+/// type, where generic.py names solc's type string.
+pub fn ctor_word_params(inputs: &[Param]) -> Result<Vec<CtorWord>, Vec<String>> {
+    let mut ps = Vec::new();
+    let mut why = Vec::new();
+    for q in inputs {
+        let name = if q.name.is_empty() { "_".to_string() } else { q.name.clone() };
+        let t = q.abi_type.as_str();
+        let is_enum = matches!(q.words.as_deref(), Some([WordType::Enum { .. }]));
+        let uint = t.strip_prefix("uint").and_then(|w| {
+            if w.is_empty() {
+                Some(256)
+            } else {
+                w.parse::<u16>().ok().filter(|b| b % 8 == 0 && (8..=256).contains(b))
+            }
+        });
+        if let (Some(width), false) = (uint, is_enum) {
+            ps.push(CtorWord { name, ty: t.into(), width });
+        } else if t == "address" {
+            ps.push(CtorWord { name, ty: t.into(), width: 160 });
+        } else if t == "bytes" || t == "string" || (t.ends_with(']') && q.words.is_none()) {
+            why.push(format!(
+                "parameter {name} of type {t}: a dynamic constructor argument; the deployment is stated for static word arguments only"
+            ));
+        } else if t.ends_with(']') {
+            why.push(format!(
+                "parameter {name} of type {t}: a static array, not one static word (only uintN and address words are bound for every argument)"
+            ));
+        } else if t.starts_with('(') {
+            why.push(format!(
+                "parameter {name} of type {t}: a struct argument, not one static word (only uintN and address words are bound for every argument)"
+            ));
+        } else if !is_enum && (t == "bool" || t.starts_with("int") || t.starts_with("bytes")) {
+            why.push(format!(
+                "parameter {name} of type {t}: only uintN and address words are bound for every argument (Verify/Generic/CtorWords.lean, bindArgs_words); bool, intN and bytesN are not yet"
+            ));
+        } else {
+            why.push(format!(
+                "parameter {name} of type {t}: only uintN and address words are bound for every argument (Verify/Generic/CtorWords.lean, bindArgs_words); enums, contract and function types are not yet"
+            ));
+        }
+    }
+    if why.is_empty() { Ok(ps) } else { Err(why) }
+}
+
+/// Appends a reason.
+fn block(env: &mut Envelope, feature: &str, location: String, detail: String, creation: bool) {
+    env.reasons.push(EnvReason { reason: Reason::new(feature, location, detail), creation });
+}
+
+/// The source envelope from solar's source facts and interface (generic.py `envelope`).
+///
+/// Features are taken from `facts.features` with their names and details, except those the
+/// envelope derives itself: loops from `facts.loops`, recursion from `facts.recursion`,
+/// `no functions` and `constructor parameters` from the interface.
+pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envelope {
+    let mut env = Envelope::default();
+
+    // The features in source order. A recursion feature at a cycle's span is that cycle,
+    // decided below; any other is a call through an internal function value (generic.py 1242).
+    for f in &facts.features {
+        if f.feature == "recursion" {
+            if !facts.recursion.iter().any(|r| r.span == f.span) {
+                block(
+                    &mut env,
+                    "recursion",
+                    line_of(&f.span),
+                    "unsupported: a call through an internal function value, so the call graph is not known to be acyclic".into(),
+                    f.creation_only,
+                );
+            }
+            continue;
+        }
+        if DERIVED.contains(&f.feature.as_str()) {
+            continue;
+        }
+        // generic.py names no place for several contracts (line 931).
+        let location =
+            if f.feature == "several contracts" { String::new() } else { line_of(&f.span) };
+        block(&mut env, &f.feature, location, f.detail.clone(), f.creation_only);
+    }
+
+    // Constructor parameters (generic.py 1139-1147): refused per parameter, off the lifecycle
+    // tier, at the constructor (whose place the interface does not give).
+    let mut ctor_words = None;
+    if let Some(c) = &iface.constructor
+        && !c.inputs.is_empty()
+        && !opts.lifecycle
+    {
+        match ctor_word_params(&c.inputs) {
+            Ok(ps) => ctor_words = Some(ps),
+            Err(why) => {
+                for w in why {
+                    block(&mut env, "constructor parameters", String::new(), w, true);
+                }
+            }
+        }
+    }
+
+    // Loops (generic.py 1022-1124): creation-only loops ride with the constructor, runtime loops
+    // of a closed trip count are unrolled when every runtime loop is one, the lifecycle tier
+    // leaves runtime loops open, and every other loop blocks.
+    let runtime: Vec<&SourceLoop> =
+        facts.loops.iter().filter(|l| opts.lifecycle || !l.creation_only).collect();
+    let unroll_all =
+        !opts.lifecycle && !runtime.is_empty() && runtime.iter().all(|l| l.trip_count.is_some());
+    for (i, l) in facts.loops.iter().enumerate() {
+        let location = line_of(&l.span);
+        if opts.lifecycle && !l.creation_only {
+            env.open.push(Reason::new(
+                "loop",
+                location,
+                "a runtime loop, outside the lifecycle tier's statement: its fixed-fuel resource obligation and loop proofs are OPEN, not required here",
+            ));
+        } else if !opts.lifecycle && l.creation_only {
+            env.ctor_loops.push(CtorLoop {
+                index: i,
+                location,
+                function: bare(&l.function).into(),
+            });
+        } else if let (true, Some(n)) = (unroll_all, &l.trip_count) {
+            env.unrolled.push(Unrolled {
+                index: i,
+                location,
+                function: bare(&l.function).into(),
+                iterations: n.clone(),
+            });
+        } else {
+            let fname = bare(&l.function);
+            let count = facts.loops.iter().filter(|m| m.function == l.function).count();
+            let external = iface.functions.iter().any(|f| f.name == fname);
+            let mut detail = match loop_refusal(l, count, external) {
+                Some(why) => format!("{fname}: outside the source erasure's counted loop: {why}"),
+                None if l.kind == LoopKind::While => format!(
+                    "{fname}: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet"
+                ),
+                None => format!(
+                    "{fname}: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet"
+                ),
+            };
+            if opts.invariants {
+                detail.push_str("; the supplied invariants file is not consumed");
+            }
+            block(&mut env, "loop", location, detail, l.creation_only);
+        }
+    }
+
+    // Recursion (generic.py 1213-1248): one function calling itself with a measure has cut
+    // points; any other cycle blocks.
+    for r in &facts.recursion {
+        if r.functions.len() == 1 && r.decreases.as_deref().is_some_and(|d| !d.trim().is_empty()) {
+            continue;
+        }
+        let names: Vec<&str> = r.functions.iter().map(|f| bare(f)).collect();
+        let detail = if names.len() > 1 {
+            format!(
+                "unsupported: {} can call each other (only one function calling itself, with @custom:decreases, has cut points)",
+                names.join(" and ")
+            )
+        } else {
+            format!(
+                "unsupported: {} can call itself (no @custom:decreases measure for its recursive call sites)",
+                names.join(" and ")
+            )
+        };
+        block(&mut env, "recursion", line_of(&r.span), detail, false);
+    }
+
+    if iface.functions.is_empty() {
+        block(
+            &mut env,
+            "no functions",
+            String::new(),
+            "the contract has no external functions".into(),
+            false,
+        );
+    }
+
+    if ctor_words.is_some() {
+        // generic.py 1338-1345: immutables make the runtime bytes depend on the arguments.
+        for v in &iface.immutables {
+            block(
+                &mut env,
+                "constructor parameters",
+                String::new(),
+                format!(
+                    "immutable {} with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode",
+                    v.name
+                ),
+                false,
+            );
+        }
+        env.ctor = ctor_words;
+    }
+
+    // The runtime-only tier (generic.py 1347-1373): every reason is about code only creation
+    // runs, no specification, no lifecycle and no immutables.
+    if !env.reasons.is_empty()
+        && !opts.natspec
+        && !opts.lifecycle
+        && env.reasons.iter().all(|r| r.creation)
+        && iface.immutables.is_empty()
+    {
+        env.ctor = None;
+        env.runtime = Some(
+            env.reasons
+                .iter()
+                .map(|r| {
+                    format!("{} ({}): {}", r.reason.feature, r.reason.location, r.reason.detail)
+                })
+                .collect(),
+        );
+        env.reasons.clear();
+    }
+    env
+}
+
+/// What blocks the source before any build, grouped as the `BLOCKED` line lists it, or `None`.
+pub fn blocked(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Option<Vec<Blocked>> {
+    envelope(facts, iface, opts).blocked()
+}
