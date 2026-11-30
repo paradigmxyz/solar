@@ -115,6 +115,16 @@ pub(crate) struct CheckRow {
     pub violations: Vec<CheckViolation>,
 }
 
+impl CheckRow {
+    /// Whether some sample exercised the target: one showed a violation, or one satisfied the
+    /// requires and returned, so the ensures were evaluated. A target every sample skipped (its
+    /// requires never held) or that always reverted tested nothing.
+    pub(crate) fn exercised(&self) -> bool {
+        !self.violations.is_empty()
+            || self.requires_held.unwrap_or(0) > 0 && self.returned.unwrap_or(0) > 0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum CheckStatus {
@@ -523,9 +533,12 @@ fn proved<'p, 'a>(
         }
         for f in &c.funcs {
             let ctor = f.item.kind.is_constructor();
+            // A contract without a constructor gets a synthetic one, whose proof is that
+            // deployment establishes the invariants: deploying the contract tests it.
+            let implicit = f.synthetic && ctor;
             if f.trusted
-                || f.synthetic
-                || f.item.body.is_none()
+                || f.synthetic && !implicit
+                || f.item.body.is_none() && !implicit
                 || f.item.kind.is_modifier()
                 || ctor && (lib || f.contract != c.name)
             {
