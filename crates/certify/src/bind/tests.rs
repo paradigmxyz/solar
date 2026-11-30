@@ -930,7 +930,7 @@ fn wpgate_and_solar_arguments() {
         ]
     );
     let step = runner.step("bind-compile-counter", Path::new("/w/jobs/counter"));
-    assert_eq!(step.rw.as_deref(), Some(Path::new("/w/jobs/counter")));
+    assert_eq!(step.rw, [Path::new("/w/jobs/counter")]);
     assert!(step.admission.unwrap().starts_with("/r/admission"));
     let solar = Solar { path: "/bin/solar".into(), sha256: sha(BINARY), runner };
     assert_data_eq!(

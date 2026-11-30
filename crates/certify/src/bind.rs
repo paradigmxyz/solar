@@ -535,7 +535,7 @@ impl StepRunner {
     /// The step that runs `unit`, writable only in `rw`.
     pub fn step(&self, unit: &str, rw: &Path) -> Step {
         Step {
-            rw: self.sandbox.then(|| rw.to_path_buf()),
+            rw: if self.sandbox { vec![rw.to_path_buf()] } else { Vec::new() },
             cgroup_parent: self.cgroup_parent.clone(),
             memory_mb: self.memory_mb,
             unit: unit.to_string(),
