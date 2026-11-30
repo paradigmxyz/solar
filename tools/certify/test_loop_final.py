@@ -998,10 +998,10 @@ TOOLCHAIN = {
 
 class ExpectedStatement(unittest.TestCase):
     """Term 6 (review 216, F2): the loop final is final.py's expected statement, written from data
-    only, which binds in its type the fresh source and the export's inventory, the compiler, options,
-    MIR and stage digests, the bytes, and per function the inhabited valid calls, Shapes.Certified and
-    the well-typed NonVacuous, or the checked absence of a spec (the inventory module in the Final's
-    closure)."""
+    only, which states terms only: the bytes, the export's inventory, and per function the inhabited
+    valid calls, Shapes.Certified and the well-typed NonVacuous, or the checked absence of a spec (the
+    inventory module in the Final's closure). The source's, stages' and bytes' digests and the
+    toolchain go to the record, never into the statement."""
 
     def setUp(self):
         import hashlib
@@ -1021,7 +1021,7 @@ class ExpectedStatement(unittest.TestCase):
         self.src_sha = hashlib.sha256(self.src.read_bytes()).hexdigest()
         m = MANIFEST.replace("@SRC@", self.src_sha)
         for i, h in enumerate(self.hashes):
-            # The manifest's own digests are what the kernel compares with the file hashes.
+            # The manifest's own digests, which neither the statement nor the record copies.
             m = m.replace(f"@H{i}@", "f" * 64)
         (self.gen / "Manifest.lean").write_text(m)
         (self.gen / "Spec.lean").write_text("-- spec\n")
@@ -1138,7 +1138,7 @@ class ExpectedStatement(unittest.TestCase):
         self.assertIn("decodes⟩, fun h => ?_⟩", w)
         self.assertNotIn("revert hdec", w)
 
-    def test_statement_binds_everything(self):
+    def test_statement_over_terms(self):
         sh = loop_final.shape_parts("n", self.shapes(), self.expected())
         self.assertEqual(sh["statement"], "expected")
         for p in sh["parts"]:
@@ -1150,7 +1150,7 @@ class ExpectedStatement(unittest.TestCase):
         # No generated proof-side module: only the exports, the source's AST and the library.
         self.assertNotIn("import n.Loop", stmt)
         self.assertNotIn("LoopSpecInventory", stmt)
-        self.assertIn("import n.gen.C.Manifest\n", stmt)
+        self.assertNotIn("import n.gen.C.Manifest", stmt)
         body = stmt.split("def Statement : Prop :=", 1)[1]
         self.assertTrue(
             body.lstrip().startswith(
@@ -1159,17 +1159,8 @@ class ExpectedStatement(unittest.TestCase):
         )
         S, M = "_root_.Certified.n.gen.C.Spec", "_root_.SolarTV.Export.n.C.Manifest"
         for want in (
-            f'({S}.manifest.sourceSha256 = "{self.src_sha}")',
             f'({S}.C.spec.specs.map (fun s => (s.name, s.selector)) = [("C.a", 0xa0a0a0a0)])',
             f"({S}.C.spec.invariants = [])",
-            f'({M}.sources = [("c.sol", "{self.src_sha}")])',
-            f'({M}.compiler = "0.8.38+commit.unknown.solar.0.3.0")',
-            f'({M}.arguments = ["c.sol", "-Ogas", "--evm-version", "osaka", "--emit=bin-runtime", "-Zemit-lean-stages=gen"])',
-            f'({M}.evmVersion = "osaka")',
-            f'({M}.optimization = "Gas")',
-            f'("Stage0", "stage0", "lower-evm-shaped", "{self.hashes[0]}")',
-            f'("Bytecode", "bytecode", "assemble", "{self.hashes[2]}")',
-            f'({M}.bytecodeSha256 = "{__import__("hashlib").sha256(bytes.fromhex("6001")).hexdigest()}")',
             # the satisfiable precondition and the well-typed NonVacuous of a, inside its bound
             "∀ (K : Nat), K ≤ 13042098468400 →\n      (∃ (call : _root_.SolarTV.Call), ∃ σ a0, a0 < 2 ^ 256 ∧ a0 ≤ K ∧ call = { calldata := _root_.SolidCore.Refinement.Abi.calldata 2694881440 [a0], callvalue := 0, storage := σ }) ∧",
             f"(∃ s ∈ {S}.C.spec.specs, s.selector = 2694881440 ∧\n          ∃ vs, _root_.SolidCore.Spec.decodeWords s.rets (_root_.SolidCore.Spec.words obs.output) = some vs) ∧",
@@ -1179,12 +1170,25 @@ class ExpectedStatement(unittest.TestCase):
             "(fun _ _ => True) (fun _ _ => True)",
         ):
             self.assertIn(want, stmt)
-        # The manifest's own digests are never copied into the statement: the file hashes are.
-        self.assertNotIn("f" * 64, stmt)
+        # Terms only: no digest of an artifact and none of the compile's metadata is stated.
+        bytes_sha = __import__("hashlib").sha256(bytes.fromhex("6001")).hexdigest()
+        for bad in (
+            f"{S}.manifest",
+            M,
+            self.src_sha,
+            *self.hashes,
+            bytes_sha,
+            "f" * 64,
+            "0.8.38+commit.unknown.solar.0.3.0",
+            "osaka",
+        ):
+            self.assertNotIn(bad, body)
+        self.assertEqual(stmt.count("decide +kernel"), 1)
         fin = (self.d / "F.lean").read_text()
         self.assertIn("import n.LoopSpecInventory\n", fin)
+        self.assertNotIn("source_is_fresh", fin)
+        self.assertNotIn("decide +kernel", fin)
         for want in (
-            "_root_.Certified.n.LoopSpecInventory.source_is_fresh",
             "_root_.Certified.n.LoopSpecInventory.inventory",
             "_root_.Certified.n.LoopSpecInventory.no_invariants",
             "_root_.Certified.n.LoopSpecInventory.b_no_spec",
@@ -1199,6 +1203,12 @@ class ExpectedStatement(unittest.TestCase):
         self.assertEqual(rec["statement_kind"], "expected")
         self.assertEqual(rec["expected"]["source_sha256"], self.src_sha)
         self.assertEqual([s["sha256"] for s in rec["expected"]["stages"]], self.hashes)
+        self.assertEqual(rec["expected"]["runtime_sha256"], bytes_sha)
+        self.assertEqual(rec["expected"]["toolchain"], TOOLCHAIN)
+        self.assertEqual(
+            rec["expected"]["binds"][:2],
+            ["the spec's inventory", "no contract invariant"],
+        )
         self.assertEqual(
             rec["expected"]["inventory"], [{"name": "C.a", "selector": "0xa0a0a0a0"}]
         )

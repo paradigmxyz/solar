@@ -106,12 +106,14 @@ shape.json keys (Lean terms without tactics or commands):
             driver-fixed statement, written from data only: the top level's expected {toolchain,
             inventory, inventory_module} and each part's call {selector, arity, limit,
             per_iteration_gas, exit_gas, M} with no_spec (a part without the export's spec) instead
-            of the Lean terms valid, allowed, post and gas. It binds in its type the fresh source
-            (--source, hashed here) and the export's inventory, the stage manifest's source,
-            compiler, options and the digest of the first lowered MIR and every stage (each file
-            under --gen hashed here), the bytes, and per part the inhabited valid calls,
-            Shapes.Certified and the well-typed NonVacuous, or the checked absence of a spec; it
-            imports no generated proof-side module, and Final.lean imports the inventory module.
+            of the Lean terms valid, allowed, post and gas. It states terms only: the bytes, the
+            export's inventory, and per part the inhabited valid calls, Shapes.Certified and the
+            well-typed NonVacuous, or the checked absence of a spec. The source's digest
+            (--source, hashed here), the stage files' digests (each file under --gen hashed here),
+            the bytecode's digest and the compiler, options, EVM version and optimization go to
+            the record (expected), which the driver's binding check reads, never into the
+            statement; it imports no generated proof-side module, and Final.lean imports the
+            inventory module.
 The strongest status is reported only for kind "certified" with the specification from
 solar-verify's export (spec_export) and the non-vacuity witnesses (nonvacuous) in the statement.
 """
@@ -1250,9 +1252,8 @@ def lean_str(s):
 def stage_manifest(gen, contract, exported=None):
     """The stage export's manifest (GEN/Manifest.lean, solar -Zemit-lean-stages), read for its stage
     list, and every stage file's SHA-256 computed here from the file Lean builds: [(file, def, pass,
-    sha)]. The statement then states the manifest's digests equal to these literal hashes, and the
-    kernel compares them (a stage edited after the export, or a manifest that names another file's
-    digest, fails). Every stage module of GEN must be listed, the first lowered MIR (Stage0,
+    sha)]. The record lists them (expected.stages) for the driver's binding check; the statement
+    states none of them. Every stage module of GEN must be listed, the first lowered MIR (Stage0,
     lower-evm-shaped) first and the assembled Bytecode last."""
     import hashlib
     import pathlib
@@ -1386,13 +1387,8 @@ def loop_expected_mode(a, shape):
     valid calls, witness, join or inventory module), so the proof modules' types are unified against
     it by the kernel. The statement is the conjunction of:
     * the binding of the fresh export's bytes to the bytes this run compiled (check_final's gate);
-    * the fresh source and its spec: the export's manifest sourceSha256 is this run's source, hashed
-      here (--source); the export's bundle specifies exactly the inventory [(name, selector)] (with
-      True parts: it has no contract invariant);
-    * the compiler, its options, the MIR and every stage: the stage export's manifest names this
-      run's source and its hash, the compiler and its arguments (the driver's), and its stage
-      digests (the first lowered MIR, Stage0, to the assembled Bytecode) equal the literal SHA-256
-      of each stage file, hashed here, and its bytecode digest that of this run's bytes;
+    * the export's spec: its bundle specifies exactly the inventory [(name, selector)] (with True
+      parts: it has no contract invariant);
     * per part (its function's calls): for every iteration bound K ≤ Kmax (a literal limit: once),
       the valid calls are inhabited (a satisfiable precondition), and Shapes.Certified on them:
       equivalence, termination, the property and the gas bound; with the export's spec, also its
@@ -1400,7 +1396,13 @@ def loop_expected_mode(a, shape):
       (the spec's own types) that the exported postcondition rejects; without one, the
       kernel-checked absence of its name and selector from the export (translation only).
     The proof is the parts' terms with the inventory module's theorems; Final.lean imports the
-    inventory module, so the closure replay covers it."""
+    inventory module, so the closure replay covers it.
+
+    The statement speaks of terms only (the stages through the export, the spec and the bytes). The
+    artifacts' digests (this run's source, hashed here from --source; each stage file under --gen,
+    hashed here; the bytes) and the compile's metadata (expected.toolchain: compiler, arguments,
+    EVM version, optimization) go to the record's expected, for the driver's binding check, which
+    ties the terms to exactly those artifacts; none is a conjunct of the statement."""
     import hashlib
     import pathlib
 
@@ -1509,7 +1511,6 @@ def loop_expected_mode(a, shape):
     ns = f"Certified.{a.name}.Final"
     S = f"_root_.Certified.{a.name}.gen.{a.contract}.Spec"
     B = f"{S}.{a.contract}"
-    M = f"_root_.{run_export(shape, a.contract)}.Manifest"
     I = f"_root_.Certified.{inv_mod}"
     contract = (
         "_root_.SolidCore.Solidity.TypeCheck.CheckedInput.contract "
@@ -1710,18 +1711,8 @@ def loop_expected_mode(a, shape):
     ).strip()
     bytes_sha = hashlib.sha256(bytes.fromhex(a.hex)).hexdigest()
     inv_lit = ", ".join(f"({lean_str(n)}, {s:#010x})" for n, s in inv)
-    stage_lit = ",\n      ".join(
-        f"({lean_str(f)}, {lean_str(d)}, {lean_str(p)}, {lean_str(h)})"
-        for f, d, p, h in stages
-    )
-    args_lit = ", ".join(lean_str(x) for x in tc["arguments"])
-    dec = "by decide +kernel"
+    # Terms only: the digests and the compile's metadata stay in the record (expected), never here.
     fixed = [
-        (
-            "the fresh source",
-            f"{S}.manifest.sourceSha256 = {lean_str(src_sha)}",
-            f"{I}.source_is_fresh",
-        ),
         (
             "the spec's inventory",
             f"{B}.spec.specs.map (fun s => (s.name, s.selector)) = [{inv_lit}]",
@@ -1738,17 +1729,6 @@ def loop_expected_mode(a, shape):
             if nospec_any
             else []
         ),
-        (
-            "the source the stages were compiled from",
-            f"{M}.sources = [({lean_str(src.name)}, {lean_str(src_sha)})]",
-            dec,
-        ),
-        ("the compiler", f"{M}.compiler = {lean_str(tc['compiler'])}", dec),
-        ("its options", f"{M}.arguments = [{args_lit}]", dec),
-        ("the EVM version", f"{M}.evmVersion = {lean_str(tc['evm_version'])}", dec),
-        ("the optimization", f"{M}.optimization = {lean_str(tc['optimization'])}", dec),
-        ("the MIR and every stage", f"{M}.stages =\n      [{stage_lit}]", dec),
-        ("the assembled bytes", f"{M}.bytecodeSha256 = {lean_str(bytes_sha)}", dec),
     ]
     imports = [
         "Verify.Shapes",
@@ -1757,7 +1737,6 @@ def loop_expected_mode(a, shape):
         "Verify.Spec.Contract",
         "Verify.Spec.TreeLoop",
         f"{a.name}.gen.{a.contract}.Spec",
-        f"{a.name}.gen.{a.contract}.Manifest",
         f"{a.name}.gen.{a.contract}.Bytecode",
         src_mod,
     ]
@@ -1813,14 +1792,12 @@ def loop_expected_mode(a, shape):
 # {a.contract}: the published statement (expected)
 
 `Statement` is the driver-fixed expected statement of a contract with loop functions ({named}):
-the fresh export's bytes are the bytes the driver compiled; the export's manifest is of this run's
-source (SHA-256 {src_sha}) and its spec bundle specifies exactly the inventory; the stage export's
-manifest names the source, the compiler {tc["compiler"]}, its options and the digest of the first
-lowered MIR and of every stage, each equal to the literal SHA-256 of the file; and for each
-function, at every iteration bound, its valid calls are inhabited and the exact bytes are
-Shapes.Certified against the checked source (equivalence, termination, the property, resources at
-the gas bound), with the exported spec's NonVacuous on a well-typed result, or the kernel-checked
-absence of a spec (translation only).
+the fresh export's bytes are the bytes the driver compiled; the export's spec bundle specifies
+exactly the inventory; and for each function, at every iteration bound, its valid calls are
+inhabited and the exact bytes are Shapes.Certified against the checked source (equivalence,
+termination, the property, resources at the gas bound), with the exported spec's NonVacuous on a
+well-typed result, or the kernel-checked absence of a spec (translation only). The artifacts'
+digests and the compile's metadata are in the run's record, not in this statement.
 -/
 
 namespace {ns}

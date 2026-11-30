@@ -2418,8 +2418,9 @@ def attach(
             "nonvacuous": one("nonvac"),
             "files": files,
             "final": fin,
-            # What the expected statement binds in its type (final.py): the fresh source and the
-            # export's inventory, the compiler, options, MIR and stage digests, the bytes.
+            # The expected statement's record (final.py): what the statement states (the export's
+            # inventory, the bytes) and, for the binding check, the source's, stages' and bytes'
+            # digests and the toolchain, which the statement does not state.
             "expected": fin.get("expected"),
             "axioms": axioms.group(1).split(", ") if axioms else None,
             "fresh_byte": {
@@ -3157,7 +3158,7 @@ theorem part_{f} {binders} :
 # The loop final states each loop function over the runtime code alone (solidCoreRuntime), in the
 # fixed frame. spec_args_step adds a separate theorem, Certified.NAME.SpecArgs.Final.final, whose
 # expected type the driver fixes (NAME.SpecArgs.Statement, which imports no proof module): the run's
-# expected loop statement (Certified.NAME.Final.Statement: source, manifest, stages, fresh bytes),
+# expected loop statement (Certified.NAME.Final.Statement: inventory, per-function claims, bytes),
 # and for every constructor word list A0 … below 2 ^ 256 the creation (solar's init code with the
 # words deploys these runtime bytes) and the whole exported spec (Holds) of the contract SolidCore's
 # constructor leaves on the words (solidCoreFromArgs), on every connected function's calls from
@@ -3417,8 +3418,8 @@ import {name}.Source
 /-!
 # {contract}: the exported spec for every constructor argument list (expected statement)
 
-§Statement§: this run's expected loop statement (§Certified.{name}.Final.Statement§: the fresh source,
-the export's inventory, the compiler, options, MIR and stage digests and the fresh runtime bytes), and
+§Statement§: this run's expected loop statement (§Certified.{name}.Final.Statement§: the export's
+inventory, each loop function's claim and the fresh runtime bytes), and
 for every constructor word §A0 < 2 ^ 256§: solar's init code with the encoded word deploys these
 runtime bytes with the storage §creationStore A0§ (the symbolic creation frame), and the whole spec
 solar-verify exported in this run (§{B}§) holds of the contract SolidCore's constructor leaves on
@@ -3581,7 +3582,7 @@ theorem {ns}.final : _root_.{ns}.Statement :=
 #
 # After NAME.SpecArgs.Final checks, e4_step states a separate expected-type theorem,
 # Certified.NAME.E4.Final.final (NAME.E4.Statement, importing no proof module): NAME.SpecArgs's
-# statement (the loop statement's source, manifest, stages and fresh bytes, the creation and the
+# statement (the loop statement's inventory, claims and fresh bytes, the creation and the
 # exported spec for every constructor word); this run's export and the front end's AST as literals,
 # equal to the spec module's bundle and the statement's source unit (so the freshness equalities are in
 # the final's closure); and for every word A0 < 2 ^ 256 the constructor's exported spec (ensures and
@@ -3723,7 +3724,7 @@ import SolidCore.Solidity.Checked
 /-!
 # {contract}: the constructor's exported spec on the exact post-creation storage (expected statement)
 
-§Statement§: §Certified.{name}.SpecArgs.Final.Statement§ (the loop statement's source, manifest, stages and
+§Statement§: §Certified.{name}.SpecArgs.Final.Statement§ (the loop statement's inventory, claims and
 fresh runtime bytes; the creation and the exported spec for every constructor word); this run's export
 §exported§ and the front end's source unit §Fresh.importedSourceUnit§, written here as literals, equal to
 the spec module's bundle and to the statement's source unit, with the export manifest's source SHA-256;
