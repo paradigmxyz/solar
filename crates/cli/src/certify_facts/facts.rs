@@ -5,6 +5,11 @@ use super::{analysis::*, *};
 /// An ABI parameter outside the static word model: the feature and why.
 type Why = (&'static str, String);
 
+/// The tags the driver reads an entry point's specification from (`specified`, `succeeds` and
+/// their clauses).
+const SPEC_TAGS: [&str; 4] =
+    ["custom:ensures", "custom:requires", "custom:succeeds-if", "custom:succeeds_if"];
+
 const DYNAMIC: &str = "ABI types: dynamic parameter";
 const NESTED: &str = "ABI types: nested dynamic type";
 
@@ -249,6 +254,28 @@ fn doc_text(n: &Value) -> &str {
     }
 }
 
+/// A base's `@return` text `content`, the `n`th of its tags, copied to a callable with the
+/// results `returns`, as solc's `copyMissingTags` renames it: a text whose first word is not the
+/// callable's result name starts with that name instead, in place of the base's result name (kept
+/// as text when the base's result is unnamed).
+fn renamed_return(content: &str, n: usize, returns: &[&str], base_returns: &[&str]) -> String {
+    let end = content.find([' ', '\t']);
+    let Some(&name) = returns.get(n) else { return content.to_string() };
+    if content[..end.unwrap_or(content.len())] == *name {
+        return content.to_string();
+    }
+    let rest = match end {
+        Some(end) if !base_returns.get(n).is_some_and(|r| r.is_empty()) => &content[end + 1..],
+        _ => content,
+    };
+    if name.is_empty() { rest.to_string() } else { format!("{name} {rest}") }
+}
+
+/// The names of a callable's parameters (`parameters`) or results (`returnParameters`).
+fn param_names<'v>(n: &'v Value, list: &str) -> Vec<&'v str> {
+    obj(n, list).map_or(&[][..], |p| arr(p, "parameters")).iter().map(|p| s(p, "name")).collect()
+}
+
 /// What a Yul block runs: its builtins, control statements and the Solidity names it reads.
 fn yul_detail(n: &Value) -> String {
     let null = Value::Null;
@@ -421,30 +448,90 @@ impl<'c, 'a> Facts<'c, 'a> {
         })
     }
 
-    /// A node's NatSpec, `@inheritdoc` replaced by the named base's tags for the same selector.
-    fn natspec_resolved(&self, n: &Value, sel: Option<u32>) -> Vec<Tag> {
+    /// An entry point's NatSpec: the tags of `def` as solc resolves them ([`Self::doc_resolved`]),
+    /// except that its specification tags ([`SPEC_TAGS`]) are those the driver reads: the own tags
+    /// of the most derived function definition with the selector in the linearization. For a
+    /// function those are its own (solc copies no `@custom:` tag either); a getter has none of its
+    /// own, only those of a base function it overrides.
+    fn entry_natspec(&self, def: &Value, sel: u32, returns: &[&str]) -> Vec<Tag> {
+        let tags = self.doc_resolved(def, returns);
+        if nt(def) != "VariableDeclaration" {
+            return tags;
+        }
+        let hex = format!("{sel:08x}");
+        let spec = self
+            .lin
+            .iter()
+            .flat_map(|c| nodes(c))
+            .find(|n| {
+                nt(n) == "FunctionDefinition"
+                    && s(n, "kind") == "function"
+                    && s(n, "functionSelector") == hex
+            })
+            .map(|f| natspec(self.cx, f))
+            .unwrap_or_default();
+        let is_spec = |t: &Tag| SPEC_TAGS.contains(&t.tag.as_str());
+        tags.into_iter().filter(|t| !is_spec(t)).chain(spec.into_iter().filter(is_spec)).collect()
+    }
+
+    /// A function's or getter's NatSpec as solc's `DocStringAnalyser` resolves it for userdoc and
+    /// devdoc (`handleCallable`, `copyMissingTags`): its own tags, then those of one base
+    /// function, itself resolved: the one its `@inheritdoc` names, found through the functions it
+    /// overrides and theirs (`findBaseCallable`), or, when it has no tags, the one function it
+    /// overrides, with the same parameter names unless it is a getter. A base's tag is copied only
+    /// when `n` has no tag of its name and it is neither `@inheritdoc` nor `@custom:`, and a
+    /// copied `@return` is renamed after `n`'s results `returns`.
+    fn doc_resolved(&self, n: &Value, returns: &[&str]) -> Vec<Tag> {
         let mut tags = natspec(self.cx, n);
-        if let Some(i) = tags.iter().position(|t| t.tag == "inheritdoc")
-            && let Some(sel) = sel
-        {
-            let base = tags[i].text.clone();
-            let hex = format!("{sel:08x}");
-            let inherited = self
-                .cx
-                .by_id
-                .values()
-                .filter(|c| nt(c) == "ContractDefinition" && s(c, "name") == base)
-                .flat_map(|c| nodes(c))
-                .find(|f| s(f, "functionSelector") == hex)
-                .map(|f| natspec(self.cx, f))
-                .unwrap_or_default();
-            let inherited: Vec<Tag> = inherited
-                .into_iter()
-                .filter(|t| !tags.iter().any(|o| o.tag == t.tag && o.tag != "inheritdoc"))
-                .collect();
-            tags.extend(inherited);
+        let bases = self.base_functions(n);
+        let base = match tags.iter().find(|t| t.tag == "inheritdoc") {
+            // NOTE: the contract is named by the last part of its path, so an import alias of the
+            // contract itself is not followed.
+            Some(t) => self.inherited_base(&bases, t.text.rsplit('.').next().unwrap_or("")),
+            None if tags.is_empty()
+                && bases.len() == 1
+                && (nt(n) == "VariableDeclaration"
+                    || param_names(n, "parameters") == param_names(bases[0], "parameters")) =>
+            {
+                Some(bases[0])
+            }
+            None => None,
+        };
+        let Some(base) = base else { return tags };
+        let base_returns = param_names(base, "returnParameters");
+        let own: FxHashSet<String> = tags.iter().map(|t| t.tag.clone()).collect();
+        let mut counts: FxHashMap<String, usize> = FxHashMap::default();
+        for mut t in self.doc_resolved(base, &base_returns) {
+            if t.tag == "inheritdoc" || t.tag.starts_with("custom") || own.contains(&t.tag) {
+                continue;
+            }
+            let count = counts.entry(t.tag.clone()).or_default();
+            if t.tag == "return" {
+                t.text = renamed_return(&t.text, *count, returns, &base_returns);
+            }
+            *count += 1;
+            tags.push(t);
         }
         tags
+    }
+
+    /// The functions a function or getter overrides directly.
+    fn base_functions(&self, n: &Value) -> Vec<&'a Value> {
+        arr(n, "baseFunctions")
+            .iter()
+            .filter_map(|id| self.cx.by_id.get(&id.as_i64()?).copied())
+            .collect()
+    }
+
+    /// The first of `bases`, or of the functions they override, declared in `contract`.
+    fn inherited_base(&self, bases: &[&'a Value], contract: &str) -> Option<&'a Value> {
+        bases.iter().find_map(|&b| {
+            let home = int(b, "scope").and_then(|id| self.cx.by_id.get(&id));
+            if home.is_some_and(|c| s(c, "name") == contract) {
+                return Some(b);
+            }
+            self.inherited_base(&self.base_functions(b), contract)
+        })
     }
 
     pub(super) fn interface(
@@ -458,6 +545,7 @@ impl<'c, 'a> Facts<'c, 'a> {
             let sig = signature(e);
             let sel = selector(&sig);
             let (def, home) = self.entry(sel).unwrap_or((self.cdef, self.cdef));
+            let returns: Vec<&str> = arr(e, "outputs").iter().map(|p| s(p, "name")).collect();
             functions.push(Function {
                 name: s(e, "name").to_string(),
                 signature: sig,
@@ -471,7 +559,7 @@ impl<'c, 'a> Facts<'c, 'a> {
                 outputs: self.params(arr(e, "outputs")),
                 mutability: mutability(s(e, "stateMutability")),
                 declared_in: s(home, "name").to_string(),
-                natspec: self.natspec_resolved(def, Some(sel)),
+                natspec: self.entry_natspec(def, sel, &returns),
                 span: self.cx.span(def),
             });
         }
