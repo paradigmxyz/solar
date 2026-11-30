@@ -23,6 +23,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.Adder",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": "afd403a54e46f07f982c7618cf50de6beae794cb300560a9c90886b4d5080bc6",
     "sources": [
       {
         "path": "Adder.sol",
@@ -38,7 +40,7 @@
         "pass": "lower-evm-shaped",
         "pass_run": 0,
         "previous": null,
-        "sha256": "20853877532caf3efdc302f004d22df3cd905b7d6c58da5049d761f4167cc9cc"
+        "sha256": "4dfb1d0118b84860182e800ebd3c9ee51fb178cb03bb87ee42a50121e6898e0e"
       },
       {
         "definition": "sched",
@@ -48,7 +50,7 @@
         "pass": "stack-schedule",
         "pass_run": 0,
         "previous": "Stage0.json",
-        "sha256": "07eec1bf6c0c2ed2dd9dd33664f06bde165149d39f6c944699de4cedf9240912"
+        "sha256": "1fd2aeed84829da36640dce9f0bbd7c346f52b1e7821e22439bace7aaa2dd6dd"
       },
       {
         "definition": "evm1",
@@ -58,7 +60,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 0,
         "previous": "Sched.json",
-        "sha256": "3906fc3fe80826b90167123e6ef6574237e38a802d48c29106b0f1c37c79ab73"
+        "sha256": "3b53ff30e58280225d6ff3d6358ae130350fc055ba83132244402a524d76f960"
       },
       {
         "definition": "evm2",
@@ -68,7 +70,7 @@
         "pass": "share-reverts",
         "pass_run": 0,
         "previous": "Evm1.json",
-        "sha256": "c3016cddb49850627ca48d0c54fac6cc805c3f6523fee32631a56a4b61fbd909"
+        "sha256": "dbc5cb4436d6d51b3145a7ec3196146bea55625227151070b665a912da71084c"
       },
       {
         "definition": "evm3",
@@ -78,7 +80,7 @@
         "pass": "terminal-dedup",
         "pass_run": 0,
         "previous": "Evm2.json",
-        "sha256": "c56281fcb1e9c6268c18f7815967c8ad45e8ed1fa8d0e310f03fb8cf50cade79"
+        "sha256": "abc9fd6c3d304c0cb5905e1235857a016a2185e9acf1233ce44e4cc0088fa3f9"
       },
       {
         "definition": "evm4",
@@ -88,11 +90,11 @@
         "pass": "cfg-simplify-early",
         "pass_run": 1,
         "previous": "Evm3.json",
-        "sha256": "deb9eea982949fb29420453256fab6c63d0f1ae68f8f98e602795fc1eb4f3a35"
+        "sha256": "b63ca69586e95e3303f3cfd3bd46cbece75120c01953f4745a7637f2b511e4a2"
       }
     ]
   },
   "kind": "stage_manifest",
   "schema": "solar-certify",
-  "version": "1.2"
+  "version": "1.11"
 }

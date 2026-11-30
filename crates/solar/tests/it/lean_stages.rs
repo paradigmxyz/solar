@@ -1,10 +1,10 @@
 //! The schema documents of `-Zemit-lean-stages`: what they hold, that each reads back, and that
 //! they list the same stages as the Lean files beside them.
 
-use snapbox::{assert_data_eq, file};
+use snapbox::{assert_data_eq, file, str};
 use solar_certify_schema::{
     Body,
-    manifest::{Schedule, StageManifest},
+    manifest::{Schedule, StageManifest, closure_sha256},
     stage::{Program, Stage},
 };
 use std::{
@@ -296,4 +296,187 @@ fn @entry() [entry] {
         lean.retain(|(_, kind, ..)| kind != "bytecode");
         assert_eq!(lean, listed(&json(&read(&out.join("stages.json")))["body"]));
     }
+}
+
+/// Runs the compiler in `dir` with `args`, exporting the stages to `dir/out`, with `envs` set.
+fn run(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
+    Command::new(SOLAR)
+        .current_dir(dir)
+        .args(args)
+        .arg("-Zemit-lean-stages=out")
+        .env(solar_config::version::TEST_VERSION_ENV, "1")
+        .envs(envs.iter().copied())
+        .output()
+        .unwrap()
+}
+
+/// The errors a run printed, one line each.
+fn errors(output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stderr
+        .lines()
+        .filter(|line| line.starts_with("error"))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// Asserts that no temporary stage directory is left beside `dir/out`.
+fn assert_no_temporary(dir: &Path) {
+    let left = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".out.tmp-"))
+        .collect::<Vec<_>>();
+    assert!(left.is_empty(), "left {left:?}");
+}
+
+/// A directory that is not empty is refused before any source is read, whether the source parses
+/// or not, and is left as it was.
+#[test]
+fn reused_directory_is_refused() {
+    for (name, source) in [("Broken.sol", "contract {"), ("Adder.sol", SOURCE)] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(name), source).unwrap();
+        fs::create_dir(dir.path().join("out")).unwrap();
+        fs::write(dir.path().join("out/stale.lean"), "stale").unwrap();
+        let output = run(dir.path(), &[name, "--emit=bin-runtime"], &[]);
+        assert!(!output.status.success(), "{name}");
+        assert_data_eq!(
+            errors(&output),
+            str![[r#"
+error: -Zemit-lean-stages: `out` exists and is not empty; remove it or choose another directory
+
+"#]]
+        );
+        assert_eq!(listing(&dir.path().join("out")), ["stale.lean"], "{name}");
+        assert_eq!(read(&dir.path().join("out/stale.lean")), "stale");
+        assert_no_temporary(dir.path());
+    }
+}
+
+/// An empty directory is used, and a missing one is created with its parents.
+#[test]
+fn empty_or_missing_directory_is_used() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Adder.sol"), SOURCE).unwrap();
+    fs::create_dir(dir.path().join("out")).unwrap();
+    assert!(run(dir.path(), &["Adder.sol", "--emit=bin-runtime"], &[]).status.success());
+    assert!(dir.path().join("out/Adder/stages.json").exists());
+    let nested = dir.path().join("nested/deeper");
+    fs::create_dir_all(&nested).unwrap();
+    fs::remove_dir(&nested).unwrap();
+    let output = Command::new(SOLAR)
+        .current_dir(dir.path())
+        .args(["Adder.sol", "--emit=bin-runtime", "-Zemit-lean-stages=nested/deeper/out"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(dir.path().join("nested/deeper/out/Adder/stages.json").exists());
+    let names = fs::read_dir(&nested).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+    assert_eq!(names, ["out"]);
+}
+
+/// A compilation whose second contract fails to export publishes no contract, not even the first
+/// one, and leaves no temporary directory.
+#[test]
+fn failed_contract_publishes_nothing() {
+    let source = format!(
+        "{SOURCE}\n{}",
+        read(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/ui/codegen/lean-stages/unsupported_library.sol")
+        )
+    );
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Both.sol"), source).unwrap();
+    let output = run(dir.path(), &["Both.sol", "--emit=bin-runtime"], &[]);
+    assert!(!output.status.success());
+    assert!(!dir.path().join("out").exists());
+    assert_no_temporary(dir.path());
+}
+
+/// A publication that fails after every stage was written leaves the directory as it was and no
+/// temporary directory.
+#[test]
+fn failed_publication_leaves_nothing() {
+    let fail = ("SOLAR_TEST_LEAN_STAGES_FAIL_PUBLISH", "1");
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Adder.sol"), SOURCE).unwrap();
+    let output = run(dir.path(), &["Adder.sol", "--emit=bin-runtime"], &[fail]);
+    assert!(!output.status.success());
+    assert_data_eq!(
+        errors(&output),
+        str![[r#"
+error: -Zemit-lean-stages: cannot publish `out`: SOLAR_TEST_LEAN_STAGES_FAIL_PUBLISH is set
+error: aborting due to 1 previous error; 1 warning emitted
+
+"#]]
+    );
+    assert!(!dir.path().join("out").exists());
+    assert_no_temporary(dir.path());
+    fs::create_dir(dir.path().join("out")).unwrap();
+    assert!(!run(dir.path(), &["Adder.sol", "--emit=bin-runtime"], &[fail]).status.success());
+    assert!(listing(&dir.path().join("out")).is_empty());
+    assert_no_temporary(dir.path());
+}
+
+/// `stages.json` binds every source the compilation read, an import through a remapping
+/// included, the remappings and the digest of that closure.
+#[test]
+fn source_closure() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("lib")).unwrap();
+    let main = "import \"aux/Aux.sol\";\n\ncontract Main {\n    function f() external pure returns (uint256) {\n        return Aux.x();\n    }\n}\n";
+    let aux = "library Aux {\n    function x() internal pure returns (uint256) {\n        return 7;\n    }\n}\n";
+    fs::write(dir.path().join("Main.sol"), main).unwrap();
+    fs::write(dir.path().join("lib/Aux.sol"), aux).unwrap();
+    let output = run(dir.path(), &["Main.sol", "aux/=lib/", "--emit=bin-runtime"], &[]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = read(&dir.path().join("out/Main/stages.json"));
+    let manifest = StageManifest::read(&text).unwrap();
+    let digest = |text: &str| -> [u8; 32] { <sha2::Sha256 as sha2::Digest>::digest(text).into() };
+    let mut sources =
+        manifest.sources.iter().map(|s| (s.path.as_str(), s.sha256.0)).collect::<Vec<_>>();
+    sources.sort();
+    assert_eq!(sources, [("Main.sol", digest(main)), ("lib/Aux.sol", digest(aux))]);
+    let body = &json(&text)["body"];
+    assert_data_eq!(
+        pretty(&serde_json::json!({ "remappings": body["remappings"] })),
+        str![[r#"
+{
+  "remappings": [
+    {
+      "context": "",
+      "path": "lib/",
+      "prefix": "aux/"
+    }
+  ]
+}
+
+"#]]
+    );
+    assert_eq!(
+        manifest.source_closure_sha256,
+        Some(closure_sha256(&manifest.sources, &manifest.remappings))
+    );
+}
+
+/// Two runs of the same compilation in fresh directories publish byte-identical files.
+#[test]
+fn reruns_are_identical() {
+    let contents = || {
+        let (dir, _) = adder();
+        let out = dir.path().join("out");
+        listing(&out)
+            .into_iter()
+            .map(|file| {
+                let path = out.join(&file);
+                let text = if path.is_dir() { String::new() } else { read(&path) };
+                (file, text)
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = contents();
+    assert!(first.iter().any(|(file, _)| file == "Adder/stages.json"));
+    assert!(first == contents(), "the reruns differ");
 }
