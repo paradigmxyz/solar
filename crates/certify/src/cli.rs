@@ -9,7 +9,7 @@
 use crate::{
     Error, Result,
     lake::{self, LakeLean, LakeSettings},
-    pins,
+    pins, provenance,
     run::{self, Layout, Solar},
     util,
     verdict::{self, Outcome},
@@ -314,59 +314,13 @@ pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<Stri
         }
     };
     let path = path.canonicalize().unwrap_or(path);
-    if !path.is_file() {
-        return Err(Error::refused(format!("no solar binary at {}", path.display())));
-    }
-    let head = std::fs::File::open(&path).and_then(|mut f| {
-        let mut b = [0u8; 4];
-        std::io::Read::read_exact(&mut f, &mut b).map(|()| b)
-    });
-    if head.ok() != Some(*b"\x7fELF") {
-        return Err(Error::refused(format!("{} is not an ELF executable", path.display())));
-    }
-    let out = Command::new(&path)
-        .arg("--version")
-        .output()
-        .map_err(|e| Error::io(format!("running {} --version", path.display()), e))?;
-    if !out.status.success() {
-        return Err(Error::refused(format!("{} --version fails", path.display())));
-    }
-    let version_out = String::from_utf8_lossy(&out.stdout);
-    let commit = solar_commit(&version_out).ok_or_else(|| {
-        Error::refused(format!("cannot read the compiler commit from {} --version", path.display()))
-    })?;
-    let mut caveats = Vec::new();
-    let sources = ["crates", "Cargo.toml", "Cargo.lock"];
-    let quiet = |args: &[&str]| -> Result<bool> { Ok(git(root, args)?.0) };
-    let ours = quiet(&[&["diff", "--quiet", "HEAD", "--"][..], &sources].concat())?
-        && quiet(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?
-        && quiet(&[&["diff", "--quiet", &commit, "HEAD", "--"][..], &sources].concat())?;
-    if !ours {
-        if env.get("CERTIFY_ALLOW_FOREIGN_SOLAR") != Some("1") {
-            return Err(Error::refused(format!(
-                "{} reports commit {commit}, whose compiler sources are not this checkout's committed ones (touch crates/config/build.rs and rebuild, or CERTIFY_ALLOW_FOREIGN_SOLAR=1)",
-                path.display()
-            )));
-        }
-        caveats.push(format!("solar {commit}, not built from this checkout's compiler sources"));
-    }
+    provenance::check_solar_binary(&path)?;
+    let commit = provenance::solar_commit(&path, None)?;
+    let caveats =
+        provenance::check_foreign_solar(root, &path, &commit, &pins::Env::new(env.0.clone()))?
+            .into_iter()
+            .collect();
     Ok((path, commit, caveats))
-}
-
-/// The commit `solar --version` names: its `Commit SHA: `line, else the first `+commit.XXXXXXXX`.
-pub fn solar_commit(version_out: &str) -> Option<String> {
-    let is_hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    if let Some(sha) = version_out.lines().find_map(|l| l.strip_prefix("Commit SHA: "))
-        && sha.len() == 40
-        && is_hex(sha)
-    {
-        return Some(sha.to_string());
-    }
-    version_out.lines().find_map(|l| {
-        let rest = &l[l.find("+commit.")? + "+commit.".len()..];
-        let short = rest.get(..8)?;
-        is_hex(short).then(|| short.to_string())
-    })
 }
 
 /// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
@@ -706,10 +660,9 @@ CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixtur
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let e = run_prepare(root, &self::env(&vars), &args, &[], &mut out, &mut err).unwrap_err();
         let printed = format!("{}{}", String::from_utf8_lossy(&err), String::from_utf8_lossy(&out));
-        match e.to_string().as_str() {
-            "no solar binary at /nonexistent-solar" => Ok(printed),
-            e => Err(e.to_string()),
-        }
+        // NOTE: the refusal names itself since the solar checks moved to the provenance module.
+        let e = e.to_string();
+        if e.ends_with("no solar binary at /nonexistent-solar") { Ok(printed) } else { Err(e) }
     }
 
     #[test]
@@ -795,13 +748,5 @@ LEAN_MEMORY is not UTF-8
 CERTIFY_EXAMPLES is not UTF-8
 "#]]
         );
-    }
-
-    #[test]
-    fn commit() {
-        let full = "solar 0.3.1\nCommit SHA: 43f3cbb9da114a05fba1ce93bf913514a50d644a\n";
-        assert_eq!(solar_commit(full).unwrap(), "43f3cbb9da114a05fba1ce93bf913514a50d644a");
-        assert_eq!(solar_commit("0.8.39+commit.43f3cbb9.solar\n").unwrap(), "43f3cbb9");
-        assert_eq!(solar_commit("solar 0.3.1\n"), None);
     }
 }
