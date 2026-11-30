@@ -66,3 +66,25 @@ fn exercised_targets_pass() {
     let (code, out, err) = run(&["--spec-check", "tests/cases/speccheck_oz.sol"]);
     assert_eq!(code, Some(0), "{out}\n{err}");
 }
+
+/// Samples that return with every postcondition undecided test nothing: exit 4.
+#[test]
+fn undecided_postconditions_fail() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) = run(&[
+        "--spec-check",
+        "--spec-check-runs",
+        "32",
+        "tests/spec_check_gate/undecided_trusted.sol",
+    ]);
+    assert_eq!(
+        code,
+        Some(4),
+        "{out}
+{err}"
+    );
+    assert!(err.contains("UndecidedTrusted.bump"), "{err}");
+    assert!(out.contains("returned undecided"), "{out}");
+}
