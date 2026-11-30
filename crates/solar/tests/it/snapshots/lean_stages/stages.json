@@ -40,7 +40,7 @@
         "pass": "lower-evm-shaped",
         "pass_run": 0,
         "previous": null,
-        "sha256": "4dfb1d0118b84860182e800ebd3c9ee51fb178cb03bb87ee42a50121e6898e0e"
+        "sha256": "30811139d2abfdc095b1cf2ecd048e1c401aba0bbf1eddb08df1802f3e31ec9f"
       },
       {
         "definition": "sched",
@@ -50,7 +50,7 @@
         "pass": "stack-schedule",
         "pass_run": 0,
         "previous": "Stage0.json",
-        "sha256": "1fd2aeed84829da36640dce9f0bbd7c346f52b1e7821e22439bace7aaa2dd6dd"
+        "sha256": "33994bbc1323709b21e0673c521eddc20aec6326b19709c68261a18adf4354cf"
       },
       {
         "definition": "evm1",
@@ -60,7 +60,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 0,
         "previous": "Sched.json",
-        "sha256": "3b53ff30e58280225d6ff3d6358ae130350fc055ba83132244402a524d76f960"
+        "sha256": "a93e3b9a9f8234b123b18639e9c4dceb54f5040aabae14140450e29ce0424ee3"
       },
       {
         "definition": "evm2",
@@ -70,7 +70,7 @@
         "pass": "share-reverts",
         "pass_run": 0,
         "previous": "Evm1.json",
-        "sha256": "dbc5cb4436d6d51b3145a7ec3196146bea55625227151070b665a912da71084c"
+        "sha256": "445c90a6f01d0ce7bbc650f4c54879a0f506a07df9b0d92208ccc0853f174511"
       },
       {
         "definition": "evm3",
@@ -80,7 +80,7 @@
         "pass": "terminal-dedup",
         "pass_run": 0,
         "previous": "Evm2.json",
-        "sha256": "abc9fd6c3d304c0cb5905e1235857a016a2185e9acf1233ce44e4cc0088fa3f9"
+        "sha256": "65b4736b5eab0e5b732e8a85774331ce69cb1741d84e1e345c806f5317c68c54"
       },
       {
         "definition": "evm4",
@@ -90,11 +90,11 @@
         "pass": "cfg-simplify-early",
         "pass_run": 1,
         "previous": "Evm3.json",
-        "sha256": "b63ca69586e95e3303f3cfd3bd46cbece75120c01953f4745a7637f2b511e4a2"
+        "sha256": "73b047fa96e6667287662d7d5b06728f3d8d2a879e8c25edee6be063050a1a80"
       }
     ]
   },
   "kind": "stage_manifest",
   "schema": "solar-certify",
-  "version": "1.11"
+  "version": "1.12"
 }
