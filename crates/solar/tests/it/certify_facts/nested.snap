@@ -1,0 +1,121 @@
+== Grid/interface.json
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Grid",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Grid",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "run",
+        "natspec": [],
+        "outputs": [],
+        "selector": 3225444902,
+        "signature": "run()",
+        "span": {
+          "column": 5,
+          "end": 382,
+          "file": "tools/certify/examples/fixed_fuel/nested.sol",
+          "line": 8,
+          "start": 165
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Grid"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Grid",
+        "name": "total",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== Grid/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Grid",
+    "features": [],
+    "loops": [
+      {
+        "body": [
+          "loop"
+        ],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "literal": "3"
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "Grid.run",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 357,
+          "file": "tools/certify/examples/fixed_fuel/nested.sol",
+          "line": 10,
+          "start": 226
+        },
+        "trip_count": "3"
+      },
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "literal": "3"
+          },
+          "step": "increment",
+          "var": "j"
+        },
+        "creation_only": false,
+        "depth": 1,
+        "function": "Grid.run",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 13,
+          "end": 347,
+          "file": "tools/certify/examples/fixed_fuel/nested.sol",
+          "line": 11,
+          "start": 272
+        },
+        "trip_count": "3"
+      }
+    ],
+    "recursion": []
+  }
+}
