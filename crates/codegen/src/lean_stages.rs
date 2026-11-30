@@ -71,12 +71,15 @@
 //! Exporting only reads the module and the program, so the generated code is the same with and
 //! without it.
 
+mod json;
+
 use crate::backend::evm::{
     call_projection,
     schedule_map::{Location, ScheduleMap},
 };
 use alloy_primitives::U256;
 use sha2::{Digest, Sha256};
+use solar_certify_schema::manifest::StageKind;
 use solar_data_structures::{
     index::{IndexVec, index_vec},
     map::{FxHashMap, FxHashSet},
@@ -104,9 +107,9 @@ const HEADER: &str = "-- solar-lean-stage:";
 
 /// The files of a contract's stage directory that [`clear`] removes before a compilation.
 fn is_stage_file(name: &str) -> bool {
-    let numbered = |prefix: &str| {
+    let numbered = |prefix: &str, extension: &str| {
         name.strip_prefix(prefix)
-            .and_then(|rest| rest.strip_suffix(".lean"))
+            .and_then(|rest| rest.strip_suffix(extension))
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     };
     matches!(
@@ -117,8 +120,14 @@ fn is_stage_file(name: &str) -> bool {
             | "Manifest.lean"
             | "manifest.json"
             | "Schedule.json"
-    ) || numbered("Mir")
-        || numbered("Evm")
+            | "Stage0.json"
+            | "Sched.json"
+            | "stages.json"
+            | "schedule.json"
+    ) || numbered("Mir", ".lean")
+        || numbered("Evm", ".lean")
+        || numbered("Mir", ".json")
+        || numbered("Evm", ".json")
 }
 
 /// The directory of a contract's stages, when `-Zemit-lean-stages` is set.
@@ -147,14 +156,36 @@ pub(crate) fn mir_pass(gcx: Gcx<'_>, pass: &str, before: MirPhase, module: &Modu
     let body = mir_module(module, shifts).map_err(|message| {
         error(gcx, format_args!("after MIR pass `{pass}` on `{contract}`: {message}"))
     })?;
-    if before != MirPhase::Lowered {
+    let index = if before != MirPhase::Lowered {
         clear(gcx, &dir)?;
-        return write_stage(gcx, &dir, Stage::mir(0, pass), contract, &body);
+        json::start(&dir);
+        Some(0)
+    } else {
+        next_index(gcx, &dir, "Mir", "Stage0.lean", &body)?
+    };
+    if let Some(index) = index {
+        write_stage(gcx, &dir, Stage::mir(index, pass), contract, &body)?;
     }
-    match next_index(gcx, &dir, "Mir", "Stage0.lean", &body)? {
-        Some(index) => write_stage(gcx, &dir, Stage::mir(index, pass), contract, &body),
-        None => Ok(()),
-    }
+    let pending = json::mir_module(module, shifts);
+    json_stage(gcx, &dir, StageKind::Mir, pass, index, contract, pending)
+}
+
+/// Records the schema stage of the same artifact as a Lean stage the exporter wrote at `index`,
+/// or decided against when `None` (see the `json` module).
+fn json_stage(
+    gcx: Gcx<'_>,
+    dir: &Path,
+    kind: StageKind,
+    pass: &str,
+    index: Option<usize>,
+    contract: &str,
+    pending: Result<json::Pending, String>,
+) -> Result {
+    let pending = pending.map_err(|message| {
+        error(gcx, format_args!("JSON stage after `{pass}` on `{contract}`: {message}"))
+    })?;
+    json::stage(dir, kind, pass, index, pending)
+        .map_err(|message| error(gcx, format_args!("in `{contract}`: {message}")))
 }
 
 /// Writes the module stack scheduling compiles when the backend's preparation changed it.
@@ -302,7 +333,8 @@ pub(crate) fn backend_words(
         out.push_str(rest);
         write(gcx, &path, out.as_bytes())?;
     }
-    Ok(())
+    json::backend_words(&dir, module, entry_heaps, heap_floors, allocations, returns)
+        .map_err(|message| error(gcx, format_args!("in `{contract}`: {message}")))
 }
 
 /// Writes the runtime program stack scheduling emitted.
@@ -312,7 +344,9 @@ pub(crate) fn scheduled(gcx: Gcx<'_>, program: &ir::Module) -> Result {
     let body = evm_program(program).map_err(|message| {
         error(gcx, format_args!("scheduled runtime EVM IR of `{contract}`: {message}"))
     })?;
-    write_stage(gcx, &dir, Stage::scheduled(), &contract, &body)
+    write_stage(gcx, &dir, Stage::scheduled(), &contract, &body)?;
+    let pending = json::evm_program(program, true);
+    json_stage(gcx, &dir, StageKind::Sched, "stack-schedule", Some(0), &contract, pending)
 }
 
 /// Writes where stack scheduling put each MIR value of a contract's runtime, `Schedule.json`:
@@ -385,7 +419,9 @@ pub(crate) fn schedule_map(gcx: Gcx<'_>, program: &ir::Module, map: &ScheduleMap
         out.push_str("\n    ]}");
     }
     out.push_str("\n  ]\n}\n");
-    write(gcx, &dir.join("Schedule.json"), out.as_bytes())
+    write(gcx, &dir.join("Schedule.json"), out.as_bytes())?;
+    json::schedule(&dir, &contract, map);
+    Ok(())
 }
 
 /// A JSON string.
@@ -412,10 +448,12 @@ pub(crate) fn evm_pass(gcx: Gcx<'_>, pass: &str, program: &ir::Module) -> Result
     let body = evm_program(program).map_err(|message| {
         error(gcx, format_args!("after EVM IR pass `{pass}` on `{contract}`: {message}"))
     })?;
-    match next_index(gcx, &dir, "Evm", "Sched.lean", &body)? {
-        Some(index) => write_stage(gcx, &dir, Stage::evm(index, pass), &contract, &body),
-        None => Ok(()),
+    let index = next_index(gcx, &dir, "Evm", "Sched.lean", &body)?;
+    if let Some(index) = index {
+        write_stage(gcx, &dir, Stage::evm(index, pass), &contract, &body)?;
     }
+    let pending = json::evm_program(program, false);
+    json_stage(gcx, &dir, StageKind::Evm, pass, index, &contract, pending)
 }
 
 /// One stage file.
@@ -717,6 +755,32 @@ fn word(value: &U256) -> String {
 /// narrower signed one sign-extended from its top byte, and narrower fixed bytes shifted to the
 /// left of the word.
 fn immutable_read(module: &Module, id: ImmutableId, shifts: bool) -> Result<String, String> {
+    let (bytes, decoding) = immutable_decoding(module, id, shifts)?;
+    let read = match decoding {
+        ImmutableDecoding::SignExtend(byte) => format!("(.signExtend {byte})"),
+        ImmutableDecoding::ShiftLeft(bits) => format!("(.shiftLeft {bits})"),
+        ImmutableDecoding::Word => ".word".to_string(),
+    };
+    Ok(format!("{bytes} {read}"))
+}
+
+/// How `loadimmutable` decodes the word of its placeholder (`SolarTV.ImmutableRead`).
+enum ImmutableDecoding {
+    /// As it is.
+    Word,
+    /// Sign-extended from this byte.
+    SignExtend(u8),
+    /// Shifted left by this many bits.
+    ShiftLeft(u32),
+}
+
+/// The width of immutable `id`'s placeholder and how `loadimmutable` decodes the word it
+/// pushes ([`immutable_read`]).
+fn immutable_decoding(
+    module: &Module,
+    id: ImmutableId,
+    shifts: bool,
+) -> Result<(u8, ImmutableDecoding), String> {
     let encoding = module
         .immutable_type(id)
         .immutable_encoding()
@@ -727,14 +791,14 @@ fn immutable_read(module: &Module, id: ImmutableId, shifts: bool) -> Result<Stri
     }
     let read = match encoding {
         // push N-1; signextend
-        ImmutableEncoding::Signed(_) if bytes < 32 => format!("(.signExtend {})", bytes - 1),
+        ImmutableEncoding::Signed(_) if bytes < 32 => ImmutableDecoding::SignExtend(bytes - 1),
         // push 8 * (32 - N); shl
         ImmutableEncoding::LeftAligned(_) if bytes < 32 => {
-            format!("(.shiftLeft {})", (32 - u32::from(bytes)) * 8)
+            ImmutableDecoding::ShiftLeft((32 - u32::from(bytes)) * 8)
         }
-        _ => ".word".to_string(),
+        _ => ImmutableDecoding::Word,
     };
-    Ok(format!("{bytes} {read}"))
+    Ok((bytes, read))
 }
 
 /// The Lean term of lowered MIR `module`, compiled for an EVM version with bitwise shifts when
@@ -1411,6 +1475,20 @@ pub struct ManifestInfo<'a> {
     pub arguments: &'a [String],
     /// Every source of the compilation: its path and contents.
     pub sources: Vec<(String, &'a [u8])>,
+    /// The build of the compiler.
+    pub build: BuildInfo<'a>,
+}
+
+/// The build of the compiler, which `stages.json` records.
+pub struct BuildInfo<'a> {
+    /// The full commit it was built from, 40 hex digits; `None` when built outside git.
+    pub commit: Option<&'a str>,
+    /// Whether no tracked file had changes when it was built.
+    pub tree_clean: bool,
+    /// The cargo profile (`debug`, `release`...).
+    pub profile: &'a str,
+    /// The SHA-256 of the running executable.
+    pub binary_sha256: [u8; 32],
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -1804,5 +1882,23 @@ pub fn write_manifest(
     }
     let mut text = serde_json::to_string_pretty(&json).expect("the manifest serializes");
     text.push('\n');
-    write(gcx, &dir.join("manifest.json"), text.as_bytes())
+    write(gcx, &dir.join("manifest.json"), text.as_bytes())?;
+
+    let binding = json::Binding {
+        contract,
+        namespace: namespace(gcx, contract)?,
+        runtime,
+        code_end,
+        data,
+        immutables: &immutables,
+        evm_version,
+        optimization: opts.optimization.to_string(),
+    };
+    let documents = json::documents(&dir, &binding, info)
+        .map_err(|message| error(gcx, format_args!("in `{contract}`: {message}")))?;
+    // NOTE: `stages.json` comes last, so that its presence means every stage it lists is final.
+    for (file, text) in documents {
+        write(gcx, &dir.join(file), text.as_bytes())?;
+    }
+    Ok(())
 }

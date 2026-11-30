@@ -168,10 +168,21 @@ fn emit_lean_manifests(
             (file.name.display().to_string(), file.src.as_bytes())
         })
         .collect();
+    // The executable is this compiler's own output, not a source the source map loads.
+    #[allow(clippy::disallowed_methods)]
+    let binary = std::env::current_exe().and_then(std::fs::read).map_err(|e| {
+        gcx.dcx().err(format!("-Zemit-lean-stages: cannot read the running executable: {e}")).emit()
+    })?;
     let info = solar_codegen::lean_stages::ManifestInfo {
         compiler: solar_config::version::solc_compat_version(),
         arguments: &arguments,
         sources,
+        build: solar_codegen::lean_stages::BuildInfo {
+            commit: solar_config::version::commit_sha(),
+            tree_clean: solar_config::version::tree_clean(),
+            profile: solar_config::version::BUILD_PROFILE,
+            binary_sha256: <sha2::Sha256 as sha2::Digest>::digest(&binary).into(),
+        },
     };
     let mut written = BTreeMap::new();
     for (&id, artifact) in artifacts {
