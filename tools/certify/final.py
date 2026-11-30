@@ -1386,10 +1386,10 @@ def check_call(p, fn):
 def loop_expected_mode(a, shape):
     """shape.json with parts and statement expected: the driver-fixed statement of a contract with
     loop functions (one part per loop function, one or several), written here from data only, never
-    from the parts' Lean terms. It imports the library, this run's exports (the spec bundle, the
-    stage manifest, the bytecode) and the source's AST module, and no generated proof-side module (no
-    valid calls, witness, join or inventory module), so the proof modules' types are unified against
-    it by the kernel. The statement is the conjunction of:
+    from the parts' Lean terms. It imports the library, this run's exports (the spec bundle and the
+    bytecode; Final.lean imports the stage manifest) and the source's AST module, and no generated
+    proof-side module (no valid calls, witness, join or inventory module), so the proof modules'
+    types are unified against it by the kernel. The statement is the conjunction of:
     * the binding of the fresh export's bytes to the bytes this run compiled (check_final's gate);
     * the export's spec: its bundle specifies exactly the inventory [(name, selector)] (with True
       parts: it has no contract invariant);
