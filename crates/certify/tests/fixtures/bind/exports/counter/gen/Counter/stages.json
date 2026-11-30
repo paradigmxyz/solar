@@ -1,0 +1,80 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "Counter.sol",
+      "-Zemit-lean-stages=exports/counter/gen"
+    ],
+    "bytecode": {
+      "code_end": 73,
+      "hex": "34601d575f3560e01c806306661abd146021578063371303c014603c575b5f5ffd5b5f545f5260205ff35b6011602052634e487b715f526024601cfd5b5f546001018015602a575f55",
+      "sha256": "e0f13940d26306a6b010bc18d3f1f1d88fb710a6a50026af4039a7839b058651"
+    },
+    "compiler": {
+      "binary_sha256": "c0d964b4ff8084e04e31351dedf7d6bad5a6c73e612d9cd1f1799e33286371de",
+      "commit": "8756afb9f8ddaaf6ceca2209b6e7bafcbe021c98",
+      "profile": "debug",
+      "tree_clean": true,
+      "version": "0.8.39+commit.8756afb9.solar.0.3.1-dev"
+    },
+    "contract": "Counter",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.Counter",
+    "optimization": "gas",
+    "sources": [
+      {
+        "path": "Counter.sol",
+        "sha256": "e4a12f356ef0cc654e8f573c6697b872b84e592d8e66453e40f2bdfd8f54224d"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "de6b5685c479b9e1f83142e396027f9b5976239ffae6a5aba5b1c5c5be87dcd5"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "4c27088f954ef5ed7905b9feb05fd97373ee712d7af1b228ef7324cbc7d18bb6"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "b2f2d8b6f60b4024da531632df386c7516a5b9901fafd395fe7b9c1bfa0f558e"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "terminal-layout",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "f36f83d3863b14ba10e328a908d3b69c3ca9de0159941e6a39b1cf002cd35189"
+      }
+    ]
+  }
+}

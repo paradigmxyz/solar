@@ -1,0 +1,134 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "schedule",
+  "body": {
+    "contract": "Counter",
+    "functions": [
+      {
+        "blocks": [
+          {
+            "block": 0,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              0,
+              0
+            ]
+          },
+          {
+            "block": 1,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              1,
+              0
+            ]
+          },
+          {
+            "block": 2,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              3,
+              0
+            ]
+          },
+          {
+            "block": 3,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              2,
+              0
+            ]
+          },
+          {
+            "block": 4,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              4,
+              0
+            ]
+          }
+        ],
+        "calls": [],
+        "entry": null,
+        "function": 2,
+        "rebuilt": false,
+        "returns": false,
+        "unsupported": null
+      },
+      {
+        "blocks": [
+          {
+            "block": 0,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              5,
+              0
+            ]
+          }
+        ],
+        "calls": [],
+        "entry": 5,
+        "function": 0,
+        "rebuilt": false,
+        "returns": false,
+        "unsupported": null
+      },
+      {
+        "blocks": [
+          {
+            "block": 0,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              6,
+              0
+            ]
+          },
+          {
+            "block": 1,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              8,
+              0
+            ]
+          },
+          {
+            "block": 2,
+            "continues": null,
+            "floating": true,
+            "layout": [
+              {
+                "value": 4
+              }
+            ],
+            "start": [
+              7,
+              0
+            ]
+          }
+        ],
+        "calls": [],
+        "entry": 6,
+        "function": 1,
+        "rebuilt": false,
+        "returns": false,
+        "unsupported": null
+      }
+    ]
+  }
+}
