@@ -145,6 +145,21 @@ fn refusals_before_lean() {
             &[("GITHUB_ACTIONS", "true".into()), ("CERTIFY_ALLOW_FOREIGN_SOLAR", "1".into())],
             &[&counter],
         ),
+        s.expect(
+            "pin-base-not-pin",
+            &[lean.clone(), ("CERTIFY_PIN_BASE", "0".repeat(40))],
+            &[&counter],
+        ),
+        s.expect("pin-base-without-dir", &[("CERTIFY_PIN_BASE", s.pin.clone())], &[&counter]),
+        s.expect(
+            "pin-base-unpinned",
+            &[
+                lean.clone(),
+                ("CERTIFY_PIN_BASE", s.pin.clone()),
+                ("CERTIFY_ALLOW_UNPINNED", "1".into()),
+            ],
+            &[&counter],
+        ),
         s.expect("bad-name", std::slice::from_ref(&lean), &[&counter, "--name", "Bad-Name"]),
         s.expect("no-source", &[], &[&s.path("missing.sol")]),
         s.expect("replay-memory", &[("CERTIFY_REPLAY_MEMORY", "6g".into())], &[&counter]),
@@ -190,6 +205,9 @@ fn refusals_before_lean() {
 unpinned-checkout: certify: error: [TMP]/lean is at [HEX], not the pinned [PIN] (CERTIFY_ALLOW_UNPINNED=1 accepts it) (exit 1)
 ci-unpinned: certify: error: CERTIFY_ALLOW_UNPINNED is refused in CI (exit 1)
 ci-foreign-solar: certify: error: CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI (exit 1)
+pin-base-not-pin: certify: error: CERTIFY_PIN_BASE [HEX] is not the pin [PIN] of tools/certify/solidity-lean.rev (exit 1)
+pin-base-without-dir: certify: error: CERTIFY_PIN_BASE needs SOLIDITY_LEAN_DIR (exit 1)
+pin-base-unpinned: certify: error: CERTIFY_ALLOW_UNPINNED is refused with CERTIFY_PIN_BASE (exit 1)
 bad-name: certify: error: the name Bad-Name is not lowercase letters, digits and _ (exit 1)
 no-source: certify: error: no such file [TMP]/missing.sol (exit 1)
 replay-memory: certify: error: CERTIFY_REPLAY_MEMORY must be a positive integer (exit 1)
@@ -209,5 +227,47 @@ options-empty-word: certify: error: the solar options: '''' is not one word of v
 loops-malformed: certify: error: Examples/counter/loops is not a number: 'many' (exit 1)
 bytecode-pin-empty: certify: error: the pinned Examples/counter/bytecode.hex is empty (exit 1)
 "#]]
+    );
+}
+
+#[test]
+fn the_request_carries_the_pins() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    let mut cmd = Command::new(DRIVER);
+    for var in solar_certify::cli::ENV_VARS {
+        cmd.env_remove(var);
+    }
+    let out = cmd
+        .env("SOLAR", &s.solar)
+        .env("SOLIDITY_LEAN_DIR", s.path("lean"))
+        .env("CERTIFY_ALLOW_UNPINNED", "1")
+        .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
+        .env("CERTIFY_EXAMPLES", "Examples")
+        .args(["run", &s.path("counter.sol")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pins = std::fs::read(root.join("tools/certify/pins.json")).unwrap();
+    assert_eq!(std::fs::read(s.counter_dir().join("pins.json")).unwrap(), pins);
+    let request: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(s.counter_dir().join("certify_request.json")).unwrap(),
+    )
+    .unwrap();
+    let pinned: Vec<&serde_json::Value> = request["body"]["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["kind"] == "pins")
+        .collect();
+    let digest = solar_certify::util::sha256(&pins).to_string();
+    assert_eq!(
+        pinned,
+        [&serde_json::json!({"kind": "pins", "path": "pins.json", "sha256": digest})]
     );
 }

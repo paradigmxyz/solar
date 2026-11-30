@@ -25,7 +25,9 @@ prints `certify: error: MESSAGE` and exits non-zero:
    are refused when `CI=true` or `GITHUB_ACTIONS` is set.
 2. The arguments: the source exists, the name is lowercase letters, digits and `_`, the contract
    an identifier, `--loops` a number.
-3. The pinned solidity-lean checkout (`SOLIDITY_LEAN_DIR` at `tools/certify/solidity-lean.rev`).
+3. The pinned solidity-lean checkout, as `tools/certify/checkout.sh` finds it (`pins::checkout`):
+   `SOLIDITY_LEAN_DIR` at `tools/certify/solidity-lean.rev`, or with `CERTIFY_PIN_BASE` one clean
+   inputs commit on the pin, else the driver's own checkout in `target/certify/solidity-lean`.
 4. The run's directory `CERTIFY_EXAMPLES/NAME` (default `Certified/NAME`): the source, the
    solar options (`options`, one per line, checked as `check_options` did), `loops`,
    `heartbeats` and `recdepth`.
@@ -35,7 +37,8 @@ prints `certify: error: MESSAGE` and exits non-zero:
    `-Zemit-certify-facts`): the export must leave the bytecode as it is, the bytecode must be the
    pin `bytecode.hex` (written when missing), and the stage manifest must name the source with
    its SHA-256, the bytecode with its SHA-256, and every stage file with its own.
-7. The `certify_request`, naming every document with its SHA-256.
+7. The `certify_request`, naming every document with its SHA-256, the pins
+   (`tools/certify/pins.json`, checked against the files it comes from) among them.
 
 ## Files of a run
 
