@@ -280,7 +280,7 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
     std::fs::create_dir_all(&dir).expect("create a temporary directory");
     let base = o.file.file_name().unwrap().to_string_lossy().into_owned();
 
-    let control = check(&o, &verifier, &exe, &dir.join(format!("orig-{base}")), &src, false);
+    let control = check(&o, &verifier, &exe, &dir.join(format!("orig-{base}")), &src, false, &[]);
     let next = AtomicUsize::new(0);
     let outs: Vec<Mutex<Option<Outcome>>> = plan.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|sc| {
@@ -290,7 +290,15 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(m) = plan.get(i) else { break };
                     let file = dir.join(format!("{i}-{base}"));
-                    let out = check(&o, &verifier, &exe, &file, &m.apply(&src), o.quick);
+                    let out = check(
+                        &o,
+                        &verifier,
+                        &exe,
+                        &file,
+                        &m.apply(&src),
+                        o.quick,
+                        &control.witnessed,
+                    );
                     *outs[i].lock().unwrap() = Some(out);
                 }
             });
@@ -303,8 +311,16 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
 }
 
 /// Verifies `msrc` standing at the file's path, then tests what it proved; `quick` skips the test
-/// when nothing is proved.
-fn check(o: &Opts, verifier: &Path, exe: &Path, file: &Path, msrc: &str, quick: bool) -> Outcome {
+/// when nothing is proved. A violation `baseline` (the original's) has too is not the mutant's.
+fn check(
+    o: &Opts,
+    verifier: &Path,
+    exe: &Path,
+    file: &Path,
+    msrc: &str,
+    quick: bool,
+    baseline: &[Witness],
+) -> Outcome {
     std::fs::write(file, msrc).expect("write a mutant");
     let common = |cmd: &mut Command| {
         cmd.args(["--json", "--timeout", &o.timeout.to_string()]);
@@ -385,9 +401,12 @@ fn check(o: &Opts, verifier: &Path, exe: &Path, file: &Path, msrc: &str, quick: 
             out.witnessed.push(w);
         }
     }
+    let new = |w: &Witness| {
+        !baseline.iter().any(|b| b.func == w.func && b.what == w.what && b.spec == w.spec)
+    };
     out.result = if !out.false_proofs.is_empty() {
         "false-proof"
-    } else if !out.witnessed.is_empty() {
+    } else if out.witnessed.iter().any(new) {
         "refused"
     } else {
         "unwitnessed"
