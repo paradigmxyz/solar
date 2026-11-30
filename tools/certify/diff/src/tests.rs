@@ -7,7 +7,6 @@
 //! - `DIFF_LAKE`: lake.
 
 use super::*;
-use serde_json::{Value, json};
 use std::time::SystemTime;
 
 fn env(k: &str) -> String {
@@ -100,21 +99,21 @@ fn unchecked_source_is_refused() {
 }
 
 /// Retypes the first `uint256` identifier, as a front end that typed it differently would.
-fn retype(v: &mut Value) -> bool {
-    match v {
-        Value::Object(m) => {
-            if m.get("nodeType").and_then(|t| t.as_str()) == Some("Identifier")
-                && m["typeDescriptions"]["typeString"] == "uint256"
-            {
-                m.get_mut("typeDescriptions").unwrap()["typeString"] = json!("uint128");
-                m.get_mut("typeDescriptions").unwrap()["typeIdentifier"] = json!("t_uint128");
-                return true;
-            }
-            m.values_mut().any(retype)
+fn retype(u: &mut frontend::Unit) -> bool {
+    u.main.visit_mut(&mut |n| {
+        if n.node_type != "Identifier" {
+            return false;
         }
-        Value::Array(a) => a.iter_mut().any(retype),
-        _ => false,
-    }
+        let uint = frontend::AstValue::Str("uint256".into());
+        if n.at("typeDescriptions.typeString") != Some(&uint) {
+            return false;
+        }
+        *n.at_mut("typeDescriptions.typeString").unwrap() =
+            frontend::AstValue::Str("uint128".into());
+        *n.at_mut("typeDescriptions.typeIdentifier").unwrap() =
+            frontend::AstValue::Str("t_uint128".into());
+        true
+    })
 }
 
 #[test]

@@ -151,6 +151,13 @@ fn call_doc(c: &Call) -> CallDoc {
     }
 }
 
+/// One row of the frontend run's all.json.
+#[derive(serde::Serialize)]
+struct FrontendEntry {
+    id: String,
+    report: frontend::FrontendReport,
+}
+
 fn storage_pairs(m: &std::collections::BTreeMap<U256, U256>) -> Vec<(U256, U256)> {
     m.iter().map(|(k, v)| (*k, *v)).collect()
 }
@@ -643,14 +650,16 @@ fn main() {
                 let r = frontend::check(&o.lean_dir, &o.solc, &o.solar, Path::new(c[1]), c[2]);
                 eprintln!(
                     "{}: ast {} importer same={}",
-                    c[0], r["ast_mismatches"], r["importer"]["same"]
+                    c[0],
+                    r.ast_mismatches.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
+                    r.importer.as_ref().is_some_and(|i| i.same)
                 );
                 std::fs::write(
                     out_dir.join(format!("{}.json", c[0].replace('/', "__"))),
                     serde_json::to_string_pretty(&r).unwrap(),
                 )
                 .unwrap();
-                all.push(serde_json::json!({ "id": c[0], "report": r }));
+                all.push(FrontendEntry { id: c[0].to_string(), report: r });
             }
             std::fs::write(out_dir.join("all.json"), serde_json::to_string_pretty(&all).unwrap())
                 .unwrap();
