@@ -619,17 +619,79 @@ pub fn is_allowed_axiom(axiom: &str) -> bool {
     ALLOWED_AXIOMS.contains(&axiom)
 }
 
-/// Whether a kernel replay accounts for its whole closure with the allowed axioms only; the
-/// reason when it does not. The allowed axioms are [`ALLOWED_AXIOMS`], whatever the receipt allows.
-pub fn check_replay(replay: &ReplayReceipt) -> Result<(), String> {
+/// The kinds of constant a replay's closure lists (solidity-lean's `Certify/Audit/Replay.lean`).
+pub const CONSTANT_KINDS: [&str; 8] =
+    ["axiom", "def", "theorem", "opaque", "quot", "inductive", "ctor", "rec"];
+
+/// The theorem a run publishes and the statement it must have, as final.py writes them and
+/// solidity-lean's check-final and replay name them. The driver names them, never an input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Published {
+    /// The theorem.
+    pub theorem: String,
+    /// Its statement.
+    pub statement: String,
+}
+
+impl Published {
+    /// The published theorem and statement of run `name` (the request's `name`):
+    /// `Certified.NAME.Final.final` and `Certified.NAME.Final.Statement`.
+    pub fn of_run(name: &str) -> Self {
+        Self {
+            theorem: format!("Certified.{name}.Final.final"),
+            statement: format!("Certified.{name}.Final.Statement"),
+        }
+    }
+}
+
+/// Whether a kernel replay accounts for the whole closure of the run's `published` theorem with the
+/// allowed axioms only; the reason when it does not. The allowed axioms are [`ALLOWED_AXIOMS`],
+/// whatever the receipt allows. Every check the replay's accounting makes of what it writes
+/// (solidity-lean's `Certify/Audit/Replay.lean`, as tools/certify/replay.py's `closure` made them)
+/// is made again of the receipt: it is about the published theorem and its statement, lists a
+/// non-empty closure of constants, sorted and each once, every one replayed and none trusted or
+/// unaccounted for, with the published theorem among its theorems, its kinds, axioms and theorem
+/// proofs counted from that list, and shards numbered 0 to N - 1 of N that all exit 0 and check
+/// exactly the closure's theorem proofs.
+pub fn check_replay(replay: &ReplayReceipt, published: &Published) -> Result<(), String> {
+    if replay.theorem != published.theorem {
+        return Err(format!(
+            "the replay is of the closure of {}, not of the published {}",
+            replay.theorem, published.theorem
+        ));
+    }
+    if replay.statement != published.statement {
+        return Err(format!(
+            "the replay's statement is {}, not the published {}",
+            replay.statement, published.statement
+        ));
+    }
+    if replay.unit != "constants" {
+        return Err(format!("the replay counts {:?}, not constants", replay.unit));
+    }
+    if replay.closure == 0 {
+        return Err("the replay's closure is empty".into());
+    }
     if replay.replayed_count != replay.closure {
         return Err(format!(
             "the replay checked {} of {} constants",
             replay.replayed_count, replay.closure
         ));
     }
+    if replay.constants.len() as u64 != replay.closure {
+        return Err(format!(
+            "the replay lists {} constants of a closure of {}",
+            replay.constants.len(),
+            replay.closure
+        ));
+    }
     if replay.trusted_count != 0 || !replay.trusted.is_empty() {
-        return Err(format!("the replay trusted {} constants", replay.trusted_count));
+        let names: Vec<&str> = replay.trusted.keys().map(String::as_str).collect();
+        return Err(format!(
+            "the replay trusted {} constants: [{}]",
+            replay.trusted_count,
+            names.join(", ")
+        ));
     }
     if !replay.unaccounted.is_empty() {
         return Err(format!(
@@ -637,8 +699,43 @@ pub fn check_replay(replay: &ReplayReceipt) -> Result<(), String> {
             replay.unaccounted.len()
         ));
     }
-    if replay.sorry_present {
+    if replay.sorry_present || replay.constants.iter().any(|(c, _)| c == "sorryAx") {
         return Err("the closure uses sorryAx".into());
+    }
+    if let Some(w) = replay.constants.windows(2).find(|w| w[0].0 >= w[1].0) {
+        return Err(format!(
+            "the replay's closure is not sorted or names a constant twice: {} before {}",
+            w[0].0, w[1].0
+        ));
+    }
+    if let Some((c, k)) =
+        replay.constants.iter().find(|(_, k)| !CONSTANT_KINDS.contains(&k.as_str()))
+    {
+        return Err(format!("the replay's closure lists {c} as a {k}, not a kind of constant"));
+    }
+    let kind_of = |name: &str| replay.constants.iter().find(|(c, _)| c == name).map(|(_, k)| k);
+    if kind_of(&published.theorem).map(String::as_str) != Some("theorem") {
+        return Err(format!(
+            "the replay's closure does not hold the theorem {}",
+            published.theorem
+        ));
+    }
+    let mut kinds = BTreeMap::<String, u64>::new();
+    for (_, k) in &replay.constants {
+        *kinds.entry(k.clone()).or_default() += 1;
+    }
+    if kinds != replay.kinds {
+        return Err(format!(
+            "the replay counts the kinds {:?}, not its closure's {kinds:?}",
+            replay.kinds
+        ));
+    }
+    let theorems = kinds.get("theorem").copied().unwrap_or(0);
+    if replay.theorem_proofs != theorems {
+        return Err(format!(
+            "the replay counts {} theorem proofs, not its closure's {theorems}",
+            replay.theorem_proofs
+        ));
     }
     let mut allowed: Vec<&str> = replay.axioms_allowed.iter().map(String::as_str).collect();
     allowed.sort_unstable();
@@ -652,8 +749,36 @@ pub fn check_replay(replay: &ReplayReceipt) -> Result<(), String> {
     if let Some(a) = replay.axioms.iter().find(|a| !is_allowed_axiom(a)) {
         return Err(format!("the closure uses the axiom {a}, which is not allowed"));
     }
-    if let Some(s) = replay.shards.iter().find(|s| s.exit != 0) {
-        return Err(format!("replay shard {} of {} exits {}", s.shard, s.of, s.exit));
+    let axioms: Vec<&String> =
+        replay.constants.iter().filter(|(_, k)| k == "axiom").map(|(c, _)| c).collect();
+    if replay.axioms.iter().collect::<Vec<_>>() != axioms {
+        return Err(format!(
+            "the replay names the axioms [{}], not its closure's [{}]",
+            replay.axioms.join(", "),
+            axioms.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if replay.shards.is_empty() {
+        return Err("the replay ran no shard".into());
+    }
+    let n = replay.shards.len();
+    for (k, s) in replay.shards.iter().enumerate() {
+        if s.shard as usize != k || s.of as usize != n {
+            return Err(format!(
+                "replay shard {} of {} is listed as shard {k} of {n}",
+                s.shard, s.of
+            ));
+        }
+        if s.exit != 0 {
+            return Err(format!("replay shard {} of {} exits {}", s.shard, s.of, s.exit));
+        }
+    }
+    let proofs: u64 = replay.shards.iter().map(|s| s.proofs_checked).sum();
+    if proofs != replay.theorem_proofs {
+        return Err(format!(
+            "the replay's shards checked {proofs} proofs, not the closure's {}",
+            replay.theorem_proofs
+        ));
     }
     if replay.checker.exit != 0 {
         return Err(format!("the replay checker exits {}", replay.checker.exit));
@@ -662,13 +787,15 @@ pub fn check_replay(replay: &ReplayReceipt) -> Result<(), String> {
 }
 
 /// The status a run reaches from Lean's report and the replay: the requested tier only when every
-/// theorem checked within [`ALLOWED_AXIOMS`] and the replay accounts for the closure; `REJECTED`
+/// theorem checked within [`ALLOWED_AXIOMS`] and the replay accounts for the closure of the run's
+/// [`Published`] theorem; `REJECTED`
 /// when a theorem failed or was refuted; `CHECKED` otherwise. A run with caveats never reaches
 /// `CERTIFIED`.
 pub fn decide(
     tier: Tier,
     report: &LeanReport,
     replay: Option<&ReplayReceipt>,
+    published: &Published,
     caveats: &[String],
 ) -> Status {
     if report
@@ -682,7 +809,7 @@ pub fn decide(
         && report.theorems.iter().all(|t| {
             t.status == TheoremStatus::Checked && t.axioms.iter().all(|a| is_allowed_axiom(a))
         });
-    let replayed = replay.is_some_and(|r| check_replay(r).is_ok());
+    let replayed = replay.is_some_and(|r| check_replay(r, published).is_ok());
     if !(all_checked && replayed) {
         return Status::Checked;
     }
@@ -830,6 +957,34 @@ mod tests {
             .join("../certify-schema/tests/fixtures")
             .join(name);
         T::read(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// The published theorem of the fixtures' run.
+    fn published() -> Published {
+        Published::of_run("entry_f4f02513")
+    }
+
+    /// The replay fixture, made a whole closure: its constants, kinds, axioms and proofs agree.
+    fn receipt() -> ReplayReceipt {
+        let mut r: ReplayReceipt = fixture("replay_receipt.json");
+        r.constants = [
+            ("Certified.entry_f4f02513.Final.final", "theorem"),
+            ("Classical.choice", "axiom"),
+            ("Nat", "inductive"),
+            ("Nat.add", "def"),
+            ("Quot.sound", "axiom"),
+            ("propext", "axiom"),
+        ]
+        .map(|(c, k)| (c.to_string(), k.to_string()))
+        .into();
+        r.closure = 6;
+        r.replayed_count = 6;
+        r.kinds = [("axiom", 3), ("def", 1), ("inductive", 1), ("theorem", 1)]
+            .map(|(k, n)| (k.to_string(), n))
+            .into();
+        r.theorem_proofs = 1;
+        r.shards[0].proofs_checked = 1;
+        r
     }
 
     #[test]
@@ -1001,41 +1156,39 @@ the manifest does not match the compiled artifacts: Stage0.json
 
     #[test]
     fn replay_and_decision() {
-        let replay: ReplayReceipt = fixture("replay_receipt.json");
+        let replay = receipt();
         let report: LeanReport = fixture("lean_report.json");
-        check_replay(&replay).unwrap();
+        check_replay(&replay, &published()).unwrap();
         let mut bad = replay.clone();
         bad.sorry_present = true;
         let mut bad2 = replay.clone();
         bad2.axioms.push("Lean.ofReduceBool".into());
         let mut bad3 = replay.clone();
         bad3.replayed_count -= 1;
-        let lines = [
-            check_replay(&bad).unwrap_err(),
-            check_replay(&bad2).unwrap_err(),
-            check_replay(&bad3).unwrap_err(),
-        ];
+        let lines = [&bad, &bad2, &bad3].map(|r| check_replay(r, &published()).unwrap_err());
         assert_data_eq!(
             lines.join("\n").raw(),
             str![[r#"
 the closure uses sorryAx
 the closure uses the axiom Lean.ofReduceBool, which is not allowed
-the replay checked 36503 of 36504 constants
+the replay checked 5 of 6 constants
 "#]]
         );
-        assert_eq!(decide(Tier::Certified, &report, Some(&replay), &[]), Status::Certified);
-        assert_ne!(decide(Tier::Certified, &report, None, &[]), Status::Certified);
+        let p = published();
+        assert_eq!(decide(Tier::Certified, &report, Some(&replay), &p, &[]), Status::Certified);
+        assert_ne!(decide(Tier::Certified, &report, None, &p, &[]), Status::Certified);
         let caveat = ["provenance: x".to_string()];
-        assert_ne!(decide(Tier::Certified, &report, Some(&replay), &caveat), Status::Certified);
+        assert_ne!(decide(Tier::Certified, &report, Some(&replay), &p, &caveat), Status::Certified);
         let mut failed = report;
         failed.theorems[0].status = TheoremStatus::Failed;
-        assert_eq!(decide(Tier::Compiled, &failed, Some(&replay), &[]), Status::Rejected);
+        assert_eq!(decide(Tier::Compiled, &failed, Some(&replay), &p, &[]), Status::Rejected);
     }
 
     #[test]
     fn axioms_are_the_fixed_allowlist() {
-        let replay: ReplayReceipt = fixture("replay_receipt.json");
+        let replay = receipt();
         let report: LeanReport = fixture("lean_report.json");
+        let p = published();
         let extra = "Extra.unproved".to_string();
         let mut allows = replay.clone();
         allows.axioms_allowed.push(extra.clone());
@@ -1046,7 +1199,7 @@ the replay checked 36503 of 36504 constants
         let mut twice = fewer.clone();
         twice.axioms_allowed.push("Quot.sound".into());
         let lines: Vec<String> =
-            [&allows, &uses, &fewer, &twice].map(|r| check_replay(r).unwrap_err()).into();
+            [&allows, &uses, &fewer, &twice].map(|r| check_replay(r, &p).unwrap_err()).into();
         assert_data_eq!(
             lines.join("\n").raw(),
             str![[r#"
@@ -1057,14 +1210,115 @@ the replay allows the axioms [Classical.choice, Quot.sound, Quot.sound], not exa
 "#]]
         );
         for r in [&allows, &uses] {
-            assert_eq!(decide(Tier::Certified, &report, Some(r), &[]), Status::Checked);
+            assert_eq!(decide(Tier::Certified, &report, Some(r), &p, &[]), Status::Checked);
         }
         // A theorem the report calls checked, but over an axiom beyond the allowlist.
         let mut over = report.clone();
         over.theorems[0].axioms.push(extra);
-        assert_eq!(decide(Tier::Certified, &over, Some(&replay), &[]), Status::Checked);
-        assert_eq!(decide(Tier::Compiled, &over, Some(&replay), &[]), Status::Checked);
-        assert_eq!(decide(Tier::Certified, &report, Some(&replay), &[]), Status::Certified);
+        assert_eq!(decide(Tier::Certified, &over, Some(&replay), &p, &[]), Status::Checked);
+        assert_eq!(decide(Tier::Compiled, &over, Some(&replay), &p, &[]), Status::Checked);
+        assert_eq!(decide(Tier::Certified, &report, Some(&replay), &p, &[]), Status::Certified);
+    }
+
+    #[test]
+    fn the_receipt_is_the_published_closure() {
+        let report: LeanReport = fixture("lean_report.json");
+        let p = published();
+        let good = receipt();
+        check_replay(&good, &p).unwrap();
+        type Mutant = Box<dyn Fn(&mut ReplayReceipt)>;
+        let mutants: Vec<(&str, Mutant)> = vec![
+            ("other theorem", Box::new(|r| r.theorem = "Other.final".into())),
+            ("other statement", Box::new(|r| r.statement = "Other.Statement".into())),
+            ("unit", Box::new(|r| r.unit = "modules".into())),
+            (
+                "cleared",
+                Box::new(|r| {
+                    r.closure = 0;
+                    r.replayed_count = 0;
+                    r.constants.clear();
+                    r.kinds.clear();
+                    r.axioms.clear();
+                    r.theorem_proofs = 0;
+                    r.shards.clear();
+                }),
+            ),
+            ("replayed", Box::new(|r| r.replayed_count = 5)),
+            (
+                "constants listed",
+                Box::new(|r| {
+                    r.constants.pop();
+                }),
+            ),
+            ("trusted count", Box::new(|r| r.trusted_count = 1)),
+            (
+                "trusted",
+                Box::new(|r| {
+                    r.trusted.insert("Nat".into(), "x".into());
+                }),
+            ),
+            ("unaccounted", Box::new(|r| r.unaccounted.push("Nat".into()))),
+            ("sorry", Box::new(|r| r.sorry_present = true)),
+            ("sorry constant", Box::new(|r| r.constants[3].0 = "sorryAx".into())),
+            ("unsorted", Box::new(|r| r.constants.swap(2, 3))),
+            ("kind", Box::new(|r| r.constants[3].1 = "definition".into())),
+            ("not a theorem", Box::new(|r| r.constants[0].1 = "def".into())),
+            (
+                "kinds",
+                Box::new(|r| {
+                    r.kinds.insert("def".into(), 2);
+                }),
+            ),
+            ("theorem proofs", Box::new(|r| r.theorem_proofs = 2)),
+            (
+                "axioms",
+                Box::new(|r| {
+                    r.axioms.pop();
+                }),
+            ),
+            ("no shard", Box::new(|r| r.shards.clear())),
+            ("shard numbering", Box::new(|r| r.shards[0].shard = 1)),
+            ("shard exit", Box::new(|r| r.shards[0].exit = 1)),
+            ("shard proofs", Box::new(|r| r.shards[0].proofs_checked = 0)),
+            ("checker exit", Box::new(|r| r.checker.exit = 1)),
+        ];
+        let mut lines = Vec::new();
+        for (what, mutate) in &mutants {
+            let mut r = good.clone();
+            mutate(&mut r);
+            assert_ne!(decide(Tier::Certified, &report, Some(&r), &p, &[]), Status::Certified);
+            assert_ne!(decide(Tier::Compiled, &report, Some(&r), &p, &[]), Status::Tier);
+            lines.push(format!("{what}: {}", check_replay(&r, &p).unwrap_err()));
+        }
+        assert_data_eq!(
+            lines.join("\n").raw(),
+            str![[r#"
+other theorem: the replay is of the closure of Other.final, not of the published Certified.entry_f4f02513.Final.final
+other statement: the replay's statement is Other.Statement, not the published Certified.entry_f4f02513.Final.Statement
+unit: the replay counts "modules", not constants
+cleared: the replay's closure is empty
+replayed: the replay checked 5 of 6 constants
+constants listed: the replay lists 5 constants of a closure of 6
+trusted count: the replay trusted 1 constants: []
+trusted: the replay trusted 0 constants: [Nat]
+unaccounted: the replay left 1 constants unaccounted for
+sorry: the closure uses sorryAx
+sorry constant: the closure uses sorryAx
+unsorted: the replay's closure is not sorted or names a constant twice: Nat.add before Nat
+kind: the replay's closure lists Nat.add as a definition, not a kind of constant
+not a theorem: the replay's closure does not hold the theorem Certified.entry_f4f02513.Final.final
+kinds: the replay counts the kinds {"axiom": 3, "def": 2, "inductive": 1, "theorem": 1}, not its closure's {"axiom": 3, "def": 1, "inductive": 1, "theorem": 1}
+theorem proofs: the replay counts 2 theorem proofs, not its closure's 1
+axioms: the replay names the axioms [Classical.choice, Quot.sound], not its closure's [Classical.choice, Quot.sound, propext]
+no shard: the replay ran no shard
+shard numbering: replay shard 1 of 1 is listed as shard 0 of 1
+shard exit: replay shard 0 of 1 exits 1
+shard proofs: the replay's shards checked 0 proofs, not the closure's 1
+checker exit: the replay checker exits 1
+"#]]
+        );
+        let other = Published::of_run("other");
+        assert_ne!(decide(Tier::Certified, &report, Some(&good), &other, &[]), Status::Certified);
     }
 
     #[test]
