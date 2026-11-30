@@ -386,3 +386,57 @@ examples: certify: error: CERTIFY_EXAMPLES is not UTF-8 (exit 1)
 "#]]
     );
 }
+
+/// The run's `recdepth` and `heartbeats` files, as the shell driver read them: an empty or blank
+/// `recdepth` raises nothing, an empty `heartbeats` is refused.
+#[test]
+fn recdepth_and_heartbeats() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    std::fs::create_dir_all(s.counter_dir()).unwrap();
+    let mut lines = Vec::new();
+    for (file, text) in [
+        ("recdepth", ""),
+        ("recdepth", "\n"),
+        ("recdepth", "  \n"),
+        ("recdepth", "4096\n"),
+        ("heartbeats", "4000000\n"),
+    ] {
+        std::fs::write(s.counter_dir().join(file), text).unwrap();
+        let (dir, stdout, stderr) = s.prepare(&[]);
+        assert!(stdout.lines().any(|l| l.starts_with("request: ")), "{stdout}\n{stderr}");
+        let request = CertifyRequest::read(
+            &std::fs::read_to_string(dir.join("certify_request.json")).unwrap(),
+        )
+        .unwrap();
+        let lean = &request.lean;
+        // NOTE: snapbox turns a backslash into a slash, so newlines are spelled out.
+        let shown = text.replace('\n', "<LF>");
+        lines.push(format!("{file} '{shown}': {} {:?}", lean.heartbeats, lean.max_rec_depth));
+    }
+    for (case, file, text) in [
+        ("recdepth-malformed", "recdepth", "deep\n"),
+        ("heartbeats-empty", "heartbeats", ""),
+        ("heartbeats-blank", "heartbeats", " \n"),
+    ] {
+        std::fs::write(s.counter_dir().join(file), text).unwrap();
+        lines.push(s.expect(case, &s.allow(), &[&s.path("counter.sol")]));
+    }
+    assert_data_eq!(
+        lines.join("\n"),
+        str![[r#"
+recdepth '': 2000000 None
+recdepth '<LF>': 2000000 None
+recdepth '  <LF>': 2000000 None
+recdepth '4096<LF>': 2000000 Some(4096)
+heartbeats '4000000<LF>': 4000000 Some(4096)
+recdepth-malformed: certify: error: Examples/counter/recdepth is not a number: 'deep' (exit 1)
+heartbeats-empty: certify: error: Examples/counter/heartbeats is not a number: '''' (exit 1)
+heartbeats-blank: certify: error: Examples/counter/heartbeats is not a number: '''' (exit 1)
+"#]]
+    );
+}

@@ -428,7 +428,10 @@ pub fn run_prepare(
         Ok(h) => run::check_number(&format!("{run_rel}/heartbeats"), h.trim_end())?,
         Err(_) => run::DEFAULT_HEARTBEATS,
     };
+    // An empty recdepth raises nothing, as the shell driver's `[[ -z $recdepth ]]` read it; an
+    // empty heartbeats is refused, as it was there.
     let max_rec_depth = match std::fs::read_to_string(dir.join("recdepth")) {
+        Ok(d) if d.trim().is_empty() => None,
         Ok(d) => Some(run::check_number(&format!("{run_rel}/recdepth"), d.trim_end())?),
         Err(_) => None,
     };
