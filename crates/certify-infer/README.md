@@ -1,0 +1,32 @@
+# solar-certify-infer
+
+Untrusted inference of the certificates solar's certification hands to Lean. It reads the stage
+documents `solar -Zemit-lean-stages` writes (`stages.json` and the final `Evm<N>.json`, the
+[`solar-certify-schema`](../certify-schema) types) and computes data the kernel re-checks. A
+wrong inference only fails a proof; nothing here is a reason to pass.
+
+| Module | What it infers | Lean checker | Replaces |
+| --- | --- | --- | --- |
+| `asm` | `Assemble.Cert` and the highest entry heights: `infer` (`checkL`, or `checkC` with dynamic memory), `infer_known` (`checkK`, with the constants each block is entered with), `infer_route` (which of the two), `outside` (the first instruction outside the fragment) | `AssembleLoop`, `AssembleCut`, `AssembleRec.checkR` (with heads) | `tools/certify/asm_cert.py` |
+| `frames` | `infer_frames`: the certificate and `AssembleRec.Frames` of a program with one recursive function | `AssembleRec.checkF` | `asm_cert.py`'s `infer_frames` |
+| `ctx` | `infer_ctx`: `AssembleCtx.CtxCert`; `ctx_gas`: the checked blocks' memory bound, flags and costs for a skip set, a slice or a selector | `AssembleCtx.checkX`, `AssembleCtxGas.checkXL` | `asm_ctxl.py`, the inference of `gen_ctxgas.py` |
+| `fuel` | the one loop's header, `B`, `E`, `X` and `F = E + M * B + X`; `fixed_fuel`: the `FixedFuel` document with `Kmax` and the verdict line | `Verify.Gas.FixedFuel.verdictOf` | `fixed_fuel.py`'s control-flow part, `loop_resources.py`'s numbers |
+| `gas` | `gasBoundL = 22100 * fuel * max(costs) + 3w + w^2/512`, `w = top / 32` | `AssembleLoop.gasBoundL` | `gen_ctxgas.gas_bound` |
+
+`Contract::read(dir)` reads one contract's export directory and `Contract::asm_cert` writes the
+`asm_cert` document for its final EVM IR.
+
+The source-level part of the fixed-fuel stage (the counted loop's shape from the solc AST, which
+gives `M` and where the limit is read) is the caller's: `fixed_fuel` takes it as a `LoopBound`.
+
+## Tests
+
+```sh
+cargo nextest run -p solar-certify-infer
+```
+
+`tests/fixtures/<name>/` holds the stage export of one contract (the certification examples and
+a sample of the codegen UI tests) with `expected.json` and `expected_ctx.json`: the
+certificates the Python inference gave for the same export's Lean stage text when this crate
+replaced it. The differential tests check every fixture against them; bless an intended change
+with `SNAPSHOTS=overwrite` and review the diff.
