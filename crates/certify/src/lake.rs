@@ -44,6 +44,7 @@ use crate::{
     Error, Result,
     resources::{ReplayAdmission, Roots},
     run::{self, Published},
+    sandbox::SandboxConfig,
     util,
 };
 use solar_certify_schema::{
@@ -690,6 +691,39 @@ pub struct ReplayCgroup {
     pub admission_dir: PathBuf,
     /// Where the replay result's `admission` object goes, as it printed it.
     pub result: PathBuf,
+    /// The sandbox the launcher runs in ([`replay_sandbox`]), and the executables that must run
+    /// there (the hold command and the package's `certify`), each checked to be an executable
+    /// file before it starts; no sandbox when unset.
+    pub sandbox: Option<(SandboxConfig, Vec<PathBuf>)>,
+}
+
+/// The kernel replay's sandbox ([`SandboxConfig::replay`]), in no PID namespace: `home`
+/// read-only but the package's build directory `build`, where lake takes its build lock, and the
+/// run's directory `run`, where the replay writes its receipt (`replay_receipt.json`) and its
+/// shard records (`replay/`); the directory of `certify` read-only again. Refused unless
+/// `certify`, the frozen executable the replay runs ([`certify_executable`]) and re-invokes as
+/// `certify replay-shard` for every shard, and `hold`, the driver that
+/// holds the launcher until its cgroup admits it, run there unchanged
+/// ([`SandboxConfig::check_runs`]): under a read-only mount, neither hidden by a fresh
+/// temporary directory nor writable, so no step can replace the checker it runs.
+pub fn replay_sandbox(
+    home: &Path,
+    build: &Path,
+    run: &Path,
+    certify: &Path,
+    hold: &Path,
+) -> Result<(SandboxConfig, Vec<PathBuf>)> {
+    let bin = certify.parent().unwrap_or(certify);
+    let cfg = SandboxConfig::replay(home, [build, run], [bin]);
+    cfg.check_runs(certify, "the replay's executable")?;
+    cfg.check_runs(hold, "the replay's hold command")?;
+    Ok((cfg, vec![hold.to_path_buf(), certify.to_path_buf()]))
+}
+
+/// The certify executable the replay runs in the Lean project `project`: the frozen copy
+/// ([`frozen_certify`]), never the package's `.lake/build/bin/certify`, which a build may write.
+pub fn certify_executable(project: &Path) -> PathBuf {
+    frozen_certify(project)
 }
 
 impl ReplayCgroup {
@@ -717,8 +751,17 @@ impl ReplayCgroup {
         let started = (|| -> Result<_> {
             let mut cmd = held.command(log)?;
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+            // The cgroup move comes before the sandbox's hook, with the caller's credentials.
             cg.attach(&mut cmd);
-            cmd.spawn().map_err(|e| Error::io(format!("running {}", held.argv[0]), e))
+            match &self.sandbox {
+                Some((cfg, executables)) => {
+                    for exe in executables {
+                        check_executable(exe)?;
+                    }
+                    crate::sandbox::spawn(&mut cmd, cfg)
+                }
+                None => cmd.spawn().map_err(|e| Error::io(format!("running {}", held.argv[0]), e)),
+            }
         })();
         let mut child = match started {
             Ok(child) => child,
@@ -775,6 +818,25 @@ impl ReplayCgroup {
         removed?;
         Ok(ran)
     }
+}
+
+/// Refused unless `path` is a regular file someone may execute, on a file system not mounted
+/// `noexec` (which the sandbox's bind mounts keep).
+fn check_executable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() && m.permissions().mode() & 0o111 != 0 => {}
+        _ => {
+            return Err(Error::refused(format!("no executable {} for the replay", path.display())));
+        }
+    }
+    if crate::sandbox::noexec(path)? {
+        return Err(Error::refused(format!(
+            "{} is on a file system mounted noexec, so the replay cannot run it",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// The proof module `check-final` takes: the first module `NAME.Final` imports (its file read
@@ -1154,6 +1216,60 @@ LEAN_MEMORY=4000
 the final check's proof module: Certified/r_00000000/Final.lean imports no module of r_00000000 besides r_00000000.Statement
 the final check's proof module: the module plan of Certified.r has no plan probe
 "#]]
+        );
+    }
+
+    #[test]
+    fn replay_sandbox_keeps_its_executables() {
+        let sl = Path::new("/home/u/sl");
+        let (build, run) = (sl.join(".lake/build"), sl.join(".lake/certify-runs/x_00000000"));
+        let certify = certify_executable(sl);
+        let hold = Path::new("/home/u/solar/target/debug/solar-certify");
+        let (cfg, executables) =
+            replay_sandbox(Path::new("/home/u"), &build, &run, &certify, hold).unwrap();
+        // lake's lock and the replay's records are writable, the executable it runs is not, and
+        // there is no PID namespace, whose waiting parent the replay could not move.
+        assert_data_eq!(
+            format!("{cfg:?}\n{executables:?}"),
+            str![[r#"
+SandboxConfig { mounts: [Bind { path: "/home/u", writable: false, hardened: false }, Tmpfs("/tmp"), Tmpfs("/dev/shm"), Tmpfs("/var/tmp"), Tmpfs("/run/user"), Bind { path: "/home/u/sl/.lake/build", writable: true, hardened: false }, Bind { path: "/home/u/sl/.lake/certify-runs/x_00000000", writable: true, hardened: false }, Bind { path: "/home/u/sl/.lake/certify-tool", writable: false, hardened: false }], pid_namespace: false, cwd: None }
+["/home/u/solar/target/debug/solar-certify", "/home/u/sl/.lake/certify-tool/certify"]
+"#]]
+        );
+        cfg.check_runs(&certify, "x").unwrap();
+        cfg.check_runs(Path::new("/usr/bin/env"), "x").unwrap();
+        let refused = [
+            cfg.check_runs(&build.join("lib/lean/x.olean"), "a build file").unwrap_err(),
+            // A project under a fresh temporary directory, or a driver inside the run.
+            replay_sandbox(
+                Path::new("/home/u"),
+                Path::new("/tmp/sl/.lake/build"),
+                Path::new("/tmp/sl/.lake/certify-runs/x"),
+                Path::new("/tmp/sl/.lake/build/bin/certify"),
+                hold,
+            )
+            .unwrap_err(),
+            replay_sandbox(Path::new("/home/u"), &build, &run, &certify, &run.join("hold"))
+                .unwrap_err(),
+        ]
+        .map(|e| e.to_string())
+        .join("\n");
+        assert_data_eq!(
+            refused,
+            str![[r#"
+a build file /home/u/sl/.lake/build/lib/lean/x.olean would not run in the sandbox: it is under the writable directory /home/u/sl/.lake/build
+the replay's executable /tmp/sl/.lake/build/bin/certify would not run in the sandbox: the fresh temporary directory /tmp hides it
+the replay's hold command /home/u/sl/.lake/certify-runs/x_00000000/hold would not run in the sandbox: it is under the writable directory /home/u/sl/.lake/certify-runs/x_00000000
+"#]]
+        );
+        let t = tempfile::tempdir().unwrap();
+        let plain = t.path().join("certify");
+        util::write(&plain, "").unwrap();
+        let missing = refusal(check_executable(&t.path().join("none")));
+        let not_exec = refusal(check_executable(&plain));
+        assert_eq!(
+            [missing, not_exec].join("\n").replace(t.path().to_str().unwrap(), "<tmp>"),
+            "no executable <tmp>/none for the replay\nno executable <tmp>/certify for the replay"
         );
     }
 

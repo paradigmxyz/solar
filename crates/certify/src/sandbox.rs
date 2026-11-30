@@ -87,6 +87,59 @@ impl SandboxConfig {
         }
     }
 
+    /// The kernel replay's sandbox: all of `home` is read-only but the directories `rw`, with
+    /// fresh temporary directories, as [`Self::home`], then the directories `ro` read-only again
+    /// inside them (the executables a writable directory holds), and in no PID namespace of its
+    /// own. The replay moves every process of its step cgroup (lake and itself) into its
+    /// coordinator leaf by the pids `cgroup.procs` lists, which a process inside a PID namespace
+    /// reads as 0 for one outside it (the namespace's waiting parent), so it could not empty its
+    /// cgroup.
+    pub fn replay<P: Into<PathBuf>, Q: Into<PathBuf>>(
+        home: impl Into<PathBuf>,
+        rw: impl IntoIterator<Item = P>,
+        ro: impl IntoIterator<Item = Q>,
+    ) -> Self {
+        let mut cfg = Self { pid_namespace: false, ..Self::home(home, rw) };
+        cfg.mounts.extend(ro.into_iter().map(|p| Mount::Bind {
+            path: p.into(),
+            writable: false,
+            hardened: false,
+        }));
+        cfg
+    }
+
+    /// Checks that the executable `path` (`what` names it) still runs, unchanged, inside the
+    /// sandbox: the last mount over it must be a read-only bind mount, or none (the host's), never
+    /// a fresh tmpfs, which hides it, nor a writable bind mount, through which a step could replace
+    /// it. A bind mount under an earlier fresh tmpfs hides it too, since its source is looked up
+    /// once the tmpfs is there. A bind mount keeps the host mount's `noexec` but adds none, so a
+    /// binary the host runs stays executable.
+    pub fn check_runs(&self, path: &Path, what: &str) -> Result<()> {
+        let at = |m: &Mount| match m {
+            Mount::Bind { path: p, .. } | Mount::Tmpfs(p) => p.clone(),
+        };
+        let over = self.mounts.iter().rposition(|m| path.starts_with(at(m)));
+        let refuse = |why: String| {
+            Error::refused(format!("{what} {} would not run in the sandbox: {why}", path.display()))
+        };
+        let Some(i) = over else { return Ok(()) };
+        let hidden = |p: &Path| {
+            self.mounts[..=i].iter().find_map(|m| match m {
+                Mount::Tmpfs(t) if p.starts_with(t) => Some(t.clone()),
+                _ => None,
+            })
+        };
+        if let Some(t) = hidden(&at(&self.mounts[i])) {
+            return Err(refuse(format!("the fresh temporary directory {} hides it", t.display())));
+        }
+        match &self.mounts[i] {
+            Mount::Bind { path: p, writable: true, .. } => {
+                Err(refuse(format!("it is under the writable directory {}", p.display())))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// `lean_iso.sh`: `ro` is read-only and `scratch` writable, both `nosuid,nodev`, with fresh
     /// temporary directories, in its own PID namespace.
     pub fn lean_iso(ro: impl Into<PathBuf>, scratch: impl Into<PathBuf>) -> Self {
@@ -127,6 +180,11 @@ fn c_path(path: &Path) -> Result<CString> {
 
 /// The flags of the mount `path` is on that a remount in a user namespace must keep: the kernel
 /// refuses to clear them there.
+/// Whether the file system `path` is on is mounted `noexec`, where nothing executes.
+pub fn noexec(path: &Path) -> Result<bool> {
+    Ok(locked_flags(&c_path(path)?)?.contains(MsFlags::MS_NOEXEC))
+}
+
 fn locked_flags(path: &CStr) -> Result<MsFlags> {
     // SAFETY: statvfs writes only the struct it is given, which is zeroed and large enough.
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
