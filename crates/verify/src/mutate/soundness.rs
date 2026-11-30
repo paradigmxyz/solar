@@ -32,6 +32,8 @@
 //! - `refused`: some function has a counterexample, and none of those is proved;
 //! - `unwitnessed`: no sample shows a spec violated (an equivalent mutant, a weak spec, or one the
 //!   samples miss); `lost` counts functions proved on the original that no longer verify;
+//! - `unchecked`: the oracle gave no result (the run then exits with status 3 unless it found a
+//!   false proof, so missing evidence never passes);
 //! - `stillborn`: the mutant does not compile or the verifier rejects the file.
 //!
 //! The oracle is testing, not proof: it misses violations no sample reaches, and specs over
@@ -42,8 +44,10 @@ use super::{Func, Rng, collect, find_on_path, json_rows};
 use crate::{
     prog::custom_tags,
     sources::{ImportOpts, Loader},
+    speccheck::{CheckRow, CheckStatus, Kind},
     walk,
 };
+use serde::Serialize;
 use solar_parse::{
     ast::{self, ContractKind, ExprKind, ItemKind, Stmt},
     interface::{
@@ -233,8 +237,9 @@ impl Mutant {
 }
 
 /// A function the verifier proved while a sample violates one of its specs.
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 struct Witness {
+    #[serde(rename = "fn")]
     func: String,
     what: String,
     spec: String,
@@ -323,6 +328,7 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
 
 /// Verifies `msrc` standing at the file's path, then tests what it proved; `quick` skips the test
 /// when nothing is proved. A violation `baseline` (the original's) has too is not the mutant's.
+#[allow(clippy::too_many_arguments)]
 fn check(
     o: &Opts,
     verifier: &Path,
@@ -334,7 +340,7 @@ fn check(
     graph: &Graph,
 ) -> Outcome {
     std::fs::write(file, msrc).expect("write a mutant");
-    let common = |cmd: &mut Command| {
+    let common = |cmd: &mut Command, path: &Path| {
         cmd.args(["--json", "--timeout", &o.timeout.to_string()]);
         if o.strict {
             cmd.arg("--strict");
@@ -343,11 +349,11 @@ fn check(
             // the contract, so callers and callees of a mutated function stay in the run
             cmd.arg("--only").arg(only.split_once('.').map_or(only.as_str(), |(c, _)| c));
         }
-        cmd.args(o.imports.args()).arg("--mutant-of").arg(&o.file).arg(file);
+        cmd.args(o.imports.args()).arg("--mutant-of").arg(&o.file).arg(path);
     };
     let mut out = Outcome::default();
     let mut cmd = Command::new(verifier);
-    common(&mut cmd);
+    common(&mut cmd, file);
     let res = match cmd.output() {
         Ok(r) => r,
         Err(e) => {
@@ -367,16 +373,45 @@ fn check(
         let _ = std::fs::remove_file(file);
         return out;
     }
-    out.verified = rows.iter().filter(|(_, st)| st == "verified").map(|(f, _)| f.clone()).collect();
+    // The rows name overloads alike: a name is proved only when every function of that name is,
+    // so a witness in one overload is never credited to a sibling's proof.
+    let mut by_name: FxHashMap<&str, bool> = FxHashMap::default();
+    for (f, st) in &rows {
+        *by_name.entry(f.as_str()).or_insert(true) &= st == "verified";
+    }
+    out.verified = by_name.iter().filter(|(_, ok)| **ok).map(|(f, _)| f.to_string()).collect();
+    let partly: FxHashSet<String> =
+        rows.iter().filter(|(_, st)| st == "verified").map(|(f, _)| f.clone()).collect();
     let unproved: FxHashSet<String> =
         rows.iter().filter(|(_, st)| st != "verified").map(|(f, _)| short(f).to_string()).collect();
-    if quick && out.verified.is_empty() {
+    if quick && partly.is_empty() {
         out.result = "unwitnessed";
         out.note = Some("nothing proved; not tested".into());
         let _ = std::fs::remove_file(file);
         return out;
     }
-    let mut cmd = Command::new(exe);
+    // A `@custom:check` claim is assumed by the proof and enforced at run time by
+    // `--instrument`: the oracle runs the instrumented code.
+    let mut target = file.to_path_buf();
+    if msrc.contains("@custom:check") {
+        let inst = file.with_extension("instrumented.sol");
+        let mut cmd = Command::new(exe);
+        cmd.arg("--instrument").arg(&inst);
+        cmd.args(o.imports.args()).arg("--mutant-of").arg(&o.file).arg(file);
+        let ok = cmd.output().is_ok_and(|r| r.status.success()) && inst.is_file();
+        if !ok {
+            let _ = std::fs::remove_file(file);
+            out.result = "unchecked";
+            out.note = Some("the `@custom:check` claims could not be instrumented".into());
+            return out;
+        }
+        target = inst;
+    }
+    // The binary that tests what was proved: this one, unless a test swaps in one that answers
+    // nothing, to show that a run without evidence does not pass.
+    let oracle =
+        std::env::var_os("SOLAR_VERIFY_MUTATE_ORACLE").map_or(exe.to_path_buf(), PathBuf::from);
+    let mut cmd = Command::new(oracle);
     cmd.args([
         "--spec-check-all",
         "--spec-check-runs",
@@ -384,44 +419,57 @@ fn check(
         "--seed",
         &o.seed.to_string(),
     ]);
-    common(&mut cmd);
-    let res = cmd.output().expect("run the spec check");
+    common(&mut cmd, &target);
+    let res = cmd.output();
     let _ = std::fs::remove_file(file);
-    let text = String::from_utf8_lossy(&res.stdout);
-    let rows: Vec<serde_json::Value> = text
-        .lines()
-        .find_map(|l| l.strip_prefix("JSON "))
-        .and_then(|j| serde_json::from_str(j).ok())
-        .unwrap_or_default();
-    if rows.is_empty() && res.status.code() == Some(2) {
-        out.note = Some("the spec check did not run".into());
+    if target != file {
+        let _ = std::fs::remove_file(&target);
     }
+    let parsed: Option<Vec<CheckRow>> = res.as_ref().ok().and_then(|res| {
+        String::from_utf8_lossy(&res.stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix("JSON "))
+            .and_then(|j| serde_json::from_str(j).ok())
+    });
+    // No answer from the oracle is no evidence either way: the run must not pass on it.
+    let Some(rows) = parsed else {
+        out.result = "unchecked";
+        out.note = Some(match &res {
+            Ok(r) => format!("the spec check gave no result (exit {:?})", r.status.code()),
+            Err(e) => format!("could not run the spec check: {e}"),
+        });
+        return out;
+    };
     // Trusted functions whose spec check did not pass: a proof that rests on one is conditional.
     let mut unproved = unproved;
     for r in &rows {
-        if (r["kind"] == "trusted" || r["kind"] == "summary") && r["status"] != "held" {
-            unproved.insert(short(r["fn"].as_str().unwrap_or_default()).to_string());
+        if matches!(r.kind, Kind::Trusted | Kind::Summary) && r.status != CheckStatus::Held {
+            unproved.insert(short(&r.func).to_string());
         }
     }
     for r in &rows {
-        if r["status"] != "untested" {
+        if r.status != CheckStatus::Untested {
             out.tested += 1;
         }
-        let func = r["fn"].as_str().unwrap_or_default().to_string();
-        for v in r["violations"].as_array().into_iter().flatten() {
+        let func = &r.func;
+        for v in &r.violations {
             let w = Witness {
                 func: func.clone(),
-                what: v["what"].as_str().unwrap_or_default().into(),
-                spec: v["spec"].as_str().unwrap_or_default().into(),
-                cex: v["cex"].as_str().unwrap_or_default().into(),
+                what: v.what.clone(),
+                spec: v.spec.clone(),
+                cex: v.cex.clone(),
             };
             // A trusted function's own spec check says nothing about the verifier.
-            if r["kind"] == "proved" && out.verified.contains(&func) {
-                if graph.callees(short(&func)).any(|c| unproved.contains(c)) {
+            if r.kind == Kind::Proved && out.verified.contains(func) {
+                if graph.callees(short(func)).any(|c| unproved.contains(c)) {
                     out.conditional.push(w.clone());
                 } else {
                     out.false_proofs.push(w.clone());
                 }
+            } else if r.kind == Kind::Proved && partly.contains(func) {
+                // proved in some overload, refused in another: which one this is, the rows
+                // cannot tell
+                out.conditional.push(w.clone());
             }
             out.witnessed.push(w);
         }
@@ -439,6 +487,16 @@ fn check(
         "unwitnessed"
     };
     out
+}
+
+/// Adds the name `x` mentions, if it is a name or a member, to `refs`.
+fn mention(x: &ast::Expr<'_>, refs: &mut FxHashSet<String>) {
+    match &x.kind {
+        ExprKind::Ident(i) | ExprKind::Member(_, i) => {
+            refs.insert(i.as_str().to_string());
+        }
+        _ => {}
+    }
 }
 
 /// The last segment of `C.f`.
@@ -528,6 +586,15 @@ fn sites<'a>(
                     };
                     let group = format!("{cname}.{name}");
                     spec_sites(sess, src, &sub.docs, &group, &mut out, o);
+                    // Every name the function mentions may lead to a proof it rests on: a call,
+                    // a modifier and its arguments, a function used as a pointer.
+                    let refs = graph.calls.entry(name).or_default();
+                    for m in f.header.modifiers.iter() {
+                        refs.insert(m.name.last().as_str().to_string());
+                        for a in m.arguments.exprs() {
+                            walk::sub_exprs(a, &mut |x| mention(x, refs));
+                        }
+                    }
                     if on("MDL") && !f.kind.is_constructor() {
                         for m in f.header.modifiers.iter() {
                             out.push(Mutant {
@@ -550,6 +617,7 @@ fn sites<'a>(
                             spec_sites(sess, src, &s.docs, &group, &mut out, o);
                             walk::stmt_exprs(s, &mut |e| {
                                 walk::sub_exprs(e, &mut |x| {
+                                    mention(x, refs);
                                     if let ExprKind::Call(callee, _) = &x.kind
                                         && let ExprKind::Ident(i) = &callee.peel_parens().kind
                                     {
@@ -780,17 +848,47 @@ fn draw(o: &Opts, all: Vec<Mutant>) -> Vec<Mutant> {
     plan
 }
 
-fn witness_json(w: &[Witness]) -> serde_json::Value {
-    w.iter()
-        .map(|w| serde_json::json!({ "fn": w.func, "what": w.what, "spec": w.spec, "cex": w.cex }))
-        .collect()
+/// One row of `--json`, and a receipt's record of a false proof.
+#[derive(Serialize)]
+struct MutantRow<'r> {
+    /// The mutant's index in the plan; None for the unmodified file.
+    mutant: Option<usize>,
+    group: &'r str,
+    op: &'r str,
+    line: usize,
+    orig: &'r str,
+    rep: &'r str,
+    result: &'r str,
+    lost: usize,
+    tested: usize,
+    witnessed: &'r [Witness],
+    false_proofs: &'r [Witness],
+    conditional: &'r [Witness],
+    note: Option<&'r str>,
+}
+
+/// A run's counts, written next to the receipts.
+#[derive(Serialize)]
+struct Summary<'r> {
+    file: String,
+    seed: u64,
+    runs: usize,
+    mutants: usize,
+    false_proof: usize,
+    conditional: usize,
+    refused: usize,
+    unwitnessed: usize,
+    unchecked: usize,
+    stillborn: usize,
+    crashed: usize,
+    original: &'r str,
 }
 
 fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[Outcome]) -> ! {
     let mut rows = vec![];
     let mut false_proofs = 0;
     let base = o.file.file_stem().unwrap_or_default().to_string_lossy().to_string();
-    let receipt = |name: &str, msrc: &str, row: &serde_json::Value| {
+    let receipt = |name: &str, msrc: &str, row: &MutantRow<'_>| {
         if let Some(dir) = &o.receipts {
             let _ = std::fs::create_dir_all(dir);
             let _ = std::fs::write(dir.join(format!("{base}-{name}.sol")), msrc);
@@ -827,11 +925,21 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
     }
     if !control.false_proofs.is_empty() {
         false_proofs += 1;
-        let row = serde_json::json!({
-            "mutant": "original",
-            "result": control.result,
-            "false_proofs": witness_json(&control.false_proofs),
-        });
+        let row = MutantRow {
+            mutant: None,
+            group: "",
+            op: "",
+            line: 0,
+            orig: "",
+            rep: "",
+            result: control.result,
+            lost: 0,
+            tested: control.tested,
+            witnessed: &control.witnessed,
+            false_proofs: &control.false_proofs,
+            conditional: &control.conditional,
+            note: control.note.as_deref(),
+        };
         receipt("original", src, &row);
         rows.push(row);
     }
@@ -852,21 +960,21 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
         }
         println!("{line}");
         show(out);
-        let row = serde_json::json!({
-            "mutant": i,
-            "group": m.group,
-            "op": m.op,
-            "line": m.line,
-            "orig": m.orig,
-            "rep": m.rep,
-            "result": out.result,
-            "lost": lost,
-            "tested": out.tested,
-            "witnessed": witness_json(&out.witnessed),
-            "false_proofs": witness_json(&out.false_proofs),
-            "conditional": witness_json(&out.conditional),
-            "note": out.note,
-        });
+        let row = MutantRow {
+            mutant: Some(i),
+            group: &m.group,
+            op: m.op,
+            line: m.line,
+            orig: &m.orig,
+            rep: &m.rep,
+            result: out.result,
+            lost,
+            tested: out.tested,
+            witnessed: &out.witnessed,
+            false_proofs: &out.false_proofs,
+            conditional: &out.conditional,
+            note: out.note.as_deref(),
+        };
         if !out.false_proofs.is_empty() {
             false_proofs += 1;
             receipt(&i.to_string(), &m.apply(src), &row);
@@ -874,19 +982,20 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
         rows.push(row);
     }
     let count = |r: &str| outcomes.iter().filter(|x| x.result == r).count();
-    let summary = serde_json::json!({
-        "file": o.file.display().to_string(),
-        "seed": o.seed,
-        "runs": o.runs,
-        "mutants": plan.len(),
-        "false_proof": count("false-proof"),
-        "conditional": count("conditional"),
-        "refused": count("refused"),
-        "unwitnessed": count("unwitnessed"),
-        "stillborn": count("stillborn"),
-        "crashed": count("crashed"),
-        "original_false_proof": !control.false_proofs.is_empty(),
-    });
+    let summary = Summary {
+        file: o.file.display().to_string(),
+        seed: o.seed,
+        runs: o.runs,
+        mutants: plan.len(),
+        false_proof: count("false-proof"),
+        conditional: count("conditional"),
+        refused: count("refused"),
+        unwitnessed: count("unwitnessed"),
+        unchecked: count("unchecked"),
+        stillborn: count("stillborn"),
+        crashed: count("crashed"),
+        original: control.result,
+    };
     if let Some(dir) = &o.receipts {
         let _ = std::fs::create_dir_all(dir);
         let _ = std::fs::write(
@@ -895,19 +1004,27 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
         );
     }
     if o.json {
-        println!("JSON {}", serde_json::Value::Array(rows));
+        println!("JSON {}", serde_json::to_string(&rows).expect("rows serialize"));
     }
     println!(
-        "soundness results:: {} false proofs, {} conditional, {} refused, {} unwitnessed, {} stillborn, {} crashed; {} mutants",
+        "soundness results:: {} false proofs, {} conditional, {} refused, {} unwitnessed, {} unchecked, {} stillborn, {} crashed; {} mutants",
         count("false-proof"),
         count("conditional"),
         count("refused"),
         count("unwitnessed"),
+        count("unchecked"),
         count("stillborn"),
         count("crashed"),
         plan.len()
     );
     let _ = find_on_path;
+    let unchecked = count("unchecked") + usize::from(control.result == "unchecked");
+    if false_proofs == 0 && unchecked > 0 {
+        eprintln!(
+            "error: {unchecked} runs gave no oracle result: nothing can be concluded about them"
+        );
+        std::process::exit(3);
+    }
     std::process::exit(if false_proofs == 0 { 0 } else { 1 })
 }
 
