@@ -20,10 +20,11 @@ cargo run -p solar-certify -- run FILE.sol [--contract C] [--name NAME] [--loops
 `run` takes the steps of `scripts/certify` in its order and with its messages; every refusal
 prints `certify: error: MESSAGE` and exits non-zero:
 
-1. The environment: a variable the driver parses must be UTF-8, `CERTIFY_LAKE_JOBS`, `LEAN_MEMORY`
-   and `CERTIFY_REPLAY_MEMORY` are positive integers, and the escape hatches
-   `CERTIFY_ALLOW_UNPINNED` and `CERTIFY_ALLOW_FOREIGN_SOLAR` are refused when `CI=true` or
-   `GITHUB_ACTIONS` is set (to any value).
+1. The environment: a fixture cgroup root (`CERTIFY_CGROUP_ROOT`, `CERTIFY_PROC_ROOT`,
+   `CERTIFY_TEST_CGROUP_ROOT`, `CERTIFY_TEST_PROC_ROOT`) is refused first; a variable the driver
+   parses must be UTF-8, `CERTIFY_LAKE_JOBS`, `LEAN_MEMORY` and `CERTIFY_REPLAY_MEMORY` are positive
+   integers, and the escape hatches `CERTIFY_ALLOW_UNPINNED` and `CERTIFY_ALLOW_FOREIGN_SOLAR` are
+   refused when `CI=true` or `GITHUB_ACTIONS` is set (to any value).
 2. The arguments: the source exists, the name is lowercase letters, digits and `_`, the contract
    an identifier, `--loops` a number.
 3. The pinned solidity-lean checkout, as `tools/certify/checkout.sh` finds it (`pins::checkout`):

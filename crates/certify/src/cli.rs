@@ -43,6 +43,20 @@ pub const ENV_VARS: &[&str] = &[
     "LEAN_NUM_THREADS",
     "CARGO_BUILD_JOBS",
     "CARGO_TARGET_DIR",
+    "CERTIFY_CGROUP_ROOT",
+    "CERTIFY_PROC_ROOT",
+    "CERTIFY_TEST_CGROUP_ROOT",
+    "CERTIFY_TEST_PROC_ROOT",
+];
+
+/// The fixture cgroup and /proc roots of the admission's tests (`tools/certify/admit_test.sh`): the
+/// driver reads only the system's cgroups, and refuses a run with any of them set before anything
+/// else, as `scripts/certify` and `admit.sh` did.
+pub const FIXTURE_ROOT_VARS: &[&str] = &[
+    "CERTIFY_CGROUP_ROOT",
+    "CERTIFY_PROC_ROOT",
+    "CERTIFY_TEST_CGROUP_ROOT",
+    "CERTIFY_TEST_PROC_ROOT",
 ];
 
 /// The variables of [`ENV_VARS`] whose value the driver only tests for presence or compares with a
@@ -56,6 +70,10 @@ pub const PRESENCE_VARS: &[&str] = &[
     "CERTIFY_ALLOW_FOREIGN_SOLAR",
     "CERTIFY_SKIP_BUILD",
     "CERTIFY_CLEAN_BUILD",
+    "CERTIFY_CGROUP_ROOT",
+    "CERTIFY_PROC_ROOT",
+    "CERTIFY_TEST_CGROUP_ROOT",
+    "CERTIFY_TEST_PROC_ROOT",
 ];
 
 /// Refuses a variable of [`ENV_VARS`] that `get` finds set to a value that is not UTF-8, unless it
@@ -220,6 +238,11 @@ fn positive(env: &Env, key: &str, default: u64) -> Result<u64> {
 /// The checks of the environment that come before anything else (`scripts/certify`'s prologue);
 /// returns the caveats they add.
 pub fn check_env(env: &Env) -> Result<Vec<String>> {
+    if let Some(var) = FIXTURE_ROOT_VARS.iter().find(|v| env.get(v).is_some()) {
+        return Err(Error::refused(format!(
+            "{var} is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh"
+        )));
+    }
     positive(env, "CERTIFY_LAKE_JOBS", 1)?;
     let memory = positive(env, "LEAN_MEMORY", 3000)?;
     positive(env, "CERTIFY_REPLAY_MEMORY", memory)?;
@@ -475,6 +498,11 @@ mod tests {
             env(&[("CERTIFY_REPLAY_MEMORY", "6g")]),
             env(&[("CI", "true"), ("CERTIFY_ALLOW_UNPINNED", "1")]),
             env(&[("GITHUB_ACTIONS", "true"), ("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")]),
+            env(&[("CERTIFY_CGROUP_ROOT", "/nonexistent-fixture")]),
+            env(&[("CERTIFY_PROC_ROOT", "/nonexistent-fixture")]),
+            env(&[("CERTIFY_TEST_CGROUP_ROOT", "/nonexistent-fixture")]),
+            env(&[("CERTIFY_TEST_PROC_ROOT", "/nonexistent-fixture")]),
+            env(&[("CERTIFY_LAKE_JOBS", "0"), ("CERTIFY_PROC_ROOT", "x")]),
         ]
         .iter()
         .map(|e| check_env(e).unwrap_err().to_string())
@@ -486,8 +514,15 @@ CERTIFY_LAKE_JOBS must be a positive integer
 CERTIFY_REPLAY_MEMORY must be a positive integer
 CERTIFY_ALLOW_UNPINNED is refused in CI
 CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI
+CERTIFY_CGROUP_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
+CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
+CERTIFY_TEST_CGROUP_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
+CERTIFY_TEST_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
+CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
 "#]]
         );
+        // An empty root counts as unset, as the shell's `${VAR:-}` reads it.
+        assert!(check_env(&env(&[("CERTIFY_CGROUP_ROOT", "")])).unwrap().is_empty());
         assert_eq!(
             check_env(&env(&[("CERTIFY_WRAP", "slot 4")])).unwrap(),
             ["provenance: the builds ran through CERTIFY_WRAP=slot 4"]
