@@ -2130,3 +2130,8 @@ fn reveal_mutual() {
 fn reveal_view() {
     check("tests/cases/reveal_view.sol")
 }
+
+#[test]
+fn use_range() {
+    check("tests/cases/use_range.sol")
+}

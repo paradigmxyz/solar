@@ -1313,6 +1313,20 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.env.insert(n.clone(), Var { ty: ty.clone(), t: a.t.clone(), len: a.len.clone() });
         }
         let r = (|| -> R<()> {
+            // The lemma was proved for parameter values in their types' ranges only.
+            for ((n, ty), a) in lf.params.iter().zip(&vals) {
+                if let Some(range) = ty.range(&a.t) {
+                    self.check(
+                        &range,
+                        &format!(
+                            "argument `{n}` of lemma `{}` is out of its type's range",
+                            lf.name
+                        ),
+                        sp.span,
+                        None,
+                    );
+                }
+            }
             for rq in &lf.requires {
                 let v = self.eval_spec(rq.expr)?;
                 self.check(
