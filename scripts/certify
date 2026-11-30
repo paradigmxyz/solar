@@ -1281,6 +1281,13 @@ def premises(ty):
         ty = ty[cut + 1 :]
 
 
+def effective_caveats():
+    # The run's caveats as the record states them: the published statement proves execution of
+    # the exact bytes, so the decoding caveat of the Proofs/ walk does not apply to a contract that
+    # has one. The strongest status and the record's caveats both read this one list.
+    return [c for c in lines(".caveats") if not (final and c.startswith("assembly decoded"))]
+
+
 stmts = {t: statement(t) for t in e2e}
 binding = {t: "not checked" for t in e2e}
 try:
@@ -1348,7 +1355,7 @@ if final:
         if replay_ok else "not accounted for")
     # Any caveat (skipped negative controls, an unpinned checkout, another compiler, refuted
     # obligations, a provenance finding) keeps a run below the strongest status.
-    caveated = [c for c in open(sys.argv[1] + ".caveats").read().splitlines() if c]
+    caveated = effective_caveats()
     statuses["strongest"] = bool(final.get("strongest")) and not caveated and replay_ok and all(
         v.startswith(("proved", "not applicable")) for v in final["statuses"].values())
 else:
@@ -1417,7 +1424,7 @@ record = {
     "negative_tests": negatives == "1",
     # The published statement proves execution of the exact bytes, so the decoding caveat of the
     # Proofs/ walk does not apply to a contract that has one.
-    "caveats": [caveat(c) for c in lines(".caveats") if not (final and c.startswith("assembly decoded"))],
+    "caveats": [caveat(c) for c in effective_caveats()],
     "backend": {"theorem": final},
 }
 for path in (out, committed):
