@@ -1,7 +1,7 @@
 //! The inference's behavior on the recursive example, on loops and on the checker's fragment.
 
 use alloy_primitives::U256;
-use snapbox::{assert_data_eq, str};
+use snapbox::{assert_data_eq, file, str};
 use solar_certify_infer::{
     Contract,
     asm::{self, Head},
@@ -9,7 +9,7 @@ use solar_certify_infer::{
     fuel::{self, FuelVerdict, LoopBound},
 };
 use solar_certify_schema::{
-    Int, Word,
+    Body, Int, Word,
     cert::Limit,
     stage::evm::{Block, Instr, MemoryOp, Op, Program},
 };
@@ -252,4 +252,37 @@ fn an_unsupported_loop_is_blocked() {
 
 fn unreachable_fuel() -> fuel::Fuel {
     unreachable!("the obligation is unsupported")
+}
+
+fn rec_heads_doc() -> BTreeMap<usize, Head> {
+    rec_heads()
+}
+
+/// Each route's document, with the route set explicitly.
+#[test]
+fn documents_by_route() {
+    let counter = fixture("examples_counter_Counter");
+    assert_data_eq!(
+        counter.asm_cert().unwrap().write(),
+        file!["../fixtures/examples_counter_Counter/asm_cert.json"].raw()
+    );
+    assert_data_eq!(
+        counter.asm_cert_contexts().unwrap().write(),
+        file!["../fixtures/examples_counter_Counter/asm_cert_contexts.json"].raw()
+    );
+    let gas = counter
+        .asm_cert_contexts_gas(
+            &solar_certify_infer::ctx::Skip::SliceFrom(2),
+            Some(alloy_primitives::aliases::U512::from(10u8)),
+        )
+        .unwrap();
+    assert_data_eq!(
+        gas.write(),
+        file!["../fixtures/examples_counter_Counter/asm_cert_contexts_gas.json"].raw()
+    );
+    let rec = fixture("rec_cuts_RecSum").asm_cert_recursive(&rec_heads_doc(), 1).unwrap();
+    assert_data_eq!(
+        rec.write(),
+        file!["../fixtures/rec_cuts_RecSum/asm_cert_recursive.json"].raw()
+    );
 }

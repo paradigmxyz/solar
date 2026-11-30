@@ -1,0 +1,104 @@
+{
+  "schema": "solar-certify",
+  "version": "1.5",
+  "kind": "asm_cert",
+  "body": {
+    "bytecode_sha256": "daed21b0c790bb2c08bcf999c9ebc6fea950c213ea0a799418552aa14c18f6ec",
+    "cert": {
+      "calls": false,
+      "costs": [
+        36,
+        4,
+        8,
+        10
+      ],
+      "creates": false,
+      "env": false,
+      "needs": [],
+      "offsets": [
+        0,
+        52,
+        56,
+        65
+      ],
+      "reads": false,
+      "rets": [],
+      "top": "1393796574908163946345982392040522594123776",
+      "turned": [],
+      "types": []
+    },
+    "ctxs": [
+      [
+        {
+          "labs": [],
+          "max": 0,
+          "need": 0,
+          "rets": [],
+          "succ": [
+            [
+              1,
+              0
+            ],
+            [
+              2,
+              0
+            ],
+            [
+              3,
+              0
+            ]
+          ],
+          "types": []
+        }
+      ],
+      [
+        {
+          "labs": [],
+          "max": 1,
+          "need": 0,
+          "rets": [],
+          "succ": [],
+          "types": []
+        }
+      ],
+      [
+        {
+          "labs": [],
+          "max": 1,
+          "need": 1,
+          "rets": [],
+          "succ": [],
+          "types": [
+            false
+          ]
+        }
+      ],
+      [
+        {
+          "labs": [],
+          "max": 2,
+          "need": 2,
+          "rets": [],
+          "succ": [],
+          "types": [
+            false,
+            false
+          ]
+        }
+      ]
+    ],
+    "frames": null,
+    "gas_bound": null,
+    "knowns": null,
+    "maxs": [
+      0,
+      1,
+      1,
+      2
+    ],
+    "route": "contexts",
+    "skipped": [],
+    "stage": "Evm5.json",
+    "stage_sha256": "84eedf36390790933565b2652414b84c5aeeeec6096eafcb0a0e5dc4d0eba12c"
+  }
+}
