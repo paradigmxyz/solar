@@ -162,9 +162,11 @@ discovery refuses when no pair is found. A source that compiles without exportin
 cannot be an inventory job and is printed. The inventory is validated as `bind` loads it before it is written.
 
 Every compile and Lean run goes through the step wrapper: the read-only home but its output or
-run directory (unless `--no-sandbox`), and with `CERTIFY_CGROUP_PARENT` a child cgroup capped at
-`CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB whose admissions go to the report (required in CI), one
-per invocation, named by the control (`main` for the inventory's own run), the job and the step:
+run directory (unless `--no-sandbox`), and a child cgroup of `CERTIFY_CGROUP_PARENT` capped at
+`CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB without swap. Without `CERTIFY_CGROUP_PARENT`, or when the
+gate's own cgroup fails the admission a run passes before Lean, the report fails before anything
+runs and `bind discover` refuses. The admissions go to the report, one per invocation, named
+by the control (`main` for the inventory's own run), the job and the step:
 `bind-<control>-<job>-run<N>-compile` for a compile and `bind-<control>-<job>-<pair>-lean` for a
 pair's check, so no run or control overwrites another's record. An
 admitted step starts as the hidden `solar-certify hold`, which waits in its cgroup until the

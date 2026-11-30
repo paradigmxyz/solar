@@ -152,6 +152,7 @@ impl Scratch {
             runs: 2,
             jobs: 1,
             control: None,
+            unadmitted: None,
         }
     }
 
@@ -1587,4 +1588,14 @@ fn a_passing_report_agrees_with_its_inventory() {
     let mut report = bound.report;
     report.checker = None;
     assert!(report.check_against(&s.inventory()).is_err());
+}
+
+#[test]
+fn refuses_steps_it_cannot_admit() {
+    // NOTE: a gate whose steps cannot be admitted compiles nothing and fails its report.
+    let s = Scratch::new();
+    let opts = Options { unadmitted: Some("no cgroup".into()), ..s.options(s.inventory()) };
+    let bound = bind(&opts, &compiler(|_, _| {}), None, &|| Ok(Vec::new())).unwrap();
+    assert_refused(&bound, &bound.report.why, "admission: no cgroup");
+    assert!(bound.report.jobs.is_empty() && bound.report.controls.is_empty());
 }
