@@ -4,7 +4,9 @@
 //! [`sandboxed`] makes a [`Command`] enter, before it executes, new user and mount namespaces (and
 //! optionally a PID namespace it is killed with), mapped to the caller's uid and gid, where the
 //! mounts of a [`SandboxConfig`] are made in order: read-only and writable bind mounts and fresh
-//! temporary directories. [`SandboxConfig::home`] is `tools/certify/sandbox.sh`'s isolation and
+//! temporary directories; the command then executes as the caller's uid in a further user
+//! namespace, with no capability to change those mounts ([`drop_privileges`]).
+//! [`SandboxConfig::home`] is `tools/certify/sandbox.sh`'s isolation and
 //! [`SandboxConfig::lean_iso`] `tools/certify/lean_iso.sh`'s. [`BuildSnapshot`] is
 //! `tools/certify/guard_build.py`'s `snap` and `check`: the files of a build tree before a step,
 //! and which of them the step was allowed to change.
@@ -103,6 +105,9 @@ struct Plan {
     mounts: Vec<Prepared>,
     uid_map: Vec<u8>,
     gid_map: Vec<u8>,
+    /// The maps of the user namespace the command executes in: the caller's ids, not root.
+    inner_uid_map: Vec<u8>,
+    inner_gid_map: Vec<u8>,
     cwd: CString,
     pid_namespace: bool,
 }
@@ -178,6 +183,8 @@ impl Plan {
             mounts,
             uid_map: format!("0 {uid} 1\n").into_bytes(),
             gid_map: format!("0 {gid} 1\n").into_bytes(),
+            inner_uid_map: format!("{uid} 0 1\n").into_bytes(),
+            inner_gid_map: format!("{gid} 0 1\n").into_bytes(),
             cwd: c_path(&cwd)?,
             pid_namespace: cfg.pid_namespace,
         })
@@ -224,6 +231,27 @@ fn enter_namespaces(extra: CloneFlags, uid_map: &[u8], gid_map: &[u8]) -> io::Re
         MsFlags::MS_REC | MsFlags::MS_PRIVATE,
         None::<&CStr>,
     )?;
+    Ok(())
+}
+
+/// Leaves the sandbox's mounts to the command without the power to change them: it enters a
+/// further user namespace, where it is the caller's uid and gid rather than root, so that it
+/// executes with no capability, and sets no_new_privs, so that no set-user-ID program gives one
+/// back. Its mount namespace stays the sandbox's, which only the sandbox's user namespace may
+/// change; one the command makes itself gets every mount locked, so it can neither remount a
+/// read-only directory writable nor unmount what hides another. Async-signal-safe.
+fn drop_privileges(uid_map: &[u8], gid_map: &[u8]) -> io::Result<()> {
+    unshare(CloneFlags::CLONE_NEWUSER)?;
+    match write_file(c"/proc/self/setgroups", b"deny") {
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
+        r => r?,
+    }
+    write_file(c"/proc/self/uid_map", uid_map)?;
+    write_file(c"/proc/self/gid_map", gid_map)?;
+    // SAFETY: prctl with integer arguments.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        return Err(last_error());
+    }
     Ok(())
 }
 
@@ -306,7 +334,7 @@ fn enter(plan: &Plan) -> io::Result<()> {
     if unsafe { libc::chdir(plan.cwd.as_ptr()) } != 0 {
         return Err(last_error());
     }
-    Ok(())
+    drop_privileges(&plan.inner_uid_map, &plan.inner_gid_map)
 }
 
 /// The refusal when user namespaces cannot be used.
@@ -869,6 +897,36 @@ a link to a directory: ok
         assert!(rw.join("out").exists());
         assert!(!run(&[home.join("x").as_os_str()]));
         assert!(!home.join("x").exists());
+    }
+
+    #[test]
+    fn a_sandboxed_command_cannot_remount() {
+        if !userns() {
+            return;
+        }
+        // Outside /tmp, which the sandbox replaces.
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let tmp = tempfile::tempdir_in(target).unwrap();
+        let home = tmp.path().to_owned();
+        let rw = home.join("build");
+        std::fs::create_dir_all(&rw).unwrap();
+        let mut cfg = SandboxConfig::home(&home, &rw);
+        cfg.cwd = Some(rw.clone());
+        // The read-only home remounted writable, by the command and from a namespace of its own;
+        // the build directory remounted read-only and written.
+        let h = home.display();
+        let script = format!(
+            "mount -o remount,bind,rw '{h}' 2>/dev/null; touch '{h}/x' 2>/dev/null
+            unshare -r -m sh -c \"mount -o remount,bind,rw '{h}' && touch '{h}/y'\" 2>/dev/null
+            umount '{h}/build' 2>/dev/null; mount -o remount,bind,ro '{h}/build' 2>/dev/null
+            id -u > out"
+        );
+        let status = Command::new("sh").args(["-c", &script]).output_sandboxed(&cfg);
+        assert_eq!(status, "");
+        assert!(!home.join("x").exists() && !home.join("y").exists());
+        // SAFETY: getuid cannot fail.
+        let uid = unsafe { libc::getuid() };
+        assert_eq!(util::read_to_string(&rw.join("out")).unwrap().trim(), uid.to_string());
     }
 
     trait OutputSandboxed {
