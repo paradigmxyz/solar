@@ -1,0 +1,11 @@
+{
+  "ctx": {
+    "err": "error: block 0: .effect (.call .call) 7 outside the fragment"
+  },
+  "ctxgas": {
+    "err": "error: block 0: .effect (.call .call) 7 outside the fragment"
+  },
+  "ctxgas_slice2": {
+    "err": "error: block 0: .effect (.call .call) 7 outside the fragment"
+  }
+}

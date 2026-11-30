@@ -52,6 +52,9 @@ pub type Ty = Option<bool>;
 /// The words a block's run knows, by stack position.
 type Known = Vec<Option<U256>>;
 
+/// A block's entry for the known-constants checker: need, highest height, types and constants.
+type KnownEntry = (i64, i64, Vec<Ty>, Known);
+
 fn need_of(op: &str) -> Option<(usize, i64)> {
     if STACK2.contains(&op) {
         Some((2, -1))
@@ -645,7 +648,7 @@ pub fn infer_known(
     let c = Common::new(program, code)?;
     let cx = c.ctx();
     let n = c.blocks.len();
-    let mut entry: Vec<Option<(i64, i64, Vec<Ty>, Known)>> = vec![None; n];
+    let mut entry: Vec<Option<KnownEntry>> = vec![None; n];
     if n > 0 {
         entry[0] = Some((0, 0, Vec::new(), Vec::new()));
     }

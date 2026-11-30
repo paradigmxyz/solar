@@ -1,0 +1,170 @@
+{
+  "ctx": {
+    "ok": {
+      "calls": false,
+      "costs": [
+        "22",
+        "4",
+        "8",
+        "10",
+        "13",
+        "10"
+      ],
+      "ctxs": [
+        [
+          {
+            "labs": [],
+            "max": "0",
+            "need": "0",
+            "rets": [],
+            "succ": [
+              [
+                "1",
+                "0"
+              ],
+              [
+                "2",
+                "0"
+              ],
+              [
+                "5",
+                "0"
+              ]
+            ],
+            "types": []
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "0",
+            "rets": [],
+            "succ": [],
+            "types": []
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "1",
+            "need": "1",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "3",
+                "0"
+              ],
+              [
+                "5",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        [
+          {
+            "labs": [],
+            "max": "3",
+            "need": "3",
+            "rets": [],
+            "succ": [
+              [
+                "4",
+                "0"
+              ]
+            ],
+            "types": [
+              false,
+              false,
+              false
+            ]
+          }
+        ]
+      ],
+      "env": false,
+      "offsets": [
+        "0",
+        "35",
+        "39",
+        "48",
+        "66",
+        "79"
+      ],
+      "reads": false,
+      "rets": [],
+      "turned": []
+    }
+  },
+  "ctxgas": {
+    "ok": {
+      "F": [],
+      "bound10": "4862006",
+      "costs": [
+        "22",
+        "4",
+        "8",
+        "10",
+        "13",
+        "10"
+      ],
+      "env": false,
+      "notes": [],
+      "reads": false,
+      "top": "64"
+    }
+  },
+  "ctxgas_slice2": {
+    "ok": {
+      "F": [
+        "3",
+        "4",
+        "5"
+      ],
+      "bound10": "4862003",
+      "costs": [
+        "22",
+        "4",
+        "8",
+        "0",
+        "0",
+        "0"
+      ],
+      "env": false,
+      "notes": [],
+      "reads": false,
+      "top": "32"
+    }
+  }
+}

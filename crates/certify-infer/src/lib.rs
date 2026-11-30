@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
 pub mod asm;
+pub mod ctx;
 pub mod frames;
 pub mod fuel;
 pub mod gas;
