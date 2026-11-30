@@ -619,11 +619,7 @@ fn compile(name: &str, src: &str) -> Result<FxHashMap<String, Vec<u8>>, String> 
     // The compiler's output file, outside any source map.
     #[allow(clippy::disallowed_methods)]
     let json = std::fs::read_to_string(dir.join("combined.json"));
-    if std::env::var_os("SOLAR_VERIFY_KEEP_HARNESS").is_some() {
-        eprintln!("spec check harness: {}", path.display());
-    } else {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    let _ = std::fs::remove_dir_all(&dir);
     if !ok {
         return Err("see the compiler's errors above".into());
     }

@@ -737,9 +737,6 @@ impl Smt {
             if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() {
                 eprintln!("bvlower: width {w}, {dropped} assertions dropped, {} bytes", bv.len());
             }
-            if let Some(d) = std::env::var_os("SOLAR_VERIFY_BV_DUMP") {
-                let _ = std::fs::write(d, bv);
-            }
             let quantified = bv.contains("(forall") || bv.contains("(exists");
             let bw = std::env::var("SOLAR_VERIFY_BITWUZLA").unwrap_or_else(|_| "bitwuzla".into());
             if bw != "off" && !quantified {
