@@ -5490,6 +5490,73 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.assign(x, z)?;
                 Ok(Self::val(Ty::Bool, "true"))
             }
+            ExprKind::Array(xs) => {
+                // an inline array literal: a fresh memory T[n], T the elements' common type as
+                // solc types it: a literal's smallest type, then the type every element
+                // converts to implicitly, each element converted to it (a `bytesN` widens by
+                // padding on the right). Elements of value types only.
+                let mut vals = vec![];
+                for x in xs.iter() {
+                    vals.push(self.eval(x)?);
+                }
+                let mobile = |v: &Val| -> Option<Ty> {
+                    if v.ty != Ty::Lit {
+                        return Some(v.ty.clone());
+                    }
+                    let k: BigInt = v.t.parse().ok().or_else(|| {
+                        v.t.strip_prefix("(- ")?
+                            .strip_suffix(')')?
+                            .parse::<BigInt>()
+                            .ok()
+                            .map(|k| -k)
+                    })?;
+                    let neg = k < BigInt::from(0);
+                    let bits = if neg { (-k - 1u32).bits() + 1 } else { k.bits() };
+                    if bits > 256 {
+                        return None;
+                    }
+                    let w = (bits.div_ceil(8) * 8).max(8) as u16;
+                    Some(if neg { Ty::Int(w) } else { Ty::Uint(w) })
+                };
+                // whether a value of type `from` converts implicitly to `to`.
+                let converts = |from: &Ty, to: &Ty| match (from, to) {
+                    (Ty::Uint(n), Ty::Uint(m))
+                    | (Ty::Int(n), Ty::Int(m))
+                    | (Ty::Bytes(n), Ty::Bytes(m)) => n <= m,
+                    (Ty::Uint(n), Ty::Int(m)) => n < m,
+                    (a, b) => {
+                        a == b && matches!(a, Ty::Bool | Ty::Addr | Ty::Contract(_) | Ty::Enum(..))
+                    }
+                };
+                let unsupported = || -> R<Val> {
+                    Err((
+                        e.span,
+                        "unsupported array literal: its elements have no common value type".into(),
+                    ))
+                };
+                let Some(first) = vals.first() else {
+                    return Err((e.span, "empty array literal".into()));
+                };
+                let Some(mut el) = mobile(first) else { return unsupported() };
+                for v in &vals {
+                    let Some(t) = mobile(v) else { return unsupported() };
+                    if converts(&t, &el) {
+                        continue;
+                    }
+                    if !converts(&el, &t) {
+                        return unsupported();
+                    }
+                    el = t;
+                }
+                let n = vals.len();
+                let ty = Ty::Arr(Box::new(el.clone()), Some(n as u64));
+                let mut t = ty.zero();
+                for (i, v) in vals.into_iter().enumerate() {
+                    let v = Self::coerce(&el, v);
+                    t = format!("(store {t} {i} {})", v.t);
+                }
+                Ok(Var { ty, t, len: Some(n.to_string()) })
+            }
             _ => Err((e.span, "unsupported expression".into())),
         }
     }
