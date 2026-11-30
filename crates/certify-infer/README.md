@@ -50,4 +50,8 @@ and the loop's shape and limit the Python gave (or its refusal); `tests/it/limit
 contract with `expected.json`: the route, iterations, block fuel and gas bound the Python driver
 gave on the same export's Lean text; `tests/it/statement_fuel.rs` checks them.
 
+`tests/underflow/<name>/` holds the source, `stages.json`, first lowered MIR and final EVM IR of
+one contract whose entry heights fall below zero, where `asm_cert.py` gave the same heights and
+the inference refuses (`InferError::Underflow`); `tests/it/underflow.rs` checks the refusal.
+
 `tests/loop_infer/cases/<name>/` holds one input of the loop invariant inference (`leaves.json`, `case.json` with the target and engines, and `candidate.json` for a screened candidate) with `expected_report.json` and `expected_candidate.json`: what `loop_infer.py` gave on it, integers past 2^53 as strings. They are `test_loop_infer.py`'s inputs and a while route source system; `tests/it/loop_infer.rs` checks them (skipped without z3) and ports `test_loop_infer.py`'s cases. The Lean generator modules `loop_infer.py` writes (`--gen`, `--lean-neg`) are not ported: `Outcome::candidate_json` gives the `I_lean` and `mu_lean` terms the Lean drivers read during the transition.

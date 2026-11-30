@@ -286,7 +286,7 @@ pub(crate) fn infer_frames_in(
     let needs: Vec<i64> = ent.iter().map(|e| e.0).collect();
     let types = ent.iter().map(|e| pad(&e.2, e.0)).collect();
     let maxs: Vec<i64> = ent.iter().map(|e| e.1).collect();
-    let mut inferred = c.finish(needs, types, maxs.clone(), None, false, None);
+    let mut inferred = c.finish(needs, types, maxs.clone(), None, false, None)?;
     for (b, (&high, &cost)) in maxs.iter().zip(&inferred.cert.costs).enumerate() {
         if high + cost as i64 > 1000 {
             return err(format!(
