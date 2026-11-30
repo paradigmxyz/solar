@@ -135,7 +135,12 @@ mod tests {
             unit: "build-x.Proofs".into(),
             admission: Some("/r/admission/build-x.Proofs.json".into()),
         };
-        assert_data_eq!(step.args().join(" "), str!["step --rw /l/.lake/build --cgroup-parent /user.slice/run --memory-mb 3000 --unit build-x.Proofs --admission /r/admission/build-x.Proofs.json --"]);
+        assert_data_eq!(
+            step.args().join(" "),
+            str![
+                "step --rw /l/.lake/build --cgroup-parent /user.slice/run --memory-mb 3000 --unit build-x.Proofs --admission /r/admission/build-x.Proofs.json --"
+            ]
+        );
         let bare = Step { unit: "u".into(), ..Default::default() };
         assert_data_eq!(bare.args().join(" "), str!["step --unit u --"]);
         assert!(cgroup_name("a/b c").ends_with("-a_b_c"));
@@ -147,7 +152,10 @@ mod tests {
         let step = Step { unit: "t".into(), ..Default::default() };
         assert_eq!(run(&step, &roots, &["true".into()]).unwrap(), 0);
         assert_eq!(run(&step, &roots, &["false".into()]).unwrap(), 1);
-        assert_data_eq!(run(&step, &roots, &[]).unwrap_err().to_string(), str!["step: no command to run"]);
+        assert_data_eq!(
+            run(&step, &roots, &[]).unwrap_err().to_string(),
+            str!["step: no command to run"]
+        );
     }
 
     #[test]

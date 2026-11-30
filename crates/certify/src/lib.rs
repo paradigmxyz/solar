@@ -18,6 +18,7 @@ use {snapbox as _, tempfile as _};
 pub mod cli;
 pub mod error;
 pub mod generic;
+pub mod guard;
 pub mod lake;
 pub mod negatives;
 pub mod pins;

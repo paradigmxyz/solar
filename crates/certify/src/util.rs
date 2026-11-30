@@ -44,6 +44,11 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     std::fs::write(path, contents).map_err(|e| Error::io(format!("writing {}", path.display()), e))
 }
 
+/// Creates a directory and its parents, naming it on error.
+pub fn create_dir(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path).map_err(|e| Error::io(format!("creating {}", path.display()), e))
+}
+
 /// Keccak-256 of `bytes`, as 64 lowercase hex digits.
 pub fn keccak256_hex(bytes: &[u8]) -> String {
     alloy_primitives::hex::encode(alloy_primitives::keccak256(bytes))
