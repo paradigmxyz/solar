@@ -46,6 +46,7 @@ use evm2::{
     evm::{AccountInfo, InMemoryDB},
 };
 use num_bigint::{BigInt, Sign};
+use serde::Deserialize;
 use solar_parse::{
     ast::{self, ElementaryType, ItemKind, TypeKind, Visibility},
     interface::{Session, Span, data_structures::map::FxHashMap},
@@ -593,6 +594,19 @@ fn state_slots<'a>(
 
 static COMPILES: AtomicUsize = AtomicUsize::new(0);
 
+/// The compiler's combined JSON output, as far as the spec check reads it (an open schema: the
+/// compiler may write more).
+#[derive(Deserialize)]
+struct Combined {
+    #[serde(default)]
+    contracts: std::collections::BTreeMap<String, CombinedContract>,
+}
+
+#[derive(Deserialize)]
+struct CombinedContract {
+    bin: Option<String>,
+}
+
 /// Compiles `src` with Solar; returns each contract's creation code.
 fn compile(name: &str, src: &str) -> Result<FxHashMap<String, Vec<u8>>, String> {
     let dir = std::env::temp_dir().join(format!(
@@ -623,11 +637,11 @@ fn compile(name: &str, src: &str) -> Result<FxHashMap<String, Vec<u8>>, String> 
     if !ok {
         return Err("see the compiler's errors above".into());
     }
-    let json: serde_json::Value =
+    let json: Combined =
         serde_json::from_str(&json.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let mut out = FxHashMap::default();
-    for (k, v) in json.get("contracts").and_then(|c| c.as_object()).into_iter().flatten() {
-        let Some(bin) = v.get("bin").and_then(|b| b.as_str()) else { continue };
+    for (k, v) in &json.contracts {
+        let Some(bin) = &v.bin else { continue };
         if let Ok(code) = hex::decode(bin)
             && !code.is_empty()
         {
