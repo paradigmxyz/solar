@@ -113,17 +113,58 @@ pub(crate) struct CheckRow {
     pub returned: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undetermined: Option<usize>,
-    #[serde(default)]
+    /// Samples that returned with every postcondition decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<usize>,
+    #[serde(default, deserialize_with = "map_only_vec")]
     pub violations: Vec<CheckViolation>,
+}
+
+/// A `T` that decodes only from a JSON object. A derived `Deserialize` also takes a struct from
+/// a positional array, which no writer of these rows emits: a closed row is an object.
+pub(crate) struct MapOnly<T>(pub(crate) T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Object<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+            type Value = T;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_map(Object(std::marker::PhantomData)).map(MapOnly)
+    }
+}
+
+/// A list of objects, each decoded as `MapOnly` does.
+pub(crate) fn map_only_vec<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let v: Vec<MapOnly<T>> = Deserialize::deserialize(d)?;
+    Ok(v.into_iter().map(|x| x.0).collect())
+}
+
+/// Decodes the rows of a `--spec-check --json` line: a list of objects.
+pub(crate) fn parse_rows(json: &str) -> Result<Vec<CheckRow>, serde_json::Error> {
+    let rows: Vec<MapOnly<CheckRow>> = serde_json::from_str(json)?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
 impl CheckRow {
     /// Whether some sample exercised the target: one showed a violation, or one satisfied the
-    /// requires and returned, so the ensures were evaluated. A target every sample skipped (its
-    /// requires never held) or that always reverted tested nothing.
+    /// requires and returned with every postcondition decided. A target every sample skipped
+    /// (its requires never held), that always reverted, or whose postconditions the solver left
+    /// open in every return tested nothing.
     pub(crate) fn exercised(&self) -> bool {
-        !self.violations.is_empty()
-            || self.requires_held.unwrap_or(0) > 0 && self.returned.unwrap_or(0) > 0
+        !self.violations.is_empty() || self.decided.unwrap_or(0) > 0
     }
 }
 
@@ -244,6 +285,7 @@ impl Target<'_, '_> {
             requires_held: None,
             returned: None,
             undetermined: None,
+            decided: None,
             violations: vec![],
         }
     }
@@ -344,6 +386,7 @@ pub(crate) fn run<'a>(
         row.requires_held = Some(st.held);
         row.returned = Some(st.returned);
         row.undetermined = Some(st.undetermined);
+        row.decided = Some(st.decided);
         row.violations = st
             .violations
             .iter()
@@ -370,6 +413,9 @@ pub(crate) fn run<'a>(
         }
         if st.undetermined > 0 {
             let _ = write!(summary, ", {} undetermined", st.undetermined);
+        }
+        if st.returned > st.decided {
+            let _ = write!(summary, ", {} returned undecided", st.returned - st.decided);
         }
         if !failed {
             totals.held += 1;
@@ -1097,6 +1143,9 @@ struct Stats<'p, 'a> {
     returned: usize,
     succeeds: usize,
     undetermined: usize,
+    /// Samples that returned with every postcondition (ensures and invariants) decided: a
+    /// return whose postconditions the solver left open says nothing about them.
+    decided: usize,
     violations: Vec<Violation<'p, 'a>>,
     /// With `--spec-check-all`, the first sample whose requires hold and that panics where
     /// the proof says it cannot: an `assert` (and, with `--strict`, an overflow, a division by
@@ -1318,6 +1367,9 @@ fn check_target<'p, 'a>(
         let post_c = concrete(slots, &post);
         let sample = Sample { post: Some(&post_c), rets: &ret_terms, ..sample };
         let ens = eval(&mut v, &sample, &post_only)?;
+        if ens.iter().all(Option::is_some) {
+            st.decided += 1;
+        }
         for ((sp, what), r) in post_specs.iter().zip(&ens) {
             if *r != Some(false) || st.violations.iter().any(|x| std::ptr::eq(x.spec, *sp)) {
                 continue;
@@ -1488,6 +1540,9 @@ fn check_ctor<'p, 'a>(
         let post_c = concrete(slots, &post);
         let sample = Sample { post: Some(&post_c), ..sample };
         let ens = eval(&mut v, &sample, &post_only)?;
+        if ens.iter().all(Option::is_some) {
+            st.decided += 1;
+        }
         for ((sp, what), r) in post_specs.iter().zip(&ens) {
             if *r != Some(false) || st.violations.iter().any(|x| std::ptr::eq(x.spec, *sp)) {
                 continue;
@@ -1664,4 +1719,22 @@ fn show_state(slots: &[Slot], obs: &Observed, texts: &[&str]) -> String {
         }
     }
     out.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROW: &str = r#"{"fn":"C.f","declared":"C.f","decl":"a.sol:1:1","label":"C.f (proved)","kind":"proved","status":"violated","violations":[{"what":"w","spec":"s","cex":"c"}]}"#;
+
+    #[test]
+    fn check_rows_decode_only_objects() {
+        let rows = parse_rows(&format!("[{ROW}]")).unwrap();
+        assert_eq!(rows[0].violations[0].what, "w");
+        // refused: a row, or a violation, as a positional array
+        let arr = r#"[["C.f","C.f","a.sol:1:1","C.f (proved)","proved","held",null,null,null,null,null,null,[]]]"#;
+        assert!(parse_rows(arr).is_err());
+        let nested = ROW.replace(r#"{"what":"w","spec":"s","cex":"c"}"#, r#"["w","s","c"]"#);
+        assert!(parse_rows(&format!("[{nested}]")).is_err());
+    }
 }
