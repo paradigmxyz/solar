@@ -7477,7 +7477,6 @@ def main():
         )
         for k in (
             "CERTIFY_ALLOW_UNPINNED",
-            "CERTIFY_REPLAY_TRUST_UPSTREAM",
             "SOLAR",
             "CERTIFY_SKIP_BUILD",
             "CERTIFY_ALLOW_FOREIGN_SOLAR",

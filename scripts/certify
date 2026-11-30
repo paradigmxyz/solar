@@ -1092,8 +1092,6 @@ PYEOF
     # shards' records (every shard exits 0 on the same closure, reports its admission, and their
     # proofs are an exact disjoint union of its theorems) and writes the receipt, or the run fails;
     # its kernel must be the toolchain's (the same Lean commit).
-    [[ "${CERTIFY_REPLAY_TRUST_UPSTREAM:-}" != 1 ]] ||
-        die "CERTIFY_REPLAY_TRUST_UPSTREAM is gone: the kernel replays final's whole constant closure in every run"
     shards="${CERTIFY_REPLAY_SHARDS:-1}"
     [[ "$shards" =~ ^[1-9][0-9]*$ ]] || die "CERTIFY_REPLAY_SHARDS is not a positive number: $shards"
     stmt_const="Certified.$name.Final.Statement"
