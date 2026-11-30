@@ -234,10 +234,13 @@ pub struct BindArgs {
     /// The solar checkout whose HEAD the bases check; default: this one.
     #[arg(long, value_name = "DIR", hide = true)]
     pub checkout: Option<PathBuf>,
-    /// Compiles every job this many times into new directories; every run must export the same
-    /// files and bytes.
-    #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+    /// Compiles every job this many times (at least twice) into new directories; every run must
+    /// export the same files and bytes.
+    #[arg(long, value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u32).range(2..))]
     pub runs: u32,
+    /// The SHA-256 the inventory's bytes must have.
+    #[arg(long, value_name = "SHA256", required = true)]
+    pub inventory_sha256: Option<String>,
     /// Runs this many compiles or Lean checks at a time.
     #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     pub jobs: u64,
@@ -604,6 +607,12 @@ pub fn bind_command(
         runs: args.runs,
         jobs: usize::try_from(args.jobs).unwrap_or(usize::MAX),
         control: args.control.as_deref().and_then(bind::Control::from_name),
+        inventory_sha256: args
+            .inventory_sha256
+            .as_deref()
+            .unwrap_or_default()
+            .parse()
+            .map_err(|e| Error::refused(format!("bind: --inventory-sha256: {e}")))?,
     };
     let admissions = || {
         if runner.cgroup_parent.is_some() { runner.admissions() } else { Ok(Vec::new()) }
