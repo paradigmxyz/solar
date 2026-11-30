@@ -231,7 +231,7 @@ impl fmt::Display for EditError {
         match self {
             Self::NoSite(m) => write!(f, "{m}: the stage has no such code"),
             Self::WrongKind { mutation, kind } => {
-                write!(f, "{mutation}: does not edit a {kind} stage")
+                write!(f, "{mutation}: does not edit {kind} stages")
             }
             Self::NeedsInput(m) => write!(f, "{m}: needs the pass's input stage"),
         }
@@ -1425,7 +1425,7 @@ mod tests {
             assert_eq!(Mutation::from_id(m.id()), Some(*m));
             assert_eq!(t.negative(*m).expect("entry").id, m.id());
         }
-        let mut bad = t.clone();
+        let mut bad = t;
         bad.mutants.remove("evm-no-log");
         bad.mutants.insert(
             "evm-made-up".into(),
@@ -1480,7 +1480,7 @@ mod tests {
             remappings: vec![],
             source_closure_sha256: None,
         };
-        let manifest_text = manifest.clone().write();
+        let manifest_text = manifest.write();
         util::write(&dir.path().join("gen/stages.json"), &manifest_text).expect("write");
         let base = CertifyRequest {
             name: "entry_1".into(),
@@ -1529,5 +1529,94 @@ mod tests {
         let e = write_mutant(dir.path(), &base, Mutation::AddSub, "Nope.json", &edited, &table)
             .expect_err("no such stage");
         assert_data_eq!(e.to_string(), str!["the stage manifest has no stage Nope.json"]);
+    }
+
+    fn fixture(name: &str) -> Stage {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/negatives").join(name);
+        Stage::read(&util::read_to_string(&path).expect("read")).expect("a stage")
+    }
+
+    /// Each mutation on the exported stages of the fixture tree: edited, or why not.
+    #[test]
+    fn fixture_stages() {
+        let mut out = String::new();
+        for name in ["Stage0.json", "Evm6.json"] {
+            let stage = fixture(name);
+            out.push_str(&format!("{name} ({})\n", stage.program.kind()));
+            for m in Mutation::ALL {
+                let input = m.needs_input().then_some(&stage);
+                let what = match m.apply(&stage, input) {
+                    Ok(edited) => {
+                        let d = diff(&stage, &edited);
+                        format!("{} line(s) changed", d.lines().count())
+                    }
+                    Err(e) => format!("not applied ({e})"),
+                };
+                out.push_str(&format!("  {m}: {what}\n"));
+            }
+        }
+        assert_data_eq!(
+            out,
+            str![[r#"
+Stage0.json (mir)
+  evm-add-sub: not applied (evm-add-sub: does not edit mir stages)
+  evm-sstore-key: not applied (evm-sstore-key: does not edit mir stages)
+  evm-no-callvalue-check: not applied (evm-no-callvalue-check: does not edit mir stages)
+  evm-no-overflow-check: not applied (evm-no-overflow-check: does not edit mir stages)
+  evm-no-log: not applied (evm-no-log: does not edit mir stages)
+  evm-no-keccak: not applied (evm-no-keccak: does not edit mir stages)
+  evm-log-topic: not applied (evm-log-topic: does not edit mir stages)
+  evm-log-offset: not applied (evm-log-offset: does not edit mir stages)
+  evm-mapping-key: not applied (evm-mapping-key: does not edit mir stages)
+  evm-mapping-slot: not applied (evm-mapping-slot: does not edit mir stages)
+  evm-nested-mapping-key: not applied (evm-nested-mapping-key: does not edit mir stages)
+  evm-log-swap-topics: not applied (evm-log-swap-topics: does not edit mir stages)
+  evm-no-storage-check: not applied (evm-no-storage-check: does not edit mir stages)
+  evm-no-all-ones-branch: not applied (evm-no-all-ones-branch: does not edit mir stages)
+  evm-mul-add: not applied (evm-mul-add: does not edit mir stages)
+  evm-no-narrow-check: not applied (evm-no-narrow-check: does not edit mir stages)
+  evm-call-kind: not applied (evm-call-kind: does not edit mir stages)
+  evm-no-call-check: not applied (evm-no-call-check: does not edit mir stages)
+  evm-jump-table: not applied (evm-jump-table: does not edit mir stages)
+  evm-loop-add-sub: not applied (evm-loop-add-sub: does not edit mir stages)
+  evm-loop-exit: not applied (evm-loop-exit: does not edit mir stages)
+  mir-wrote: not applied (mir-wrote: the stage has no such code)
+  mir-wrote-cast: not applied (mir-wrote-cast: the stage has no such code)
+  mir-wrote-phi: not applied (mir-wrote-phi: the stage has no such code)
+  mir-wrote-op: not applied (mir-wrote-op: the stage has no such code)
+  mir-swap-results: not applied (mir-swap-results: the stage has no such code)
+  mir-unbound-result: not applied (mir-unbound-result: the stage has no such code)
+Evm6.json (evm)
+  evm-add-sub: not applied (evm-add-sub: the stage has no such code)
+  evm-sstore-key: not applied (evm-sstore-key: the stage has no such code)
+  evm-no-callvalue-check: 2 line(s) changed
+  evm-no-overflow-check: not applied (evm-no-overflow-check: the stage has no such code)
+  evm-no-log: not applied (evm-no-log: the stage has no such code)
+  evm-no-keccak: not applied (evm-no-keccak: the stage has no such code)
+  evm-log-topic: not applied (evm-log-topic: the stage has no such code)
+  evm-log-offset: not applied (evm-log-offset: the stage has no such code)
+  evm-mapping-key: not applied (evm-mapping-key: the stage has no such code)
+  evm-mapping-slot: not applied (evm-mapping-slot: the stage has no such code)
+  evm-nested-mapping-key: not applied (evm-nested-mapping-key: the stage has no such code)
+  evm-log-swap-topics: not applied (evm-log-swap-topics: the stage has no such code)
+  evm-no-storage-check: not applied (evm-no-storage-check: the stage has no such code)
+  evm-no-all-ones-branch: not applied (evm-no-all-ones-branch: the stage has no such code)
+  evm-mul-add: not applied (evm-mul-add: the stage has no such code)
+  evm-no-narrow-check: not applied (evm-no-narrow-check: the stage has no such code)
+  evm-call-kind: not applied (evm-call-kind: the stage has no such code)
+  evm-no-call-check: not applied (evm-no-call-check: the stage has no such code)
+  evm-jump-table: not applied (evm-jump-table: the stage has no such code)
+  evm-loop-add-sub: not applied (evm-loop-add-sub: the stage has no such code)
+  evm-loop-exit: not applied (evm-loop-exit: the stage has no such code)
+  mir-wrote: not applied (mir-wrote: does not edit evm stages)
+  mir-wrote-cast: not applied (mir-wrote-cast: does not edit evm stages)
+  mir-wrote-phi: not applied (mir-wrote-phi: does not edit evm stages)
+  mir-wrote-op: not applied (mir-wrote-op: does not edit evm stages)
+  mir-swap-results: not applied (mir-swap-results: does not edit evm stages)
+  mir-unbound-result: not applied (mir-unbound-result: does not edit evm stages)
+
+"#]]
+        );
     }
 }
