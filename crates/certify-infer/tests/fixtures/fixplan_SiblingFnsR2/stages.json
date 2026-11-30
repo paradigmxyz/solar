@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.SiblingFnsR2",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "SiblingFnsR2.sol",
@@ -174,7 +176,7 @@
         "pass": "terminal-layout",
         "pass_run": 0,
         "previous": "Evm11.json",
-        "sha256": "0c154e53e4371888c7350c84ec6eede783901560e83377abd1cc398ff3e917ee"
+        "sha256": "6741e4a90d6c2aff00c02dd09110aacc686896cea86b56443de02a541efbeea7"
       }
     ]
   }

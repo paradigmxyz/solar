@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.ClampWrongSpecR2",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "ClampWrongSpecR2.sol",
@@ -114,7 +116,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 1,
         "previous": "Evm3.json",
-        "sha256": "02800d3c3c54b13e7ae525100e968a6b448105e04bcbba9c01e0af26ccfb86de"
+        "sha256": "9081d4c2fbc2890d905b2134adc6701786ef7478e63d95856443491adb7a9c33"
       }
     ]
   }

@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.AbiNestedReturn",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "abi_nested_return.sol",
@@ -254,7 +256,7 @@
         "pass": "late-word",
         "pass_run": 0,
         "previous": "Evm15.json",
-        "sha256": "da53b961246a871357188d310663bfc73f187a0b3ced8c414c271c356f427530"
+        "sha256": "6b83230f96daf4623086f296cf59ad436deda5650abaf50c1a030883b0abc43f"
       }
     ]
   }

@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.RecSum",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "RecSum.sol",
@@ -124,7 +126,7 @@
         "pass": "block-layout",
         "pass_run": 1,
         "previous": "Evm5.json",
-        "sha256": "b7b1b389710af1f8e880cbe1ac73cbfe92452a599b9483c330b3eead57b375e5"
+        "sha256": "4756ba534c73d9846f0f844d48ea9fd1809d6307a009d3bc4682f733b6353650"
       }
     ]
   }

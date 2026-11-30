@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.FlagSucceedsAlways",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "FlagSucceedsAlways.sol",
@@ -104,7 +106,7 @@
         "pass": "block-cse",
         "pass_run": 0,
         "previous": "Evm4.json",
-        "sha256": "f6d794dc9dfa9ac970bd50492af88d6fd69fee43b9643be101e9f7faa66623a6"
+        "sha256": "dfc1c0aa4b2845624ed5fa8c77fc72545ee565040591bac07d7111a42d15ca66"
       }
     ]
   }

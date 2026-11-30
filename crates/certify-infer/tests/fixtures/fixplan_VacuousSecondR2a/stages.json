@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.VacuousSecondR2a",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "VacuousSecondR2a.sol",
@@ -84,7 +86,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 1,
         "previous": "Evm2.json",
-        "sha256": "869c69d9fcb5393d7de8dc602a6f16f56f5419158ade4bf846f090394f959b49"
+        "sha256": "876a0552f06eff2cb84bcd24184e0b12cdcfd4660010b0f7cc8bb48112b0566a"
       }
     ]
   }

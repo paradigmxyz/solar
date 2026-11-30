@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.AddmodMulmod",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "addmod_mulmod.sol",
@@ -144,7 +146,7 @@
         "pass": "block-layout",
         "pass_run": 1,
         "previous": "Evm5.json",
-        "sha256": "e122a17b079238e175f48feac8f2ff9af9d080fc5a9d8099bcfbfafa4eaaa724"
+        "sha256": "c0f6cb8490e859a1d21ffc2e6b4e06b32c4b84d60e451820a19442e3a8ad60da"
       }
     ]
   }

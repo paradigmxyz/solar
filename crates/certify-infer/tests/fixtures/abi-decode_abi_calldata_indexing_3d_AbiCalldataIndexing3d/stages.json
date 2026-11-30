@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.AbiCalldataIndexing3d",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "abi_calldata_indexing_3d.sol",
@@ -154,7 +156,7 @@
         "pass": "reorder-expressions",
         "pass_run": 0,
         "previous": "Evm6.json",
-        "sha256": "84447586333003b552d1adf67c09471af546acf91eb631800a39bb62dbd37143"
+        "sha256": "ec1713900efa0891875e0573290579f0df3f2afd2b19b64ccc12ed9d53180f82"
       }
     ]
   }

@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.StructBlockEnums",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "struct_block_enums.sol",
@@ -254,7 +256,7 @@
         "pass": "late-word",
         "pass_run": 0,
         "previous": "Evm15.json",
-        "sha256": "037008f9587ce21cde867449a6571d3944eecac286b2c3e63fa6319d28124c69"
+        "sha256": "5f8bd42b7ff870deced701d8d0c39fd8fba8850b6e7eecd65a6307c12d2a6c5e"
       }
     ]
   }

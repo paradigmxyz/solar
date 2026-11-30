@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.Counter",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "Counter.sol",
@@ -124,7 +126,7 @@
         "pass": "loop-layout",
         "pass_run": 0,
         "previous": "Evm6.json",
-        "sha256": "0ccb3cd9bb01b31cab4b832f49558b94c267952d2571c01d78a3722147d25890"
+        "sha256": "434de0b6c7227f972a1062d38202698f7c27efcf4f99ff88d4caa80d12ea2a6f"
       }
     ]
   }

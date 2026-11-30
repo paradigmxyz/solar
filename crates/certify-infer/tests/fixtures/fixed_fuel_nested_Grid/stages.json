@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.Grid",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "nested.sol",
@@ -104,7 +106,7 @@
         "pass": "loop-layout",
         "pass_run": 0,
         "previous": "Evm4.json",
-        "sha256": "a249d1f2e7bf3a882413832f34d7232e241aa6d03146ace2cdd30664df2e2a2a"
+        "sha256": "25c81178c4f7c89f528b819d3ba9a29205e2ade55615597d8f411c7fd959c219"
       }
     ]
   }

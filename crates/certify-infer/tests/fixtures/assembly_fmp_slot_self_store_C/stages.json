@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.C",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "fmp_slot_self_store.sol",
@@ -124,7 +126,7 @@
         "pass": "peephole",
         "pass_run": 1,
         "previous": "Evm6.json",
-        "sha256": "20c7d345620d4a10730a7ec9402d06e9e1989f63f064cc5641f58ca9c8036bc6"
+        "sha256": "9b218629d05fbeb916227b4c1dae9f057b6bfc290f4648754848bfb211aa10f6"
       }
     ]
   }
