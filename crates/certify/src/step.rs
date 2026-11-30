@@ -187,13 +187,13 @@ const ENDING: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 
 /// The calling thread's signal mask while a step runs: the ending signals it does not ignore, and
 /// SIGCHLD, blocked so that it waits for either. Dropping it puts the mask it replaced back.
-struct Signals {
+pub(crate) struct Signals {
     set: libc::sigset_t,
     old: libc::sigset_t,
 }
 
 impl Signals {
-    fn block() -> Self {
+    pub(crate) fn block() -> Self {
         // SAFETY: sigset_t is plain data, and these calls only read and write the sets given.
         unsafe {
             let mut set: libc::sigset_t = std::mem::zeroed();
@@ -216,21 +216,27 @@ impl Signals {
     }
 
     /// Waits up to 100 ms for one of the signals; the ending signal that came, if any.
-    fn wait(&self) -> Option<libc::c_int> {
+    pub(crate) fn wait(&self) -> Option<libc::c_int> {
         let timeout = libc::timespec { tv_sec: 0, tv_nsec: 100_000_000 };
         // SAFETY: the set and the timeout are valid, and no siginfo is asked for.
         let sig = unsafe { libc::sigtimedwait(&self.set, std::ptr::null_mut(), &timeout) };
         (sig > 0 && sig != libc::SIGCHLD).then_some(sig)
     }
 
-    /// Ends this process with `sig`, its default action restored and the mask put back; returns
-    /// 128 + `sig` only if that did not end it.
-    fn raise(self, sig: libc::c_int) -> i32 {
+    /// Ends this process with `sig`, its default action restored, the mask put back and `sig`
+    /// unblocked, even when it came blocked; returns 128 + `sig` only if that did not end it.
+    pub(crate) fn raise(self, sig: libc::c_int) -> i32 {
         // SAFETY: restoring a signal's default action.
         unsafe { libc::signal(sig, libc::SIG_DFL) };
         drop(self);
-        // SAFETY: signalling the calling thread.
-        unsafe { libc::raise(sig) };
+        // SAFETY: sigset_t is plain data; unblocking one signal and signalling the calling thread.
+        unsafe {
+            let mut only: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut only);
+            libc::sigaddset(&mut only, sig);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &only, std::ptr::null_mut());
+            libc::raise(sig);
+        }
         128 + sig
     }
 }

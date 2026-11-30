@@ -751,7 +751,9 @@ impl ReplayCgroup {
     /// admits it, and after it exits the cgroup's and the shards' admissions (read from the
     /// replay's result) are written and the cgroup, with the coordinator leaf the replay left in
     /// it, is removed. Refused when the cgroup cannot be made, does not admit the launcher, or
-    /// cannot be removed.
+    /// cannot be removed. A TERM, INT or HUP to the driver (one it does not ignore) kills the
+    /// replay and everything in its cgroup, releases the cgroup and ends the driver with that
+    /// signal, as the step wrapper does ([`step::run`](crate::step::run)).
     pub fn run(
         &self,
         inv: &Invocation,
@@ -760,6 +762,9 @@ impl ReplayCgroup {
         mb: u64,
     ) -> Result<(Option<i32>, String)> {
         let unit = "replay";
+        // NOTE: the signals are blocked before the cgroup exists, so one that comes once it does
+        // is waited for rather than ending the driver with the cgroup left behind.
+        let signals = crate::step::Signals::block();
         let cg =
             self.roots.create_replay(&self.parent, &crate::step::cgroup_name(unit), shards, mb)?;
         let held = Invocation {
@@ -798,17 +803,49 @@ impl ReplayCgroup {
                 let _ = stdin.write_all(b"1");
             }
         }
-        let out = child.wait_with_output();
+        // NOTE: the output is read on a thread of its own, which keeps the blocked mask, so that
+        // this one waits for the replay or an ending signal.
+        let pipe = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                use std::io::Read as _;
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        });
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => {}
+                Err(e) => break Err(Error::io("waiting for the replay", e)),
+            }
+            if let Some(sig) = signals.wait() {
+                // The replay, its shards and everything else in its cgroup.
+                let _ = std::fs::write(cg.dir().join("cgroup.kill"), "1");
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Err(e) = cg.release() {
+                    eprintln!("certify: warning: {e}");
+                }
+                let exit = signals.raise(sig);
+                return Err(Error::Refused {
+                    message: format!("the replay was stopped by signal {sig}"),
+                    exit,
+                });
+            }
+        };
         let ran = (|| -> Result<(Option<i32>, String)> {
-            let out = out.map_err(|e| Error::io("waiting for the replay", e))?;
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            let status = status?;
+            let bytes = reader.join().unwrap_or_default();
+            let stdout = String::from_utf8_lossy(&bytes).into_owned();
             let mut file = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(log)
                 .map_err(|e| Error::io(format!("opening {}", log.display()), e))?;
             use std::io::Write as _;
-            let _ = file.write_all(&out.stdout);
+            let _ = file.write_all(&bytes);
             let mut admission = admitted?;
             admission.memory_peak = cg.memory_peak();
             util::write(&self.admission_dir.join(format!("{unit}.json")), admission.write())?;
@@ -830,9 +867,10 @@ impl ReplayCgroup {
                     return Err(Error::refused(why));
                 }
             }
-            Ok((out.status.code(), stdout))
+            Ok((status.code(), stdout))
         })();
         let removed = cg.release();
+        drop(signals);
         let ran = ran?;
         removed?;
         Ok(ran)
