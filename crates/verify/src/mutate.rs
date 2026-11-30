@@ -649,12 +649,14 @@ fn draw(
 /// One row of a verification run's `--json` output.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct VerifyRow {
+pub(crate) struct VerifyRow {
     #[serde(rename = "file")]
     _file: String,
     #[serde(rename = "fn")]
-    func: String,
-    status: String,
+    pub func: String,
+    /// The declaration (see `crate::decl_key`).
+    pub decl: String,
+    pub status: String,
     #[serde(rename = "ms")]
     _ms: u64,
     #[serde(rename = "checks")]
@@ -692,10 +694,24 @@ struct ResultRow<'r> {
 /// `(fn, status)` of each row of a `--json` run; none when it printed no rows it could
 /// read.
 fn json_rows(stdout: &[u8]) -> Vec<(String, String)> {
+    verify_rows(stdout).into_iter().map(|r| (r.func, r.status)).collect()
+}
+
+/// The rows of a verification run's `--json` line, none when it printed none; an error when
+/// it printed rows that do not decode.
+pub(crate) fn try_verify_rows(stdout: &[u8]) -> Result<Vec<VerifyRow>, serde_json::Error> {
     let out = String::from_utf8_lossy(stdout);
-    let Some(json) = out.lines().find_map(|l| l.strip_prefix("JSON ")) else { return vec![] };
-    let rows: Vec<VerifyRow> = serde_json::from_str(json).unwrap_or_default();
-    rows.into_iter().map(|r| (r.func, r.status)).collect()
+    let Some(json) = out.lines().find_map(|l| l.strip_prefix("JSON ")) else { return Ok(vec![]) };
+    serde_json::from_str(json)
+}
+
+/// As `try_verify_rows`, ending the run (status 3) on rows that do not decode: what the
+/// verifier said is then unknown, and reading it as no rows would decide nothing.
+pub(crate) fn verify_rows(stdout: &[u8]) -> Vec<VerifyRow> {
+    try_verify_rows(stdout).unwrap_or_else(|e| {
+        eprintln!("error: the verifier's --json rows do not decode: {e}");
+        std::process::exit(3)
+    })
 }
 
 /// solc's standard JSON input, as mutation testing writes it.
