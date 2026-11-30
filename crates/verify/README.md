@@ -41,7 +41,8 @@ Flags:
   errors instead of reverting paths.
 - `--timeout MS`: per obligation, default 10000.
 - `--only Contract[.fn]`: verify one contract or function.
-- `--jobs N`: verify functions in N processes.
+- `--jobs N`: verify functions in N processes. A run that writes or checks a file of its own (the
+  dumps, the Lean and spec exports, `--instrument`, the loop heads) runs in one process.
 - `--json`: also print one JSON row per function.
 - `--dump-smt FILE`: write the SMT-LIB sent to the solver.
 - `--dry-run`: generate every obligation without running a solver (with `--dump-smt`).
