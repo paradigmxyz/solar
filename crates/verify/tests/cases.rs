@@ -2145,3 +2145,8 @@ fn entry_call_invs() {
 fn entry_call_invs_derived() {
     check("tests/cases/entry_call_invs_derived.sol")
 }
+
+#[test]
+fn member_vs_library() {
+    check("tests/cases/member_vs_library.sol")
+}
