@@ -7,10 +7,11 @@
 //! prints `certify: error: MESSAGE` and exits with the refusal's status.
 
 use crate::{
-    Error, Result,
-    lake::{self, LakeLean, LakeSettings},
+    Error, Result, guard,
+    lake::{LakeLean, LakeSettings},
     pins, provenance,
     run::{self, Layout, Solar},
+    step::{self, Step},
     util,
     verdict::{self, Outcome},
 };
@@ -50,6 +51,7 @@ pub const ENV_VARS: &[&str] = &[
     "LEAN_NUM_THREADS",
     "CARGO_BUILD_JOBS",
     "CARGO_TARGET_DIR",
+    "CERTIFY_CGROUP_PARENT",
 ];
 
 /// The environment a run sees: the variables of [`ENV_VARS`] that are set. Taken once, so that
@@ -123,6 +125,9 @@ pub enum Cmd {
     Run(RunArgs),
     /// Checks `tools/certify/pins.json` against the files it is generated from, or regenerates
     /// it from a solidity-lean checkout at the pin.
+    /// Runs one step of a run in its own cgroup and sandbox (the driver's own wrapper).
+    #[command(hide = true)]
+    Step(StepArgs),
     Pins {
         /// Regenerate the file from this solidity-lean checkout instead of checking it.
         #[arg(long, value_name = "DIR")]
@@ -150,6 +155,9 @@ pub struct RunArgs {
     /// Stops after the request: prints the PREPARED line, runs no proof.
     #[arg(long)]
     pub prepare_only: bool,
+    /// Skips the negative controls.
+    #[arg(long)]
+    pub no_negatives: bool,
     /// The lake program.
     #[arg(long, default_value = "lake")]
     pub lake: PathBuf,
@@ -168,6 +176,7 @@ pub fn main() -> ExitCode {
     let root = workspace_root();
     let result = match cli.command {
         Cmd::Run(args) => run_prepare(&root, &env, &args, &command, &mut stdout, &mut stderr),
+        Cmd::Step(s) => step_command(&s),
         Cmd::Pins { write } => pins_command(&root, write.as_deref(), &mut stdout),
     };
     match result {
@@ -414,30 +423,94 @@ pub fn run_prepare(
 
     let _ = writeln!(out, "== 4. Lean");
     let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
+    let penv = pins::Env::new(env.0.clone());
+    if penv.is_one("CERTIFY_CLEAN_BUILD") {
+        guard::clean_build(&lean_dir)?;
+    }
+    caveats.extend(provenance::Caveats::clean_build(&penv));
     let log = lean_dir.join(format!(".lake/certify-{name}.log"));
-    let mut lean = LakeLean::new(args.lake.clone(), lean_dir.clone(), settings, log);
+    // Each module builds through the step wrapper: the read-only home but the package's build,
+    // and a child cgroup of CERTIFY_CGROUP_PARENT when the caller delegates one.
+    let exe = std::env::current_exe().map_err(|e| Error::io("finding solar-certify", e))?;
+    let build_dir = lean_dir.join(".lake/build");
+    let admission_dir = dir.join("admission");
+    let _ = std::fs::remove_dir_all(&admission_dir);
+    let cgroup_parent = env.get("CERTIFY_CGROUP_PARENT").map(str::to_string);
+    let step_memory = settings.memory_mb.saturating_mul(settings.jobs);
+    let prefix = |unit: &str| -> Vec<String> {
+        let step = Step {
+            rw: Some(build_dir.clone()),
+            cgroup_parent: cgroup_parent.clone(),
+            memory_mb: step_memory,
+            unit: unit.to_string(),
+            admission: cgroup_parent
+                .as_ref()
+                .map(|_| admission_dir.join(format!("{}.json", step::cgroup_name(unit)))),
+        };
+        let mut argv = settings.wrap.clone();
+        argv.push(exe.display().to_string());
+        argv.extend(step.args());
+        argv
+    };
+    let mut settings_unwrapped = settings.clone();
+    // NOTE: the step prefix already carries CERTIFY_WRAP, so lake's own wrap is left out of builds.
+    settings_unwrapped.wrap.clear();
+    let mut lean = LakeLean::new(args.lake.clone(), lean_dir.clone(), settings_unwrapped, log);
     lean.replay_receipt = Some(dir.join(&layout.replay));
     let tier = tier_name(request.tier);
     let record_rel = format!("{run_rel}/{}", layout.record);
-    let (status, outcome, report, replay) = match lake::prove(&mut lean, &request_path) {
-        Ok(proved) => {
-            let status =
-                run::decide(request.tier, &proved.check_final, Some(&proved.replay), &caveats);
-            let outcome =
-                outcome_of(status, &name, &tier, &record_rel, &proved.check_final, &caveats);
-            (status, outcome, proved.check_final, Some(proved.replay))
+    let lib = build_dir.join("lib/lean");
+    let (mut status, mut outcome, report, replay) =
+        match guard::prove_guarded(&mut lean, &request_path, &lib, &prefix) {
+            Ok(proved) => {
+                let status =
+                    run::decide(request.tier, &proved.check_final, Some(&proved.replay), &caveats);
+                let outcome =
+                    outcome_of(status, &name, &tier, &record_rel, &proved.check_final, &caveats);
+                (status, outcome, proved.check_final, Some(proved.replay))
+            }
+            Err(Error::Refused { message, .. }) => {
+                let report = LeanReport {
+                    module: request.module.clone(),
+                    tool: "solar-certify".into(),
+                    theorems: Vec::new(),
+                    probes: BTreeMap::new(),
+                };
+                (Status::Rejected, Outcome::Rejected(message), report, None)
+            }
+            Err(e) => return Err(e),
+        };
+
+    // The negative controls, against the expected classes the pinned checkout holds.
+    let mut negatives = Vec::new();
+    if !args.no_negatives && status != Status::Rejected {
+        let _ = writeln!(out, "== 5. negative controls");
+        let table_path = lean_dir.join(guard::NEGATIVES_TABLE);
+        if table_path.is_file() {
+            let table = crate::negatives::Table::load(&table_path)?;
+            let stages_dir = dir.join(layout.stage_manifest(&export.contract));
+            let stages_dir = stages_dir.parent().expect("a file has a parent");
+            let mutants = guard::write_mutants(&dir, stages_dir, &export, &request, &table)?;
+            let controls = guard::run_controls(&mut lean, &mutants, &prefix);
+            for c in &controls {
+                let _ = writeln!(out, "{}", c.line());
+                negatives.push(c.line());
+            }
+            if let Some(failed) = controls.iter().find(|c| !c.passed()) {
+                status = Status::Rejected;
+                outcome = Outcome::Rejected(format!("negative control: {}", failed.line()));
+            }
+        } else {
+            let caveat = guard::no_table_caveat();
+            let _ = writeln!(out, "{caveat}");
+            negatives.push(caveat.clone());
+            caveats.push(caveat);
+            if status == Status::Certified {
+                status = Status::Checked;
+                outcome = outcome_of(status, &name, &tier, &record_rel, &report, &caveats);
+            }
         }
-        Err(Error::Refused { message, .. }) => {
-            let report = LeanReport {
-                module: request.module.clone(),
-                tool: "solar-certify".into(),
-                theorems: Vec::new(),
-                probes: BTreeMap::new(),
-            };
-            (Status::Rejected, Outcome::Rejected(message), report, None)
-        }
-        Err(e) => return Err(e),
-    };
+    }
     let record = run::record(&request, status, &report, replay, export.manifest_sha256, caveats);
     let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));
     let mut receipts = vec![layout.request.clone()];
@@ -458,13 +531,48 @@ pub fn run_prepare(
         source: source_in_run,
         compiler: export.manifest.compiler.version.clone(),
         solar_sha256: util::sha256_file(&solar_path)?,
-        negatives: Vec::new(),
-        admission: Vec::new(),
+        negatives,
+        admission: step::admissions(&admission_dir)?,
         receipts,
     };
     run::finish(&dir, &layout, &export, record, verdict.clone(), finish)?;
     let _ = writeln!(out, "{}", verdict.line);
     Ok(verdict.exit)
+}
+
+/// The arguments of the hidden `step` command ([`Step`]).
+#[derive(Debug, clap::Args)]
+pub struct StepArgs {
+    /// The one writable directory of the read-only home.
+    #[arg(long)]
+    pub rw: Option<PathBuf>,
+    /// The delegated cgroup to make the step's cgroup in.
+    #[arg(long, requires = "memory_mb")]
+    pub cgroup_parent: Option<String>,
+    /// The step cgroup's memory cap, in MB.
+    #[arg(long, default_value_t = 0)]
+    pub memory_mb: u64,
+    /// What the step is.
+    #[arg(long, default_value = "step")]
+    pub unit: String,
+    /// Where the step's admission goes.
+    #[arg(long)]
+    pub admission: Option<PathBuf>,
+    /// The command.
+    #[arg(last = true, required = true)]
+    pub command: Vec<String>,
+}
+
+/// `step`: runs the command as [`step::run`] does and exits with its status.
+pub fn step_command(args: &StepArgs) -> Result<i32> {
+    let step = Step {
+        rw: args.rw.clone(),
+        cgroup_parent: args.cgroup_parent.clone(),
+        memory_mb: args.memory_mb,
+        unit: args.unit.clone(),
+        admission: args.admission.clone(),
+    };
+    step::run(&step, &crate::resources::Roots::system(), &args.command)
 }
 
 /// `pins`: checks the committed pins, or writes them from a solidity-lean checkout.
