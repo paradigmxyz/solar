@@ -1,12 +1,13 @@
 {
   "schema": "solar-certify",
-  "version": "2.1",
+  "version": "2.2",
   "kind": "pins",
   "body": {
     "packages": [
       {
         "name": "mathlib",
-        "rev": "v4.35.0"
+        "rev": "v4.35.0",
+        "sha256": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
       }
     ],
     "solar_verify": {

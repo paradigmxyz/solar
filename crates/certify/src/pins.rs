@@ -170,9 +170,9 @@ pub fn parse_solc(gen_sh: &str) -> Result<SolcPin> {
     Ok(SolcPin { version: version.to_string(), sha256 })
 }
 
-/// The git packages solidity-lean's `lake-manifest.json` pins, in its order (path packages have
-/// no revision: they are part of the checkout).
-pub fn parse_packages(lake_manifest: &str) -> Result<Vec<PackagePin>> {
+/// The git packages solidity-lean's `lake-manifest.json` pins, each its name and revision, in its
+/// order (path packages have no revision: they are part of the checkout).
+pub fn parse_packages(lake_manifest: &str) -> Result<Vec<(String, String)>> {
     let bad = |what: String| Error::Other(format!("lake-manifest.json: {what}"));
     let v: serde_json::Value =
         serde_json::from_str(lake_manifest).map_err(|e| bad(format!("not JSON: {e}")))?;
@@ -191,7 +191,7 @@ pub fn parse_packages(lake_manifest: &str) -> Result<Vec<PackagePin>> {
                     .and_then(|r| r.as_str())
                     .filter(|r| is_commit(r))
                     .ok_or_else(|| bad(format!("package {name} has no full rev")))?;
-                out.push(PackagePin { name: name.to_string(), rev: rev.to_string() });
+                out.push((name.to_string(), rev.to_string()));
             }
             Some("path") => {}
             other => return Err(bad(format!("package {name} has type {other:?}"))),
@@ -215,6 +215,8 @@ pub struct PinSources<'a> {
     pub lean_toolchain: &'a str,
     /// solidity-lean's `lake-manifest.json` at the pin.
     pub lake_manifest: &'a str,
+    /// Each package's digest ([`crate::provenance::package_digest`]), by name.
+    pub package_digests: &'a BTreeMap<String, solar_certify_schema::Sha256>,
 }
 
 /// The pins made from their sources.
@@ -231,14 +233,26 @@ pub fn generate(sources: &PinSources<'_>) -> Result<Pins> {
         solar_verify: sources.solar_verify_pin.map(parse_solar_verify_pin).transpose()?,
         solc: parse_solc(sources.gen_sh)?,
         toolchain: ToolchainPin { name, digest: parse_toolchain_sha256(sources.toolchain_sha256)? },
-        packages: parse_packages(sources.lake_manifest)?,
+        packages: parse_packages(sources.lake_manifest)?
+            .into_iter()
+            .map(|(name, rev)| {
+                let sha256 = *sources
+                    .package_digests
+                    .get(&name)
+                    .ok_or_else(|| Error::Other(format!("lake package {name} has no digest")))?;
+                Ok(PackagePin { name, rev, sha256 })
+            })
+            .collect::<Result<_>>()?,
     };
     validate(&pins)?;
     Ok(pins)
 }
 
 /// The pins made from the solar checkout at `root` and solidity-lean's files at the pinned commit
-/// of the git checkout `solidity_lean` (read with `git show`, whatever its worktree holds).
+/// of the git checkout `solidity_lean` (read with `git show`, whatever its worktree holds), and
+/// the digest of each lake package its manifest pins, from its checkout
+/// `solidity_lean/.lake/packages/NAME`, which must be exactly the pinned revision
+/// ([`crate::provenance::package_state`]).
 pub fn generate_from_checkout(root: &Path, solidity_lean: &Path) -> Result<Pins> {
     let rev = crate::util::read_to_string(&root.join(REV_PATH))?;
     let pin = parse_rev(&rev)?;
@@ -260,6 +274,12 @@ pub fn generate_from_checkout(root: &Path, solidity_lean: &Path) -> Result<Pins>
     let gen_sh = show("scripts/refinement/gen.sh")?;
     let lean_toolchain = show("lean-toolchain")?;
     let lake_manifest = show("lake-manifest.json")?;
+    let mut package_digests = BTreeMap::new();
+    for (name, rev) in parse_packages(&lake_manifest)? {
+        let dir = solidity_lean.join(".lake/packages").join(&name);
+        let digest = crate::provenance::package_state(&dir, &name, &rev)?;
+        package_digests.insert(name, digest);
+    }
     generate(&PinSources {
         solidity_lean_rev: &rev,
         solar_verify_pin: verify.as_deref(),
@@ -267,6 +287,7 @@ pub fn generate_from_checkout(root: &Path, solidity_lean: &Path) -> Result<Pins>
         gen_sh: &gen_sh,
         lean_toolchain: &lean_toolchain,
         lake_manifest: &lake_manifest,
+        package_digests: &package_digests,
     })
 }
 
@@ -883,6 +904,12 @@ mod tests {
         manifest: &'a str,
         verify: &'a str,
     ) -> PinSources<'a> {
+        static DIGESTS: std::sync::LazyLock<BTreeMap<String, solar_certify_schema::Sha256>> =
+            std::sync::LazyLock::new(|| {
+                [("a", 0xaa), ("b", 0xbb)]
+                    .map(|(n, b)| (n.to_string(), solar_certify_schema::Sha256([b; 32])))
+                    .into()
+            });
         PinSources {
             solidity_lean_rev: rev,
             solar_verify_pin: Some(verify),
@@ -890,6 +917,7 @@ mod tests {
             gen_sh,
             lean_toolchain: "leanprover/lean4:v4.35.0\n",
             lake_manifest: manifest,
+            package_digests: &DIGESTS,
         }
     }
 
@@ -904,17 +932,19 @@ mod tests {
             snapbox::str![[r#"
 {
   "schema": "solar-certify",
-  "version": "2.1",
+  "version": "2.2",
   "kind": "pins",
   "body": {
     "packages": [
       {
         "name": "a",
-        "rev": "1111111111111111111111111111111111111111"
+        "rev": "1111111111111111111111111111111111111111",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
       {
         "name": "b",
-        "rev": "2222222222222222222222222222222222222222"
+        "rev": "2222222222222222222222222222222222222222",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
       }
     ],
     "solar_verify": {

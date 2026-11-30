@@ -49,7 +49,7 @@ pub struct ToolchainPin {
     pub digest: Sha256,
 }
 
-/// A lake package at a revision.
+/// A lake package at a revision, and the digest of its files there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -58,6 +58,10 @@ pub struct PackagePin {
     pub name: String,
     /// Its revision.
     pub rev: String,
+    /// The SHA-256 of its checkout's files at `rev`, outside `.git` and lake's `.lake`
+    /// directories: of each file's kind, executable bit, path and content digest (a symbolic
+    /// link's target), sorted by path, as the driver's `package_digest` computes it. Added in 2.2.
+    pub sha256: Sha256,
 }
 
 /// The pinned inputs of a run (`tools/certify/pins.json`).
@@ -75,4 +79,56 @@ pub struct Pins {
     pub toolchain: ToolchainPin,
     /// The lake packages, as solidity-lean's manifest pins them.
     pub packages: Vec<PackagePin>,
+}
+
+/// `pins` at 2.0 and 2.1, whose packages carry no digest. [`v2_1::upgrade`] reads one that pins
+/// no package as 2.2 states it, and refuses one that does: 2.2 cannot state a package without
+/// its digest, and regenerating the pins is the only way to one.
+pub mod v2_1 {
+    use super::{BinaryPin, GitPin, SolcPin, ToolchainPin};
+    use serde::{Deserialize, Serialize};
+
+    /// `PackagePin` at 2.1: without `sha256`.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct PackagePin {
+        /// Its name.
+        pub name: String,
+        /// Its revision.
+        pub rev: String,
+    }
+
+    /// `Pins` at 2.1.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Pins {
+        /// The solidity-lean commit.
+        pub solidity_lean: GitPin,
+        /// The loop routes' spec exporter.
+        pub solar_verify: Option<BinaryPin>,
+        /// The pinned solc.
+        pub solc: SolcPin,
+        /// The Lean toolchain.
+        pub toolchain: ToolchainPin,
+        /// The lake packages, without their digests.
+        pub packages: Vec<PackagePin>,
+    }
+
+    /// The 2.1 `pins` as 2.2 states it, or why it cannot be: a package without its digest.
+    pub fn upgrade(pins: Pins) -> Result<super::Pins, String> {
+        if let Some(p) = pins.packages.first() {
+            return Err(format!(
+                "package {} has no sha256 (and {} packages in all); regenerate the pins",
+                p.name,
+                pins.packages.len()
+            ));
+        }
+        Ok(super::Pins {
+            solidity_lean: pins.solidity_lean,
+            solar_verify: pins.solar_verify,
+            solc: pins.solc,
+            toolchain: pins.toolchain,
+            packages: Vec::new(),
+        })
+    }
 }

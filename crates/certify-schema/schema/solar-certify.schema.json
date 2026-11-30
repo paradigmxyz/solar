@@ -4853,7 +4853,7 @@
     },
     "PackagePin": {
       "additionalProperties": false,
-      "description": "A lake package at a revision.",
+      "description": "A lake package at a revision, and the digest of its files there.",
       "properties": {
         "name": {
           "description": "Its name.",
@@ -4862,11 +4862,16 @@
         "rev": {
           "description": "Its revision.",
           "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The SHA-256 of its checkout's files at `rev`, outside `.git` and lake's `.lake`\ndirectories: of each file's kind, executable bit, path and content digest (a symbolic\nlink's target), sorted by path, as the driver's `package_digest` computes it. Added in 2.2."
         }
       },
       "required": [
         "name",
-        "rev"
+        "rev",
+        "sha256"
       ],
       "type": "object"
     },
@@ -8432,7 +8437,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 2.1. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 2.2. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -8447,7 +8452,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8471,7 +8476,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8495,7 +8500,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8519,7 +8524,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8543,7 +8548,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8567,7 +8572,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8591,7 +8596,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8615,7 +8620,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8639,7 +8644,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8663,7 +8668,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8687,7 +8692,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8711,7 +8716,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8735,7 +8740,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8759,7 +8764,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8783,7 +8788,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8807,7 +8812,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8831,7 +8836,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8855,7 +8860,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8879,7 +8884,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8903,7 +8908,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8927,7 +8932,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8951,7 +8956,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8975,7 +8980,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [
@@ -8999,7 +9004,7 @@
           "const": "solar-certify"
         },
         "version": {
-          "const": "2.1"
+          "const": "2.2"
         }
       },
       "required": [

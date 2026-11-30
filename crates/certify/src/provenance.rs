@@ -650,6 +650,115 @@ pub fn resolve_toolchain(
     Ok(dir)
 }
 
+// --- the lake packages ---
+
+/// A file [`package_digest`] hashes: its path below the package, its kind and its digest.
+struct PackageFile {
+    path: Vec<u8>,
+    kind: u8,
+    sha256: [u8; 32],
+}
+
+fn package_files(dir: &Path, rel: &mut Vec<u8>, out: &mut Vec<PackageFile>) -> Result<()> {
+    let io = |e: std::io::Error| Error::io(format!("reading {}", dir.display()), e);
+    for entry in std::fs::read_dir(dir).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let name = entry.file_name();
+        let kind = entry.file_type().map_err(io)?;
+        // NOTE: git's own files (a submodule's `.git` too: no tracked path is `.git`), and lake's
+        // build and package directories, which a build writes, at any depth.
+        if name == ".git" || (kind.is_dir() && name == ".lake") {
+            continue;
+        }
+        let len = rel.len();
+        if !rel.is_empty() {
+            rel.push(b'/');
+        }
+        rel.extend_from_slice(name.as_bytes());
+        let path = entry.path();
+        if kind.is_dir() {
+            package_files(&path, rel, out)?;
+        } else if kind.is_symlink() {
+            let target = std::fs::read_link(&path).map_err(io)?;
+            let sha256 = sha2::Sha256::digest(target.as_os_str().as_bytes()).into();
+            out.push(PackageFile { path: rel.clone(), kind: b'l', sha256 });
+        } else if kind.is_file() {
+            let meta = std::fs::metadata(&path).map_err(io)?;
+            let hex = sha256_file_streaming(&path)?;
+            let sha256: Sha256 = hex.parse().map_err(Error::Other)?;
+            let exec = meta.permissions().mode() & 0o111 != 0;
+            out.push(PackageFile {
+                path: rel.clone(),
+                kind: if exec { b'x' } else { b'f' },
+                sha256: sha256.0,
+            });
+        } else {
+            return Err(Error::refused(format!(
+                "{} is not a file, a directory or a symbolic link",
+                path.display()
+            )));
+        }
+        rel.truncate(len);
+    }
+    Ok(())
+}
+
+/// The digest a `PackagePin` pins: the SHA-256 of every file under the package checkout `dir`
+/// but every `.git` and every `.lake` directory, sorted bytewise by path, each as its path
+/// (its length as 8 big-endian bytes, then its bytes), its kind (`f` a regular file, `x` an
+/// executable one, `l` a symbolic link) and the SHA-256 of its bytes (a link's target), after the
+/// domain `solar-certify package 1`, a zero byte and the count of files as 8 big-endian bytes.
+/// Anything but a file, a directory or a symbolic link is refused.
+pub fn package_digest(dir: &Path) -> Result<Sha256> {
+    let mut files = Vec::new();
+    package_files(dir, &mut Vec::new(), &mut files)?;
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut h = sha2::Sha256::new();
+    h.update(b"solar-certify package 1\x00");
+    h.update((files.len() as u64).to_be_bytes());
+    for f in &files {
+        h.update((f.path.len() as u64).to_be_bytes());
+        h.update(&f.path);
+        h.update([f.kind]);
+        h.update(f.sha256);
+    }
+    Ok(Sha256(h.finalize().into()))
+}
+
+/// The lake package checkout `dir` (`name`'s), checked as a pin needs it: its `HEAD` is `rev`,
+/// its working tree is exactly that commit ([`clean_tree`]: no edited, missing or untracked file,
+/// ignored ones included, outside `.lake`; a submodule is left empty, as lake's clone leaves it,
+/// or at its commit), and its digest ([`package_digest`]) is returned.
+pub fn package_state(dir: &Path, name: &str, rev: &str) -> Result<Sha256> {
+    let shown = dir.display();
+    let refuse = |what: String| die(format!("lake package {name} at {shown}: {what}"));
+    let meta = std::fs::symlink_metadata(dir).map_err(|_| refuse("missing".into()))?;
+    if !meta.is_dir() {
+        return Err(refuse("not a directory".into()));
+    }
+    // NOTE: without its own .git, git would answer for the checkout around the package.
+    if std::fs::symlink_metadata(dir.join(".git")).is_err() {
+        return Err(refuse("not a git checkout".into()));
+    }
+    let head = git_line(dir, &["rev-parse", "--verify", "HEAD^{commit}"], || {
+        format!("lake package {name} at {shown}: not a git checkout with a HEAD")
+    })?;
+    if head != rev {
+        return Err(refuse(format!("checked out at {head}, not the pinned {rev}")));
+    }
+    let mut dirty = clean_tree(dir, &CleanTree::default())
+        .map_err(|e| refuse(format!("cannot compare it with {rev}: {e}")))?;
+    // NOTE: lake clones a package without its submodules, which stay empty directories.
+    dirty.retain(|d| {
+        let empty = |p: &str| std::fs::read_dir(dir.join(p)).is_ok_and(|mut e| e.next().is_none());
+        !d.strip_prefix("submodule not at its commit: ").is_some_and(empty)
+    });
+    if !dirty.is_empty() {
+        return Err(refuse(format!("not its commit: {}", dirty.join("; "))));
+    }
+    package_digest(dir)
+}
+
 // --- the spec exporter ---
 
 /// The commit a solar-verify build reports in `solar-verify --version`, refused unless the

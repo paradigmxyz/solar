@@ -20,7 +20,7 @@ never as text another program scrapes.
 Every file is an envelope:
 
 ```json
-{ "schema": "solar-certify", "version": "2.1", "kind": "stage", "body": { ... } }
+{ "schema": "solar-certify", "version": "2.2", "kind": "stage", "body": { ... } }
 ```
 
 | kind | written by | read by | what it holds |
@@ -113,6 +113,12 @@ Versions before 2.0 were unreleased drafts on development branches and are not r
   module does not state, a bundle constructor spec that differs from `ctor_export`, or a mapping
   read 2.0's facts do not report). Every other kind's 2.0 shape is its 2.1 shape, and reads with
   the same types.
+- **2.2**: `pins` adds `PackagePin.sha256`, the digest of each lake package's files at its
+  revision (outside `.git` and every `.lake` directory), so a package checkout can be checked
+  against its pin by content as well as by revision. A 2.0 or 2.1 `pins` that pins no package reads as 2.2
+  states it; one that pins a package is refused, with why, since 2.2 cannot state a package
+  without its digest (regenerate it with `solar-certify pins --write`). Every other kind's 2.1
+  shape is its 2.2 shape, and reads with the same types.
 
 The crate's tests fail when the generated schema differs from the committed
 `schema/solar-certify.schema.json` by a byte, when that file differs from
