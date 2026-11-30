@@ -25,7 +25,11 @@
 //! kernel replay never run through `CERTIFY_WRAP`, and a run with one set says so
 //! ([`LakeSettings::wrap_caveat`]).
 
-use crate::{Error, Result, util};
+use crate::{
+    Error, Result,
+    run::{self, Published},
+    util,
+};
 use solar_certify_schema::{
     Body,
     lean::{LeanReport, ReplayReceipt, TheoremStatus},
@@ -38,9 +42,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-
-/// The axioms a replayed closure may hold.
-pub const ALLOWED_AXIOMS: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 
 /// What the driver asks of Lean. Every answer is a schema document Lean wrote, never its output.
 pub trait Lean {
@@ -431,78 +432,16 @@ pub fn module_list(report: &LeanReport) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Checks a kernel replay's receipt accounts for the whole closure: every constant replayed and
-/// none trusted or unaccounted for, no `sorryAx`, no axiom beyond [`ALLOWED_AXIOMS`], every shard
-/// of the replay present and exited 0, their proofs adding up to the closure's theorem proofs, and
-/// the checker exited 0.
-pub fn check_receipt(receipt: &ReplayReceipt) -> Result<()> {
-    let r = receipt;
-    let refuse = |why: String| {
+/// Checks a kernel replay's receipt with [`run::check_replay`], the one strict check of a replay:
+/// it is of the run's `published` theorem and statement, holds exactly the allowed axioms
+/// ([`run::ALLOWED_AXIOMS`]) and accounts for the whole closure.
+pub fn check_receipt(receipt: &ReplayReceipt, published: &Published) -> Result<()> {
+    run::check_replay(receipt, published).map_err(|why| {
         Error::refused(format!(
             "the kernel replay of the closure of {} is not accounted for: {why}",
-            r.theorem
+            published.theorem
         ))
-    };
-    if r.unit != "constants" {
-        return Err(refuse(format!("its unit is {:?}, not constants", r.unit)));
-    }
-    if r.replayed_count != r.closure || r.constants.len() as u64 != r.closure {
-        return Err(refuse(format!(
-            "{} of {} constants replayed ({} listed)",
-            r.replayed_count,
-            r.closure,
-            r.constants.len()
-        )));
-    }
-    if r.trusted_count != 0 || !r.trusted.is_empty() {
-        return Err(refuse(format!("{} constants trusted without replay", r.trusted_count)));
-    }
-    if !r.unaccounted.is_empty() {
-        return Err(refuse(format!("constants unaccounted for: {}", r.unaccounted.join(", "))));
-    }
-    if r.sorry_present || r.axioms.iter().any(|a| a == "sorryAx") {
-        return Err(refuse("the closure holds sorryAx".into()));
-    }
-    let beyond: Vec<&str> = r
-        .axioms
-        .iter()
-        .chain(&r.axioms_allowed)
-        .filter(|a| !ALLOWED_AXIOMS.contains(&a.as_str()))
-        .map(String::as_str)
-        .collect();
-    if !beyond.is_empty() {
-        return Err(refuse(format!(
-            "the closure holds axioms beyond {}: {}",
-            ALLOWED_AXIOMS.join(", "),
-            beyond.join(", ")
-        )));
-    }
-    if r.shards.is_empty() {
-        return Err(refuse("no shard ran".into()));
-    }
-    let n = r.shards.len() as u64;
-    for (k, s) in r.shards.iter().enumerate() {
-        if u64::from(s.shard) != k as u64 || u64::from(s.of) != n {
-            return Err(refuse(format!(
-                "shard {} of {} is listed as shard {k} of {n}",
-                s.shard, s.of
-            )));
-        }
-        if s.exit != 0 {
-            return Err(refuse(format!("shard {k} of {n} exited with status {}", s.exit)));
-        }
-    }
-    let proofs: u64 = r.shards.iter().map(|s| s.proofs_checked).sum();
-    if proofs != r.theorem_proofs {
-        return Err(refuse(format!(
-            "the shards checked {proofs} proofs, not the closure's {}",
-            r.theorem_proofs
-        )));
-    }
-    if r.checker.exit != 0 {
-        return Err(refuse(format!("the checker exited with status {}", r.checker.exit)));
-    }
-    Ok(())
+    })
 }
 
 /// Checks the final check's report: at least one theorem, each of them checked.
@@ -537,14 +476,15 @@ pub struct Proved {
 }
 
 /// Runs a request through Lean: the module list, their builds in order, the kernel replay of the
-/// closure and the final check, refusing at the first step whose document does not hold up
-/// ([`module_list`], [`check_receipt`], [`check_final_report`]).
-pub fn prove(lean: &mut dyn Lean, request: &Path) -> Result<Proved> {
+/// closure of the run's `published` theorem and the final check, refusing at the first step
+/// whose document does not hold up ([`module_list`], [`check_receipt`],
+/// [`check_final_report`]).
+pub fn prove(lean: &mut dyn Lean, request: &Path, published: &Published) -> Result<Proved> {
     let modules = lean.modules(request)?;
     let built = module_list(&modules)?;
     lean.build(&built)?;
     let replay = lean.replay(request)?;
-    check_receipt(&replay)?;
+    check_receipt(&replay, published)?;
     let check_final = lean.check_final(request)?;
     check_final_report(&check_final)?;
     Ok(Proved { modules, built, replay, check_final })
@@ -784,9 +724,10 @@ LEAN_MEMORY=4000
     #[test]
     fn proves() {
         let mut lean = scripted();
-        let proved = prove(&mut lean, Path::new("run/request.json")).unwrap();
+        let proved =
+            prove(&mut lean, Path::new("run/request.json"), &Published::of_run("r")).unwrap();
         assert_eq!(proved.built.len(), 3);
-        assert_eq!(proved.replay.closure, 2);
+        assert_eq!(proved.replay.closure, 5);
         assert_data_eq!(
             lean.calls.join("\n"),
             str![[r#"
@@ -803,28 +744,50 @@ check-final run/request.json
     #[test]
     fn refuses() {
         let req = Path::new("request.json");
+        let published = Published::of_run("r");
         let mut lean = scripted();
         lean.modules.as_mut().unwrap().probes.insert("modules".into(), serde_json::json!([]));
         assert_data_eq!(
-            refusal(prove(&mut lean, req)),
+            refusal(prove(&mut lean, req, &published)),
             str!["the module list of Certified.r is empty: nothing to build"]
         );
         assert_eq!(lean.calls, ["modules request.json"]);
 
         let mut lean = scripted();
         lean.failing_module = Some("Certified.r.Proof".into());
-        assert_data_eq!(refusal(prove(&mut lean, req)), str!["Certified.r.Proof does not check"]);
+        assert_data_eq!(
+            refusal(prove(&mut lean, req, &published)),
+            str!["Certified.r.Proof does not check"]
+        );
         assert!(!lean.calls.iter().any(|c| c.starts_with("replay")));
 
         let mut lean = scripted();
         lean.replay = None;
-        assert_data_eq!(refusal(prove(&mut lean, req)), str!["replay wrote nothing"]);
+        assert_data_eq!(refusal(prove(&mut lean, req, &published)), str!["replay wrote nothing"]);
+
+        // A receipt the strict check refuses stops the run before the final check.
+        let mut lean = scripted();
+        lean.replay.as_mut().unwrap().axioms_allowed.push("Lean.ofReduceBool".into());
+        assert_data_eq!(
+            refusal(prove(&mut lean, req, &published)),
+            str![
+                "the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay allows the axioms [propext, Classical.choice, Quot.sound, Lean.ofReduceBool], not exactly Classical.choice, Quot.sound, propext"
+            ]
+        );
+        assert!(!lean.calls.iter().any(|c| c.starts_with("check-final")));
+        let mut lean = scripted();
+        assert_data_eq!(
+            refusal(prove(&mut lean, req, &Published::of_run("s"))),
+            str![
+                "the kernel replay of the closure of Certified.s.Final.final is not accounted for: the replay is of the closure of Certified.r.Final.final, not of the published Certified.s.Final.final"
+            ]
+        );
 
         let mut lean = scripted();
         lean.check_final.as_mut().unwrap().theorems[0].status = TheoremStatus::Failed;
         lean.check_final.as_mut().unwrap().theorems[0].why = Some("type mismatch".into());
         assert_data_eq!(
-            refusal(prove(&mut lean, req)),
+            refusal(prove(&mut lean, req, &published)),
             str![
                 "the checker refuses the published statement of Certified.r.Final: Certified.r.Final.final is Failed: type mismatch"
             ]
@@ -832,7 +795,7 @@ check-final run/request.json
         let mut lean = scripted();
         lean.check_final.as_mut().unwrap().theorems.clear();
         assert_data_eq!(
-            refusal(prove(&mut lean, req)),
+            refusal(prove(&mut lean, req, &published)),
             str![
                 "the checker refuses the published statement of Certified.r.Final: it reports no theorem"
             ]
@@ -842,34 +805,56 @@ check-final run/request.json
     #[test]
     fn receipts() {
         type Edit = fn(&mut ReplayReceipt);
-        check_receipt(&receipt()).unwrap();
-        let cases: [(&str, Edit); 9] = [
-            ("1 of 2 constants replayed (2 listed)", |r| r.replayed_count = 1),
-            ("1 constants trusted without replay", |r| r.trusted_count = 1),
-            ("constants unaccounted for: X", |r| r.unaccounted = vec!["X".into()]),
-            ("the closure holds sorryAx", |r| r.sorry_present = true),
-            (
-                "the closure holds axioms beyond propext, Classical.choice, Quot.sound: Lean.ofReduceBool",
-                |r| r.axioms.push("Lean.ofReduceBool".into()),
-            ),
-            ("shard 0 of 1 exited with status 1", |r| r.shards[0].exit = 1),
-            ("shard 0 of 2 is listed as shard 0 of 1", |r| r.shards[0].of = 2),
-            ("the shards checked 1 proofs, not the closure's 2", |r| r.theorem_proofs = 2),
-            ("the checker exited with status 137", |r| r.checker.exit = 137),
+        let published = Published::of_run("r");
+        check_receipt(&receipt(), &published).unwrap();
+        // The first five passed the check this one replaced, which read neither the published
+        // names nor the exact allowlist, the closure's order or its counts.
+        let cases: [(&str, Edit); 15] = [
+            ("another theorem", |r| r.theorem = "Certified.s.Final.final".into()),
+            ("another statement", |r| r.statement = "Certified.r.Final.Other".into()),
+            ("two axioms allowed", |r| r.axioms_allowed.retain(|a| a != "Classical.choice")),
+            ("an unsorted closure", |r| r.constants.swap(0, 1)),
+            ("kinds miscounted", |r| {
+                r.kinds.insert("axiom".into(), 2);
+            }),
+            ("a constant not replayed", |r| r.replayed_count = 4),
+            ("a constant trusted", |r| r.trusted_count = 1),
+            ("a constant unaccounted for", |r| r.unaccounted = vec!["X".into()]),
+            ("sorry", |r| r.sorry_present = true),
+            ("another axiom", |r| r.axioms.push("Lean.ofReduceBool".into())),
+            ("a shard that failed", |r| r.shards[0].exit = 1),
+            ("a shard misnumbered", |r| r.shards[0].of = 2),
+            ("proofs miscounted", |r| r.theorem_proofs = 2),
+            ("a checker that failed", |r| r.checker.exit = 137),
+            ("no shard", |r| r.shards.clear()),
         ];
-        for (want, edit) in cases {
+        let mut out = String::new();
+        for (name, edit) in cases {
             let mut r = receipt();
             edit(&mut r);
-            assert_eq!(
-                refusal(check_receipt(&r)),
-                format!(
-                    "the kernel replay of the closure of Certified.r.Final.final is not accounted for: {want}"
-                )
-            );
+            out.push_str(&format!("{name}: {}\n", refusal(check_receipt(&r, &published))));
         }
-        let mut r = receipt();
-        r.shards.clear();
-        assert!(refusal(check_receipt(&r)).ends_with("no shard ran"));
+        assert_data_eq!(
+            out,
+            str![[r#"
+another theorem: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay is of the closure of Certified.s.Final.final, not of the published Certified.r.Final.final
+another statement: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay's statement is Certified.r.Final.Other, not the published Certified.r.Final.Statement
+two axioms allowed: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay allows the axioms [propext, Quot.sound], not exactly Classical.choice, Quot.sound, propext
+an unsorted closure: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay's closure is not sorted or names a constant twice: Classical.choice before Certified.r.Final.final
+kinds miscounted: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay counts the kinds {"axiom": 2, "inductive": 1, "theorem": 1}, not its closure's {"axiom": 3, "inductive": 1, "theorem": 1}
+a constant not replayed: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay checked 4 of 5 constants
+a constant trusted: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay trusted 1 constants: []
+a constant unaccounted for: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay left 1 constants unaccounted for
+sorry: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the closure uses sorryAx
+another axiom: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the closure uses the axiom Lean.ofReduceBool, which is not allowed
+a shard that failed: the kernel replay of the closure of Certified.r.Final.final is not accounted for: replay shard 0 of 1 exits 1
+a shard misnumbered: the kernel replay of the closure of Certified.r.Final.final is not accounted for: replay shard 0 of 2 is listed as shard 0 of 1
+proofs miscounted: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay counts 2 theorem proofs, not its closure's 1
+a checker that failed: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay checker exits 137
+no shard: the kernel replay of the closure of Certified.r.Final.final is not accounted for: the replay ran no shard
+
+"#]]
+        );
     }
 
     #[test]

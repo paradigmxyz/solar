@@ -64,6 +64,10 @@ prints `certify: error: MESSAGE` and exits non-zero:
   `admission/<step>.json` and into the manifest. Without a delegated subtree the run is admitted
   against its own cgroup (`admit.sh`). The package's oleans are snapshotted before the builds and
   any change outside the module list Lean's report names fails the run (`guard_build.py`).
+- The kernel replay's receipt is checked once, by `run::check_replay`, wherever it is read (the
+  proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem
+  and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
+  whole closure; any other receipt fails the run before the final check.
 - The negative controls (`--no-negatives` skips them): the expected classes come from the pinned
   checkout's `Certify/Negative/negatives-table.json`. For each mutation, the first stage with a
   site for it is edited, written beside the original with a copy of the stage manifest, and
