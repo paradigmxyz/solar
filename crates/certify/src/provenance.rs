@@ -1055,4 +1055,24 @@ certify: error: the recorded toolchain list <tmp>/bad.files does not hash to <tm
         let err = check_solar_verify(root, &Env::new::<&str, &str>([])).unwrap_err().to_string();
         assert!(err.ends_with(&format!("not the pinned {sha}")), "{err}");
     }
+
+    #[test]
+    fn a_tree_larger_than_a_pipe_holds() {
+        // git hash-object --stdin-paths answers each path as it reads it: with more paths than a
+        // pipe holds, the input and the output must move at once (a checkout of 4376 files hung).
+        let (_tmp, r) = repo();
+        for i in 0..5000 {
+            put(&r.join(format!("crates/c{}/file-{i:05}.rs", i % 50)), format!("{i}\n").as_bytes());
+        }
+        commit(&r);
+        put(&r.join("crates/c7/file-00007.rs"), b"changed\n");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(clean_tree(&r, &CleanTree::default()).map_err(|e| e.to_string()));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("clean_tree returns on a tree larger than a pipe holds");
+        assert_eq!(got, Ok(vec!["changed: crates/c7/file-00007.rs".to_string()]));
+    }
 }

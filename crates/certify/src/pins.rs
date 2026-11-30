@@ -385,12 +385,22 @@ where
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| Error::io("running git", e))?;
-    if let Some(input) = input
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin.write_all(input).map_err(|e| Error::io("writing to git", e))?;
-    }
-    child.wait_with_output().map_err(|e| Error::io("running git", e))
+    let stdin = child.stdin.take();
+    // NOTE: the input goes in on a thread of its own while this one reads the output: a command
+    // that answers as it reads (git hash-object --stdin-paths) would otherwise fill its output
+    // pipe and stop reading while the input still waits to be written.
+    std::thread::scope(|s| {
+        let writer =
+            input.zip(stdin).map(|(input, mut stdin)| s.spawn(move || stdin.write_all(input)));
+        let out = child.wait_with_output().map_err(|e| Error::io("running git", e))?;
+        if let Some(writer) = writer {
+            writer
+                .join()
+                .map_err(|_| Error::Other("the thread writing to git panicked".into()))?
+                .map_err(|e| Error::io("writing to git", e))?;
+        }
+        Ok(out)
+    })
 }
 
 /// The trimmed standard output of a git command that must succeed, or `what` as the refusal.
