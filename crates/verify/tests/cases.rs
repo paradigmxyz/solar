@@ -77,6 +77,7 @@ struct Row {
     file: String,
     #[serde(rename = "fn")]
     func: String,
+    decl: String,
     status: String,
     ms: u64,
     checks: u64,

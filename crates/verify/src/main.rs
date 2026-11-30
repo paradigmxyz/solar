@@ -258,6 +258,14 @@ fn parse_cli() -> Cli {
     c
 }
 
+/// Which declaration `sp` (a function header) is: its file, line and column. The `--json` rows
+/// of verification and of the spec check carry it, so overloads, which share a name, are told
+/// apart. `--instrument` inserts its checks within lines, so a header keeps its key.
+pub(crate) fn decl_key(sess: &Session, sp: Span) -> String {
+    let at = sess.source_map().lookup_char_pos(sp.lo());
+    format!("{}:{}:{}", at.file.name.display(), at.data.line, at.data.col.0 + 1)
+}
+
 /// The 1-based line of `sp`.
 fn line(sess: &Session, sp: Span) -> usize {
     sess.source_map().lookup_char_pos(sp.lo()).data.line
@@ -455,6 +463,8 @@ struct JsonRow<'r> {
     file: &'r str,
     #[serde(rename = "fn")]
     func: &'r str,
+    /// The declaration (see `decl_key`).
+    decl: &'r str,
     status: &'r str,
     ms: u128,
     checks: usize,
@@ -572,6 +582,7 @@ fn run() {
                             json_rows.push(json_row(&JsonRow {
                                 file: &path.display().to_string(),
                                 func: &name,
+                                decl: &decl_key(&sess, f.item.header.span),
                                 status: "unsupported",
                                 ms: 0,
                                 checks: 0,
@@ -698,6 +709,7 @@ fn run() {
                         json_rows.push(json_row(&JsonRow {
                             file: &path.display().to_string(),
                             func: &rep.name,
+                            decl: &decl_key(&sess, f.item.header.span),
                             status,
                             ms: t0.elapsed().as_millis(),
                             checks: rep.checks,
