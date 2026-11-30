@@ -4512,6 +4512,7 @@ dependencies = [
  "alloy-primitives",
  "idna_adapter",
  "serde_json",
+ "sha2 0.11.1",
  "snapbox",
  "solar-ast",
  "solar-certify-schema",

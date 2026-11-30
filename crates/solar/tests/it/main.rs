@@ -37,3 +37,6 @@ mod debugify;
 
 #[cfg(all(feature = "cli", feature = "codegen"))]
 mod solar_tv;
+
+#[cfg(feature = "cli")]
+mod lean_stages;
