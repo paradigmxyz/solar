@@ -9,8 +9,14 @@
 //! - `lake env CERTIFY modules REQUEST`: writes the run's thin modules and a `lean_report` at the
 //!   request's `report` path, whose `modules` probe is the ordered list of modules to build;
 //! - `lake build MODULE`, once per module of that list, one module at a time;
-//! - `lake env CERTIFY replay REQUEST --toolchain DIR`: writes a `replay_receipt`;
-//! - `lake env CERTIFY check-final REQUEST`: writes the final check's `lean_report`.
+//! - `lake exe certify replay REQUEST --memory MB --shards N --document FILE`: writes a
+//!   `replay_receipt`, run in a fresh step cgroup of the delegated `CERTIFY_CGROUP_PARENT`
+//!   ([`ReplayCgroup`]);
+//! - `lake exe certify check-final REQUEST PROOF_MODULE --report FILE`: writes the final check's
+//!   `lean_report`, the proof module being the module `NAME.Final` imports besides `NAME.Statement`
+//!   ([`final_proof_module`]).
+//!
+//! Every option is passed exactly once, with its value: the Lean side refuses any other use.
 //!
 //! The certify executable is never the one in the package's build directory, which a proof's
 //! build can write: [`LakeLean::freeze_checker`] builds it from the pinned checkout before any
@@ -37,6 +43,7 @@
 
 use crate::{
     Error, Result,
+    resources::{ReplayAdmission, Roots},
     run::{self, Published},
     util,
 };
@@ -66,8 +73,9 @@ pub trait Lean {
     fn replay(&mut self, request: &Path) -> Result<ReplayReceipt>;
 
     /// Checks the published statement against the compiled environments and returns the
-    /// checker's `lean_report`.
-    fn check_final(&mut self, request: &Path) -> Result<LeanReport>;
+    /// checker's `lean_report`; `plan` is the modules step's report, whose `plan` probe names
+    /// the module `NAME.Final` (whose other import is the proof module).
+    fn check_final(&mut self, request: &Path, plan: &LeanReport) -> Result<LeanReport>;
 }
 
 /// The Lean resource settings of a run, from the environment.
@@ -241,6 +249,8 @@ pub struct LakeLean {
     pub replay_receipt: Option<PathBuf>,
     /// Where the final check writes its report; by default `check_final.json` beside the request.
     pub check_final_report: Option<PathBuf>,
+    /// Where the replay runs; the replay is refused without it.
+    pub replay_cgroup: Option<ReplayCgroup>,
     /// The frozen checker every certify step runs; none refuses them.
     pub checker: Option<Checker>,
     /// The sysroot every build runs lake from, whose lean is the further sandbox; none refuses
@@ -400,6 +410,7 @@ impl LakeLean {
             check_final_report: None,
             checker: None,
             iso: None,
+            replay_cgroup: None,
         }
     }
 
@@ -523,28 +534,37 @@ impl LakeLean {
         Invocation { argv, env, dir: self.project.clone() }
     }
 
-    /// `lake env CERTIFY replay REQUEST --toolchain DIR`, never through `CERTIFY_WRAP`, with the
-    /// replay's cap and shard count: DIR is the frozen checker's toolchain, whose `bin/lean` the
-    /// replay checks its kernel against.
+    /// `lake exe certify replay REQUEST --memory MB --shards N --document FILE --toolchain DIR`,
+    /// never through `CERTIFY_WRAP`: each shard's cap, the shard count, where the receipt document
+    /// goes, and the frozen checker's toolchain, whose `bin/lean` the replay checks its kernel
+    /// against.
     pub fn replay_invocation(&self, request: &Path) -> Invocation {
         let s = &self.settings;
-        let mut env = s.env();
-        env.push(("CERTIFY_REPLAY_MEMORY".into(), s.replay_memory_mb.to_string()));
-        env.push(("CERTIFY_REPLAY_SHARDS".into(), s.replay_shards.to_string()));
         let mut argv = self.certify(false, "replay", request);
+        argv.extend([
+            "--memory".into(),
+            s.replay_memory_mb.to_string(),
+            "--shards".into(),
+            s.replay_shards.to_string(),
+            "--document".into(),
+            self.replay_receipt_path(request).display().to_string(),
+        ]);
         if let Some(c) = &self.checker {
             argv.extend(["--toolchain".into(), c.toolchain.display().to_string()]);
         }
-        Invocation { argv, env, dir: self.project.clone() }
+        Invocation { argv, env: s.env(), dir: self.project.clone() }
     }
 
-    /// `lake env CERTIFY check-final REQUEST`, never through `CERTIFY_WRAP`.
-    pub fn check_final_invocation(&self, request: &Path) -> Invocation {
-        Invocation {
-            argv: self.certify(false, "check-final", request),
-            env: self.settings.env(),
-            dir: self.project.clone(),
-        }
+    /// `lake exe certify check-final REQUEST PROOF_MODULE --report FILE`, never through
+    /// `CERTIFY_WRAP`.
+    pub fn check_final_invocation(&self, request: &Path, proof_module: &str) -> Invocation {
+        let mut argv = self.certify(false, "check-final", request);
+        argv.extend([
+            proof_module.to_string(),
+            "--report".into(),
+            self.check_final_path(request).display().to_string(),
+        ]);
+        Invocation { argv, env: self.settings.env(), dir: self.project.clone() }
     }
 
     /// Where the modules step writes its report: the request's `report`, relative to it.
@@ -565,7 +585,13 @@ impl LakeLean {
     /// Runs `inv` after removing a stale `out`, then reads the document it wrote there.
     fn answer<T: Body>(&self, inv: &Invocation, out: &Path, what: &str) -> Result<T> {
         remove_stale(out)?;
-        match inv.run(&self.log)? {
+        let status = inv.run(&self.log)?;
+        self.read_answer(status, out, what)
+    }
+
+    /// The document a step that exited with `status` wrote at `out`.
+    fn read_answer<T: Body>(&self, status: Option<i32>, out: &Path, what: &str) -> Result<T> {
+        match status {
             Some(0) => {}
             status => {
                 return Err(Error::refused(format!(
@@ -616,16 +642,167 @@ impl Lean for LakeLean {
     fn replay(&mut self, request: &Path) -> Result<ReplayReceipt> {
         self.frozen()?;
         no_planted_bins(&self.project)?;
+        let what = "lake exe certify replay";
+        let Some(cgroup) = &self.replay_cgroup else {
+            return Err(Error::refused(format!(
+                "{what} runs only in a fresh step cgroup of a delegated cgroup: set CERTIFY_CGROUP_PARENT"
+            )));
+        };
         let out = self.replay_receipt_path(request);
-        self.answer(&self.replay_invocation(request), &out, &certify_step("replay"))
+        remove_stale(&out)?;
+        let s = &self.settings;
+        let (status, _) = cgroup.run(
+            &self.replay_invocation(request),
+            &self.log,
+            s.replay_shards,
+            s.replay_memory_mb,
+        )?;
+        self.read_answer(status, &out, what)
     }
 
-    fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
+    fn check_final(&mut self, request: &Path, plan: &LeanReport) -> Result<LeanReport> {
         self.frozen()?;
         no_planted_bins(&self.project)?;
+        let proof = final_proof_module(plan, &self.project)?;
         let out = self.check_final_path(request);
-        self.answer(&self.check_final_invocation(request), &out, &certify_step("check-final"))
+        self.answer(
+            &self.check_final_invocation(request, &proof),
+            &out,
+            "lake exe certify check-final",
+        )
     }
+}
+
+/// Where `lake exe certify replay` runs: a fresh step cgroup of the delegated cgroup `parent`
+/// ([`Roots::create_replay`]), which only the replay's launcher (lake) and the replay itself
+/// enter, and where the admissions go.
+#[derive(Clone, Debug)]
+pub struct ReplayCgroup {
+    /// The cgroup v2 and process roots.
+    pub roots: Roots,
+    /// The delegated cgroup (`CERTIFY_CGROUP_PARENT`).
+    pub parent: String,
+    /// The command that holds the launcher in the cgroup until its admission is read
+    /// (`solar-certify hold --`), so that it runs only once admitted.
+    pub hold: Vec<String>,
+    /// Where the admissions go: the step cgroup's and each shard's.
+    pub admission_dir: PathBuf,
+    /// Where the replay result's `admission` object goes, as it printed it.
+    pub result: PathBuf,
+}
+
+impl ReplayCgroup {
+    /// Runs `inv` (the replay) in a fresh step cgroup, its output appended to `log` and its
+    /// standard output returned: the launcher starts held in the cgroup, runs once the cgroup
+    /// admits it, and after it exits the cgroup's and the shards' admissions (read from the
+    /// replay's result) are written and the cgroup, with the coordinator leaf the replay left in
+    /// it, is removed. Refused when the cgroup cannot be made, does not admit the launcher, or
+    /// cannot be removed.
+    pub fn run(
+        &self,
+        inv: &Invocation,
+        log: &Path,
+        shards: u64,
+        mb: u64,
+    ) -> Result<(Option<i32>, String)> {
+        let unit = "replay";
+        let cg =
+            self.roots.create_replay(&self.parent, &crate::step::cgroup_name(unit), shards, mb)?;
+        let held = Invocation {
+            argv: self.hold.iter().chain(&inv.argv).cloned().collect(),
+            env: inv.env.clone(),
+            dir: inv.dir.clone(),
+        };
+        let started = (|| -> Result<_> {
+            let mut cmd = held.command(log)?;
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+            cg.attach(&mut cmd);
+            cmd.spawn().map_err(|e| Error::io(format!("running {}", held.argv[0]), e))
+        })();
+        let mut child = match started {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = cg.remove_tree();
+                return Err(e);
+            }
+        };
+        let pid = child.id();
+        let admitted = cg.admission(&self.roots, unit, pid);
+        if let Some(mut stdin) = child.stdin.take() {
+            // NOTE: the held launcher runs only once admitted; otherwise its stdin closes empty.
+            if admitted.is_ok() {
+                use std::io::Write as _;
+                let _ = stdin.write_all(b"1");
+            }
+        }
+        let out = child.wait_with_output();
+        let ran = (|| -> Result<(Option<i32>, String)> {
+            let out = out.map_err(|e| Error::io("waiting for the replay", e))?;
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+                .map_err(|e| Error::io(format!("opening {}", log.display()), e))?;
+            use std::io::Write as _;
+            let _ = file.write_all(&out.stdout);
+            let mut admission = admitted?;
+            admission.memory_peak = cg.memory_peak();
+            util::write(&self.admission_dir.join(format!("{unit}.json")), admission.write())?;
+            if let Some(result) = ReplayAdmission::from_output(&stdout) {
+                for a in result.shard_admissions(pid) {
+                    util::write(&self.admission_dir.join(format!("{}.json", a.unit)), a.write())?;
+                }
+                let value = serde_json::to_string_pretty(
+                    &serde_json::from_str::<serde_json::Value>(
+                        stdout.lines().rev().find(|l| l.contains("\"admission\"")).unwrap_or("{}"),
+                    )
+                    .ok()
+                    .and_then(|v| v.get("admission").cloned())
+                    .unwrap_or_default(),
+                )
+                .expect("a JSON value serializes");
+                util::write(&self.result, value + "\n")?;
+                if let Some(why) = result.trouble() {
+                    return Err(Error::refused(why));
+                }
+            }
+            Ok((out.status.code(), stdout))
+        })();
+        let removed = cg.remove_tree();
+        let ran = ran?;
+        removed?;
+        Ok(ran)
+    }
+}
+
+/// The proof module `check-final` takes: the first module `NAME.Final` imports (its file read
+/// where the modules step's `plan` probe puts it, relative to `project`) that is `NAME.<...>`
+/// but neither `NAME.Statement` nor `NAME.Final`. Refused when the plan names no final module or
+/// it imports no such module.
+pub fn final_proof_module(plan: &LeanReport, project: &Path) -> Result<String> {
+    let refuse = |why: String| Error::refused(format!("the final check's proof module: {why}"));
+    let entries =
+        plan.probes.get("plan").and_then(|p| p.as_array()).ok_or_else(|| {
+            refuse(format!("the module plan of {} has no plan probe", plan.module))
+        })?;
+    let field =
+        |e: &serde_json::Value, k: &str| e.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+    let (module, path) = entries
+        .iter()
+        .find(|e| field(e, "part").as_deref() == Some("final"))
+        .and_then(|e| Some((field(e, "module")?, field(e, "path")?)))
+        .ok_or_else(|| refuse(format!("the plan of {} names no final module", plan.module)))?;
+    let name = module
+        .strip_suffix(".Final")
+        .ok_or_else(|| refuse(format!("the final module {module} is not NAME.Final")))?;
+    let text = util::read_to_string(&project.join(&path))?;
+    let (statement, prefix) = (format!("{name}.Statement"), format!("{name}."));
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("import ").map(str::trim))
+        .find(|m| m.starts_with(&prefix) && *m != statement && *m != module)
+        .map(str::to_owned)
+        .ok_or_else(|| refuse(format!("{path} imports no module of {name} besides {statement}")))
 }
 
 /// `rel` relative to `request`'s directory.
@@ -739,7 +916,7 @@ pub fn prove(lean: &mut dyn Lean, request: &Path, published: &Published) -> Resu
     lean.build(&built)?;
     let replay = lean.replay(request)?;
     check_receipt(&replay, published)?;
-    let check_final = lean.check_final(request)?;
+    let check_final = lean.check_final(request, &modules)?;
     check_final_report(&check_final)?;
     Ok(Proved { modules, built, replay, check_final })
 }
@@ -795,7 +972,7 @@ impl Lean for ScriptedLean {
         Self::answer(&self.replay, "replay")
     }
 
-    fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
+    fn check_final(&mut self, request: &Path, _plan: &LeanReport) -> Result<LeanReport> {
         self.calls.push(format!("check-final {}", request.display()));
         if let (Some(dir), Some(report)) = (&self.report_dir, &self.check_final) {
             util::write(&dir.join("check_final.json"), report.clone().write())?;
@@ -899,10 +1076,20 @@ mod tests {
             l.modules_invocation(req),
             l.build_invocation("Certified.r.Final"),
             l.replay_invocation(req),
-            l.check_final_invocation(req),
+            l.check_final_invocation(req, "Certified.r.Proof"),
         ]
         .map(|i| i.to_string())
         .join("\n\n");
+        // Every option is passed exactly once, with its value.
+        for inv in [l.replay_invocation(req), l.check_final_invocation(req, "M")] {
+            let options: Vec<&String> = inv.argv.iter().filter(|a| a.starts_with("--")).collect();
+            let unique: BTreeSet<&&String> = options.iter().collect();
+            assert_eq!(options.len(), unique.len(), "{inv}");
+            for o in options {
+                let at = inv.argv.iter().position(|a| a == o).unwrap();
+                assert!(inv.argv.get(at + 1).is_some_and(|v| !v.starts_with("--")), "{inv}");
+            }
+        }
         assert_data_eq!(
             all,
             str![[r#"
@@ -925,16 +1112,44 @@ LEAN_NUM_THREADS=2
 CERTIFY_LAKE_JOBS=3
 CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
-CERTIFY_REPLAY_MEMORY=8000
-CERTIFY_REPLAY_SHARDS=1
-/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify replay /work/run/request.json --toolchain /opt/lean
+/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify replay /work/run/request.json --memory 8000 --shards 1 --document /work/run/replay_receipt.json --toolchain /opt/lean
 
 cd /work/lean
 LEAN_NUM_THREADS=2
 CERTIFY_LAKE_JOBS=3
 CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
-/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify check-final /work/run/request.json
+/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify check-final /work/run/request.json Certified.r.Proof --report /work/run/check_final.json
+"#]]
+        );
+    }
+
+    #[test]
+    fn proof_module_of_the_final() {
+        let t = tempfile::tempdir().unwrap();
+        let final_lean = t.path().join("Certified/r_00000000/Final.lean");
+        let write = |text: &str| util::write(&final_lean, text).unwrap();
+        let mut plan = report("modules.json");
+        plan.probes.insert(
+            "plan".into(),
+            serde_json::json!([
+                {"module": "r_00000000.Statement", "path": "Certified/r_00000000/Statement.lean", "part": "statement"},
+                {"module": "r_00000000.Final", "path": "Certified/r_00000000/Final.lean", "part": "final"},
+            ]),
+        );
+        write(
+            "import Certify.Statement.Command\nimport r_00000000.Statement\nimport r_00000000.Shape\n\n#certify final \"x\"\n",
+        );
+        assert_eq!(final_proof_module(&plan, t.path()).unwrap(), "r_00000000.Shape");
+        write("import Certify.Statement.Command\nimport r_00000000.Statement\n");
+        let none = refusal(final_proof_module(&plan, t.path()));
+        let mut bare = plan.clone();
+        bare.probes.remove("plan");
+        assert_data_eq!(
+            format!("{none}\n{}", refusal(final_proof_module(&bare, t.path()))),
+            str![[r#"
+the final check's proof module: Certified/r_00000000/Final.lean imports no module of r_00000000 besides r_00000000.Statement
+the final check's proof module: the module plan of Certified.r has no plan probe
 "#]]
         );
     }
@@ -1204,10 +1419,14 @@ no shard: the kernel replay of the closure of Certified.r.Final.final is not acc
         exec(&planted, format!("#!/bin/sh\necho \"planted $*\" >> {}\n", ran.display()));
         out.push(format!("planted, check: {}", refusal(l.check_frozen())));
         out.push(format!("planted, replay: {}", refusal(l.replay(&request))));
-        out.push(format!("planted, check-final: {}", refusal(l.check_final(&request))));
+        out.push(format!(
+            "planted, check-final: {}",
+            refusal(l.check_final(&request, &report("modules.json")))
+        ));
         std::fs::remove_dir_all(project.join(".lake/build/bin")).unwrap();
         l.check_frozen().unwrap();
-        l.replay(&request).unwrap();
+        // The certify steps run the frozen copy.
+        let _ = l.modules(&request);
         // The frozen copy, the driver or the toolchain changed since the freeze.
         for changed in [&frozen, &driver, &project.join("lakefile.lean")] {
             let before = util::read(changed).unwrap();
@@ -1229,7 +1448,7 @@ planted, check-final: the checkout has executables lake env would run before the
 changed <tmp>/lean/.lake/certify-tool/certify: building the proof changed the toolchain, the frozen checker or the driver
 changed <tmp>/driver: building the proof changed the toolchain, the frozen checker or the driver
 changed <tmp>/lean/lakefile.lean: building the proof changed the toolchain, the frozen checker or the driver
-built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provenance/toolchain
+built modules <tmp>/lean/run/request.json
 
 "#]]
         );
@@ -1271,10 +1490,13 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
         fail.iso = Some(sysroot(t.path(), Some(1)));
         let e = refusal(fail.build(&["A".into(), "B".into()]));
         assert!(e.starts_with("A does not check (exit status 1; see "), "{e}");
+        // The replay runs only in a fresh step cgroup of a delegated cgroup.
         let e = refusal(fail.replay(&request));
-        assert!(
-            e.starts_with("lake env .lake/certify-tool/certify replay failed (exit status 1; see "),
-            "{e}"
+        assert_data_eq!(
+            e,
+            str![
+                "lake exe certify replay runs only in a fresh step cgroup of a delegated cgroup: set CERTIFY_CGROUP_PARENT"
+            ]
         );
         assert!(log.exists());
 

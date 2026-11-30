@@ -33,6 +33,10 @@ use std::{
     process::{Command, ExitCode},
 };
 
+/// Where a run keeps the `admission` object of the kernel replay's result (each shard's cgroup,
+/// memory peak and OOM kills, and the shard cgroups it left), relative to its directory.
+pub const REPLAY_ADMISSION: &str = "replay_admission.json";
+
 /// The environment variables that change what the driver does; a run records them as set.
 pub const ENV_VARS: &[&str] = &[
     "CI",
@@ -993,24 +997,30 @@ pub fn run_prepare(
     }
     caveats.extend(provenance::Caveats::clean_build(&penv));
     let log = lean_dir.join(format!(".lake/certify-{name}.log"));
-    // Each module builds through the step wrapper: the read-only home but the package's build,
-    // and a child cgroup of CERTIFY_CGROUP_PARENT when the caller delegates one.
+    // Each module builds through the step wrapper: the read-only home but the package's build
+    // and the run's directory, in a child cgroup of CERTIFY_CGROUP_PARENT capped at
+    // CERTIFY_LAKE_JOBS x LEAN_MEMORY MB without swap, which admits the build before it runs; the
+    // replay runs in a fresh step cgroup of the same parent. Without a delegated cgroup no Lean
+    // step runs.
+    let Some(cgroup_parent) = env.get("CERTIFY_CGROUP_PARENT").map(str::to_string) else {
+        return Err(Error::refused(
+            "the Lean steps run only in capped child cgroups of a delegated cgroup: set CERTIFY_CGROUP_PARENT (each build is admitted at CERTIFY_LAKE_JOBS x LEAN_MEMORY MB without swap, and the kernel replay runs in a fresh step cgroup of it)",
+        ));
+    };
     let exe = std::env::current_exe().map_err(|e| Error::io("finding solar-certify", e))?;
     let build_dir = lean_dir.join(".lake/build");
     let admission_dir = dir.join("admission");
     let _ = std::fs::remove_dir_all(&admission_dir);
-    let cgroup_parent = env.get("CERTIFY_CGROUP_PARENT").map(str::to_string);
+    util::create_dir(&admission_dir)?;
     let step_memory = settings.memory_mb.saturating_mul(settings.jobs);
     let prefix = |unit: &str| -> Vec<String> {
         // The parts write their reports beside the request, in the run's directory.
         let step = Step {
             rw: vec![build_dir.clone(), dir.clone()],
-            cgroup_parent: cgroup_parent.clone(),
+            cgroup_parent: Some(cgroup_parent.clone()),
             memory_mb: step_memory,
             unit: unit.to_string(),
-            admission: cgroup_parent
-                .as_ref()
-                .map(|_| admission_dir.join(format!("{}.json", step::cgroup_name(unit)))),
+            admission: Some(admission_dir.join(format!("{}.json", step::cgroup_name(unit)))),
         };
         step_prefix(&exe, &step)
     };
@@ -1034,6 +1044,13 @@ pub fn run_prepare(
     lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
     lean.freeze_checker(&toolchain, vec![exe.clone()])?;
     lean.replay_receipt = Some(dir.join(&layout.replay));
+    lean.replay_cgroup = Some(crate::lake::ReplayCgroup {
+        roots: crate::resources::Roots::system(),
+        parent: cgroup_parent.clone(),
+        hold: vec![exe.display().to_string(), "hold".into(), "--".into()],
+        admission_dir: admission_dir.clone(),
+        result: dir.join(REPLAY_ADMISSION),
+    });
     let tier = tier_name(request.tier);
     let record_rel = format!("{run_rel}/{}", layout.record);
     let lib = build_dir.join("lib/lean");
@@ -1113,6 +1130,9 @@ pub fn run_prepare(
     let mut receipts = vec![layout.request.clone()];
     if dir.join(&layout.replay).is_file() {
         receipts.push(layout.replay.clone());
+    }
+    if dir.join(REPLAY_ADMISSION).is_file() {
+        receipts.push(REPLAY_ADMISSION.into());
     }
     let (clean, _) = git(root, &["diff", "--quiet", "HEAD", "--"])?;
     let finish = run::Finish {

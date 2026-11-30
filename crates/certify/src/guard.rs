@@ -152,7 +152,7 @@ pub fn prove_guarded(
     lean.check_frozen()?;
     let replay = lean.replay(request)?;
     lake::check_receipt(&replay, published)?;
-    let check_final = lean.check_final(request)?;
+    let check_final = lean.check_final(request, &modules)?;
     lake::check_final_report(&check_final)?;
     Ok(Proved { modules, built, replay, check_final })
 }
@@ -354,7 +354,7 @@ pub fn run_controls(
                 }
                 if built {
                     // Every part accepted the mutant: the final check may still refuse it.
-                    let _ = lean.check_final(path);
+                    let _ = lean.check_final(path, &modules);
                 }
                 control_classes(dir, &plan)
             })();
