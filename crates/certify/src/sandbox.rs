@@ -845,6 +845,32 @@ a link to a directory: ok
         assert_eq!(spawn(&mut fails, &cfg).unwrap().wait().unwrap().code(), Some(1));
     }
 
+    #[test]
+    fn home_sandbox_has_fresh_temporary_directories() {
+        if !userns() {
+            return;
+        }
+        // Outside /tmp, which the sandbox replaces.
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let tmp = tempfile::tempdir_in(target).unwrap();
+        let home = tmp.path().to_owned();
+        let rw = home.join("build");
+        std::fs::create_dir_all(&rw).unwrap();
+        let mut cfg = SandboxConfig::home(&home, &rw);
+        cfg.cwd = Some(rw.clone());
+        let marker = format!("/tmp/certify-sandbox-{}", std::process::id());
+        let run = |args: &[&OsStr]| {
+            let mut cmd = Command::new("touch");
+            cmd.args(args).stderr(Stdio::null());
+            spawn(&mut cmd, &cfg).unwrap().wait().unwrap().success()
+        };
+        assert!(run(&[OsStr::new(&marker), OsStr::new("out")]));
+        assert!(!Path::new(&marker).exists());
+        assert!(rw.join("out").exists());
+        assert!(!run(&[home.join("x").as_os_str()]));
+        assert!(!home.join("x").exists());
+    }
+
     trait OutputSandboxed {
         fn output_sandboxed(&mut self, cfg: &SandboxConfig) -> String;
     }
