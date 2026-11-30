@@ -597,3 +597,398 @@ pub fn check_toolchain(dir: &Path, record: &Path, save: Option<&Path>) -> Result
     let recorded = crate::util::read(&files)?;
     check_toolchain_digest(dir, &want, &shown, &recorded, &files.display().to_string(), save)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/provenance")
+    }
+
+    fn g(repo: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn put(path: &Path, text: &[u8]) {
+        crate::util::write(path, text).unwrap();
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn commit(repo: &Path) -> String {
+        g(repo, &["add", "-A"]);
+        g(repo, &["commit", "-q", "--allow-empty", "-m", "c"]);
+        g(repo, &["rev-parse", "HEAD"])
+    }
+
+    fn repo() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = realpath(tmp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        g(&repo, &["init", "-q"]);
+        (tmp, repo)
+    }
+
+    #[test]
+    fn caveat_strings() {
+        let sha = "ab".repeat(32);
+        let lines = [
+            Caveats::wrap("nice -n 5"),
+            Caveats::foreign_solar("0123abcd"),
+            Caveats::solidity_lean_dirty(&["changed: a".into(), "untracked or ignored: b".into()]),
+            Caveats::solar_dirty(&"c".repeat(40), &["mode changed: x".into()]),
+            Caveats::solar_digest(false, &sha, Some(&sha)).unwrap(),
+            Caveats::solar_digest(false, &sha, None).unwrap(),
+            Caveats::solar_digest(true, &sha, Some("other")).unwrap(),
+            format!("{:?}", Caveats::solar_digest(true, &sha, Some(&sha))),
+            format!("{:?}", Caveats::solar_digest(true, &sha, None)),
+            Caveats::clean_build(&Env::default()).unwrap(),
+            format!("{:?}", Caveats::clean_build(&Env::new([("CERTIFY_CLEAN_BUILD", "1")]))),
+        ];
+        snapbox::assert_data_eq!(
+            lines.join("\n"),
+            snapbox::str![[r#"
+provenance: the builds ran through CERTIFY_WRAP=nice -n 5
+solar 0123abcd, not built from this checkout's compiler sources
+provenance: the solidity-lean checkout is not its commit: changed: a;untracked or ignored: b;
+provenance: the solar checkout (driver or compiler sources) is not its commit cccccccccccccccccccccccccccccccccccccccc: mode changed: x;
+provenance: solar was not built by this run (its digest abababababababababababababababababababababababababababababababab is the runner's recorded CERTIFY_SOLAR_SHA256)
+provenance: solar was not built by this run and its digest abababababababababababababababababababababababababababababababab is not the recorded CERTIFY_SOLAR_SHA256
+provenance: the solar this run built has digest abababababababababababababababababababababababababababababababab, not the recorded CERTIFY_SOLAR_SHA256
+None
+None
+provenance: the starting build directory is trusted, not rebuilt from source (CERTIFY_CLEAN_BUILD=1)
+None
+"#]]
+        );
+    }
+
+    #[test]
+    fn commits_from_versions() {
+        let full = "c".repeat(40);
+        let cases = [
+            format!("solar 0.3.1\nCommit SHA: {full}\n"),
+            "0.8.39+commit.43f3cbb9.solar.0.3.1-dev\n".to_string(),
+            "x+commit.11111111 y+commit.22222222\nz+commit.33333333\n".to_string(),
+            format!("Commit SHA: {full}\nCommit SHA: {full}\nv+commit.44444444\n"),
+            "Commit SHA: short\n+commit.4444\n".to_string(),
+            "+commit.ABCDEF12\n".to_string(),
+        ];
+        let got: Vec<String> =
+            cases.iter().map(|c| format!("{:?}", commit_from_version(c))).collect();
+        snapbox::assert_data_eq!(
+            got.join("\n"),
+            snapbox::str![[r#"
+Some("cccccccccccccccccccccccccccccccccccccccc")
+Some("43f3cbb9")
+Some("22222222")
+Some("44444444")
+None
+None
+"#]]
+        );
+    }
+
+    #[test]
+    fn solar_binaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = |n: &str| tmp.path().join(n);
+        put(&p("elf"), b"\x7fELF\x02\x01\x01");
+        chmod(&p("elf"), 0o755);
+        put(&p("script"), b"#!/bin/false\n");
+        chmod(&p("script"), 0o755);
+        put(&p("plain"), b"\x7fELF");
+        chmod(&p("plain"), 0o644);
+        check_solar_binary(&p("elf")).unwrap();
+        let errs: Vec<String> = ["script", "plain", "none"]
+            .iter()
+            .map(|n| check_solar_binary(&p(n)).unwrap_err().to_string())
+            .map(|e| e.replace(tmp.path().to_str().unwrap(), "<tmp>"))
+            .collect();
+        snapbox::assert_data_eq!(
+            errs.join("\n"),
+            snapbox::str![[r#"
+certify: error: <tmp>/script is not an ELF executable
+certify: error: no solar binary at <tmp>/plain
+certify: error: no solar binary at <tmp>/none
+"#]]
+        );
+    }
+
+    #[test]
+    fn solar_commits() {
+        let compiler = Compiler {
+            version: "0.8.39+commit.43f3cbb9.solar.0.3.1-dev".into(),
+            commit: Some("d".repeat(40)),
+            tree_clean: true,
+            binary_sha256: crate::util::sha256(b""),
+            profile: "debug".into(),
+        };
+        assert_eq!(
+            solar_commit(Path::new("/nonexistent"), Some(&compiler)).unwrap(),
+            "d".repeat(40)
+        );
+        let errs = [
+            solar_commit(Path::new("/bin/false"), None).unwrap_err().to_string(),
+            solar_commit(Path::new("/bin/echo"), None).unwrap_err().to_string(),
+        ];
+        snapbox::assert_data_eq!(
+            errs.join("\n"),
+            snapbox::str![[r#"
+certify: error: /bin/false --version fails
+certify: error: cannot read the compiler commit from /bin/echo --version
+"#]]
+        );
+    }
+
+    #[test]
+    fn foreign_compiler_sources() {
+        let (_tmp, root) = repo();
+        put(&root.join("crates/a/src/lib.rs"), b"one\n");
+        put(&root.join("Cargo.toml"), b"[workspace]\n");
+        put(&root.join("Cargo.lock"), b"\n");
+        put(&root.join("README.md"), b"r\n");
+        let first = commit(&root);
+        let solar = Path::new("/bin/solar");
+        let hatch = Env::new([("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")]);
+        assert_eq!(check_foreign_solar(&root, solar, &first, &Env::default()).unwrap(), None);
+        assert_eq!(check_foreign_solar(&root, solar, &first[..8], &Env::default()).unwrap(), None);
+        put(&root.join("README.md"), b"other\n");
+        let second = commit(&root);
+        assert_eq!(check_foreign_solar(&root, solar, &first, &Env::default()).unwrap(), None);
+        put(&root.join("crates/a/src/lib.rs"), b"two\n");
+        let mut out = vec![
+            check_foreign_solar(&root, solar, &second, &Env::default()).unwrap_err().to_string(),
+        ];
+        let third = commit(&root);
+        out.push(check_foreign_solar(&root, solar, &second, &hatch).unwrap().unwrap());
+        out.push(check_foreign_solar(&root, solar, "0badc0de", &hatch).unwrap().unwrap());
+        assert_eq!(check_foreign_solar(&root, solar, &third, &Env::default()).unwrap(), None);
+        let out: Vec<String> = out.iter().map(|l| l.replace(&second, "<second>")).collect();
+        snapbox::assert_data_eq!(
+            out.join("\n"),
+            snapbox::str![[r#"
+certify: error: /bin/solar reports commit <second>, whose compiler sources are not this checkout's committed ones (touch crates/config/build.rs and rebuild, or CERTIFY_ALLOW_FOREIGN_SOLAR=1)
+solar <second>, not built from this checkout's compiler sources
+solar 0badc0de, not built from this checkout's compiler sources
+"#]]
+        );
+    }
+
+    #[test]
+    fn generated_outputs() {
+        let yes = [
+            "Certified/foo/Statement.lean",
+            "Certified/foo_1/Proofs/A/B.lean",
+            "Certified/f/VC/x",
+            "Certified/f/.compile.log",
+            "Certified/f/gen/x\n",
+        ];
+        let no = [
+            "Certified/Foo/Final.lean",
+            "Certified/foo/foo.sol",
+            "Certified/foo/Proofs",
+            "x/Certified/foo/Final.lean",
+            "Certified/foo/gen/a\nb",
+            "Certified//Final.lean",
+            "Certified/foo/VC.leanx",
+        ];
+        for p in yes {
+            assert!(is_generated_output(p), "{p:?}");
+        }
+        for p in no {
+            assert!(!is_generated_output(p), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn clean_trees() {
+        let (_tmp, r) = repo();
+        put(&r.join("a.txt"), b"a\n");
+        put(&r.join("x.sh"), b"x\n");
+        chmod(&r.join("x.sh"), 0o755);
+        put(&r.join("sub/b.txt"), b"b\n");
+        put(&r.join("sub/c.txt"), b"c\n");
+        put(&r.join("Certified/foo/Final.lean"), b"f\n");
+        put(&r.join(".gitignore"), b"*.log\n");
+        symlink("a.txt", r.join("link")).unwrap();
+        commit(&r);
+        let none = CleanTree::default();
+        assert_eq!(clean_tree(&r, &none).unwrap(), Vec::<String>::new());
+
+        put(&r.join("a.txt"), b"changed\n");
+        chmod(&r.join("x.sh"), 0o644);
+        std::fs::remove_file(r.join("sub/b.txt")).unwrap();
+        std::fs::remove_file(r.join("link")).unwrap();
+        symlink("x.sh", r.join("link")).unwrap();
+        put(&r.join("new.txt"), b"n\n");
+        put(&r.join("z.log"), b"z\n");
+        put(&r.join(".lake/build/out"), b"o\n");
+        put(&r.join("sub/__pycache__/m.pyc"), b"p\n");
+        put(&r.join("Certified/foo/Final.lean"), b"regenerated\n");
+        put(&r.join("Certified/foo/Proofs/P.lean"), b"p\n");
+        g(&r, &["update-index", "--assume-unchanged", "a.txt"]);
+        g(&r, &["update-index", "--skip-worktree", "sub/c.txt"]);
+        let mut out = vec!["-- everything".to_string()];
+        out.extend(clean_tree(&r, &none).unwrap());
+        out.push("-- the driver's outputs allowed".into());
+        let allow: &dyn Fn(&str) -> bool = &is_generated_output;
+        out.extend(
+            clean_tree(&r, &CleanTree { allow: Some(allow), ..Default::default() }).unwrap(),
+        );
+        out.push("-- under sub/ only".into());
+        out.extend(
+            clean_tree(&r, &CleanTree { prefixes: vec!["sub/".into()], ..Default::default() })
+                .unwrap(),
+        );
+        out.push("-- named paths".into());
+        let paths = Some(vec!["sub/c.txt".to_string(), "Certified/foo/Proofs/P.lean".into()]);
+        out.extend(clean_tree(&r, &CleanTree { paths, ..Default::default() }).unwrap());
+        snapbox::assert_data_eq!(
+            out.join("\n"),
+            snapbox::str![[r#"
+-- everything
+index flag h: a.txt
+index flag S: sub/c.txt
+changed: link
+missing or not a regular file: sub/b.txt
+mode changed: x.sh
+changed: Certified/foo/Final.lean
+changed: a.txt
+untracked or ignored: Certified/foo/Proofs/P.lean
+untracked or ignored: new.txt
+untracked or ignored: z.log
+-- the driver's outputs allowed
+index flag h: a.txt
+index flag S: sub/c.txt
+changed: link
+missing or not a regular file: sub/b.txt
+mode changed: x.sh
+changed: a.txt
+untracked or ignored: new.txt
+untracked or ignored: z.log
+-- under sub/ only
+index flag S: sub/c.txt
+missing or not a regular file: sub/b.txt
+-- named paths
+index flag S: sub/c.txt
+not committed: Certified/foo/Proofs/P.lean
+"#]]
+        );
+
+        let caveat = solidity_lean_caveat(&r).unwrap().unwrap();
+        assert!(
+            caveat.starts_with(
+                "provenance: the solidity-lean checkout is not its commit: index flag h: a.txt;"
+            ),
+            "{caveat}"
+        );
+        assert!(solar_checkout_caveat(&r).unwrap().is_none());
+        let sub = r.join("sub");
+        let e = clean_tree(&sub, &none).unwrap_err().to_string();
+        assert!(e.ends_with("is not the top of a git checkout"), "{e}");
+    }
+
+    #[test]
+    fn replace_refs_and_grafts_are_reported() {
+        let (_tmp, r) = repo();
+        put(&r.join("a"), b"a\n");
+        let first = commit(&r);
+        put(&r.join("a"), b"b\n");
+        let second = commit(&r);
+        g(&r, &["replace", &second, &first]);
+        put(&r.join(".git/info/grafts"), b"");
+        let out: Vec<String> = clean_tree(&r, &CleanTree::default())
+            .unwrap()
+            .into_iter()
+            .map(|l| l.replace(&second, "<second>").replace(r.to_str().unwrap(), "<repo>"))
+            .collect();
+        snapbox::assert_data_eq!(
+            out.join("\n"),
+            snapbox::str![[r#"
+replace refs: refs/replace/<second>
+grafts file <repo>/.git/info/grafts
+"#]]
+        );
+    }
+
+    #[test]
+    fn the_recorded_toolchain_matches() {
+        let f = fixtures();
+        let list = toolchain_list(&f.join("toolchain")).unwrap();
+        assert_eq!(list, crate::util::read(&f.join("toolchain.files")).unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let save = tmp.path().join("saved/toolchain.computed.files");
+        check_toolchain(&f.join("toolchain"), &f.join("toolchain.sha256"), Some(&save)).unwrap();
+        assert_eq!(crate::util::read(&save).unwrap(), list);
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let dest = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &dest);
+            } else {
+                put(&dest, &crate::util::read(&entry.path()).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn a_different_toolchain_is_named_file_by_file() {
+        let f = fixtures();
+        let tmp = tempfile::tempdir().unwrap();
+        let tc = tmp.path().join("toolchain");
+        copy_tree(&f.join("toolchain"), &tc);
+        put(&tc.join("lib/lean/b.olean"), b"changed\n");
+        put(&tc.join("lib/lean/Extra.olean"), b"extra\n");
+        std::fs::remove_file(tc.join("lib/lean/A.olean")).unwrap();
+        symlink("b.olean", tc.join("lib/lean/link.olean")).unwrap();
+        let save = tmp.path().join("computed.files");
+        let record = f.join("toolchain.sha256");
+        let mut out = vec![check_toolchain(&tc, &record, Some(&save)).unwrap_err().to_string()];
+        assert!(save.exists());
+        put(&tmp.path().join("bad.sha256"), format!("{}\n", "0".repeat(64)).as_bytes());
+        put(&tmp.path().join("bad.files"), b"");
+        out.push(
+            check_toolchain(&tc, &tmp.path().join("bad.sha256"), None).unwrap_err().to_string(),
+        );
+        let out = out
+            .join("\n")
+            .replace(tmp.path().to_str().unwrap(), "<tmp>")
+            .replace(f.to_str().unwrap(), "<fixtures>");
+        snapbox::assert_data_eq!(
+            out,
+            snapbox::str![[r#"
+certify: error: the toolchain at <tmp>/toolchain is not the one <fixtures>/toolchain.sha256 records (digest 2d151f193ecf4f39c8200478d4d56b7c0d4f3577bf55de40e836509af10aa625, 1 added, 1 missing, 1 changed):
+added: ./lib/lean/Extra.olean
+changed: ./lib/lean/b.olean
+missing: ./lib/lean/A.olean
+computed list saved to <tmp>/computed.files
+certify: error: the recorded toolchain list <tmp>/bad.files does not hash to <tmp>/bad.sha256's digest
+"#]]
+        );
+        let e = toolchain_list(&tmp.path().join("absent")).unwrap_err().to_string();
+        assert!(e.starts_with("cannot digest toolchain: "), "{e}");
+    }
+}
