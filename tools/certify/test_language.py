@@ -8,8 +8,12 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import argparse
+import os
+
 import generic
 import language
+import spec_connect
 
 SOLC = pathlib.Path.home() / ".cache/solc" / f"solc-{generic.SOLC_VERSION}"
 
@@ -160,6 +164,38 @@ class Envelope(unittest.TestCase):
         self.assertEqual(
             pathlib.Path(solc).read_bytes(), pathlib.Path(SOLC).read_bytes()
         )
+
+    def test_routes_run_the_checked_copy(self):
+        # The loop and spec routes find solc with spec_connect.pinned_solc, which reads SOLC.
+        old = os.environ.get("SOLC")
+        try:
+            a = argparse.Namespace(solc=str(SOLC))
+            self.assertIsNone(language.admit(a, generic.SOLC_VERSION))
+            self.assertNotEqual(a.solc, str(SOLC))
+            with tempfile.TemporaryDirectory() as lean:
+                gen = pathlib.Path(lean) / "scripts/refinement/gen.sh"
+                gen.parent.mkdir(parents=True)
+                pin = language.SolcPin.load()
+                gen.write_text(
+                    f"solc_version={pin.version}\nsolc_sha256={pin.sha256}\n"
+                )
+                found = spec_connect.pinned_solc(lean)
+            self.assertEqual(found[0], a.solc)
+        finally:
+            if old is None:
+                os.environ.pop("SOLC", None)
+            else:
+                os.environ["SOLC"] = old
+
+    def test_crlf_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = pathlib.Path(d) / "C.sol"
+            lines = ["// SPDX-License-Identifier: MIT"] + ["//"] * 40
+            lines += ["pragma solidity ^0.8.0;", "pragma abicoder v1;", BODY]
+            src.write_bytes("\r\n".join(lines).encode())
+            ast, _ = generic.solc_ast(str(SOLC), src)
+            [r] = language.reasons(ast, language.read_source(src))
+            self.assertEqual(r["where"], "line 43")
 
     def test_pre_0_8_rejected_by_solc(self):
         with tempfile.TemporaryDirectory() as d:

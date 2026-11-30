@@ -7240,7 +7240,9 @@ def main():
     tier = a.tier or ("certified" if a.spec == "natspec" else "compiled")
     if a.constructor_args is not None and tier != "lifecycle":
         ap.error("--constructor-args needs --tier lifecycle")
-    text = src.read_text()
+    import language
+
+    text = language.read_source(src)
     src_sha = hashlib.sha256(text.encode()).hexdigest()
     name = run_name(src)
     record = {
@@ -7289,13 +7291,9 @@ def main():
 
     try:
         log(f"== generic: {src} ({src_sha}) as {name}, requested tier {tier}")
-        import language
-
-        solc, why = language.admitted_solc(a.solc, SOLC_VERSION)
+        why = language.admit(a, SOLC_VERSION)
         if why:
             raise Failed(why)
-        # Every later step (the solidity-lean front end among them) runs the checked copy.
-        a.solc = solc
         ast, contracts = solc_ast(a.solc, src)
         lifecycle_open = []
         try:
