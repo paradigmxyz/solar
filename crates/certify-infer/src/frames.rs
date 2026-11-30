@@ -9,7 +9,9 @@
 //! kernel's evaluation of `checkF` re-derives every claim.
 
 use crate::{
-    asm::{Common, Ctx, Head, InferError, Inferred, Mode, Ty, lean_tys, meet, pad, run_block, ty_le},
+    asm::{
+        Common, Ctx, Head, InferError, Inferred, Mode, Ty, lean_tys, meet, pad, run_block, ty_le,
+    },
     program::I,
 };
 use solar_certify_schema::stage::evm::Program;
@@ -300,4 +302,82 @@ pub(crate) fn infer_frames_in(
         calls: calls.into_iter().map(|(t, (keep, pos))| (t, keep, pos)).collect(),
     };
     Ok((inferred, frames))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        asm::Head,
+        program::{blocks, layout, return_labels},
+    };
+    use solar_certify_schema::{
+        Body, Word,
+        manifest::StageManifest,
+        stage::{
+            Stage,
+            evm::{Instr, MemoryOp, Op},
+        },
+    };
+    use std::path::Path;
+
+    fn fixture() -> (Program, Vec<u8>) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rec_cuts_RecSum");
+        #[allow(clippy::disallowed_methods)]
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        let m = StageManifest::read(&read("stages.json")).unwrap();
+        let solar_certify_schema::stage::Program::Evm(p) =
+            Stage::read(&read("Evm6.json")).unwrap().program
+        else {
+            panic!("an EVM IR stage")
+        };
+        (p, m.bytecode.hex.0)
+    }
+
+    fn heads() -> BTreeMap<usize, Head> {
+        BTreeMap::from([
+            (1, Head { high: 986, need: 2, ty: vec![Some(true), Some(false)] }),
+            (4, Head { high: 987, need: 3, ty: vec![Some(false), Some(true), Some(false)] }),
+        ])
+    }
+
+    /// `infer_frames` on a changed program, whose layout no bytecode matches: the flow analysis
+    /// alone, at the example's layout.
+    fn refuse(change: impl FnOnce(&mut Program)) -> String {
+        let (mut p, code) = fixture();
+        let real = layout(&blocks(&p), &code).unwrap();
+        change(&mut p);
+        let bs = blocks(&p);
+        let c =
+            Common { rets: return_labels(&bs), blocks: bs, layout: real, env: false, reads: false };
+        infer_frames_in(c, &heads(), 1).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn jump_into_the_function_refuses() {
+        // The dispatcher jumps into the function's base case instead of calling it.
+        let e = refuse(|p| {
+            let b = p
+                .blocks
+                .iter_mut()
+                .find(|b| {
+                    b.instrs.ends_with(&[Instr::PushLabel { target: 3 }, Instr::Jump { target: 1 }])
+                })
+                .unwrap();
+            let n = b.instrs.len();
+            b.instrs.splice(n - 2.., [Instr::Jump { target: 5 }]);
+        });
+        assert!(e.contains("enters the recursive function's block 5 other than by a call"), "{e}");
+    }
+
+    #[test]
+    fn frame_block_memory_refuses() {
+        // A store in the function's base case: a block with a frame runs stack operations only.
+        let e = refuse(|p| {
+            let push =
+                Instr::Op { op: MemoryOp::Stack { op: Op::Push { value: Word::from_u64(0) } } };
+            p.blocks[5].instrs.splice(1..1, [push, Instr::Op { op: MemoryOp::Store }]);
+        });
+        assert!(e.contains("block 5 of the recursive function runs ('store',)"), "{e}");
+    }
 }
