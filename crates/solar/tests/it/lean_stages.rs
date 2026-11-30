@@ -557,3 +557,55 @@ error: failed to write standard JSON output: No space left on device (os error 2
         assert_no_temporary(dir.path());
     }
 }
+
+/// A MIR input whose export cannot be completed, since assembly does not place its program data
+/// or immutables, fails the compilation and publishes nothing, not even the stages without a
+/// manifest.
+#[test]
+fn incomplete_mir_inputs_publish_nothing() {
+    const DATA: &str = "\
+@module Data
+@phase lowered
+@data
+  payload_0: hex\"11223344\"
+
+fn @entry() [entry] {
+  bb0:
+    datacopy payload_0, 0, 4
+    returndata 0, 32
+}
+";
+    const IMMUTABLE: &str = "\
+@module Immutable
+@phase lowered
+@immutables
+  value: uint256
+
+fn @entry() [entry] {
+  bb0:
+    v0 = loadimmutable value
+    mstore 0, v0
+    returndata 0, 32
+}
+";
+    let mut reported = String::new();
+    for (name, input) in [("Data.mir", DATA), ("Immutable.mir", IMMUTABLE)] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(name), input).unwrap();
+        let output = run(dir.path(), &[name, "--emit=bin-runtime"], &[]);
+        assert!(!output.status.success(), "{name}");
+        reported.push_str(&errors(&output));
+        assert!(!dir.path().join("out").exists(), "{name}: {:?}", listing(&dir.path().join("out")));
+        assert_no_temporary(dir.path());
+    }
+    assert_data_eq!(
+        reported,
+        str![[r#"
+error: -Zemit-lean-stages: the stages of MIR input `Data` cannot be completed: assembly does not place the program data of a MIR input
+error: aborting due to 1 previous error; 1 warning emitted
+error: -Zemit-lean-stages: the stages of MIR input `Immutable` cannot be completed: assembly does not place the immutables of a MIR input
+error: aborting due to 1 previous error; 1 warning emitted
+
+"#]]
+    );
+}
