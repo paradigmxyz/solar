@@ -165,7 +165,7 @@ is still admitted.
   and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
   whole closure; any other receipt fails the run before the final check.
 - The negative controls (`--no-negatives` skips them): the expected classes come from the pinned
-  checkout's `Certify/Negative/negatives-table.json`. For each mutation, the first stage with a
+  checkout's `Certify/Negative/table.json`. For each mutation, the first stage with a
   site for it is edited, written beside the original with a copy of the stage manifest, and
   named by `certify_request.<id>.json`, whose `negative` carries the id and expected class; the
   mutant passes when Lean's report refuses a theorem with that class. Without the table no
