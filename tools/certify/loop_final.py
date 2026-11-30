@@ -1585,15 +1585,20 @@ def replay_closure(run, lean_dir, name, env):
     """The kernel replay of NAME.Final's constant closure (solidity-lean's `certify replay`), as
     scripts/certify's step 6b runs it: an olean records declarations the kernel need not have
     checked, so check-final's reading of the built environment is only as good as this replay.
-    CERTIFY_REPLAY_SHARDS=N (default 1) shards, Lean tasks of the one process, run under lake in the
-    clone LEAN_DIR, which accounts for them and writes the receipt. Returns the receipt's summary;
-    raises Refused("replay", why) otherwise."""
+    CERTIFY_REPLAY_SHARDS=N (default 1) shards, each a worker process capped at CERTIFY_REPLAY_MEMORY
+    MB (LEAN_MEMORY, else 3000, by default) with no swap, run under lake in the clone LEAN_DIR through
+    tools/certify/admit.sh replay, which makes the step cgroup in the delegated CERTIFY_CGROUP_PARENT
+    (and refuses without it), as scripts/certify does; the replay accounts for its shards and writes
+    the receipt. Returns the receipt's summary; raises Refused("replay", why) otherwise."""
     shards = os.environ.get("CERTIFY_REPLAY_SHARDS", "1")
     if not re.fullmatch(r"[1-9][0-9]*", shards):
         raise Refused(
             "replay", f"CERTIFY_REPLAY_SHARDS is not a positive number: {shards}"
         )
     n = int(shards)
+    mb = os.environ.get("CERTIFY_REPLAY_MEMORY", os.environ.get("LEAN_MEMORY", "3000"))
+    if not re.fullmatch(r"[1-9][0-9]*", mb):
+        raise Refused("replay", f"CERTIFY_REPLAY_MEMORY is not a positive number: {mb}")
     lean_dir = pathlib.Path(lean_dir)
     rc, out, err = run(
         [*loop_cuts.LAKE, "env", "lean", "--print-prefix"], cwd=lean_dir, env=env
@@ -1611,10 +1616,12 @@ def replay_closure(run, lean_dir, name, env):
     for f in prefix.parent.glob(prefix.name + ".*"):
         f.unlink()
     receipt = pathlib.Path(f"{prefix}.receipt.json")
+    admit = pathlib.Path(__file__).resolve().parent / "admit.sh"
     rc, out, err = run(
-        [*loop_cuts.LAKE, "exe", "certify", "replay", f"{name}.Final", thm, stmt]
+        ["bash", str(admit), "replay", str(n), mb, "--"]
+        + [*loop_cuts.LAKE, "exe", "certify", "replay", f"{name}.Final", thm, stmt]
         + [str(prefix), "--receipt", str(receipt), "--toolchain", str(toolchain)]
-        + ["--shards", str(n)],
+        + ["--shards", str(n), "--memory", mb],
         cwd=lean_dir,
         env=env,
     )
@@ -1630,6 +1637,7 @@ def replay_closure(run, lean_dir, name, env):
         k: r.get(k) for k in ("closure", "replayed_count", "trusted_count", "axioms")
     } | {
         "shards": n,
+        "memory_per_shard_mb": int(mb),
         "receipt": str(receipt),
         "receipt_sha256": sha(receipt),
     }

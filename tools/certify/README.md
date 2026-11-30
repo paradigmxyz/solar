@@ -283,8 +283,9 @@ the toolchain's and the upstream lake packages' (Mathlib, Batteries, Aesop and t
 from an empty environment. A closure with an unsafe or partial constant or an axiom beyond
 `propext`, `Classical.choice` and `Quot.sound` fails, and so does a theorem whose type is not
 exactly the statement. `CERTIFY_REPLAY_SHARDS=N` splits the proofs of the closure's theorems into
-N shards, Lean tasks of the one process, each on its own kernel environment; the kernel is the
-toolchain's (the executable must report the toolchain's Lean commit). The proof builds in a mount
+N shards, each a worker process on its own kernel environment, capped at `CERTIFY_REPLAY_MEMORY` MB
+with no swap in a cgroup of its own; the kernel is the toolchain's (the executable must report the
+toolchain's Lean commit). The proof builds in a mount
 namespace where all of HOME is read-only but the package's .lake, and what later steps read is
 fingerprinted before and after it; a toolchain or package altered before the run is not detected.
 
@@ -310,6 +311,18 @@ discard it, so a producer that prints plausible output and then fails stops the 
 inputs are checked before use (the solar options, the loops file, the runtime bytecode and its pin,
 solar-verify's exports with [export_check.py](export_check.py), the published statement's record),
 and [test.sh](test.sh) has a negative case for each.
+
+Every Lean process of a run runs under a memory cap the kernel enforces, and the driver refuses
+where it cannot read one back ([admit.sh](admit.sh)). The lake builds (`CERTIFY_LAKE_JOBS` processes of
+`LEAN_MEMORY` MB, one job included) start only inside a cgroup whose memory.max is a byte count (never
+`max`) that fits them and whose memory.swap.max is 0. The kernel replay (scripts/certify's step 6
+and the loop route's) runs through `admit.sh replay SHARDS MB -- ...`: in a step cgroup it makes in the
+delegated `CERTIFY_CGROUP_PARENT` (an absolute cgroup path the driver's user owns, with memory in
+its cgroup.subtree_control and the driver's cgroup inside it), with memory.max SHARDS × MB MiB
+plus 1024 MiB for the replay's coordinator and launcher, and memory.swap.max 0, both read back, and the replay itself checks that cgroup again and caps each
+shard (solidity-lean's Certify/README.md). Without `CERTIFY_CGROUP_PARENT` the replay is refused.
+[admit_test.sh](admit_test.sh) runs each refusal on fixture cgroup and /proc trees
+(`CERTIFY_CGROUP_ROOT`, `CERTIFY_PROC_ROOT`, under which scripts/certify runs no Lean).
 
 A run in a memory-limited cgroup scope is admitted and accounted for by
 [box_admit.sh](box_admit.sh): `admit` reads back the scope's memory.max (a byte count, never

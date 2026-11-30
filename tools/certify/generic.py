@@ -4315,8 +4315,8 @@ def lifecycle_loop_resources(
 def admit_lake_jobs():
     """Refuse the run unless CERTIFY_LAKE_JOBS Lean processes of LEAN_MEMORY MB at once, and
     CERTIFY_REPLAY_SHARDS replay processes of CERTIFY_REPLAY_MEMORY MB at once, fit the memory limit
-    of the driver's cgroup (tools/certify/admit.sh, which scripts/certify runs too): above one
-    process, an unreadable or unlimited memory.max refuses."""
+    of the driver's cgroup (tools/certify/admit.sh, which scripts/certify runs too): an unreadable or
+    unlimited memory.max, or a memory.swap.max other than 0, refuses, one process included."""
     jobs = os.environ.get("CERTIFY_LAKE_JOBS", "1")
     rc, _, err = run(["bash", str(HERE / "admit.sh"), jobs, LEAN_MEMORY])
     if rc != 0:
