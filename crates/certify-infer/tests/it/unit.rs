@@ -1,16 +1,16 @@
 //! The inference's behavior on the recursive example, on loops and on the checker's fragment.
 
-use alloy_primitives::U256;
+use alloy_primitives::{U256, aliases::U512};
 use snapbox::{assert_data_eq, file, str};
 use solar_certify_infer::{
     Contract,
     asm::{self, Head},
     frames::infer_frames,
-    fuel::{self, FuelVerdict, LoopBound},
+    fuel::{self, LoopBound},
 };
 use solar_certify_schema::{
     Body, Int, Word,
-    cert::Limit,
+    cert::{FuelOutcome, Limit},
     stage::evm::{Block, Instr, MemoryOp, Op, Program},
 };
 use std::{collections::BTreeMap, path::Path};
@@ -210,17 +210,20 @@ fn literal_limit_is_bounded() {
     let c = fixture("fixed_fuel_bounded_SumTen");
     let m = U256::from(10);
     let b = bound(Limit::Literal(Int::from(10u8)), m);
-    let ob = fuel::fixed_fuel(&c.stage, &c.program, c.code(), &b).unwrap();
-    assert_eq!(ob.verdict, FuelVerdict::Bounded);
+    let doc = fuel::loop_fuel(&c.stage, &c.program, c.code(), &b);
+    let FuelOutcome::Bounded(n) = &doc.outcome else { panic!("{:?}", doc.outcome) };
     // The numbers the inference this replaces gives the same contract.
-    assert_eq!((ob.header, ob.body, ob.exit, ob.entry, ob.fuel), (5, 2, 3, 1, 24));
-    assert_eq!((ob.max_item_cost, ob.memory.as_str()), (22, "6"));
-    assert_eq!((ob.per_iteration_gas.as_str(), ob.exit_gas.as_str()), ("972400", "1944806"));
-    assert_eq!(ob.gas.as_ref().map(Int::as_str), Some("11668806"));
-    let f = fuel::fuel(&c.program, m).unwrap();
-    let line = fuel::verdict_line(&Ok((ob.clone(), f, m)));
+    let nums = [&n.body, &n.exit, &n.entry, &n.fuel, &n.max_item_cost, &n.memory];
+    assert_eq!((n.header, nums.map(Int::as_str)), (5, ["2", "3", "1", "24", "22", "6"]));
+    assert_eq!((n.per_iteration_gas.as_str(), n.exit_gas.as_str()), ("972400", "1944806"));
+    assert_eq!(n.gas.as_ref().map(Int::as_str), Some("11668806"));
+    let line = fuel::verdict_line(&doc, m);
     assert_data_eq!(line.1, str!["BOUNDED 11668806: 10 iterations of at most 2 blocks, fuel 24"]);
     assert_eq!(line.0, 0);
+    assert_data_eq!(
+        doc.write(),
+        file!["../fixtures/fixed_fuel_bounded_SumTen/loop_fuel.json"].raw()
+    );
 }
 
 #[test]
@@ -228,15 +231,24 @@ fn word_limit_is_out_of_gas() {
     let c = fixture("fixed_fuel_word_limit_SumTo");
     let m = U256::MAX;
     let b = bound(Limit::Arg(0), m);
-    let ob = fuel::fixed_fuel(&c.stage, &c.program, c.code(), &b).unwrap();
-    assert_eq!(ob.verdict, FuelVerdict::OutOfGas);
-    assert_eq!((ob.per_iteration_gas.as_str(), ob.exit_gas.as_str()), ("1281800", "2563606"));
-    let f = fuel::fuel(&c.program, m).unwrap();
+    let doc = fuel::loop_fuel(&c.stage, &c.program, c.code(), &b);
+    let FuelOutcome::OutOfGas { numbers: n, why } = &doc.outcome else {
+        panic!("{:?}", doc.outcome)
+    };
+    assert_eq!((n.per_iteration_gas.as_str(), n.exit_gas.as_str()), ("1281800", "2563606"));
+    // The fuel is exact: E + (2^256 - 1) * B + X, not saturated at 2^64 - 1.
+    let exact = U512::from(1u8) + U512::from(U256::MAX) * U512::from(2u8) + U512::from(3u8);
+    assert_eq!(n.fuel.as_str(), exact.to_string());
+    assert!(why.starts_with("the fixed bound "), "{why}");
     assert_data_eq!(
-        fuel::verdict_line(&Ok((ob.clone(), f, m))).1,
+        fuel::verdict_line(&doc, m).1,
         str![
             "REJECTED: resource: out of gas: the fixed bound 148422299984391899293933288584136160286321466344418074985776731181343049572471246606 is at least 2^64 (115792089237316195423570985008687907853269984665640564039457584007913129639935 iterations, word limit, of at most 2 blocks)"
         ]
+    );
+    assert_data_eq!(
+        doc.write(),
+        file!["../fixtures/fixed_fuel_word_limit_SumTo/loop_fuel.json"].raw()
     );
 }
 
@@ -244,14 +256,11 @@ fn word_limit_is_out_of_gas() {
 fn an_unsupported_loop_is_blocked() {
     let c = fixture("abi-encode_large_fixed_array_abi_DynamicFixedArray");
     let b = bound(Limit::Literal(Int::from(1u8)), U256::from(1));
-    let r = fuel::fixed_fuel(&c.stage, &c.program, c.code(), &b);
-    let (code, line) = fuel::verdict_line(&r.map(|ob| (ob, unreachable_fuel(), U256::ZERO)));
+    let doc = fuel::loop_fuel(&c.stage, &c.program, c.code(), &b);
+    assert!(matches!(doc.outcome, FuelOutcome::Unsupported { .. }), "{:?}", doc.outcome);
+    let (code, line) = fuel::verdict_line(&doc, U256::from(1));
     assert_eq!(code, 3);
     assert!(line.starts_with("BLOCKED: loop: "), "{line}");
-}
-
-fn unreachable_fuel() -> fuel::Fuel {
-    unreachable!("the obligation is unsupported")
 }
 
 fn rec_heads_doc() -> BTreeMap<usize, Head> {
