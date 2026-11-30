@@ -1028,10 +1028,14 @@ impl<'s, 'a> Builder<'s, 'a> {
                     continue;
                 }
                 // Still parsed, so that the function, which assumes it, is refused too.
-                if tag == "check" && !self.real_declared && calls_real(&content) {
+                let sp = self.parse_spec(&content, span);
+                if tag == "check"
+                    && !self.real_declared
+                    && sp.as_ref().is_some_and(|sp| calls_real(sp.expr))
+                {
                     self.errors.push((span, format!("@custom:check must be executable Solidity: real() is proof-only, and the check becomes a require: `{content}`")));
                 }
-                if let Some(sp) = self.parse_spec(&content, span) {
+                if let Some(sp) = sp {
                     v.push((tag, sp));
                 }
             }
@@ -1080,11 +1084,12 @@ impl<'s, 'a> Builder<'s, 'a> {
                 "trusted" | "external_body" => trusted = true,
                 "check" => {
                     // Still parsed, so that the function, which assumes it, is refused too.
-                    if !self.real_declared && calls_real(&content) {
+                    let sp = self.parse_spec(&content, span);
+                    if !self.real_declared && sp.as_ref().is_some_and(|sp| calls_real(sp.expr)) {
                         self.errors.push((span, format!("@custom:check must be executable Solidity: real() is proof-only, and the check becomes a require: `{content}`")));
                     }
                     if executable(&content) {
-                        checks.extend(self.parse_spec(&content, span))
+                        checks.extend(sp)
                     } else {
                         self.errors.push((span, format!("@custom:check must be executable Solidity (no old(), quantifiers, ==> or <==>): it becomes a require: `{content}`")));
                     }
@@ -2416,11 +2421,19 @@ pub(crate) fn array_size(consts: &FxHashMap<String, u64>, e: &ast::Expr<'_>) -> 
 }
 
 /// A spec text that also runs as Solidity (it becomes a require under --instrument).
-/// Whether spec text `text` calls `real` (a word of its own, then `(`).
-fn calls_real(text: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    text.match_indices("real")
-        .any(|(i, _)| !text[..i].ends_with(word) && text[i + 4..].trim_start().starts_with('('))
+/// Whether spec expression `e` uses `real`, at any depth: any identifier `real` counts, called
+/// or not, so no wrapper of the callee (parentheses, call options such as `real{gas: 1}(x)`)
+/// hides a call. It reads the parsed check, so a comment between the name and its `(` hides
+/// none either, and a string literal that spells `real(` is no use. Where the code declares
+/// nothing named `real`, the name means only the spec language's conversion.
+fn calls_real<'a>(e: &'a ast::Expr<'a>) -> bool {
+    let mut found = false;
+    crate::walk::sub_exprs(e, &mut |x| {
+        if matches!(&x.kind, ast::ExprKind::Ident(i) if i.as_str() == "real") {
+            found = true;
+        }
+    });
+    found
 }
 
 pub(crate) fn executable(text: &str) -> bool {
