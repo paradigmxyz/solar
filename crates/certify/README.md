@@ -62,7 +62,9 @@ prints `certify: error: MESSAGE` and exits non-zero:
 
 ```bash
 cargo run -p solar-certify -- bind INVENTORY.json --report REPORT.json [--wp-dir DIR] \
-    [--solar PATH] [--work DIR] [--lake LAKE] [--no-sandbox]
+    [--solar PATH] [--work DIR] [--lake LAKE] [--no-sandbox] [--runs N] [--jobs N]
+cargo run -p solar-certify -- bind discover --jobs JOBS.json --solar BIN --base DIR --work DIR \
+    --out DIR/INVENTORY.json --base-commit COMMIT [--base-repository OWNER/NAME] [--parallel N]
 ```
 
 `bind` checks a `binding_inventory` exactly and writes a `binding_report`; it exits 0 only when the
@@ -76,7 +78,8 @@ directory and the admission), and each job, pair and control holds its own.
    absolute paths, symbolic links out of it) and malformed commits are refused.
 2. The solar checkout's `HEAD` must be one base plus exactly the allowed patches of its
    repository, in order (`git rev-list --reverse BASE..HEAD`).
-3. Each job compiles into a new directory `WORK/run/jobs/<id>` (an existing one is refused),
+3. Each job compiles `--runs` times (default 1), each run into a new directory
+   `WORK/run/jobs/<id>/run<n>` (an existing one is refused),
    after its source's digest is checked, with its options, the source as given and
    `-Zemit-lean-stages=<dir>/gen`. Without `--solar` the driver builds solar with
    `SOLAR_BUILD_PROVENANCE=1`. A job that compiles must exit 0 and leave exactly the stage
@@ -86,18 +89,35 @@ directory and the admission), and each job, pair and control holds its own.
    stage's Lean file listed with its digest in `manifest.json`; it gets a `DigestChain` whose
    `options_sha256` is that of the options, one per line. A job that must fail must exit non-zero
    and leave no bindable file (`Stage*`, `Mir*`, `Sched*`, `Evm*`, `stages*`, `manifest*`,
-   `Manifest*`, `Bytecode*` `.lean` or `.json`, nor a `.staging` or `.pending` directory).
+   `Manifest*`, `Bytecode*` `.lean` or `.json`, nor a `.staging` or `.pending` directory). Every
+   later run must exit as run 0 did and leave the same files with the same bytes, once each
+   run's own directory path is replaced by `<run>`; any difference fails the job.
 4. Each pair's stages must be adjacent stages of its job with the pair's pass and invocation.
-   Lean runs `lake exe wpgate pair BEFORE.lean SHA256 AFTER.lean SHA256 --report PATH` in
+   Lean must be handed the export's own two Lean files with their checked digests. Lean runs
+   `lake exe wpgate pair --before F --before-sha256 H --after F --after-sha256 H --report PATH` in
    `--wp-dir`, with a new build directory of its own in `WPGATE_BUILD_DIR` (`fresh_imports`);
    only the `lean_report` it writes is read: the theorem checked, its axioms among `propext`,
    `Classical.choice` and `Quot.sound`, and `probes.imports` (`[{path, sha256}]`) the export's
-   Lean files with the digests their check recorded. The pair's files are hashed again before and
+   Lean files with the digests their check recorded, besides `.olean` files under the package's
+   `.lake/build`. The pair's files are hashed again before and
    after Lean. A pair without a result is an omission.
 5. The refusing controls (`bind::Control`), each in its own directory under `WORK/controls`,
    must each be refused for their own reason: `omitted-pair`, `extra-file`,
    `substituted-import`, `stale-import`, `failed-compile-leftover`, `stage0-mislabelled`,
    `wrong-compiler`, `non-fresh-output` and `stale-binding-module`.
+
+Compiles, and then Lean checks, run `--jobs` at a time (default 1); the report keeps the
+inventory's order.
+
+`bind discover` compiles each job of a jobs file (`{"jobs": [{"id", "source", "options"}]}`,
+sources relative to `--base`) once, each into a new directory under `--work`, and writes the
+`binding_inventory` the exports imply, in `--base` so its sources resolve: one job `<id>-<contract>`
+per exported contract of a source that compiled, one job `<id>` expected to fail per source whose
+compile exited non-zero, and one pair per stage whose pass is `dce` (its previous stage and
+invocation from `stages.json`, theorem `WPGatePair.refines`, module empty). The compiler is the
+exports' commit and the binary's digest; the allowed patches are the checkout's commits between
+`--base-commit` and `HEAD`. A source that compiles without exporting a contract cannot be an
+inventory job and is printed. The inventory is validated as `bind` loads it before it is written.
 
 Every compile and Lean run goes through the step wrapper: the read-only home but its output or
 run directory (unless `--no-sandbox`), and with `CERTIFY_CGROUP_PARENT` a child cgroup capped at
