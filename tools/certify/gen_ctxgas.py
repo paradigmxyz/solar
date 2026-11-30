@@ -38,6 +38,23 @@ def gas_bound(info, fuel):
     return 22100 * (fuel * bmax) + 3 * words + words * words // 512
 
 
+def exact_bound(gen, final):
+    """The exact gas of the final EVM IR's straight-line paths (gas_path.py): (the largest
+    required gas of any path, the paths), each path with its debits, required and charged gas.
+    A statement whose every path is straight-line can state the largest required gas in place of
+    gas_bound's, with the exact charge as a further conjunct, once a module proves each path
+    (Verify.Gas.Path in solidity-lean; the kernel checks the numbers there). Raises CtxGasError
+    when gas_path refuses the program (a loop, a slot or memory offset no push fixes, a slot
+    written twice, a gas-dependent opcode)."""
+    import gas_path
+
+    try:
+        ps = gas_path.paths(gas_path.load(gen, final))
+    except gas_path.PathError as e:
+        raise CtxGasError(str(e)) from None
+    return max(p["required"] for p in ps), ps
+
+
 def generate(
     gen, module_prefix, contract, final, skip=None, slice_from=None, selector=None
 ):
