@@ -170,7 +170,7 @@ pub struct Stopped {
     pub source: PathBuf,
     pub verdict: Verdict,
     pub error: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Always written, `null` for an error: the schema's interchange writes every field.
     pub functions: Option<Vec<String>>,
 }
 

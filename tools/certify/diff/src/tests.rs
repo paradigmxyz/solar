@@ -406,3 +406,19 @@ fn list_refuses_case_colliding_report_files() {
         assert!(e.contains("taken"), "{why}: {e}");
     }
 }
+
+/// A stopped check writes `functions` even when it has none, as the schema reads it.
+#[test]
+fn stopped_report_writes_functions() {
+    let doc = Doc::Stopped(Stopped {
+        contract: "C".into(),
+        source: "C.sol".into(),
+        verdict: Verdict::Error,
+        error: "e".into(),
+        functions: None,
+    });
+    let text = serde_json::to_string(&doc).unwrap();
+    assert!(text.contains("\"functions\":null"), "{text}");
+    let back: Doc = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, doc);
+}
