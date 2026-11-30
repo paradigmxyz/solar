@@ -1443,6 +1443,9 @@ pub fn bind(
 pub mod testing {
     use super::*;
 
+    /// An edit of a copied export (`gen/<contract>`).
+    pub type ExportEdit = Box<dyn FnMut(&Job, &Path)>;
+
     /// A compiler that copies a committed export (`<exports>/<job>/gen`) into the output
     /// directory and applies `edit` to the copy, or exports nothing and exits 1 for a job
     /// without one.
@@ -1452,7 +1455,7 @@ pub mod testing {
         /// The binary digest the exports record.
         pub sha256: Sha256,
         /// An edit of each copied export (`gen/<contract>`).
-        pub edit: Box<dyn FnMut(&Job, &Path)>,
+        pub edit: ExportEdit,
     }
 
     /// Copies a directory tree.

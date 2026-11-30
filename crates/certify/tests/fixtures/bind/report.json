@@ -1,0 +1,243 @@
+{
+  "body": {
+    "admission": [],
+    "allowed_patches": [
+      {
+        "commit": "[PATCH]",
+        "repository": "paradigmxyz/solar",
+        "title": "patch"
+      }
+    ],
+    "bases": [
+      {
+        "commit": "[BASE]",
+        "repository": "paradigmxyz/solar"
+      }
+    ],
+    "controls": [
+      {
+        "control": "omitted-pair",
+        "edit": "the pair is left without a result",
+        "refused": true,
+        "why": [
+          "pair `counter-schedule` omitted: it has no result"
+        ]
+      },
+      {
+        "control": "extra-file",
+        "edit": "Mir999.json added to the export after the compile",
+        "refused": true,
+        "why": [
+          "job `counter`: extra stage document Mir999.json that stages.json does not list"
+        ]
+      },
+      {
+        "control": "substituted-import",
+        "edit": "Lean is handed a copy of the input stage's Lean file as the output's",
+        "refused": true,
+        "why": [
+          "pair `counter-schedule`: imported Sched.lean is not one of the export's Lean files",
+          "pair `counter-schedule`: Lean did not import Sched.lean"
+        ]
+      },
+      {
+        "control": "stale-import",
+        "edit": "the output stage's Lean file is edited after its digest check",
+        "refused": true,
+        "why": [
+          "pair `counter-schedule`: Sched.lean changed after its digest check"
+        ]
+      },
+      {
+        "control": "failed-compile-leftover",
+        "edit": "the job must fail; the compile exits 1 but keeps its export",
+        "refused": true,
+        "why": [
+          "job `counter`: the failed compile left bindable files: gen/Counter/Bytecode.lean, gen/Counter/Evm1.json, gen/Counter/Evm1.lean, gen/Counter/Evm2.json, gen/Counter/Evm2.lean, gen/Counter/Manifest.lean, gen/Counter/Sched.json, gen/Counter/Sched.lean, gen/Counter/Schedule.json, gen/Counter/Stage0.json, gen/Counter/Stage0.lean, gen/Counter/manifest.json, gen/Counter/stage_schedule.json, gen/Counter/stages.json"
+        ]
+      },
+      {
+        "control": "stage0-mislabelled",
+        "edit": "Stage0's previous stage is set in stages.json",
+        "refused": true,
+        "why": [
+          "job `counter`: Stage0 mislabelled: the first stage is Stage0.json after Some(\"Sched.json\"), not Stage0.json after none"
+        ]
+      },
+      {
+        "control": "wrong-compiler",
+        "edit": "the inventory names another compiler commit",
+        "refused": true,
+        "why": [
+          "job `counter`: compiler commit Some(\"8756afb9f8ddaaf6ceca2209b6e7bafcbe021c98\") is not the inventory's 0000000000000000000000000000000000000000"
+        ]
+      },
+      {
+        "control": "non-fresh-output",
+        "edit": "the job's output directory is made, with a file, before the compile",
+        "refused": true,
+        "why": [
+          "job `counter`: output directory jobs/counter is not new: File exists (os error 17)"
+        ]
+      },
+      {
+        "control": "stale-binding-module",
+        "edit": "the pair's build directory is made, with an olean, before Lean runs",
+        "refused": true,
+        "why": [
+          "pair `counter-schedule`: build directory pairs/counter-schedule/build is not new: File exists (os error 17)"
+        ]
+      }
+    ],
+    "exit": 0,
+    "inventory_sha256": "[INVENTORY]",
+    "jobs": [
+      {
+        "chain": {
+          "compiler_commit": "8756afb9f8ddaaf6ceca2209b6e7bafcbe021c98",
+          "compiler_sha256": "c0d964b4ff8084e04e31351dedf7d6bad5a6c73e612d9cd1f1799e33286371de",
+          "compiler_tree_clean": true,
+          "options_sha256": "e8dcb59d1d2c9325d924f23afb16523ebcef2750f7fa447cf67b494f81a9038c",
+          "runtime_sha256": "e0f13940d26306a6b010bc18d3f1f1d88fb710a6a50026af4039a7839b058651",
+          "source_sha256": "e4a12f356ef0cc654e8f573c6697b872b84e592d8e66453e40f2bdfd8f54224d",
+          "stage_manifest_sha256": "79b1a37f07e5fcff5b85b7424d522205b37cf385909ca697d978e82271da0df1",
+          "stages": [
+            {
+              "file": "Stage0.json",
+              "sha256": "de6b5685c479b9e1f83142e396027f9b5976239ffae6a5aba5b1c5c5be87dcd5"
+            },
+            {
+              "file": "Sched.json",
+              "sha256": "4c27088f954ef5ed7905b9feb05fd97373ee712d7af1b228ef7324cbc7d18bb6"
+            },
+            {
+              "file": "Evm1.json",
+              "sha256": "b2f2d8b6f60b4024da531632df386c7516a5b9901fafd395fe7b9c1bfa0f558e"
+            },
+            {
+              "file": "Evm2.json",
+              "sha256": "f36f83d3863b14ba10e328a908d3b69c3ca9de0159941e6a39b1cf002cd35189"
+            }
+          ]
+        },
+        "exit": 0,
+        "fresh_output": true,
+        "job": "counter",
+        "leftovers": [],
+        "outcome": "pass",
+        "why": []
+      },
+      {
+        "chain": {
+          "compiler_commit": "8756afb9f8ddaaf6ceca2209b6e7bafcbe021c98",
+          "compiler_sha256": "c0d964b4ff8084e04e31351dedf7d6bad5a6c73e612d9cd1f1799e33286371de",
+          "compiler_tree_clean": true,
+          "options_sha256": "2e1767f2d1d348ea60031e7730eb4822db47dcbc91177fa605a501e0f5cb8bc1",
+          "runtime_sha256": "1b4375345a13d65db47dfb1ac116193cd347ec70dc97b315dbece5cb52782e8a",
+          "source_sha256": "4f6391cbe4546248a6bd1ffb871b31821e9920ba7cfdba3e956809d14153e768",
+          "stage_manifest_sha256": "2929089166b3653c1e21d73f2a08816f4c610d8f3baef80249df4dd8e74f3da6",
+          "stages": [
+            {
+              "file": "Stage0.json",
+              "sha256": "1d3af3994d4a7273aac3bc0fecd632a2cf5aedc2a8db29bf25f0847fdc4c2276"
+            },
+            {
+              "file": "Mir1.json",
+              "sha256": "5529bc4688b7ee4f36fae4d4127cb535c9fb1ca076e2768b1204a55ac54cc6a5"
+            },
+            {
+              "file": "Sched.json",
+              "sha256": "a7c9079f7be6f1c6a73e3203e346fff4a691cd859bd30a2064c3ef3e56bf1669"
+            },
+            {
+              "file": "Evm1.json",
+              "sha256": "0f3d46724985b11632087f28fef90750655b5c03ae07288f15c566ca2e2316a5"
+            },
+            {
+              "file": "Evm2.json",
+              "sha256": "71ebad3f6b4e274ea51fdb741d02b2298b514248fa6067d69938a6c0481b1e96"
+            }
+          ]
+        },
+        "exit": 0,
+        "fresh_output": true,
+        "job": "input",
+        "leftovers": [],
+        "outcome": "pass",
+        "why": []
+      },
+      {
+        "chain": null,
+        "exit": 1,
+        "fresh_output": true,
+        "job": "unsupported",
+        "leftovers": [],
+        "outcome": "pass",
+        "why": []
+      }
+    ],
+    "ok": true,
+    "pairs": [
+      {
+        "file_sha256": "4c27088f954ef5ed7905b9feb05fd97373ee712d7af1b228ef7324cbc7d18bb6",
+        "fresh_imports": true,
+        "imports": [
+          {
+            "path": "[ROOT]/work/run/jobs/counter/gen/Counter/Stage0.lean",
+            "sha256": "232c0e9cf7e6cdef664f488dc81adb6fc1c9907bf941e8db665dd44af0e6adab"
+          },
+          {
+            "path": "[ROOT]/work/run/jobs/counter/gen/Counter/Sched.lean",
+            "sha256": "75f4a3da7b8b3308d37080a3a393859947db7159d1ff66fb23c9b5d98667afdf"
+          }
+        ],
+        "lean_report_sha256": "d05922d2b0a7681ce2112c8733ced1c31f01222d28e7a5c39a90bed99a21c119",
+        "outcome": "pass",
+        "pair": "counter-schedule",
+        "previous_sha256": "de6b5685c479b9e1f83142e396027f9b5976239ffae6a5aba5b1c5c5be87dcd5",
+        "why": []
+      },
+      {
+        "file_sha256": "b2f2d8b6f60b4024da531632df386c7516a5b9901fafd395fe7b9c1bfa0f558e",
+        "fresh_imports": true,
+        "imports": [
+          {
+            "path": "[ROOT]/work/run/jobs/counter/gen/Counter/Sched.lean",
+            "sha256": "75f4a3da7b8b3308d37080a3a393859947db7159d1ff66fb23c9b5d98667afdf"
+          },
+          {
+            "path": "[ROOT]/work/run/jobs/counter/gen/Counter/Evm1.lean",
+            "sha256": "8070d694f1538c4f82bdaf5415a732f1c57f3eb8108f05b6799cab2ac04bbf7b"
+          }
+        ],
+        "lean_report_sha256": "2ca08c3c778e6aa0749eeb8d2d8686e89de06887d0d104c19e64742ba9b2ebd7",
+        "outcome": "pass",
+        "pair": "counter-evm1",
+        "previous_sha256": "4c27088f954ef5ed7905b9feb05fd97373ee712d7af1b228ef7324cbc7d18bb6",
+        "why": []
+      },
+      {
+        "file_sha256": "5529bc4688b7ee4f36fae4d4127cb535c9fb1ca076e2768b1204a55ac54cc6a5",
+        "fresh_imports": true,
+        "imports": [
+          {
+            "path": "[ROOT]/work/run/jobs/input/gen/Input/Stage0.lean",
+            "sha256": "556879f7a895e6d27ad3531bc1921781f5d17b01fb0492a105ef7d3afeb37035"
+          },
+          {
+            "path": "[ROOT]/work/run/jobs/input/gen/Input/Mir1.lean",
+            "sha256": "1e9fca8de7d0cf7b6a9fa319e063bfce14fb4913851185e4ac8f63bb4acfe2cf"
+          }
+        ],
+        "lean_report_sha256": "56aa4ece42bfa8b3c0e2b3665d2e799961c36f3559cceddcdb9af7b8a01cc71e",
+        "outcome": "pass",
+        "pair": "input-prepare",
+        "previous_sha256": "1d3af3994d4a7273aac3bc0fecd632a2cf5aedc2a8db29bf25f0847fdc4c2276",
+        "why": []
+      }
+    ]
+  },
+  "kind": "binding_report",
+  "schema": "solar-certify",
+  "version": "1.6"
+}
