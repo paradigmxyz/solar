@@ -89,6 +89,37 @@ impl Cli {
         })
     }
 
+    /// Whether the run writes or checks a file of its own (a dump, a Lean or spec export, an
+    /// instrumented source, the loop heads). Only the sequential run does: `--jobs` children are
+    /// given none of these flags, so a run with one of them ignores `--jobs`.
+    fn writes_files(&self) -> bool {
+        let Self {
+            dump_smt,
+            dump_lean,
+            emit_lean,
+            instrument,
+            emit_lean_spec,
+            emit_spec_json,
+            emit_loop_heads,
+            check_loop_heads,
+            emit_loop_heads_doc,
+            ..
+        } = self;
+        [
+            dump_smt,
+            dump_lean,
+            emit_lean,
+            instrument,
+            emit_lean_spec,
+            emit_spec_json,
+            emit_loop_heads,
+            check_loop_heads,
+            emit_loop_heads_doc,
+        ]
+        .iter()
+        .any(|f| f.is_some())
+    }
+
     /// A loader for the files, or an exit with the reason it cannot be made.
     fn loader<'s, 'a>(&self, sess: &'s Session, arena: &'a ast::Arena) -> Loader<'s, 'a> {
         Loader::new(sess, arena, &self.imports).unwrap_or_else(|error| {
@@ -430,16 +461,7 @@ fn run() {
     if cli.spec_check {
         spec_check(&cli);
     }
-    if cli.jobs > 1
-        && cli.only.is_none()
-        && cli.dump_smt.is_none()
-        && cli.dump_lean.is_none()
-        && cli.emit_lean.is_none()
-        && cli.instrument.is_none()
-        && cli.emit_loop_heads.is_none()
-        && cli.check_loop_heads.is_none()
-        && cli.emit_loop_heads_doc.is_none()
-    {
+    if cli.jobs > 1 && cli.only.is_none() && !cli.writes_files() {
         run_parallel(&cli);
     }
     let child = std::env::var_os("SOLAR_VERIFY_CHILD").is_some();
