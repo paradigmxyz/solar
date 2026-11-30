@@ -4,7 +4,9 @@
 //! ([`solar_certify_schema::stage`] and its `stages.json` manifest) and computes data the kernel
 //! re-checks: the assembly checker's certificate ([`asm`], [`frames`]) and the fixed-fuel
 //! resource numbers of a loop ([`fuel`], [`gas`]) and where its bound comes from ([`limit`],
-//! [`sym`]). Nothing in a certificate is a reason to pass: a wrong inference only fails the proof.
+//! [`sym`]), and a loop's invariant and measure ([`invariant`], over the [`leaves`] of its
+//! cut-point check). Nothing in a certificate is a reason to pass: a wrong inference only fails the
+//! proof.
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
@@ -14,6 +16,7 @@ pub mod frames;
 pub mod fuel;
 pub mod gas;
 pub mod input;
+pub mod invariant;
 pub mod leaves;
 pub mod limit;
 mod program;
