@@ -367,3 +367,29 @@ fn importer_refuses_empty_output() {
         assert!(lean::importer_body(bad).is_err(), "{why}");
     }
 }
+
+fn one_call() -> Vec<Call> {
+    vec![Call { data: vec![], value: U256::ZERO, storage: vec![] }]
+}
+
+const RUN_OUT: &str =
+    "DEPLOY returned st=\nR 0 ok 1 out=00 logs= st= ## ok 1 out=00 logs= st=\nEND\n";
+
+/// A Lean run that printed everything but exited with an error is refused.
+#[test]
+fn lean_run_needs_a_successful_exit() {
+    assert!(lean::parse_output(RUN_OUT, true, "", &one_call()).is_ok());
+    let e = lean::parse_output(RUN_OUT, false, "error: x", &one_call()).expect_err("exit 1");
+    assert!(e.contains("exited with an error"), "{e}");
+}
+
+/// Every result is printed once, for a call that exists.
+#[test]
+fn lean_run_refuses_stray_results() {
+    let twice = RUN_OUT.replace("END", "R 0 ok 1 out=00 logs= st= ## ok 1 out=00 logs= st=\nEND");
+    assert!(lean::parse_output(&twice, true, "", &one_call()).is_err(), "a result twice");
+    let stray = RUN_OUT.replace("END", "R 7 ok 1 out=00 logs= st= ## ok 1 out=00 logs= st=\nEND");
+    assert!(lean::parse_output(&stray, true, "", &one_call()).is_err(), "a result out of range");
+    let none = "DEPLOY returned st=\nEND\n";
+    assert!(lean::parse_output(none, true, "", &one_call()).is_err(), "a missing result");
+}

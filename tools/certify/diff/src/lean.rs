@@ -272,9 +272,9 @@ pub fn run(
     cmd.process_group(0);
     let start = Instant::now();
     let mut child = cmd.spawn().map_err(|e| format!("running lake: {e}"))?;
-    loop {
-        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            break;
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
         }
         if start.elapsed() > timeout {
             let _ =
@@ -284,7 +284,7 @@ pub fn run(
             return Err(format!("Lean did not finish in {}s", timeout.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(200));
-    }
+    };
     let secs = start.elapsed().as_secs_f64();
     let out = std::fs::read_to_string(work.join("lean.out")).unwrap_or_default();
     let err = std::fs::read_to_string(work.join("lean.err")).unwrap_or_default();
@@ -302,6 +302,36 @@ pub fn run(
         .take(12)
         .collect::<Vec<_>>()
         .join("\n");
+    let parsed = parse_output(&out, status.success(), &tail, calls)?;
+    Ok(Run {
+        deploy: parsed.deploy,
+        deploy_args: parsed.deploy_args,
+        results: parsed.results,
+        runtime: parsed.runtime,
+        secs,
+        peak_rss_kb,
+        log_tail: tail,
+    })
+}
+
+/// What the Lean run printed, parsed.
+#[derive(Debug)]
+pub(crate) struct Parsed {
+    pub deploy: Deploy,
+    pub deploy_args: BTreeMap<String, Deploy>,
+    pub results: Vec<Outcome>,
+    pub runtime: Vec<Outcome>,
+}
+
+/// Parses the Lean run's output. The run must have exited successfully as well as printed every
+/// result and its END line: output followed by an error (a later command failing, a crash after
+/// printing) is refused.
+pub(crate) fn parse_output(
+    out: &str,
+    exited_ok: bool,
+    tail: &str,
+    calls: &[Call],
+) -> Result<Parsed, String> {
     let mut deploy = None;
     let mut deploy_args = BTreeMap::new();
     let mut results: Vec<Option<Outcome>> = vec![None; calls.len()];
@@ -327,10 +357,11 @@ pub fn run(
             let (i, rest) = r.split_once(' ').ok_or("bad R line")?;
             let i: usize = i.parse().map_err(|_| "bad index")?;
             let (main, rt) = rest.split_once(" ## ").ok_or("bad R line: no runtime result")?;
-            if i < calls.len() {
-                results[i] = Some(result(main, &calls[i])?);
-                runtime[i] = Some(result(rt, &calls[i])?);
+            if i >= calls.len() || results[i].is_some() {
+                return Err(format!("Lean printed result {i} out of range or twice"));
             }
+            results[i] = Some(result(main, &calls[i])?);
+            runtime[i] = Some(result(rt, &calls[i])?);
         } else if line == "END" {
             ended = true;
         }
@@ -338,19 +369,19 @@ pub fn run(
     if !ended {
         return Err(format!("Lean stopped before the last call: {tail}"));
     }
+    if !exited_ok {
+        return Err(format!("Lean exited with an error: {tail}"));
+    }
     let all = |v: Vec<Option<Outcome>>| {
         v.into_iter()
             .enumerate()
             .map(|(i, r)| r.ok_or_else(|| format!("Lean printed no result for call {i}")))
             .collect::<Result<Vec<_>, _>>()
     };
-    Ok(Run {
+    Ok(Parsed {
         deploy: deploy.ok_or("Lean printed no deployment")?,
         deploy_args,
         results: all(results)?,
         runtime: all(runtime)?,
-        secs,
-        peak_rss_kb,
-        log_tail: tail,
     })
 }
