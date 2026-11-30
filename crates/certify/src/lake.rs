@@ -2,13 +2,15 @@
 //! the published theorem's closure and the final check.
 //!
 //! The driver reads Lean's answers only from schema documents ([`LeanReport`],
-//! [`ReplayReceipt`]), never from what Lean prints. The Lean side provides:
+//! [`ReplayReceipt`]), never from what Lean prints. The Lean side provides, CERTIFY being the
+//! frozen copy of solidity-lean's certify executable (`.lake/certify-tool/certify`, by absolute
+//! path):
 //!
-//! - `lake exe certify modules REQUEST`: writes the run's thin modules and a `lean_report` at the
+//! - `lake env CERTIFY modules REQUEST`: writes the run's thin modules and a `lean_report` at the
 //!   request's `report` path, whose `modules` probe is the ordered list of modules to build;
 //! - `lake build MODULE`, once per module of that list, one module at a time;
-//! - `lake exe certify replay REQUEST`: writes a `replay_receipt`;
-//! - `lake exe certify check-final REQUEST`: writes the final check's `lean_report`.
+//! - `lake env CERTIFY replay REQUEST --toolchain DIR`: writes a `replay_receipt`;
+//! - `lake env CERTIFY check-final REQUEST`: writes the final check's `lean_report`.
 //!
 //! The certify executable is never the one in the package's build directory, which a proof's
 //! build can write: [`LakeLean::freeze_checker`] builds it from the pinned checkout before any
@@ -292,9 +294,17 @@ pub struct Checker {
     pub fingerprint: String,
 }
 
+/// Where the frozen certify executable of a Lean project is kept, relative to the project.
+pub const FROZEN_CERTIFY: &str = ".lake/certify-tool/certify";
+
 /// Where the frozen certify executable of the Lean project `project` is kept.
 pub fn frozen_certify(project: &Path) -> PathBuf {
-    project.join(".lake/certify-tool/certify")
+    project.join(FROZEN_CERTIFY)
+}
+
+/// What a certify step runs, as its messages name it: `lake env .lake/certify-tool/certify VERB`.
+fn certify_step(verb: &str) -> String {
+    format!("lake env {FROZEN_CERTIFY} {verb}")
 }
 
 /// What must not change while a run's modules build: every file of the toolchain, the frozen
@@ -477,7 +487,8 @@ impl LakeLean {
         argv
     }
 
-    /// `lake exe certify modules REQUEST`, through `CERTIFY_WRAP` (it builds).
+    /// `lake env CERTIFY modules REQUEST`, CERTIFY the frozen checker, through `CERTIFY_WRAP` (it
+    /// builds).
     pub fn modules_invocation(&self, request: &Path) -> Invocation {
         Invocation {
             argv: self.certify(true, "modules", request),
@@ -512,7 +523,7 @@ impl LakeLean {
         Invocation { argv, env, dir: self.project.clone() }
     }
 
-    /// `lake exe certify replay REQUEST --toolchain DIR`, never through `CERTIFY_WRAP`, with the
+    /// `lake env CERTIFY replay REQUEST --toolchain DIR`, never through `CERTIFY_WRAP`, with the
     /// replay's cap and shard count: DIR is the frozen checker's toolchain, whose `bin/lean` the
     /// replay checks its kernel against.
     pub fn replay_invocation(&self, request: &Path) -> Invocation {
@@ -527,7 +538,7 @@ impl LakeLean {
         Invocation { argv, env, dir: self.project.clone() }
     }
 
-    /// `lake exe certify check-final REQUEST`, never through `CERTIFY_WRAP`.
+    /// `lake env CERTIFY check-final REQUEST`, never through `CERTIFY_WRAP`.
     pub fn check_final_invocation(&self, request: &Path) -> Invocation {
         Invocation {
             argv: self.certify(false, "check-final", request),
@@ -580,7 +591,7 @@ impl Lean for LakeLean {
     fn modules(&mut self, request: &Path) -> Result<LeanReport> {
         self.frozen()?;
         let out = Self::report_path(request)?;
-        self.answer(&self.modules_invocation(request), &out, "lake exe certify modules")
+        self.answer(&self.modules_invocation(request), &out, &certify_step("modules"))
     }
 
     fn build(&mut self, modules: &[String]) -> Result<()> {
@@ -606,14 +617,14 @@ impl Lean for LakeLean {
         self.frozen()?;
         no_planted_bins(&self.project)?;
         let out = self.replay_receipt_path(request);
-        self.answer(&self.replay_invocation(request), &out, "lake exe certify replay")
+        self.answer(&self.replay_invocation(request), &out, &certify_step("replay"))
     }
 
     fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
         self.frozen()?;
         no_planted_bins(&self.project)?;
         let out = self.check_final_path(request);
-        self.answer(&self.check_final_invocation(request), &out, "lake exe certify check-final")
+        self.answer(&self.check_final_invocation(request), &out, &certify_step("check-final"))
     }
 }
 
@@ -1234,7 +1245,10 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
             fingerprint: String::new(),
         });
         let e = refusal(ok.modules(&request));
-        assert!(e.starts_with("lake exe certify modules wrote no lean_report at "), "{e}");
+        assert!(
+            e.starts_with("lake env .lake/certify-tool/certify modules wrote no lean_report at "),
+            "{e}"
+        );
         assert!(!run.join("lean_report.json").exists());
         ok.iso = Some(sysroot(t.path(), Some(0)));
         ok.build(&["A".into()]).unwrap();
@@ -1246,7 +1260,10 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
         let e = refusal(fail.build(&["A".into(), "B".into()]));
         assert!(e.starts_with("A does not check (exit status 1; see "), "{e}");
         let e = refusal(fail.replay(&request));
-        assert!(e.starts_with("lake exe certify replay failed (exit status 1; see "), "{e}");
+        assert!(
+            e.starts_with("lake env .lake/certify-tool/certify replay failed (exit status 1; see "),
+            "{e}"
+        );
         assert!(log.exists());
 
         let mut missing =
