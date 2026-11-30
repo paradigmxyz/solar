@@ -26,33 +26,6 @@ fn @guarded(arg0: i256) -> i256 [selector=0x5e284975, pure, abi_params=[uint256]
     ret v3
 }
 
-; function pick(uint256 a, uint256 b, bool c) external pure returns (uint256 r) [selector 0x97d13a93]
-fn @pick(arg0: i256, arg1: i256, arg2: i256) -> i256 [selector=0x97d13a93, pure, abi_params=[uint256, uint256, bool], abi_returns=[word], abi_return_params=[uint256]] {
-  bb0:
-    v0 = and arg0, 0xffffffffffffffffffffffffffffffffffffffff
-    v1 = and arg1, 0xffffffffffffffffffffffffffffffffffffffff
-    v2 = sub v0, v1
-    v3 = mul v2, arg2
-    v4 = add v1, v3
-    v5 = and v4, 0xffffffffffffffffffffffffffffffffffffffff
-    ret v5
-}
-
-; function narrow(uint256 s, uint256 a, uint256 b) external pure returns (uint256 r) [selector 0xc4b071e9]
-fn @narrow(arg0: i256, arg1: i256, arg2: i256) -> i256 [selector=0xc4b071e9, pure, abi_params=[uint256, uint256, uint256], abi_returns=[word], abi_return_params=[uint256]] {
-  bb0:
-    v0 = shl arg2, 16
-    v1 = and arg1, 7
-    v2 = and arg0, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00
-    v3 = or v2, v1
-    v4 = and v3, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00ff
-    v5 = or v4, v0
-    v6 = and v5, 255
-    v7 = add v6, 1
-    v8 = and v7, 15
-    ret v8
-}
-
 ; function average(uint256 a, uint256 b) external pure returns (uint256) [selector 0x2b7423ab]
 fn @average(arg0: i256, arg1: i256) -> i256 [selector=0x2b7423ab, pure, abi_params=[uint256, uint256], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:

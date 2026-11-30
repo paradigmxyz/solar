@@ -8,16 +8,17 @@
 //! joins at phis and meets of several derivations are exact; a wrapping interval, which is not
 //! a lattice, is not used. Narrow MIR types use their own width: the sign is bit `N - 1`.
 //!
-//! The per-operation transformers lose facts when a pattern uses one value twice or masks away
-//! an operand, as `x + x`, `x * (x < k)`, `b + (a - b) * c` and `(x | y) & m` do, so
-//! [`int_facts`] also applies a few composite transformers and meets their facts with the
-//! sequential ones. Callers that know more about a value, such as a loop counter's range or a
-//! flow-sensitive bound, pass it as `known`, which replaces what the definition would show.
-//! Interval queries ([`unsigned_bounds`]) and no-wrap proofs ([`arithmetic_no_wrap`]) walk
-//! intervals alone, with the same depth and budget: they need no bits, and an interval step costs
-//! a fraction of an [`IntFacts`] step. Address and affine analyses use the no-wrap proof before
-//! treating modular arithmetic as an ordinary offset. `scripts/evm-rules/facts.py` checks these
-//! transformers against the best facts Z3 finds for logged queries.
+//! Run in sequence, per-operation transformers lose facts when a pattern uses one value twice,
+//! as `x + x`, `x * (x < k)` and the average `(a & b) + ((a ^ b) >> 1)` do. The transformers
+//! handle an operation whose operands are one value, and [`int_facts`] meets the facts of the
+//! other patterns' composite transformers with the sequential ones. Callers that know more about a
+//! value, such as a loop counter's range or a flow-sensitive bound, pass it as `known`, which
+//! replaces what the definition would show. Interval queries ([`unsigned_bounds`]) and no-wrap
+//! proofs ([`arithmetic_no_wrap`]) walk intervals alone, with the same depth and budget: they need
+//! no bits, and an interval step costs a fraction of an [`IntFacts`] step. Address and affine
+//! analyses use the no-wrap proof before treating modular arithmetic as an ordinary offset.
+//! `scripts/evm-rules/facts.py` checks these transformers against the best facts Z3 finds for
+//! logged queries.
 //!
 //! This module holds the queries and the demand-driven walk. [`IntFacts`] and its lattice
 //! operations live in `domain`, the per-operation transformers in `transfer`, the composite

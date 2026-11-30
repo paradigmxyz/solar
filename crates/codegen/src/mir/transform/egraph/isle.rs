@@ -16,7 +16,7 @@ use crate::{
         ArgIdx, BlockId, Function, Immediate, InstKind, MirType, Op, ResultKind, Value as MirValue,
         ValueId,
         analysis::integers::{
-            FACTS_DEPTH, IntFacts, int_facts, integer_bits, integer_mask,
+            FACTS_DEPTH, IntFacts, int_facts_with, integer_bits, integer_mask,
             profile::{self as fact_profile, Pred},
         },
         transform::commute::{Reading, Spellings, commutative_definition, swappable},
@@ -99,8 +99,8 @@ impl<'a> RuleContext<'a> {
     /// The integer facts of `value`, computed once per pass.
     fn int_facts(&mut self, value: ValueId) -> IntFacts {
         match &mut self.facts {
-            Some(facts) => *facts.entry(value).or_insert_with(|| int_facts(self.func, value)),
-            None => int_facts(self.func, value),
+            Some(facts) => *facts.entry(value).or_insert_with(|| rule_facts(self.func, value)),
+            None => rule_facts(self.func, value),
         }
     }
 
@@ -230,10 +230,29 @@ impl<'a> RuleContext<'a> {
     }
 }
 
+/// How many defining instructions a rule's integer facts follow. The e-graph asks about most
+/// values it visits, and an [`IntFacts`] step costs several times a [`max_bits_with_args`]
+/// step, so the facts walk stays shallow and meets the deeper leading-zero bound.
+const RULE_FACTS_DEPTH: u32 = 2;
+
+/// How many instructions one rule query visits: a value and two levels of binary operands, with
+/// one to spare for a phi.
+const RULE_FACTS_BUDGET: u32 = 8;
+
+/// The facts rules read for `value`: its [`IntFacts`] to [`RULE_FACTS_DEPTH`] definitions, met
+/// with the leading zeros [`max_bits_with_args`] finds to [`FACTS_DEPTH`].
+fn rule_facts(func: &Function, value: ValueId) -> IntFacts {
+    let facts =
+        int_facts_with(func, value, RULE_FACTS_DEPTH, &mut { RULE_FACTS_BUDGET }, &|_| None);
+    let bits = max_bits_with_args(func, value, FACTS_DEPTH, &|_| 256).clamp(1, 256);
+    facts.meet(IntFacts::range(facts.width(), U256::ZERO, integer_mask(bits)))
+}
+
 /// Logs a rule's integer-fact decision for offline synthesis.
 fn profile(func: &Function, consumer: &str, value: ValueId, pred: Pred, answer: bool) {
     if fact_profile::enabled() {
-        fact_profile::log(func, &consumer, &[value], FACTS_DEPTH, pred, Some(answer), &|_| None);
+        let depth = RULE_FACTS_DEPTH;
+        fact_profile::log(func, &consumer, &[value], depth, pred, Some(answer), &|_| None);
     }
 }
 
@@ -355,6 +374,19 @@ fn at_most(func: &Function, facts: IntFacts, value: ValueId, bound: U256) -> boo
 /// Returns whether the value carries the canonical boolean invariant.
 pub(in crate::mir::transform) fn is_bool_value(func: &Function, value: ValueId) -> bool {
     func.value_ty(value) == Some(MirType::I1)
+}
+
+/// Whether `value`'s sign bit is set through any depth of `or` and `sar`, which the shallow
+/// facts walk may not reach.
+fn has_known_sign_bit(func: &Function, value: ValueId) -> bool {
+    if let Some(constant) = func.value_u256(value) {
+        return constant.bit(integer_bits(func, value) as usize - 1);
+    }
+    match func.value_inst_kind(value) {
+        Some(InstKind::Or(a, b)) => has_known_sign_bit(func, *a) || has_known_sign_bit(func, *b),
+        Some(InstKind::Sar(_, value)) => has_known_sign_bit(func, *value),
+        _ => false,
+    }
 }
 
 impl generated::Context for RuleContext<'_> {
@@ -672,7 +704,7 @@ impl generated::Context for RuleContext<'_> {
     }
 
     fn has_known_sign_bit(&mut self, value: Value) -> bool {
-        let answer = self.int_facts(value).sign_set();
+        let answer = self.int_facts(value).sign_set() || has_known_sign_bit(self.func, value);
         let sign = U256::ONE << (integer_bits(self.func, value).min(256) - 1);
         profile(self.func, "has_known_sign_bit", value, Pred::Uge(sign), answer);
         answer

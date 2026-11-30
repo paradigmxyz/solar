@@ -590,7 +590,7 @@ impl Range {
     }
 
     /// The range of `self & other`, both within `full`: the shared transformer's interval,
-    /// computed directly where neither operand fixes a set bit.
+    /// computed from the bounds without building integer facts.
     fn and(self, other: Self, full: Self) -> Self {
         // Bits up to the highest one a value below `hi` may set.
         let low_bits = |hi: U256| U256::MAX >> hi.leading_zeros();
@@ -603,9 +603,23 @@ impl Range {
             (mask, value) | (value, mask) if mask.is_singleton() && value.lo.is_zero() => {
                 Self::new(U256::ZERO, value.hi.min(low_bits(value.hi) & mask.lo))
             }
+            // Each bound fixes the bits above the highest one where it differs from the other.
             _ => {
-                let bits = full.hi.bit_len() as u32;
-                self.facts(bits).and(other.facts(bits)).into()
+                let known = |range: Self| {
+                    let prefix = !(U256::MAX >> (range.lo ^ range.hi).leading_zeros()) & full.hi;
+                    (range.lo & prefix, !range.lo & prefix | !full.hi)
+                };
+                let ((ones_a, zeros_a), (ones_b, zeros_b)) = (known(self), known(other));
+                // An operand whose possible bits the other keeps passes through.
+                if (!zeros_a & !ones_b & full.hi).is_zero() {
+                    return self;
+                }
+                if (!zeros_b & !ones_a & full.hi).is_zero() {
+                    return other;
+                }
+                let ones = ones_a & ones_b;
+                let hi = self.hi.min(other.hi).min(!(zeros_a | zeros_b));
+                if ones > hi { full } else { Self::new(ones, hi) }
             }
         }
     }
@@ -3950,12 +3964,14 @@ mod tests {
             };
             let mut range = || {
                 let (a, b) = (word(), word());
+                let near = a.saturating_add(U256::from(b.as_limbs()[1] % 300)).min(full.hi);
                 [
                     full,
                     Range::singleton(a),
                     Range::new(U256::ZERO, a),
                     Range::new(a.min(b), a.max(b)),
-                ][(b.as_limbs()[0] % 4) as usize]
+                    Range::new(a, near),
+                ][(b.as_limbs()[0] % 5) as usize]
             };
             let (x, y) = (range(), range());
             let shift = Range::singleton(U256::from(next() % 300));

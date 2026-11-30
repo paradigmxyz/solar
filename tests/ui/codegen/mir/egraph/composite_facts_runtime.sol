@@ -9,10 +9,6 @@
 //@ run-call: guarded 255 => 255
 //@ run-call: guarded 256 => 0
 //@ run-call: guarded 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff => 0
-//@ run-call: pick 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff, 2, true => 0xffffffffffffffffffffffffffffffffffffffff
-//@ run-call: pick 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff, 2, false => 2
-//@ run-call: narrow 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff, 7, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff => 8
-//@ run-call: narrow 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff, 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8, 0 => 1
 //@ run-call: average 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff => 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 //@ run-call: average 3, 4 => 4
 //@ run-call-fail: average 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff, 0 => 0x
@@ -20,9 +16,8 @@
 //@ run-call: below 0, 1 => 7
 //@ run-call-fail: below 0, 0 => 0x
 
-// Facts of patterns that use one value twice or keep only low bits: masks the facts cover go,
-// and the check of a sum against its summand folds. Each call sits at a boundary of the fact it
-// relies on.
+// Facts of patterns that use one value twice: masks the facts cover go, and the check of a sum
+// against its summand folds. Each call sits at a boundary of the fact it relies on.
 contract CompositeFacts {
     function doubled(uint256 x) external pure returns (uint256 r) {
         assembly { r := and(add(x, x), not(1)) }
@@ -34,21 +29,6 @@ contract CompositeFacts {
 
     function guarded(uint256 x) external pure returns (uint256 r) {
         assembly { r := and(mul(x, lt(x, 256)), 0xff) }
-    }
-
-    function pick(uint256 a, uint256 b, bool c) external pure returns (uint256 r) {
-        assembly {
-            let x := and(a, 0xffffffffffffffffffffffffffffffffffffffff)
-            let y := and(b, 0xffffffffffffffffffffffffffffffffffffffff)
-            r := and(add(y, mul(sub(x, y), c)), 0xffffffffffffffffffffffffffffffffffffffff)
-        }
-    }
-
-    function narrow(uint256 s, uint256 a, uint256 b) external pure returns (uint256 r) {
-        assembly {
-            let w := or(and(or(and(s, not(0xff)), and(a, 7)), not(0xff00)), shl(16, b))
-            r := and(add(and(w, 0xff), 1), 0x0f)
-        }
     }
 
     function average(uint256 a, uint256 b) external pure returns (uint256) {

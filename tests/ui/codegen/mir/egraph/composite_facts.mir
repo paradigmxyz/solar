@@ -1,7 +1,6 @@
 //@ compile-flags: -Zmir-pipeline=egraph
-// Integer facts of patterns that use one value twice or keep only low bits, which the
-// per-operation transformers lose, let the masks below go. Each `_kept` function sits just past
-// the fact and keeps its mask.
+// Integer facts of patterns that use one value twice, which the per-operation transformers lose,
+// let the masks below go. Each `_kept` function sits just past the fact and keeps its mask.
 @module CompositeFacts
 
 // `x + x` is even.
@@ -44,46 +43,4 @@ fn @guarded_kept(arg0: i256) -> i256 {
     v2 = mul arg0, v1
     v3 = and v2, 255
     ret v3
-}
-
-// `b + (a - b) * c` is `a` or `b`.
-fn @arithmetic_select(arg0: i256, arg1: i256, arg2: i1) -> i256 {
-  bb0:
-    v0 = and arg0, 0xffffffffffffffffffffffffffffffffffffffff
-    v1 = and arg1, 0xffffffffffffffffffffffffffffffffffffffff
-    v2 = sub v0, v1
-    v3 = zext i1 arg2 to i256
-    v4 = mul v2, v3
-    v5 = add v4, v1
-    v6 = and v5, 0xffffffffffffffffffffffffffffffffffffffff
-    ret v6
-}
-
-// The low byte of `((s & ~0xff) | (a & 7)) & ~0xff00 | (b << 16)` is `a & 7`.
-fn @narrow(arg0: i256, arg1: i256, arg2: i256) -> i256 {
-  bb0:
-    v0 = and arg0, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00
-    v1 = and arg1, 7
-    v2 = or v0, v1
-    v3 = and v2, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00ff
-    v4 = shl arg2, 16
-    v5 = or v3, v4
-    v6 = and v5, 255
-    v7 = add v6, 1
-    v8 = and v7, 15
-    ret v8
-}
-
-fn @narrow_kept(arg0: i256, arg1: i256, arg2: i256) -> i256 {
-  bb0:
-    v0 = and arg0, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00
-    v1 = and arg1, 7
-    v2 = or v0, v1
-    v3 = and v2, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00ff
-    v4 = shl arg2, 16
-    v5 = or v3, v4
-    v6 = and v5, 255
-    v7 = add v6, 9
-    v8 = and v7, 15
-    ret v8
 }
