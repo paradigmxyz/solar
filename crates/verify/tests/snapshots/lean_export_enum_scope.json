@@ -1,0 +1,229 @@
+{
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "Base",
+            "specs": []
+          }
+        },
+        "ctor_ghost_sets": [],
+        "ctor_refused": null,
+        "facts": [],
+        "ghost_refused": [],
+        "name": "Base"
+      },
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [],
+            "name": "Derived",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 1,
+                                  "ty": {
+                                    "enum": {
+                                      "count": 3
+                                    }
+                                  }
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "2"
+                                }
+                              },
+                              "op": "eq"
+                            }
+                          },
+                          "b": {
+                            "bin": {
+                              "a": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "1"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 1,
+                                  "ty": {
+                                    "enum": {
+                                      "count": 4
+                                    }
+                                  }
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "3"
+                                }
+                              },
+                              "op": "eq"
+                            }
+                          },
+                          "op": "and"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "2"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 1,
+                              "ty": {
+                                "enum": {
+                                  "count": 3
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "2"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Derived.set",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3101692126,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "3"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 1,
+                          "ty": {
+                            "uint": {
+                              "bits": 8
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "lit": {
+                          "v": "1"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Derived.red",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 691064612,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_ghost_sets": [],
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [],
+            "name": "Derived.set",
+            "selector": 3101692126,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "Derived.red",
+            "selector": 691064612,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          }
+        ],
+        "ghost_refused": [],
+        "name": "Derived"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_export_enum_scope.sol",
+      "sourceSha256": "27554aa88ade081cbafdb6ab7c51813a8cb2fb0510a714de55f89939918e904c"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "1.2"
+}

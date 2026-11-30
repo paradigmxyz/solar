@@ -1,0 +1,1615 @@
+{
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 1,
+          "spec": {
+            "ctor": null,
+            "fns": [
+              {
+                "body": {
+                  "bin": {
+                    "a": {
+                      "var": {
+                        "name": "a"
+                      }
+                    },
+                    "b": {
+                      "var": {
+                        "name": "a"
+                      }
+                    },
+                    "op": "mul"
+                  }
+                },
+                "isOpaque": false,
+                "name": "sq",
+                "params": [
+                  [
+                    "a",
+                    {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  ]
+                ],
+                "ret": {
+                  "uint": {
+                    "bits": 256
+                  }
+                }
+              },
+              {
+                "body": {
+                  "bin": {
+                    "a": {
+                      "var": {
+                        "name": "a"
+                      }
+                    },
+                    "b": {
+                      "lit": {
+                        "v": "2"
+                      }
+                    },
+                    "op": "div"
+                  }
+                },
+                "isOpaque": true,
+                "name": "half",
+                "params": [
+                  [
+                    "a",
+                    {
+                      "uint": {
+                        "bits": 256
+                      }
+                    }
+                  ]
+                ],
+                "ret": {
+                  "uint": {
+                    "bits": 256
+                  }
+                }
+              }
+            ],
+            "ghosts": [
+              "total"
+            ],
+            "invariants": [
+              {
+                "bin": {
+                  "a": {
+                    "load": {
+                      "offset": {
+                        "lit": {
+                          "v": "0"
+                        }
+                      },
+                      "place": {
+                        "slot": {
+                          "n": "1"
+                        }
+                      },
+                      "size": 32,
+                      "ty": {
+                        "uint": {
+                          "bits": 256
+                        }
+                      }
+                    }
+                  },
+                  "b": {
+                    "lit": {
+                      "v": "1000"
+                    }
+                  },
+                  "op": "le"
+                }
+              },
+              {
+                "bin": {
+                  "a": {
+                    "ghost": {
+                      "keys": [],
+                      "name": "total"
+                    }
+                  },
+                  "b": {
+                    "load": {
+                      "offset": {
+                        "lit": {
+                          "v": "0"
+                        }
+                      },
+                      "place": {
+                        "slot": {
+                          "n": "1"
+                        }
+                      },
+                      "size": 32,
+                      "ty": {
+                        "uint": {
+                          "bits": 256
+                        }
+                      }
+                    }
+                  },
+                  "op": "eq"
+                }
+              },
+              {
+                "bin": {
+                  "a": {
+                    "load": {
+                      "offset": {
+                        "lit": {
+                          "v": "0"
+                        }
+                      },
+                      "place": {
+                        "offset": {
+                          "base": {
+                            "slot": {
+                              "n": "6"
+                            }
+                          },
+                          "k": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          }
+                        }
+                      },
+                      "size": 8,
+                      "ty": {
+                        "uint": {
+                          "bits": 64
+                        }
+                      }
+                    }
+                  },
+                  "b": {
+                    "load": {
+                      "offset": {
+                        "lit": {
+                          "v": "8"
+                        }
+                      },
+                      "place": {
+                        "offset": {
+                          "base": {
+                            "slot": {
+                              "n": "6"
+                            }
+                          },
+                          "k": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          }
+                        }
+                      },
+                      "size": 8,
+                      "ty": {
+                        "uint": {
+                          "bits": 64
+                        }
+                      }
+                    }
+                  },
+                  "op": "le"
+                }
+              },
+              {
+                "all": {
+                  "body": {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "offset": {
+                              "base": {
+                                "entry": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "7"
+                                    }
+                                  },
+                                  "key": {
+                                    "var": {
+                                      "name": "__key"
+                                    }
+                                  }
+                                }
+                              },
+                              "k": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              }
+                            }
+                          },
+                          "size": 8,
+                          "ty": {
+                            "uint": {
+                              "bits": 64
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "8"
+                            }
+                          },
+                          "place": {
+                            "offset": {
+                              "base": {
+                                "entry": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "7"
+                                    }
+                                  },
+                                  "key": {
+                                    "var": {
+                                      "name": "__key"
+                                    }
+                                  }
+                                }
+                              },
+                              "k": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              }
+                            }
+                          },
+                          "size": 8,
+                          "ty": {
+                            "uint": {
+                              "bits": 64
+                            }
+                          }
+                        }
+                      },
+                      "op": "le"
+                    }
+                  },
+                  "ty": {
+                    "uint": {
+                      "bits": 256
+                    }
+                  },
+                  "x": "__key"
+                }
+              }
+            ],
+            "name": "Export",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "1"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "1"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "1"
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "entry": {
+                              "base": {
+                                "slot": {
+                                  "n": "2"
+                                }
+                              },
+                              "key": {
+                                "env": {
+                                  "v": "sender"
+                                }
+                              }
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "entry": {
+                                      "base": {
+                                        "slot": {
+                                          "n": "2"
+                                        }
+                                      },
+                                      "key": {
+                                        "env": {
+                                          "v": "sender"
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "ghost": {
+                          "keys": [],
+                          "name": "total"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "ghost": {
+                                  "keys": [],
+                                  "name": "total"
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "1"
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "ret": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "1"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [
+                  [
+                    "total",
+                    [],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [],
+                            "name": "total"
+                          }
+                        },
+                        "b": {
+                          "lit": {
+                            "v": "1"
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ],
+                "name": "Export.deposit",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "1"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "lit": {
+                          "v": "1000"
+                        }
+                      },
+                      "op": "lt"
+                    }
+                  }
+                ],
+                "rets": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "selector": 3065339685,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "1"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "1"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Export.call",
+                "params": [
+                  "address",
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  },
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 1256194113,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "all": {
+                      "body": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "var": {
+                                  "name": "i"
+                                }
+                              },
+                              "b": {
+                                "len": {
+                                  "place": {
+                                    "slot": {
+                                      "n": "4"
+                                    }
+                                  }
+                                }
+                              },
+                              "op": "lt"
+                            }
+                          },
+                          "b": {
+                            "bin": {
+                              "a": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "elem": {
+                                      "base": {
+                                        "slot": {
+                                          "n": "4"
+                                        }
+                                      },
+                                      "index": {
+                                        "var": {
+                                          "name": "i"
+                                        }
+                                      },
+                                      "slots": 1
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              },
+                              "b": {
+                                "old": {
+                                  "e": {
+                                    "load": {
+                                      "offset": {
+                                        "lit": {
+                                          "v": "0"
+                                        }
+                                      },
+                                      "place": {
+                                        "elem": {
+                                          "base": {
+                                            "slot": {
+                                              "n": "4"
+                                            }
+                                          },
+                                          "index": {
+                                            "var": {
+                                              "name": "i"
+                                            }
+                                          },
+                                          "slots": 1
+                                        }
+                                      },
+                                      "size": 32,
+                                      "ty": {
+                                        "uint": {
+                                          "bits": 256
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "op": "eq"
+                            }
+                          },
+                          "op": "implies"
+                        }
+                      },
+                      "ty": {
+                        "uint": {
+                          "bits": 256
+                        }
+                      },
+                      "x": "i"
+                    }
+                  },
+                  {
+                    "ex": {
+                      "body": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "entry": {
+                                      "base": {
+                                        "slot": {
+                                          "n": "2"
+                                        }
+                                      },
+                                      "key": {
+                                        "var": {
+                                          "name": "a"
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "op": "gt"
+                            }
+                          },
+                          "b": {
+                            "ret": {
+                              "i": 0
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "ty": "address",
+                      "x": "a"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "entry": {
+                              "base": {
+                                "entry": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "3"
+                                    }
+                                  },
+                                  "key": {
+                                    "arg": {
+                                      "i": 0
+                                    }
+                                  }
+                                }
+                              },
+                              "key": {
+                                "arg": {
+                                  "i": 1
+                                }
+                              }
+                            }
+                          },
+                          "size": 1,
+                          "ty": "bool"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "call": {
+                              "args": [
+                                {
+                                  "arg": {
+                                    "i": 1
+                                  }
+                                }
+                              ],
+                              "fn": "sq"
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 1
+                            }
+                          },
+                          "op": "ge"
+                        }
+                      },
+                      "op": "implies"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "call": {
+                                  "args": [
+                                    {
+                                      "arg": {
+                                        "i": 1
+                                      }
+                                    }
+                                  ],
+                                  "fn": "half"
+                                }
+                              },
+                              "b": {
+                                "arg": {
+                                  "i": 1
+                                }
+                              },
+                              "op": "le"
+                            }
+                          },
+                          "b": {
+                            "bin": {
+                              "a": {
+                                "shr": {
+                                  "e": {
+                                    "arg": {
+                                      "i": 1
+                                    }
+                                  },
+                                  "k": 1
+                                }
+                              },
+                              "b": {
+                                "call": {
+                                  "args": [
+                                    {
+                                      "arg": {
+                                        "i": 1
+                                      }
+                                    }
+                                  ],
+                                  "fn": "half"
+                                }
+                              },
+                              "op": "eq"
+                            }
+                          },
+                          "op": "and"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "shl": {
+                              "e": {
+                                "arg": {
+                                  "i": 1
+                                }
+                              },
+                              "k": 2
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "op": "ge"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "len": {
+                          "place": {
+                            "slot": {
+                              "n": "5"
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "len": {
+                              "place": {
+                                "slot": {
+                                  "n": "5"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "ite": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "bin": {
+                                  "a": {
+                                    "bin": {
+                                      "a": {
+                                        "lit": {
+                                          "v": "0"
+                                        }
+                                      },
+                                      "b": {
+                                        "lit": {
+                                          "v": "32"
+                                        }
+                                      },
+                                      "op": "mod"
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "1"
+                                    }
+                                  },
+                                  "op": "mul"
+                                }
+                              },
+                              "place": {
+                                "packedElem": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "5"
+                                    }
+                                  },
+                                  "index": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "perSlot": 32
+                                }
+                              },
+                              "size": 1,
+                              "ty": {
+                                "uint": {
+                                  "bits": 8
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "c": {
+                            "bin": {
+                              "a": {
+                                "len": {
+                                  "place": {
+                                    "slot": {
+                                      "n": "5"
+                                    }
+                                  }
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "op": "gt"
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "lit": {
+                          "v": "255"
+                        }
+                      },
+                      "op": "le"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "offset": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "6"
+                                    }
+                                  },
+                                  "k": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  }
+                                }
+                              },
+                              "size": 8,
+                              "ty": {
+                                "uint": {
+                                  "bits": 64
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "8"
+                                }
+                              },
+                              "place": {
+                                "offset": {
+                                  "base": {
+                                    "slot": {
+                                      "n": "6"
+                                    }
+                                  },
+                                  "k": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  }
+                                }
+                              },
+                              "size": 8,
+                              "ty": {
+                                "uint": {
+                                  "bits": 64
+                                }
+                              }
+                            }
+                          },
+                          "op": "le"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "16"
+                                }
+                              },
+                              "place": {
+                                "offset": {
+                                  "base": {
+                                    "entry": {
+                                      "base": {
+                                        "slot": {
+                                          "n": "7"
+                                        }
+                                      },
+                                      "key": {
+                                        "arg": {
+                                          "i": 1
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "k": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  }
+                                }
+                              },
+                              "size": 1,
+                              "ty": "bool"
+                            }
+                          },
+                          "b": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "16"
+                                    }
+                                  },
+                                  "place": {
+                                    "offset": {
+                                      "base": {
+                                        "entry": {
+                                          "base": {
+                                            "slot": {
+                                              "n": "7"
+                                            }
+                                          },
+                                          "key": {
+                                            "arg": {
+                                              "i": 1
+                                            }
+                                          }
+                                        }
+                                      },
+                                      "k": {
+                                        "lit": {
+                                          "v": "0"
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "size": 1,
+                                  "ty": "bool"
+                                }
+                              }
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 1,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 8
+                                    }
+                                  }
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "256"
+                                }
+                              },
+                              "op": "lt"
+                            }
+                          },
+                          "b": {
+                            "bin": {
+                              "a": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "1"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 2,
+                                  "ty": {
+                                    "int": {
+                                      "bits": 16
+                                    }
+                                  }
+                                }
+                              },
+                              "b": {
+                                "un": {
+                                  "e": {
+                                    "lit": {
+                                      "v": "32768"
+                                    }
+                                  },
+                                  "op": "neg"
+                                }
+                              },
+                              "op": "ge"
+                            }
+                          },
+                          "op": "and"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "3"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 20,
+                              "ty": "address"
+                            }
+                          },
+                          "b": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "3"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 20,
+                              "ty": "address"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  },
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "env": {
+                              "v": "time"
+                            }
+                          },
+                          "b": {
+                            "env": {
+                              "v": "timestamp"
+                            }
+                          },
+                          "op": "le"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "env": {
+                              "v": "self"
+                            }
+                          },
+                          "b": {
+                            "env": {
+                              "v": "self"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Export.probe",
+                "params": [
+                  "address",
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  "bool"
+                ],
+                "selector": 3814172165,
+                "succeedsIf": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "un": {
+                              "e": {
+                                "bin": {
+                                  "a": {
+                                    "load": {
+                                      "offset": {
+                                        "lit": {
+                                          "v": "0"
+                                        }
+                                      },
+                                      "place": {
+                                        "slot": {
+                                          "n": "0"
+                                        }
+                                      },
+                                      "size": 1,
+                                      "ty": {
+                                        "uint": {
+                                          "bits": 8
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "3"
+                                    }
+                                  },
+                                  "op": "gt"
+                                }
+                              },
+                              "op": "not"
+                            }
+                          },
+                          "b": {
+                            "bin": {
+                              "a": {
+                                "un": {
+                                  "e": {
+                                    "load": {
+                                      "offset": {
+                                        "lit": {
+                                          "v": "1"
+                                        }
+                                      },
+                                      "place": {
+                                        "slot": {
+                                          "n": "0"
+                                        }
+                                      },
+                                      "size": 2,
+                                      "ty": {
+                                        "int": {
+                                          "bits": 16
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "op": "neg"
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "32768"
+                                }
+                              },
+                              "op": "le"
+                            }
+                          },
+                          "op": "and"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "bin": {
+                              "a": {
+                                "bin": {
+                                  "a": {
+                                    "load": {
+                                      "offset": {
+                                        "lit": {
+                                          "v": "0"
+                                        }
+                                      },
+                                      "place": {
+                                        "slot": {
+                                          "n": "1"
+                                        }
+                                      },
+                                      "size": 32,
+                                      "ty": {
+                                        "uint": {
+                                          "bits": 256
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "1"
+                                    }
+                                  },
+                                  "op": "band"
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "2"
+                                }
+                              },
+                              "op": "bor"
+                            }
+                          },
+                          "b": {
+                            "bin": {
+                              "a": {
+                                "bin": {
+                                  "a": {
+                                    "bin": {
+                                      "a": {
+                                        "load": {
+                                          "offset": {
+                                            "lit": {
+                                              "v": "0"
+                                            }
+                                          },
+                                          "place": {
+                                            "slot": {
+                                              "n": "1"
+                                            }
+                                          },
+                                          "size": 32,
+                                          "ty": {
+                                            "uint": {
+                                              "bits": 256
+                                            }
+                                          }
+                                        }
+                                      },
+                                      "b": {
+                                        "lit": {
+                                          "v": "3"
+                                        }
+                                      },
+                                      "op": "bxor"
+                                    }
+                                  },
+                                  "b": {
+                                    "lit": {
+                                      "v": "4"
+                                    }
+                                  },
+                                  "op": "mod"
+                                }
+                              },
+                              "b": {
+                                "lit": {
+                                  "v": "4"
+                                }
+                              },
+                              "op": "sub"
+                            }
+                          },
+                          "op": "ge"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "ctor_ghost_sets": [],
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [
+              "sender"
+            ],
+            "name": "Export.deposit",
+            "selector": 3065339685,
+            "slots": {
+              "flat": [
+                "2"
+              ],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "Export.call",
+            "selector": 1256194113,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [
+              "timestamp",
+              "self",
+              "time"
+            ],
+            "name": "Export.probe",
+            "selector": 3814172165,
+            "slots": {
+              "flat": [
+                "2",
+                "7"
+              ],
+              "nested": [
+                "3"
+              ]
+            },
+            "succeeds_if_nonpayable": false
+          }
+        ],
+        "ghost_refused": [],
+        "name": "Export"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_export.sol",
+      "sourceSha256": "f91cbfc36a817db63c67620c967fbba7e93d2a1e95df7a9927f79033a392a9fd"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "1.2"
+}

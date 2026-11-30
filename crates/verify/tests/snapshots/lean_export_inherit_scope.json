@@ -1,0 +1,375 @@
+{
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [
+              {
+                "bin": {
+                  "a": {
+                    "load": {
+                      "offset": {
+                        "lit": {
+                          "v": "0"
+                        }
+                      },
+                      "place": {
+                        "slot": {
+                          "n": "1"
+                        }
+                      },
+                      "size": 32,
+                      "ty": {
+                        "uint": {
+                          "bits": 256
+                        }
+                      }
+                    }
+                  },
+                  "b": {
+                    "lit": {
+                      "v": "7"
+                    }
+                  },
+                  "op": "le"
+                }
+              }
+            ],
+            "name": "Base",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 1,
+                              "ty": {
+                                "uint": {
+                                  "bits": 8
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "1"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "1"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 20,
+                              "ty": "address"
+                            }
+                          },
+                          "b": {
+                            "env": {
+                              "v": "sender"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Base.f",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 638722032,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "ret": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "lit": {
+                          "v": "7"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Base.k",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "selector": 3035892833,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_ghost_sets": [],
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [
+              "sender"
+            ],
+            "name": "Base.f",
+            "selector": 638722032,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "Base.k",
+            "selector": 3035892833,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          }
+        ],
+        "ghost_refused": [],
+        "name": "Base"
+      },
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [],
+            "invariants": [
+              {
+                "bin": {
+                  "a": {
+                    "load": {
+                      "offset": {
+                        "lit": {
+                          "v": "0"
+                        }
+                      },
+                      "place": {
+                        "slot": {
+                          "n": "1"
+                        }
+                      },
+                      "size": 32,
+                      "ty": {
+                        "uint": {
+                          "bits": 256
+                        }
+                      }
+                    }
+                  },
+                  "b": {
+                    "lit": {
+                      "v": "7"
+                    }
+                  },
+                  "op": "le"
+                }
+              }
+            ],
+            "name": "Derived",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "bin": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 1,
+                              "ty": {
+                                "uint": {
+                                  "bits": 8
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "lit": {
+                              "v": "1"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "1"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 20,
+                              "ty": "address"
+                            }
+                          },
+                          "b": {
+                            "env": {
+                              "v": "sender"
+                            }
+                          },
+                          "op": "eq"
+                        }
+                      },
+                      "op": "and"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Derived.f",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 638722032,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "ret": {
+                          "i": 0
+                        }
+                      },
+                      "b": {
+                        "lit": {
+                          "v": "7"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "Derived.k",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "selector": 3035892833,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_ghost_sets": [],
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [
+              "sender"
+            ],
+            "name": "Derived.f",
+            "selector": 638722032,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "Derived.k",
+            "selector": 3035892833,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          }
+        ],
+        "ghost_refused": [],
+        "name": "Derived"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_export_inherit_scope.sol",
+      "sourceSha256": "9c4739d43d3599c23e9324ad7a3dbd18f8e79e48ed5b0b0e3a76d8e10341721a"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "1.2"
+}

@@ -2160,3 +2160,203 @@ fn lib_code_epoch() {
 fn view_from_lib() {
     check("tests/cases/view_from_lib.sol")
 }
+
+/// The Lean module of a spec export, rendered the way `--emit-lean-spec` renders it.
+#[path = "../src/spec_print.rs"]
+#[allow(dead_code)]
+mod spec_print;
+
+/// Where the Lean module shows what a `spec_export` document does not hold (see
+/// `crates/verify/LEAN.md`), so the document alone renders it otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gap {
+    /// A struct invariant's field reads, which the module writes in one more pair of
+    /// parentheses.
+    Fields,
+    /// The constructor's own spec functions, their fuel and its succeeds-if.
+    Ctor,
+    /// A constructor ghost transition that sets nothing, which the module states (`[]`) and the
+    /// document cannot tell from no constructor.
+    CtorGhost,
+}
+
+/// The cases whose module the document alone does not render byte for byte, with why.
+const GAPS: &[(&str, Gap)] = &[
+    ("lean_export", Gap::Fields),
+    ("lean_export_same_name", Gap::Fields),
+    ("ctor_spec", Gap::Ctor),
+    ("ghost_ctor_base_args", Gap::CtorGhost),
+];
+
+/// `s` without the parentheses that only wrap another parenthesized group: `((x))` is `(x)`.
+fn undouble(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut close = vec![usize::MAX; b.len()];
+    let mut open = vec![];
+    for (i, c) in b.iter().enumerate() {
+        match c {
+            b'(' => open.push(i),
+            b')' => {
+                if let Some(o) = open.pop() {
+                    close[o] = i;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut drop = vec![false; b.len()];
+    for i in 0..b.len() {
+        let j = close[i];
+        if j != usize::MAX && i + 1 < j && b[i + 1] == b'(' && close[i + 1] == j - 1 {
+            drop[i] = true;
+            drop[j] = true;
+        }
+    }
+    s.char_indices().filter(|(i, _)| !drop[*i]).map(|(_, c)| c).collect()
+}
+
+/// Each contract's bundle in a module: its `def C : Bundle` through its well-formedness theorem.
+fn bundles(lean: &str) -> Vec<String> {
+    lean.split("/-- The specs of ")
+        .skip(1)
+        .map(|b| b.split("theorem ").next().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// The spec export `json` reads back as a `spec_export` document, and renders as the module
+/// `lean` (`--emit-lean-spec`'s output in the same run) that `module` names. Where the module
+/// shows what the document does not hold (`GAPS`), what the document does hold renders the same.
+fn spec_json_agrees(case: &str, module: &str, json: &str, lean: &str) {
+    use solar_certify_schema::{Body, spec::SpecExport};
+    let doc = SpecExport::read(json).unwrap_or_else(|e| panic!("{case}: {e}"));
+    for c in &doc.contracts {
+        assert_eq!(c.facts.len(), c.bundle.spec.specs.len(), "{case}: facts of {}", c.name);
+    }
+    let rendered = spec_print::module(&doc, module, &[]);
+    match GAPS.iter().find(|g| g.0 == case).map(|g| g.1) {
+        None => assert_eq!(rendered, lean, "{case}: the document renders another module"),
+        Some(Gap::Fields) => {
+            assert_ne!(rendered, lean, "{case}: no longer a gap");
+            assert_eq!(undouble(&rendered), undouble(lean), "{case}");
+        }
+        Some(Gap::Ctor) => {
+            assert_ne!(rendered, lean, "{case}: no longer a gap");
+            assert_eq!(bundles(&rendered), bundles(lean), "{case}");
+        }
+        Some(Gap::CtorGhost) => {
+            // Each empty `C_ctorGhostSets`, with its doc comment.
+            let mut stated = lean.to_string();
+            while let Some(i) = stated.find("/-- The constructor's ghost transition") {
+                let rest = &stated[i..];
+                let end = rest.find(":= []\n\n").expect("an empty constructor ghost transition");
+                stated.replace_range(i..i + end + ":= []\n\n".len(), "");
+            }
+            assert_ne!(rendered, lean, "{case}: no longer a gap");
+            assert_eq!(rendered, stated, "{case}");
+        }
+    }
+}
+
+/// Runs `--emit-lean-spec` and `--emit-spec-json` in one run on `file` (with `SOLAR_VERIFY_NO_HIR`
+/// when `!hir`), and returns the module and the document.
+fn emit_both(file: &Path, module: &str, hir: bool) -> (String, String) {
+    let stem = file.file_stem().unwrap().to_str().unwrap();
+    let dir = std::env::temp_dir()
+        .join(format!("solar-verify-spec-json-{stem}-{hir}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (lean, json) = (dir.join("out.lean"), dir.join("out.json"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+    cmd.args(["--emit-lean-spec", lean.to_str().unwrap()])
+        .args(["--emit-spec-json", json.to_str().unwrap()])
+        .args(["--lean-spec-module", module])
+        .arg(file)
+        .env("NO_COLOR", "1");
+    if !hir {
+        cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+    }
+    let o = cmd.output().expect("run solar-verify");
+    assert!(o.status.success(), "{}: {}", file.display(), String::from_utf8_lossy(&o.stderr));
+    let out = (std::fs::read_to_string(&lean).unwrap(), std::fs::read_to_string(&json).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// `--emit-spec-json` writes each top-level Lean export case's specs as a `spec_export` document
+/// (`snapshots/<case>.json`), which reads back and renders as the module `--emit-lean-spec`
+/// writes in the same run.
+#[test]
+fn emit_spec_json() {
+    for (case, module) in [
+        ("lean_export", "Test"),
+        ("lean_export_enum", "Enum"),
+        ("lean_export_enum_scope", "EnumScope"),
+        ("lean_export_inherit_scope", "InheritScope"),
+        ("lean_export_same_name", "SameName"),
+        ("lean_straight_line", "lean_straight_line"),
+        ("lean_straight_line_scope", "lean_straight_line_scope"),
+    ] {
+        let f = Path::new("tests/snapshots").join(format!("{case}.sol"));
+        let module = format!("SolidCore.Spec.Export.{module}");
+        let (lean, json) = emit_both(&f, &module, true);
+        assert_data_eq!(tidy(&lean), snapbox::Data::read_from(&f.with_extension("lean"), None));
+        assert_data_eq!(json.clone(), snapbox::Data::read_from(&f.with_extension("json"), None));
+        spec_json_agrees(case, &module, &json, &lean);
+    }
+}
+
+/// Each file of `snapshots/lean_both_modes` exports, in both modes, the `spec_export` document
+/// its `.json` snapshot pins, which reads back and renders as the module of the same run.
+#[test]
+fn emit_spec_json_both_modes() {
+    let mut files: Vec<_> = std::fs::read_dir("tests/snapshots/lean_both_modes")
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sol"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty());
+    for f in files {
+        let stem = f.file_stem().unwrap().to_str().unwrap().to_string();
+        let module = format!("SolidCore.Spec.Export.{stem}");
+        for hir in [true, false] {
+            let (lean, json) = emit_both(&f, &module, hir);
+            assert_data_eq!(tidy(&lean), snapbox::Data::read_from(&f.with_extension("lean"), None));
+            assert_data_eq!(
+                json.clone(),
+                snapbox::Data::read_from(&f.with_extension("json"), None)
+            );
+            spec_json_agrees(&stem, &module, &json, &lean);
+        }
+    }
+}
+
+/// `--emit-loop-heads-doc` writes Counter's loop heads as a `loop_heads` document
+/// (`cases/loop_heads/Counter.loop-heads.doc.json`, its exporter digest left out): the same
+/// loops, terms and slots as `--emit-loop-heads`, with each loop's span and each function's
+/// failures.
+#[test]
+fn loop_heads_doc() {
+    use solar_certify_schema::{Body, loops::LoopHeads};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/loop_heads");
+    let out =
+        std::env::temp_dir().join(format!("solar-verify-loop-heads-doc-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    let emitted = out.join("Counter.loop-heads.doc.json");
+    let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+        .args(["--dry-run", "--no-infer", "--emit-loop-heads-doc", emitted.to_str().unwrap()])
+        .arg("Counter.sol")
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .env("SOLAR_TEST_VERSION", "1")
+        .output()
+        .expect("run solar-verify");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!err.contains("loop-heads document"), "{err}");
+    let mut doc = LoopHeads::read(&std::fs::read_to_string(&emitted).unwrap()).unwrap();
+    assert!(doc.exporter_sha256.take().is_some(), "the exporter's digest is recorded");
+    let span = &doc.functions.iter().find(|f| f.function == "Counter.bump").unwrap().loops[0].span;
+    let src = std::fs::read_to_string(dir.join("Counter.sol")).unwrap();
+    assert!(src[span.start as usize..span.end as usize].starts_with("for ("), "{span:?}");
+    assert_data_eq!(doc.write(), file!["cases/loop_heads/Counter.loop-heads.doc.json"]);
+    let _ = std::fs::remove_dir_all(&out);
+}
