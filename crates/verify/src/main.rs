@@ -876,12 +876,12 @@ fn run() {
     if let Some(dir) = &cli.emit_lean {
         let run = lean::Run {
             arguments: std::env::args().skip(1).collect(),
-            options: serde_json::json!({
-                "strict": cli.strict,
-                "timeout_ms": cli.timeout,
-                "only": cli.only,
-                "dry_run": cli.dry_run,
-            }),
+            options: lean::LeanOptions {
+                dry_run: cli.dry_run,
+                only: cli.only.clone(),
+                strict: cli.strict,
+                timeout_ms: cli.timeout,
+            },
             statuses: &statuses,
             solvers: lean::solver_versions(cli.dry_run),
         };

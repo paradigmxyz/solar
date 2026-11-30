@@ -14,6 +14,7 @@
 //! assumes nothing the solver did not.
 
 use crate::sexp::{self, Sexp};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use solar_parse::interface::{Session, Span};
 use std::{
@@ -669,17 +670,151 @@ fn query_smt(cmds: &[String], q: &Query) -> String {
     s
 }
 
+/// The file, line and column of a span. The manifest's types keep its (sorted) key order.
+#[derive(Serialize)]
+struct Location {
+    column: usize,
+    file: String,
+    line: usize,
+}
+
+/// The spec an obligation checks: where it is and its text.
+#[derive(Serialize)]
+struct SpecLocation {
+    column: usize,
+    file: String,
+    line: usize,
+    text: String,
+}
+
 /// The file, line and column of a span.
-fn location(sess: &Session, sp: Span) -> serde_json::Value {
+fn location(sess: &Session, sp: Span) -> Location {
     let pos = sess.source_map().lookup_char_pos(sp.lo());
-    serde_json::json!({
-        "file": match pos.file.name.as_real() {
+    Location {
+        column: pos.data.col.0 + 1,
+        file: match pos.file.name.as_real() {
             Some(path) => relative(path).unwrap_or_else(|| path.display().to_string()),
             None => pos.file.name.display().to_string(),
         },
-        "line": pos.data.line,
-        "column": pos.data.col.0 + 1,
-    })
+        line: pos.data.line,
+    }
+}
+
+/// The options of a run that the export records.
+#[derive(Serialize)]
+pub(crate) struct LeanOptions {
+    pub dry_run: bool,
+    pub only: Option<String>,
+    pub strict: bool,
+    pub timeout_ms: u64,
+}
+
+/// The version line of each solver, or none for one the run cannot start.
+#[derive(Serialize)]
+pub(crate) struct Solvers {
+    bitwuzla: Option<String>,
+    cvc5: Option<String>,
+    z3: Option<String>,
+}
+
+/// The export's manifest (`manifest.json`).
+#[derive(Serialize)]
+struct Manifest<'a> {
+    compiler: &'static str,
+    errors: &'a [String],
+    format: &'static str,
+    lean: LeanInfo,
+    options: &'a LeanOptions,
+    solvers: &'a Option<Solvers>,
+    sources: Vec<SourceEntry>,
+    units: Vec<UnitEntry>,
+    version: u32,
+}
+
+/// The Lean library and toolchain the export targets.
+#[derive(Serialize)]
+struct LeanInfo {
+    library: &'static str,
+    smt_sha256: &'static str,
+    toolchain: &'static str,
+    vc_sha256: &'static str,
+}
+
+/// A source file of the run, by its path relative to the run's directory.
+#[derive(Serialize)]
+struct SourceEntry {
+    path: String,
+    sha256: String,
+}
+
+/// A unit of the manifest: exported, or the reason it was not.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum UnitEntry {
+    Exported(ExportedUnit),
+    Failed(FailedUnit),
+}
+
+#[derive(Serialize)]
+struct ExportedUnit {
+    module: String,
+    name: String,
+    namespace: String,
+    obligations: Vec<ObligationEntry>,
+    scripts: Vec<ScriptEntry>,
+    status: String,
+}
+
+#[derive(Serialize)]
+struct FailedUnit {
+    error: String,
+    name: String,
+    status: &'static str,
+}
+
+/// One SMT-LIB script of a unit, and its Lean definition.
+#[derive(Serialize)]
+struct ScriptEntry {
+    commands: usize,
+    decls: Vec<String>,
+    lean: String,
+    smt: String,
+}
+
+/// One query of a unit: what it asks, what the solver answered, and what it is for.
+#[derive(Serialize)]
+struct ObligationEntry {
+    answer: String,
+    asserts: usize,
+    commands: usize,
+    goal: String,
+    guard: String,
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    lean: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    required: bool,
+    role: &'static str,
+    script: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    site: Option<Location>,
+    smt_sha256: String,
+    solver: Option<String>,
+    /// An obligation's spec, `null` when it checks none; absent for other roles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spec: Option<Option<SpecLocation>>,
+}
+
+/// What the manifest leaves out because it differs between checkouts (`run.json`).
+#[derive(Serialize)]
+struct RunInfo<'a> {
+    arguments: &'a [String],
+    cwd: Option<String>,
+    output: String,
 }
 
 /// What the run verified, by unit name: `verified`, `failed`, `unknown` or `unsupported`.
@@ -690,20 +825,20 @@ pub(crate) struct Run<'a> {
     /// The command line, written to the unhashed `run.json` only: it names paths of this
     /// checkout, which would make two checkouts' manifests differ.
     pub arguments: Vec<String>,
-    pub options: serde_json::Value,
+    pub options: LeanOptions,
     pub statuses: &'a Statuses,
-    pub solvers: serde_json::Value,
+    pub solvers: Option<Solvers>,
 }
 
 /// The version line of each solver a run can use, or `null` for one it cannot start.
-pub(crate) fn solver_versions(dry: bool) -> serde_json::Value {
+pub(crate) fn solver_versions(dry: bool) -> Option<Solvers> {
     if dry {
-        return serde_json::Value::Null;
+        return None;
     }
     let version = |var: &str, default: &str| {
         let bin = std::env::var(var).unwrap_or_else(|_| default.into());
         if bin == "off" {
-            return serde_json::Value::Null;
+            return None;
         }
         std::process::Command::new(&bin)
             .arg("--version")
@@ -711,12 +846,11 @@ pub(crate) fn solver_versions(dry: bool) -> serde_json::Value {
             .ok()
             .and_then(|o| String::from_utf8(o.stdout).ok())
             .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
-            .map_or(serde_json::Value::Null, Into::into)
     };
-    serde_json::json!({
-        "z3": version("SOLAR_VERIFY_Z3", "z3"),
-        "cvc5": version("SOLAR_VERIFY_CVC5", "cvc5"),
-        "bitwuzla": version("SOLAR_VERIFY_BITWUZLA", "bitwuzla"),
+    Some(Solvers {
+        bitwuzla: version("SOLAR_VERIFY_BITWUZLA", "bitwuzla"),
+        cvc5: version("SOLAR_VERIFY_CVC5", "cvc5"),
+        z3: version("SOLAR_VERIFY_Z3", "z3"),
     })
 }
 
@@ -732,18 +866,15 @@ pub(crate) fn write(sess: &Session, dir: &Path, run: Run<'_>) -> Vec<String> {
         let n = taken.entry(base.clone()).or_default();
         *n += 1;
         let module = if *n == 1 { base } else { format!("{base}_{n}") };
-        match unit(sess, dir, u, &module) {
-            Ok(mut json) => {
-                json["status"] =
-                    run.statuses.get(&u.unit).cloned().unwrap_or_else(|| "lemma".into()).into();
-                functions.push(json);
-            }
+        let status = run.statuses.get(&u.unit).cloned().unwrap_or_else(|| "lemma".into());
+        match unit(sess, dir, u, &module, status) {
+            Ok(entry) => functions.push(UnitEntry::Exported(entry)),
             Err(e) => {
                 errors.push(format!("{}: {e}", u.unit));
-                functions.push(serde_json::json!({
-                    "name": u.unit,
-                    "status": "not-exported",
-                    "error": e,
+                functions.push(UnitEntry::Failed(FailedUnit {
+                    error: e,
+                    name: u.unit.clone(),
+                    status: "not-exported",
                 }));
             }
         }
@@ -757,28 +888,25 @@ pub(crate) fn write(sess: &Session, dir: &Path, run: Run<'_>) -> Vec<String> {
                 errors.push(format!("{}: source outside the run's directory", path.display()));
                 continue;
             };
-            sources.push(serde_json::json!({
-                "path": rel,
-                "sha256": sha256(file.src.as_bytes()),
-            }));
+            sources.push(SourceEntry { path: rel, sha256: sha256(file.src.as_bytes()) });
         }
     }
-    let manifest = serde_json::json!({
-        "format": "solar-verify-lean",
-        "version": FORMAT_VERSION,
-        "compiler": solar_cli::version::solc_compat_version(),
-        "options": run.options,
-        "solvers": run.solvers,
-        "sources": sources,
-        "lean": {
-            "toolchain": LEAN_TOOLCHAIN,
-            "library": LEAN_LIBRARY,
-            "smt_sha256": LEAN_SMT_SHA256,
-            "vc_sha256": LEAN_VC_SHA256,
+    let manifest = Manifest {
+        compiler: solar_cli::version::solc_compat_version(),
+        errors: &errors,
+        format: "solar-verify-lean",
+        lean: LeanInfo {
+            library: LEAN_LIBRARY,
+            smt_sha256: LEAN_SMT_SHA256,
+            toolchain: LEAN_TOOLCHAIN,
+            vc_sha256: LEAN_VC_SHA256,
         },
-        "units": functions,
-        "errors": errors,
-    });
+        options: &run.options,
+        solvers: &run.solvers,
+        sources,
+        units: functions,
+        version: FORMAT_VERSION,
+    };
     let mut text = serde_json::to_string_pretty(&manifest).expect("the manifest serializes");
     text.push('\n');
     if let Err(e) = std::fs::write(dir.join("manifest.json"), text) {
@@ -787,11 +915,11 @@ pub(crate) fn write(sess: &Session, dir: &Path, run: Run<'_>) -> Vec<String> {
     // What the manifest leaves out because it differs between checkouts: not part of the export.
     #[allow(clippy::disallowed_methods)] // The run's own directory, not a compiler source.
     let cwd = std::env::current_dir().ok().and_then(|d| d.canonicalize().ok());
-    let info = serde_json::json!({
-        "arguments": run.arguments,
-        "cwd": cwd.map(|d| d.display().to_string()),
-        "output": dir.display().to_string(),
-    });
+    let info = RunInfo {
+        arguments: &run.arguments,
+        cwd: cwd.map(|d| d.display().to_string()),
+        output: dir.display().to_string(),
+    };
     let mut text = serde_json::to_string_pretty(&info).expect("run.json serializes");
     text.push('\n');
     if let Err(e) = std::fs::write(dir.join("run.json"), text) {
@@ -813,7 +941,7 @@ fn relative(path: &Path) -> Option<String> {
 }
 
 /// Writes one unit's module and SMT-LIB scripts, and returns its manifest entry.
-fn unit(sess: &Session, dir: &Path, u: &Recorder, module: &str) -> R<serde_json::Value> {
+fn unit(sess: &Session, dir: &Path, u: &Recorder, module: &str, status: String) -> R<ExportedUnit> {
     if let Some(e) = &u.error {
         return Err(e.clone());
     }
@@ -847,12 +975,12 @@ fn unit(sess: &Session, dir: &Path, u: &Recorder, module: &str) -> R<serde_json:
         let _ = writeln!(lean, "  ]\n");
         let smt_file = format!("{path}.script{i}.smt2");
         std::fs::write(dir.join(&smt_file), cmds.join("\n") + "\n").map_err(|e| e.to_string())?;
-        scripts.push(serde_json::json!({
-            "lean": format!("{ns}.script{i}"),
-            "smt": smt_file,
-            "commands": cmds.len(),
-            "decls": t.decls.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(),
-        }));
+        scripts.push(ScriptEntry {
+            commands: cmds.len(),
+            decls: t.decls.iter().map(|(n, _)| n.clone()).collect(),
+            lean: format!("{ns}.script{i}"),
+            smt: smt_file,
+        });
         translated.push(t);
     }
     let mut obligations = vec![];
@@ -869,62 +997,73 @@ fn unit(sess: &Session, dir: &Path, u: &Recorder, module: &str) -> R<serde_json:
             q.script
         );
         let smt = query_smt(&u.scripts[q.script], q);
-        let mut json = serde_json::json!({
-            "id": id,
-            "lean": format!("{ns}.ob{i}"),
-            "script": q.script,
-            "commands": q.upto,
-            "asserts": upto,
-            "guard": q.guard,
-            "goal": q.goal,
-            "answer": q.answer.name(),
-            "solver": q.solver,
-            "smt_sha256": sha256(smt.as_bytes()),
-        });
-        match &q.answer {
-            Answer::Unknown(why) => json["reason"] = why.clone().into(),
-            Answer::Settled(why) => json["reason"] = (*why).into(),
-            _ => {}
-        }
-        let required = match &q.role {
+        let reason = match &q.answer {
+            Answer::Unknown(why) => Some(why.clone()),
+            Answer::Settled(why) => Some((*why).to_string()),
+            _ => None,
+        };
+        let mut entry = ObligationEntry {
+            answer: q.answer.name().to_string(),
+            asserts: upto,
+            commands: q.upto,
+            goal: q.goal.clone(),
+            guard: q.guard.clone(),
+            id,
+            kind: None,
+            lean: format!("{ns}.ob{i}"),
+            parent: None,
+            reason,
+            required: false,
+            role: "",
+            script: q.script,
+            site: None,
+            smt_sha256: sha256(smt.as_bytes()),
+            solver: q.solver.clone(),
+            spec: None,
+        };
+        entry.required = match &q.role {
             Role::Obligation { kind, span, spec } => {
-                json["role"] = "obligation".into();
-                json["kind"] = kind.clone().into();
-                json["site"] = location(sess, *span);
-                json["spec"] = spec.as_ref().map_or(serde_json::Value::Null, |(text, sp)| {
-                    let mut l = location(sess, *sp);
-                    l["text"] = text.clone().into();
-                    l
-                });
+                entry.role = "obligation";
+                entry.kind = Some(kind.clone());
+                entry.site = Some(location(sess, *span));
+                entry.spec = Some(spec.as_ref().map(|(text, sp)| {
+                    let l = location(sess, *sp);
+                    SpecLocation {
+                        column: l.column,
+                        file: l.file,
+                        line: l.line,
+                        text: text.clone(),
+                    }
+                }));
                 true
             }
             Role::Split { parent } => {
-                json["role"] = "split".into();
-                json["parent"] = format!("{}#{parent}", u.unit).into();
+                entry.role = "split";
+                entry.parent = Some(format!("{}#{parent}", u.unit));
                 false
             }
             Role::Side => {
-                json["role"] = "side".into();
+                entry.role = "side";
                 // The encoding relied on the answer only where it was unsat or settled.
                 matches!(q.answer, Answer::Unsat | Answer::Settled(_))
             }
             Role::Advisory => {
-                json["role"] = "advisory".into();
+                entry.role = "advisory";
                 false
             }
         };
-        json["required"] = required.into();
-        obligations.push(json);
+        obligations.push(entry);
     }
     let _ = writeln!(lean, "end {ns}");
     std::fs::write(&file, lean).map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "name": u.unit,
-        "module": format!("{path}.lean"),
-        "namespace": ns,
-        "scripts": scripts,
-        "obligations": obligations,
-    }))
+    Ok(ExportedUnit {
+        module: format!("{path}.lean"),
+        name: u.unit.clone(),
+        namespace: ns,
+        obligations,
+        scripts,
+        status,
+    })
 }
 
 fn sexp_of(text: &str) -> R<Sexp> {
