@@ -1011,10 +1011,11 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     pub(super) fn keccak_solidity(&mut self, argv: &[&'a Expr<'a>]) -> R<Var> {
         let ty = Ty::Uint(256);
-        // The hash of bytes known here (a string or hex literal, or their packed encoding) is
-        // a constant: the real keccak256, so every way of computing it agrees.
+        // The hash of bytes known here (a string or hex literal, their packed encoding, or a
+        // constant holding a literal) is a constant: the real keccak256, so every way of
+        // computing it agrees.
         if let [a] = argv
-            && let Some(bytes) = Self::known_bytes(a)
+            && let Some(bytes) = Self::known_bytes(a).or_else(|| self.const_bytes(a, 0))
         {
             let h = alloy_primitives::keccak256(&bytes);
             let t = num(&BigInt::from_bytes_be(num_bigint::Sign::Plus, h.as_slice()));

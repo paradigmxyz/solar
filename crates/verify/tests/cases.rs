@@ -2969,3 +2969,13 @@ fn pure_link_assign() {
 fn memalias_new() {
     check("tests/cases/memalias_new.sol")
 }
+
+#[test]
+fn hash_const() {
+    check("tests/cases/hash_const.sol")
+}
+
+#[test]
+fn hash_const_name_mode() {
+    name_mode_bad("tests/cases/hash_const.sol");
+}
