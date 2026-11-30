@@ -257,7 +257,7 @@ pub(super) fn stage(
     save(dir, &exported.file(), &exported)
 }
 
-/// Keeps the schedule map of a contract for its `schedule.json`.
+/// Keeps the schedule map of a contract for its `stage_schedule.json`.
 pub(super) fn schedule(dir: &Path, contract_name: &str, map: &ScheduleMap) -> Result<(), String> {
     let slot = |l: &Location| match l {
         Location::Value(v) => Slot::Value(u32_of(v.index())),
@@ -1133,7 +1133,7 @@ fn digest(bytes: &[u8]) -> schema::Sha256 {
 }
 
 /// The documents of the contract of `dir`, by file name, once every late value is placed: each
-/// stage, `schedule.json` and `stages.json`, last. [`finish`] removes the pending stages
+/// stage, `stage_schedule.json` and `stages.json`, last. [`finish`] removes the pending stages
 /// once they are written.
 pub(super) fn documents(
     dir: &Path,
@@ -1228,7 +1228,7 @@ pub(super) fn documents(
             .collect(),
     };
     let schedule = load::<Schedule>(dir, SCHEDULE).map_err(|e| format!("no schedule map: {e}"))?;
-    files.push(("schedule.json".to_string(), Envelope::new(schedule).to_json()));
+    files.push(("stage_schedule.json".to_string(), Envelope::new(schedule).to_json()));
     files.push(("stages.json".to_string(), Envelope::new(manifest).to_json()));
     Ok(files)
 }
