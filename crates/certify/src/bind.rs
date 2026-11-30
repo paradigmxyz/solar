@@ -1371,6 +1371,11 @@ impl Control {
         Self::StaleBindingModule,
     ];
 
+    /// The control of a name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == name)
+    }
+
     /// Its name in the report.
     pub const fn name(self) -> &'static str {
         match self {
@@ -1574,6 +1579,8 @@ pub struct Options {
     pub runs: u32,
     /// How many compiles or Lean checks run at a time.
     pub jobs: usize,
+    /// Runs this one control as the gate's run instead of the inventory and every control.
+    pub control: Option<Control>,
 }
 
 /// A binding run's report and every reason it fails.
@@ -1618,6 +1625,45 @@ pub fn bind(
             outside.extend(check_bases(&opts.checkout, inventory));
             if opts.work.exists() {
                 outside.push(format!("the run's directory {} already exists", opts.work.display()));
+            } else if let Some(control) = opts.control {
+                // NOTE: one control as the gate's run: its refusal fails the report, so the
+                // command's exit shows it.
+                let mut result = ControlResult {
+                    control: control.name().to_string(),
+                    edit: control.edit().to_string(),
+                    refused: false,
+                    why: Vec::new(),
+                };
+                match control.inventory(inventory) {
+                    Err(e) => result.why.push(format!("cannot run: {e}")),
+                    Ok(edited) => {
+                        let gate = Gate {
+                            compile,
+                            lean,
+                            hooks: &control,
+                            runs: opts.runs,
+                            jobs: opts.jobs,
+                        };
+                        match gate.check(&edited, &loaded.dir, &opts.work.join("run")) {
+                            Ok(checked) => {
+                                result.why = checked.failures(&edited);
+                                result.refused =
+                                    result.why.iter().any(|w| w.contains(control.marker()));
+                                report.jobs = checked.jobs;
+                                report.pairs = checked.pairs;
+                            }
+                            Err(e) => result.why.push(format!("error: {e}")),
+                        }
+                    }
+                }
+                why.extend(result.why.iter().cloned());
+                if !result.refused {
+                    why.push(format!(
+                        "control {} was not refused for its own reason",
+                        result.control
+                    ));
+                }
+                report.controls = vec![result];
             } else {
                 let gate =
                     Gate { compile, lean, hooks: &NoHooks, runs: opts.runs, jobs: opts.jobs };
