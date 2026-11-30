@@ -7955,6 +7955,10 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// Code at some address may have changed (see `__code_epoch`).
     fn bump_code_epoch(&mut self) {
+        // Library code inlined into the verified contract holds the epoch as the host's.
+        if self.in_library() {
+            return self.with_host(|s| s.bump_code_epoch());
+        }
         if let Some(ep) = self.env.get("__code_epoch").cloned() {
             let ne = self.fresh_var("__code_epoch", &ep.ty);
             self.bind("__code_epoch", ep.ty.clone(), ne);

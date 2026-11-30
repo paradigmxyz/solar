@@ -2150,3 +2150,8 @@ fn entry_call_invs_derived() {
 fn member_vs_library() {
     check("tests/cases/member_vs_library.sol")
 }
+
+#[test]
+fn lib_code_epoch() {
+    check("tests/cases/lib_code_epoch.sol")
+}
