@@ -13,7 +13,7 @@ use crate::{
 use solar_certify_schema::{
     Body, Kind, Sha256,
     lean::{LeanReport, ReplayReceipt, TheoremStatus},
-    manifest::{SourceFile, StageManifest},
+    manifest::{SourceFile, StageManifest, closure_sha256},
     request::{CertifyRequest, DocumentRef, LeanOptions, Tier},
     run::{Admission, Code, Hashes, Record, RunManifest, Status, Verdict},
 };
@@ -367,6 +367,9 @@ pub struct Export {
     pub exports: BTreeMap<String, Sha256>,
     /// The documents the request names.
     pub documents: Vec<DocumentRef>,
+    /// What [`check_provenance`] checked the stage manifest against: only it makes one, so every
+    /// [`Export`], and every record [`finish`] writes from one, passed it.
+    pub provenance: Provenance,
 }
 
 /// Step 3: in `root` (the solidity-lean checkout), compiles `source` (relative to `root`) with
@@ -374,7 +377,9 @@ pub struct Export {
 /// (relative to `root`) under the run's own namespace (`SolarTV.Export.NAME`), or the one the
 /// run's `inputs/shape.json` names ([`export_namespace`]), refuses when the export flags change the
 /// bytecode or when it is not the pin `inputs/bytecode.hex` (written when missing), and checks the
-/// stage manifest against the source, the bytecode and the namespace. `stderr` gets solar's
+/// stage manifest against the source, the bytecode, the namespace and the run's provenance
+/// ([`check_provenance`]: `compiler`, the solar that ran, and the arguments it ran with). Every
+/// route of a run, the loop routes included, starts from this export. `stderr` gets solar's
 /// diagnostics and the detail of a refusal.
 #[allow(clippy::too_many_arguments)]
 pub fn compile_and_export(
@@ -387,6 +392,7 @@ pub fn compile_and_export(
     contract: Option<&str>,
     options: &[String],
     layout: &Layout,
+    compiler: &RunCompiler,
     stderr: &mut dyn std::io::Write,
 ) -> Result<Export> {
     let dir = root.join(run);
@@ -478,7 +484,19 @@ pub fn compile_and_export(
         return Err(Error::refused(format!("the exporter wrote no {run}/{manifest_rel}")));
     }
     let manifest_bytes = util::read(&manifest_path)?;
-    let manifest = check_stage_manifest(&manifest_path, source, &source_bytes, &bytecode)?;
+    let mut arguments = vec![source.to_string()];
+    arguments.extend(options.iter().cloned());
+    arguments.push("--emit=bin-runtime".into());
+    arguments.extend(flags.iter().cloned());
+    let expected = Expected {
+        source,
+        source_bytes: &source_bytes,
+        bytecode: &bytecode,
+        compiler,
+        arguments,
+        options,
+    };
+    let (manifest, provenance) = check_provenance(&manifest_path, &expected)?;
     let want = crate::scan::of_contract(&contract, &namespace);
     if manifest.namespace != want {
         return Err(Error::refused(format!(
@@ -517,7 +535,7 @@ pub fn compile_and_export(
         exports.insert(rel.clone(), digest);
         documents.push(DocumentRef { kind, path: rel, sha256: digest });
     }
-    Ok(Export { contract, bytecode, manifest, manifest_sha256, exports, documents })
+    Ok(Export { contract, bytecode, manifest, manifest_sha256, exports, documents, provenance })
 }
 
 /// The prefix `-Zlean-stages-namespace` takes for a run whose `shape.json` (at `path`, named
@@ -612,6 +630,155 @@ pub fn check_stage_manifest(
         }
     }
     Ok(manifest)
+}
+
+/// The solar a run compiled with, as the driver found it before the compile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunCompiler {
+    /// The commit its `--version` reports.
+    pub commit: String,
+    /// Its SHA-256, hashed before the compile.
+    pub binary_sha256: Sha256,
+    /// Whether a build of an unclean tree (`compiler.tree_clean` false) is accepted: only a
+    /// scratch run, `--prepare-only` with `CERTIFY_ALLOW_FOREIGN_SOLAR=1`, which writes no record.
+    pub allow_unclean: bool,
+}
+
+/// What [`check_provenance`] compares a stage manifest with.
+#[derive(Clone, Debug)]
+pub struct Expected<'a> {
+    /// The source, as the compile named it.
+    pub source: &'a str,
+    /// Its bytes.
+    pub source_bytes: &'a [u8],
+    /// The runtime bytecode the compile printed.
+    pub bytecode: &'a str,
+    /// The solar that ran.
+    pub compiler: &'a RunCompiler,
+    /// Every argument the driver ran solar with, after the program: the source, the options,
+    /// `--emit=bin-runtime` and the export flags.
+    pub arguments: Vec<String>,
+    /// The run's solar options.
+    pub options: &'a [String],
+}
+
+/// A stage manifest's provenance, checked by [`check_provenance`]: the solar that ran and the
+/// options it ran with. Only [`check_provenance`] makes one.
+// NOTE: a private field rather than `#[non_exhaustive]`, so that no other module of this crate
+// makes one either.
+#[allow(clippy::manual_non_exhaustive)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Provenance {
+    /// The compiler commit.
+    pub commit: String,
+    /// The solar binary's SHA-256.
+    pub binary_sha256: Sha256,
+    /// The run's solar options.
+    pub options: Vec<String>,
+    checked: (),
+}
+
+/// The value the options give `long` (`--flag VALUE`, `--flag=VALUE`) or `short` (`-FVALUE`,
+/// `-F=VALUE`, `-F VALUE`), the last one when given twice; `None` when they give none.
+pub fn option_value(options: &[String], long: &str, short: Option<&str>) -> Option<String> {
+    let mut found = None;
+    let mut words = options.iter();
+    while let Some(o) = words.next() {
+        if o == long || short.is_some_and(|s| o == s) {
+            found = words.next().cloned();
+        } else if let Some(v) = o.strip_prefix(long).and_then(|r| r.strip_prefix('=')) {
+            found = Some(v.to_string());
+        } else if let Some(s) = short
+            && let Some(v) = o.strip_prefix(s)
+            && !v.is_empty()
+        {
+            found = Some(v.strip_prefix('=').unwrap_or(v).to_string());
+        }
+    }
+    found
+}
+
+/// The provenance check every route of a run passes before anything reads its export. The
+/// stage manifest at `path` is checked against the compiled artifacts ([`check_stage_manifest`]:
+/// its sources, its bytecode and each stage document's digest) and against the run: its compiler
+/// is the solar that ran (the commit, the binary's SHA-256 and a clean tree, unless
+/// [`RunCompiler::allow_unclean`]), its `arguments` are exactly the ones the driver ran solar
+/// with, its `evm_version` and `optimization` are the ones the options state (`--evm-version`,
+/// `-O` or `--optimize`; an option the run leaves out leaves solar's default), it names no
+/// remapping, and its `source_closure_sha256` is the closure of its sources.
+pub fn check_provenance(path: &Path, expect: &Expected<'_>) -> Result<(StageManifest, Provenance)> {
+    let manifest = check_stage_manifest(path, expect.source, expect.source_bytes, expect.bytecode)?;
+    let refuse =
+        |what: String| Error::refused(format!("the stage manifest does not match the run: {what}"));
+    let compiler = &manifest.compiler;
+    let ran = expect.compiler;
+    match compiler.commit.as_deref() {
+        None => return Err(refuse("it names no compiler commit".into())),
+        Some(c) if c != ran.commit => {
+            return Err(refuse(format!(
+                "compiler commit {c}, not {}, the commit of the solar that ran",
+                ran.commit
+            )));
+        }
+        Some(_) => {}
+    }
+    if compiler.binary_sha256 != ran.binary_sha256 {
+        return Err(refuse(format!(
+            "compiler binary {}, not {}, the SHA-256 of the solar that ran",
+            compiler.binary_sha256, ran.binary_sha256
+        )));
+    }
+    if !compiler.tree_clean && !ran.allow_unclean {
+        return Err(refuse(
+            "the compiler was built from an unclean tree (tree_clean false), which only a scratch run (--prepare-only with CERTIFY_ALLOW_FOREIGN_SOLAR=1) accepts".into(),
+        ));
+    }
+    if manifest.arguments != expect.arguments {
+        let (got, want) = (&manifest.arguments, &expect.arguments);
+        let at = got.iter().zip(want).position(|(g, w)| g != w);
+        return Err(refuse(match at.filter(|_| got.len() == want.len()) {
+            Some(i) => format!(
+                "argument {i} is {:?}, not {:?}, the one the driver ran solar with",
+                got[i], want[i]
+            ),
+            None => format!("arguments {got:?}, not {want:?}, the ones the driver ran solar with"),
+        }));
+    }
+    let stated = [
+        ("evm_version", &manifest.evm_version, option_value(expect.options, "--evm-version", None)),
+        (
+            "optimization",
+            &manifest.optimization,
+            option_value(expect.options, "--optimize", Some("-O")),
+        ),
+    ];
+    for (field, got, want) in stated {
+        if let Some(want) = want
+            && !got.eq_ignore_ascii_case(&want)
+        {
+            return Err(refuse(format!("{field} {got}, not {want}, the one the options state")));
+        }
+    }
+    if !manifest.remappings.is_empty() {
+        return Err(refuse("it names remappings, and the run passes none".into()));
+    }
+    let closure = closure_sha256(&manifest.sources, &manifest.remappings).map_err(refuse)?;
+    match manifest.source_closure_sha256 {
+        None => return Err(refuse("it names no source_closure_sha256".into())),
+        Some(d) if d != closure => {
+            return Err(refuse(format!(
+                "source_closure_sha256 {d}, not {closure}, the closure of its sources"
+            )));
+        }
+        Some(_) => {}
+    }
+    let provenance = Provenance {
+        commit: ran.commit.clone(),
+        binary_sha256: ran.binary_sha256,
+        options: expect.options.to_vec(),
+        checked: (),
+    };
+    Ok((manifest, provenance))
 }
 
 /// The lines step 3 prints after the manifest checks.
@@ -976,6 +1143,17 @@ pub fn finish(
     verdict: Verdict,
     finish: Finish,
 ) -> Result<RunManifest> {
+    // NOTE: the record states the solar and the options the export's provenance check passed,
+    // never others.
+    let checked = &export.provenance;
+    if finish.code.commit != checked.commit
+        || finish.solar_sha256 != checked.binary_sha256
+        || finish.options != checked.options
+    {
+        return Err(Error::refused(
+            "the record's compiler or options are not the ones the export's provenance check passed",
+        ));
+    }
     let record_text = record.clone().write();
     util::write(&dir.join(&layout.record), &record_text)?;
     let verdict_text = verdict.clone().write();
@@ -1288,6 +1466,124 @@ the manifest does not match the compiled artifacts: Stage0.json
         );
     }
 
+    /// Every field the provenance check compares, edited one at a time, is refused; the manifest
+    /// as solar wrote it passes.
+    #[test]
+    fn provenance() {
+        let mut manifest: StageManifest = fixture("stage_manifest.json");
+        let dir = tempfile::tempdir().unwrap();
+        let source = b"contract Entry {}\n";
+        manifest.sources[0].sha256 = sha256(source);
+        manifest.source_closure_sha256 =
+            Some(closure_sha256(&manifest.sources, &manifest.remappings).unwrap());
+        for (i, stage) in manifest.stages.iter_mut().enumerate() {
+            let body = format!("stage {i}\n");
+            std::fs::write(dir.path().join(&stage.file), &body).unwrap();
+            stage.sha256 = sha256(body.as_bytes());
+        }
+        let path = dir.path().join("stages.json");
+        let hex = manifest.bytecode.hex.to_string();
+        let ran = RunCompiler {
+            commit: manifest.compiler.commit.clone().unwrap(),
+            binary_sha256: manifest.compiler.binary_sha256,
+            allow_unclean: false,
+        };
+        let options = opts(&["-Ogas", "--evm-version", "osaka"]);
+        let check = |m: &StageManifest, ran: &RunCompiler, options: &[String]| {
+            std::fs::write(&path, m.clone().write()).unwrap();
+            let mut arguments = vec!["Entry.sol".to_string()];
+            arguments.extend(options.iter().cloned());
+            arguments.push("--emit=bin-runtime".into());
+            let expect = Expected {
+                source: "Entry.sol",
+                source_bytes: source,
+                bytecode: &hex,
+                compiler: ran,
+                arguments,
+                options,
+            };
+            check_provenance(&path, &expect).map(|(_, p)| p)
+        };
+        let passed = check(&manifest, &ran, &options).unwrap();
+        assert_eq!(
+            (passed.commit.as_str(), passed.options.as_slice()),
+            ("43f3cbb9da114a05fba1ce93bf913514a50d644a", options.as_slice())
+        );
+
+        let edit = |f: &dyn Fn(&mut StageManifest)| {
+            let mut m = manifest.clone();
+            f(&mut m);
+            refusal(check(&m, &ran, &options))
+        };
+        let mut lines = vec![
+            edit(&|m| m.compiler.commit = None),
+            edit(&|m| m.compiler.commit = Some("0".repeat(40))),
+            edit(&|m| m.compiler.binary_sha256 = sha256(b"another solar")),
+            edit(&|m| m.compiler.tree_clean = false),
+            edit(&|m| m.arguments[1] = "-Osize".into()),
+            edit(&|m| m.evm_version = "prague".into()),
+            edit(&|m| m.optimization = "size".into()),
+            edit(&|m| {
+                m.remappings.push(solar_certify_schema::manifest::Remapping {
+                    context: String::new(),
+                    prefix: "a/".into(),
+                    path: "b/".into(),
+                })
+            }),
+            edit(&|m| m.source_closure_sha256 = None),
+            edit(&|m| m.source_closure_sha256 = Some(sha256(b"another closure"))),
+            edit(&|m| m.stages[0].sha256 = sha256(b"another stage")),
+        ];
+        // The options state what the manifest must say; the manifest's own arguments agree.
+        let mut size = manifest.clone();
+        size.arguments[1] = "-Osize".into();
+        lines.push(refusal(check(&size, &ran, &opts(&["-Osize", "--evm-version", "osaka"]))));
+        size.optimization = "size".into();
+        check(&size, &ran, &opts(&["-Osize", "--evm-version", "osaka"])).unwrap();
+        // An unclean tree passes only a scratch run.
+        let mut unclean = manifest.clone();
+        unclean.compiler.tree_clean = false;
+        check(&unclean, &RunCompiler { allow_unclean: true, ..ran.clone() }, &options).unwrap();
+        assert_data_eq!(
+            lines.join("\n").raw(),
+            str![[r#"
+the stage manifest does not match the run: it names no compiler commit
+the stage manifest does not match the run: compiler commit 0000000000000000000000000000000000000000, not 43f3cbb9da114a05fba1ce93bf913514a50d644a, the commit of the solar that ran
+the stage manifest does not match the run: compiler binary bf072d26f08b4c4d380dd4a35f167c43aac56b2f17d7780d7c1c7f4a3d7119eb, not c33437e1024cdd6a86d281104d42bc60657afd911f89be7ecbdc63fabb8f401e, the SHA-256 of the solar that ran
+the stage manifest does not match the run: the compiler was built from an unclean tree (tree_clean false), which only a scratch run (--prepare-only with CERTIFY_ALLOW_FOREIGN_SOLAR=1) accepts
+the stage manifest does not match the run: argument 1 is "-Osize", not "-Ogas", the one the driver ran solar with
+the stage manifest does not match the run: evm_version prague, not osaka, the one the options state
+the stage manifest does not match the run: optimization size, not gas, the one the options state
+the stage manifest does not match the run: it names remappings, and the run passes none
+the stage manifest does not match the run: it names no source_closure_sha256
+the stage manifest does not match the run: source_closure_sha256 df450694ee90cd850a514933f65db774c6044a223910c59bdfa4ab8f93e21fff, not 869d24ef74351b1f40bf73c33c0851f9fc6a98f70826b9efb87f3a095de8f231, the closure of its sources
+the manifest does not match the compiled artifacts: Stage0.json
+the stage manifest does not match the run: optimization gas, not size, the one the options state
+"#]]
+        );
+    }
+
+    #[test]
+    fn option_values() {
+        let o = |xs: &[&str]| {
+            (
+                option_value(&opts(xs), "--evm-version", None),
+                option_value(&opts(xs), "--optimize", Some("-O")),
+            )
+        };
+        assert_eq!(
+            o(&["-Ogas", "--evm-version", "osaka"]),
+            (Some("osaka".into()), Some("gas".into()))
+        );
+        assert_eq!(
+            o(&["-O", "size", "--evm-version=prague"]),
+            (Some("prague".into()), Some("size".into()))
+        );
+        assert_eq!(o(&["--optimize=none", "--optimize-runs", "200"]), (None, Some("none".into())));
+        assert_eq!(o(&["-O=gas", "-Osize"]), (None, Some("size".into())));
+        assert_eq!(o(&["--via-ir"]), (None, None));
+    }
+
     #[test]
     fn replay_and_decision() {
         let replay = receipt();
@@ -1488,6 +1784,12 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.json
             manifest,
             exports,
             documents: Vec::new(),
+            provenance: Provenance {
+                commit: "43f3cbb9da114a05fba1ce93bf913514a50d644a".into(),
+                binary_sha256: sha256(b"solar"),
+                options: vec!["-Ogas".into()],
+                checked: (),
+            },
         };
         let record =
             record(&request, Status::Certified, &report, Some(replay), sha256(b"m"), vec![]);
@@ -1510,6 +1812,21 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.json
             receipts: vec!["certify_request.json".into()],
         };
         let layout = Layout::default();
+        // A record of other options or another solar than the provenance check passed is refused.
+        for edit in [
+            &(|f: &mut Finish| f.options = vec!["-Osize".into()]) as &dyn Fn(&mut Finish),
+            &|f| f.solar_sha256 = sha256(b"another solar"),
+            &|f| f.code.commit = "0".repeat(40),
+        ] {
+            let mut other = finish_inputs.clone();
+            edit(&mut other);
+            let why = finish(dir.path(), &layout, &export, record.clone(), verdict.clone(), other);
+            assert_eq!(
+                refusal(why),
+                "the record's compiler or options are not the ones the export's provenance check passed"
+            );
+            assert!(!dir.path().join("record.json").exists());
+        }
         let written = finish(dir.path(), &layout, &export, record, verdict, finish_inputs).unwrap();
         let paths: Vec<&str> = written.receipts.keys().map(String::as_str).collect();
         assert_data_eq!(

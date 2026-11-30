@@ -871,9 +871,16 @@ pub fn run_prepare(
     let (solar_path, commit, solar_caveats) = solar_binary(root, env)?;
     caveats.extend(solar_caveats);
     let _ = writeln!(out, "solar {commit}");
-    let solar_sha = util::sha256_file(&solar_path)?.to_string();
-    caveats.extend(provenance_caveats(root, &lean_dir, env, &solar_sha)?);
+    // Hashed once, before solar compiles anything: the digest the provenance caveats and the
+    // stage manifest's check read.
+    let solar_sha = util::sha256_file(&solar_path)?;
+    caveats.extend(provenance_caveats(root, &lean_dir, env, &solar_sha.to_string())?);
     let _ = writeln!(out, "solar sha256 {solar_sha}");
+    let compiler = run::RunCompiler {
+        commit: commit.clone(),
+        binary_sha256: solar_sha,
+        allow_unclean: pins::Env::new(env.0.clone()).is_one("CERTIFY_ALLOW_FOREIGN_SOLAR"),
+    };
 
     let _ =
         writeln!(out, "== 3. compile {source_rel} and export its stages ({})", options.join(" "));
@@ -887,7 +894,7 @@ pub fn run_prepare(
     }
     util::create_dir(&dir)?;
     let export = run::compile_and_export(
-        &Solar { path: solar_path.clone() },
+        &Solar { path: solar_path },
         &lean_dir,
         &inputs_rel,
         &run_rel,
@@ -896,6 +903,7 @@ pub fn run_prepare(
         args.contract.as_deref(),
         &options,
         &layout,
+        &compiler,
         err,
     )?;
     let _ = write!(out, "{}", run::export_summary(&export.manifest));
@@ -1231,7 +1239,7 @@ pub fn run_prepare(
         options,
         source: source_in_run,
         compiler: export.manifest.compiler.version.clone(),
-        solar_sha256: util::sha256_file(&solar_path)?,
+        solar_sha256: compiler.binary_sha256,
         negatives,
         admission: step::admissions(&admission_dir)?,
         receipts,

@@ -13,6 +13,7 @@ use std::{
 };
 
 mod bind;
+mod provenance;
 
 const DRIVER: &str = env!("CARGO_BIN_EXE_solar-certify");
 
