@@ -4843,6 +4843,7 @@ dependencies = [
  "evm2",
  "num-bigint 0.5.1",
  "num-traits",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
  "snapbox",
