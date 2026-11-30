@@ -41,8 +41,8 @@ pub const VERSION: &str = concat!(
 pub const SOLC_VERSION: &str =
     concat!(env!("SOLC_LONG_VERSION0"), "\n", env!("SOLC_LONG_VERSION1"));
 
-/// The full commit Solar was built from, 40 lowercase hex digits, or `None` when it was built
-/// outside git. Debug builds do not track HEAD, so theirs may be an earlier commit.
+/// The full commit Solar was built from, 40 lowercase hex digits, as `git rev-parse HEAD` names
+/// it, or `None` when it was built outside git. No variable of the environment changes it.
 #[cfg(feature = "version")]
 pub fn commit_sha() -> Option<&'static str> {
     let sha = env!("SOLAR_COMMIT_SHA");
@@ -52,8 +52,9 @@ pub fn commit_sha() -> Option<&'static str> {
 /// Whether Solar's sources (`crates/`, `Cargo.toml`, `Cargo.lock`, `.cargo/`,
 /// `rust-toolchain.toml`) had no change from its commit, untracked files included, when it was
 /// built. Only a build with `SOLAR_BUILD_PROVENANCE=1` checks, and reruns its build script
-/// whenever one of them changes; every other build, and a build outside git, reports `false`,
-/// so `true` is never claimed for a dirty build.
+/// whenever one of them changes; every other build, a build outside git, and a build with a
+/// variable that overrides what git says ([`provenance_overrides`]) report `false`, so `true` is
+/// never claimed for a dirty build.
 #[cfg(feature = "version")]
 pub fn tree_clean() -> bool {
     env!("SOLAR_TREE_CLEAN") == "true"
@@ -63,6 +64,13 @@ pub fn tree_clean() -> bool {
 #[cfg(feature = "version")]
 pub fn provenance_tracked() -> bool {
     env!("SOLAR_BUILD_PROVENANCE_TRACKED") == "true"
+}
+
+/// The variables that override what git says of a build (`VERGEN_GIT_SHA`, `VERGEN_GIT_DIRTY`,
+/// `SOLAR_COMMIT_SHA`...) that were set when Solar was built, which make [`tree_clean`] `false`.
+#[cfg(feature = "version")]
+pub fn provenance_overrides() -> impl Iterator<Item = &'static str> {
+    env!("SOLAR_PROVENANCE_OVERRIDES").split(',').filter(|name| !name.is_empty())
 }
 
 /// The cargo profile Solar was built with (`debug`, `release`...).
@@ -172,11 +180,12 @@ mod tests {
         assert_eq!(super::commit_sha(), Some(head.trim()));
     }
 
-    /// Without provenance tracking the tree is never clean; with it, it is clean exactly when
-    /// the sources have no change, which the build script recomputes whenever they change.
+    /// Without provenance tracking, or with an override, the tree is never clean; otherwise it
+    /// is clean exactly when the sources have no change, which the build script recomputes
+    /// whenever they change.
     #[test]
     fn tree_clean_is_conservative() {
-        if !super::provenance_tracked() {
+        if !super::provenance_tracked() || super::provenance_overrides().next().is_some() {
             assert!(!super::tree_clean());
             return;
         }
