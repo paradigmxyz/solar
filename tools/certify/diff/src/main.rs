@@ -302,13 +302,17 @@ fn check_inner(o: &Opts) -> Result<(Value, i32), String> {
     for (_, c, _) in &calls {
         legs_solar.push(evm::run(&solar_runtime, c)?);
     }
+    // Lean evaluates only the calls that are compared: not those on which solar's bytes stop on a
+    // resource limit (a loop the EVM cannot finish would otherwise run SolidCore to its fuel).
+    let sent: Vec<usize> =
+        (0..calls.len()).filter(|&i| !matches!(legs_solar[i], Outcome::Resource(_))).collect();
     let with_ws: Vec<(Call, Option<Vec<U256>>)> =
-        calls.iter().map(|(_, c, w)| (c.clone(), w.clone())).collect();
-    let only: Vec<Call> = calls.iter().map(|(_, c, _)| c.clone()).collect();
+        sent.iter().map(|&i| (calls[i].1.clone(), calls[i].2.clone())).collect();
+    let only: Vec<Call> = sent.iter().map(|&i| calls[i].1.clone()).collect();
     let ctor_words: Vec<Vec<U256>> = starts.iter().filter_map(|(_, w)| w.clone()).collect();
     let src = lean::file(&body, &o.contract, o.fuel, &with_ws, &ctor_words);
     let work = o.work.join(&o.contract);
-    let lrun = lean::run(
+    let mut lrun = lean::run(
         &o.lean_dir,
         &o.lake,
         &work,
@@ -317,6 +321,14 @@ fn check_inner(o: &Opts) -> Result<(Value, i32), String> {
         o.lean_mem_mb,
         Duration::from_secs(o.lean_timeout),
     )?;
+    let mut results = vec![Outcome::NoResult; calls.len()];
+    let mut runtime = vec![Outcome::NoResult; calls.len()];
+    for (j, &i) in sent.iter().enumerate() {
+        results[i] = lrun.results[j].clone();
+        runtime[i] = lrun.runtime[j].clone();
+    }
+    lrun.results = results;
+    lrun.runtime = runtime;
 
     // Compare. A leg stopped by a resource limit is left out of that call; with solar's bytes
     // stopped so, the call is not compared at all (the statement allows that failure).
