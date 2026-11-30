@@ -698,6 +698,8 @@ impl<'p, 'a> Cx<'p, 'a> {
         for k in keys {
             if reaches(&edges, k, k, &mut FxHashSet::default()) {
                 let f = by_key[k];
+                // Ghost code evaluates the functions it calls as specs, where no termination
+                // measure is checked, so recursion through it is refused, measured or not.
                 let sc = Scope {
                     ghosts: FxHashSet::default(),
                     locals: FxHashSet::default(),

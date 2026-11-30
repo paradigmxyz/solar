@@ -271,6 +271,11 @@ pub(crate) struct Vc<'p, 'a> {
     zero_checked: FxHashSet<String>,
     /// the function being verified (lemma cycles)
     cur_fn: Option<(String, String)>,
+    /// The item span of the function verified now (see `cur_fn`), which tells its overloads
+    /// apart.
+    cur_fn_span: Option<Span>,
+    /// The item spans of the functions being unfolded (see `unfolding`), in the same order.
+    unfolding_spans: Vec<Span>,
     /// The functions whose bodies are being inlined, innermost last: (contract, name).
     unfolding: Vec<(String, String)>,
     /// Houdini's per-candidate answers (refuted or not) by guard and term, for the function
@@ -488,6 +493,8 @@ impl<'p, 'a> Vc<'p, 'a> {
             rd_spec: RdSpec::Off,
             zero_checked: FxHashSet::default(),
             cur_fn: None,
+            cur_fn_span: None,
+            unfolding_spans: vec![],
             unfolding: vec![],
             houdini_memo: FxHashMap::default(),
             fn_transcript_at: 0,
@@ -2158,6 +2165,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.zero_checked.clear();
         self.mem_escape_err = None;
         self.cur_fn = Some((f.contract.clone(), f.name.clone()));
+        self.cur_fn_span = Some(f.span);
         self.houdini_memo.clear();
         self.fn_transcript_at = self.smt.transcript_len();
         self.cur_key = Some(broadcast::key(f));
@@ -9687,6 +9695,64 @@ impl<'p, 'a> Vc<'p, 'a> {
         span: Span,
         library: bool,
     ) -> R<Vec<Val>> {
+        // A recursive call of a function with a termination measure, made from its own body:
+        // the measure, at the function's entry, is >= 0 and greater than at the call's arguments
+        // (with the state as it is at the call, where the callee starts).
+        if !self.spec
+            && let Some(dec) = &f.decreases
+            && f.spec_body.is_none()
+        {
+            // The same declaration, not only the same name: an overload of the name is another
+            // function, and a call of it is no recursion (a synthetic function, with no span,
+            // goes by its name).
+            let key = (f.contract.clone(), f.name.clone());
+            let same = |k: &(String, String), sp: Option<Span>| {
+                *k == key
+                    && (f.span.is_dummy() || sp.is_none_or(|sp| sp.is_dummy() || sp == f.span))
+            };
+            let inside = match self.unfolding.last() {
+                Some(k) => same(k, self.unfolding_spans.last().copied()),
+                None => self.cur_fn.as_ref().is_some_and(|k| same(k, self.cur_fn_span)),
+            };
+            if inside {
+                let Some(entry) = self.old.clone() else {
+                    return Err((
+                        span,
+                        format!(
+                            "the decreases measure of recursive `{}` needs its entry state",
+                            f.name
+                        ),
+                    ));
+                };
+                let now = std::mem::replace(&mut self.env, entry);
+                let d0 = self.eval_spec(dec.expr);
+                self.env = now;
+                let d0 = d0?.t;
+                let mut saved = vec![];
+                for ((n, ty), a) in self.keyed_params(f).into_iter().zip(&args) {
+                    let v = Var {
+                        ty: ty.clone(),
+                        t: Self::coerce(&ty, a.clone()).t,
+                        len: a.len.clone(),
+                    };
+                    saved.push((n.clone(), self.env.insert(n, v)));
+                }
+                let d1 = self.eval_spec(dec.expr);
+                for (n, old) in saved {
+                    match old {
+                        Some(v) => self.env.insert(n, v),
+                        None => self.env.remove(&n),
+                    };
+                }
+                let d1 = d1?.t;
+                self.check(
+                    &format!("(and (<= 0 {d0}) (< {d1} {d0}))"),
+                    &format!("the decreases measure of recursive `{}` must stay >= 0 and decrease at each recursive call", f.name),
+                    span,
+                    Some(dec),
+                );
+            }
+        }
         if let Some(why) = self.shared_by_name(c) {
             return Err((span, why));
         }
@@ -10022,6 +10088,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 self.depth += 1;
                 self.unfolding.push((f.contract.clone(), f.name.clone()));
+                self.unfolding_spans.push(f.span);
                 self.old = Some(self.env.clone());
                 for (n, ty) in &self.keyed_rets(f) {
                     let z = self.zero_var(ty);
@@ -10044,6 +10111,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.loops = saved_loops;
                 let fr = self.frames.pop().unwrap();
                 self.unfolding.pop();
+                self.unfolding_spans.pop();
                 self.depth -= 1;
                 r?;
                 let mut st = fr.exits;
