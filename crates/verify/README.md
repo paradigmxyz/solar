@@ -89,7 +89,7 @@ NatSpec tag names are lowercase letters and `-`.
 | contract | `@custom:invariant e` | assumed on entry to public and external functions, checked at each exit, after the constructor, and before every external call. Some are inferred: an integer or boolean state variable, or a dynamic storage array's length, that no entry point but the constructor can write and that the constructor leaves at one constant on every normal exit gets `x == c` (or `x.length == c`), checked like the rest (`--show-inferred` prints them) |
 | contract | `@custom:group G L1 G2` | a named group of broadcast lemmas and groups; groups nest, and a group that contains itself is an error |
 | contract | `@custom:broadcast-use L G` | as on a function, for every function of the contract except broadcast lemmas |
-| contract | `@custom:ghost T name` | ghost state variable, zero at deployment |
+| contract | `@custom:ghost T name` | ghost state variable, zero at deployment; `T` may be `real` or a mapping to `real` (see Real ghosts) |
 | contract | `@custom:reentrancy-guard v` | `v` (a variable or a boolean expression) is a lock: entry points that use it must revert while it holds |
 | contract | `@custom:lock-stable P` | every entry point callable under the lock keeps `P` |
 | struct | `@custom:invariant P` | holds of every value of the struct stored, constructed or read from storage |
@@ -164,6 +164,47 @@ verifies nothing in a file that breaks a rule:
 A lemma must also return normally wherever its requires hold, since its ensures are assumed at each
 use: that is one more obligation of the lemma and of the functions it runs. `@custom:broadcast-use`,
 `@custom:group` and `@custom:trigger` are spec-only: they name lemmas or are spec expressions.
+
+## Real ghosts
+
+A ghost of type `real` (or a mapping to `real`) holds a real number, for exact bookkeeping that
+integer division would round, such as a sum of `credit * p / q` terms:
+
+```solidity
+/// @custom:ghost real scaled
+/// @custom:invariant q > 0
+/// @custom:invariant scaled == real(total) * p / q
+contract Vault {
+    function deposit(uint256 a) public {
+        /// @custom:ghost scaled = scaled + real(a) * p / q
+        total += a;
+    }
+}
+```
+
+`real` is the mathematical reals, encoded exactly as SMT `Real` (with `to_real`). `real(e)` reads an
+integer spec value as a real, and an integer operand of an operator with a real one is read as one
+too. Reals take `+`, `-`, `*`, `/`, unary `-`, the comparisons (with integers too) and `?:`; `/` is
+exact, and `x / 0` is 0, a definition that gives no other division a value, as in Lean and Isabelle.
+A real anywhere else (an index, also of an assignment's target, a function argument, a cast, a
+hash, a bit operation, `%`, `**`, a boolean place, an integer variable, a struct field) is refused,
+since the solver would convert it silently; a real place (a real ghost, an element of a mapping to
+`real`) takes only a real or an integer, and `real(e)` only an integer. Reals exist only in the
+proof: the ghost rules keep code from reading a ghost, `real` is no function of code, and a
+`@custom:check`, which becomes a `require`, may not use one. `real` is the spec language's only
+where the program's code declares nothing named `real`: otherwise `real(e)` calls what the code
+declares, and real ghosts and real binders are refused.
+
+The operations above take rationals to rationals, so the values ghost code computes from integers
+are rational, and for rational values of the reals it reads, a spec with no quantifier over `real`
+means the same over the rationals as over the reals (the rationals are a subfield of the reals,
+with the same order). Those values need not be rational: a proof starts from any value of a real
+ghost that the requires and invariants allow, irrational ones too. A proof over all of them covers
+the rational ones, but a counterexample may give a real ghost an irrational value. A quantifier over `real`
+(`forall real r`, `exists real r`) ranges over every real number, irrational ones too:
+`exists real x :: x * x == 2` holds. A proved `forall real` claim holds of every rational, but an
+`exists real` claim promises no rational witness; to claim one, quantify over integers (a numerator
+and a nonzero denominator).
 
 ## Read hooks
 
@@ -462,7 +503,9 @@ invariant's field reads.
 
 ## Trusted base
 
-- The parser, the encoding in `src/vc.rs` and `src/vc/yul.rs`, and the solvers.
+- The parser, the encoding in `src/vc.rs` and `src/vc/yul.rs`, and the solvers. A command the solver
+  rejects (such as a sort error) in a function's encoding, or in the contract's declarations before
+  it, refuses the function, even when no query follows it.
 - `@custom:assume`, `@custom:trusted`, and interface ensures. Broadcast lemmas are axioms only once
   proved, and `src/broadcast.rs` keeps every proof from resting on a lemma that rests on it. Ghost
   updates are checked to be erasable (see Ghost code) but their values are whatever they compute.

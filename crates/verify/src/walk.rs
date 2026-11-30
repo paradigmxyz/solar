@@ -135,3 +135,71 @@ fn is_type_expr(e: &Expr<'_>) -> bool {
         _ => false,
     }
 }
+
+/// Calls `f` on the name of every declaration in `u`: contracts, functions and modifiers,
+/// structs and their fields, enums and their members, user-defined value types, events, errors,
+/// variables (state variables, constants, parameters, returns and locals) and the names imports
+/// bring into scope.
+pub(crate) fn declared_names<'a>(u: &'a SourceUnit<'a>, f: &mut dyn FnMut(&str)) {
+    use solar_parse::ast::{
+        ImportDirective, ImportItems, ItemContract, ItemEnum, ItemError, ItemEvent, ItemFunction,
+        ItemStruct, ItemUdvt, VariableDefinition,
+    };
+    struct V<'f>(&'f mut dyn FnMut(&str));
+    impl<'a> Visit<'a> for V<'_> {
+        type BreakValue = Never;
+        fn visit_import_directive(&mut self, i: &'a ImportDirective<'a>) -> ControlFlow<Never> {
+            match &i.items {
+                ImportItems::Plain(alias) => alias.iter().for_each(|a| (self.0)(a.as_str())),
+                ImportItems::Aliases(paths) => {
+                    for (name, alias) in paths.iter() {
+                        (self.0)(alias.as_ref().unwrap_or(name).as_str());
+                    }
+                }
+                ImportItems::Glob(alias) => (self.0)(alias.as_str()),
+            }
+            ControlFlow::Continue(())
+        }
+        fn visit_item_contract(&mut self, c: &'a ItemContract<'a>) -> ControlFlow<Never> {
+            (self.0)(c.name.as_str());
+            self.walk_item_contract(c)
+        }
+        fn visit_item_function(&mut self, func: &'a ItemFunction<'a>) -> ControlFlow<Never> {
+            if let Some(n) = func.header.name {
+                (self.0)(n.as_str());
+            }
+            self.walk_item_function(func)
+        }
+        fn visit_item_struct(&mut self, s: &'a ItemStruct<'a>) -> ControlFlow<Never> {
+            (self.0)(s.name.as_str());
+            self.walk_item_struct(s)
+        }
+        fn visit_item_enum(&mut self, e: &'a ItemEnum<'a>) -> ControlFlow<Never> {
+            (self.0)(e.name.as_str());
+            e.variants.iter().for_each(|v| (self.0)(v.name.as_str()));
+            ControlFlow::Continue(())
+        }
+        fn visit_item_udvt(&mut self, u: &'a ItemUdvt<'a>) -> ControlFlow<Never> {
+            (self.0)(u.name.as_str());
+            self.walk_item_udvt(u)
+        }
+        fn visit_item_error(&mut self, e: &'a ItemError<'a>) -> ControlFlow<Never> {
+            (self.0)(e.name.as_str());
+            self.walk_item_error(e)
+        }
+        fn visit_item_event(&mut self, e: &'a ItemEvent<'a>) -> ControlFlow<Never> {
+            (self.0)(e.name.as_str());
+            self.walk_item_event(e)
+        }
+        fn visit_variable_definition(
+            &mut self,
+            v: &'a VariableDefinition<'a>,
+        ) -> ControlFlow<Never> {
+            if let Some(n) = v.name {
+                (self.0)(n.as_str());
+            }
+            self.walk_variable_definition(v)
+        }
+    }
+    let _ = V(f).visit_source_unit(u);
+}
