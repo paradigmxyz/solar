@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Where the Lean side keeps the negative controls' expected classes, in the pinned checkout.
-pub const NEGATIVES_TABLE: &str = "Certify/Negative/negatives-table.json";
+pub const NEGATIVES_TABLE: &str = "Certify/Negative/table.json";
 
 /// The caveat of a run with `--no-negatives`, in `scripts/certify`'s words.
 pub const NEGATIVES_SKIPPED: &str = "negative tests skipped";
@@ -264,9 +264,9 @@ mod tests {
             str![[r#"
 no table: runs
 its directory only: runs
-a directory: the solidity-lean checkout has a negative-control table at Certify/Negative/negatives-table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
-dangling link: the solidity-lean checkout has a negative-control table at Certify/Negative/negatives-table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
-file: the solidity-lean checkout has a negative-control table at Certify/Negative/negatives-table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
+a directory: the solidity-lean checkout has a negative-control table at Certify/Negative/table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
+dangling link: the solidity-lean checkout has a negative-control table at Certify/Negative/table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
+file: the solidity-lean checkout has a negative-control table at Certify/Negative/table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
 "#]]
         );
     }

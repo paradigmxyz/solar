@@ -209,7 +209,7 @@ is still admitted.
   and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
   whole closure; any other receipt fails the run before the final check.
 - The negative controls: the driver runs and credits none yet. A pinned checkout with anything at
-  `Certify/Negative/negatives-table.json` (a link included) is refused before anything is
+  `Certify/Negative/table.json` (a link included) is refused before anything is
   compiled, prepared or not, unless the run passes `--no-negatives`, and is checked again
   after the builds (`guard::refuse_negatives_table`). A run with `--no-negatives` records
   its caveat, and one without the table records that no control ran; neither reaches

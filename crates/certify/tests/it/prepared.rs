@@ -406,11 +406,11 @@ verdict on disk: {}",
 prepared:
 prepared: false
 exit: Some(1)
-last: certify: error: the solidity-lean checkout has a negative-control table at Certify/Negative/negatives-table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
+last: certify: error: the solidity-lean checkout has a negative-control table at Certify/Negative/table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
 run:
 prepared: false
 exit: Some(1)
-last: certify: error: the solidity-lean checkout has a negative-control table at Certify/Negative/negatives-table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
+last: certify: error: the solidity-lean checkout has a negative-control table at Certify/Negative/table.json, and the driver credits no negative control: run with --no-negatives, which keeps the run below CERTIFIED
 verdict on disk: false
 "#]]
     );
