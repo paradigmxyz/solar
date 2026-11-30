@@ -25,7 +25,10 @@
 //! Each mutant ends as one of:
 //!
 //! - `false-proof`: a proved function has a counterexample (a verifier bug, or a trusted assumption
-//!   the code breaks);
+//!   the code breaks), and every function of the file it may call is proved too (a trusted one
+//!   passes its spec check);
+//! - `conditional`: a proved function has a counterexample, but it may call a function that is not
+//!   proved, whose contract its proof assumed: a proof is only as good as its callees' contracts;
 //! - `refused`: some function has a counterexample, and none of those is proved;
 //! - `unwitnessed`: no sample shows a spec violated (an equivalent mutant, a weak spec, or one the
 //!   samples miss); `lost` counts functions proved on the original that no longer verify;
@@ -43,7 +46,10 @@ use crate::{
 };
 use solar_parse::{
     ast::{self, ContractKind, ExprKind, ItemKind, Stmt},
-    interface::{Session, Span, data_structures::map::FxHashSet},
+    interface::{
+        Session, Span,
+        data_structures::map::{FxHashMap, FxHashSet},
+    },
 };
 use std::{
     fmt::Write as _,
@@ -243,8 +249,10 @@ struct Outcome {
     verified: Vec<String>,
     /// Functions a sample shows violating a spec.
     witnessed: Vec<Witness>,
-    /// Of those, the ones the verifier proved.
+    /// Of those, the ones the verifier proved, with every callee proved.
     false_proofs: Vec<Witness>,
+    /// The ones the verifier proved that may call a function that is not.
+    conditional: Vec<Witness>,
     /// Functions the oracle tested.
     tested: usize,
     note: Option<String>,
@@ -257,6 +265,7 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
     let sess = crate::session();
     let mut src = String::new();
     let mut plan = vec![];
+    let mut graph = Graph::default();
     let parsed = sess.enter_sequential(|| -> Result<(), ()> {
         let arena = ast::Arena::new();
         let loader = Loader::new(&sess, &arena, &o.imports).map_err(|error| {
@@ -264,7 +273,7 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
         })?;
         let loaded = loader.load(&o.file, None)?;
         src = loaded.file.src.to_string();
-        plan = sites(&sess, loaded.units.last().unwrap(), &src, &o);
+        plan = sites(&sess, loaded.units.last().unwrap(), &src, &o, &mut graph);
         Ok(())
     });
     if parsed.is_err() {
@@ -280,7 +289,8 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
     std::fs::create_dir_all(&dir).expect("create a temporary directory");
     let base = o.file.file_name().unwrap().to_string_lossy().into_owned();
 
-    let control = check(&o, &verifier, &exe, &dir.join(format!("orig-{base}")), &src, false, &[]);
+    let orig = dir.join(format!("orig-{base}"));
+    let control = check(&o, &verifier, &exe, &orig, &src, false, &[], &graph);
     let next = AtomicUsize::new(0);
     let outs: Vec<Mutex<Option<Outcome>>> = plan.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|sc| {
@@ -298,6 +308,7 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
                         &m.apply(&src),
                         o.quick,
                         &control.witnessed,
+                        &graph,
                     );
                     *outs[i].lock().unwrap() = Some(out);
                 }
@@ -320,6 +331,7 @@ fn check(
     msrc: &str,
     quick: bool,
     baseline: &[Witness],
+    graph: &Graph,
 ) -> Outcome {
     std::fs::write(file, msrc).expect("write a mutant");
     let common = |cmd: &mut Command| {
@@ -356,6 +368,8 @@ fn check(
         return out;
     }
     out.verified = rows.iter().filter(|(_, st)| st == "verified").map(|(f, _)| f.clone()).collect();
+    let unproved: FxHashSet<String> =
+        rows.iter().filter(|(_, st)| st != "verified").map(|(f, _)| short(f).to_string()).collect();
     if quick && out.verified.is_empty() {
         out.result = "unwitnessed";
         out.note = Some("nothing proved; not tested".into());
@@ -382,6 +396,13 @@ fn check(
     if rows.is_empty() && res.status.code() == Some(2) {
         out.note = Some("the spec check did not run".into());
     }
+    // Trusted functions whose spec check did not pass: a proof that rests on one is conditional.
+    let mut unproved = unproved;
+    for r in &rows {
+        if (r["kind"] == "trusted" || r["kind"] == "summary") && r["status"] != "held" {
+            unproved.insert(short(r["fn"].as_str().unwrap_or_default()).to_string());
+        }
+    }
     for r in &rows {
         if r["status"] != "untested" {
             out.tested += 1;
@@ -396,7 +417,11 @@ fn check(
             };
             // A trusted function's own spec check says nothing about the verifier.
             if r["kind"] == "proved" && out.verified.contains(&func) {
-                out.false_proofs.push(w.clone());
+                if graph.callees(short(&func)).any(|c| unproved.contains(c)) {
+                    out.conditional.push(w.clone());
+                } else {
+                    out.false_proofs.push(w.clone());
+                }
             }
             out.witnessed.push(w);
         }
@@ -406,6 +431,8 @@ fn check(
     };
     out.result = if !out.false_proofs.is_empty() {
         "false-proof"
+    } else if !out.conditional.is_empty() {
+        "conditional"
     } else if out.witnessed.iter().any(new) {
         "refused"
     } else {
@@ -414,8 +441,39 @@ fn check(
     out
 }
 
+/// The last segment of `C.f`.
+fn short(f: &str) -> &str {
+    f.rsplit('.').next().unwrap_or(f)
+}
+
+/// What each function of the file calls, by name (overloads and contracts alike).
+#[derive(Default)]
+struct Graph {
+    calls: FxHashMap<String, FxHashSet<String>>,
+}
+
+impl Graph {
+    /// Every name `f` may reach through calls and modifiers, itself left out.
+    fn callees(&self, f: &str) -> impl Iterator<Item = &String> {
+        let mut seen: FxHashSet<&String> = FxHashSet::default();
+        let mut todo: Vec<&String> = self.calls.get(f).into_iter().flatten().collect();
+        while let Some(g) = todo.pop() {
+            if g != f && seen.insert(g) {
+                todo.extend(self.calls.get(g.as_str()).into_iter().flatten());
+            }
+        }
+        seen.into_iter()
+    }
+}
+
 /// Every mutation site of the file, with the code operators applied only to functions with a body.
-fn sites<'a>(sess: &Session, unit: &'a ast::SourceUnit<'a>, src: &str, o: &Opts) -> Vec<Mutant> {
+fn sites<'a>(
+    sess: &Session,
+    unit: &'a ast::SourceUnit<'a>,
+    src: &str,
+    o: &Opts,
+    graph: &mut Graph,
+) -> Vec<Mutant> {
     let on = |op: &str| o.ops.contains(&op);
     let off = |sp: Span| sess.source_map().lookup_byte_offset(sp.lo()).pos.0 as usize;
     let end = |sp: Span| sess.source_map().lookup_byte_offset(sp.hi()).pos.0 as usize;
@@ -429,7 +487,17 @@ fn sites<'a>(sess: &Session, unit: &'a ast::SourceUnit<'a>, src: &str, o: &Opts)
         }
     }
     let mut funcs: Vec<Func> = vec![];
-    collect(sess, unit, mask, &mut funcs);
+    collect(sess, unit, 0xff, &mut funcs);
+    for f in &funcs {
+        graph
+            .calls
+            .entry(short(&f.name).to_string())
+            .or_default()
+            .extend(f.callees.iter().cloned());
+    }
+    for f in funcs.iter_mut() {
+        f.sites.retain(|s| mask & s.op.bit() != 0);
+    }
     for f in &funcs {
         for s in &f.sites {
             out.push(Mutant {
@@ -739,6 +807,12 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
                 w.func, w.what, w.spec, w.cex
             );
         }
+        for w in &o.conditional {
+            println!(
+                "    conditional in {}: {} ({}); counterexample: {}",
+                w.func, w.what, w.spec, w.cex
+            );
+        }
     };
     println!(
         "{:<12} original ({} proved, {} tested)",
@@ -790,6 +864,7 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
             "tested": out.tested,
             "witnessed": witness_json(&out.witnessed),
             "false_proofs": witness_json(&out.false_proofs),
+            "conditional": witness_json(&out.conditional),
             "note": out.note,
         });
         if !out.false_proofs.is_empty() {
@@ -805,6 +880,7 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
         "runs": o.runs,
         "mutants": plan.len(),
         "false_proof": count("false-proof"),
+        "conditional": count("conditional"),
         "refused": count("refused"),
         "unwitnessed": count("unwitnessed"),
         "stillborn": count("stillborn"),
@@ -822,8 +898,9 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
         println!("JSON {}", serde_json::Value::Array(rows));
     }
     println!(
-        "soundness results:: {} false proofs, {} refused, {} unwitnessed, {} stillborn, {} crashed; {} mutants",
+        "soundness results:: {} false proofs, {} conditional, {} refused, {} unwitnessed, {} stillborn, {} crashed; {} mutants",
         count("false-proof"),
+        count("conditional"),
         count("refused"),
         count("unwitnessed"),
         count("stillborn"),
@@ -832,4 +909,34 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
     );
     let _ = find_on_path;
     std::process::exit(if false_proofs == 0 { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spec_tokens;
+
+    fn apply(t: &str) -> Vec<String> {
+        spec_tokens(t)
+            .into_iter()
+            .map(|(a, b, rep, op)| format!("{op} {}{rep}{}", &t[..a], &t[b..]))
+            .collect()
+    }
+
+    #[test]
+    fn spec_token_mutants() {
+        assert_eq!(
+            apply("a <= b + 1 ==> c != d"),
+            [
+                "SROR a < b + 1 ==> c != d",
+                "SAOR a <= b - 1 ==> c != d",
+                "SCRP a <= b + 2 ==> c != d",
+                "SCRP a <= b + 0 ==> c != d",
+                "SLCR a <= b + 1 && c != d",
+                "SROR a <= b + 1 ==> c == d",
+            ]
+        );
+        // `<==>`, names with digits, hex, unary minus and `--` are left alone
+        assert_eq!(apply("x2 <==> 0x10 == -y"), ["SROR x2 <==> 0x10 != -y"]);
+        assert_eq!(apply("a - b"), ["SAOR a + b"]);
+    }
 }
