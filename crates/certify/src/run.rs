@@ -30,6 +30,11 @@ pub const DEFAULT_OPTIONS: &[&str] = &["-Ogas", "--evm-version", "osaka"];
 /// The `maxHeartbeats` of a run without a `heartbeats` file.
 pub const DEFAULT_HEARTBEATS: u64 = 2_000_000;
 
+/// The axioms a proof may use, sorted: solidity-lean's `allowedAxiomNames` (its
+/// `Certify/Audit/Common.lean`). Fixed here, never read from an input: a replay must allow
+/// exactly these, and every axiom a report or replay names must be one of them.
+pub const ALLOWED_AXIOMS: [&str; 3] = ["Classical.choice", "Quot.sound", "propext"];
+
 /// The options the driver sets itself, which a run may not, alone or as `FLAG=VALUE`.
 const DRIVER_OPTIONS: &[&str] =
     &["--emit", "-Zemit-lean-stages", "-Zemit-certify-facts", "--out-dir"];
@@ -609,8 +614,13 @@ pub fn write_request(
     Ok((path, sha256(text.as_bytes())))
 }
 
+/// Whether `axiom` is one of [`ALLOWED_AXIOMS`].
+pub fn is_allowed_axiom(axiom: &str) -> bool {
+    ALLOWED_AXIOMS.contains(&axiom)
+}
+
 /// Whether a kernel replay accounts for its whole closure with the allowed axioms only; the
-/// reason when it does not.
+/// reason when it does not. The allowed axioms are [`ALLOWED_AXIOMS`], whatever the receipt allows.
 pub fn check_replay(replay: &ReplayReceipt) -> Result<(), String> {
     if replay.replayed_count != replay.closure {
         return Err(format!(
@@ -630,7 +640,16 @@ pub fn check_replay(replay: &ReplayReceipt) -> Result<(), String> {
     if replay.sorry_present {
         return Err("the closure uses sorryAx".into());
     }
-    if let Some(a) = replay.axioms.iter().find(|a| !replay.axioms_allowed.contains(a)) {
+    let mut allowed: Vec<&str> = replay.axioms_allowed.iter().map(String::as_str).collect();
+    allowed.sort_unstable();
+    if allowed != ALLOWED_AXIOMS {
+        return Err(format!(
+            "the replay allows the axioms [{}], not exactly {}",
+            replay.axioms_allowed.join(", "),
+            ALLOWED_AXIOMS.join(", ")
+        ));
+    }
+    if let Some(a) = replay.axioms.iter().find(|a| !is_allowed_axiom(a)) {
         return Err(format!("the closure uses the axiom {a}, which is not allowed"));
     }
     if let Some(s) = replay.shards.iter().find(|s| s.exit != 0) {
@@ -643,8 +662,9 @@ pub fn check_replay(replay: &ReplayReceipt) -> Result<(), String> {
 }
 
 /// The status a run reaches from Lean's report and the replay: the requested tier only when every
-/// theorem checked and the replay accounts for the closure; `REJECTED` when a theorem failed or
-/// was refuted; `CHECKED` otherwise. A run with caveats never reaches `CERTIFIED`.
+/// theorem checked within [`ALLOWED_AXIOMS`] and the replay accounts for the closure; `REJECTED`
+/// when a theorem failed or was refuted; `CHECKED` otherwise. A run with caveats never reaches
+/// `CERTIFIED`.
 pub fn decide(
     tier: Tier,
     report: &LeanReport,
@@ -659,7 +679,9 @@ pub fn decide(
         return Status::Rejected;
     }
     let all_checked = !report.theorems.is_empty()
-        && report.theorems.iter().all(|t| t.status == TheoremStatus::Checked);
+        && report.theorems.iter().all(|t| {
+            t.status == TheoremStatus::Checked && t.axioms.iter().all(|a| is_allowed_axiom(a))
+        });
     let replayed = replay.is_some_and(|r| check_replay(r).is_ok());
     if !(all_checked && replayed) {
         return Status::Checked;
@@ -1001,15 +1023,48 @@ the closure uses the axiom Lean.ofReduceBool, which is not allowed
 the replay checked 36503 of 36504 constants
 "#]]
         );
-        let all_checked = report.theorems.iter().all(|t| t.status == TheoremStatus::Checked);
-        let status = decide(Tier::Certified, &report, Some(&replay), &[]);
-        assert_eq!(status == Status::Certified, all_checked);
+        assert_eq!(decide(Tier::Certified, &report, Some(&replay), &[]), Status::Certified);
         assert_ne!(decide(Tier::Certified, &report, None, &[]), Status::Certified);
         let caveat = ["provenance: x".to_string()];
         assert_ne!(decide(Tier::Certified, &report, Some(&replay), &caveat), Status::Certified);
         let mut failed = report;
         failed.theorems[0].status = TheoremStatus::Failed;
         assert_eq!(decide(Tier::Compiled, &failed, Some(&replay), &[]), Status::Rejected);
+    }
+
+    #[test]
+    fn axioms_are_the_fixed_allowlist() {
+        let replay: ReplayReceipt = fixture("replay_receipt.json");
+        let report: LeanReport = fixture("lean_report.json");
+        let extra = "Extra.unproved".to_string();
+        let mut allows = replay.clone();
+        allows.axioms_allowed.push(extra.clone());
+        let mut uses = allows.clone();
+        uses.axioms.push(extra.clone());
+        let mut fewer = replay.clone();
+        fewer.axioms_allowed.retain(|a| a != "propext");
+        let mut twice = fewer.clone();
+        twice.axioms_allowed.push("Quot.sound".into());
+        let lines: Vec<String> =
+            [&allows, &uses, &fewer, &twice].map(|r| check_replay(r).unwrap_err()).into();
+        assert_data_eq!(
+            lines.join("\n").raw(),
+            str![[r#"
+the replay allows the axioms [propext, Classical.choice, Quot.sound, Extra.unproved], not exactly Classical.choice, Quot.sound, propext
+the replay allows the axioms [propext, Classical.choice, Quot.sound, Extra.unproved], not exactly Classical.choice, Quot.sound, propext
+the replay allows the axioms [Classical.choice, Quot.sound], not exactly Classical.choice, Quot.sound, propext
+the replay allows the axioms [Classical.choice, Quot.sound, Quot.sound], not exactly Classical.choice, Quot.sound, propext
+"#]]
+        );
+        for r in [&allows, &uses] {
+            assert_eq!(decide(Tier::Certified, &report, Some(r), &[]), Status::Checked);
+        }
+        // A theorem the report calls checked, but over an axiom beyond the allowlist.
+        let mut over = report.clone();
+        over.theorems[0].axioms.push(extra);
+        assert_eq!(decide(Tier::Certified, &over, Some(&replay), &[]), Status::Checked);
+        assert_eq!(decide(Tier::Compiled, &over, Some(&replay), &[]), Status::Checked);
+        assert_eq!(decide(Tier::Certified, &report, Some(&replay), &[]), Status::Certified);
     }
 
     #[test]
