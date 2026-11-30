@@ -208,6 +208,14 @@ measure and the route. `loop_cuts_blocked` names the step each other function st
 without `Cut.lean` or the generator (the current pin has neither) stops there, before any build.
 [test_loop_cuts.py](test_loop_cuts.py) pins each way a step can fail and runs without Lean.
 
+When the generator refuses (no accepted measure, or the source tree disagrees with the MIR), the
+discovered-invariant route (step 3b) and the while route (step 3w) ask [loop_infer.py](loop_infer.py)
+for an invariant and a measure over the leaves the Lean side exports (Spacer on Horn clauses, then
+interval bounds; untrusted, the kernel re-checks every obligation). The same inference, emitting
+schema 1.7 `loop_candidate` documents and reading the `@custom:invariant` annotations of a while
+loop, is the `invariant` module of [solar-certify-infer](../../crates/certify-infer); its tests pin
+it to the reports loop_infer.py gives on its own test inputs.
+
 When every loop function's obligations are built, [loop_final.py](loop_final.py) publishes the
 loop function's final theorem in the same clone: the backend stage proofs of the run's export
 (certify.py, through cut points), [loop_resources.py](loop_resources.py)'s fixed-fuel module on the
