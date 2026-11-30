@@ -517,3 +517,358 @@ fn is_identifier(s: &str) -> bool {
     chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapbox::{assert_data_eq, str};
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solc").join(name)
+    }
+
+    fn message(e: Error) -> String {
+        format!("{} (exit {})", e, e.exit())
+    }
+
+    fn pin(sha256: Sha256) -> SolcPin {
+        SolcPin { version: "0.8.35".into(), sha256 }
+    }
+
+    #[test]
+    fn standard_input_reads_the_ast_and_abis() {
+        assert_data_eq!(
+            standard_input("Entry.sol"),
+            str![[
+                r#"{"language":"Solidity","settings":{"outputSelection":{"*":{"":["ast"],"*":["abi"]}}},"sources":{"Entry.sol":{"urls":["Entry.sol"]}}}"#
+            ]]
+        );
+    }
+
+    #[test]
+    fn output_gives_the_ast_and_abis() {
+        let out = util::read_to_string(&fixture("output.json")).unwrap();
+        let c = parse_output(&out, "Entry.sol").unwrap();
+        assert_eq!(c.ast["nodeType"], "SourceUnit");
+        assert!(c.contracts["C"]["abi"].is_array());
+        // Warnings are not errors.
+        let missing = parse_output(&out, "Other.sol").unwrap_err();
+        assert_data_eq!(
+            message(missing),
+            str!["solc's output has no AST and ABIs for Other.sol (exit 1)"]
+        );
+    }
+
+    #[test]
+    fn a_missing_import_blocks() {
+        let out = r#"{"errors":[{"severity":"error","formattedMessage":"ParserError: Source \"B.sol\" not found: File not found.\n --> Entry.sol:2:1:\n  |\n2 | import \"./B.sol\";\n"}]}"#;
+        assert_data_eq!(
+            message(parse_output(out, "Entry.sol").unwrap_err()),
+            str![
+                "BLOCKED: imports (1x, first the source imports other files; the driver takes one self-contained file and never flattens (a frozen import closure is not supported yet)) (exit 3)"
+            ]
+        );
+    }
+
+    #[test]
+    fn another_error_rejects() {
+        let out = r#"{"errors":[{"severity":"warning","message":"w"},{"severity":"error","message":"  TypeError: no  "}]}"#;
+        assert_data_eq!(
+            message(parse_output(out, "Entry.sol").unwrap_err()),
+            str!["REJECTED: solc rejects the source: TypeError: no (exit 1)"]
+        );
+        let long = format!(
+            r#"{{"errors":[{{"severity":"error","formattedMessage":"{}"}}]}}"#,
+            "é".repeat(500)
+        );
+        let m = parse_output(&long, "Entry.sol").unwrap_err().to_string();
+        assert_eq!(m.chars().filter(|c| *c == 'é').count(), 400);
+        assert_data_eq!(
+            message(parse_output("{", "Entry.sol").unwrap_err()),
+            str![
+                "solc's output is not JSON: EOF while parsing an object at line 1 column 1 (exit 1)"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_pinned_solc() {
+        let dir = tempfile::tempdir().unwrap();
+        let solc = dir.path().join("solc-0.8.35");
+        util::write(&solc, b"not solc").unwrap();
+        let ok = pin(util::sha256(b"not solc"));
+        check_solc(&solc, &ok).unwrap();
+        let other = pin(util::sha256(b"solc"));
+        let e = check_solc(&solc, &other).unwrap_err().to_string();
+        assert_eq!(e, format!("{} is not the pinned solc 0.8.35", solc.display()));
+        let e = check_solc(&dir.path().join("none"), &ok).unwrap_err();
+        assert_data_eq!(message(e), str!["no solc 0.8.35 (set SOLC) (exit 1)"]);
+    }
+
+    #[test]
+    fn solc_is_found_where_the_script_looks() {
+        let dir = tempfile::tempdir().unwrap();
+        let given = Path::new("/given/solc");
+        assert_eq!(find_solc(Some(given), None, Some(dir.path()), "0.8.35").unwrap(), given);
+        let e = find_solc(None, Some(dir.path()), Some(dir.path()), "0.8.35").unwrap_err();
+        assert_data_eq!(message(e), str!["no solc 0.8.35 (set SOLC) (exit 1)"]);
+        let cached = dir.path().join(".cache/solc/solc-0.8.35");
+        util::write(&cached, b"").unwrap();
+        assert_eq!(find_solc(None, None, Some(dir.path()), "0.8.35").unwrap(), cached);
+        let local = dir.path().join(".cache/solc-0.8.35");
+        util::write(&local, b"").unwrap();
+        assert_eq!(
+            find_solc(Some(Path::new("")), Some(dir.path()), Some(dir.path()), "0.8.35").unwrap(),
+            local
+        );
+    }
+
+    #[test]
+    fn the_document_is_canonical() {
+        let out = util::read_to_string(&fixture("output.json")).unwrap();
+        let c = parse_output(&out, "Entry.sol").unwrap();
+        let mut c = c;
+        c.ast =
+            serde_json::json!({"nodeType": "SourceUnit", "absolutePath": "Entry.sol", "nodes": []});
+        let doc = document(
+            &c,
+            "Entry.sol",
+            "f4".repeat(32).parse().unwrap(),
+            &pin("35".repeat(32).parse().unwrap()),
+        );
+        let text = doc.clone().write();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../certify-schema/tests/fixtures/solc_ast.json");
+        assert_eq!(text, util::read_to_string(&fixture).unwrap());
+        assert_eq!(SolcAst::read(&text).unwrap(), doc);
+    }
+
+    /// The pinned solc, when this machine has one.
+    fn real_solc() -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path).map(|d| d.join("solc")).find(|p| p.is_file())
+    }
+
+    #[test]
+    fn real_solc_writes_the_document() {
+        let Some(solc) = real_solc() else { return };
+        let pinned = pin(util::sha256_file(&solc).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("solc_ast.json");
+        let (c, doc) = solc_ast(&solc, &pinned, &fixture("Entry.sol"), "Entry.sol", &out).unwrap();
+        assert!(c.contracts.get("C").is_some());
+        assert_eq!(doc.ast["nodeType"], "SourceUnit");
+        assert_eq!(SolcAst::read(&util::read_to_string(&out).unwrap()).unwrap(), doc);
+        let e = solc_ast(&solc, &pinned, &fixture("Imports.sol"), "Imports.sol", &out).unwrap_err();
+        assert_eq!(e.exit(), 3);
+        assert!(e.to_string().starts_with("BLOCKED: imports (1x, first the source imports"));
+        let other = pin(util::sha256(b"other"));
+        assert!(solc_ast(&solc, &other, &fixture("Entry.sol"), "Entry.sol", &out).is_err());
+    }
+
+    const BODY: &str = "def importedSourceName : String := \"/tmp/x/C.sol\"\ndef unit := 1\n";
+
+    #[test]
+    fn the_checked_ast_is_the_front_ends() {
+        let checked = format!(
+            "-- Generated by solc_ast_to_lean_source.py\n{HEADER}def importedSourceName : String := \"C.sol\"\ndef unit := 1"
+        );
+        compare_bound(&checked, BODY, "F.lean", "C", "C.sol").unwrap();
+        let edited = checked.replace(":= 1", ":= 2");
+        let e = compare_bound(&edited, BODY, "F.lean", "C", "C.sol").unwrap_err();
+        assert_data_eq!(
+            message(e),
+            str!["F.lean is not the front end's AST of C in C.sol (exit 1)"]
+        );
+        let e = compare_bound(&checked[3..], BODY, "F.lean", "C", "C.sol").unwrap_err();
+        assert_data_eq!(
+            message(e),
+            str!["F.lean does not start with its generator's comment (exit 1)"]
+        );
+    }
+
+    #[test]
+    fn the_binding_refuses_before_the_front_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let lean = dir.path();
+        let b = Binding {
+            lean_dir: lean,
+            sol: Path::new("C.sol"),
+            file: "Certified/c_1/Source.lean",
+            namespace: "N",
+            contract: "C",
+            solc: None,
+            home: Some(lean),
+        };
+        let strip = |e: Error| message(e).replace(&lean.display().to_string(), "[LEAN]");
+        assert_data_eq!(
+            strip(check_source_binding(&b).unwrap_err()),
+            str!["[LEAN]/scripts/refinement/gen.sh is missing (exit 1)"]
+        );
+        let gen_sh = lean.join("scripts/refinement/gen.sh");
+        util::write(&gen_sh, "solc_version=0.8.35\n").unwrap();
+        assert_data_eq!(
+            strip(check_source_binding(&b).unwrap_err()),
+            str!["cannot read the pinned solc from [LEAN]/scripts/refinement/gen.sh (exit 1)"]
+        );
+        let solc = lean.join("solc");
+        util::write(&solc, b"fake").unwrap();
+        let sha = util::sha256_hex(b"fake");
+        util::write(&gen_sh, format!("solc_version=0.8.35\nsolc_sha256={sha}\n")).unwrap();
+        assert_data_eq!(
+            strip(check_source_binding(&b).unwrap_err()),
+            str!["no solc 0.8.35 (set SOLC) (exit 1)"]
+        );
+        let b = Binding { solc: Some(&solc), ..b };
+        assert_data_eq!(
+            strip(check_source_binding(&b).unwrap_err()),
+            str!["Certified/c_1/Source.lean is not in [LEAN] (exit 1)"]
+        );
+        util::write(&gen_sh, format!("solc_version=0.8.35\nsolc_sha256={}\n", "0".repeat(64)))
+            .unwrap();
+        assert_data_eq!(
+            strip(check_source_binding(&b).unwrap_err()),
+            str!["[LEAN]/solc is not the pinned solc 0.8.35 (exit 1)"]
+        );
+    }
+
+    #[test]
+    fn source_bound_only_for_the_runs_own_line() {
+        let want = "Certified/c_1/Source.lean is the front end's AST of C in Certified/c_1/c_1.sol (solc 0.8.35)";
+        assert!(source_bound(Some(want), Some(want), "c_1", "C", "0.8.35"));
+        assert!(!source_bound(Some(want), None, "c_1", "C", "0.8.35"));
+        assert!(!source_bound(None, Some(want), "c_1", "C", "0.8.35"));
+        assert!(!source_bound(Some(want), Some(want), "c_2", "C", "0.8.35"));
+        assert!(!source_bound(Some(want), Some(want), "c_1", "C", "0.8.34"));
+        assert!(!source_bound(Some(""), Some(""), "c_1", "C", "0.8.35"));
+    }
+
+    fn f(name: &str, mutates: bool, specified: bool, succeeds: bool, selector: u32) -> Candidate {
+        Candidate {
+            name: name.into(),
+            sig: format!("{name}(uint256)"),
+            selector,
+            arity: 1,
+            mutates,
+            specified,
+            succeeds,
+        }
+    }
+
+    // test_succeeds_witness.py Choice and test_generic.py test_no_succeeds_if_refused.
+    #[test]
+    fn the_spec_witness() {
+        let fns = [f("a", true, true, false, 1), f("b", true, true, true, 2)];
+        assert_eq!(spec_witness(&fns).unwrap(), SpecWitness::Function("b".into()));
+        let fns = [f("v", false, true, true, 1), f("m", true, true, true, 2)];
+        assert_eq!(spec_witness(&fns).unwrap(), SpecWitness::Function("m".into()));
+        let fns = [f("v", false, true, true, 1), f("m", true, true, false, 2)];
+        assert_eq!(spec_witness(&fns).unwrap(), SpecWitness::Function("v".into()));
+        let fns = [f("a", true, true, false, 1), f("v", false, true, false, 2)];
+        assert_eq!(spec_witness(&fns).unwrap(), SpecWitness::Synthesized);
+        let e = spec_witness(&[f("a", true, false, false, 1)]).unwrap_err();
+        assert_data_eq!(
+            message(e),
+            str![
+                "REJECTED: spec: no function has @custom:succeeds-if, so the spec's allowed statuses reject nothing and the certified statement's non-vacuity (a revert the spec rejects) cannot hold; add succeeds-if conditions, or run with SPEC none (exit 1)"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_synthesized_witness() {
+        let fns = [
+            f("v", false, true, false, 7),
+            f("u", true, false, false, 8),
+            f("m", true, true, false, 9),
+        ];
+        let mut res = std::collections::BTreeMap::from([
+            ("run fn v(uint256)", "success"),
+            ("run fn u(uint256)", "success"),
+            ("run fn m(uint256)", "success"),
+        ]);
+        let w = synth_witness(|k| res.get(k).copied(), &fns, "C").unwrap();
+        assert_eq!(
+            w,
+            SucceedsWitness {
+                function: "C.m".into(),
+                selector: 9,
+                arity: 1,
+                args: vec![Int::from(0u8)],
+                value: Int::from(0u8),
+            }
+        );
+        check(&w, "C").unwrap();
+        check_is_spec_witness(&w, "m", "C").unwrap();
+        let e = check_is_spec_witness(&w, "v", "C").unwrap_err();
+        assert_data_eq!(
+            message(e),
+            str!["REJECTED: the succeeds witness must be the spec witness (exit 1)"]
+        );
+        res.insert("run fn m(uint256)", "revert");
+        let w = synth_witness(|k| res.get(k).copied(), &fns, "C").unwrap();
+        assert_eq!(w.function, "C.v");
+        let got = succeeds_witness(&SpecWitness::Synthesized, |k| res.get(k).copied(), &fns, "C");
+        assert_eq!(got.unwrap().unwrap().function, "C.v");
+        let got = succeeds_witness(&SpecWitness::Function("m".into()), |_| None, &fns, "C");
+        assert_eq!(got.unwrap(), None);
+    }
+
+    #[test]
+    fn no_zero_call_succeeds() {
+        let fns = [
+            f("m", true, true, false, 1),
+            f("u", true, false, false, 2),
+            f("v", false, true, false, 3),
+        ];
+        let res = std::collections::BTreeMap::from([
+            ("run fn m(uint256)", "revert"),
+            ("run fn u(uint256)", "success"),
+        ]);
+        let e = synth_witness(|k| res.get(k).copied(), &fns, "C").unwrap_err();
+        assert_data_eq!(
+            message(e),
+            str![
+                "REJECTED: spec: no succeeds witness: no function has @custom:succeeds-if, and no spec'd function's zero call (zero words, no value, the constructor's slots written with 0) succeeds in SolidCore (m(uint256): revert, v(uint256): not run); the spec may be vacuous there (the witness proofs support only the zero call); add succeeds-if conditions, or run with SPEC none (exit 1)"
+            ]
+        );
+    }
+
+    // test_succeeds_witness.py test_only_the_zero_call.
+    #[test]
+    fn only_the_zero_call() {
+        let sw = SucceedsWitness {
+            function: "C.set".into(),
+            selector: 1627429335,
+            arity: 1,
+            args: vec![Int::from(0u8)],
+            value: Int::from(0u8),
+        };
+        check(&sw, "C").unwrap();
+        let cases = [
+            SucceedsWitness { args: vec![Int::from(1u8)], ..sw.clone() },
+            SucceedsWitness { value: Int::from(5u8), ..sw.clone() },
+            SucceedsWitness { arity: 2, ..sw.clone() },
+            SucceedsWitness { arity: 64, args: vec![Int::from(0u8); 64], ..sw.clone() },
+            SucceedsWitness { args: vec![Int::from(-1i8)], ..sw.clone() },
+            SucceedsWitness { args: vec![Int::from(U256::MAX)], ..sw.clone() },
+            SucceedsWitness { function: "D.set".into(), ..sw.clone() },
+            SucceedsWitness { function: "C.1x".into(), ..sw.clone() },
+        ];
+        let got: Vec<String> =
+            cases.iter().map(|c| check(c, "C").unwrap_err().to_string()).collect();
+        assert_data_eq!(
+            got.join("\n"),
+            str![[r#"
+REJECTED: succeeds_witness: only the zero call is supported
+REJECTED: succeeds_witness: only the zero call is supported
+REJECTED: succeeds_witness.args must be arity words below 2^256
+REJECTED: succeeds_witness: sel and arity
+REJECTED: succeeds_witness.args must be arity words below 2^256
+REJECTED: succeeds_witness: only the zero call is supported
+REJECTED: succeeds_witness.function must be a Solidity name
+REJECTED: succeeds_witness.function must be a Solidity name
+"#]]
+        );
+    }
+}
