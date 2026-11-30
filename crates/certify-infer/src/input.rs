@@ -29,6 +29,8 @@ fn sha256(bytes: &[u8]) -> Sha256 {
 
 impl Contract {
     /// Reads the export in `dir` (`stages.json` and the last EVM IR stage it lists).
+    // NOTE: the export is the driver's input files, not compiler sources, so it is read directly.
+    #[allow(clippy::disallowed_methods)]
     pub fn read(dir: &Path) -> Result<Self, String> {
         let read = |name: &str| {
             std::fs::read(dir.join(name)).map_err(|e| format!("{}: {e}", dir.join(name).display()))
