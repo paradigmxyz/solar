@@ -3697,7 +3697,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // it stays, and a body that may write one is refused when it runs again.
                 let written = |(p, (n, ty)): &(&ast::VariableDefinition<'_>, &(String, Ty))| {
                     Self::mem_ref_param(p, ty)
-                        && f.item.body.as_ref().is_some_and(|b| self.name_written(b, n))
+                        && f.item
+                            .body
+                            .as_ref()
+                            .is_some_and(|b| self.name_written(b, n, Span::DUMMY))
                 };
                 if runs > 0
                     && let Some((_, (n, _))) =
@@ -7648,15 +7651,16 @@ impl<'p, 'a> Vc<'p, 'a> {
         let Some(body) = &f.item.body else {
             return Ok(());
         };
-        let mut mem: FxHashSet<String> = FxHashSet::default();
+        // memory reference names and their types.
+        let mut mem: FxHashMap<String, Ty> = FxHashMap::default();
         for (p, (n, ty)) in f.item.header.parameters.iter().zip(&f.params) {
             if Self::mem_ref_param(p, ty) {
-                mem.insert(n.clone());
+                mem.insert(n.clone(), ty.clone());
             }
         }
         for (p, (n, ty)) in f.item.header.returns().iter().zip(&f.rets) {
             if Self::mem_ref_param(p, ty) {
-                mem.insert(n.clone());
+                mem.insert(n.clone(), ty.clone());
             }
         }
         for s in body.stmts.iter() {
@@ -7665,27 +7669,70 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && v.data_location == Some(ast::DataLocation::Memory)
                     && let Some(n) = v.name
                 {
-                    mem.insert(n.as_str().to_string());
+                    mem.insert(n.as_str().to_string(), self.ty_of_decl(&v.ty));
                 }
             });
         }
+        // The type of an access path rooted at a memory reference, where it is known.
+        fn path_ty<'a>(
+            vc: &Vc<'_, 'a>,
+            mem: &FxHashMap<String, Ty>,
+            e: &'a Expr<'a>,
+        ) -> Option<Ty> {
+            match &e.peel_parens().kind {
+                ExprKind::Ident(i) => mem.get(i.as_str()).cloned(),
+                ExprKind::Member(b, m) => match path_ty(vc, mem, b)? {
+                    Ty::Struct(sn) => vc
+                        .prog
+                        .struct_fields(&sn)?
+                        .iter()
+                        .find(|(f, _)| f == m.as_str())
+                        .map(|(_, t)| t.clone()),
+                    Ty::Arr(..) | Ty::Opaque if m.as_str() == "length" => Some(Ty::Uint(256)),
+                    _ => None,
+                },
+                ExprKind::Index(b, IndexKind::Index(_)) => match path_ty(vc, mem, b)? {
+                    Ty::Arr(el, _) => Some(*el),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
         // the memory names an expression's value may share an object with
-        let sources = |e: &'a Expr<'a>| -> Vec<String> {
+        fn sources<'a>(
+            vc: &Vc<'_, 'a>,
+            mem: &FxHashMap<String, Ty>,
+            e: &'a Expr<'a>,
+        ) -> Vec<String> {
             match &e.peel_parens().kind {
                 ExprKind::Ident(_) | ExprKind::Member(..) | ExprKind::Index(..) => {
-                    walk::root(e).into_iter().filter(|r| mem.contains(r)).collect()
+                    // a value read out of a memory object shares nothing.
+                    if path_ty(vc, mem, e)
+                        .is_some_and(|t| !matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque))
+                    {
+                        return vec![];
+                    }
+                    walk::root(e).into_iter().filter(|r| mem.contains_key(r)).collect()
                 }
-                ExprKind::Call(callee, args) if self.user_call(callee) => {
-                    args.exprs().flat_map(walk::root).filter(|r| mem.contains(r)).collect()
+                ExprKind::Call(callee, args) if vc.user_call(callee) => {
+                    args.exprs().flat_map(walk::root).filter(|r| mem.contains_key(r)).collect()
                 }
-                ExprKind::Ternary(_, a, b) => walk::root(a)
-                    .into_iter()
-                    .chain(walk::root(b))
-                    .filter(|r| mem.contains(r))
-                    .collect(),
+                // a struct constructor or an array literal holds references to its members'
+                // objects.
+                ExprKind::Call(callee, args)
+                    if matches!(&callee.peel_parens().kind, ExprKind::Ident(i)
+                        if vc.prog.struct_fields(i.as_str()).is_some()) =>
+                {
+                    args.exprs().flat_map(|a| sources(vc, mem, a)).collect()
+                }
+                ExprKind::Array(xs) => xs.iter().flat_map(|a| sources(vc, mem, a)).collect(),
+                ExprKind::Ternary(_, a, b) => {
+                    sources(vc, mem, a).into_iter().chain(sources(vc, mem, b)).collect()
+                }
                 _ => vec![],
             }
-        };
+        }
+        let sources = |e: &'a Expr<'a>| sources(self, &mem, e);
         // Locals that name another reference again (`memalias::must_alias`) are no new
         // reference; a write through one is a write through what it names, and the reverse.
         let mut class: Vec<(String, String)> = vec![];
@@ -7702,7 +7749,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 if let StmtKind::DeclSingle(v) = &s.kind
                     && let Some(n) = v.name
-                    && mem.contains(n.as_str())
+                    && mem.contains_key(n.as_str())
                     && let Some(i) = v.initializer.as_deref()
                 {
                     for r in sources(i) {
@@ -7711,12 +7758,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| {
-                        if let ExprKind::Assign(l, None, r) = &x.kind
-                            && let ExprKind::Ident(n) = &l.peel_parens().kind
-                            && mem.contains(n.as_str())
-                        {
-                            for src in sources(r) {
-                                pairs.push((n.as_str().to_string(), src, x.span));
+                        if let ExprKind::Assign(l, None, r) = &x.kind {
+                            // `n = r`; or bytes stored into a memory object (`n.f = r`,
+                            // `n[i] = r`), which then shares them (`crate::memalias` follows
+                            // struct and array references stored into containers).
+                            let into_bytes = !matches!(l.peel_parens().kind, ExprKind::Ident(_))
+                                && path_ty(self, &mem, l).is_none_or(|t| t == Ty::Opaque);
+                            if matches!(l.peel_parens().kind, ExprKind::Ident(_)) || into_bytes {
+                                for n in walk::root(l).into_iter().filter(|n| mem.contains_key(n)) {
+                                    for src in sources(r) {
+                                        pairs.push((n.clone(), src, x.span));
+                                    }
+                                }
                             }
                         }
                     })
@@ -7728,10 +7781,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 continue;
             }
             for n in [&a, &b] {
-                let written = self.name_written(body, n)
+                let written = self.name_written(body, n, span)
                     || class.iter().any(|(x, y)| {
-                        (x == n && self.name_written(body, y))
-                            || (y == n && self.name_written(body, x))
+                        (x == n && self.name_written(body, y, span))
+                            || (y == n && self.name_written(body, x, span))
                     });
                 if written {
                     return Err((
@@ -7746,10 +7799,13 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok(())
     }
 
-    /// Is the object `n` names written in `body`: a write rooted at it, or any assembly?
-    /// Passing it to a call counts too (the callee may write it), unless the call is
-    /// the alias-creating one itself, which `mem_alias_check` already records.
-    fn name_written(&self, body: &'a ast::Block<'a>, n: &str) -> bool {
+    /// Is the object `n` names written in `body`? A write is an assignment to a field or
+    /// element rooted at `n` (also `++`, `--` and `delete` of one), assembly that names `n`,
+    /// or an internal call whose callee writes the memory parameter `n` is passed as. Rebinding
+    /// `n` itself writes no object, and a value read out of `n` (`n.f` of a value type), an
+    /// external call (which ABI-copies its arguments) and a builtin write nothing.
+    /// The assignment at `except` (the one that made the alias) does not count.
+    fn name_written(&self, body: &'a ast::Block<'a>, n: &str, except: Span) -> bool {
         // A local run as another name for `n`'s object (`memalias::must_alias`) writes it too;
         // by name, so a local of another body may count as well.
         let mut ns = vec![n.to_string()];
@@ -7758,39 +7814,55 @@ impl<'p, 'a> Vc<'p, 'a> {
                 ns.push(crate::hir::Names::name_of(k).to_string());
             }
         }
-        let is_n = |r: &String| ns.contains(r);
-        let mut out = BTreeSet::new();
+        let is_n = |r: &str| ns.iter().any(|m| m == r);
         let mut hit = false;
+        // an access path into `n`, not `n` itself.
+        let into = |l: &'a Expr<'a>| {
+            !matches!(l.peel_parens().kind, ExprKind::Ident(_))
+                && walk::root(l).iter().any(|r| is_n(r))
+        };
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
-                if matches!(s.kind, StmtKind::Assembly(_)) {
-                    hit = true;
+                // Assembly that names `n` may write it; one that does not may still write memory
+                // through an address it computes, unless it writes only the scratch space and
+                // binds no Solidity variable (see `yul::asm_keeps_memory`).
+                if let StmtKind::Assembly(a) = &s.kind {
+                    hit |= yul::asm_names(&a.block).iter().any(|r| is_n(r))
+                        || !yul::asm_keeps_memory(&a.block, n, &|_| Some(true));
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| match &x.kind {
-                        ExprKind::Assign(l, _, _) => out.extend(walk::root(l)),
-                        ExprKind::Unary(op, y) if op.kind.has_side_effects() => {
-                            out.extend(walk::root(y))
-                        }
-                        ExprKind::Delete(y) => out.extend(walk::root(y)),
-                        ExprKind::Call(callee, args) if self.user_call(callee) => {
-                            for a in args.exprs() {
-                                if walk::root(a).iter().any(is_n) {
-                                    hit = true;
+                        ExprKind::Assign(..) if x.span == except => {}
+                        ExprKind::Assign(l, _, _) => match &l.peel_parens().kind {
+                            ExprKind::Tuple(xs) => {
+                                for x in xs.iter().filter_map(|x| x.as_ref().unspan()) {
+                                    hit |= into(x);
                                 }
                             }
-                            if let ExprKind::Member(b, _) = &callee.peel_parens().kind
-                                && walk::root(b).iter().any(is_n)
-                            {
-                                hit = true;
-                            }
+                            _ => hit |= into(l),
+                        },
+                        ExprKind::Unary(op, y) if op.kind.has_side_effects() => hit |= into(y),
+                        ExprKind::Delete(y) => hit |= into(y),
+                        ExprKind::Call(..) => {
+                            hit |= self.call_mem_writes(x).iter().any(|r| is_n(r));
                         }
                         _ => {}
                     })
                 });
             });
         }
-        hit || out.iter().any(is_n)
+        hit
+    }
+
+    /// The names of the memory arguments that the call `x` writes: those passed as a memory
+    /// parameter its internal callee writes (see `mem_param_written`). An external call
+    /// ABI-copies its arguments and a builtin writes none.
+    fn call_mem_writes(&self, x: &'a Expr<'a>) -> Vec<String> {
+        let saved = std::mem::take(&mut *self.mem_call_writes.borrow_mut());
+        let (mut out, mut all) = (BTreeSet::new(), false);
+        self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
+        let w = std::mem::replace(&mut *self.mem_call_writes.borrow_mut(), saved);
+        w.iter().map(|(_, r)| crate::hir::Names::display(Self::unq(r)).to_string()).collect()
     }
 
     /// Whether some library declares a function named `m`, which a bound call `x.m(..)` may
@@ -7884,7 +7956,12 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// the callee parameters it passes `n`'s object to, which write it if they write theirs.
     fn mem_param_writes(&self, f: &'p Func<'a>, n: &str) -> (bool, Vec<(&'p Func<'a>, String)>) {
         let Some(body) = &f.item.body else {
-            return (true, vec![]);
+            // an interface's function runs only as an external call, which copies its arguments.
+            let iface = self
+                .prog
+                .contract(&f.contract)
+                .is_some_and(|c| c.kind == ast::ContractKind::Interface);
+            return (!iface, vec![]);
         };
         // Modifier arguments run in the function's scope before its body. Each is paired with
         // whether its modifier parameter may receive a memory reference (unknown modifiers may).
@@ -8044,7 +8121,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                     StmtKind::DeclMulti(_, e) if walk::root(e).iter().any(|r| r == n) => {
                         passed = true
                     }
-                    StmtKind::Return(Some(e)) if walk::root(e).iter().any(|r| r == n) => {
+                    // returning a reference into it makes the caller's result an alias; a
+                    // function returning only value types returns copies.
+                    StmtKind::Return(Some(e))
+                        if walk::root(e).iter().any(|r| r == n)
+                            && f.rets.iter().any(|(_, t)| {
+                                matches!(t, Ty::Arr(..) | Ty::Struct(_) | Ty::Opaque)
+                            }) =>
+                    {
                         passed = true
                     }
                     _ => {}
