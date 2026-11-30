@@ -1,0 +1,61 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "replay_receipt",
+  "body": {
+    "axioms": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "axioms_allowed": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "checker": {
+      "exit": 0,
+      "path": "/opt/lean/bin/lean",
+      "run": "lean --run replay_closure.lean",
+      "sha256": "1313131313131313131313131313131313131313131313131313131313131313",
+      "tool": "tools/certify/replay_closure.lean",
+      "tool_sha256": "1414141414141414141414141414141414141414141414141414141414141414"
+    },
+    "closure": 2,
+    "closure_sha256": "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3",
+    "constants": [
+      [
+        "Nat",
+        "inductive"
+      ],
+      [
+        "Certified.r.Final.final",
+        "theorem"
+      ]
+    ],
+    "kinds": {
+      "inductive": 1,
+      "theorem": 1
+    },
+    "replayed_count": 2,
+    "shards": [
+      {
+        "exit": 0,
+        "of": 1,
+        "out_sha256": "1212121212121212121212121212121212121212121212121212121212121212",
+        "proofs_checked": 1,
+        "proofs_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "shard": 0
+      }
+    ],
+    "sorry_present": false,
+    "statement": "Certified.r.Final.Statement",
+    "theorem": "Certified.r.Final.final",
+    "theorem_proofs": 1,
+    "toolchain": "/opt/lean",
+    "trusted": {},
+    "trusted_count": 0,
+    "unaccounted": [],
+    "unit": "constants"
+  }
+}
