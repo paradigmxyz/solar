@@ -1,7 +1,4 @@
 {
-  "schema": "solar-certify",
-  "version": "1.5",
-  "kind": "asm_cert",
   "body": {
     "bytecode_sha256": "daed21b0c790bb2c08bcf999c9ebc6fea950c213ea0a799418552aa14c18f6ec",
     "cert": {
@@ -102,5 +99,8 @@
     ],
     "stage": "Evm5.json",
     "stage_sha256": "84eedf36390790933565b2652414b84c5aeeeec6096eafcb0a0e5dc4d0eba12c"
-  }
+  },
+  "kind": "asm_cert",
+  "schema": "solar-certify",
+  "version": "1.12"
 }
