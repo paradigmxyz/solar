@@ -362,3 +362,96 @@ fn missing_oracle_result_fails() {
     assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
     assert!(r.stdout.starts_with("unchecked    original"), "{}", r.stdout);
 }
+
+/// A file whose proofs the oracle can run none of has no evidence: exit 4, never a pass.
+#[test]
+fn untestable_proofs_are_no_evidence() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/untestable.sol", &[]);
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("no oracle evidence"), "{}", r.stderr);
+    // with mutants too: none of them gives the oracle anything to run
+    let r = run(
+        &[
+            "mutate",
+            "--soundness",
+            "--per-fn",
+            "4",
+            "--runs",
+            "16",
+            "tests/soundness/untestable.sol",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+}
+
+/// A verifier that panics or is killed is a crash (exit 5), never a file it rejects.
+#[cfg(unix)]
+#[test]
+fn verifier_crash_is_not_a_refusal() {
+    for (name, body) in
+        [("panic", "echo \"thread 'main' panicked at x\" >&2; exit 101"), ("killed", "kill -9 $$")]
+    {
+        let crash = shim(name, body);
+        let r = original(
+            "examples/Counter.sol",
+            &[("SOLAR_VERIFY_MUTATE_VERIFIER", crash.to_str().unwrap())],
+        );
+        assert_eq!(r.code, Some(5), "{name}\n{}\n{}", r.stdout, r.stderr);
+        assert!(r.stderr.contains("the verifier crashed"), "{name}\n{}", r.stderr);
+        assert!(!r.stderr.contains("does not verify"), "{name}\n{}", r.stderr);
+    }
+}
+
+/// Runs the CI script with `bin` as the verifier, asking for `files` completed files.
+#[cfg(unix)]
+fn ci_script(bin: &std::path::Path, files: &str) -> Run {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = std::env::temp_dir().join(format!(
+        "solar-verify-ci-{}-{}",
+        std::process::id(),
+        bin.display().to_string().len()
+    ));
+    let o = Command::new("bash")
+        .arg(".github/scripts/run_verify_mutation.sh")
+        .current_dir(&root)
+        .env("SOLAR_VERIFY", bin)
+        .env("MUTATION_FILES", files)
+        .env("MUTATION_PER_FILE", "1")
+        .env("MUTATION_SEED", "7")
+        .env("MUTATION_OUT", &out)
+        .output()
+        .expect("run the CI script");
+    let _ = std::fs::remove_dir_all(&out);
+    Run {
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        code: o.status.code(),
+    }
+}
+
+/// The CI script fails on a crash, and counts neither files without evidence nor rejected files
+/// toward the files it must complete.
+#[cfg(unix)]
+#[test]
+fn ci_script_needs_completed_evidence() {
+    let crash = shim("ci-crash", "echo 'error: the verifier crashed on the file: x' >&2; exit 5");
+    let r = ci_script(&crash, "2");
+    assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("the verifier crashed"), "{}", r.stdout);
+    let none = shim("ci-none", "echo 'error: no oracle evidence' >&2; exit 4");
+    let r = ci_script(&none, "2");
+    assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("only 0 of 2 files completed"), "{}", r.stdout);
+    let rejected = shim("ci-rejected", "echo 'error: the file does not verify: x'; exit 2");
+    let r = ci_script(&rejected, "2");
+    assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("only 0 of 2 files completed"), "{}", r.stdout);
+    // control: a verifier that completes every file passes
+    let pass = shim("ci-pass", "echo 'soundness results:: 0 false proofs; 1 mutants'; exit 0");
+    let r = ci_script(&pass, "2");
+    assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
+}
