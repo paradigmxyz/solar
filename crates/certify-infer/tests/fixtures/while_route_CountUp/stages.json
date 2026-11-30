@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.CountUp",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "CountUp.sol",
@@ -114,7 +116,7 @@
         "pass": "loop-layout",
         "pass_run": 0,
         "previous": "Evm5.json",
-        "sha256": "3bfc76e1757fd01879e840cce0a148ee0bdadb5cbc02c1ede2a865f48f7af163"
+        "sha256": "7d38611523be4a3c915c8e68e33b8fab1ba2d4baee932874957f2867eee184c9"
       }
     ]
   }

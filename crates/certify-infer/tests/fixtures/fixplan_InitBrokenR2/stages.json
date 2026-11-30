@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.InitBrokenR2",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "InitBrokenR2.sol",
@@ -94,7 +96,7 @@
         "pass": "terminal-layout",
         "pass_run": 0,
         "previous": "Evm3.json",
-        "sha256": "d31dc722f651e2367af80dd64e85412fec5fbe860c688707b16438564668792b"
+        "sha256": "0a3a07ae14c731f7315b865f3883f0e500f85e5836474e162486fab0dc924be8"
       }
     ]
   }

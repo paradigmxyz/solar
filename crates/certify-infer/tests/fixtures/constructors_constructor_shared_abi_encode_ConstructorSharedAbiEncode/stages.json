@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -40,6 +40,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.ConstructorSharedAbiEncode",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "constructor_shared_abi_encode.sol",
@@ -125,7 +127,7 @@
         "pass": "block-cse",
         "pass_run": 0,
         "previous": "Evm5.json",
-        "sha256": "72b22b151515f0fc0ac97267dee2712606a8fbe96c55295e18eaebfa0604e522"
+        "sha256": "b71649074643dd27d92e236aae3fca4b428bcf1b1eb28d3fe687747562cd31e7"
       }
     ]
   }

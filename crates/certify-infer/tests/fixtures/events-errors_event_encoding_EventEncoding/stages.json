@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.EventEncoding",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "event_encoding.sol",
@@ -174,7 +176,7 @@
         "pass": "loop-layout",
         "pass_run": 0,
         "previous": "Evm8.json",
-        "sha256": "002fec18b65e42622b6b741df66c4836275f436ac45a59ac7a7ebf730100f72c"
+        "sha256": "cc80ece4cae25f965441c2d8b2f431c5a297bc3ae7d2f563fd859d5a878facf9"
       }
     ]
   }

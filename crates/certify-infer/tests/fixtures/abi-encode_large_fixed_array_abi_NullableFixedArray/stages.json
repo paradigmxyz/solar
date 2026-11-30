@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.NullableFixedArray",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "large_fixed_array_abi.sol",
@@ -174,7 +176,7 @@
         "pass": "loop-layout",
         "pass_run": 0,
         "previous": "Evm9.json",
-        "sha256": "9448dcf9bb421ea6b1bc1f793a0d8c16d91db1598e7d7f83739900e112b97e5d"
+        "sha256": "32a392fd43d8101dae1e3de8c5f40927dfdf00ebda2de157e218ad1237c26355"
       }
     ]
   }

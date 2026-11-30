@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.FixedRangeProxy",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "proxy_forwarding_cross_block.sol",
@@ -64,7 +66,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 0,
         "previous": "Sched.json",
-        "sha256": "e8450119e0ac0d289decedc13e634415975f65c1d59497f952a6051ab27c9e4f"
+        "sha256": "3d14f3b66bd6bbe2cd61156d1d7a9b6ca2dd16f21c04a4dd82a00660c878c26a"
       }
     ]
   }

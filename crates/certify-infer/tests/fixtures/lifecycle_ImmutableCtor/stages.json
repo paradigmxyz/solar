@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -35,6 +35,8 @@
     ],
     "namespace": "SolarTV.Export.ImmutableCtor",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "ImmutableCtor.sol",
@@ -90,7 +92,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 1,
         "previous": "Evm2.json",
-        "sha256": "2c54e013d64fb07c0e897096f095e132848a6913e3caa8f0421cc6fa81309b02"
+        "sha256": "0b5d100326e7dc76f09f753f612a87201b74c82456476947c6362dfb4f7566a4"
       }
     ]
   }

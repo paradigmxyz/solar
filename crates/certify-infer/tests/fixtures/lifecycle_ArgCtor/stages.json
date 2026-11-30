@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.ArgCtor",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "ArgCtor.sol",
@@ -104,7 +106,7 @@
         "pass": "late-word",
         "pass_run": 0,
         "previous": "Evm4.json",
-        "sha256": "bad49a9dc2a0b7d4d8cfd9abe3d5edf8e4b02b46fb1657b6ab7776b1c084e5be"
+        "sha256": "dcb8749f3450eb33f7f26c27fb6b70859679efce6fa001aabfd565e68cdcbedb"
       }
     ]
   }

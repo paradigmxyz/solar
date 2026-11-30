@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.CtorLoop",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "LibInline.sol",
@@ -84,7 +86,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 1,
         "previous": "Evm2.json",
-        "sha256": "59471242a32dfe7fd9e9affe81939644b2a97a7bcd55d0db4f381222f824fa5e"
+        "sha256": "93c092f95d7876e1360a4f6c254125c6637533e7f38df6c2b105da046c0d0ad4"
       }
     ]
   }

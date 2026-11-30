@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.PointerDerived",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "inheritance.sol",
@@ -94,7 +96,7 @@
         "pass": "cfg-simplify-early",
         "pass_run": 1,
         "previous": "Evm3.json",
-        "sha256": "f6fa703c404598a2c2de8968947d4b917d5bbe3056645c2dbec35438f694c018"
+        "sha256": "bd5cee6e0aceb7f732d6ae76cf357a6de6db23d7ee5437a18c21f5faf00509a2"
       }
     ]
   }

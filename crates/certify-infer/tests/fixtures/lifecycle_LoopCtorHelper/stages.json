@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.LoopCtorHelper",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "LoopCtorHelper.sol",
@@ -104,7 +106,7 @@
         "pass": "block-layout",
         "pass_run": 2,
         "previous": "Evm4.json",
-        "sha256": "80b3307b62e715abf22f9a8855b3a047963f966ea9fe4e189c23ccc54298cf2f"
+        "sha256": "17451643dd323c9a99bc8838bc2cb3fa72d2d35aa8acf9609b8a98c42db01106"
       }
     ]
   }

@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.DynamicEntry",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "dynamic_entry.sol",
@@ -164,7 +166,7 @@
         "pass": "late-word",
         "pass_run": 0,
         "previous": "Evm7.json",
-        "sha256": "2f2278ba3493c3bb9daa662b3adb5e697ab1b81b3313b9d686a01d28ed54c96a"
+        "sha256": "cbd56e2ebc7a051e789ed44d1f7b57d27bc6f4a71b68c874d5a9a52786fae715"
       }
     ]
   }

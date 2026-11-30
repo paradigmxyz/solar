@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "2.0",
   "kind": "stage_manifest",
   "body": {
     "arguments": [
@@ -29,6 +29,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.MemoryZeroedAllocation",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
     "sources": [
       {
         "path": "memory_zeroed_allocation.sol",
@@ -234,7 +236,7 @@
         "pass": "loop-layout",
         "pass_run": 0,
         "previous": "Evm13.json",
-        "sha256": "99d914bfc80e0eff5256c99958d5315cfbb8ac5b72fe8a088d8f41d47cc987ed"
+        "sha256": "64861c9d1c31019a6851d671080f39cd4280e65796be3e7cfde877e2dfff1372"
       }
     ]
   }
