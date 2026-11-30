@@ -55,6 +55,8 @@ struct Cli {
     /// `ORIGINAL`, verified as if it stood at `ORIGINAL`, so its imports resolve from there.
     mutant_of: Option<PathBuf>,
     spec_check: bool,
+    /// `--spec-check-all`: test the proved functions too (see `speccheck`).
+    spec_check_all: bool,
     spec_check_runs: usize,
     seed: u64,
     /// `--no-infer`: use hand-written loop invariants only.
@@ -146,6 +148,7 @@ fn parse_cli() -> Cli {
         imports: ImportOpts::default(),
         mutant_of: None,
         spec_check: false,
+        spec_check_all: false,
         spec_check_runs: 256,
         seed: 0,
         no_infer: false,
@@ -181,6 +184,10 @@ fn parse_cli() -> Cli {
             "--json" => c.json = true,
             "--dry-run" => c.dry_run = true,
             "--spec-check" => c.spec_check = true,
+            "--spec-check-all" => {
+                c.spec_check = true;
+                c.spec_check_all = true;
+            }
             "--spec-check-runs" => {
                 c.spec_check_runs = it.next().and_then(|x| x.parse().ok()).unwrap_or(256)
             }
@@ -216,6 +223,7 @@ fn parse_cli() -> Cli {
                      \x20          the same run, both describe the same bundle\n\
                      --spec-check  test the trusted contracts (@custom:trusted bodies, interface\n\
                      \x20          specs, the Math.mulDiv summary) against their code in the file\n\
+                     --spec-check-all  also test every function the verifier proves against its specs\n\
                      --spec-check-runs N  samples per tested function (default 256); --seed N\n\
                      --emit-loop-heads OUT.json  write what each SSA term at every loop head denotes\n\
                      \x20          (storage slot, parameter, local), bound to the source and compiler\n\
@@ -861,6 +869,7 @@ fn spec_check(cli: &Cli) -> ! {
         seed: cli.seed,
         timeout: cli.timeout,
         only: cli.only.clone(),
+        all: cli.spec_check_all,
     };
     let mut t = speccheck::Totals::default();
     let ok = sess.enter_sequential(|| -> Result<(), ()> {
@@ -868,7 +877,11 @@ fn spec_check(cli: &Cli) -> ! {
         let loader = cli.loader(&sess, &arena);
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
-            let program = prog::build(&sess, &arena, &loaded.units, None);
+            let program = if cli.spec_check_all {
+                proof_program(&sess, &arena, cli, &loaded)
+            } else {
+                prog::build(&sess, &arena, &loaded.units, None)
+            };
             for (sp, msg) in &program.errors {
                 report(&sess, msg, *sp, &[]);
             }
@@ -877,17 +890,54 @@ fn spec_check(cli: &Cli) -> ! {
             t.held += r.held;
             t.violated += r.violated;
             t.untested += r.untested;
+            t.rows.extend(r.rows);
         }
         Ok(())
     });
     if ok.is_err() {
         std::process::exit(2);
     }
+    if cli.json {
+        println!("JSON {}", serde_json::Value::Array(t.rows));
+    }
     println!(
         "spec-check results:: {} held, {} violated, {} not tested",
         t.held, t.violated, t.untested
     );
     std::process::exit(if t.violated == 0 { 0 } else { 1 });
+}
+
+/// The program as verification builds it: names resolved by the compiler, and the contract
+/// invariants inference adds, which every proof assumes on entry. `--spec-check-all` tests
+/// the proved functions against this program, so a sample assumes exactly what the proof does.
+fn proof_program<'a>(
+    sess: &Session,
+    arena: &'a ast::Arena,
+    cli: &Cli,
+    loaded: &sources::Loaded<'a>,
+) -> prog::Program<'a> {
+    let names = hir_enabled().then(|| hir::read(sess, &loaded.files, &cli.imports)).flatten();
+    let mut program = prog::build(sess, arena, &loaded.units, names.as_ref());
+    if let Some(mut names) = names {
+        names.attach(&program);
+        program.names = Some(names);
+    }
+    if cli.no_infer || !program.refused.is_empty() || !program.ghost_errors.is_empty() {
+        return program;
+    }
+    let opts =
+        vc::Opts { strict: cli.strict, infer: true, bound_measures: cli.infer_bound_measures };
+    let mut mk =
+        || smt::Smt::new(cli.timeout, false).expect("could not start z3 (set SOLAR_VERIFY_Z3)");
+    let proved = broadcast::prove_all(&program, &opts, false, &mut mk);
+    for (ci, found) in vc::infer_ctor_fixed(&program, &opts, &proved, &mut mk) {
+        for (text, span) in found {
+            if let Some(sp) = prog::parse_inferred(sess, arena, &mut program, &text, span) {
+                program.contracts[ci].invariants.push(sp);
+            }
+        }
+    }
+    program
 }
 
 /// Write the file with each \x60@custom:check P\x60 as \x60require(P, "...")\x60: at the start of

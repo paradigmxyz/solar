@@ -69,6 +69,10 @@ pub(crate) struct Opts {
     pub seed: u64,
     pub timeout: u64,
     pub only: Option<String>,
+    /// `--spec-check-all`: also test the functions the verifier proves, against their own specs.
+    /// Mutation testing (`solar-verify mutate --soundness`) uses it as its oracle: a function
+    /// the verifier proves must never have a counterexample here.
+    pub all: bool,
 }
 
 /// What a file's spec check found.
@@ -77,6 +81,8 @@ pub(crate) struct Totals {
     pub held: usize,
     pub violated: usize,
     pub untested: usize,
+    /// One row per tested function, for `--json`.
+    pub rows: Vec<serde_json::Value>,
 }
 
 /// The ABI encoding of a value type.
@@ -115,6 +121,8 @@ enum Call {
     Direct(String),
     /// The injected wrapper `__sc_call_<i>`.
     Wrapper(usize),
+    /// The constructor, by deploying the contract (`--spec-check-all`).
+    Ctor,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,6 +130,8 @@ enum Kind {
     Trusted,
     Summary,
     Interface,
+    /// A function the verifier proves (`--spec-check-all`).
+    Proved,
 }
 
 /// One trusted contract and the code it is tested against.
@@ -151,7 +161,25 @@ impl Target<'_, '_> {
             Kind::Trusted => format!("{}.{n} (@custom:trusted)", f.contract),
             Kind::Summary => format!("{}.{n} (built-in summary)", f.contract),
             Kind::Interface => format!("{}.{n} (interface {})", self.host.name, f.contract),
+            Kind::Proved => format!("{}.{n} (proved)", self.host.name),
         }
+    }
+
+    /// A row for `--json`.
+    fn row(&self, label: &str, status: &str) -> serde_json::Value {
+        let kind = match self.kind {
+            Kind::Trusted => "trusted",
+            Kind::Summary => "summary",
+            Kind::Interface => "interface",
+            Kind::Proved => "proved",
+        };
+        serde_json::json!({
+            "fn": format!("{}.{}", self.host.name, self.spec_fn.name),
+            "declared": format!("{}.{}", self.spec_fn.contract, self.spec_fn.name),
+            "label": label,
+            "kind": kind,
+            "status": status,
+        })
     }
 }
 
@@ -166,7 +194,7 @@ pub(crate) fn run<'a>(
     let mut totals = Totals::default();
     let snippet = |sp: Span| sess.source_map().span_to_snippet(sp).unwrap_or_default();
     let items = contract_items(unit);
-    let mut targets = collect(program, &snippet);
+    let mut targets = collect(program, &snippet, o.all);
     targets.retain(|t| {
         o.only.as_ref().is_none_or(|w| {
             let n = format!("{}.{}", t.spec_fn.contract, t.spec_fn.name);
@@ -175,7 +203,8 @@ pub(crate) fn run<'a>(
         })
     });
     if targets.is_empty() {
-        println!("{}: no trusted contract with code to test", file.display());
+        let what = if o.all { "function with specs" } else { "trusted contract with code" };
+        println!("{}: no {what} to test", file.display());
         return totals;
     }
     let src = sess.source_map().load_file(file).map(|f| f.src.to_string()).unwrap_or_default();
@@ -186,6 +215,11 @@ pub(crate) fn run<'a>(
         Err(e) => {
             sess.dcx.err(format!("spec check: the harness does not compile: {e}")).emit();
             totals.untested += targets.len();
+            for t in &targets {
+                let mut row = t.row(&t.label(false), "untested");
+                row["why"] = format!("the harness does not compile: {e}").into();
+                totals.rows.push(row);
+            }
             return totals;
         }
     };
@@ -204,6 +238,9 @@ pub(crate) fn run<'a>(
         if let Some(why) = why {
             println!("- {label}: not tested: {why}");
             totals.untested += 1;
+            let mut row = t.row(&label, "untested");
+            row["why"] = why.into();
+            totals.rows.push(row);
             continue;
         }
         let s = slots.get(&t.deploy).unwrap_or(&none);
@@ -213,9 +250,23 @@ pub(crate) fn run<'a>(
             Err(why) => {
                 println!("- {label}: not tested: {why}");
                 totals.untested += 1;
+                let mut row = t.row(&label, "untested");
+                row["why"] = why.into();
+                totals.rows.push(row);
                 continue;
             }
         };
+        let mut row = t.row(&label, if st.violations.is_empty() { "held" } else { "violated" });
+        row["samples"] = st.samples.into();
+        row["requires_held"] = st.held.into();
+        row["returned"] = st.returned.into();
+        row["undetermined"] = st.undetermined.into();
+        row["violations"] = st
+            .violations
+            .iter()
+            .map(|v| serde_json::json!({ "what": v.what, "spec": v.spec.text, "cex": v.cex }))
+            .collect();
+        totals.rows.push(row);
         let mut summary = format!(
             "{} samples, requires held in {}, returned in {}",
             st.samples, st.held, st.returned
@@ -289,6 +340,7 @@ fn has_specs(f: &Func<'_>) -> bool {
 fn collect<'p, 'a>(
     program: &'p Program<'a>,
     snippet: &dyn Fn(Span) -> String,
+    all: bool,
 ) -> Vec<Target<'p, 'a>> {
     let mut out: Vec<Target<'p, 'a>> = vec![];
     // Trusted functions: tested in their own contract when it deploys (or is a library), else in
@@ -354,6 +406,9 @@ fn collect<'p, 'a>(
             untestable,
         });
     }
+    if all {
+        proved(program, snippet, &mut out);
+    }
     // Interfaces: every implementation in a deployable contract that inherits the interface.
     for i in program.contracts.iter().filter(|c| c.kind.is_interface()) {
         for f in i.funcs.iter().filter(|f| has_specs(f)) {
@@ -380,6 +435,71 @@ fn collect<'p, 'a>(
         }
     }
     out
+}
+
+/// `--spec-check-all`: the functions the verifier proves, each in every contract that runs it
+/// (one that deploys, or a library for its internal functions), with the contract invariants
+/// as part of an entry point's specs, as the proof has them.
+fn proved<'p, 'a>(
+    program: &'p Program<'a>,
+    snippet: &dyn Fn(Span) -> String,
+    out: &mut Vec<Target<'p, 'a>>,
+) {
+    for c in program.contracts.iter().filter(|c| !c.kind.is_interface() && !c.imported) {
+        let lib = c.kind.is_library();
+        if !deployable(c) && !lib {
+            continue;
+        }
+        for f in &c.funcs {
+            let ctor = f.item.kind.is_constructor();
+            if f.trusted
+                || f.synthetic
+                || f.item.body.is_none()
+                || f.item.kind.is_modifier()
+                || ctor && (lib || f.contract != c.name)
+            {
+                continue;
+            }
+            let entry = f.is_entry() && !lib;
+            if !has_specs(f) && !(entry && !c.invariants.is_empty()) {
+                continue;
+            }
+            let sp = f.item.header.span;
+            if out.iter().any(|t| t.host.name == c.name && t.spec_fn.item.header.span == sp) {
+                continue;
+            }
+            let i = out.len();
+            let (params, rets, mut untestable) = signature(program, f, snippet);
+            let vis = f.item.header.visibility();
+            let external = matches!(vis, None | Some(Visibility::Public | Visibility::External));
+            if lib && external {
+                untestable.get_or_insert(
+                    "public library functions run by delegatecall: only internal ones are tested"
+                        .into(),
+                );
+            } else if vis == Some(Visibility::Private) && c.name != f.contract {
+                untestable.get_or_insert(format!("it is private to `{}`", f.contract));
+            }
+            let call = if ctor {
+                Call::Ctor
+            } else if external && !lib {
+                Call::Direct(selector_sig(&f.name, &params))
+            } else {
+                Call::Wrapper(i)
+            };
+            out.push(Target {
+                kind: Kind::Proved,
+                spec_fn: f,
+                host: c,
+                deploy: if lib { format!("__SpecCheck_{}", c.name) } else { c.name.clone() },
+                call,
+                params,
+                rets,
+                invariants: entry,
+                untestable,
+            });
+        }
+    }
 }
 
 /// The parameter and return types of `f`, and why the harness cannot pass them when it cannot.
@@ -719,6 +839,17 @@ fn draw(ty: &Ty, i: usize, j: usize, rng: &mut Rng) -> BigInt {
     if v < lo || v > hi { BigInt::from(rng.below(17)).min(hi) } else { v }
 }
 
+/// One time in three, a value of `ty` equal to one of `pool` or one away from it.
+fn near(ty: &Ty, pool: &[BigInt], rng: &mut Rng) -> Option<BigInt> {
+    if pool.is_empty() || rng.below(3) != 0 {
+        return None;
+    }
+    let (lo, hi) = ty.bounds()?;
+    let base = &pool[rng.below(pool.len() as u64) as usize];
+    let x = base + BigInt::from(rng.below(3) as i64 - 1);
+    (x >= lo && x <= hi).then_some(x)
+}
+
 fn encode(w: Word, v: &BigInt) -> [u8; 32] {
     let m = pow2(256);
     let x = match w {
@@ -900,6 +1031,7 @@ fn check_target<'p, 'a>(
     let sig = match &t.call {
         Call::Direct(sig) => sig.clone(),
         Call::Wrapper(k) => selector_sig(&format!("__sc_call_{k}"), &t.params),
+        Call::Ctor => return check_ctor(program, t, bin, slots, o, seed),
     };
     for i in 0..o.runs {
         let mut chain = Chain::new();
@@ -911,9 +1043,24 @@ fn check_target<'p, 'a>(
                 hex::encode(out)
             ));
         };
-        let args: Vec<BigInt> =
-            t.params.iter().enumerate().map(|(j, p)| draw(&p.ty, i, j, &mut rng)).collect();
-        let keys = write_state(&mut chain, at, slots, t, &args, i, &mut rng)?;
+        let mut args: Vec<BigInt> = vec![];
+        for (j, p) in t.params.iter().enumerate() {
+            let mut x = draw(&p.ty, i, j, &mut rng);
+            if o.all {
+                // The oracle of mutation testing looks for the corner cases specs are about:
+                // an address argument that is the caller or the contract, a value next to
+                // another argument.
+                let mut pool = args.clone();
+                if p.word == Word::Uint(160) {
+                    pool.extend([addr_int(CALLER), addr_int(at)]);
+                }
+                if let Some(y) = near(&p.ty, &pool, &mut rng) {
+                    x = y;
+                }
+            }
+            args.push(x);
+        }
+        let keys = write_state(&mut chain, at, slots, t, &args, i, &mut rng, o.all)?;
         let pre = read_state(&mut chain, at, slots, &keys)?;
         let words: Vec<[u8; 32]> =
             t.params.iter().zip(&args).map(|(p, a)| encode(p.word, a)).collect();
@@ -1012,7 +1159,155 @@ fn check_target<'p, 'a>(
     Ok(st)
 }
 
+const CTOR_INVARIANT: &str = "contract invariant does not hold after the constructor";
+
+/// A constructor's specs, on sampled arguments: each sample deploys the contract with them, from
+/// the zero state (what `old` reads), and reads the state the specs name afterwards.
+fn check_ctor<'p, 'a>(
+    program: &'p Program<'a>,
+    t: &Target<'p, 'a>,
+    bin: &[u8],
+    slots: &[Slot],
+    o: &Opts,
+    seed: u64,
+) -> Result<Stats<'p, 'a>, String> {
+    let f = t.spec_fn;
+    let smt = Smt::new(o.timeout, false).map_err(|e| format!("could not start z3: {e}"))?;
+    let mut v = vc::Vc::new(
+        program,
+        t.host,
+        smt,
+        &vc::Opts { strict: false, infer: true, bound_measures: false },
+    );
+    let pre_specs: Vec<&'p Spec<'a>> = f.requires.iter().collect();
+    let succ_specs: Vec<&'p Spec<'a>> = f.succeeds.iter().collect();
+    let post_specs: Vec<(&'p Spec<'a>, &'static str)> = f
+        .ensures
+        .iter()
+        .map(|s| (s, "ensures does not hold"))
+        .chain(t.host.invariants.iter().map(|s| (s, CTOR_INVARIANT)))
+        .collect();
+    let post_only: Vec<&'p Spec<'a>> = post_specs.iter().map(|(s, _)| *s).collect();
+    let texts: Vec<&str> =
+        pre_specs.iter().chain(&succ_specs).chain(&post_only).map(|s| s.text.as_str()).collect();
+    let eval = |v: &mut vc::Vc<'p, 'a>, s: &Sample<'_>, specs: &[&'p Spec<'a>]| {
+        v.eval_sample(f, s, specs).map_err(|(_, m)| format!("spec not evaluated: {m}"))
+    };
+    // A fresh chain's first transaction creates the contract at the sender's first address.
+    let at = CALLER.create(0);
+    let mut rng = Rng(seed);
+    let mut st = Stats::default();
+    for i in 0..o.runs {
+        let mut args: Vec<BigInt> = vec![];
+        for (j, p) in t.params.iter().enumerate() {
+            let mut x = draw(&p.ty, i, j, &mut rng);
+            let mut pool = args.clone();
+            if p.word == Word::Uint(160) {
+                pool.extend([addr_int(CALLER), addr_int(at)]);
+            }
+            if let Some(y) = near(&p.ty, &pool, &mut rng) {
+                x = y;
+            }
+            args.push(x);
+        }
+        let mut creation = bin.to_vec();
+        for (p, a) in t.params.iter().zip(&args) {
+            creation.extend(encode(p.word, a));
+        }
+        // Mapping entries at the arguments, the caller, the contract and zero.
+        let keys: Vec<Vec<BigInt>> = slots
+            .iter()
+            .map(|s| {
+                let Some(k) = &s.key else { return vec![] };
+                let mut keys: Vec<BigInt> = t
+                    .params
+                    .iter()
+                    .zip(&args)
+                    .filter(|(p, _)| p.word == k.word)
+                    .map(|(_, a)| a.clone())
+                    .collect();
+                if k.word == Word::Uint(160) {
+                    keys.extend([addr_int(CALLER), addr_int(at)]);
+                }
+                keys.push(BigInt::from(0));
+                keys.sort();
+                keys.dedup();
+                keys
+            })
+            .collect();
+        let zero: Observed = slots
+            .iter()
+            .zip(&keys)
+            .map(|(s, ks)| match &s.key {
+                None => vec![(BigInt::from(0), BigInt::from(0))],
+                Some(_) => ks.iter().map(|k| (k.clone(), BigInt::from(0))).collect(),
+            })
+            .collect();
+        let mut chain = Chain::new();
+        let (ok, out, addr) = chain.tx(TxKind::Create, creation)?;
+        if ok && addr != Some(at) {
+            return Err("the contract was not created where expected".into());
+        }
+        st.samples += 1;
+        let (caller, this) = (num(&addr_int(CALLER)), num(&addr_int(at)));
+        let ctx: Vec<(&'static str, String)> = vec![
+            ("msg.sender", caller.clone()),
+            ("tx.origin", caller),
+            ("this", this),
+            ("msg.value", "0".into()),
+            ("block.timestamp", TIMESTAMP.to_string()),
+            ("block.number", "0".into()),
+        ];
+        let arg_terms: Vec<String> =
+            t.params.iter().zip(&args).map(|(p, a)| term(&p.ty, a)).collect();
+        let pre_c = concrete(slots, &zero);
+        let sample = Sample { ctx: &ctx, args: &arg_terms, pre: &pre_c, post: None, rets: &[] };
+        match all(&eval(&mut v, &sample, &pre_specs)?) {
+            Some(true) => st.held += 1,
+            Some(false) => continue,
+            None => {
+                st.undetermined += 1;
+                continue;
+            }
+        }
+        let inputs = || {
+            let s: Vec<String> = f
+                .params
+                .iter()
+                .zip(&t.params)
+                .zip(&args)
+                .map(|(((n, _), p), a)| format!("{n} = {}", show(p, a)))
+                .collect();
+            if s.is_empty() { "no arguments".to_string() } else { s.join(", ") }
+        };
+        if !succ_specs.is_empty() && all(&eval(&mut v, &sample, &succ_specs)?) == Some(true) {
+            st.succeeds += 1;
+            if !ok && !st.violations.iter().any(|x| x.what == REVERTS) {
+                let cex = format!("{}; deployment reverted with 0x{}", inputs(), hex::encode(&out));
+                st.violations.push(Violation { what: REVERTS, spec: succ_specs[0], cex });
+            }
+        }
+        if !ok {
+            continue;
+        }
+        st.returned += 1;
+        let post = read_state(&mut chain, at, slots, &keys)?;
+        let post_c = concrete(slots, &post);
+        let sample = Sample { post: Some(&post_c), ..sample };
+        let ens = eval(&mut v, &sample, &post_only)?;
+        for ((sp, what), r) in post_specs.iter().zip(&ens) {
+            if *r != Some(false) || st.violations.iter().any(|x| std::ptr::eq(x.spec, *sp)) {
+                continue;
+            }
+            let cex = format!("{}; state after: {}", inputs(), show_state(slots, &post, &texts));
+            st.violations.push(Violation { what, spec: sp, cex });
+        }
+    }
+    Ok(st)
+}
+
 /// Writes random values to `slots`; returns the keys written of each mapping.
+#[allow(clippy::too_many_arguments)]
 fn write_state(
     chain: &mut Chain,
     at: Address,
@@ -1021,13 +1316,23 @@ fn write_state(
     args: &[BigInt],
     i: usize,
     rng: &mut Rng,
+    correlate: bool,
 ) -> Result<Vec<Vec<BigInt>>, String> {
     let mut keys_of = vec![];
+    // With `correlate`, values already drawn (the arguments, then the state written so far),
+    // which a value may land next to.
+    let mut pool: Vec<BigInt> = if correlate { args.to_vec() } else { vec![] };
     for (j, s) in slots.iter().enumerate() {
         let (val, mut keys) = (&s.val, vec![]);
         match &s.key {
             None if s.settable => {
-                let x = draw(&val.ty, i, j + 7, rng);
+                let mut x = draw(&val.ty, i, j + 7, rng);
+                if correlate {
+                    if let Some(y) = near(&val.ty, &pool, rng) {
+                        x = y;
+                    }
+                    pool.push(x.clone());
+                }
                 let sig = format!("__sc_set_{}({})", s.name, val.abi);
                 chain.call(at, &sig, &[encode(val.word, &x)])?;
             }
@@ -1048,11 +1353,17 @@ fn write_state(
                 keys.dedup();
                 let sig = format!("__sc_set_{}({},{})", s.name, k.abi, val.abi);
                 for key in &keys {
-                    let x = if rng.below(4) == 0 {
+                    let mut x = if rng.below(4) == 0 {
                         BigInt::from(0)
                     } else {
                         draw(&val.ty, i, j + 11, rng)
                     };
+                    if correlate {
+                        if let Some(y) = near(&val.ty, &pool, rng) {
+                            x = y;
+                        }
+                        pool.push(x.clone());
+                    }
                     chain.call(at, &sig, &[encode(k.word, key), encode(val.word, &x)])?;
                 }
             }
