@@ -84,7 +84,9 @@ fn stage_documents() {
 fn documents_read_back() {
     let (_dir, out) = adder();
     let manifest = StageManifest::read(&read(&out.join("stages.json"))).unwrap();
-    Schedule::read(&read(&out.join("schedule.json"))).unwrap();
+    Schedule::read(&read(&out.join("stage_schedule.json"))).unwrap();
+    assert!(!out.join(".pending").exists(), "the pending stages outlive the manifest");
+    assert_eq!(read(&out.join("Schedule.json")).chars().next(), Some('{'));
     let mut files = Vec::new();
     for entry in &manifest.stages {
         let text = read(&out.join(&entry.file));
@@ -190,7 +192,7 @@ fn json_and_lean_stages_agree() {
                         .unwrap_or_else(|e| panic!("{name}: {file}: {e}"));
                 }
                 StageManifest::read(&read(&contract.join("stages.json"))).unwrap();
-                Schedule::read(&read(&contract.join("schedule.json"))).unwrap();
+                Schedule::read(&read(&contract.join("stage_schedule.json"))).unwrap();
                 compared += 1;
             }
         }

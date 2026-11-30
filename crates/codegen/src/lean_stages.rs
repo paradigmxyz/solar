@@ -74,7 +74,8 @@
 //! - `Stage0.json`, `Mir<N>.json`, `Sched.json` and `Evm<N>.json`: a `stage` document each, in
 //!   compact JSON, of the same artifact as the Lean file of the same name, with every late value
 //!   already placed;
-//! - `schedule.json`: the `schedule` document of `Schedule.json`'s map;
+//! - `stage_schedule.json`: the `schedule` document of `Schedule.json`'s map, named apart from it
+//!   since the two would be one file on a case-insensitive file system;
 //! - `stages.json`: the `stage_manifest`, which binds the stage documents to the sources, the
 //!   compiler (its version, full commit, whether its tree was clean, the SHA-256 of the running
 //!   executable and its profile), the options and the runtime bytecode, and lists each stage with
@@ -146,7 +147,7 @@ fn is_stage_file(name: &str) -> bool {
             | "Stage0.json"
             | "Sched.json"
             | "stages.json"
-            | "schedule.json"
+            | "stage_schedule.json"
     ) || numbered("Mir", ".lean")
         || numbered("Evm", ".lean")
         || numbered("Mir", ".json")
