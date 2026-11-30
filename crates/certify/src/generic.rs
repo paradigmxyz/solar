@@ -4,12 +4,15 @@
 //!
 //! Each rule mirrors `tools/certify/generic.py`; comments cite its lines where a rule is subtle.
 
-use crate::verdict::{Reason, group};
+use crate::verdict::{Outcome, Reason, group};
+use serde_json::{Value, json};
 use solar_certify_schema::{
     interface::{Interface, Param, WordType},
+    request::Tier,
     run::Blocked,
     source::{Cmp, LoopKind, SourceFacts, SourceLoop},
 };
+use std::collections::BTreeMap;
 
 /// What the run asks for, as far as the envelope depends on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -466,4 +469,201 @@ pub fn bytecode_reasons(found: &[(String, usize)]) -> Vec<Reason> {
 pub fn bytecode_blocked(hex: &str) -> Result<Option<Vec<Blocked>>, String> {
     let found = scan_bytecode(hex)?;
     Ok(if found.is_empty() { None } else { Some(group(&bytecode_reasons(&found))) })
+}
+
+/// The record's schema (generic.py line 6887).
+pub const RECORD_SCHEMA: &str = "solar-certify-generic/1";
+
+/// The solar options the generic route compiles with (generic.py `OPTIONS`, line 110).
+pub const OPTIONS: &[&str] = &["-Ogas", "--evm-version", "osaka"];
+
+/// A tier's name, as the record and the last line spell it (in lowercase).
+pub fn tier_name(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Compiled => "compiled",
+        Tier::Functional => "functional",
+        Tier::OpenFunctional => "open_functional",
+        Tier::Certified => "certified",
+        Tier::Lifecycle => "lifecycle",
+    }
+}
+
+/// The strict predicate of a requested tier (generic.py `strict`, lines 5910-5947).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Strict {
+    /// Whether every needed component holds.
+    pub holds: bool,
+    /// The components the tier needs, in generic.py's order, each with whether it holds.
+    pub need: Vec<(&'static str, bool)>,
+    /// Every component.
+    pub components: BTreeMap<&'static str, bool>,
+}
+
+/// Whether the record's statuses bind its source: this run's own generated source AST, its
+/// contract and source file, under the pinned solc (generic.py `source_bound`, line 5895).
+fn source_bound(record: &Value, name: &str, contract: &str, solc_version: &str) -> bool {
+    let want = format!(
+        "Certified/{name}/Source.lean is the front end's AST of {contract} in Certified/{name}/{name}.sol (solc {solc_version})"
+    );
+    record.pointer("/statuses/source").and_then(Value::as_str) == Some(want.as_str())
+        && record.get("source_ast").and_then(Value::as_str) == Some(want.as_str())
+}
+
+/// The strict predicate of `tier` over the certify record `record` that Lean's run wrote, for
+/// the run `name` of `contract`: each component an explicit boolean read from the record's typed
+/// fields, never from caveat wording (generic.py `strict`).
+pub fn strict(
+    record: &Value,
+    name: &str,
+    contract: &str,
+    tier: Tier,
+    solc_version: &str,
+) -> Strict {
+    let st = |k: &str| record.get("statuses").and_then(|s| s.get(k));
+    let proved = |k: &str| st(k).and_then(Value::as_str).is_some_and(|s| s.starts_with("proved"));
+    let rp = |k: &str| record.get("replay").and_then(|r| r.get(k));
+    let truthy = |v: Option<&Value>| match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+    };
+    // generic.py 5928: a positive integer closure, all of it replayed, nothing trusted or
+    // unaccounted.
+    let closure = rp("closure").and_then(Value::as_u64);
+    let replay_full = closure.is_some_and(|c| c > 0)
+        && rp("replayed_count").and_then(Value::as_u64) == closure
+        && rp("trusted_count").and_then(Value::as_u64) == Some(0)
+        && rp("unaccounted").and_then(Value::as_array).is_some_and(Vec::is_empty);
+    let components = BTreeMap::from([
+        ("published_statement", truthy(record.get("final"))),
+        ("equivalence", proved("equivalence")),
+        ("termination", proved("termination")),
+        ("resources", proved("resources")),
+        ("spec", proved("spec")),
+        ("source_bound", source_bound(record, name, contract, solc_version)),
+        ("provenance_clean", st("provenance").and_then(Value::as_str) == Some("clean")),
+        ("replay_full", replay_full),
+        ("strongest", st("strongest") == Some(&Value::Bool(true))),
+    ]);
+    let mut keys = vec![
+        "published_statement",
+        "equivalence",
+        "termination",
+        "resources",
+        "source_bound",
+        "provenance_clean",
+        "replay_full",
+    ];
+    if matches!(tier, Tier::Functional | Tier::Certified) {
+        keys.push("spec");
+    }
+    if tier == Tier::Certified {
+        keys.push("strongest");
+    }
+    let need: Vec<(&'static str, bool)> = keys.iter().map(|k| (*k, components[k])).collect();
+    Strict { holds: need.iter().all(|(_, v)| *v), need, components }
+}
+
+/// The strongest tier the components reach (generic.py `reached_tier`, line 6039).
+pub fn reached_tier(components: &BTreeMap<&'static str, bool>) -> &'static str {
+    let c = |k: &str| components.get(k).copied().unwrap_or(false);
+    if c("strongest") {
+        "certified"
+    } else if c("spec") && c("equivalence") {
+        "functional"
+    } else if c("equivalence") && c("resources") {
+        "compiled"
+    } else {
+        "none"
+    }
+}
+
+/// The run's outcome from its strict predicate: the requested tier holds, or the tier reached
+/// is below it with the components that do not hold (generic.py lines 7360-7388).
+pub fn strict_outcome(name: &str, tier: Tier, strict: &Strict, record_path: &str) -> Outcome {
+    if strict.holds {
+        return Outcome::Tier {
+            tier: tier_name(tier).into(),
+            name: name.into(),
+            record: record_path.into(),
+        };
+    }
+    Outcome::BelowTier {
+        name: name.into(),
+        reached: reached_tier(&strict.components).into(),
+        tier: tier_name(tier).into(),
+        missing: strict.need.iter().filter(|(_, v)| !v).map(|(k, _)| (*k).to_string()).collect(),
+    }
+}
+
+/// The record fields the strict verdict adds (generic.py lines 7362-7370): `strict`,
+/// `tier_reached`, `published_statement` and `final`, for `Record.rest`. generic.py also
+/// writes `statuses`, `replay` and `caveats` there, which the schema's record types.
+pub fn strict_record_fields(
+    record: &Value,
+    tier: Tier,
+    strict: &Strict,
+) -> BTreeMap<String, Value> {
+    let components: serde_json::Map<String, Value> =
+        strict.need.iter().map(|(k, v)| ((*k).to_string(), Value::Bool(*v))).collect();
+    BTreeMap::from([
+        (
+            "strict".to_string(),
+            json!({"tier": tier_name(tier), "holds": strict.holds, "components": components}),
+        ),
+        ("tier_reached".into(), json!(reached_tier(&strict.components))),
+        (
+            "published_statement".into(),
+            record.get("end_to_end_statement").cloned().unwrap_or(Value::Null),
+        ),
+        ("final".into(), record.get("final").cloned().unwrap_or(Value::Null)),
+    ])
+}
+
+/// What the record states from the start of a run (generic.py lines 6886-6918).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunInputs {
+    /// The run's name.
+    pub name: String,
+    /// The tier requested.
+    pub tier: Tier,
+    /// The source's path.
+    pub source: String,
+    /// Its SHA-256.
+    pub source_sha256: String,
+    /// Whether the spec is the source's NatSpec (`natspec`) rather than `none`.
+    pub natspec: bool,
+    /// The invariants file and its SHA-256, when one is supplied.
+    pub invariants: Option<(String, String)>,
+    /// The pinned solc's version, path and SHA-256 (`None` when it does not exist).
+    pub solc: (String, String, Option<String>),
+}
+
+/// The generic record's fields known before any build (generic.py lines 6886-6918), for
+/// `Record.rest`: `schema`, `requested_tier`, `source`, `spec`, `invariants`, `options` and
+/// `solc`. `started`, `command`, `solar` and `lean_toolchain` are the caller's.
+pub fn generic_record_fields(inputs: &RunInputs) -> BTreeMap<String, Value> {
+    let (inv_file, inv_sha) = match &inputs.invariants {
+        Some((f, s)) => (json!(f), json!(s)),
+        None => (Value::Null, Value::Null),
+    };
+    let (version, path, sha) = &inputs.solc;
+    BTreeMap::from([
+        ("schema".to_string(), json!(RECORD_SCHEMA)),
+        ("requested_tier".into(), json!(tier_name(inputs.tier))),
+        ("source".into(), json!({"file": inputs.source, "sha256": inputs.source_sha256})),
+        (
+            "spec".into(),
+            json!({
+                "kind": if inputs.natspec { "natspec" } else { "none" },
+                "sha256": if inputs.natspec { json!(inputs.source_sha256) } else { Value::Null },
+            }),
+        ),
+        ("invariants".into(), json!({"file": inv_file, "sha256": inv_sha})),
+        ("options".into(), json!(OPTIONS)),
+        ("solc".into(), json!({"version": version, "path": path, "sha256": sha})),
+    ])
 }
