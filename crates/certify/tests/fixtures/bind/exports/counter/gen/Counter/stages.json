@@ -26,7 +26,7 @@
     "namespace": "SolarTV.Export.Counter",
     "optimization": "gas",
     "remappings": [],
-    "source_closure_sha256": "2a214f987e51198cdecbff0ddd3d0ea0d3e52900ea6d27a9cb0ce3adfbf5998a",
+    "source_closure_sha256": "b7907e54a75298101760157984e01e8f6192788818d895850a180327588d5798",
     "sources": [
       {
         "path": "Counter.sol",
