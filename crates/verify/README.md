@@ -93,6 +93,8 @@ NatSpec tag names are lowercase letters and `-`.
 | contract | `@custom:reentrancy-guard v` | `v` (a variable or a boolean expression) is a lock: entry points that use it must revert while it holds |
 | contract | `@custom:lock-stable P` | every entry point callable under the lock keeps `P` |
 | struct | `@custom:invariant P` | holds of every value of the struct stored, constructed or read from storage |
+| state variable | `@custom:read-requires [T k, ... ::] P` | every read of the variable by code owes `P` there, the binders naming the read's index values (see Read hooks) |
+| state variable | `@custom:read-exempt f ...` | reading field `f` of an element is no read for the variable's `read-requires` |
 | interface | `@custom:requires` / `ensures` | the contract of an external call: callers prove the requires, the callee's ensures are trusted |
 | statement | `@custom:invariant e` | loop invariant (optional: invariants are inferred, see Loops) |
 | statement | `@custom:decreases e` | termination measure: stays `>= 0` and strictly decreases each iteration (optional: one is inferred from the guard) |
@@ -162,6 +164,59 @@ verifies nothing in a file that breaks a rule:
 A lemma must also return normally wherever its requires hold, since its ensures are assumed at each
 use: that is one more obligation of the lemma and of the functions it runs. `@custom:broadcast-use`,
 `@custom:group` and `@custom:trigger` are spec-only: they name lemmas or are spec expressions.
+
+## Read hooks
+
+`@custom:read-requires` on a state variable turns every read of it by code into an obligation, for
+properties such as "a market is never read before it is created":
+
+```solidity
+/// @custom:read-requires bytes32 id :: created[id]
+mapping(bytes32 => Market) internal markets;
+```
+
+The optional binders before `::` name the index of each index level of the variable's type, outermost
+first (a mapping's key, an array's position), and must have those types; `P` is a spec over the
+state and the binders. A read of `markets[id]`, of a field `markets[id].total`, or of anything inside
+the element owes `P` with `id` bound to the index value, in the state where the read happens. A read
+that names fewer index levels than there are binders (a whole mapping or array, its `length`, a
+`push` or `pop`, an element of an outer level) owes `P` for every value of the binders it does not
+name. A read is:
+
+- any evaluation of the variable or a part of it as a value: in expressions, conditions, compound
+  assignments (`+=`, `++`), copies to memory, arguments, return values;
+- a use of a storage pointer to a part of it, where the pointer is used (binding `Market storage m =
+  markets[id]` reads nothing; `m.total` reads `markets[id]` there);
+- passing a part of it to a storage parameter, at the call: the callee's body works on a copy;
+- reads in inlined internal functions, modifiers, loops and constructors, where they run. A function
+  with a contract owes its reads in its own proof, from its requires (and, for an entry point, the
+  invariants), so its callers owe only its requires.
+
+Writes are no reads: an assignment to the variable, an element or a field at any depth
+(`markets[id].inner.x`, an element of a field's array), and `delete` of any of them, owe nothing
+(even when the field shares a storage slot that the EVM reads to write it). Specs, ghost updates and
+lemmas read freely. `P` itself is evaluated at every read, so it must have no effect: like any spec
+it is ghost code, and an assignment, `delete`, `++`, `push` or `pop` in it (even of a ghost) makes
+the file not verified. `@custom:read-exempt f` makes a read of field `f` of an element (`markets[id].f`,
+directly or through a storage pointer to the element) no read, for a creation check that reads the
+element's own fields; a copy of the whole element still reads `f`'s neighbours and owes `P`.
+
+What fails closed: assembly `.slot` of a hooked variable is not supported (raw slots that assembly
+builds otherwise never reach declared state, see Trusted base); a public hooked variable refuses the
+file, since its getter reads it at any key from any state (make it internal and write the getter,
+whose reads are then checked). A hook adds no assumption: `P` is checked at each read and not
+assumed after it.
+
+`P` is a condition on the state alone. It names only its binders, the quantifiers' binders and the
+contract's state variables, ghosts and constants, and is made of literals, indexing, fields,
+`length`, the operators, `?:`, `==>`, quantifiers and conversions to elementary types (such as
+`address(0)`). Anything else, which a function that reads it is refused for, would bring in facts
+of its own: a call (an external call is evaluated assuming that it succeeds, so its target is a
+contract), the environment (`msg`, `block`, `this`, `.balance`, `.code`), or a local or storage
+pointer of the function, which the condition never means. `P` is evaluated in the state at the
+read with none of the function's locals or storage pointers in scope, and any assumption its
+evaluation makes guards its own obligation only, never the code after the read. Names starting with
+`__` are the spec parser's own: a hook naming one makes the file not verified.
 
 ## Broadcast lemmas
 
