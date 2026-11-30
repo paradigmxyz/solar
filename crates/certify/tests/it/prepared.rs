@@ -8,7 +8,9 @@ use std::process::{Command, Output};
 
 impl Scratch {
     /// Runs `run --prepare-only` on `counter.sol` with the escape hatches a scratch checkout
-    /// needs, its run in `Certified/counter`.
+    /// needs, at the compiled tier (the certified tier refuses a source without
+    /// `@custom:succeeds-if` before the request) and named `counter_0000abcd`, a name of the
+    /// driver's form, so that its inputs are in `Certified/counter_0000abcd`.
     fn prepare_certified(&self) -> Output {
         let mut cmd = Command::new(DRIVER);
         for var in solar_certify::cli::ENV_VARS {
@@ -18,12 +20,13 @@ impl Scratch {
             .env("SOLIDITY_LEAN_DIR", self.path("lean"))
             .env("CERTIFY_ALLOW_UNPINNED", "1")
             .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
-            .args(["run", &self.path("counter.sol"), "--prepare-only"]);
+            .args(["run", &self.path("counter.sol"), "--prepare-only"])
+            .args(["--tier", "compiled", "--name", "counter_0000abcd"]);
         cmd.output().unwrap()
     }
 }
 
-/// What a prepared run writes in `Certified/counter`, its copy of the source and the bytecode pin
+/// What a prepared run writes in `Certified/NAME`, its copy of the source and the bytecode pin
 /// among them, is the driver's own output, which the checkout's provenance does not count; a file
 /// the driver does not write there still counts.
 #[test]
@@ -43,8 +46,8 @@ fn a_prepared_run_leaves_the_checkout_clean() {
     let (stdout, stderr) =
         (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(stdout.lines().any(|l| l.starts_with("PREPARED: ")), "{stdout}\n{stderr}");
-    let run = lean.join("Certified/counter");
-    assert!(run.join("counter.sol").is_file() && run.join("bytecode.hex").is_file());
+    let run = lean.join("Certified/counter_0000abcd");
+    assert!(run.join("counter_0000abcd.sol").is_file() && run.join("bytecode.hex").is_file());
     let mut lines = vec![format!("prepared: {:?}", dirty())];
     std::fs::write(run.join("extra.sol"), "contract Extra {}\n").unwrap();
     lines.push(format!("an extra file: {:?}", dirty()));
@@ -52,7 +55,7 @@ fn a_prepared_run_leaves_the_checkout_clean() {
         lines.join("\n"),
         str![[r#"
 prepared: []
-an extra file: ["untracked or ignored: Certified/counter/extra.sol"]
+an extra file: ["untracked or ignored: Certified/counter_0000abcd/extra.sol"]
 "#]]
     );
 }
