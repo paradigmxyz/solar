@@ -756,6 +756,9 @@ impl<'c, 'a> Facts<'c, 'a> {
         let creation_loops = creation_only_loops(&lin, &inline_defs);
         let unroll = unrolled(&lin);
         let all: Vec<&Value> = lin.iter().chain(&inline_defs).flat_map(|c| walk(c)).collect();
+        super::environment::reads(&all)
+            .into_iter()
+            .for_each(|(n, why)| block("environment", n, why, false));
         let runtime_loops: Vec<usize> = all
             .iter()
             .filter(|n| is_loop(n) && !creation_loops.contains(&key(n)))

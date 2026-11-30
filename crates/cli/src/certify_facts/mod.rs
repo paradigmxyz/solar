@@ -39,6 +39,7 @@ use solar_sema::Gcx;
 use std::{collections::BTreeMap, path::Path};
 
 mod analysis;
+mod environment;
 mod facts;
 mod language;
 use facts::Facts;
