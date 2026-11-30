@@ -193,17 +193,22 @@ pub enum Cmd {
     /// Checks a binding inventory: compiles every job, checks each export and every pair's Lean
     /// binding, runs the refusing controls and writes the binding report. Exits 0 only when the
     /// report is ok.
-    Bind(BindArgs),
+    Bind(Box<BindArgs>),
 }
 
 /// The arguments of `bind`.
 #[derive(Debug, clap::Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct BindArgs {
+    /// Writes an inventory instead of checking one.
+    #[command(subcommand)]
+    pub action: Option<BindAction>,
     /// The `binding_inventory` document.
-    pub inventory: PathBuf,
+    #[arg(required = true)]
+    pub inventory: Option<PathBuf>,
     /// Where the `binding_report` goes.
-    #[arg(long, value_name = "PATH")]
-    pub report: PathBuf,
+    #[arg(long, value_name = "PATH", required = true)]
+    pub report: Option<PathBuf>,
     /// The Lean package with the `wpgate` executable; without it every pair fails.
     #[arg(long, value_name = "DIR")]
     pub wp_dir: Option<PathBuf>,
@@ -229,6 +234,49 @@ pub struct BindArgs {
     /// Runs this many compiles or Lean checks at a time.
     #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     pub jobs: u64,
+}
+
+/// What `bind` does instead of checking an inventory.
+#[derive(Debug, clap::Subcommand)]
+pub enum BindAction {
+    /// Compiles every job of a jobs file once and writes the `binding_inventory` the exports
+    /// imply: each job's observed outcome and every dce pair of each contract that compiled.
+    Discover(DiscoverArgs),
+}
+
+/// The arguments of `bind discover`.
+#[derive(Debug, clap::Args)]
+pub struct DiscoverArgs {
+    /// The jobs file: `{"jobs": [{"id", "source", "options"}]}`, sources relative to --base.
+    #[arg(long, value_name = "PATH")]
+    pub jobs: PathBuf,
+    /// The solar binary.
+    #[arg(long, value_name = "PATH")]
+    pub solar: PathBuf,
+    /// The directory the sources are relative to, which holds the inventory.
+    #[arg(long, value_name = "DIR")]
+    pub base: PathBuf,
+    /// The run's directory, which must not exist.
+    #[arg(long, value_name = "DIR")]
+    pub work: PathBuf,
+    /// Where the `binding_inventory` goes, in --base.
+    #[arg(long, value_name = "PATH")]
+    pub out: PathBuf,
+    /// The base commit the checkout's other commits are patches over.
+    #[arg(long, value_name = "COMMIT")]
+    pub base_commit: String,
+    /// The base commit's repository.
+    #[arg(long, value_name = "OWNER/NAME", default_value = "paradigmxyz/solar")]
+    pub base_repository: String,
+    /// The checkout whose commits over the base are the allowed patches; default: --base.
+    #[arg(long, value_name = "DIR")]
+    pub checkout: Option<PathBuf>,
+    /// Runs this many compiles at a time.
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+    pub parallel: u64,
+    /// Runs the compiles without the read-only-home sandbox.
+    #[arg(long)]
+    pub no_sandbox: bool,
 }
 
 /// The arguments of `run`.
@@ -492,6 +540,12 @@ pub fn bind_command(
     args: &BindArgs,
     err: &mut dyn std::io::Write,
 ) -> Result<i32> {
+    if let Some(BindAction::Discover(d)) = &args.action {
+        return discover_command(env, d, err);
+    }
+    let (Some(inventory), Some(report)) = (&args.inventory, &args.report) else {
+        return Err(Error::refused("bind: an inventory and --report are required"));
+    };
     let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
     let cgroup_parent = env.get("CERTIFY_CGROUP_PARENT").map(str::to_string);
     if cgroup_parent.is_none() && env.in_ci() {
@@ -499,7 +553,7 @@ pub fn bind_command(
             "bind: CERTIFY_CGROUP_PARENT must name a delegated cgroup in CI",
         ));
     }
-    let work = args.work.clone().unwrap_or_else(|| args.report.with_extension("d"));
+    let work = args.work.clone().unwrap_or_else(|| report.with_extension("d"));
     let runner = bind::StepRunner {
         cgroup_parent,
         memory_mb: settings.memory_mb.saturating_mul(settings.jobs),
@@ -521,8 +575,8 @@ pub fn bind_command(
         runner: runner.clone(),
     });
     let opts = bind::Options {
-        inventory: args.inventory.clone(),
-        report: args.report.clone(),
+        inventory: inventory.clone(),
+        report: report.clone(),
         checkout: args.checkout.clone().unwrap_or_else(|| root.to_path_buf()),
         work,
         runs: args.runs,
@@ -549,6 +603,56 @@ pub fn bind_command(
         bound.report.controls.len()
     );
     Ok(bound.report.exit)
+}
+
+/// `bind discover`: writes the inventory a set of compiles implies; prints what it found.
+pub fn discover_command(
+    env: &Env,
+    args: &DiscoverArgs,
+    err: &mut dyn std::io::Write,
+) -> Result<i32> {
+    let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
+    let runner = bind::StepRunner {
+        cgroup_parent: env.get("CERTIFY_CGROUP_PARENT").map(str::to_string),
+        memory_mb: settings.memory_mb,
+        admission_dir: args.work.join("admission"),
+        sandbox: !args.no_sandbox,
+        roots: crate::resources::Roots::system(),
+    };
+    let compile = bind::Solar::new(args.solar.clone(), runner)?;
+    let opts = bind::discover::Options {
+        jobs: args.jobs.clone(),
+        base: args.base.clone(),
+        work: args.work.join("compiles"),
+        out: args.out.clone(),
+        checkout: args.checkout.clone().unwrap_or_else(|| args.base.clone()),
+        bases: vec![solar_certify_schema::binding::Base {
+            repository: args.base_repository.clone(),
+            commit: args.base_commit.clone(),
+        }],
+        parallel: usize::try_from(args.parallel).unwrap_or(usize::MAX),
+    };
+    if args.work.exists() {
+        return Err(Error::refused(format!("{} already exists", args.work.display())));
+    }
+    util::create_dir(&args.work)?;
+    let found = bind::discover::discover(&opts, &compile)?;
+    let inv = &found.inventory;
+    let fails =
+        inv.jobs.iter().filter(|j| j.expect == solar_certify_schema::binding::Expect::Fails);
+    for id in &found.no_contract {
+        let _ = writeln!(err, "bind discover: {id} compiled without exporting a contract");
+    }
+    let _ = writeln!(
+        err,
+        "bind discover: {} jobs ({} fail), {} pairs, {} allowed patches, {} sources without a contract",
+        inv.jobs.len(),
+        fails.count(),
+        inv.pairs.len(),
+        inv.allowed_patches.len(),
+        found.no_contract.len()
+    );
+    Ok(0)
 }
 
 /// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
