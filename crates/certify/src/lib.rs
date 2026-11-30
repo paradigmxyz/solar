@@ -24,6 +24,7 @@ pub mod provenance;
 pub mod resources;
 pub mod run;
 pub mod sandbox;
+pub mod scan;
 pub mod util;
 pub mod verdict;
 
