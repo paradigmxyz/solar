@@ -59,7 +59,10 @@ fn static_words(p: &Value, enums: &FxHashMap<String, u16>) -> (Option<Vec<WordTy
             if abi_dynamic(inner) || (inner.starts_with("tuple") && has_dynamic(p)) {
                 return (None, Some((NESTED, format!("`{shown}`: an array of a dynamic type"))));
             }
-            return (None, Some((DYNAMIC, format!("`{shown}`: a dynamic array (calldata of any length)"))));
+            return (
+                None,
+                Some((DYNAMIC, format!("`{shown}`: a dynamic array (calldata of any length)"))),
+            );
         }
         let mut q = p.clone();
         q["type"] = Value::from(inner);
@@ -86,7 +89,13 @@ fn static_words(p: &Value, enums: &FxHashMap<String, u16>) -> (Option<Vec<WordTy
         for c in arr(p, "components") {
             let (ws, why) = static_words(c, enums);
             if let Some((DYNAMIC | NESTED, _)) = why {
-                return (None, Some((NESTED, format!("`{shown}`: a struct with a dynamic member `{}`", s(c, "name")))));
+                return (
+                    None,
+                    Some((
+                        NESTED,
+                        format!("`{shown}`: a struct with a dynamic member `{}`", s(c, "name")),
+                    )),
+                );
             }
             match ws {
                 Some(ws) => out.extend(ws),
@@ -108,7 +117,10 @@ fn static_words(p: &Value, enums: &FxHashMap<String, u16>) -> (Option<Vec<WordTy
         }
         return (
             Some(vec![WordType::FixedBytes { bytes: n }]),
-            Some(("ABI types: bytesN below 32 bytes", format!("`{t}`: a left-aligned word, which Abi.Param does not model"))),
+            Some((
+                "ABI types: bytesN below 32 bytes",
+                format!("`{t}`: a left-aligned word, which Abi.Param does not model"),
+            )),
         );
     }
     match param_of(p, enums) {
@@ -123,9 +135,10 @@ fn return_why(p: &Value, enums: &FxHashMap<String, u16>) -> Option<Why> {
         return None;
     }
     match static_words(p, enums).1? {
-        (DYNAMIC, why) => {
-            Some(("ABI types: dynamic return", why.replace("calldata of any length", "returndata of any length")))
-        }
+        (DYNAMIC, why) => Some((
+            "ABI types: dynamic return",
+            why.replace("calldata of any length", "returndata of any length"),
+        )),
         why => Some(why),
     }
 }
@@ -173,7 +186,8 @@ fn natspec(cx: &Cx<'_>, n: &Value) -> Vec<Tag> {
         let at = offset;
         offset += line.len();
         let body = line.trim_end();
-        let content = body.trim_start().trim_start_matches("///").trim_start_matches("/**").trim_start();
+        let content =
+            body.trim_start().trim_start_matches("///").trim_start_matches("/**").trim_start();
         let content = content.trim_start_matches('*').trim_start();
         let content = content.strip_suffix("*/").unwrap_or(content).trim();
         if let Some(rest) = content.strip_prefix('@') {
@@ -182,7 +196,11 @@ fn natspec(cx: &Cx<'_>, n: &Value) -> Vec<Tag> {
             tags.push(Tag {
                 tag: tag.to_string(),
                 text: text.trim().to_string(),
-                span: Span { start: start as u32, end: (span.start as usize + at + body.len()) as u32, ..at_line(&span, raw, at, body) },
+                span: Span {
+                    start: start as u32,
+                    end: (span.start as usize + at + body.len()) as u32,
+                    ..at_line(&span, raw, at, body)
+                },
             });
         } else if !content.is_empty() {
             match tags.last_mut() {
@@ -198,7 +216,11 @@ fn natspec(cx: &Cx<'_>, n: &Value) -> Vec<Tag> {
                     tags.push(Tag {
                         tag: "notice".into(),
                         text: content.to_string(),
-                        span: Span { start: start as u32, end: (span.start as usize + at + body.len()) as u32, ..at_line(&span, raw, at, body) },
+                        span: Span {
+                            start: start as u32,
+                            end: (span.start as usize + at + body.len()) as u32,
+                            ..at_line(&span, raw, at, body)
+                        },
                     });
                 }
             }
@@ -211,7 +233,11 @@ fn natspec(cx: &Cx<'_>, n: &Value) -> Vec<Tag> {
 fn at_line(doc: &Span, raw: &str, at: usize, body: &str) -> Span {
     let lines = raw[..at].matches('\n').count() as u32;
     let lead = body.find('@').unwrap_or(body.len() - body.trim_start().len());
-    let column = if lines == 0 { doc.column + body[..lead].chars().count() as u32 } else { body[..lead].chars().count() as u32 + 1 };
+    let column = if lines == 0 {
+        doc.column + body[..lead].chars().count() as u32
+    } else {
+        body[..lead].chars().count() as u32 + 1
+    };
     Span { file: doc.file.clone(), start: 0, end: 0, line: doc.line + lines, column }
 }
 
@@ -252,8 +278,11 @@ fn yul_detail(n: &Value) -> String {
             control.push(c);
         }
     }
-    let names: FxHashMap<&str, &str> =
-        nodes.iter().filter(|y| nt(y) == "YulIdentifier").map(|y| (s(y, "src"), s(y, "name"))).collect();
+    let names: FxHashMap<&str, &str> = nodes
+        .iter()
+        .filter(|y| nt(y) == "YulIdentifier")
+        .map(|y| (s(y, "src"), s(y, "name")))
+        .collect();
     let mut refs: Vec<&str> = Vec::new();
     for r in arr(n, "externalReferences") {
         if let Some(&x) = names.get(s(r, "src"))
@@ -285,8 +314,12 @@ fn ctor_word_why(f: &Value) -> Vec<String> {
         let t = ty(q);
         let null = Value::Null;
         let tn = obj(q, "typeName").unwrap_or(&null);
-        let dynamic = format!("parameter {name} of type {t}: a dynamic constructor argument; the deployment is stated for static word arguments only");
-        if nt(tn) == "ElementaryTypeName" && matches!(q.get("storageLocation").and_then(Value::as_str), None | Some("default")) {
+        let dynamic = format!(
+            "parameter {name} of type {t}: a dynamic constructor argument; the deployment is stated for static word arguments only"
+        );
+        if nt(tn) == "ElementaryTypeName"
+            && matches!(q.get("storageLocation").and_then(Value::as_str), None | Some("default"))
+        {
             let base = s(tn, "name");
             let uint = base.strip_prefix("uint").is_some_and(|b| {
                 b.is_empty() || b.parse::<u16>().is_ok_and(|n| n % 8 == 0 && (8..=256).contains(&n))
@@ -304,7 +337,9 @@ fn ctor_word_why(f: &Value) -> Vec<String> {
         let kind = nt(tn);
         if kind == "ArrayTypeName" && tn.get("length").is_some_and(|l| !l.is_null()) {
             why.push(format!("parameter {name} of type {t}: a static array, not one static word (only uintN and address words are bound for every argument)"));
-        } else if kind == "ArrayTypeName" || (kind == "ElementaryTypeName" && matches!(s(tn, "name"), "bytes" | "string")) {
+        } else if kind == "ArrayTypeName"
+            || (kind == "ElementaryTypeName" && matches!(s(tn, "name"), "bytes" | "string"))
+        {
             why.push(dynamic);
         } else if t.starts_with("struct ") {
             why.push(format!("parameter {name} of type {t}: a struct argument, not one static word (only uintN and address words are bound for every argument)"));
@@ -325,7 +360,12 @@ pub(super) struct Facts<'c, 'a> {
 }
 
 impl<'c, 'a> Facts<'c, 'a> {
-    pub(super) fn new(cx: &'c Cx<'a>, ast: &'a Value, cdef: &'a Value, slots: &'c FxHashMap<i64, U256>) -> Self {
+    pub(super) fn new(
+        cx: &'c Cx<'a>,
+        ast: &'a Value,
+        cdef: &'a Value,
+        slots: &'c FxHashMap<i64, U256>,
+    ) -> Self {
         let lin: Vec<&Value> = arr(cdef, "linearizedBaseContracts")
             .iter()
             .filter_map(|id| cx.by_id.get(&id.as_i64()?).copied())
@@ -337,7 +377,10 @@ impl<'c, 'a> Facts<'c, 'a> {
                 let count = arr(n, "members").len() as u16;
                 enums.insert(s(n, "name").to_string(), count);
                 let canonical = s(n, "canonicalName");
-                enums.insert(if canonical.is_empty() { s(n, "name") } else { canonical }.to_string(), count);
+                enums.insert(
+                    if canonical.is_empty() { s(n, "name") } else { canonical }.to_string(),
+                    count,
+                );
             }
         }
         Self { cx, ast, cdef, lin, slots, enums }
@@ -352,7 +395,9 @@ impl<'c, 'a> Facts<'c, 'a> {
             .map(|p| Param {
                 name: s(p, "name").to_string(),
                 abi_type: abi_canon(p),
-                words: if abi_dynamic(s(p, "type")) || (s(p, "type").starts_with("tuple") && has_dynamic(p)) {
+                words: if abi_dynamic(s(p, "type"))
+                    || (s(p, "type").starts_with("tuple") && has_dynamic(p))
+                {
                     None
                 } else {
                     static_words(p, &self.enums).0
@@ -402,7 +447,11 @@ impl<'c, 'a> Facts<'c, 'a> {
         tags
     }
 
-    pub(super) fn interface(&mut self, abi: &Value, storage: &[solar_sema::output::StorageLayoutEntry]) -> Interface {
+    pub(super) fn interface(
+        &mut self,
+        abi: &Value,
+        storage: &[solar_sema::output::StorageLayoutEntry],
+    ) -> Interface {
         let items = abi.as_array().map_or(&[][..], Vec::as_slice);
         let mut functions = Vec::new();
         for e in items.iter().filter(|e| s(e, "type") == "function") {
@@ -413,7 +462,11 @@ impl<'c, 'a> Facts<'c, 'a> {
                 name: s(e, "name").to_string(),
                 signature: sig,
                 selector: sel,
-                kind: if nt(def) == "VariableDeclaration" { EntryKind::Getter } else { EntryKind::Function },
+                kind: if nt(def) == "VariableDeclaration" {
+                    EntryKind::Getter
+                } else {
+                    EntryKind::Function
+                },
                 inputs: self.params(arr(e, "inputs")),
                 outputs: self.params(arr(e, "outputs")),
                 mutability: mutability(s(e, "stateMutability")),
@@ -429,17 +482,23 @@ impl<'c, 'a> Facts<'c, 'a> {
             .map(|e| {
                 let sig = signature(e);
                 let anonymous = e.get("anonymous").and_then(Value::as_bool) == Some(true);
-                let topic = (!anonymous).then(|| Word::from(U256::from_be_bytes(keccak256(sig.as_bytes()).0)));
+                let topic = (!anonymous)
+                    .then(|| Word::from(U256::from_be_bytes(keccak256(sig.as_bytes()).0)));
                 Event { signature: sig, topic }
             })
             .collect();
-        let ctor_def = nodes(self.cdef).find(|n| nt(n) == "FunctionDefinition" && s(n, "kind") == "constructor");
-        let constructor = items.iter().find(|e| s(e, "type") == "constructor").map(|e| Constructor {
-            inputs: self.params(arr(e, "inputs")),
-            payable: s(e, "stateMutability") == "payable",
-            natspec: ctor_def.map(|d| natspec(self.cx, d)).unwrap_or_default(),
-        });
-        let fallback = items.iter().find(|e| s(e, "type") == "fallback").map(|e| mutability(s(e, "stateMutability")));
+        let ctor_def = nodes(self.cdef)
+            .find(|n| nt(n) == "FunctionDefinition" && s(n, "kind") == "constructor");
+        let constructor =
+            items.iter().find(|e| s(e, "type") == "constructor").map(|e| Constructor {
+                inputs: self.params(arr(e, "inputs")),
+                payable: s(e, "stateMutability") == "payable",
+                natspec: ctor_def.map(|d| natspec(self.cx, d)).unwrap_or_default(),
+            });
+        let fallback = items
+            .iter()
+            .find(|e| s(e, "type") == "fallback")
+            .map(|e| mutability(s(e, "stateMutability")));
         let receive = items.iter().any(|e| s(e, "type") == "receive");
         let mut immutables = Vec::new();
         for c in self.lin.iter().rev() {
@@ -468,7 +527,10 @@ impl<'c, 'a> Facts<'c, 'a> {
                     .by_id
                     .get(&(e.ast_id as i64))
                     .and_then(|v| self.lin.iter().find(|c| nodes(c).any(|n| key(n) == key(v))))
-                    .map_or_else(|| e.contract.rsplit(':').next().unwrap_or("").to_string(), |c| s(c, "name").to_string()),
+                    .map_or_else(
+                        || e.contract.rsplit(':').next().unwrap_or("").to_string(),
+                        |c| s(c, "name").to_string(),
+                    ),
             })
             .collect();
         Interface {
@@ -492,7 +554,12 @@ impl<'c, 'a> Facts<'c, 'a> {
         let lin = self.lin.clone();
         let mut features: Vec<Feature> = Vec::new();
         let mut block = |feature: &str, n: &Value, detail: String, creation: bool| {
-            features.push(Feature { feature: feature.to_string(), span: cx.span(n), detail, creation_only: creation });
+            features.push(Feature {
+                feature: feature.to_string(),
+                span: cx.span(n),
+                detail,
+                creation_only: creation,
+            });
         };
         for n in nodes(self.ast).filter(|n| nt(n) == "ImportDirective") {
             block("imports", n, "the source imports other files; the driver takes one self-contained file and never flattens (a frozen import closure is not supported yet)".into(), false);
@@ -502,30 +569,66 @@ impl<'c, 'a> Facts<'c, 'a> {
             for spec in arr(c, "baseContracts") {
                 if spec.get("arguments").is_some_and(|a| !a.is_null()) {
                     let base = obj(spec, "baseName").map_or("", |b| s(b, "name"));
-                    block("inheritance: base constructor arguments", spec, format!("{} passes arguments to the base constructor {base}: base constructor arguments are not handled yet", s(c, "name")), true);
+                    block(
+                        "inheritance: base constructor arguments",
+                        spec,
+                        format!(
+                            "{} passes arguments to the base constructor {base}: base constructor arguments are not handled yet",
+                            s(c, "name")
+                        ),
+                        true,
+                    );
                 }
             }
-            for f in nodes(c).filter(|n| nt(n) == "FunctionDefinition" && s(n, "kind") == "constructor") {
+            for f in
+                nodes(c).filter(|n| nt(n) == "FunctionDefinition" && s(n, "kind") == "constructor")
+            {
                 for m in arr(f, "modifiers") {
                     let name = obj(m, "modifierName");
                     let r = name.and_then(|n| int(n, "referencedDeclaration"));
                     let mname = name.map_or("", |n| s(n, "name"));
-                    if s(m, "kind") == "baseConstructorSpecifier" || r.is_some_and(|r| lin_ids.contains(&r)) {
+                    if s(m, "kind") == "baseConstructorSpecifier"
+                        || r.is_some_and(|r| lin_ids.contains(&r))
+                    {
                         if m.get("arguments").is_some_and(|a| !a.is_null()) {
-                            block("inheritance: base constructor arguments", m, format!("{}'s constructor passes arguments to the base constructor {mname}: base constructor arguments are not handled yet", s(c, "name")), true);
+                            block(
+                                "inheritance: base constructor arguments",
+                                m,
+                                format!(
+                                    "{}'s constructor passes arguments to the base constructor {mname}: base constructor arguments are not handled yet",
+                                    s(c, "name")
+                                ),
+                                true,
+                            );
                         }
                     } else if key(c) != key(self.cdef) {
-                        block("inheritance: modifier on a base constructor", m, format!("the constructor of base {} has the modifier {mname}: modifiers on base constructors are not handled", s(c, "name")), true);
+                        block(
+                            "inheritance: modifier on a base constructor",
+                            m,
+                            format!(
+                                "the constructor of base {} has the modifier {mname}: modifiers on base constructors are not handled",
+                                s(c, "name")
+                            ),
+                            true,
+                        );
                     }
                 }
             }
         }
         let (inline, delegate) = sibling_code(self.ast, &lin);
         for (call, lib, f) in &delegate {
-            block("external call", call, format!("{lib}.{f} is a public library function: the call runs the deployed library {lib} by DELEGATECALL, a sibling's code outside the certified contract"), false);
+            block(
+                "external call",
+                call,
+                format!(
+                    "{lib}.{f} is a public library function: the call runs the deployed library {lib} by DELEGATECALL, a sibling's code outside the certified contract"
+                ),
+                false,
+            );
         }
         let inline_defs: Vec<&Value> = inline.iter().map(|&(n, _)| n).collect();
-        let own: FxHashSet<i64> = lin.iter().flat_map(|c| walk(c)).filter_map(|n| int(n, "id")).collect();
+        let own: FxHashSet<i64> =
+            lin.iter().flat_map(|c| walk(c)).filter_map(|n| int(n, "id")).collect();
         let mut loop_why: FxHashMap<usize, (String, Option<String>)> = FxHashMap::default();
         for c in &lin {
             for (lp, f, why) in loop_shapes(c) {
@@ -542,23 +645,48 @@ impl<'c, 'a> Facts<'c, 'a> {
         let creation_loops = creation_only_loops(&lin, &inline_defs);
         let unroll = unrolled(&lin);
         let all: Vec<&Value> = lin.iter().chain(&inline_defs).flat_map(|c| walk(c)).collect();
-        let runtime_loops: Vec<usize> = all.iter().filter(|n| is_loop(n) && !creation_loops.contains(&key(n))).map(|n| key(n)).collect();
-        let unroll_all = !runtime_loops.is_empty() && runtime_loops.iter().all(|k| unroll.contains_key(k));
+        let runtime_loops: Vec<usize> = all
+            .iter()
+            .filter(|n| is_loop(n) && !creation_loops.contains(&key(n)))
+            .map(|n| key(n))
+            .collect();
+        let unroll_all =
+            !runtime_loops.is_empty() && runtime_loops.iter().all(|k| unroll.contains_key(k));
         let (runtime_nodes, runtime_unresolved) = runtime_reach(&lin, &inline_defs);
         let mut ctor_ok = None;
         for &n in &all {
             let t = nt(n);
             match t {
-                "InlineAssembly" => block("inline assembly", n, format!("assembly blocks have no SolidCore source semantics here{}", yul_detail(n)), false),
-                "TryStatement" => block("external call", n, "try/catch makes an external call".into(), false),
-                "NewExpression" => block("contract creation", n, "new creates a contract (CREATE)".into(), false),
+                "InlineAssembly" => block(
+                    "inline assembly",
+                    n,
+                    format!(
+                        "assembly blocks have no SolidCore source semantics here{}",
+                        yul_detail(n)
+                    ),
+                    false,
+                ),
+                "TryStatement" => {
+                    block("external call", n, "try/catch makes an external call".into(), false)
+                }
+                "NewExpression" => {
+                    block("contract creation", n, "new creates a contract (CREATE)".into(), false)
+                }
                 _ if is_loop(n) && (creation_loops.contains(&key(n)) || unroll_all) => {}
                 _ if is_loop(n) => {
-                    let (fname, why) = loop_why.get(&key(n)).cloned().unwrap_or_else(|| (String::new(), Some("a loop outside every function".into())));
+                    let (fname, why) = loop_why.get(&key(n)).cloned().unwrap_or_else(|| {
+                        (String::new(), Some("a loop outside every function".into()))
+                    });
                     let detail = match why {
-                        Some(why) => format!("{fname}: outside the source erasure's counted loop: {why}"),
-                        None if t == "WhileStatement" => format!("{fname}: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet"),
-                        None => format!("{fname}: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet"),
+                        Some(why) => {
+                            format!("{fname}: outside the source erasure's counted loop: {why}")
+                        }
+                        None if t == "WhileStatement" => format!(
+                            "{fname}: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet"
+                        ),
+                        None => format!(
+                            "{fname}: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet"
+                        ),
                     };
                     let creation_only = !runtime_unresolved
                         && !creation_unresolved
@@ -570,9 +698,15 @@ impl<'c, 'a> Facts<'c, 'a> {
                 "FunctionDefinition" => {
                     let kind = s(n, "kind");
                     if s(n, "stateMutability") == "payable" {
-                        block("value transfer", n, format!("{kind} {} is payable", s(n, "name")), kind == "constructor");
+                        block(
+                            "value transfer",
+                            n,
+                            format!("{kind} {} is payable", s(n, "name")),
+                            kind == "constructor",
+                        );
                     }
-                    let has_params = obj(n, "parameters").is_some_and(|p| !arr(p, "parameters").is_empty());
+                    let has_params =
+                        obj(n, "parameters").is_some_and(|p| !arr(p, "parameters").is_empty());
                     if kind == "constructor" && has_params {
                         let why = ctor_word_why(n);
                         if why.is_empty() {
@@ -583,15 +717,44 @@ impl<'c, 'a> Facts<'c, 'a> {
                         }
                     }
                     if matches!(kind, "receive" | "fallback") {
-                        block("fallback", n, format!("{kind} function: calls outside the ABI's functions"), false);
+                        block(
+                            "fallback",
+                            n,
+                            format!("{kind} function: calls outside the ABI's functions"),
+                            false,
+                        );
                     }
                 }
                 "MemberAccess" if matches!(s(n, "memberName"), "creationCode" | "runtimeCode") => {
-                    block("contract creation", n, format!("type(...).{} embeds another contract's bytecode", s(n, "memberName")), false);
+                    block(
+                        "contract creation",
+                        n,
+                        format!(
+                            "type(...).{} embeds another contract's bytecode",
+                            s(n, "memberName")
+                        ),
+                        false,
+                    );
                 }
-                "MemberAccess" if matches!(s(n, "memberName"), "call" | "delegatecall" | "staticcall" | "transfer" | "send" | "code" | "codehash" | "balance") => {
+                "MemberAccess"
+                    if matches!(
+                        s(n, "memberName"),
+                        "call"
+                            | "delegatecall"
+                            | "staticcall"
+                            | "transfer"
+                            | "send"
+                            | "code"
+                            | "codehash"
+                            | "balance"
+                    ) =>
+                {
                     let m = s(n, "memberName");
-                    let feature = if matches!(m, "code" | "codehash" | "balance") { "account read" } else { "external call" };
+                    let feature = if matches!(m, "code" | "codehash" | "balance") {
+                        "account read"
+                    } else {
+                        "external call"
+                    };
                     block(feature, n, format!(".{m} on an address"), false);
                 }
                 "FunctionCall" => {
@@ -599,35 +762,66 @@ impl<'c, 'a> Facts<'c, 'a> {
                     let e = obj(n, "expression").unwrap_or(&null);
                     let t = ty(e);
                     let r = int(e, "referencedDeclaration");
-                    if t.contains(" external") && (r.is_none_or(|r| !own.contains(&r)) || nt(e) == "MemberAccess") {
+                    if t.contains(" external")
+                        && (r.is_none_or(|r| !own.contains(&r)) || nt(e) == "MemberAccess")
+                    {
                         let short: String = t.chars().take(80).collect();
-                        block("external call", n, format!("a call of an external function ({short})"), false);
+                        block(
+                            "external call",
+                            n,
+                            format!("a call of an external function ({short})"),
+                            false,
+                        );
                     }
                 }
-                "Identifier" if matches!(s(n, "name"), "selfdestruct" | "gasleft" | "blockhash") => {
-                    block("environment", n, format!("{} is outside the source semantics' environment", s(n, "name")), false);
+                "Identifier"
+                    if matches!(s(n, "name"), "selfdestruct" | "gasleft" | "blockhash") =>
+                {
+                    block(
+                        "environment",
+                        n,
+                        format!("{} is outside the source semantics' environment", s(n, "name")),
+                        false,
+                    );
                 }
                 _ => {}
             }
         }
         // Recursion.
-        let variables: FxHashSet<i64> = cx.by_id.values().filter(|n| nt(n) == "VariableDeclaration").filter_map(|n| int(n, "id")).collect();
+        let variables: FxHashSet<i64> = cx
+            .by_id
+            .values()
+            .filter(|n| nt(n) == "VariableDeclaration")
+            .filter_map(|n| int(n, "id"))
+            .collect();
         let (cycles, values) = recursion_cycles(&lin, &variables, &inline_defs);
         let mut recursion = Vec::new();
         for (names, call, _) in &cycles {
-            let fns: Vec<&Value> = walk(self.cdef).into_iter().filter(|n| nt(n) == "FunctionDefinition" && s(n, "name") == names[0]).collect();
+            let fns: Vec<&Value> = walk(self.cdef)
+                .into_iter()
+                .filter(|n| nt(n) == "FunctionDefinition" && s(n, "name") == names[0])
+                .collect();
             let fns = if fns.is_empty() {
-                cx.by_id.values().copied().filter(|n| nt(n) == "FunctionDefinition" && s(n, "name") == names[0]).collect()
+                cx.by_id
+                    .values()
+                    .copied()
+                    .filter(|n| nt(n) == "FunctionDefinition" && s(n, "name") == names[0])
+                    .collect()
             } else {
                 fns
             };
             let doc = if fns.len() == 1 { doc_text(fns[0]) } else { "" };
             let decreases = doc.find("@custom:decreases").and_then(|i| {
-                let rest = doc[i + "@custom:decreases".len()..].trim_start_matches([' ', '\t', '\r', '\n']);
+                let rest = doc[i + "@custom:decreases".len()..]
+                    .trim_start_matches([' ', '\t', '\r', '\n']);
                 let measure = rest.split('\n').next().unwrap_or("").trim_end();
                 (!measure.is_empty()).then(|| measure.to_string())
             });
-            recursion.push(Recursion { functions: names.clone(), decreases: decreases.clone(), span: cx.span(call) });
+            recursion.push(Recursion {
+                functions: names.clone(),
+                decreases: decreases.clone(),
+                span: cx.span(call),
+            });
             if names.len() == 1 && decreases.is_some() {
                 continue;
             }
@@ -635,7 +829,11 @@ impl<'c, 'a> Facts<'c, 'a> {
                 "unsupported: {} can call {} {}",
                 names.join(" and "),
                 if names.len() == 1 { "itself" } else { "each other" },
-                if names.len() > 1 { "(only one function calling itself, with @custom:decreases, has cut points)" } else { "(no @custom:decreases measure for its recursive call sites)" },
+                if names.len() > 1 {
+                    "(only one function calling itself, with @custom:decreases, has cut points)"
+                } else {
+                    "(no @custom:decreases measure for its recursive call sites)"
+                },
             );
             block("recursion", call, detail, false);
         }
@@ -661,11 +859,26 @@ impl<'c, 'a> Facts<'c, 'a> {
             }
         }
         if !any {
-            block("no functions", self.cdef, "the contract has no external functions".into(), false);
+            block(
+                "no functions",
+                self.cdef,
+                "the contract has no external functions".into(),
+                false,
+            );
         }
         if let Some(ctor) = ctor_ok {
-            for v in nodes(self.cdef).filter(|v| nt(v) == "VariableDeclaration" && s(v, "mutability") == "immutable") {
-                block("constructor parameters", ctor, format!("immutable {} with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode", s(v, "name")), false);
+            for v in nodes(self.cdef)
+                .filter(|v| nt(v) == "VariableDeclaration" && s(v, "mutability") == "immutable")
+            {
+                block(
+                    "constructor parameters",
+                    ctor,
+                    format!(
+                        "immutable {} with constructor arguments: the runtime bytes the constructor deploys depend on the arguments, and the statement binds one runtime bytecode",
+                        s(v, "name")
+                    ),
+                    false,
+                );
             }
         }
         // Loops.
@@ -697,7 +910,13 @@ impl<'c, 'a> Facts<'c, 'a> {
                     for k in keys.into_iter().rev() {
                         match &map[k] {
                             v @ Value::Object(_) => stack.push((v, inner, checked)),
-                            Value::Array(items) => stack.extend(items.iter().rev().filter(|v| v.is_object()).map(|v| (v, inner, checked))),
+                            Value::Array(items) => stack.extend(
+                                items
+                                    .iter()
+                                    .rev()
+                                    .filter(|v| v.is_object())
+                                    .map(|v| (v, inner, checked)),
+                            ),
                             _ => {}
                         }
                     }
