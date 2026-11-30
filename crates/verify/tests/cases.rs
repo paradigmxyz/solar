@@ -2110,3 +2110,23 @@ fn widen() {
 fn reveal_range() {
     check("tests/cases/reveal_range.sol")
 }
+
+#[test]
+fn opaque_recursion() {
+    check("tests/cases/opaque_recursion.sol")
+}
+
+#[test]
+fn reveal_alias() {
+    check("tests/cases/reveal_alias.sol")
+}
+
+#[test]
+fn reveal_mutual() {
+    check("tests/cases/reveal_mutual.sol")
+}
+
+#[test]
+fn reveal_view() {
+    check("tests/cases/reveal_view.sol")
+}

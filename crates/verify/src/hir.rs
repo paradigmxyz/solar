@@ -367,7 +367,14 @@ impl Names {
         for c in &prog.contracts {
             for f in c.funcs.iter().chain(&c.overridden) {
                 let site = Site::Func(f.span);
-                for sp in f.requires.iter().chain(&f.ensures).chain(&f.succeeds).chain(&f.checks) {
+                for sp in f
+                    .requires
+                    .iter()
+                    .chain(&f.ensures)
+                    .chain(&f.succeeds)
+                    .chain(&f.checks)
+                    .chain(&f.decreases)
+                {
                     specs.push((sp.expr.span, site));
                 }
                 for t in f.triggers.iter().flatten() {
