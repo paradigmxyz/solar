@@ -2537,3 +2537,94 @@ fn loop_heads_doc() {
     assert_data_eq!(doc.write(), file!["cases/loop_heads/Counter.loop-heads.doc.json"]);
     let _ = std::fs::remove_dir_all(&out);
 }
+
+#[test]
+fn read_requires() {
+    check("tests/cases/read_requires.sol")
+}
+
+/// A read hook on a public variable refuses the file: its getter reads every key.
+#[test]
+fn read_requires_public() {
+    let run = run_verifier(&["--dry-run", "tests/cases/read_requires_public.sol"]);
+    assert_ne!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("@custom:read-requires on a public state variable"),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stdout.contains("PublicHook.create"), "{}", run.stdout);
+}
+
+/// A read hook's condition runs at every read: one that writes state, real or ghost, is no
+/// erasable ghost code, and nothing in the file is verified.
+#[test]
+fn read_requires_effect() {
+    let run = run_verifier(&["--dry-run", "tests/cases/read_requires_effect.sol"]);
+    assert_ne!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains("ghost code writes real `allowed`"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("a @custom:read-requires condition writes `seen`"),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stdout.contains("HookEffect.readMutatesProof"), "{}", run.stdout);
+    assert!(!run.stdout.contains("HookEffectGhost.readMutatesGhost"), "{}", run.stdout);
+}
+
+#[test]
+fn read_requires_writes() {
+    check("tests/cases/read_requires_writes.sol")
+}
+
+/// In name mode (`SOLAR_VERIFY_NO_HIR`), every `ok_*` function of `file` verifies and no other
+/// function `check` tests (`bad_*`, or one with `// expect:` lines) does.
+fn check_name_mode(file: &str) {
+    if z3_missing() {
+        return;
+    }
+    let src = std::fs::read_to_string(file).unwrap();
+    let (got, stderr) = name_mode(file);
+    let lines: Vec<&str> = src.lines().collect();
+    for (ln, line) in lines.iter().enumerate() {
+        let Some(pos) = line.find("function ") else { continue };
+        let name: String =
+            line[pos + 9..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let expects = lines[..ln]
+            .iter()
+            .rev()
+            .take_while(|l| l.trim_start().starts_with("//"))
+            .any(|l| l.trim_start().starts_with("// expect:"));
+        let st: Vec<&str> = got
+            .iter()
+            .filter(|(k, _)| k.rsplit('.').next() == Some(name.as_str()))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        if name.starts_with("ok_") {
+            assert!(
+                !st.is_empty() && st.iter().all(|s| *s == "verified"),
+                "{name}: {st:?}\n{stderr}"
+            );
+        } else if name.starts_with("bad_") || expects {
+            assert!(!st.contains(&"verified"), "{name}: {st:?}\n{stderr}");
+        }
+    }
+}
+
+/// A read hook's condition is evaluated in the state alone and adds nothing to the proof of the
+/// code around the read, in both modes.
+#[test]
+fn read_requires_isolated() {
+    let file = "tests/cases/read_requires_isolated.sol";
+    check(file);
+    check_name_mode(file);
+}
+
+/// Names starting with `__` are the spec parser's own: a read hook naming one refuses the file.
+#[test]
+fn read_requires_reserved() {
+    let run = run_verifier(&["--dry-run", "tests/cases/read_requires_reserved.sol"]);
+    assert_ne!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains("may not name anything starting with `__`"), "{}", run.stderr);
+    assert!(!run.stdout.contains("Reserved.read"), "{}", run.stdout);
+}

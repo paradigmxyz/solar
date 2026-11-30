@@ -509,6 +509,12 @@ impl<'p, 'a> Vc<'p, 'a> {
         if sv.constant || sv.immutable || sv.ghost {
             return Ok(None);
         }
+        if self.read_hook(&k).is_some() {
+            return unsupported(
+                span,
+                format!("assembly `{n}.{f}` of a variable with @custom:read-requires"),
+            );
+        }
         if sv.transient {
             return unsupported(span, format!("assembly `{n}.{f}` of a transient variable"));
         }

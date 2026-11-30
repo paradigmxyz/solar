@@ -2,12 +2,13 @@
 //!
 //! Ghost code is everything solar-verify runs that the EVM does not: `@custom:ghost x = e`
 //! updates, the expressions of every spec (asserts, assumes, loop invariants and variants,
-//! requires, ensures, invariants, lemma arguments) and the bodies of the lemmas that
-//! `@custom:use` applies and of the functions ghost updates call. Ghost state is the variables
-//! a contract declares with `@custom:ghost T name`. A proof about the program with its ghost code
-//! is a proof about the deployed program only if erasing that code leaves every real execution
-//! unchanged. Following Filliâtre, Gondelman and Paskevich, "The Spirit of Ghost Code" (CAV 2014),
-//! that holds when ghost code and real code do not interfere:
+//! requires, ensures, invariants, read hooks, lemma arguments) and the bodies of the lemmas that
+//! `@custom:use` applies and of the functions ghost updates call. A read hook's condition runs
+//! at every read of its variable, so it may write no state at all, ghost or real. Ghost state is
+//! the variables a contract declares with `@custom:ghost T name`. A proof about the program with
+//! its ghost code is a proof about the deployed program only if erasing that code leaves every real
+//! execution unchanged. Following Filliâtre, Gondelman and Paskevich, "The Spirit of Ghost Code"
+//! (CAV 2014), that holds when ghost code and real code do not interfere:
 //!
 //! - ghost code writes only ghost state (it may read real state);
 //! - ghost code does not change real control flow: it never reverts (`require`, `assert`, `revert`,
@@ -72,6 +73,8 @@ pub(crate) enum Rule {
     Loop,
     /// A ghost function is recursive.
     Recursion,
+    /// A read hook's condition has an effect.
+    Hook,
 }
 
 impl Rule {
@@ -90,6 +93,9 @@ impl Rule {
                 "ghost code terminates: every loop it runs needs a `@custom:decreases` variant"
             }
             Self::Recursion => "ghost code terminates: ghost functions may not be recursive",
+            Self::Hook => {
+                "a @custom:read-requires condition is evaluated at every read, so it writes nothing"
+            }
         }
     }
 }
@@ -196,6 +202,14 @@ impl<'p, 'a> Cx<'p, 'a> {
         for inv in c.invariants.iter().chain(&c.lock_stable).chain(c.lock_expr.as_ref()) {
             self.spec(c, inv, &sc, Mode::Spec);
         }
+        // A read hook's condition is a spec evaluated in the state of each read: graded as one,
+        // and it may write nothing, not even a ghost.
+        for h in &c.read_hooks {
+            sc.locals = h.binders.iter().map(|(n, _)| n.clone()).collect();
+            self.spec(c, &h.body, &sc, Mode::Spec);
+            self.hook_effects(&h.body, &sc);
+        }
+        sc.locals = FxHashSet::default();
         for f in c.funcs.iter().chain(&c.overridden) {
             sc.func = Some(format!("{}.{}", c.name, f.name));
             sc.locals = self.locals(f.item, &sc);
@@ -471,6 +485,40 @@ impl<'p, 'a> Cx<'p, 'a> {
                 self.work.push((lc, lf));
                 self.lemma_roots.push((lc, lf));
             }
+        }
+    }
+
+    /// The writes in read hook condition `sp` that `spec` allows (of ghosts): the condition
+    /// runs at every read of its variable, so it may have no effect at all.
+    fn hook_effects(&mut self, sp: &Spec<'a>, sc: &Scope) {
+        let mut found = vec![];
+        walk::sub_exprs(sp.expr, &mut |x| {
+            let target = match &x.kind {
+                ExprKind::Assign(l, ..) | ExprKind::Delete(l) => Some(&**l),
+                ExprKind::Unary(op, l)
+                    if matches!(
+                        op.kind,
+                        UnOpKind::PreInc | UnOpKind::PreDec | UnOpKind::PostInc | UnOpKind::PostDec
+                    ) =>
+                {
+                    Some(&**l)
+                }
+                ExprKind::Call(callee, _) => match &callee.peel_parens().kind {
+                    ExprKind::Member(b, m) if matches!(m.as_str(), "push" | "pop") => Some(&**b),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(l) = target else { return };
+            // Writes of real state are reported by `spec`.
+            for r in walk::root(l) {
+                if sc.is_ghost(&r) {
+                    found.push(format!("a @custom:read-requires condition writes `{r}`"));
+                }
+            }
+        });
+        for msg in found {
+            self.emit(sp.span, Rule::Hook, msg, sc);
         }
     }
 
