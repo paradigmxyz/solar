@@ -13,8 +13,11 @@ wrong inference only fails a proof; nothing here is a reason to pass.
 | `fuel` | the one loop's header, `B`, `E`, `X` and `F = E + M * B + X`; `fixed_fuel`: the `FixedFuel` document with `Kmax` and the verdict line | `Verify.Gas.FixedFuel.verdictOf` | `fixed_fuel.py`'s control-flow part, `loop_resources.py`'s numbers |
 | `gas` | `gasBoundL = 22100 * fuel * max(costs) + 3w + w^2/512`, `w = top / 32` | `AssembleLoop.gasBoundL` | `gen_ctxgas.gas_bound` |
 
-`Contract::read(dir)` reads one contract's export directory and `Contract::asm_cert` writes the
-`asm_cert` document for its final EVM IR.
+`Contract::read(dir)` reads one contract's export directory and writes its `asm_cert` documents,
+each with its route set explicitly: `asm_cert` (`loop` or `known`, with `knowns`),
+`asm_cert_contexts` (`contexts`, with `ctxs` and memory unbounded), `asm_cert_contexts_gas`
+(`contexts`, with `ctxs`, `skipped`, the checked blocks' `top` and, given the block fuel,
+`gas_bound`) and `asm_cert_recursive` (`recursive`, with `frames`).
 
 The source-level part of the fixed-fuel stage (the counted loop's shape from the solc AST, which
 gives `M` and where the limit is read) is the caller's: `fixed_fuel` takes it as a `LoopBound`.

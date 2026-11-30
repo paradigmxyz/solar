@@ -1,0 +1,60 @@
+{
+  "schema": "solar-certify",
+  "version": "1.5",
+  "kind": "asm_cert",
+  "body": {
+    "bytecode_sha256": "daed21b0c790bb2c08bcf999c9ebc6fea950c213ea0a799418552aa14c18f6ec",
+    "cert": {
+      "calls": false,
+      "costs": [
+        35,
+        3,
+        7,
+        9
+      ],
+      "creates": false,
+      "env": false,
+      "needs": [
+        0,
+        0,
+        1,
+        2
+      ],
+      "offsets": [
+        0,
+        52,
+        56,
+        65
+      ],
+      "reads": false,
+      "rets": [],
+      "top": "64",
+      "turned": [],
+      "types": [
+        [],
+        [],
+        [
+          false
+        ],
+        [
+          false,
+          false
+        ]
+      ]
+    },
+    "ctxs": null,
+    "frames": null,
+    "gas_bound": null,
+    "knowns": null,
+    "maxs": [
+      0,
+      1,
+      1,
+      2
+    ],
+    "route": "loop",
+    "skipped": [],
+    "stage": "Evm5.json",
+    "stage_sha256": "84eedf36390790933565b2652414b84c5aeeeec6096eafcb0a0e5dc4d0eba12c"
+  }
+}
