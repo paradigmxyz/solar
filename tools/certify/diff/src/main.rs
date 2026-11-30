@@ -158,6 +158,62 @@ struct FrontendEntry {
     report: frontend::FrontendReport,
 }
 
+/// One row of a run's list: an id, a source path and a contract name.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub id: String,
+    pub source: String,
+    pub contract: String,
+}
+
+/// Parses a run's list: blank lines and lines starting with `#` are skipped; every other line must
+/// be exactly three non-empty tab-separated fields, and ids must be distinct (each names a report
+/// file). Any other line refuses the whole list, by its line number, so no listed contract is
+/// silently left unchecked.
+pub(crate) fn parse_list(text: &str) -> Result<Vec<Row>, String> {
+    let mut rows = vec![];
+    let mut ids = std::collections::BTreeSet::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [id, source, contract] = fields[..] else {
+            return Err(format!(
+                "line {}: {} tab-separated fields, expected 3 (id, source, contract)",
+                n + 1,
+                fields.len()
+            ));
+        };
+        if let Some(which) = [("id", id), ("source", source), ("contract", contract)]
+            .iter()
+            .find(|(_, v)| v.trim().is_empty() || v.trim() != *v)
+            .map(|(k, _)| *k)
+        {
+            return Err(format!("line {}: the {which} field is empty or padded", n + 1));
+        }
+        if !ids.insert(id.to_string()) {
+            return Err(format!("line {}: id {id} is listed twice", n + 1));
+        }
+        rows.push(Row { id: id.into(), source: source.into(), contract: contract.into() });
+    }
+    Ok(rows)
+}
+
+/// Reads and parses a run's list, or exits 2 before checking anything.
+fn read_list(path: &str) -> Vec<Row> {
+    let parsed = std::fs::read_to_string(path)
+        .map_err(|e| format!("reading {path}: {e}"))
+        .and_then(|t| parse_list(&t).map_err(|e| format!("{path}: {e}")));
+    match parsed {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("solar-certify-diff: the list is refused: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
 /// The exit status of a run over many entries: 2 if any errored, else 1 if any diverged, else 3
 /// if any is incomplete or there are none, else 0. A divergence is never masked by an incomplete
 /// entry, and an empty list never passes.
@@ -638,16 +694,13 @@ fn main() {
             let out_dir = PathBuf::from(get("--out-dir").unwrap_or_else(|| usage()));
             let jobs: usize = get("--jobs").and_then(|j| j.parse().ok()).unwrap_or(4);
             std::fs::create_dir_all(&out_dir).unwrap();
-            let rows: Vec<(String, String, String)> = std::fs::read_to_string(&list)
-                .expect("reading the list")
-                .lines()
-                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-                .map(|l| {
-                    let c: Vec<&str> = l.split('\t').collect();
-                    (c[0].to_string(), c[1].to_string(), c[2].to_string())
-                })
-                .collect();
-            let queue = std::sync::Mutex::new(rows.into_iter().enumerate().collect::<Vec<_>>());
+            let rows = read_list(&list);
+            let queue = std::sync::Mutex::new(
+                rows.into_iter()
+                    .map(|r| (r.id, r.source, r.contract))
+                    .enumerate()
+                    .collect::<Vec<_>>(),
+            );
             let results = std::sync::Mutex::new(vec![]);
             std::thread::scope(|s| {
                 for _ in 0..jobs {
@@ -705,11 +758,8 @@ fn main() {
             std::fs::create_dir_all(&out_dir).unwrap();
             let mut all = vec![];
             let mut verdicts = vec![];
-            for l in std::fs::read_to_string(&list).expect("reading the list").lines() {
-                let c: Vec<&str> = l.split('\t').collect();
-                if c.len() < 3 || l.starts_with('#') {
-                    continue;
-                }
+            for row in read_list(&list) {
+                let c = [row.id.as_str(), row.source.as_str(), row.contract.as_str()];
                 let r = frontend::check(&o.lean_dir, &o.solc, &o.solar, Path::new(c[1]), c[2]);
                 let v = frontend::verdict(&r);
                 verdicts.push(v);

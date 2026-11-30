@@ -67,7 +67,9 @@ Exit status:
 Only status 0 may let a certification record be written.
 
 `corpus --list LIST.tsv --out-dir DIR --jobs N` runs `check` on each row (`id`, source,
-contract) and writes one report per row and `summary.tsv`. It exits 2 if any row errors, else 1
+contract) and writes one report per row and `summary.tsv`. Blank lines and lines starting with
+`#` are skipped. Any other line must be exactly three non-empty tab-separated fields with a
+distinct id, or the whole list is refused (exit 2) before anything runs. It exits 2 if any row errors, else 1
 if any diverges, else 3 if any is incomplete or the list is empty, else 0.
 
 `frontend --list LIST.tsv --out-dir DIR` compares solar's own front end with solc's:

@@ -294,3 +294,24 @@ fn exit_status_ranks_divergence_over_incomplete() {
     assert_eq!(exit_status(&[Diverge, Error]), 2);
     assert_eq!(exit_status(&[]), 3, "an empty list never passes");
 }
+
+/// Every non-comment row is checked or the list is refused: malformed rows are never dropped.
+#[test]
+fn list_refuses_malformed_rows() {
+    let ok = "# id\tsource\tcontract\n\na\tA.sol\tA\nb\tB.sol\tB\n";
+    let rows = parse_list(ok).expect("a well-formed list");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1], Row { id: "b".into(), source: "B.sol".into(), contract: "B".into() });
+    for (bad, why) in [
+        ("a\tA.sol\tA\nb\tB.sol\n", "two fields"),
+        ("a\tA.sol\tA\nb B.sol B\n", "spaces, not tabs"),
+        ("a\tA.sol\tA\tx\n", "four fields"),
+        ("a\t\tA\n", "an empty source"),
+        ("a\tA.sol\tA \n", "a padded contract"),
+        ("a\tA.sol\tA\na\tB.sol\tB\n", "a repeated id"),
+    ] {
+        let e = parse_list(bad).expect_err(why);
+        assert!(e.starts_with("line "), "{why}: {e}");
+    }
+    assert_eq!(parse_list("# only comments\n\n").unwrap(), vec![]);
+}
