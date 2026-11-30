@@ -1502,3 +1502,28 @@ fn abstracts_only_whole_stage_names() {
         "R {before} N.mir10 ({before}) xN.mir1"
     );
 }
+
+#[test]
+fn refuses_an_inventory_without_the_compiler_digest() {
+    let s = Scratch::new();
+    for control in [Control::MissingCompilerDigest, Control::NullCompilerDigest] {
+        let text = control.text(&s.inventory()).unwrap();
+        let why = control.read_text(&text, &s.root().join(control.name())).unwrap();
+        assert!(why.iter().any(|w| w.contains("binary_sha256")), "{}: {why:#?}", control.name());
+    }
+    let text = Control::MissingCompilerDigest.text(&s.inventory()).unwrap();
+    assert!(!text.contains("binary_sha256"));
+    let text = Control::NullCompilerDigest.text(&s.inventory()).unwrap();
+    assert!(text.contains(r#""binary_sha256": null"#));
+    assert_eq!(Control::OmittedPair.text(&s.inventory()), None);
+}
+
+#[test]
+fn refuses_a_binary_other_than_the_pinned_one() {
+    let s = Scratch::new();
+    let mut inventory = s.inventory();
+    inventory.compiler.binary_sha256 = util::sha256(b"another solar");
+    let bound = s.run_plain(inventory);
+    assert_refused(&bound, &bound.why, "the inventory pins");
+    assert!(bound.report.jobs.is_empty());
+}

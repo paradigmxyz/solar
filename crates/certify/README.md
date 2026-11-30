@@ -138,7 +138,9 @@ the job's declared closure must equal.
    must each be refused for their own reason: `omitted-pair`, `extra-file`,
    `substituted-import`, `stale-import`, `failed-compile-leftover`, `stage0-mislabelled`,
    `wrong-compiler`, `non-fresh-output`, `stale-binding-module`, `wrong-checker-binary`,
-   `wrong-checker-imports` and `wrong-theorem-statement`. `--control NAME` runs one
+   `wrong-checker-imports`, `wrong-theorem-statement`, `missing-compiler-digest` and
+   `null-compiler-digest` (the last two edit the inventory's text, which must be refused as it is
+   read: the compiler's digest is required). `--control NAME` runs one
    control as the gate's run instead, so its refusal fails the report and the command exits 1
    with the control's own reasons.
 
