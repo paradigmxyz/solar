@@ -113,7 +113,7 @@ revert look the same to the observer, which is why `Resources` asks for the sour
 rather than for "no out of gas".
 
 `Certified.bytecode_total` ([Shapes.lean:92-101](https://github.com/paradigmxyz/solidity-lean/blob/58b02fcf6c63576c8fcc5338ee5e0421d55c3cc8/Verify/Shapes.lean#L92-L101)) restates
-the bundle about the bytes alone: from the bound on, every valid call ends, with an allowed status,
+the bundle about the bytes alone: at every gas from the bound up to `2^256`, every valid call ends, with an allowed status,
 meeting the postcondition. `Certified.agree` gives source and bytes the same observable there.
 
 Weaker shapes exist, and a run reports which one it reached:
@@ -327,7 +327,7 @@ Checks the driver and checker do not make yet:
 - **G4, the front end.** A differential run of every certified contract's valid calls through
   SolidCore, solc and the compiler's bytes, which must agree.
 - **G5, the EVM model.** Ethereum's execution tests run against the model in CI.
-- **G6, termination and gas.** A statement that the bytes do not run out of gas from the bound on;
+- **G6, termination and gas.** A statement that the bytes do not run out of gas at any gas from the bound up to `2^256`;
   today `Resources` says they give the source's result there.
 - **G7, the verifier.** solar-verify's mutation run as a gate that fails on any surviving mutant.
 
