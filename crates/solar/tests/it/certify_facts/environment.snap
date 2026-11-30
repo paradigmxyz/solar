@@ -1,3 +1,61 @@
+== Clock/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": false,
+    "constructor": null,
+    "contract": "Clock",
+    "events": [],
+    "fallback": null,
+    "functions": [],
+    "immutables": [],
+    "linearization": [
+      "Clock"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== Clock/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Clock",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "`block.timestamp` is read: the published statement fixes one block and one transaction, and the source proofs have no case for it",
+        "feature": "environment",
+        "span": {
+          "column": 16,
+          "end": 166,
+          "file": "crates/solar/tests/it/certify_facts/auxiliary/clock.sol",
+          "line": 6,
+          "start": 151
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "the contract has no external functions",
+        "feature": "no functions",
+        "span": {
+          "column": 1,
+          "end": 179,
+          "file": "crates/solar/tests/it/certify_facts/auxiliary/clock.sol",
+          "line": 4,
+          "start": 58
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
 == Environment/interface.json
 {
   "schema": "solar-certify",
@@ -34,10 +92,10 @@
         "signature": "deadline()",
         "span": {
           "column": 5,
-          "end": 262,
+          "end": 374,
           "file": "crates/solar/tests/it/certify_facts/environment.sol",
-          "line": 7,
-          "start": 239
+          "line": 10,
+          "start": 351
         }
       },
       {
@@ -60,10 +118,10 @@
         "signature": "sender()",
         "span": {
           "column": 5,
-          "end": 556,
+          "end": 668,
           "file": "crates/solar/tests/it/certify_facts/environment.sol",
-          "line": 17,
-          "start": 462
+          "line": 20,
+          "start": 574
         }
       },
       {
@@ -102,10 +160,10 @@
         "signature": "shadow(uint256)",
         "span": {
           "column": 5,
-          "end": 658,
+          "end": 993,
           "file": "crates/solar/tests/it/certify_facts/environment.sol",
-          "line": 21,
-          "start": 562
+          "line": 32,
+          "start": 897
         }
       },
       {
@@ -132,10 +190,77 @@
         "signature": "chain()",
         "span": {
           "column": 5,
-          "end": 456,
+          "end": 568,
           "file": "crates/solar/tests/it/certify_facts/environment.sol",
-          "line": 13,
-          "start": 370
+          "line": 16,
+          "start": 482
+        }
+      },
+      {
+        "declared_in": "Environment",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "later",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "bool",
+            "name": "",
+            "words": [
+              "bool"
+            ]
+          }
+        ],
+        "selector": 3352055529,
+        "signature": "later()",
+        "span": {
+          "column": 5,
+          "end": 891,
+          "file": "crates/solar/tests/it/certify_facts/environment.sol",
+          "line": 28,
+          "start": 799
+        }
+      },
+      {
+        "declared_in": "Environment",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "parenthesized",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          },
+          {
+            "abi_type": "address",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 160
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3371906126,
+        "signature": "parenthesized()",
+        "span": {
+          "column": 5,
+          "end": 793,
+          "file": "crates/solar/tests/it/certify_facts/environment.sol",
+          "line": 24,
+          "start": 674
         }
       },
       {
@@ -158,10 +283,10 @@
         "signature": "open()",
         "span": {
           "column": 5,
-          "end": 364,
+          "end": 476,
           "file": "crates/solar/tests/it/certify_facts/environment.sol",
-          "line": 9,
-          "start": 269
+          "line": 12,
+          "start": 381
         }
       }
     ],
@@ -192,14 +317,26 @@
     "features": [
       {
         "creation_only": false,
+        "detail": "the source imports other files; the driver takes one self-contained file and never flattens (a frozen import closure is not supported yet)",
+        "feature": "imports",
+        "span": {
+          "column": 1,
+          "end": 322,
+          "file": "crates/solar/tests/it/certify_facts/environment.sol",
+          "line": 7,
+          "start": 278
+        }
+      },
+      {
+        "creation_only": false,
         "detail": "`block.timestamp` is read: the published statement fixes one block and one transaction, and the source proofs have no case for it",
         "feature": "environment",
         "span": {
           "column": 16,
-          "end": 346,
+          "end": 458,
           "file": "crates/solar/tests/it/certify_facts/environment.sol",
-          "line": 10,
-          "start": 331
+          "line": 13,
+          "start": 443
         }
       },
       {
@@ -208,10 +345,10 @@
         "feature": "environment",
         "span": {
           "column": 16,
-          "end": 449,
+          "end": 561,
           "file": "crates/solar/tests/it/certify_facts/environment.sol",
-          "line": 14,
-          "start": 436
+          "line": 17,
+          "start": 548
         }
       },
       {
@@ -220,10 +357,46 @@
         "feature": "environment",
         "span": {
           "column": 16,
-          "end": 535,
+          "end": 647,
           "file": "crates/solar/tests/it/certify_facts/environment.sol",
-          "line": 18,
-          "start": 526
+          "line": 21,
+          "start": 638
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "`block.number` is read: the published statement fixes one block and one transaction, and the source proofs have no case for it",
+        "feature": "environment",
+        "span": {
+          "column": 17,
+          "end": 772,
+          "file": "crates/solar/tests/it/certify_facts/environment.sol",
+          "line": 25,
+          "start": 758
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "`tx.origin` is read: the published statement fixes one block and one transaction, and the source proofs have no case for it",
+        "feature": "environment",
+        "span": {
+          "column": 33,
+          "end": 785,
+          "file": "crates/solar/tests/it/certify_facts/environment.sol",
+          "line": 25,
+          "start": 774
+        }
+      },
+      {
+        "creation_only": false,
+        "detail": "`block.timestamp` is read: the published statement fixes one block and one transaction, and the source proofs have no case for it",
+        "feature": "environment",
+        "span": {
+          "column": 16,
+          "end": 166,
+          "file": "crates/solar/tests/it/certify_facts/auxiliary/clock.sol",
+          "line": 6,
+          "start": 151
         }
       }
     ],
