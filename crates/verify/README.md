@@ -725,8 +725,9 @@ The unmodified file runs first, as a control. Each mutant is:
 - `unwitnessed`: no sample shows a new violation (an equivalent mutant, a weak spec, or one the
   samples miss); `lost` counts the functions proved on the original that no longer verify;
 - `unchecked`: the oracle gave no result;
-- `untested`: the mutant proves something, but the oracle can test none of it (arguments or state
-  not of value types);
+- `untested`: the mutant proves something the oracle did not exercise (arguments or state not of
+  value types, or no sample satisfied its requires);
+- `unproved`: verification proves nothing in the mutant, so the oracle had nothing to test;
 - `stillborn`: the mutant does not compile, or the verifier rejects it;
 - `crashed`: the verifier panicked or was killed.
 
@@ -735,7 +736,14 @@ mutant; 3 a run without an oracle result; 4 no evidence; 2 the verifier rejects 
 whole; 0 otherwise. Only 0 passes. No evidence is: the original proves nothing; a proof of the
 original that no sample exercised (in every overload of its name: a sample whose requires held
 and that returned, or one that shows a violation); or fewer than `--min-mutants N` mutants
-(default 1, never 0) with a verdict, which an empty plan always is. CI does not count a file that exits 2 or 4 toward the files it must
+(default 1, never 0) with a verdict, which an empty plan always is. A verdict is a witness
+(`false-proof`, `conditional`, `refused`) or every proof of the mutant exercised without one
+(`unwitnessed`).
+
+Proofs are matched to the oracle's samples by declaration, not by name: the `--json` rows of
+verification and of the spec check carry `decl`, the file, line and column of the function's
+header, so overloads are told apart. An oracle row for a proved name whose declaration
+verification did not report makes the run unchecked. CI does not count a file that exits 2 or 4 toward the files it must
 complete.
 
 The oracle runs code as a deployment could: a file with `@custom:check` claims, which the proofs
