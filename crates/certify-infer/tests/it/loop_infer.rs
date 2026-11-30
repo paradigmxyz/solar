@@ -605,24 +605,42 @@ fn while_route_candidate() {
 /// comparisons as non-strict ones by one, constants on one side), as the Python's does. A
 /// document with a number past `u64`, which `Value` would round, is compared exactly.
 fn assert_same_up_to_z3(actual: &str, path: &Path) {
-    let doc: Value = serde_json::from_str(actual).unwrap();
-    if let (Some(Value::Array(fs)), Some(Value::String(lean))) = (doc.get("I"), doc.get("I_lean")) {
-        let fs: Vec<_> = fs
-            .iter()
-            .map(|f| lean_f(&parse_legacy_f(&json::parse(&f.to_string()).unwrap()).unwrap()))
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(*lean, format!("[{}]", fs.join(", ")));
-    }
     let expected = std::fs::read_to_string(path).unwrap();
-    let canonical = |text: &str| {
-        let v: Value = serde_json::from_str(text).unwrap();
-        exact_numbers(&v).then(|| up_to_z3(v))
-    };
-    let (a, e) = (canonical(actual), canonical(&expected));
-    if a.is_none() || a != e {
+    let (a, e): (Value, Value) =
+        (serde_json::from_str(actual).unwrap(), serde_json::from_str(&expected).unwrap());
+    // Both documents carry an `I_lean` or neither does, and each is the Lean rendering of its own
+    // `I`: only then is comparing through `I` the same as comparing `I_lean`.
+    assert_eq!(
+        a.get("I_lean").is_some(),
+        e.get("I_lean").is_some(),
+        "{}: one document has I_lean and the other does not",
+        path.display()
+    );
+    for (doc, which) in [(&a, "output"), (&e, "recording")] {
+        check_lean(doc, which, path);
+    }
+    let canonical = |v: Value| exact_numbers(&v).then(|| up_to_z3(v));
+    let (ca, ce) = (canonical(a), canonical(e));
+    if ca.is_none() || ca != ce {
         assert_data_eq!(actual, Data::read_from(path, None).raw());
     }
+}
+
+/// Requires a document's `I_lean`, when it has one, to be a string that renders its `I` in Lean.
+fn check_lean(doc: &Value, which: &str, path: &Path) {
+    let Some(lean) = doc.get("I_lean") else { return };
+    let Value::String(lean) = lean else {
+        panic!("{}: the {which}'s I_lean is not a string: {lean}", path.display())
+    };
+    let Some(Value::Array(fs)) = doc.get("I") else {
+        panic!("{}: the {which} has I_lean but no I", path.display())
+    };
+    let fs: Vec<_> = fs
+        .iter()
+        .map(|f| lean_f(&parse_legacy_f(&json::parse(&f.to_string()).unwrap()).unwrap()))
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(*lean, format!("[{}]", fs.join(", ")), "{}: the {which}'s I_lean", path.display());
 }
 
 /// Whether every number in `v` is an integer `Value` holds exactly.
@@ -658,7 +676,7 @@ fn up_to_z3(v: Value) -> Value {
                         ("I" | "conjuncts", Value::Array(xs)) => sorted(xs),
                         ("I_math" | "hyps", Value::Array(xs)) => math(xs),
                         ("goal", Value::String(s)) => canon_math(&s).into(),
-                        ("I_lean", _) => Value::Null,
+                        ("I_lean", Value::String(_)) => "checked by check_lean".into(),
                         ("failed", Value::Array(xs)) => Value::Array(
                             xs.into_iter()
                                 .map(|mut f| {
@@ -835,4 +853,29 @@ fn reports_compare_up_to_z3() {
     assert_ne!(old, other);
     assert_eq!(canon_math("(x2 + 1) <= ((x1 + 3) - 1)"), "(1 + x2) <= ((3 + x1) - 1)");
     assert_ne!(canon_math("x1 <= x2"), canon_math("x2 <= x1"));
+}
+
+/// The comparison refuses a recording whose `I_lean` is missing, not a string, or not the Lean
+/// rendering of its `I`, whatever the output holds.
+#[test]
+fn recordings_need_their_lean_invariant() {
+    let path = fixtures().join("count10/expected_candidate.json");
+    let good = std::fs::read_to_string(&path).unwrap();
+    let dir = std::env::temp_dir().join(format!("lean-recording-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let refuses = |edit: &dyn Fn(&mut Value)| {
+        let mut v: Value = serde_json::from_str(&good).unwrap();
+        edit(&mut v);
+        let bad = dir.join("expected_candidate.json");
+        std::fs::write(&bad, serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap();
+        let output = good.clone();
+        std::panic::catch_unwind(|| assert_same_up_to_z3(&output, &bad)).is_err()
+    };
+    assert!(refuses(&|v| v["I_lean"] = Value::Null));
+    assert!(refuses(&|v| {
+        v.as_object_mut().unwrap().remove("I_lean");
+    }));
+    assert!(refuses(&|v| v["I_lean"] = "[True]".into()));
+    assert!(!refuses(&|_| {}));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
