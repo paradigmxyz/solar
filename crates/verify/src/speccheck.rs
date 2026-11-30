@@ -233,9 +233,13 @@ pub(crate) fn run<'a>(
         if st.undetermined > 0 {
             let _ = write!(summary, ", {} undetermined", st.undetermined);
         }
+        if st.returned > st.decided {
+            let _ = write!(summary, ", {} returned undecided", st.returned - st.decided);
+        }
         if st.violations.is_empty() {
             totals.held += 1;
-            if st.held == 0 || st.returned == 0 {
+            // Exercised: some sample returned with every postcondition decided.
+            if st.decided == 0 {
                 totals.idle.push(label.clone());
             }
             println!("{} {label}: {summary}", crate::mark(true));
@@ -855,6 +859,9 @@ struct Stats<'p, 'a> {
     returned: usize,
     succeeds: usize,
     undetermined: usize,
+    /// Samples that returned with every postcondition (ensures and invariants) decided: a
+    /// return whose postconditions the solver left open says nothing about them.
+    decided: usize,
     violations: Vec<Violation<'p, 'a>>,
 }
 
@@ -1003,6 +1010,9 @@ fn check_target<'p, 'a>(
         let post_c = concrete(slots, &post);
         let sample = Sample { post: Some(&post_c), rets: &ret_terms, ..sample };
         let ens = eval(&mut v, &sample, &post_only)?;
+        if ens.iter().all(Option::is_some) {
+            st.decided += 1;
+        }
         for ((sp, what), r) in post_specs.iter().zip(&ens) {
             if *r != Some(false) || st.violations.iter().any(|x| std::ptr::eq(x.spec, *sp)) {
                 continue;
