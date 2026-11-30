@@ -1366,6 +1366,13 @@ def envelope(
                 owners.setdefault(k, set()).add(n["id"])
                 enums[k] = len(n.get("members", []))
     enums = {k: v for k, v in enums.items() if len(owners[k]) == 1}
+    import environment
+
+    code = [
+        *(m for c in lin for m in walk(c)),
+        *(m for node in inline_defs for m in walk(node)),
+    ]
+    reasons.extend(environment.reasons(code, text))
     for n in [
         *(m for c in lin for m in walk(c)),
         *(m for node in inline_defs for m in walk(node)),
