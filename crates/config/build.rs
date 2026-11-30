@@ -21,6 +21,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(feature = "version")]
 fn emit_version(solc_version: &str) -> Result<(), Box<dyn std::error::Error>> {
+    // Read before `smolgen` sets the `VERGEN_*` variables in this process.
+    let overrides = overrides();
     let cargo = smolgen::Cargo::builder().features(true).target_triple(true).build();
     let build = smolgen::Build::builder().build_timestamp(true).build();
     // The commit and tree state a build records must be exact in every profile, so this script
@@ -42,7 +44,15 @@ fn emit_version(solc_version: &str) -> Result<(), Box<dyn std::error::Error>> {
         .add_instructions(&git)?
         .emit_and_set()?;
 
-    let sha = vergen_env("VERGEN_GIT_SHA");
+    // A provenance build takes its commit from git alone: the variables that would stand in for
+    // it (`OVERRIDES`) are what a builder sets, not what the checkout holds.
+    let provenance = provenance_tracking();
+    let head = git_head();
+    let sha = match (provenance, &head) {
+        (true, Some(head)) => head.clone(),
+        (true, None) => VERSION_UNKNOWN.to_string(),
+        (false, _) => vergen_env("VERGEN_GIT_SHA"),
+    };
     // solc uses 8 hex digits, and tools match `commit\.[0-9a-f]{8}`.
     let sha_short = sha.get(..8).unwrap_or(&sha);
 
@@ -78,17 +88,21 @@ fn emit_version(solc_version: &str) -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .unwrap_or(VERSION_UNKNOWN);
 
-    // What a build's provenance records: the full commit, empty outside git, whether no tracked
-    // file had changes, and the profile.
-    let full_sha = if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        sha.to_ascii_lowercase()
-    } else {
-        String::new()
-    };
+    // What a build's provenance records: the full commit as git names it, empty outside git,
+    // whether no source had changes, the overrides that were set, and the profile. An override
+    // makes the tree dirty, since what the build reports no longer comes from the checkout.
+    let full_sha = head.unwrap_or_default();
     println!("cargo:rustc-env=SOLAR_COMMIT_SHA={full_sha}");
-    let provenance = provenance_tracking();
-    let tree_clean = provenance && !full_sha.is_empty() && sources_clean() == Some(true);
+    let tree_clean =
+        provenance && overrides.is_empty() && !full_sha.is_empty() && sources_clean() == Some(true);
+    if provenance && !overrides.is_empty() {
+        println!(
+            "cargo:warning={PROVENANCE_ENV}: {} set; the build records a dirty tree",
+            overrides.join(", ")
+        );
+    }
     println!("cargo:rustc-env=SOLAR_TREE_CLEAN={tree_clean}");
+    println!("cargo:rustc-env=SOLAR_PROVENANCE_OVERRIDES={}", overrides.join(","));
     println!("cargo:rustc-env=SOLAR_BUILD_PROVENANCE_TRACKED={provenance}");
     println!("cargo:rustc-env=SOLAR_BUILD_PROFILE={profile}");
 
@@ -137,12 +151,7 @@ fn watch_git() {
     let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") else { return };
     let manifest_dir = Path::new(&manifest_dir);
     let rev_parse = |arg: &str| {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(manifest_dir)
-            .args(["rev-parse", arg])
-            .output()
-            .ok()?;
+        let output = git(manifest_dir).args(["rev-parse", arg]).output().ok()?;
         let path = String::from_utf8(output.stdout).ok()?;
         let path = Path::new(path.trim());
         (output.status.success() && !path.as_os_str().is_empty()).then(|| manifest_dir.join(path))
@@ -214,14 +223,66 @@ fn workspace_root() -> Option<std::path::PathBuf> {
 #[cfg(feature = "version")]
 fn sources_clean() -> Option<bool> {
     let root = workspace_root()?;
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(&root)
+    let output = git(&root)
         .args(["status", "--porcelain", "--untracked-files=all", "--"])
         .args(SOURCES)
         .output()
         .ok()?;
     output.status.success().then_some(output.stdout.is_empty())
+}
+
+/// The variables that stand in for what git says of a build: `smolgen` takes the commit, the
+/// tree state and the description from the `VERGEN_GIT_*` ones when they are set, and the
+/// `SOLAR_*` ones are what this script emits. Any of them set makes a provenance build record
+/// a dirty tree, and `version::provenance_overrides` lists them.
+#[cfg(feature = "version")]
+const OVERRIDES: &[&str] = &[
+    "VERGEN_GIT_SHA",
+    "VERGEN_GIT_DIRTY",
+    "VERGEN_GIT_DESCRIBE",
+    "SOLAR_COMMIT_SHA",
+    "SOLAR_TREE_CLEAN",
+    "SOLAR_BUILD_PROVENANCE_TRACKED",
+    "SOLAR_BUILD_PROFILE",
+    "SOLAR_PROVENANCE_OVERRIDES",
+];
+
+/// The variables of [`OVERRIDES`] that are set, in its order.
+#[cfg(feature = "version")]
+fn overrides() -> Vec<&'static str> {
+    OVERRIDES
+        .iter()
+        .copied()
+        .filter(|name| {
+            println!("cargo:rerun-if-env-changed={name}");
+            env::var_os(name).is_some()
+        })
+        .collect()
+}
+
+/// The commit `HEAD` names, 40 lowercase hex digits, from git itself; `None` outside git.
+#[cfg(feature = "version")]
+fn git_head() -> Option<String> {
+    let root = workspace_root()?;
+    let output = git(&root).args(["rev-parse", "--verify", "HEAD^{commit}"]).output().ok()?;
+    let head = String::from_utf8(output.stdout).ok()?;
+    let head = head.trim();
+    (output.status.success() && head.len() == 40 && head.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| head.to_ascii_lowercase())
+}
+
+/// A git command run in `dir` without the `GIT_*` variables of the environment, which could
+/// point it at another repository, index or work tree.
+#[cfg(feature = "version")]
+fn git(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir);
+    for (name, _) in env::vars_os() {
+        if name.to_str().is_some_and(|name| name.starts_with("GIT_")) {
+            command.env_remove(name);
+        }
+    }
+    command
 }
 
 #[cfg(feature = "version")]
