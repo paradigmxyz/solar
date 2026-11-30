@@ -10401,7 +10401,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         };
         if let Some(names) = &self.prog.names {
             let Some(item) = names.callee(callee.span).map(|c| c.item) else {
-                return (base == Some("abi") && free_name("abi")).then(Vec::new);
+                return (base == Some("abi") && free_name("abi") && self.prog.global("abi"))
+                    .then(Vec::new);
             };
             let g = self
                 .prog
@@ -10413,7 +10414,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             return internal(g).then(|| vec![g]);
         }
         let l = base.filter(|l| free_name(l))?;
-        if l == "abi" {
+        if l == "abi" && self.prog.global(l) {
             return Some(vec![]);
         }
         let lib = self.prog.contract(l).filter(|c| c.kind == ast::ContractKind::Library)?;

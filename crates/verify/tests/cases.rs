@@ -2984,3 +2984,12 @@ fn hash_const_name_mode() {
 fn host_state_spec() {
     check("tests/cases/host_state_spec.sol")
 }
+
+/// A shadowed keccak256 or abi gives the hash no constant, in both modes.
+#[test]
+fn hash_shadow() {
+    for file in ["tests/cases/hash_shadow_keccak.sol", "tests/cases/hash_shadow_abi.sol"] {
+        check(file);
+        check_name_mode(file);
+    }
+}
