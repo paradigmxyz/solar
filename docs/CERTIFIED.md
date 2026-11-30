@@ -190,12 +190,13 @@ statement is not `True`, and that `final` and everything under the contract's na
 ([Replay.lean](https://github.com/paradigmxyz/solidity-lean/blob/58b02fcf6c63576c8fcc5338ee5e0421d55c3cc8/Certify/Audit/Replay.lean)) replays the whole closure down to `Init` from an
 empty environment in memory-capped workers, refusing `sorryAx`, `Lean.ofReduceBool`,
 `Lean.trustCompiler` and any other axiom. Given the run's bytes, `check-final` also checks that the statement's
-`runtimeBytes` literal is exactly those bytes and that every shape it applies takes `code`. The
-loop route passes the bytes; `scripts/certify` does not yet, so there freshness rests on
-`final.py` writing the literal and the kernel's equality check.
+`runtimeBytes` literal is exactly those bytes and that every shape it applies takes `code`. Both
+the loop route and `scripts/certify` pass the bytes, and `scripts/certify` stops unless the checker
+reports that the gate ran.
 
 Negative controls run unless a run passes `--no-negatives`, which records the caveat
-`negative tests skipped` in the record.
+`negative tests skipped`. Any caveat, that one included, keeps a run below `CERTIFIED`: it prints
+`CHECKED` and records `strongest` as false.
 [negative.sh](../tools/certify/negative.sh) edits the bytes and each stage artifact, and each must
 fail by a mismatch, not a timeout.
 When there is a published statement, [final_neg.sh](../tools/certify/final_neg.sh) checks that stale or substituted bytes, the strongest
@@ -286,8 +287,9 @@ These hold for every result above, and each record lists its own:
   [Constructor parameters](../tools/certify/README.md#constructor-parameters)). It still says
   nothing about the creation bytecode. Any other constructor parameter is refused.
   Solidity before 0.8 is out of scope and will stay so: there are no 0.4, 0.6 or 0.7 semantics.
-  A source whose pragma excludes 0.8, or that selects `abicoder v1`, is to be refused; the check
-  that refuses it is open work (C7 below).
+  A source is refused as `language version` when no release from 0.8.0 to the compiler's own meets
+  every version pragma of the compilation, or when it selects `abicoder v1`: the facts export and
+  the generic driver's envelope check both refuse it.
   Measured on 33 deployed contracts from 13 open-source projects (31 compile), one is inside the
   subset after flattening, and imports alone block 30. That figure comes from the
   `-Zemit-certify-facts` export, not from Lean runs.
@@ -346,8 +348,7 @@ Coverage, in the order the corpus measurement ranks it:
 - **C4** contract creation, carried into later calls.
 - **C5** general loops with real loop specifications.
 - **C6** inline assembly, by proving common libraries once.
-- **C7** account and environment reads, constructor parameters and immutables, recursion, and
-  the language-version check that refuses any pragma excluding 0.8 and `abicoder v1`.
+- **C7** account and environment reads, constructor parameters and immutables, and recursion.
 
 ## Reproducing a result
 
