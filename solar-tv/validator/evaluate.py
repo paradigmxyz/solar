@@ -479,7 +479,12 @@ def evaluate_case(
                 audit.write(target, record)
         if (
             row["layer"] == "evmir"
-            and row["pass"] in {"cfg-simplify", "terminal-dedup", "inline-returns"}
+            and row["pass"] in {
+                "cfg-simplify",
+                "terminal-dedup",
+                "inline-returns",
+                "peephole-early",
+            }
             and region
             and record["status"] in {"unsupported", "timeout", "inconclusive"}
         ):
