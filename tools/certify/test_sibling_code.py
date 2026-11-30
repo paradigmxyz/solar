@@ -5,6 +5,7 @@ free functions it runs inline are checked as its own code, and a contract that c
 calls a sibling, or runs a public library function by DELEGATECALL, stays refused. Needs solc, no
 Lean. Run: python3 tools/certify/test_sibling_code.py"""
 
+import dataclasses
 import pathlib
 import sys
 import tempfile
@@ -218,6 +219,166 @@ class ClosureCode(unittest.TestCase):
         abi = sorted(d for f, d in reasons if f == "ABI types")
         self.assertEqual(len(abi), 2, reasons)
         self.assertTrue(all("enum Kind" in d for d in abi), abi)
+
+    def test_imported_base_body_is_checked(self):
+        """Derived's base Base2 is in base/Base2.sol: the linearization reads it from the closure,
+        so its external call and assembly block Derived, each placed in Base2's own file."""
+        reasons = closure_envelope("Derived.sol", "Derived")
+        features = {f: d for f, d in reasons}
+        self.assertIn("external call", features, reasons)
+        self.assertIn("inline assembly", features, reasons)
+        self.assertFalse(
+            any("a base outside the source unit" in d for _, d in reasons), reasons
+        )
+
+    def test_imported_spans_name_their_file(self):
+        """A node of an imported file is placed by its own file and line, not the entry's."""
+        path = CLOSURE / "Derived.sol"
+        ast, _ = generic.solc_ast(str(SOLC), path)
+        base_file = next(
+            u
+            for u in generic.closure_units(ast)
+            if u["absolutePath"].endswith("Base2.sol")
+        )
+        asm = next(
+            n for n in generic.walk(base_file) if n.get("nodeType") == "InlineAssembly"
+        )
+        self.assertEqual(
+            generic.line_of(path.read_text(), asm, ast.closure),
+            "base/Base2.sol line 12",
+        )
+        top = next(n for n in ast["nodes"] if n.get("name") == "Derived")
+        self.assertEqual(generic.line_of(path.read_text(), top, ast.closure), "line 6")
+
+    def test_spans_survive_another_compile(self):
+        """A node is placed by its own source even after solc_ast has read another closure."""
+        path = CLOSURE / "Derived.sol"
+        ast, _ = generic.solc_ast(str(SOLC), path)
+        generic.solc_ast(str(SOLC), CLOSURE / "Top.sol")
+        base_file = next(
+            u
+            for u in generic.closure_units(ast)
+            if u["absolutePath"].endswith("Base2.sol")
+        )
+        asm = next(
+            n for n in generic.walk(base_file) if n.get("nodeType") == "InlineAssembly"
+        )
+        self.assertEqual(
+            generic.line_of(path.read_text(), asm, ast.closure),
+            "base/Base2.sol line 12",
+        )
+
+    def test_spans_count_utf8_bytes(self):
+        """solc's offsets are bytes: lines after multi-byte text are still right, in both files."""
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            head = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n"
+            (d / "U.sol").write_text(
+                head
+                + "// \u00fc\u00f1\u00ef\u00e7\u00f6d\u00e9 \u2713\u2713\u2713 " * 40
+                + "\n"
+                + "library U {\n    function g() internal view returns (uint256 r) {\n"
+                + "        assembly { r := gas() }\n    }\n}\n"
+            )
+            (d / "T.sol").write_text(
+                head
+                + 'import {U} from "./U.sol";\n// \u2713\u2713\u2713\u2713\u2713\u2713\u2713\u2713\n'
+                + "contract T {\n    function f() external view returns (uint256) { return U.g(); }\n}\n"
+            )
+            ast, _ = generic.solc_ast(str(SOLC), d / "T.sol")
+            u = next(
+                x for x in generic.closure_units(ast) if x["absolutePath"] == "U.sol"
+            )
+            asm = next(
+                n for n in generic.walk(u) if n.get("nodeType") == "InlineAssembly"
+            )
+            self.assertEqual(
+                generic.line_of((d / "T.sol").read_text(), asm, ast.closure),
+                "U.sol line 6",
+            )
+            top = next(n for n in ast["nodes"] if n.get("name") == "T")
+            self.assertEqual(
+                generic.line_of((d / "T.sol").read_text(), top, ast.closure), "line 5"
+            )
+
+    def test_unrelated_shared_name_keeps_bases(self):
+        """Two Twins elsewhere in the closure do not stop Mixed's imported base from being read."""
+        reasons = closure_envelope("Mixed.sol", "Mixed")
+        features = [f for f, _ in reasons]
+        self.assertIn("external call", features, reasons)
+        self.assertIn("inline assembly", features, reasons)
+        self.assertFalse(any("share" in d for _, d in reasons), reasons)
+
+    def test_shared_base_name_is_refused(self):
+        """A base whose name another contract of the closure shares is refused, by name."""
+        ast, _ = generic.solc_ast(str(SOLC), CLOSURE / "UsesTwin.sol")
+        cdef = next(n for n in ast["nodes"] if n.get("name") == "UsesTwin")
+        lin, why = generic.linearization(ast, cdef)
+        self.assertIsNone(lin)
+        self.assertIn("two contracts share the name Twin", why)
+
+    def test_solc_output_is_decoded(self):
+        """solc's output is decoded once into typed records: a source without an index and AST, or
+        malformed diagnostics, fail the run rather than being read past."""
+        with self.assertRaises(generic.Failed):
+            generic.SolcOutput.parse({"sources": {"T.sol": {"ast": {}}}}, "T.sol")
+        with self.assertRaises(generic.Failed):
+            generic.SolcOutput.parse({"errors": [7], "sources": {}}, "T.sol")
+        with self.assertRaises(generic.Failed):
+            generic.SolcOutput.parse({"sources": {}}, "T.sol")
+        out = generic.SolcOutput.parse(
+            {"sources": {"T.sol": {"id": 0, "ast": {"nodes": []}}}}, "T.sol"
+        )
+        self.assertEqual(out.sources, {"T.sol": (0, {"nodes": []})})
+        self.assertEqual(out.contracts, {})
+
+    def test_spans_resolve_in_their_own_compile(self):
+        """A node's src index names a source of its own compile: through another compile's closure
+        the same index is that compile's source, so a span is resolved only with its own."""
+        derived, _ = generic.solc_ast(str(SOLC), CLOSURE / "Derived.sol")
+        top, _ = generic.solc_ast(str(SOLC), CLOSURE / "Top.sol")
+        base_file = next(
+            u
+            for u in generic.closure_units(derived)
+            if u["absolutePath"].endswith("Base2.sol")
+        )
+        asm = next(
+            n for n in generic.walk(base_file) if n.get("nodeType") == "InlineAssembly"
+        )
+        text = (CLOSURE / "Derived.sol").read_text()
+        self.assertEqual(
+            generic.line_of(text, asm, derived.closure), "base/Base2.sol line 12"
+        )
+        self.assertNotEqual(
+            generic.line_of(text, asm, top.closure), "base/Base2.sol line 12"
+        )
+
+    def test_unreadable_import_has_no_entry_line(self):
+        """An imported source whose bytes cannot be read back is placed by its name and byte
+        offset, never by a line of the entry file; a node of no source of the compile likewise."""
+        path = CLOSURE / "Derived.sol"
+        ast, _ = generic.solc_ast(str(SOLC), path)
+        base = next(s for s in ast.closure.sources if s.name.endswith("Base2.sol"))
+        asm = next(
+            n for n in generic.walk(base.ast) if n.get("nodeType") == "InlineAssembly"
+        )
+        offset = generic.Src.of(asm).offset
+        blind = generic.Closure(
+            ast.closure.entry,
+            tuple(
+                dataclasses.replace(s, data=None) if s is base else s
+                for s in ast.closure.sources
+            ),
+        )
+        self.assertEqual(
+            generic.line_of(path.read_text(), asm, blind),
+            f"base/Base2.sol byte {offset}",
+        )
+        alien = {"src": f"{offset}:1:99"}
+        self.assertEqual(
+            generic.line_of(path.read_text(), alien, ast.closure),
+            f"source 99 byte {offset}",
+        )
 
 
 if __name__ == "__main__":

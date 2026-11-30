@@ -53,6 +53,8 @@ invariant digests, the statuses, the strict predicate's components and the repla
 """
 
 import argparse
+import collections
+import dataclasses
 import datetime
 import hashlib
 import json
@@ -236,6 +238,84 @@ def stream(cmd, logf, **kw):
 # --- the envelope, from the solc AST ---------------------------------------------------------
 
 
+@dataclasses.dataclass(frozen=True)
+class SolcError:
+    """A diagnostic of solc's standard JSON output."""
+
+    severity: str
+    message: str
+
+    @staticmethod
+    def parse(raw):
+        if not isinstance(raw, dict) or not isinstance(raw.get("severity"), str):
+            raise Failed("solc --standard-json reports a malformed diagnostic")
+        msg = raw.get("formattedMessage") or raw.get("message") or ""
+        return SolcError(raw["severity"], msg if isinstance(msg, str) else "")
+
+
+@dataclasses.dataclass(frozen=True)
+class ClosureSource:
+    """One source of a compile's import closure: its name, solc's index for it (the third field of
+    every node's src), its AST and its bytes (None when the file cannot be read back)."""
+
+    name: str
+    index: int
+    ast: dict
+    data: bytes | None
+
+
+@dataclasses.dataclass(frozen=True)
+class Closure:
+    """The import closure of one compile, in solc's source order, with the compiled entry's name.
+    Spans resolve through it: a node's src index names its source in this compile only."""
+
+    entry: str
+    sources: tuple
+
+    def units(self):
+        return [s.ast for s in self.sources]
+
+    def source(self, index):
+        return next((s for s in self.sources if s.index == index), None)
+
+
+@dataclasses.dataclass(frozen=True)
+class SolcOutput:
+    """solc's standard JSON output, decoded once: its diagnostics, each source's index and AST, and
+    the entry's contracts (by name, each its selected outputs)."""
+
+    errors: tuple
+    sources: dict
+    contracts: dict
+
+    @staticmethod
+    def parse(raw, entry):
+        if not isinstance(raw, dict):
+            raise Failed("solc --standard-json did not print an object")
+        errors = raw.get("errors", [])
+        if not isinstance(errors, list):
+            raise Failed("solc --standard-json reports malformed diagnostics")
+        errors = tuple(SolcError.parse(e) for e in errors)
+        if any(e.severity == "error" for e in errors):
+            return SolcOutput(errors, {}, {})
+        sources = raw.get("sources")
+        if not isinstance(sources, dict) or entry not in sources:
+            raise Failed(f"solc --standard-json has no source {entry}")
+        decoded = {}
+        for name, v in sources.items():
+            if (
+                not isinstance(v, dict)
+                or not isinstance(v.get("id"), int)
+                or not isinstance(v.get("ast"), dict)
+            ):
+                raise Failed(f"solc --standard-json has no index and AST for {name}")
+            decoded[name] = (v["id"], v["ast"])
+        contracts = (raw.get("contracts") or {}).get(entry, {})
+        if not isinstance(contracts, dict):
+            raise Failed(f"solc --standard-json has malformed contracts for {entry}")
+        return SolcOutput(errors, decoded, contracts)
+
+
 def solc_ast(solc, src):
     # The import closure is read from the source's directory for the analysis only (so that every
     # reason a source is outside the envelope is named); a source with imports is never certified.
@@ -257,10 +337,14 @@ def solc_ast(solc, src):
     )
     if rc != 0:
         raise Failed(f"solc --standard-json exits {rc}: {err.strip()[:400]}")
-    res = json.loads(out)
-    errs = [e for e in res.get("errors", []) if e.get("severity") == "error"]
+    try:
+        raw = json.loads(out)
+    except ValueError as e:
+        raise Failed(f"solc --standard-json did not print JSON: {e}")
+    res = SolcOutput.parse(raw, src.name)
+    errs = [e for e in res.errors if e.severity == "error"]
     if errs:
-        msg = errs[0].get("formattedMessage", errs[0].get("message", ""))
+        msg = errs[0].message
         if "not found" in msg and "import" in msg.lower():
             raise Blocked(
                 [
@@ -273,24 +357,29 @@ def solc_ast(solc, src):
             )
         raise Failed(f"solc rejects the source: {msg.strip()[:400]}")
     # Every source of the closure, in solc's source order: the code SRC's contracts run inline
-    # (sibling_code) and the enums their ABI names may be declared in any of them.
-    ast = SourceAst(res["sources"][src.name]["ast"])
-    ast.closure = [
-        v["ast"]
-        for _, v in sorted(res["sources"].items(), key=lambda kv: kv[1].get("id", 0))
-    ]
-    return ast, res["contracts"][src.name]
+    # (sibling_code), the enums their ABI names and the bases they inherit may be declared in any.
+    sources = []
+    for name, (index, unit) in sorted(res.sources.items(), key=lambda kv: kv[1][0]):
+        try:
+            data = (src.parent / name).read_bytes()
+        except OSError:
+            data = None
+        sources.append(ClosureSource(name, index, unit, data))
+    ast = SourceAst(res.sources[src.name][1])
+    ast.closure = Closure(src.name, tuple(sources))
+    return ast, res.contracts
 
 
 class SourceAst(dict):
-    """A source's AST (a dict, walked as one) that also knows the ASTs of its whole import closure,
-    which walk() does not enter: closure_units(ast) reads them, and is [ast] for a plain dict."""
+    """A source's AST (a dict, walked as one) that also carries its compile's Closure, which
+    walk() does not enter: closure_units(ast) reads its units, and is [ast] for a plain dict."""
 
     closure = None
 
 
 def closure_units(ast):
-    return getattr(ast, "closure", None) or [ast]
+    closure = getattr(ast, "closure", None)
+    return closure.units() if closure else [ast]
 
 
 def walk(node):
@@ -303,12 +392,46 @@ def walk(node):
             yield from walk(v)
 
 
-def line_of(text, node):
-    try:
-        off = int(node.get("src", "0:0:0").split(":")[0])
-    except ValueError:
+@dataclasses.dataclass(frozen=True)
+class Src:
+    """A node's src, "offset:length:index": byte offset and length in the source solc numbered
+    index in that compile."""
+
+    offset: int
+    length: int
+    index: int
+
+    @staticmethod
+    def of(node):
+        parts = str(node.get("src", "")).split(":")
+        if len(parts) != 3 or not all(re.fullmatch(r"-?[0-9]+", x) for x in parts):
+            return None
+        return Src(*(int(x) for x in parts))
+
+
+def line_of(text, node, closure=None):
+    """Where NODE is: its line in TEXT, or, when CLOSURE (the Closure of the compile NODE comes
+    from) places it in an imported source, that source's name and line, or its name and byte
+    offset when the source cannot be read back. solc's offsets count bytes, so lines are counted
+    in UTF-8 bytes. A line of TEXT is given only for a node of TEXT."""
+    src = Src.of(node)
+    if src is None:
         return ""
-    return f"line {text.count(chr(10), 0, off) + 1}"
+    if closure is None:
+        return f"line {text.encode()[: src.offset].count(NL) + 1}"
+    source = closure.source(src.index)
+    if source is None:
+        # Not a source of this compile: no line of any file it read is the node's.
+        return f"source {src.index} byte {src.offset}"
+    if source.name == closure.entry:
+        return f"line {text.encode()[: src.offset].count(NL) + 1}"
+    if source.data is None:
+        # An imported file that cannot be read back: its byte offset, never a line of TEXT.
+        return f"{source.name} byte {src.offset}"
+    return f"{source.name} line {source.data[: src.offset].count(NL) + 1}"
+
+
+NL = b"\n"
 
 
 ABI_INT = re.compile(r"^(u?)int(\d*)$")
@@ -475,17 +598,15 @@ def linearization(ast, cdef):
     reports for the contract it compiled; Lean then checks its own order against solc's in the
     kernel (linearization_module's linearization_eq, a module of its own that
     scripts/certify regenerates, builds and audits)."""
-    byid = {
-        n["id"]: n
-        for n in walk(ast)
-        if n.get("nodeType") == "ContractDefinition" and "id" in n
-    }
-    names = [d.get("name") for d in byid.values()]
-    if len(set(names)) != len(names):
-        return (
-            None,
-            "two contracts share a name, and the Lean frontend finds bases by name",
-        )
+    defs = {}
+    for a in closure_units(ast):
+        for n in walk(a):
+            d = ContractDef.of(n)
+            if d is not None:
+                defs[d.id] = d
+    # The Lean frontend finds bases by name: a contract of CDEF's linearization whose name another
+    # contract of the closure shares is refused; other contracts sharing a name are not its code.
+    count = collections.Counter(d.name for d in defs.values())
     memo = {}
 
     def merge(seqs):
@@ -508,37 +629,72 @@ def linearization(ast, cdef):
             return memo[cid]
         if cid in stack:
             raise ValueError("the inheritance graph has a cycle")
-        c = byid[cid]
-        bases = []
-        for b in c.get("baseContracts", []):
-            ref = (b.get("baseName") or {}).get("referencedDeclaration")
-            if ref not in byid:
-                raise ValueError(f"{c.get('name')}: a base outside the source unit")
-            bases.append(ref)
-        rev = bases[::-1]
+        c = defs[cid]
+        if any(ref not in defs for ref in c.bases):
+            raise ValueError(f"{c.name}: a base outside the source unit")
+        rev = list(c.bases)[::-1]
         m = merge([lin(b, stack | {cid}) for b in rev] + [rev])
         if m is None:
-            raise ValueError(f"{c.get('name')}: no C3 linearization of its bases")
+            raise ValueError(f"{c.name}: no C3 linearization of its bases")
         memo[cid] = [cid] + m
         return memo[cid]
 
+    target = ContractDef.of(cdef)
+    if target is None or target.id not in defs:
+        return None, "the contract is not a definition of its closure"
     try:
-        order = lin(cdef["id"], frozenset())
+        order = lin(target.id, frozenset())
     except ValueError as e:
         return None, str(e)
-    solc = cdef.get("linearizedBaseContracts")
+    shared = sorted({defs[i].name for i in order if count[defs[i].name] > 1})
+    if shared:
+        return (
+            None,
+            f"two contracts share the name {shared[0]}, and the Lean frontend finds bases by name",
+        )
+    solc = target.linearized
     if solc != order:
 
         def shown(ids):
-            return ", ".join(
-                byid[i].get("name", "?") if i in byid else str(i) for i in ids or []
-            )
+            return ", ".join(defs[i].name if i in defs else str(i) for i in ids or [])
 
         return None, (
             f"the C3 order {shown(order)} is not the order solc reports ({shown(solc)}): "
             "refused rather than flattened by either"
         )
-    return [byid[i] for i in order], None
+    return [defs[i].node for i in order], None
+
+
+@dataclasses.dataclass(frozen=True)
+class ContractDef:
+    """What the linearization reads of a ContractDefinition: its id, name, direct bases (their
+    referenced declarations, in source order; None where solc names none), solc's linearization
+    (None when solc gives none) and the node itself."""
+
+    id: int
+    name: str
+    bases: tuple
+    linearized: list | None
+    node: dict
+
+    @staticmethod
+    def of(n):
+        if not isinstance(n, dict) or n.get("nodeType") != "ContractDefinition":
+            return None
+        if not isinstance(n.get("id"), int) or not isinstance(n.get("name"), str):
+            return None
+        bases = []
+        for b in n.get("baseContracts") or []:
+            name = b.get("baseName") if isinstance(b, dict) else None
+            ref = name.get("referencedDeclaration") if isinstance(name, dict) else None
+            bases.append(ref if isinstance(ref, int) else None)
+        lin = n.get("linearizedBaseContracts")
+        lin = (
+            lin
+            if isinstance(lin, list) and all(isinstance(i, int) for i in lin)
+            else None
+        )
+        return ContractDef(n["id"], n["name"], tuple(bases), lin, n)
 
 
 class Dispatch:
@@ -920,7 +1076,9 @@ def envelope(
         reasons.append(
             {
                 "feature": feature,
-                "where": line_of(text, node) if node else "",
+                "where": line_of(text, node, getattr(ast, "closure", None))
+                if node
+                else "",
                 "detail": detail,
                 **({"creation": True} if creation else {}),
             }
@@ -1097,7 +1255,7 @@ def envelope(
             open_out.append(
                 {
                     "feature": "loop",
-                    "where": line_of(text, n),
+                    "where": line_of(text, n, getattr(ast, "closure", None)),
                     "detail": "a runtime loop, outside the lifecycle tier's statement: its fixed-fuel "
                     "resource obligation and loop proofs are OPEN, not required here",
                 }
@@ -1108,14 +1266,14 @@ def envelope(
         ):
             ctor_loops.append(
                 {
-                    "where": line_of(text, n),
+                    "where": line_of(text, n, getattr(ast, "closure", None)),
                     "function": loop_why.get(id(n), ("", None))[0],
                 }
             )
         elif t in ("ForStatement", "WhileStatement", "DoWhileStatement") and unroll_all:
             unrolled.append(
                 {
-                    "where": line_of(text, n),
+                    "where": line_of(text, n, getattr(ast, "closure", None)),
                     "function": unroll[id(n)][0],
                     "iterations": unroll[id(n)][1],
                 }
