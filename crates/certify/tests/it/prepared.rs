@@ -1,5 +1,5 @@
 //! `run --prepare-only` in a scratch checkout whose runs are under `Certified/`, as the pinned
-//! checkout's are: what it leaves in the checkout.
+//! checkout's are: what it leaves in the checkout and how it exits.
 
 use super::{DRIVER, Scratch, solar};
 use snapbox::{assert_data_eq, str};
@@ -55,4 +55,22 @@ prepared: []
 an extra file: ["untracked or ignored: Certified/counter/extra.sol"]
 "#]]
     );
+}
+
+/// A prepared run ends with its `PREPARED` line and exits 0: what was asked, the inputs and the
+/// request, holds.
+#[test]
+fn a_prepared_run_exits_zero() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    let out = s.prepare_certified();
+    let (stdout, stderr) =
+        (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let last = stdout.lines().last().unwrap_or("");
+    assert!(last.starts_with("PREPARED: "), "{stdout}\n{stderr}");
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
 }

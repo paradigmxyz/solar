@@ -1,11 +1,11 @@
 //! The driver's last line and exit status.
 //!
 //! Every run ends with one line that says what it showed, and an exit status that says the same
-//! to a script: `0` when what was asked holds (or was checked, for a stage run), `1` when it was
-//! refused, `2` when a strict tier was not reached (or a lifecycle's composed theorem does not
-//! build), `3` when the source is outside the subset, `4` when the kernel does not support the
-//! lifecycle. [`Outcome`] holds what each kind of line needs; [`line`] formats it and
-//! [`verdict`] wraps it in the schema's [`Verdict`] with the run's names.
+//! to a script: `0` when what was asked holds (or was checked, for a stage run, or prepared, for
+//! `--prepare-only`), `1` when it was refused, `2` when a strict tier was not reached (or a
+//! lifecycle's composed theorem does not build), `3` when the source is outside the subset, `4`
+//! when the kernel does not support the lifecycle. [`Outcome`] holds what each kind of line needs;
+//! [`line`] formats it and [`verdict`] wraps it in the schema's [`Verdict`] with the run's names.
 
 use solar_certify_schema::run::{Blocked, Status, Verdict};
 use std::fmt::Write as _;
@@ -277,8 +277,9 @@ impl Outcome {
             | Self::Tier { .. }
             | Self::LoopTier { .. }
             | Self::LifecycleCertified { .. }
-            | Self::Replayed { .. } => 0,
-            Self::Rejected(_) | Self::Refuted { .. } | Self::Prepared { .. } => 1,
+            | Self::Replayed { .. }
+            | Self::Prepared { .. } => 0,
+            Self::Rejected(_) | Self::Refuted { .. } => 1,
             Self::BelowTier { .. } | Self::LifecycleBlocked { .. } => 2,
             Self::Blocked(_) => 3,
             Self::Unsupported(_) => 4,
@@ -649,7 +650,7 @@ mod tests {
                 lean_dir: "/w/solidity-lean".into(),
                 inputs: "abc123".into()
             }),
-            str!["1 PREPARED: /w/solidity-lean at abc123 (no proof run)"]
+            str!["0 PREPARED: /w/solidity-lean at abc123 (no proof run)"]
         );
     }
 
