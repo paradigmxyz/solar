@@ -301,31 +301,49 @@ fn tokens(text: &str) -> Vec<&str> {
     out
 }
 
-/// Every S-expression of the text (an unbalanced tail is dropped).
-pub fn sexp_parse(text: &str) -> Vec<Sexp> {
-    fn one(toks: &[&str], pos: &mut usize) -> Option<Sexp> {
-        let tok = *toks.get(*pos)?;
+/// Every S-expression of the text (an unbalanced tail is dropped). Refuses a text with more than
+/// [`crate::MAX_NODES`] tokens or lists nested deeper than [`crate::MAX_DEPTH`] (the reader
+/// recurses once per level).
+pub fn sexp_parse(text: &str) -> Result<Vec<Sexp>, Unsupported> {
+    fn one(toks: &[&str], pos: &mut usize, depth: usize) -> Result<Option<Sexp>, Unsupported> {
+        let Some(&tok) = toks.get(*pos) else { return Ok(None) };
         *pos += 1;
-        if tok == "(" {
-            let mut out = vec![];
-            while *toks.get(*pos)? != ")" {
-                out.push(one(toks, pos)?);
-            }
-            *pos += 1;
-            return Some(Sexp::List(out));
+        if tok != "(" {
+            return Ok(Some(Sexp::Atom(tok.to_string())));
         }
-        Some(Sexp::Atom(tok.to_string()))
+        if depth == crate::MAX_DEPTH {
+            return Err(Unsupported(format!(
+                "S-expression nested deeper than {} levels",
+                crate::MAX_DEPTH
+            )));
+        }
+        let mut out = vec![];
+        loop {
+            match toks.get(*pos) {
+                None => return Ok(None),
+                Some(&")") => break,
+                Some(_) => match one(toks, pos, depth + 1)? {
+                    Some(s) => out.push(s),
+                    None => return Ok(None),
+                },
+            }
+        }
+        *pos += 1;
+        Ok(Some(Sexp::List(out)))
     }
     let toks = tokens(text);
+    if toks.len() > crate::MAX_NODES {
+        return Err(Unsupported(format!("more than {} S-expression tokens", crate::MAX_NODES)));
+    }
     let mut pos = 0;
     let mut res = vec![];
     while pos < toks.len() {
-        match one(&toks, &mut pos) {
+        match one(&toks, &mut pos, 0)? {
             Some(s) => res.push(s),
             None => break,
         }
     }
-    res
+    Ok(res)
 }
 
 /// A numeral, possibly `(- n)`.
@@ -353,7 +371,7 @@ pub fn parse_z(s: &str) -> Option<Z> {
 /// The integer constants of a model, in its order.
 pub fn parse_model_values(out: &str) -> Result<Vec<(String, Z)>, Unsupported> {
     let mut vals: Vec<(String, Z)> = vec![];
-    for s in sexp_parse(out) {
+    for s in sexp_parse(out)? {
         let Some(xs) = s.list() else { continue };
         for d in xs {
             let Some(d) = d.list() else { continue };

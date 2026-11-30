@@ -7,6 +7,7 @@
 use alloy_primitives::U256;
 use snapbox::{Data, assert_data_eq, str};
 use solar_certify_infer::{
+    MAX_DEPTH, MAX_NODES,
     invariant::{
         Engine, Fm, Options, Outcome, Target, all_seqs, annotation, bnorm, engine, fmt_f,
         halt_goals, halt_goals_w, hyp, infer, lean_f, lean_w, parse_legacy_f, smt, translate,
@@ -147,6 +148,92 @@ fn lit_w() -> Word {
     Word::lit(w())
 }
 
+/// Leaves, words and formulas nested past the bound are refused rather than overflowing the
+/// stack; serde_json's own limit bounds the schema documents.
+#[test]
+fn deep_json_is_refused() {
+    let deep = |n: usize| "[".repeat(n) + "0" + &"]".repeat(n);
+    assert_data_eq!(
+        LoopLeaves::parse(&deep(10_000)).unwrap_err().to_string(),
+        str!["loop leaves: nested deeper than 256 levels at byte 256"]
+    );
+    let wide = "[".to_string() + &"0,".repeat(MAX_NODES) + "0]";
+    assert_data_eq!(
+        LoopLeaves::parse(&wide).unwrap_err().to_string(),
+        str!["loop leaves: more than 4194304 values at byte 8388607"]
+    );
+    // 205 levels: past serde_json's 128, within the bound.
+    let un =
+        r#"{"un": {"op": "not", "a": "#.repeat(100) + r#"{"lit": {"n": "1"}}"# + &"}}".repeat(100);
+    let schema = format!(r#"{{"cases": [[{{"e": {un}, "b": true}}]]}}"#);
+    assert_data_eq!(
+        LoopLeaves::parse(&schema).unwrap_err().to_string(),
+        str!["loop leaves: recursion limit exceeded at line 1 column 1612"]
+    );
+    // A word as deep as the bound reads, and one level more is refused, read or built.
+    let not = |n: usize| r#"["un", "not", "#.repeat(n) + r#"["lit", 1]"# + &"]".repeat(n);
+    assert!(word(&json::parse(&not(MAX_DEPTH - 1)).unwrap()).is_ok());
+    assert_data_eq!(
+        json::parse(&not(MAX_DEPTH)).unwrap_err(),
+        str!["nested deeper than 256 levels at byte 3584"]
+    );
+    let mut j = json::J::Arr(vec![json::J::Str("lit".into()), json::J::Num("1".into())]);
+    let mut f = json::J::Arr(vec![json::J::Str("fact".into()), j.clone(), json::J::Bool(true)]);
+    for _ in 0..=MAX_DEPTH {
+        let tag = |t: &str| json::J::Str(t.into());
+        j = json::J::Arr(vec![tag("un"), tag("not"), j]);
+        f = json::J::Arr(vec![tag("not"), f]);
+    }
+    assert_data_eq!(
+        word(&j).unwrap_err().to_string(),
+        str!["loop leaves: nested deeper than 256 levels"]
+    );
+    assert_data_eq!(
+        parse_legacy_f(&f).unwrap_err().to_string(),
+        str!["loop leaves: nested deeper than 256 levels"]
+    );
+}
+
+/// z3 answers nested past the bound are refused rather than overflowing the stack, and so are
+/// models whose lets or connectives make formulas past the bounds.
+#[test]
+fn deep_sexp_is_refused() {
+    let deep = |n: usize| "(".repeat(n) + "x" + &")".repeat(n);
+    assert!(smt::sexp_parse(&deep(MAX_DEPTH)).is_ok());
+    assert_data_eq!(
+        smt::sexp_parse(&deep(100_000)).unwrap_err().0,
+        str!["S-expression nested deeper than 256 levels"]
+    );
+    assert_data_eq!(
+        smt::parse_model_values(&format!("sat\n{}", deep(100_000))).unwrap_err().0,
+        str!["S-expression nested deeper than 256 levels"]
+    );
+    let dropped = |body: &str| translate::translate(&model(body), 1, &[0, 1], &[]).1[0].1.clone();
+    // Each let doubles the term: 2^40 nodes once substituted.
+    let mut body = "(let ((a!0 x!0)) ".to_string();
+    for i in 1..=40 {
+        body += &format!("(let ((a!{i} (+ a!{p} a!{p}))) ", p = i - 1);
+    }
+    body += &format!("(<= a!40 x!1){}", ")".repeat(41));
+    assert_data_eq!(
+        dropped(&body),
+        str!["the model has more than 4194304 nodes once its lets are substituted"]
+    );
+    // Each let adds two levels: 300 once substituted, from 152 written.
+    let mut body = "(let ((a!0 x!0)) ".to_string();
+    for i in 1..=150 {
+        body += &format!("(let ((a!{i} (- (- a!{p})))) ", p = i - 1);
+    }
+    body += &format!("(<= a!150 x!1){}", ")".repeat(151));
+    assert_data_eq!(
+        dropped(&body),
+        str!["the model nests deeper than 256 levels once its lets are substituted"]
+    );
+    // A disjunction nests one level per operand.
+    let ors: String = (0..100_000).map(|k| format!(" (<= x!0 {k})")).collect();
+    assert_data_eq!(dropped(&format!("(or{ors})")), str!["formula nested deeper than 256 levels"]);
+}
+
 /// A header writes its exit words as `exits`, and a header with the 1.x drafts' `exit` is refused.
 #[test]
 fn header_exit_words() {
@@ -274,7 +361,7 @@ fn exit_writes_are_read() {
 fn model(body: &str) -> translate::Model {
     translate::Model {
         formals: vec!["x!0".into(), "x!1".into(), "x!2".into()],
-        body: smt::sexp_parse(body).remove(0),
+        body: smt::sexp_parse(body).unwrap().remove(0),
     }
 }
 

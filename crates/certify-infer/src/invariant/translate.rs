@@ -7,28 +7,93 @@ use super::{
 use crate::leaves::Word;
 use alloy_primitives::U256;
 use solar_certify_schema::invariant::BinOp;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+};
 
 /// A linear integer term: each word (keyed by its positional JSON, the order Python's `sorted`
 /// gives) with its coefficient, and the constant.
 pub type Linear = (BTreeMap<String, (Word, Z)>, Z);
 
-/// `let` bindings substituted.
-pub fn subst_lets(t: &Sexp, env: &HashMap<String, Sexp>) -> Sexp {
-    match t {
-        Sexp::Atom(s) => env.get(s).cloned().unwrap_or_else(|| t.clone()),
-        Sexp::List(xs) if xs.len() >= 3 && xs[0].atom() == Some("let") => {
-            let mut env2 = env.clone();
-            for b in xs[1].list().unwrap_or_default() {
-                if let Some([name, val]) = b.list().and_then(|b| b.get(..2)).map(|s| [&s[0], &s[1]])
-                    && let Some(name) = name.atom()
-                {
-                    env2.insert(name.to_string(), subst_lets(val, env));
+/// `let` bindings substituted. Refused when the result nests deeper than [`crate::MAX_DEPTH`] or
+/// has more than [`crate::MAX_NODES`] nodes: bindings that use each other grow it exponentially.
+pub fn subst_lets(t: &Sexp) -> Result<Sexp, Unsupported> {
+    let mut s = Subst { env: HashMap::new(), nodes: 0 };
+    s.go(t, 0).map(Bound::take)
+}
+
+/// A substituted term with its height and node count.
+struct Bound {
+    sexp: Sexp,
+    height: usize,
+    size: usize,
+}
+
+impl Bound {
+    /// The term, copied only when a binding still holds it.
+    fn take(b: Rc<Self>) -> Sexp {
+        Rc::try_unwrap(b).map_or_else(|b| b.sexp.clone(), |b| b.sexp)
+    }
+}
+
+/// The bindings in scope (innermost last) and the nodes made so far.
+struct Subst {
+    env: HashMap<String, Vec<Rc<Bound>>>,
+    nodes: usize,
+}
+
+impl Subst {
+    /// `t` substituted, to be placed `depth` lists down. Counts the nodes it makes, a bound value
+    /// each time it is used.
+    fn go(&mut self, t: &Sexp, depth: usize) -> Result<Rc<Bound>, Unsupported> {
+        let (b, made) = match t {
+            Sexp::Atom(s) => match self.env.get(s).and_then(|v| v.last()) {
+                Some(b) => (b.clone(), b.size),
+                None => (Rc::new(Bound { sexp: t.clone(), height: 1, size: 1 }), 1),
+            },
+            Sexp::List(xs) if xs.len() >= 3 && xs[0].atom() == Some("let") => {
+                // The bindings are parallel: every value is substituted in the outer scope.
+                let mut bound = vec![];
+                for b in xs[1].list().unwrap_or_default() {
+                    if let Some([name, val]) =
+                        b.list().and_then(|b| b.get(..2)).map(|s| [&s[0], &s[1]])
+                        && let Some(name) = name.atom()
+                    {
+                        bound.push((name.to_string(), self.go(val, 0)?));
+                    }
                 }
+                for (name, b) in &bound {
+                    self.env.entry(name.clone()).or_default().push(b.clone());
+                }
+                let body = self.go(&xs[2], depth);
+                for (name, _) in &bound {
+                    self.env.get_mut(name).and_then(Vec::pop);
+                }
+                return body;
             }
-            subst_lets(&xs[2], &env2)
+            Sexp::List(xs) => {
+                let xs = xs.iter().map(|x| self.go(x, depth + 1)).collect::<Result<Vec<_>, _>>()?;
+                let height = 1 + xs.iter().map(|b| b.height).max().unwrap_or(0);
+                let size = 1 + xs.iter().map(|b| b.size).sum::<usize>();
+                let sexp = Sexp::List(xs.into_iter().map(Bound::take).collect());
+                (Rc::new(Bound { sexp, height, size }), 1)
+            }
+        };
+        if depth + b.height > crate::MAX_DEPTH {
+            return Err(Unsupported(format!(
+                "the model nests deeper than {} levels once its lets are substituted",
+                crate::MAX_DEPTH
+            )));
         }
-        Sexp::List(xs) => Sexp::List(xs.iter().map(|x| subst_lets(x, env)).collect()),
+        self.nodes = self.nodes.saturating_add(made);
+        if self.nodes > crate::MAX_NODES {
+            return Err(Unsupported(format!(
+                "the model has more than {} nodes once its lets are substituted",
+                crate::MAX_NODES
+            )));
+        }
+        Ok(b)
     }
 }
 
@@ -231,54 +296,76 @@ pub fn int_atom(
     Ok(if o == Rel::Lt { (Rel::Le, m, c + Z::ONE) } else { (o, m, c) })
 }
 
-fn conj_not(fs: Vec<Fm>) -> Fm {
+fn conj_not(fs: Vec<(Fm, usize)>) -> Result<(Fm, usize), Unsupported> {
     // `f₁ ∧ … ∧ fₙ` as `¬(¬f₁ ∨ … ∨ ¬fₙ)`.
     let mut it = fs.into_iter().rev();
-    let mut acc = Fm::negate(it.next().unwrap());
-    for f in it {
+    let (last, mut h) = it.next().unwrap();
+    let mut acc = Fm::negate(last);
+    h = height(h + 1)?;
+    for (f, hf) in it {
+        h = height((hf + 1).max(h) + 1)?;
         acc = Fm::or(Fm::negate(f), acc);
     }
-    Fm::negate(acc)
+    Ok((Fm::negate(acc), height(h + 1)?))
 }
 
-/// A Boolean term as a formula (`None`: true).
+/// A Boolean term as a formula (`None`: true). Refused when the formula would nest deeper than
+/// [`crate::MAX_DEPTH`]: a long `or` or `and` nests one level per operand.
 pub fn to_f(
     t: &Sexp,
     var: &dyn Fn(&str) -> Result<Word, Unsupported>,
 ) -> Result<Option<Fm>, Unsupported> {
+    Ok(to_f_depth(t, var)?.map(|(f, _)| f))
+}
+
+/// A formula's height, refused past [`crate::MAX_DEPTH`].
+fn height(h: usize) -> Result<usize, Unsupported> {
+    if h > crate::MAX_DEPTH {
+        return Err(Unsupported(format!("formula nested deeper than {} levels", crate::MAX_DEPTH)));
+    }
+    Ok(h)
+}
+
+/// [`to_f`] with the formula's height.
+fn to_f_depth(
+    t: &Sexp,
+    var: &dyn Fn(&str) -> Result<Word, Unsupported>,
+) -> Result<Option<(Fm, usize)>, Unsupported> {
     let xs = match t {
         Sexp::Atom(s) if s == "true" => return Ok(None),
-        Sexp::Atom(s) if s == "false" => return Ok(Some(ffalse())),
+        Sexp::Atom(s) if s == "false" => return Ok(Some((ffalse(), 1))),
         Sexp::Atom(s) => return Err(Unsupported(s.clone())),
         Sexp::List(xs) => xs,
     };
     let op = xs.first().and_then(Sexp::atom).unwrap_or("");
     match op {
         "not" if xs.len() >= 2 => {
-            let g = to_f(&xs[1], var)?;
-            Ok(Some(Fm::negate(g.unwrap_or(Fm::Le(Word::num(0), Word::num(0))))))
+            let (g, h) =
+                to_f_depth(&xs[1], var)?.unwrap_or((Fm::Le(Word::num(0), Word::num(0)), 1));
+            Ok(Some((Fm::negate(g), height(h + 1)?)))
         }
         "or" => {
-            let fs = xs[1..].iter().map(|x| to_f(x, var)).collect::<Result<Vec<_>, _>>()?;
+            let fs = xs[1..].iter().map(|x| to_f_depth(x, var)).collect::<Result<Vec<_>, _>>()?;
             if fs.iter().any(Option::is_none) || fs.is_empty() {
                 // NOTE: an empty disjunction is false in SMT-LIB; Spacer never writes one.
-                return if fs.is_empty() { Ok(Some(ffalse())) } else { Ok(None) };
+                return if fs.is_empty() { Ok(Some((ffalse(), 1))) } else { Ok(None) };
             }
-            let mut fs: Vec<Fm> = fs.into_iter().flatten().collect();
-            let mut acc = fs.pop().unwrap();
-            while let Some(f) = fs.pop() {
+            let mut fs: Vec<(Fm, usize)> = fs.into_iter().flatten().collect();
+            let (mut acc, mut h) = fs.pop().unwrap();
+            while let Some((f, hf)) = fs.pop() {
+                h = height(hf.max(h) + 1)?;
                 acc = Fm::or(f, acc);
             }
-            Ok(Some(acc))
+            Ok(Some((acc, h)))
         }
         "and" => {
             let mut fs = vec![];
             for x in &xs[1..] {
-                if let Some(f) = to_f(x, var)? {
+                if let Some(f) = to_f_depth(x, var)? {
                     fs.push(f);
                 }
             }
-            Ok(if fs.is_empty() { None } else { Some(conj_not(fs)) })
+            Ok(if fs.is_empty() { None } else { Some(conj_not(fs)?) })
         }
         "<=" | "<" | "=" | ">=" | ">" => {
             let (o, m, c) = norm_atom(xs, var)?;
@@ -288,9 +375,9 @@ pub fn to_f(
                     Rel::Lt => c.is_negative(),
                     Rel::Eq => c.is_zero(),
                 };
-                return Ok(if ok { None } else { Some(ffalse()) });
+                return Ok(if ok { None } else { Some((ffalse(), 1)) });
             }
-            Ok(Some(atom_f(o, &m, c)?))
+            Ok(Some((atom_f(o, &m, c)?, 1)))
         }
         _ => Err(Unsupported(format!("connective {op}"))),
     }
@@ -323,7 +410,13 @@ pub fn translate(
     live: &[u32],
     slots: &[U256],
 ) -> (Vec<Fm>, Vec<(String, String)>) {
-    let body = subst_lets(&model.body, &HashMap::new());
+    let body = match subst_lets(&model.body) {
+        Ok(b) => b,
+        Err(e) => {
+            let text: String = model.body.to_string().chars().take(200).collect();
+            return (vec![], vec![(text, e.0)]);
+        }
+    };
     let var = |name: &str| -> Result<Word, Unsupported> {
         let k = model
             .formals

@@ -25,3 +25,12 @@ pub mod sym;
 
 pub use asm::{InferError, Inferred, infer, infer_known, infer_route, outside};
 pub use input::Contract;
+
+/// How deep the readers of untrusted input nest before refusing: the positional JSON of
+/// [`leaves`] and of candidates, z3's S-expressions and the formulas and words read from them
+/// ([`invariant`]). Well within a thread's stack, and far past any export (15 levels at most).
+pub const MAX_DEPTH: usize = 256;
+
+/// How many values (JSON values, S-expression tokens and the nodes `let` substitution makes)
+/// those readers take before refusing.
+pub const MAX_NODES: usize = 1 << 22;
