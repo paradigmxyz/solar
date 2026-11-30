@@ -466,58 +466,73 @@ impl Roots {
         }
         let cgroup = format!("{}/{name}", parent.strip_suffix('/').unwrap_or(parent));
         let dir = self.cgroup_dir(&cgroup);
-        match std::fs::create_dir(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        let made = match std::fs::create_dir(&dir) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(Error::io(format!("creating {}", dir.display()), e)),
-        }
-        let procs = dir.join("cgroup.procs");
-        let held =
-            read_value(&procs).ok_or_else(|| refuse(format!("cannot read {}", procs.display())))?;
-        let children = std::fs::read_dir(&dir)
-            .map_err(|e| Error::io(format!("reading {}", dir.display()), e))?
-            .filter_map(|e| e.ok())
-            .any(|e| e.file_type().is_ok_and(|t| t.is_dir()));
-        if !held.trim().is_empty() || children {
-            return Err(refuse(format!(
-                "{cgroup} is not fresh: it holds a process or a child cgroup"
-            )));
-        }
-        let memory_max = replay_memory_max(shards, mb);
-        for (file, value) in
-            [("memory.max", memory_max.to_string()), ("memory.swap.max", "0".to_owned())]
-        {
-            let path = dir.join(file);
-            std::fs::write(&path, &value)
-                .map_err(|e| Error::io(format!("writing {}", path.display()), e))?;
-            let back = read_value(&path)
-                .ok_or_else(|| refuse(format!("cannot read {}", path.display())))?;
-            if back != value {
-                return Err(refuse(format!("{} reads back '{back}', not {value}", path.display())));
+        };
+        // A refusal once the cgroup is made removes it, as a refused build step's is.
+        let configured = (|| {
+            let procs = dir.join("cgroup.procs");
+            let held = read_value(&procs)
+                .ok_or_else(|| refuse(format!("cannot read {}", procs.display())))?;
+            let children = std::fs::read_dir(&dir)
+                .map_err(|e| Error::io(format!("reading {}", dir.display()), e))?
+                .filter_map(|e| e.ok())
+                .any(|e| e.file_type().is_ok_and(|t| t.is_dir()));
+            if !held.trim().is_empty() || children {
+                return Err(refuse(format!(
+                    "{cgroup} is not fresh: it holds a process or a child cgroup"
+                )));
+            }
+            let memory_max = replay_memory_max(shards, mb);
+            for (file, value) in
+                [("memory.max", memory_max.to_string()), ("memory.swap.max", "0".to_owned())]
+            {
+                let path = dir.join(file);
+                std::fs::write(&path, &value)
+                    .map_err(|e| Error::io(format!("writing {}", path.display()), e))?;
+                let back = read_value(&path)
+                    .ok_or_else(|| refuse(format!("cannot read {}", path.display())))?;
+                if back != value {
+                    return Err(refuse(format!(
+                        "{} reads back '{back}', not {value}",
+                        path.display()
+                    )));
+                }
+            }
+            // SAFETY: getuid and getgid cannot fail.
+            let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+            let subtree = dir.join("cgroup.subtree_control");
+            for path in [&dir, &procs, &subtree] {
+                std::os::unix::fs::chown(path, Some(uid), Some(gid)).map_err(|e| {
+                    refuse(format!("cannot give {} to the running user: {e}", path.display()))
+                })?;
+                let owner = std::fs::metadata(path)
+                    .map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
+                if std::os::unix::fs::MetadataExt::uid(&owner) != uid {
+                    return Err(refuse(format!("{} is not the running user's", path.display())));
+                }
+            }
+            if enables(&subtree) {
+                return Err(refuse(format!(
+                    "{} enables the memory controller, so {cgroup} could hold no process",
+                    subtree.display()
+                )));
+            }
+            let procs = CString::new(procs.as_os_str().as_bytes())
+                .map_err(|_| Error::Other(format!("{} holds a NUL byte", dir.display())))?;
+            Ok((procs, memory_max))
+        })();
+        match configured {
+            Ok((procs, memory_max)) => Ok(StepCgroup { cgroup, dir, procs, memory_max }),
+            Err(e) => {
+                if made {
+                    let _ = std::fs::remove_dir(&dir);
+                }
+                Err(e)
             }
         }
-        // SAFETY: getuid and getgid cannot fail.
-        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-        let subtree = dir.join("cgroup.subtree_control");
-        for path in [&dir, &procs, &subtree] {
-            std::os::unix::fs::chown(path, Some(uid), Some(gid)).map_err(|e| {
-                refuse(format!("cannot give {} to the running user: {e}", path.display()))
-            })?;
-            let owner = std::fs::metadata(path)
-                .map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
-            if std::os::unix::fs::MetadataExt::uid(&owner) != uid {
-                return Err(refuse(format!("{} is not the running user's", path.display())));
-            }
-        }
-        if enables(&subtree) {
-            return Err(refuse(format!(
-                "{} enables the memory controller, so {cgroup} could hold no process",
-                subtree.display()
-            )));
-        }
-        let procs = CString::new(procs.as_os_str().as_bytes())
-            .map_err(|_| Error::Other(format!("{} holds a NUL byte", dir.display())))?;
-        Ok(StepCgroup { cgroup, dir, procs, memory_max })
     }
 }
 
@@ -709,25 +724,6 @@ impl StepCgroup {
             }
             std::fs::remove_dir(dir).map_err(|e| {
                 Error::refused(format!("cannot remove the step cgroup {}: {e}", dir.display()))
-            })
-        }
-        remove(&self.dir)
-    }
-
-    /// Removes the cgroup and the cgroups under it (such as the replay's coordinator leaf and any
-    /// shard cgroup it left), deepest first, once every process in them has exited; refuses,
-    /// naming it, at the first that cannot be removed.
-    pub fn remove_tree(self) -> Result<()> {
-        fn remove(dir: &Path) -> Result<()> {
-            let entries = std::fs::read_dir(dir)
-                .map_err(|e| Error::io(format!("reading {}", dir.display()), e))?;
-            for entry in entries.filter_map(|e| e.ok()) {
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    remove(&entry.path())?;
-                }
-            }
-            std::fs::remove_dir(dir).map_err(|e| {
-                Error::refused(format!("cannot remove the cgroup {}: {e}", dir.display()))
             })
         }
         remove(&self.dir)
@@ -1363,10 +1359,10 @@ a step left populated: exit 1: cannot remove the step cgroup [ROOT]/cgroup/syste
         // The replay leaves its coordinator leaf; the cgroup goes with it once the kernel's files
         // are gone (on a fixture, removed by hand), and a cgroup that cannot be removed is named.
         f.write("cgroup/run.slice/r/certify-replay-7-coordinator/cgroup.procs", "");
-        let stuck = cg.clone().remove_tree().unwrap_err().to_string();
+        let stuck = cg.clone().release().unwrap_err().to_string();
         assert!(
             stuck.starts_with(
-                "cannot remove the cgroup [ROOT]/cgroup/run.slice/r/certify-replay-7-coordinator"
+                "cannot remove the step cgroup [ROOT]/cgroup/run.slice/r/certify-replay-7-coordinator"
                     .replace("[ROOT]", &f.tmp.path().display().to_string())
                     .as_str()
             ),
@@ -1381,7 +1377,7 @@ a step left populated: exit 1: cannot remove the step cgroup [ROOT]/cgroup/syste
         ] {
             std::fs::remove_file(f.path(&format!("cgroup/run.slice/r/{file}"))).unwrap();
         }
-        cg.remove_tree().unwrap();
+        cg.release().unwrap();
         assert!(!f.path("cgroup/run.slice/r").exists());
 
         let mut out = String::new();
@@ -1424,6 +1420,13 @@ no parent: exit 1: box_admit: ABORT: scope cgroup [ROOT]/cgroup/run.slice does n
 
 "#]]
         );
+
+        // A refusal once the replay cgroup is made removes it: one the kernel did not fill has no
+        // cgroup.procs to read.
+        let f = Fixture::new();
+        f.write("cgroup/run.slice/cgroup.subtree_control", "memory\n");
+        assert!(f.roots.create_replay("/run.slice", "fresh", 1, 100).is_err());
+        assert!(!f.path("cgroup/run.slice/fresh").exists());
     }
 
     #[test]
