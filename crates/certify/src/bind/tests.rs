@@ -1576,3 +1576,15 @@ fn names_each_step_by_its_run_control_job_and_step() {
         units.iter().map(|u| runner.step(u, Path::new("/w")).admission.unwrap()).collect();
     assert_eq!(records.len(), units.len(), "{units:#?}");
 }
+
+#[test]
+fn a_passing_report_agrees_with_its_inventory() {
+    let s = Scratch::new();
+    let bound = s.run_plain(s.inventory());
+    assert!(bound.report.ok, "{:#?}", bound.why);
+    assert_eq!(bound.report.check_against(&s.inventory()), Ok(()));
+    // NOTE: the check bind runs before it writes a success refuses a report without the checker.
+    let mut report = bound.report;
+    report.checker = None;
+    assert!(report.check_against(&s.inventory()).is_err());
+}
