@@ -1,1 +1,861 @@
-//! The binding gate's tests.
+//! The binding gate's tests: every check and control against committed exports of the
+//! exporter's solar (`tests/fixtures/bind/exports`), with a fake Lean.
+
+use super::{testing::*, *};
+use snapbox::{assert_data_eq, file, str};
+use solar_certify_schema::binding::{AllowedPatch, Base, ExpectedCompiler};
+
+/// The commit and binary the committed exports record.
+const COMMIT: &str = "8756afb9f8ddaaf6ceca2209b6e7bafcbe021c98";
+const BINARY: &str = "c0d964b4ff8084e04e31351dedf7d6bad5a6c73e612d9cd1f1799e33286371de";
+const SOURCES: [&str; 3] = ["Counter.sol", "Input.mir", "Unsupported.sol"];
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bind")
+}
+
+fn sha(s: &str) -> Sha256 {
+    s.parse().unwrap()
+}
+
+fn strings(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=certify", "-c", "user.email=certify@localhost"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A scratch directory with the sources, a checkout of a base and one patch, and an inventory.
+struct Scratch {
+    tmp: tempfile::TempDir,
+    base: String,
+    patch: String,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        for s in SOURCES {
+            std::fs::create_dir_all(tmp.path().join("inputs")).unwrap();
+            std::fs::copy(fixtures().join(s), tmp.path().join("inputs").join(s)).unwrap();
+        }
+        let checkout = tmp.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        git(&checkout, &["init", "-q"]);
+        git(&checkout, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let base = git(&checkout, &["rev-parse", "HEAD"]);
+        git(&checkout, &["commit", "-q", "--allow-empty", "-m", "patch"]);
+        let patch = git(&checkout, &["rev-parse", "HEAD"]);
+        Self { tmp, base, patch }
+    }
+
+    fn root(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    fn checkout(&self) -> PathBuf {
+        self.root().join("checkout")
+    }
+
+    fn inventory(&self) -> BindingInventory {
+        let job = |id: &str, source: &str, input, contract: &str, options: &[&str], expect| Job {
+            id: id.into(),
+            source: source.into(),
+            source_sha256: util::sha256_file(&fixtures().join(source)).unwrap(),
+            input,
+            contract: contract.into(),
+            options: strings(options),
+            expect,
+            source_closure_sha256: None,
+            sources: vec![],
+        };
+        let pair = |id: &str, job: &str, pass: &str, previous: &str, file: &str| Pair {
+            id: id.into(),
+            job: job.into(),
+            pass: pass.into(),
+            pass_run: 0,
+            previous: previous.into(),
+            file: file.into(),
+            module: format!("Bind.{id}"),
+            theorem: format!("Bind.{id}.binds"),
+        };
+        BindingInventory {
+            bases: vec![Base { repository: "paradigmxyz/solar".into(), commit: self.base.clone() }],
+            allowed_patches: vec![AllowedPatch {
+                repository: "paradigmxyz/solar".into(),
+                commit: self.patch.clone(),
+                title: "patch".into(),
+            }],
+            compiler: ExpectedCompiler { commit: COMMIT.into(), binary_sha256: Some(sha(BINARY)) },
+            jobs: vec![
+                job(
+                    "counter",
+                    "Counter.sol",
+                    InputKind::Sol,
+                    "Counter",
+                    &["-Ogas", "--evm-version", "osaka"],
+                    Expect::Compiles,
+                ),
+                job(
+                    "input",
+                    "Input.mir",
+                    InputKind::Mir,
+                    "Input",
+                    &["--emit=bin-runtime"],
+                    Expect::Compiles,
+                ),
+                job(
+                    "unsupported",
+                    "Unsupported.sol",
+                    InputKind::Sol,
+                    "LeanStagesLibrary",
+                    &["--emit=bin-runtime"],
+                    Expect::Fails,
+                ),
+            ],
+            pairs: vec![
+                pair("counter-schedule", "counter", "stack-schedule", "Stage0.json", "Sched.json"),
+                pair("counter-evm1", "counter", "cfg-simplify-early", "Sched.json", "Evm1.json"),
+                pair("input-prepare", "input", "backend-prepare", "Stage0.json", "Mir1.json"),
+            ],
+        }
+    }
+
+    fn write(&self, inventory: BindingInventory) -> PathBuf {
+        let path = self.root().join("inputs/inventory.json");
+        util::write(&path, inventory.write()).unwrap();
+        path
+    }
+
+    fn options(&self, inventory: BindingInventory) -> Options {
+        Options {
+            inventory: self.write(inventory),
+            report: self.root().join("report.json"),
+            checkout: self.checkout(),
+            work: self.root().join("work"),
+        }
+    }
+
+    /// Runs the gate on `inventory` with the committed exports, `edit` applied to each, and the
+    /// fake Lean with `lean` applied to each report.
+    fn run(
+        &self,
+        inventory: BindingInventory,
+        edit: impl FnMut(&Job, &Path) + 'static,
+        lean: Option<ReportEdit>,
+    ) -> Bound {
+        let mut compile = compiler(edit);
+        let mut fake = lean.map(|edit| FakeLean { edit });
+        let bound = bind(
+            &self.options(inventory),
+            &mut compile,
+            fake.as_mut().map(|l| l as &mut dyn PairLean),
+            &|| Ok(Vec::new()),
+        )
+        .unwrap();
+        let written =
+            BindingReport::read(&util::read_to_string(&self.root().join("report.json")).unwrap())
+                .unwrap();
+        assert_eq!(written, bound.report);
+        assert_eq!(bound.report.ok, bound.why.is_empty());
+        assert_eq!(bound.report.exit, i32::from(!bound.report.ok));
+        bound
+    }
+
+    fn run_plain(&self, inventory: BindingInventory) -> Bound {
+        self.run(inventory, |_, _| {}, Some(FakeLean::new().edit))
+    }
+}
+
+fn compiler(edit: impl FnMut(&Job, &Path) + 'static) -> FixtureCompiler {
+    FixtureCompiler {
+        exports: fixtures().join("exports"),
+        sha256: sha(BINARY),
+        edit: Box::new(edit),
+    }
+}
+
+/// Edits a job's `stages.json`.
+fn edit_manifest(dir: &Path, edit: impl FnOnce(&mut StageManifest)) {
+    let path = dir.join("stages.json");
+    let mut manifest = StageManifest::read(&util::read_to_string(&path).unwrap()).unwrap();
+    edit(&mut manifest);
+    util::write(&path, manifest.write()).unwrap();
+}
+
+fn job_why<'a>(bound: &'a Bound, job: &str) -> &'a [String] {
+    &bound.report.jobs.iter().find(|j| j.job == job).unwrap().why
+}
+
+fn pair_why<'a>(bound: &'a Bound, pair: &str) -> &'a [String] {
+    &bound.report.pairs.iter().find(|p| p.pair == pair).unwrap().why
+}
+
+fn assert_refused(bound: &Bound, why: &[String], marker: &str) {
+    assert!(!bound.report.ok, "the gate passed");
+    assert_eq!(bound.report.exit, 1);
+    assert!(why.iter().any(|w| w.contains(marker)), "no {marker:?} in {why:#?}");
+}
+
+#[test]
+fn passes_and_refuses_every_control() {
+    let s = Scratch::new();
+    let bound = s.run_plain(s.inventory());
+    assert!(bound.why.is_empty(), "{:#?}", bound.why);
+    assert_eq!(bound.report.controls.len(), Control::ALL.len());
+    for c in &bound.report.controls {
+        assert!(c.refused, "{} was not refused: {:#?}", c.control, c.why);
+    }
+    for p in &bound.report.pairs {
+        assert!(p.fresh_imports);
+        assert_eq!(p.imports.len(), 2);
+    }
+    let unsupported = &bound.report.jobs[2];
+    assert!(unsupported.exit != 0 && unsupported.leftovers.is_empty());
+    // NOTE: the scratch directory and the generated commits differ between runs.
+    let root = s.root().canonicalize().unwrap().display().to_string();
+    let text = bound
+        .report
+        .clone()
+        .write()
+        .replace(&root, "[ROOT]")
+        .replace(s.root().to_str().unwrap(), "[ROOT]")
+        .replace(&s.base, "[BASE]")
+        .replace(&s.patch, "[PATCH]")
+        .replace(&bound.report.inventory_sha256.to_string(), "[INVENTORY]");
+    assert_data_eq!(text, file!["../../tests/fixtures/bind/report.json"]);
+}
+
+#[test]
+fn chain_digests() {
+    assert_data_eq!(
+        options_sha256(&strings(&["-Ogas", "--evm-version", "osaka"])).to_string(),
+        str!["e8dcb59d1d2c9325d924f23afb16523ebcef2750f7fa447cf67b494f81a9038c"]
+    );
+    assert_eq!(options_sha256(&[]), util::sha256(b""));
+    let s = Scratch::new();
+    let bound = s.run_plain(s.inventory());
+    let chain = bound.report.jobs[0].chain.as_ref().unwrap();
+    assert_eq!(chain.compiler_commit, COMMIT);
+    assert_eq!(chain.compiler_sha256, sha(BINARY));
+    assert!(chain.compiler_tree_clean);
+    assert_eq!(chain.options_sha256, options_sha256(&s.inventory().jobs[0].options));
+    let files: Vec<&str> = chain.stages.iter().map(|d| d.file.as_str()).collect();
+    assert_eq!(files, ["Stage0.json", "Sched.json", "Evm1.json", "Evm2.json"]);
+    let manifest = fixtures().join("exports/counter/gen/Counter/stages.json");
+    assert_eq!(chain.stage_manifest_sha256, util::sha256_file(&manifest).unwrap());
+}
+
+#[test]
+fn names() {
+    for name in [
+        "Stage0.json",
+        "Mir3.lean",
+        "Sched.json",
+        "Evm12.json",
+        "stages.json",
+        "manifest.json",
+        "Manifest.lean",
+        "Bytecode.lean",
+        "Schedule.json",
+        "stage_schedule.json",
+        ".staging",
+        ".pending",
+    ] {
+        assert!(is_bindable(name), "{name}");
+    }
+    for name in ["gen", "Counter", "notes.txt", "Mir3.txt", "stage.bin"] {
+        assert!(!is_bindable(name), "{name}");
+    }
+    for name in ["Stage0.json", "Sched.json", "Mir1.json", "Evm22.json"] {
+        assert!(is_stage_document(name), "{name}");
+    }
+    for name in ["Stage1.json", "Mir.json", "Evm1.lean", "stages.json", "Mirx.json"] {
+        assert!(!is_stage_document(name), "{name}");
+    }
+}
+
+/// Each edit of a compiled export, and the reason the gate must give.
+#[test]
+fn refuses_each_export_edit() {
+    type Edit = Box<dyn Fn(&Path)>;
+    let cases: Vec<(&str, &str, Edit, &str)> = vec![
+        (
+            "counter",
+            "extra document",
+            Box::new(|d| util::write(&d.join("Mir7.json"), "{}").unwrap()),
+            "extra stage document Mir7.json",
+        ),
+        (
+            "counter",
+            "missing document",
+            Box::new(|d| std::fs::remove_file(d.join("Evm2.json")).unwrap()),
+            "missing stage document Evm2.json",
+        ),
+        (
+            "counter",
+            "unexpected file",
+            Box::new(|d| util::write(&d.join("notes.txt"), "").unwrap()),
+            "unexpected file notes.txt",
+        ),
+        (
+            "counter",
+            "pending directory",
+            Box::new(|d| util::create_dir(&d.join(".pending")).unwrap()),
+            "unexpected directory .pending",
+        ),
+        (
+            "counter",
+            "edited document",
+            Box::new(|d| {
+                let mut b = util::read(&d.join("Sched.json")).unwrap();
+                b.push(b'\n');
+                util::write(&d.join("Sched.json"), b).unwrap();
+            }),
+            "Sched.json has SHA-256",
+        ),
+        (
+            "counter",
+            "edited Lean file",
+            Box::new(|d| util::write(&d.join("Evm1.lean"), "-- other").unwrap()),
+            "Evm1.lean (SHA-256",
+        ),
+        (
+            "counter",
+            "missing Lean file",
+            Box::new(|d| std::fs::remove_file(d.join("Evm1.lean")).unwrap()),
+            "missing Lean file Evm1.lean",
+        ),
+        (
+            "counter",
+            "broken chain",
+            Box::new(|d| edit_manifest(d, |m| m.stages[2].previous = Some("Stage0.json".into()))),
+            "Evm1.json follows Some(\"Stage0.json\"), not Sched.json",
+        ),
+        (
+            "counter",
+            "Stage0 with a previous stage",
+            Box::new(|d| edit_manifest(d, |m| m.stages[0].previous = Some("Sched.json".into()))),
+            "Stage0 mislabelled",
+        ),
+        (
+            "counter",
+            "Solidity Stage0 as input",
+            Box::new(|d| edit_manifest(d, |m| m.stages[0].pass = "input".into())),
+            "Stage0 mislabelled: a Solidity input",
+        ),
+        (
+            "input",
+            "MIR Stage0 not input",
+            Box::new(|d| edit_manifest(d, |m| m.stages[0].pass = "lower-evm-shaped".into())),
+            "Stage0 mislabelled: a MIR input",
+        ),
+        (
+            "counter",
+            "other commit",
+            Box::new(|d| edit_manifest(d, |m| m.compiler.commit = Some("1".repeat(40)))),
+            "compiler commit",
+        ),
+        (
+            "counter",
+            "no commit",
+            Box::new(|d| edit_manifest(d, |m| m.compiler.commit = None)),
+            "compiler commit None",
+        ),
+        (
+            "counter",
+            "other binary",
+            Box::new(|d| edit_manifest(d, |m| m.compiler.binary_sha256 = sha(&"2".repeat(64)))),
+            "is not the binary that ran",
+        ),
+        (
+            "counter",
+            "dirty tree",
+            Box::new(|d| edit_manifest(d, |m| m.compiler.tree_clean = false)),
+            "clean tree",
+        ),
+        (
+            "counter",
+            "bytecode digest",
+            Box::new(|d| edit_manifest(d, |m| m.bytecode.sha256 = sha(&"3".repeat(64)))),
+            "bytecode's SHA-256",
+        ),
+        (
+            "counter",
+            "other source",
+            Box::new(|d| edit_manifest(d, |m| m.sources[0].sha256 = sha(&"4".repeat(64)))),
+            "names no source",
+        ),
+        (
+            "counter",
+            "duplicate stage",
+            Box::new(|d| {
+                edit_manifest(d, |m| {
+                    let s = m.stages[1].clone();
+                    m.stages.push(s)
+                })
+            }),
+            "lists a stage document twice",
+        ),
+        (
+            "counter",
+            "no stage manifest",
+            Box::new(|d| std::fs::remove_file(d.join("stages.json")).unwrap()),
+            "no stages.json",
+        ),
+    ];
+    for (job, what, edit, marker) in cases {
+        let s = Scratch::new();
+        let target = job.to_string();
+        let bound = s.run(
+            s.inventory(),
+            move |j, d| {
+                if j.id == target {
+                    edit(d)
+                }
+            },
+            Some(FakeLean::new().edit),
+        );
+        let why = job_why(&bound, job);
+        assert!(why.iter().any(|w| w.contains(marker)), "{what}: no {marker:?} in {why:#?}");
+        assert!(!bound.report.ok && bound.report.exit == 1, "{what}");
+        // A pair of a refused job fails too: it has no checked export.
+        for p in bound
+            .report
+            .pairs
+            .iter()
+            .filter(|p| s.inventory().pairs.iter().any(|q| q.id == p.pair && q.job == job))
+        {
+            assert_eq!(p.outcome, Outcome::Fail, "{what}: {}", p.pair);
+        }
+    }
+}
+
+#[test]
+fn refuses_a_changed_source() {
+    let s = Scratch::new();
+    let mut inventory = s.inventory();
+    inventory.jobs[0].source_sha256 = sha(&"5".repeat(64));
+    let bound = s.run_plain(inventory);
+    assert_refused(&bound, job_why(&bound, "counter"), "source Counter.sol has SHA-256");
+    assert_eq!(bound.report.jobs[0].exit, -1, "the source is checked before the compile");
+}
+
+#[test]
+fn refuses_a_failing_job_that_compiles() {
+    let s = Scratch::new();
+    let mut inventory = s.inventory();
+    inventory.jobs[1].expect = Expect::Fails;
+    inventory.pairs.retain(|p| p.job != "input");
+    let bound = s.run_plain(inventory);
+    let why = job_why(&bound, "input");
+    assert_refused(&bound, why, "expected to fail");
+    assert_refused(
+        &bound,
+        why,
+        "left bindable files: gen/Input/Bytecode.lean, gen/Input/Evm1.json",
+    );
+}
+
+#[test]
+fn refuses_a_failing_compile_that_leaves_files() {
+    let s = Scratch::new();
+    let mut compile = FixtureCompiler {
+        exports: s.root().join("none"),
+        sha256: sha(BINARY),
+        edit: Box::new(|_, _| {}),
+    };
+    let inventory = s.inventory();
+    let job = &inventory.jobs[2];
+    let dir = s.root().join("inputs");
+    for leftover in [
+        "gen/.staging/LeanStagesLibrary/Stage0.lean",
+        "gen/LeanStagesLibrary/.pending/x",
+        "gen/LeanStagesLibrary/stages.json",
+        "Manifest.json",
+    ] {
+        struct Leave(&'static str);
+        impl Hooks for Leave {
+            fn after_compile(&mut self, _: &Job, out: &Path, exit: i32) -> Result<i32> {
+                util::write(&out.join(self.0), "")?;
+                Ok(exit)
+            }
+        }
+        let mut hooks = Leave(leftover);
+        let work = s.root().join(format!("work-{}", leftover.len()));
+        let mut gate = Gate { compile: &mut compile, lean: None, hooks: &mut hooks };
+        let checked = gate
+            .check(
+                &BindingInventory { jobs: vec![job.clone()], pairs: vec![], ..inventory.clone() },
+                &dir,
+                &work,
+            )
+            .unwrap();
+        assert_eq!(checked.jobs[0].outcome, Outcome::Fail, "{leftover}");
+        assert!(checked.jobs[0].why[0].contains("left bindable files"), "{leftover}");
+    }
+}
+
+#[test]
+fn refuses_each_pair_edit() {
+    type PairEdit = Box<dyn Fn(&mut Pair)>;
+    let cases: Vec<(&str, PairEdit, &str)> = vec![
+        (
+            "other pass",
+            Box::new(|p| p.pass = "dce".into()),
+            "is pass `stack-schedule` run 0, the pair says `dce` run 0",
+        ),
+        ("other run", Box::new(|p| p.pass_run = 1), "the pair says `stack-schedule` run 1"),
+        (
+            "not adjacent",
+            Box::new(|p| p.file = "Evm1.json".into()),
+            "Evm1.json follows Some(\"Sched.json\"), not Stage0.json",
+        ),
+        (
+            "unknown stage",
+            Box::new(|p| p.file = "Mir5.json".into()),
+            "Mir5.json is not a stage of job `counter`",
+        ),
+    ];
+    for (what, edit, marker) in cases {
+        let s = Scratch::new();
+        let mut inventory = s.inventory();
+        edit(&mut inventory.pairs[0]);
+        let bound = s.run_plain(inventory);
+        assert_refused(&bound, pair_why(&bound, "counter-schedule"), marker);
+        let _ = what;
+    }
+}
+
+#[test]
+fn refuses_each_lean_answer() {
+    let cases: Vec<(&str, ReportEdit, &str)> = vec![
+        (
+            "failed",
+            Box::new(|_, r| {
+                r.theorems[0].status = TheoremStatus::Failed;
+                Some(())
+            }),
+            "is Failed",
+        ),
+        (
+            "refused",
+            Box::new(|_, r| {
+                r.theorems[0].status = TheoremStatus::Refused;
+                Some(())
+            }),
+            "is Refused",
+        ),
+        (
+            "axiom",
+            Box::new(|_, r| {
+                r.theorems[0].axioms.push("sorryAx".into());
+                Some(())
+            }),
+            "rests on axiom sorryAx",
+        ),
+        (
+            "no theorem",
+            Box::new(|_, r| {
+                r.theorems.clear();
+                Some(())
+            }),
+            "has no theorem",
+        ),
+        (
+            "other module",
+            Box::new(|_, r| {
+                r.module = "Other".into();
+                Some(())
+            }),
+            "of module Other",
+        ),
+        (
+            "no imports",
+            Box::new(|_, r| {
+                r.probes.clear();
+                Some(())
+            }),
+            "no imports probe",
+        ),
+        (
+            "bad imports",
+            Box::new(|_, r| {
+                r.probes.insert("imports".into(), serde_json::json!(3));
+                Some(())
+            }),
+            "imports probe:",
+        ),
+        (
+            "import digest",
+            Box::new(|_, r| {
+                r.probes.get_mut("imports").unwrap()[0]["sha256"] =
+                    serde_json::json!("6".repeat(64));
+                Some(())
+            }),
+            "differs from the export",
+        ),
+        (
+            "one import",
+            Box::new(|_, r| {
+                r.probes.get_mut("imports").unwrap().as_array_mut().unwrap().pop();
+                Some(())
+            }),
+            "Lean did not import",
+        ),
+        (
+            "outside import",
+            Box::new(|q, r| {
+                let other = q.report.with_file_name("Other.lean");
+                util::write(&other, "x").unwrap();
+                r.probes.get_mut("imports").unwrap().as_array_mut().unwrap().push(serde_json::json!({
+                "path": other.display().to_string(), "sha256": util::sha256(b"x").to_string(),
+            }));
+                Some(())
+            }),
+            "imported Other.lean is not one of the export's Lean files",
+        ),
+        ("no report", Box::new(|_, _| None), "omitted: Lean wrote no lean_report"),
+    ];
+    for (what, edit, marker) in cases {
+        let s = Scratch::new();
+        let bound = s.run(s.inventory(), |_, _| {}, Some(edit));
+        for p in &bound.report.pairs {
+            assert!(p.why.iter().any(|w| w.contains(marker)), "{what}: {}: {:#?}", p.pair, p.why);
+        }
+        assert!(!bound.report.ok, "{what}");
+    }
+}
+
+#[test]
+fn refuses_without_lean() {
+    let s = Scratch::new();
+    let bound = s.run(s.inventory(), |_, _| {}, None);
+    assert_refused(&bound, pair_why(&bound, "counter-evm1"), "no Lean check (--wp-dir) to run");
+}
+
+#[test]
+fn refuses_each_inventory_edit() {
+    type InventoryEdit = Box<dyn Fn(&mut BindingInventory)>;
+    let cases: Vec<(&str, InventoryEdit, &str)> = vec![
+        (
+            "duplicate job",
+            Box::new(|i| {
+                let j = i.jobs[0].clone();
+                i.jobs.push(j)
+            }),
+            "job id `counter` is not unique",
+        ),
+        (
+            "duplicate pair",
+            Box::new(|i| {
+                let p = i.pairs[0].clone();
+                i.pairs.push(p)
+            }),
+            "pair id `counter-schedule` is not unique",
+        ),
+        (
+            "unknown job",
+            Box::new(|i| i.pairs[0].job = "nobody".into()),
+            "names unknown job `nobody`",
+        ),
+        ("failing job", Box::new(|i| i.pairs[0].job = "unsupported".into()), "which must fail"),
+        (
+            "escaping source",
+            Box::new(|i| i.jobs[0].source = "../inputs/Counter.sol".into()),
+            "escapes the inventory's directory",
+        ),
+        (
+            "absolute source",
+            Box::new(|i| i.jobs[0].source = "/etc/Counter.sol".into()),
+            "escapes the inventory's directory",
+        ),
+        ("missing source", Box::new(|i| i.jobs[0].source = "Gone.sol".into()), "does not exist"),
+        ("input kind", Box::new(|i| i.jobs[1].input = InputKind::Sol), "is not a .sol file"),
+        ("bad contract", Box::new(|i| i.jobs[0].contract = "a b".into()), "is not an identifier"),
+        ("bad id", Box::new(|i| i.jobs[0].id = "../x".into()), "is not a plain name"),
+        ("bad commit", Box::new(|i| i.compiler.commit = "abc".into()), "`abc` is not a commit"),
+        (
+            "not a stage",
+            Box::new(|i| i.pairs[0].file = "stages.json".into()),
+            "is not a stage document",
+        ),
+        ("no base", Box::new(|i| i.bases.clear()), "names no base"),
+    ];
+    for (what, edit, marker) in cases {
+        let s = Scratch::new();
+        let mut inventory = s.inventory();
+        edit(&mut inventory);
+        let bound = s.run_plain(inventory);
+        assert_refused(&bound, &bound.why, marker);
+        assert!(bound.report.jobs.is_empty() && bound.report.controls.is_empty(), "{what}");
+    }
+    let s = Scratch::new();
+    let path = s.root().join("inputs/inventory.json");
+    util::write(&path, "{}").unwrap();
+    let mut compile = compiler(|_, _| {});
+    let opts = Options { inventory: path, ..s.options(s.inventory()) };
+    util::write(&opts.inventory, "not json").unwrap();
+    let bound = bind(&opts, &mut compile, None, &|| Ok(Vec::new())).unwrap();
+    assert!(!bound.report.ok && bound.why[0].starts_with("the inventory:"), "{:?}", bound.why);
+    assert_eq!(bound.report.inventory_sha256, util::sha256(b"not json"));
+}
+
+#[test]
+fn checks_the_bases() {
+    let s = Scratch::new();
+    assert!(check_bases(&s.checkout(), &s.inventory()).is_empty());
+    // A commit beyond the allowed patches.
+    git(&s.checkout(), &["commit", "-q", "--allow-empty", "-m", "extra"]);
+    let why = check_bases(&s.checkout(), &s.inventory());
+    assert!(why[0].contains("is not a base plus exactly the allowed patches"), "{why:?}");
+    let bound = s.run_plain(s.inventory());
+    assert_refused(&bound, &bound.why, "is not a base plus exactly");
+    // A patch missing, and patches out of order.
+    let s = Scratch::new();
+    let mut inventory = s.inventory();
+    inventory.allowed_patches.clear();
+    assert!(!check_bases(&s.checkout(), &inventory).is_empty());
+    let mut inventory = s.inventory();
+    let first = inventory.allowed_patches[0].clone();
+    inventory.allowed_patches.insert(0, AllowedPatch { commit: s.base.clone(), ..first });
+    assert!(!check_bases(&s.checkout(), &inventory).is_empty());
+    // A base that is not an ancestor.
+    let mut inventory = s.inventory();
+    inventory.bases[0].commit = "7".repeat(40);
+    let why = check_bases(&s.checkout(), &inventory);
+    assert!(why[1].contains("is not an ancestor of HEAD"), "{why:?}");
+}
+
+#[test]
+fn reports_omissions() {
+    let s = Scratch::new();
+    let inventory = s.inventory();
+    let checked = Checked::default();
+    let why = checked.failures(&inventory);
+    assert!(why.iter().any(|w| w == "pair `counter-evm1` omitted: it has no result"), "{why:?}");
+    assert!(why.iter().any(|w| w == "job `counter` omitted: it has no result"), "{why:?}");
+}
+
+#[test]
+fn refuses_a_reused_run_directory() {
+    let s = Scratch::new();
+    util::create_dir(&s.root().join("work")).unwrap();
+    let bound = s.run_plain(s.inventory());
+    assert_refused(&bound, &bound.why, "already exists");
+}
+
+#[test]
+fn control_inventories() {
+    let s = Scratch::new();
+    let inventory = s.inventory();
+    for control in Control::ALL {
+        let edited = control.inventory(&inventory).unwrap();
+        assert_eq!(edited.jobs.len(), 1, "{}", control.name());
+        assert_eq!(edited.pairs.len(), usize::from(control.needs_pair()), "{}", control.name());
+    }
+    let none = BindingInventory { pairs: vec![], ..inventory.clone() };
+    assert_data_eq!(Control::OmittedPair.inventory(&none).unwrap_err(), str!["no pair to edit"]);
+    let wrong = Control::WrongCompiler.inventory(&inventory).unwrap();
+    assert_ne!(wrong.compiler.commit, inventory.compiler.commit);
+}
+
+#[test]
+fn wpgate_and_solar_arguments() {
+    let runner = StepRunner {
+        cgroup_parent: Some("/user.slice/bind".into()),
+        memory_mb: 3000,
+        admission_dir: "/r/admission".into(),
+        sandbox: true,
+        roots: Roots::system(),
+    };
+    let s = Scratch::new();
+    let pair = s.inventory().pairs[0].clone();
+    let request = LeanRequest {
+        pair,
+        before: "/g/Stage0.lean".into(),
+        before_sha256: sha(&"a".repeat(64)),
+        after: "/g/Sched.lean".into(),
+        after_sha256: sha(&"b".repeat(64)),
+        report: "/w/lean_report.json".into(),
+        build_dir: "/w/build".into(),
+    };
+    let wpgate = Wpgate { lake: "lake".into(), wp_dir: "/wp".into(), runner: runner.clone() };
+    assert_data_eq!(
+        wpgate.argv(&request).join(" ").replace(&"a".repeat(64), "A").replace(&"b".repeat(64), "B"),
+        str!["lake exe wpgate pair /g/Stage0.lean A /g/Sched.lean B --report /w/lean_report.json"]
+    );
+    let step = runner.step("bind-compile-counter", Path::new("/w/jobs/counter"));
+    assert_eq!(step.rw.as_deref(), Some(Path::new("/w/jobs/counter")));
+    assert!(step.admission.unwrap().starts_with("/r/admission"));
+    let solar = Solar { path: "/bin/solar".into(), sha256: sha(BINARY), runner };
+    assert_data_eq!(
+        solar
+            .argv(&s.inventory().jobs[1], Path::new("in/Input.mir"), Path::new("/w/gen"))
+            .join(" "),
+        str!["/bin/solar --emit=bin-runtime in/Input.mir -Zemit-lean-stages=/w/gen"]
+    );
+}
+
+/// The real compile through the step wrapper, with the workspace's solar when it exports stage
+/// documents.
+#[test]
+fn real_solar_compile() {
+    let solar = std::env::var_os("SOLAR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/solar"));
+    let s = Scratch::new();
+    let probe = s.root().join("probe");
+    let exports = solar.is_file()
+        && Command::new(&solar)
+            .arg(fixtures().join("Counter.sol"))
+            .arg(format!("-Zemit-lean-stages={}", probe.display()))
+            .output()
+            .is_ok_and(|o| o.status.success())
+        && probe.join("Counter/stages.json").is_file();
+    if !exports {
+        eprintln!(
+            "skipped: {} does not export stage documents (-Zemit-lean-stages JSON)",
+            solar.display()
+        );
+        return;
+    }
+    let manifest =
+        StageManifest::read(&util::read_to_string(&probe.join("Counter/stages.json")).unwrap())
+            .unwrap();
+    let runner = StepRunner {
+        cgroup_parent: None,
+        memory_mb: 0,
+        admission_dir: s.root().join("admission"),
+        sandbox: false,
+        roots: Roots::system(),
+    };
+    let mut compile = Solar::new(solar, runner).unwrap();
+    let mut inventory = s.inventory();
+    inventory.compiler = ExpectedCompiler {
+        commit: manifest.compiler.commit.unwrap_or_default(),
+        binary_sha256: None,
+    };
+    inventory.jobs.truncate(1);
+    inventory.pairs.clear();
+    let mut hooks = NoHooks;
+    let mut gate = Gate { compile: &mut compile, lean: None, hooks: &mut hooks };
+    let checked = gate.check(&inventory, &s.root().join("inputs"), &s.root().join("work")).unwrap();
+    let job = &checked.jobs[0];
+    // NOTE: a solar built without its provenance never claims a clean tree.
+    let why: Vec<&String> = job.why.iter().filter(|w| !w.contains("clean tree")).collect();
+    assert!(why.is_empty(), "{why:#?}");
+    assert_eq!(job.exit, 0);
+}
