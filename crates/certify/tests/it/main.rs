@@ -518,6 +518,48 @@ interface facts/Counter/interface.json
 source_facts facts/Counter/source_facts.json
 pins pins.json
 asm_cert asm_cert.json
+asm_cert asm_cert_contexts.json
+"#]]
+    );
+}
+
+/// The request carries the certificate of the checker with contexts and gas with the bound the
+/// Python driver's `ctx_route` takes for the statement about every caller: for SimpleStorage
+/// (tools/certify/testdata/any_caller_emit, a run generic.py routed to every caller, whose final
+/// EVM IR this source compiles to again), no block skipped and 2121603 gas at its fixed fuel of 4
+/// blocks (`gen_ctxgas.gas_bound` on that export and its Stages.lean).
+#[test]
+fn asm_cert_contexts_takes_the_python_drivers_bound() {
+    use solar_certify_schema::{Body, cert::AsmCert};
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    std::fs::write(
+        s.tmp.path().join("simple_storage.sol"),
+        "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\ncontract SimpleStorage {\n    uint256 public num;\n\n    function set(uint256 _num) public {\n        num = _num;\n    }\n\n    function get() public view returns (uint256) {\n        return num;\n    }\n}\n",
+    )
+    .unwrap();
+    let (dir, stdout, stderr) = s.prepare("simple_storage.sol", &["--tier", "compiled"]);
+    assert!(stdout.lines().any(|l| l.starts_with("PREPARED: ")), "{stdout}\n{stderr}");
+    let read = |p: &str| AsmCert::read(&std::fs::read_to_string(dir.join(p)).unwrap()).unwrap();
+    let (cert, ctx) = (read("asm_cert.json"), read("asm_cert_contexts.json"));
+    assert_data_eq!(
+        format!(
+            "{:?} {} {}\n{:?} {} {:?} {}",
+            cert.route,
+            cert.stage,
+            cert.gas_bound.unwrap(),
+            ctx.route,
+            ctx.stage,
+            ctx.skipped,
+            ctx.gas_bound.unwrap()
+        ),
+        str![[r#"
+Loop Evm6.json 1944803
+Contexts Evm6.json [] 2121603
 "#]]
     );
 }

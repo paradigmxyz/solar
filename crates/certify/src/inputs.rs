@@ -1,5 +1,6 @@
 //! What a run's request carries beyond the export, each computed as the Python driver did: the
 //! loop checker's `asm_cert` with its gas bound (`solar_certify_infer`, at the statement's fuel),
+//! the `asm_cert` of the checker with contexts and gas for the statement about every caller,
 //! solar-verify's `spec_export` for a tier with a specification, the succeeds witness that needs
 //! no probe, and the checks that the `source_facts` document carries what the statement reads.
 
@@ -8,7 +9,7 @@ use crate::{
     util::{self, sha256},
     verdict::{Reason, group},
 };
-use solar_certify_infer::Contract;
+use solar_certify_infer::{Contract, ctx::Skip};
 use solar_certify_schema::{
     Body, Kind, Sha256,
     interface::{Interface, Mutability},
@@ -20,6 +21,10 @@ use std::{panic::AssertUnwindSafe, path::Path, process::Command};
 
 /// Where the run's `asm_cert` goes, relative to the run's directory.
 pub const ASM_CERT: &str = "asm_cert.json";
+
+/// Where the run's `asm_cert` of the checker with contexts and gas goes, relative to the run's
+/// directory.
+pub const ASM_CERT_CONTEXTS: &str = "asm_cert_contexts.json";
 
 /// Where the run's `spec_export` goes, relative to the run's directory.
 pub const SPEC_EXPORT: &str = "spec_export.json";
@@ -83,6 +88,65 @@ pub fn asm_cert(dir: &Path, stages: &Path) -> Result<Asm> {
     inferred.unwrap_or_else(|_| {
         Err(Error::refused(
             "the assembly inference failed on the final EVM IR (it panicked, above)",
+        ))
+    })
+}
+
+/// The certificate of the checker with contexts and gas of a run, or why it has none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Contexts {
+    /// The `asm_cert` document of route `contexts`, written.
+    Cert(DocumentRef),
+    /// Why the checker with contexts does not certify the whole final EVM IR at the statement's
+    /// fuel: the run sends no such document, and Lean refuses the statement about every caller.
+    Refused(String),
+}
+
+/// The `asm_cert` of the checker with contexts and gas (`AssembleCtxGas.checkXL`) of the export
+/// in `stages`, relative to the run's directory `dir`, as generic.py's `ctx_route` infers it: no
+/// block skipped, and the gas bound at the statement's fuel, the same as [`asm_cert`]'s; written
+/// to [`ASM_CERT_CONTEXTS`]. Refused, as `ctx_route` refuses the route for every caller, when
+/// the inference stops, a checked block reads the environment, a block is left unchecked or the
+/// final EVM IR has no fixed fuel. Untrusted: Lean checks the certificate.
+pub fn asm_cert_contexts(dir: &Path, stages: &Path) -> Result<Contexts> {
+    let inferred = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<Contexts> {
+        let c = Contract::read(stages).map_err(Error::refused)?;
+        let fuel = c
+            .first_mir(stages)
+            .and_then(|first| c.statement_fuel(&first).map_err(|e| e.to_string()));
+        let refused = |why: String| Ok(Contexts::Refused(why));
+        let doc = match c.asm_cert_contexts_gas(&Skip::Blocks(Vec::new()), fuel.clone().ok()) {
+            Ok(doc) => doc,
+            Err(e) => return refused(format!("the checker with contexts and gas: {}", e.0)),
+        };
+        if doc.cert.reads {
+            return refused(
+                "the final EVM IR reads environment words the checker with contexts does not bind to the caller"
+                    .into(),
+            );
+        }
+        if !doc.skipped.is_empty() {
+            let skipped: Vec<_> = doc.skipped.iter().map(ToString::to_string).collect();
+            return refused(format!(
+                "the checker with contexts leaves blocks [{}] unchecked",
+                skipped.join(", ")
+            ));
+        }
+        if let Err(e) = fuel {
+            return refused(format!("no fixed fuel for the final EVM IR: {e}"));
+        }
+        let text = doc.write();
+        util::write(&dir.join(ASM_CERT_CONTEXTS), &text)?;
+        Ok(Contexts::Cert(DocumentRef {
+            kind: Kind::AsmCert,
+            path: ASM_CERT_CONTEXTS.into(),
+            sha256: sha256(text.as_bytes()),
+        }))
+    }));
+    inferred.unwrap_or_else(|_| {
+        Ok(Contexts::Refused(
+            "the inference of the checker with contexts failed on the final EVM IR (it panicked, above)"
+                .into(),
         ))
     })
 }
@@ -266,6 +330,22 @@ f.json: feature 0 has no name or detail, which the statement reads
             ]
         );
         assert!(!dir.path().join(ASM_CERT).exists());
+    }
+
+    #[test]
+    fn contexts_refusal_writes_no_document() {
+        // A program whose block 1 jumps to itself in another context (certify-infer's fixture).
+        let stages = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../certify-infer/tests/fixtures/rec_cuts_RecSum");
+        let dir = tempfile::tempdir().unwrap();
+        let Contexts::Refused(why) = asm_cert_contexts(dir.path(), &stages).unwrap() else {
+            panic!("not refused")
+        };
+        assert_data_eq!(
+            why,
+            str!["the checker with contexts and gas: block 1 jumps to itself in another context"]
+        );
+        assert!(!dir.path().join(ASM_CERT_CONTEXTS).exists());
     }
 
     #[test]
