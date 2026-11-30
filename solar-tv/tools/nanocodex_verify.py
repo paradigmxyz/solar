@@ -114,6 +114,18 @@ def check_mint_fixture(path, expected):
         raise ValueError("mint replay world differs from the pinned proof input")
 
 
+def proof_key(directory, entry, tools):
+    return (
+        entry,
+        tools["checker"]["sha256"],
+        tools["replay"]["sha256"],
+        *(
+            mint.fingerprint(directory / name)
+            for name in (*mint.PAIR, *mint.IMAGES, "world.json")
+        ),
+    )
+
+
 def burn_fixture(mint_fixture):
     fixture = read(mint_fixture)
     fixture["calldata"] = "0x9dc29fac" + f"{0x2222:064x}{0:064x}"
@@ -279,7 +291,7 @@ def check_controls(
     return controls
 
 
-def verify(args, directory, verdict, remaining):
+def verify_candidate(args, directory, verdict, remaining, proof_cache=None):
     bundle = args.bundle.resolve()
     proposal = args.proposal.resolve()
     checkout = proposal / "checkout"
@@ -320,6 +332,10 @@ def verify(args, directory, verdict, remaining):
         name: mint.fingerprint(captured / name)
         for name in (*mint.PAIR, *mint.IMAGES, "world.json")
     }
+    verdict["stage"] = "archived-mint-replay"
+    verdict["mint_boundary_replay_sha256"] = check_mint_replay(
+        captured, bundle, images, compiler, replay, timeout, remaining
+    )
 
     verdict["stage"] = "lean-and-rust"
     verdict["checks"] = {}
@@ -331,16 +347,22 @@ def verify(args, directory, verdict, remaining):
             for name in (*mint.PAIR, *mint.IMAGES):
                 shutil.copyfile(captured / name, case / name)
             audit.write(case / "world.json", burn_fixture(bundle / "world.json"))
-        report = mint.checker(
-            archive,
-            case,
-            compiler,
-            replay,
-            timeout,
-            "symbolic",
-            entry=entry,
-            budget=remaining(),
-        )
+        cache_key = proof_key(case, entry, prior["tools"])
+        cached = proof_cache.get(cache_key) if proof_cache is not None else None
+        if cached is None:
+            report = mint.checker(
+                archive,
+                case,
+                compiler,
+                replay,
+                timeout,
+                "symbolic",
+                entry=entry,
+                budget=remaining(),
+            )
+        else:
+            report = read(cached)
+            shutil.copyfile(cached, case / "symbolic.json")
         witness = check_proof(report, case, entry)
         fixture = world.read(case / "world.json", str(compiler), "exact")
         reference = 2917 if entry == "mint" else 2994
@@ -360,21 +382,52 @@ def verify(args, directory, verdict, remaining):
         check_replay(entry, witness, observations, fixture["gas"])
         if [side[0] for side in observations] != ["success", "success"]:
             raise ValueError(f"{entry} did not succeed at the saved gas boundary")
+        if cached is not None:
+            # The cached kernel proof is for these exact bytes. Recheck every
+            # concrete comparison with the pinned Rust engine in this run.
+            for sample in witness["samples"]:
+                gas = sample["gas"]
+                if gas == fixture["gas"]:
+                    continue
+                actual = [
+                    heap_entry.observe(
+                        image,
+                        {**fixture, "gas": gas},
+                        mint.FORK,
+                        replay,
+                        min(timeout, remaining()),
+                    )
+                    for image in images
+                ]
+                check_replay(entry, witness, actual, gas)
+        elif proof_cache is not None:
+            proof_cache[cache_key] = case / "symbolic.json"
         verdict["checks"][entry] = {
             "status": "verified",
             "report_sha256": mint.fingerprint(case / "symbolic.json"),
             "fixture_sha256": mint.fingerprint(case / "world.json"),
             "assumptions": report["assumptions"],
             "replay": witness,
+            **({"proof_reused_from": str(cached)} if cached is not None else {}),
         }
-    verdict["mint_boundary_replay_sha256"] = check_mint_replay(
-        captured, bundle, images, compiler, replay, timeout, remaining
-    )
+    check_pins(bundle, proposal, checkout, archive, old, replay, timeout)
+    return compiler
 
+
+def verify(args, directory, verdict, remaining):
+    compiler = verify_candidate(args, directory, verdict, remaining)
+    bundle = args.bundle.resolve()
+    archive = args.archive.resolve()
+    proposal = args.proposal.resolve()
+    old, replay = (
+        args.bin_dir.resolve() / name for name in ("solar", "solar-tv-replay")
+    )
+    timeout = args.timeout
+    prior = mint.read_bundle(bundle)
     verdict["stage"] = "rejection-controls"
     verdict["controls"] = check_controls(
         directory,
-        captured,
+        directory / "mint",
         bundle,
         archive,
         prior,
@@ -383,7 +436,7 @@ def verify(args, directory, verdict, remaining):
         timeout,
         remaining,
     )
-    check_pins(bundle, proposal, checkout, archive, old, replay, timeout)
+    check_pins(bundle, proposal, proposal / "checkout", archive, old, replay, timeout)
 
 
 def main():

@@ -142,6 +142,39 @@ def edit_source(source, response):
     return candidate, explanation.strip()
 
 
+def request_patch(binary, model, auth_file, run, source, timeout):
+    checkout = run / "checkout"
+    response = run / "response.txt"
+    started = time.monotonic()
+    with (
+        (run / "prompt.txt").open("rb") as input_file,
+        response.open("wb") as output_file,
+    ):
+        status = run_logged(
+            [binary, model, auth_file],
+            checkout,
+            run / "nanocodex.log",
+            timeout,
+            stdin=input_file,
+            stdout=output_file,
+        )
+    if status:
+        raise ValueError(f"NanoCodex proposal attempt exited with {status}")
+    elapsed = round(time.monotonic() - started, 2)
+    candidate, explanation = edit_source(source, response.read_text())
+    (checkout / LAYOUT).write_text(candidate)
+    git(checkout, "diff", "--check")
+    patch = git(checkout, "diff", "--no-ext-diff", "--no-textconv", "--", LAYOUT)
+    (run / "proposal.patch").write_bytes(patch)
+    git(checkout, "apply", "--reverse", "--check", run / "proposal.patch")
+    (run / "explanation.txt").write_text(explanation + "\n")
+    return {
+        "status": "proposal",
+        "patch_sha256": digest(patch),
+        "request_seconds": elapsed,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
@@ -197,27 +230,12 @@ def main():
         binary = build_adapter(sdk, run)
         receipt["adapter_sha256"] = digest(binary.read_bytes())
         receipt["adapter_lock_sha256"] = digest((run / "Cargo.lock").read_bytes())
-        response = run / "response.txt"
         receipt["attempts"] = 1
-        with prompt.open("rb") as input_file, response.open("wb") as output_file:
-            status = run_logged(
-                [binary, args.model, args.auth_file.resolve()],
-                checkout,
-                run / "nanocodex.log",
-                args.timeout,
-                stdin=input_file,
-                stdout=output_file,
+        receipt.update(
+            request_patch(
+                binary, args.model, args.auth_file.resolve(), run, source, args.timeout
             )
-        if status:
-            raise ValueError(f"NanoCodex proposal attempt exited with {status}")
-        candidate, explanation = edit_source(source, response.read_text())
-        (checkout / LAYOUT).write_text(candidate)
-        git(checkout, "diff", "--check")
-        patch = git(checkout, "diff", "--no-ext-diff", "--no-textconv", "--", LAYOUT)
-        (run / "proposal.patch").write_bytes(patch)
-        git(checkout, "apply", "--reverse", "--check", run / "proposal.patch")
-        (run / "explanation.txt").write_text(explanation + "\n")
-        receipt.update(status="proposal", patch_sha256=digest(patch))
+        )
     except (
         OSError,
         ValueError,

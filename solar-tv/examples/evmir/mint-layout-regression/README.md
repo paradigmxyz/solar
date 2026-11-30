@@ -123,3 +123,48 @@ raise the fixed witness budget, and replay the old broken target image
 against Lean's candidate prediction. Only the original policy and fixture
 and matching replay can yield an accepted verdict. The certificate applies
 to the selected ABI entries of the captured pass pair.
+
+## Compare independent proposals
+
+Use the single-proposal receipt and adapter from the earlier run. Each
+NanoCodex request gets the exact same prompt, model, and deadline as that
+run. Two or three requests can run concurrently. Each saves its own
+response and only edits the layout source in its detached checkout.
+
+```sh
+archive="$PWD/target/nanocodex-m1"
+single="$PWD/target/nanocodex-m2"
+verified="$PWD/target/nanocodex-m3"
+batch="$PWD/target/nanocodex-m4/comparison-run"
+export PYTHONPATH="$archive/checkout/solar-tv:$PWD/solar-tv"
+uv run --locked python solar-tv/tools/nanocodex_swarm.py propose \
+  --bundle "$archive/mint-layout-failure" \
+  --baseline "$single/mint-layout-proposal" \
+  --adapter "$single/build/debug/solar-tv-propose" \
+  --output "$batch"
+uv run --locked python solar-tv/tools/nanocodex_swarm.py compare \
+  --bundle "$archive/mint-layout-failure" \
+  --baseline "$single/mint-layout-proposal" \
+  --baseline-verdict "$verified/m3-verdict.json" \
+  --baseline-compiler "$verified/build/debug/solar" \
+  --archive "$archive/checkout" --bin-dir "$archive/build/debug" \
+  --output "$batch"
+```
+
+The proposal command takes the same optional `--auth-file` as the
+single-proposal command. Run comparison with `--report-dir` to recheck the
+same saved responses in a new directory.
+
+The comparison rebuilds and checks each candidate serially. It uses the
+validated single-agent run as the baseline, including its rejection
+controls. A cached proof can be reused when both capture and byte images,
+the fixture, the checker, and the replay runner match. Rust then replays
+every saved sample for the candidate.
+
+The held-out benchmark is the total deployed runtime bytes of the pinned
+Morpho Blue contract at the corpus's Cancun settings. Each passing
+candidate compiles it twice and must produce identical outputs. Smaller
+runtimes rank higher and equal byte counts share a rank. The benchmark
+measures size on Morpho Blue. The correctness gate proves the selected
+ERC20Mock entries. The comparison records both timings and the difference
+from the single-agent binary for review.

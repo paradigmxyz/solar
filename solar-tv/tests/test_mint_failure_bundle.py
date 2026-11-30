@@ -10,6 +10,7 @@ from test_cli import ROOT
 
 sys.path.insert(0, str(ROOT))
 from tools.nanocodex_proposal import edit_source
+from tools.nanocodex_swarm import METRIC, rank
 
 from tools import mint_failure_bundle as bundle
 
@@ -98,4 +99,18 @@ class MintBundleTests(unittest.TestCase):
                 ),
             ),
             ("a\nc\nb\n", "use the fallthrough edge"),
+        )
+
+    def test_swarm_ranks_only_verified_candidates_and_keeps_ties(self):
+        rows = {
+            "proposal-1": {"status": "accepted", "benchmark": {METRIC: 101}},
+            "proposal-2": {"status": "rejected", "benchmark": {METRIC: 90}},
+            "proposal-3": {"status": "accepted", "benchmark": {METRIC: 101}},
+        }
+        self.assertEqual(
+            rank(rows),
+            [
+                {"proposal": "proposal-1", "rank": 1, METRIC: 101},
+                {"proposal": "proposal-3", "rank": 1, METRIC: 101},
+            ],
         )

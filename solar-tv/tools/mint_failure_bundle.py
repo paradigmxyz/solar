@@ -100,7 +100,7 @@ def capture(directory, compiler, timeout):
         )
         if baseline != captured:
             raise ValueError("capture changed the ABI or emitted bytes")
-        (row,) = [
+        rows = [
             row
             for row in evaluate.captures(folder)
             if row["module"] == "ERC20Mock_runtime"
@@ -108,6 +108,11 @@ def capture(directory, compiler, timeout):
             and row["target"] == FORK
             and row["region"] == {"kind": "region", "name": "bb0", "stack_height": 0}
         ]
+        if len(rows) != 1:
+            raise ValueError(
+                f"expected one ERC20Mock Cancun block-layout physical-entry capture, found {len(rows)}"
+            )
+        (row,) = rows
         for path, name in zip(row["paths"], PAIR, strict=True):
             shutil.copyfile(path, directory / name)
     return {
