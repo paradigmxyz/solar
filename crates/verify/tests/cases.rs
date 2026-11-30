@@ -69,14 +69,28 @@ fn blocks_of(stderr: &str, name: &str) -> String {
         .collect()
 }
 
+/// One function's row of the `--json` output, as the verifier writes it (a closed schema).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // every field of the row is parsed; tests read some of them
+struct Row {
+    file: String,
+    #[serde(rename = "fn")]
+    func: String,
+    status: String,
+    ms: u64,
+    checks: u64,
+    msgs: Vec<String>,
+}
+
 /// `fn -> status` from `--json` output.
 fn statuses(stdout: &str) -> BTreeMap<String, Vec<String>> {
     let json = stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
+    let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
     let mut out = BTreeMap::<String, Vec<String>>::new();
     for row in rows {
-        let name = row["fn"].as_str().unwrap().rsplit('.').next().unwrap().to_string();
-        out.entry(name).or_default().push(row["status"].as_str().unwrap().to_string());
+        let name = row.func.as_str().rsplit('.').next().unwrap().to_string();
+        out.entry(name).or_default().push(row.status.as_str().to_string());
     }
     out
 }
@@ -93,11 +107,9 @@ fn name_mode(file: &str) -> (BTreeMap<String, String>, String) {
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     let json = stdout.lines().find_map(|l| l.strip_prefix("JSON ")).unwrap_or("[]");
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
-    let got = rows
-        .iter()
-        .map(|r| (r["fn"].as_str().unwrap().to_string(), r["status"].as_str().unwrap().to_string()))
-        .collect();
+    let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
+    let got =
+        rows.iter().map(|r| (r.func.as_str().to_string(), r.status.as_str().to_string())).collect();
     (got, stderr)
 }
 
@@ -276,13 +288,8 @@ fn spec_check_pool_plain() {
     let run = run_verifier(&["--json", "tests/cases/speccheck.sol"]);
     let ctx = format!("--- stdout ---\n{}\n--- stderr ---\n{}", run.stdout, run.stderr);
     let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect(&ctx);
-    let rows: serde_json::Value = serde_json::from_str(json).unwrap();
-    let status = rows
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["fn"] == "Pool.bad_quote")
-        .map(|r| r["status"].as_str().unwrap().to_string());
+    let rows: Vec<Row> = serde_json::from_str(json).unwrap();
+    let status = rows.iter().find(|r| r.func == "Pool.bad_quote").map(|r| r.status.clone());
     assert_eq!(status.as_deref(), Some("failed"), "{ctx}");
 }
 
@@ -406,10 +413,10 @@ fn imports_scope() {
         .stdout
         .lines()
         .find_map(|l| l.strip_prefix("JSON "))
-        .map(|json| serde_json::from_str::<Vec<serde_json::Value>>(json).unwrap())
+        .map(|json| serde_json::from_str::<Vec<Row>>(json).unwrap())
         .unwrap()
         .iter()
-        .map(|row| row["fn"].as_str().unwrap().split('.').next().unwrap().to_string())
+        .map(|row| row.func.as_str().split('.').next().unwrap().to_string())
         .collect();
     assert_eq!(contracts.into_iter().collect::<Vec<_>>(), ["Imports"], "{}", run.stderr);
     let list =
@@ -558,9 +565,9 @@ fn ctor_calls() {
     }
     let run = run_verifier(&["--json", "--timeout", TIMEOUT, file]);
     let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
+    let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
     let got: BTreeMap<&str, &str> =
-        rows.iter().map(|r| (r["fn"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
+        rows.iter().map(|r| (r.func.as_str(), r.status.as_str())).collect();
     for (c, want) in [
         ("CtorCall", "verified"),
         ("CtorLowCall", "verified"),
@@ -595,9 +602,9 @@ fn struct_names() {
     }
     let run = run_verifier(&["--json", "--timeout", TIMEOUT, "tests/cases/struct_names.sol"]);
     let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
+    let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
     let got: BTreeMap<&str, &str> =
-        rows.iter().map(|r| (r["fn"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
+        rows.iter().map(|r| (r.func.as_str(), r.status.as_str())).collect();
     for f in ["Names.add", "Names.clobber"] {
         assert_eq!(got.get(f), Some(&"failed"), "{f}\n{}\n{}", run.stdout, run.stderr);
     }
@@ -636,9 +643,9 @@ fn struct_shared_inv() {
     }
     let run = run_verifier(&["--json", "--timeout", TIMEOUT, "tests/cases/struct_shared_inv.sol"]);
     let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
+    let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
     let got: BTreeMap<&str, &str> =
-        rows.iter().map(|r| (r["fn"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
+        rows.iter().map(|r| (r.func.as_str(), r.status.as_str())).collect();
     assert_eq!(got.get("B.f"), Some(&"failed"), "{}\n{}", run.stdout, run.stderr);
 }
 
@@ -1515,9 +1522,9 @@ fn struct_names_base_ctor() {
     }
     let run = run_verifier(&["--json", "--timeout", TIMEOUT, file]);
     let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
+    let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
     let got: BTreeMap<&str, &str> =
-        rows.iter().map(|r| (r["fn"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
+        rows.iter().map(|r| (r.func.as_str(), r.status.as_str())).collect();
     for (f, want) in [
         ("Base.constructor", "verified"),
         ("Derived.constructor", "verified"),
@@ -1553,9 +1560,9 @@ fn encode_ptr_scope() {
     // `Leaf`'s constructor runs the pointer `_write` before encoding: no stale hash proof.
     let run = run_verifier(&["--json", "--timeout", TIMEOUT, file]);
     let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
+    let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
     let got: BTreeMap<&str, &str> =
-        rows.iter().map(|r| (r["fn"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
+        rows.iter().map(|r| (r.func.as_str(), r.status.as_str())).collect();
     let f = "Leaf.constructor";
     assert!(
         matches!(got.get(f), Some(&"unknown" | &"failed")),
@@ -1593,9 +1600,9 @@ fn struct_names_alike() {
     // `A.Item` and `B.Item` are distinct types, so the call picks `pick(A.Item)`.
     let run = run_verifier(&["--json", "--timeout", TIMEOUT, "tests/cases/struct_names_alike.sol"]);
     let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
+    let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
     let got: BTreeMap<&str, &str> =
-        rows.iter().map(|r| (r["fn"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
+        rows.iter().map(|r| (r.func.as_str(), r.status.as_str())).collect();
     let f = "Child.bad_alike_overload";
     assert_eq!(got.get(f), Some(&"failed"), "{f}\n{}", run.stdout);
 }
@@ -2089,9 +2096,9 @@ fn self_calls() {
     }
     let run = run_verifier(&["--json", "--timeout", TIMEOUT, file]);
     let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).expect("bad JSON line");
+    let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
     let got: BTreeMap<&str, &str> =
-        rows.iter().map(|r| (r["fn"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
+        rows.iter().map(|r| (r.func.as_str(), r.status.as_str())).collect();
     let f = "SelfCallCtor.constructor";
     assert_eq!(got.get(f), Some(&"failed"), "{f}\n{}\n{}", run.stdout, run.stderr);
 }
@@ -3020,7 +3027,12 @@ fn ghost_recursion_measured() {
             (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert_ne!(out.status.code(), Some(0), "{stderr}");
         assert!(stderr.contains("ghost function `count` is recursive"), "{stderr}");
-        assert!(!stdout.contains("\"verified\""), "{stdout}");
+        let rows: Vec<Row> = stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("JSON "))
+            .map(|j| serde_json::from_str(j).expect("bad JSON line"))
+            .unwrap_or_default();
+        assert!(rows.iter().all(|r| r.status != "verified"), "{stdout}");
     }
 }
 

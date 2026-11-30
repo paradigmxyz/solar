@@ -36,4 +36,5 @@ solar-sema.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
 snapbox.workspace = true
