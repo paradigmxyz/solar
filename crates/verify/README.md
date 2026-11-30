@@ -686,9 +686,17 @@ The unmodified file runs first, as a control. Each mutant is:
 - `refused`: a function has a counterexample the original does not have, and none is proved;
 - `unwitnessed`: no sample shows a new violation (an equivalent mutant, a weak spec, or one the
   samples miss); `lost` counts the functions proved on the original that no longer verify;
-- `unchecked`: the oracle gave no result; the run then exits with status 3 unless it found a false
-  proof, so missing evidence never passes;
-- `stillborn` or `crashed`: the mutant does not compile, or the verifier rejects or panics on it.
+- `unchecked`: the oracle gave no result;
+- `untested`: the mutant proves something, but the oracle can test none of it (arguments or state
+  not of value types);
+- `stillborn`: the mutant does not compile, or the verifier rejects it;
+- `crashed`: the verifier panicked or was killed.
+
+The exit status is the first that applies: 1 a false proof; 5 a crash, of the original or a
+mutant; 3 a run without an oracle result; 4 no evidence (the oracle tested none of the original's
+proofs, or no mutant gave it anything to test); 2 the verifier rejects the original as a whole;
+0 otherwise. Only 0 passes. CI does not count a file that exits 2 or 4 toward the files it must
+complete.
 
 The oracle runs code as a deployment could: a file with `@custom:check` claims, which the proofs
 assume, is tested as `--instrument` writes it, and the oracle never writes contract instances or
