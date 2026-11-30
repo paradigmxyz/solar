@@ -276,7 +276,8 @@ def solc_ast(solc, src):
     # (sibling_code) and the enums their ABI names may be declared in any of them.
     ast = SourceAst(res["sources"][src.name]["ast"])
     ast.closure = [
-        v["ast"] for _, v in sorted(res["sources"].items(), key=lambda kv: kv[1].get("id", 0))
+        v["ast"]
+        for _, v in sorted(res["sources"].items(), key=lambda kv: kv[1].get("id", 0))
     ]
     return ast, res["contracts"][src.name]
 

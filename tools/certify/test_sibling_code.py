@@ -167,7 +167,9 @@ def closure_envelope(src, contract):
     path = CLOSURE / src
     ast, contracts = generic.solc_ast(str(SOLC), path)
     with self_assert_blocked() as reasons:
-        generic.envelope(path.read_text(), ast, contracts, contract, None, False, False, [])
+        generic.envelope(
+            path.read_text(), ast, contracts, contract, None, False, False, []
+        )
     return reasons
 
 
@@ -205,7 +207,9 @@ class ClosureCode(unittest.TestCase):
         ast, _ = generic.solc_ast(str(SOLC), CLOSURE / "Top.sol")
         cdef = next(n for n in ast["nodes"] if n.get("name") == "Top")
         inline, delegate = generic.sibling_code(ast, cdef)
-        self.assertEqual(sorted((u["name"], n["name"]) for n, u in inline), [("L", "f"), ("L", "g")])
+        self.assertEqual(
+            sorted((u["name"], n["name"]) for n, u in inline), [("L", "f"), ("L", "g")]
+        )
         self.assertEqual(delegate, [])
 
     def test_shared_enum_name_is_refused(self):

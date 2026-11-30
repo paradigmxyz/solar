@@ -138,9 +138,9 @@ fn certify_facts_standard_json() {
 }
 
 /// The facts of a source with imports (tools/certify/testdata/closure): the library code a contract
-/// runs inline is its own wherever the closure declares it; a name two contracts of the closure share
-/// has no documents, and an enum name two definitions share binds no ABI word; a source that does
-/// not compile has none.
+/// runs inline is its own wherever the closure declares it; a name two contracts of the closure
+/// share has no documents, and an enum name two definitions share binds no ABI word; a source that
+/// does not compile has none.
 #[test]
 fn certify_facts_closure() {
     let tmp = tempfile::tempdir().unwrap();
@@ -169,10 +169,7 @@ fn certify_facts_closure() {
     let (dir, ok, stderr) = run("Twins.sol");
     assert!(ok, "{stderr}");
     assert!(!dir.join("Twin").exists(), "a shared name has documents");
-    assert!(
-        stderr.contains("2 contracts are named `Twin` (a/Twin.sol, b/Twin.sol)"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("2 contracts are named `Twin` (a/Twin.sol, b/Twin.sol)"), "{stderr}");
     let twins = features(&dir, "Twins");
     let abi: Vec<_> = twins.iter().filter(|f| f.starts_with("ABI types: ")).collect();
     assert_eq!(abi.len(), 2, "{twins:#?}");
