@@ -3346,3 +3346,35 @@ fn refute_frame() {
 fn refute_multicall() {
     check("tests/cases/refute_multicall.sol")
 }
+
+#[test]
+fn narrow_cast() {
+    check("tests/cases/narrow_cast.sol")
+}
+
+/// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
+/// settle is named, with its in-range equation.
+#[test]
+fn narrow_cast_encoding() {
+    let dump = |f: &str| {
+        let out = std::env::temp_dir()
+            .join(format!("solar-verify-narrow-{f}-{}.smt2", std::process::id()));
+        run_verifier(&[
+            "--dry-run",
+            "--only",
+            &format!("NarrowCast.{f}"),
+            "--dump-smt",
+            out.to_str().unwrap(),
+            "tests/cases/narrow_cast.sol",
+        ]);
+        let smt = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        smt
+    };
+    let smt = dump("ok_toUint128");
+    assert!(
+        smt.lines().any(|l| l.starts_with("(assert (=> (and (<= 0 ")
+            && l.contains("340282366920938463463374607431768211455)) (= |cast@")),
+        "{smt}"
+    );
+}
