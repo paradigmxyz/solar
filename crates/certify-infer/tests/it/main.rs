@@ -4,4 +4,5 @@
 mod ctx;
 mod differential;
 mod limit;
+mod loop_infer;
 mod unit;
