@@ -61,9 +61,16 @@ fn resolve_in<'p, 'a>(
     out: &mut Vec<Lemma<'p, 'a>>,
 ) -> R<()> {
     let (cc, n) = match name.split_once('.') {
-        Some((x, n)) => {
-            (prog.contract(x).ok_or((span, format!("unknown contract `{x}` in `{name}`")))?, n)
-        }
+        Some((x, n)) => (
+            prog.contract(x).ok_or((
+                span,
+                format!(
+                    "unknown contract `{x}` in `{name}` (import its file, or name it in a \
+                     contract's `@custom:spec-import`)"
+                ),
+            ))?,
+            n,
+        ),
         None => (c, name),
     };
     if let Some(g) = cc.groups.iter().find(|g| g.name == n) {
