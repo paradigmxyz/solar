@@ -977,7 +977,7 @@ fn spec_check(cli: &Cli) -> ! {
         std::process::exit(2);
     }
     if cli.json {
-        println!("JSON {}", serde_json::Value::Array(t.rows));
+        println!("JSON {}", serde_json::to_string(&t.rows).expect("rows serialize"));
     }
     println!(
         "spec-check results:: {} held, {} violated, {} not tested",
