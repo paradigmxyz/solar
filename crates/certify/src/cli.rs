@@ -132,8 +132,9 @@ impl Env {
     }
 }
 
-/// The tier a run asks for.
+/// The tier a run asks for, spelled as the schema's [`Tier`] (`open_functional`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
 pub enum TierArg {
     /// Equivalence with a gas bound, termination and resources, without a specification.
     Compiled,
@@ -1568,6 +1569,25 @@ SOLIDITY_LEAN_DIR is not UTF-8
 LEAN_MEMORY is not UTF-8
 CERTIFY_EXAMPLES is not UTF-8
 "#]]
+        );
+    }
+
+    #[test]
+    fn tiers_as_the_schema_spells_them() {
+        for t in TierArg::value_variants() {
+            let name = t.to_possible_value().unwrap().get_name().to_string();
+            let schema = serde_json::to_value(Tier::from(*t)).unwrap();
+            assert_eq!(name, schema.as_str().unwrap());
+            assert_eq!(name, tier_name(Tier::from(*t)));
+        }
+        let parse =
+            |tier: &str| Cli::try_parse_from(["solar-certify", "run", "a.sol", "--tier", tier]);
+        let Cmd::Run(args) = parse("open_functional").unwrap().command else { unreachable!() };
+        assert_eq!(args.tier, TierArg::OpenFunctional);
+        let refused = parse("open-functional").unwrap_err().to_string();
+        snapbox::assert_data_eq!(
+            refused.lines().next().unwrap(),
+            snapbox::str!["error: invalid value 'open-functional' for '--tier <TIER>'"]
         );
     }
 }

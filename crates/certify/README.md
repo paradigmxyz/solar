@@ -14,7 +14,7 @@ and `replay_receipt` documents, never from Lean's output.
 
 ```bash
 cargo run -p solar-certify -- run FILE.sol [--contract C] [--name NAME] [--loops N] \
-    [--tier compiled|functional|open-functional|certified|lifecycle] [-- SOLAR_OPTIONS...]
+    [--tier compiled|functional|open_functional|certified|lifecycle] [-- SOLAR_OPTIONS...]
 ```
 
 `solar-certify pins` checks `tools/certify/pins.json` against `solidity-lean.rev`,
