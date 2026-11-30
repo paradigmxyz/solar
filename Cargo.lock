@@ -4435,6 +4435,7 @@ name = "solar-certify-infer"
 version = "0.3.1"
 dependencies = [
  "alloy-primitives",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
  "snapbox",
