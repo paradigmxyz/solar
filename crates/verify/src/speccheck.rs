@@ -97,6 +97,8 @@ pub(crate) struct CheckRow {
     pub func: String,
     /// `Contract.name` of the contract that declares it.
     pub declared: String,
+    /// The declaration (see `crate::decl_key`), as verification's rows name it.
+    pub decl: String,
     pub label: String,
     pub kind: Kind,
     pub status: CheckStatus,
@@ -229,8 +231,9 @@ impl Target<'_, '_> {
     }
 
     /// A row for `--json`.
-    fn row(&self, label: &str, status: CheckStatus) -> CheckRow {
+    fn row(&self, decl: String, label: &str, status: CheckStatus) -> CheckRow {
         CheckRow {
+            decl,
             func: format!("{}.{}", self.host.name, self.spec_fn.name),
             declared: format!("{}.{}", self.spec_fn.contract, self.spec_fn.name),
             label: label.to_string(),
@@ -279,7 +282,11 @@ pub(crate) fn run<'a>(
             sess.dcx.err(format!("spec check: the harness does not compile: {e}")).emit();
             totals.untested += targets.len();
             for t in &targets {
-                let mut row = t.row(&t.label(false), CheckStatus::Untested);
+                let mut row = t.row(
+                    crate::decl_key(sess, t.spec_fn.item.header.span),
+                    &t.label(false),
+                    CheckStatus::Untested,
+                );
                 row.why = Some(format!("the harness does not compile: {e}"));
                 totals.rows.push(row);
             }
@@ -301,7 +308,11 @@ pub(crate) fn run<'a>(
         if let Some(why) = why {
             println!("- {label}: not tested: {why}");
             totals.untested += 1;
-            let mut row = t.row(&label, CheckStatus::Untested);
+            let mut row = t.row(
+                crate::decl_key(sess, t.spec_fn.item.header.span),
+                &label,
+                CheckStatus::Untested,
+            );
             row.why = Some(why);
             totals.rows.push(row);
             continue;
@@ -313,14 +324,22 @@ pub(crate) fn run<'a>(
             Err(why) => {
                 println!("- {label}: not tested: {why}");
                 totals.untested += 1;
-                let mut row = t.row(&label, CheckStatus::Untested);
+                let mut row = t.row(
+                    crate::decl_key(sess, t.spec_fn.item.header.span),
+                    &label,
+                    CheckStatus::Untested,
+                );
                 row.why = Some(why);
                 totals.rows.push(row);
                 continue;
             }
         };
         let failed = !st.violations.is_empty() || st.panic.is_some();
-        let mut row = t.row(&label, if failed { CheckStatus::Violated } else { CheckStatus::Held });
+        let mut row = t.row(
+            crate::decl_key(sess, t.spec_fn.item.header.span),
+            &label,
+            if failed { CheckStatus::Violated } else { CheckStatus::Held },
+        );
         row.samples = Some(st.samples);
         row.requires_held = Some(st.held);
         row.returned = Some(st.returned);

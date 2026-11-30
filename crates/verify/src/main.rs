@@ -258,6 +258,14 @@ fn parse_cli() -> Cli {
     c
 }
 
+/// Which declaration `sp` (a function header) is: its file, line and column. The `--json` rows
+/// of verification and of the spec check carry it, so overloads, which share a name, are told
+/// apart. `--instrument` inserts its checks within lines, so a header keeps its key.
+pub(crate) fn decl_key(sess: &Session, sp: Span) -> String {
+    let at = sess.source_map().lookup_char_pos(sp.lo());
+    format!("{}:{}:{}", at.file.name.display(), at.data.line, at.data.col.0 + 1)
+}
+
 /// The 1-based line of `sp`.
 fn line(sess: &Session, sp: Span) -> usize {
     sess.source_map().lookup_char_pos(sp.lo()).data.line
@@ -645,8 +653,8 @@ fn run() {
                         }
                         let msgs: Vec<String> = msgs.iter().map(|m| format!("\"{}\"", esc(m))).collect();
                         json_rows.push(format!(
-                            "{{\"file\":\"{}\",\"fn\":\"{}\",\"status\":\"{status}\",\"ms\":{},\"checks\":{},\"msgs\":[{}]}}",
-                            esc(&path.display().to_string()), esc(&rep.name), t0.elapsed().as_millis(), rep.checks, msgs.join(",")
+                            "{{\"file\":\"{}\",\"fn\":\"{}\",\"decl\":\"{}\",\"status\":\"{status}\",\"ms\":{},\"checks\":{},\"msgs\":[{}]}}",
+                            esc(&path.display().to_string()), esc(&rep.name), esc(&decl_key(&sess, f.item.header.span)), t0.elapsed().as_millis(), rep.checks, msgs.join(",")
                         ));
                     }
                     if let Some((sp, msg)) = &rep.unsupported {
