@@ -41,6 +41,25 @@ pub const VERSION: &str = concat!(
 pub const SOLC_VERSION: &str =
     concat!(env!("SOLC_LONG_VERSION0"), "\n", env!("SOLC_LONG_VERSION1"));
 
+/// The full commit Solar was built from, 40 lowercase hex digits, or `None` when it was built
+/// outside git. Debug builds do not track HEAD, so theirs may be an earlier commit.
+#[cfg(feature = "version")]
+pub fn commit_sha() -> Option<&'static str> {
+    let sha = env!("SOLAR_COMMIT_SHA");
+    (!sha.is_empty()).then_some(sha)
+}
+
+/// Whether no tracked file of Solar's worktree had changes when it was built (`false` outside
+/// git).
+#[cfg(feature = "version")]
+pub fn tree_clean() -> bool {
+    env!("SOLAR_TREE_CLEAN") == "true"
+}
+
+/// The cargo profile Solar was built with (`debug`, `release`...).
+#[cfg(feature = "version")]
+pub const BUILD_PROFILE: &str = env!("SOLAR_BUILD_PROFILE");
+
 /// The semver version information.
 pub const SEMVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
