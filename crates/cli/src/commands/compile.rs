@@ -36,9 +36,21 @@ pub fn run_compiler_args(mut opts: CompileOpts) -> Result {
 
 fn run_compiler_args_staged(opts: CompileOpts) -> Result {
     if opts.standard_json {
-        return crate::standard_json::run(opts).map_err(|e| {
+        let unstable = &opts.unstable;
+        let stages = unstable.emit_lean_stages.clone().zip(unstable.lean_stages_staging.clone());
+        let reported_error = crate::standard_json::run(opts).map_err(|e| {
             DiagCtxt::new_early().err(format!("failed to write standard JSON output: {e}")).emit()
-        });
+        })?;
+        // Standard JSON reports a failed compilation in its output, so the stages are published
+        // only here, once the whole output is written and reports no error.
+        if let Some((root, staging)) = stages
+            && !reported_error
+        {
+            solar_codegen::lean_stages::publish(&root, &staging).map_err(|message| {
+                DiagCtxt::new_early().err(format!("-Zemit-lean-stages: {message}")).emit()
+            })?;
+        }
+        return Ok(());
     }
 
     run_compiler_with(opts, run_default)

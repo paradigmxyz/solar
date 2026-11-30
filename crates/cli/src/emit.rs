@@ -80,8 +80,11 @@ pub(crate) fn emit_requested(
         emit_requested_staged(compiler, bytecode_contracts, runtime_data, capture_debug_info);
     let gcx = compiler.gcx();
     // Lean stages are published only when everything succeeded; a failed compilation leaves none.
-    let succeeded = emitted.is_ok() && gcx.dcx().has_errors().is_ok();
-    solar_codegen::lean_stages::finish(gcx, succeeded)?;
+    // Standard JSON publishes them once its output is written (`commands::compile`).
+    if !gcx.sess.opts.standard_json {
+        let succeeded = emitted.is_ok() && gcx.dcx().has_errors().is_ok();
+        solar_codegen::lean_stages::finish(gcx, succeeded)?;
+    }
     emitted
 }
 

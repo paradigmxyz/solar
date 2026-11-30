@@ -10,7 +10,7 @@ use solar_certify_schema::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 const SOLAR: &str = env!("CARGO_BIN_EXE_solar");
@@ -492,4 +492,68 @@ fn reruns_are_identical() {
     let first = contents();
     assert!(first.iter().any(|(file, _)| file == "Adder/stages.json"));
     assert!(first == contents(), "the reruns differ");
+}
+
+/// Runs Standard JSON on `input` in `dir`, exporting the stages to `dir/out`, with its output
+/// written to `stdout`.
+fn standard_json(dir: &Path, input: &serde_json::Value, stdout: Stdio) -> std::process::Output {
+    fs::write(dir.join("in.json"), input.to_string()).unwrap();
+    Command::new(SOLAR)
+        .current_dir(dir)
+        .args(["--standard-json", "in.json", "-Zemit-lean-stages=out"])
+        .env(solar_config::version::TEST_VERSION_ENV, "1")
+        .stdout(stdout)
+        .output()
+        .unwrap()
+}
+
+/// A Standard JSON input of one source, `Main.sol`, that asks for the runtime bytecode.
+fn standard_json_input(source: &str) -> serde_json::Value {
+    serde_json::json!({
+        "language": "Solidity",
+        "sources": { "Main.sol": { "content": source } },
+        "settings": { "outputSelection": { "*": { "*": ["evm.deployedBytecode.object"] } } },
+    })
+}
+
+/// Standard JSON publishes the stages only once its whole output is written and reports no
+/// error: an output that cannot be written, or one that reports a failed compilation, which
+/// does not fail the command, leaves no directory and no temporary directory.
+#[test]
+fn standard_json_publishes_after_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = standard_json(dir.path(), &standard_json_input(SOURCE), Stdio::piped());
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(dir.path().join("out/Adder/stages.json").exists());
+    assert_no_temporary(dir.path());
+
+    let library = read(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/ui/codegen/lean-stages/unsupported_library.sol"),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let output = standard_json(dir.path(), &standard_json_input(&library), Stdio::piped());
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let reported = json(&String::from_utf8(output.stdout).unwrap());
+    let diagnostics = reported["errors"].as_array().unwrap();
+    assert!(diagnostics.iter().any(|e| e["severity"] == "error"), "{diagnostics:?}");
+    assert!(!dir.path().join("out").exists());
+    assert_no_temporary(dir.path());
+
+    // NOTE: every write to `/dev/full` fails.
+    if cfg!(target_os = "linux") {
+        let dir = tempfile::tempdir().unwrap();
+        let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let output = standard_json(dir.path(), &standard_json_input(SOURCE), full.into());
+        assert!(!output.status.success());
+        assert_data_eq!(
+            errors(&output),
+            str![[r#"
+error: failed to write standard JSON output: No space left on device (os error 28)
+
+"#]]
+        );
+        assert!(!dir.path().join("out").exists());
+        assert_no_temporary(dir.path());
+    }
 }
