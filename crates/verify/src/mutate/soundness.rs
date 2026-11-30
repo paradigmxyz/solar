@@ -39,9 +39,11 @@
 //! - `crashed`: the verifier panicked or was killed.
 //!
 //! The exit status says what a run shows, the first that applies: 1 a false proof; 5 a crash (of
-//! the original or of a mutant); 3 a run without an oracle result; 4 no evidence (the oracle
-//! tested none of the original's proofs, or every mutant is untested or stillborn); 2 the
-//! verifier rejects the original as a whole; 0 otherwise. Only 0 passes.
+//! the original or of a mutant); 3 a run without an oracle result; 4 no evidence; 2 the verifier
+//! rejects the original as a whole; 0 otherwise. Only 0 passes. No evidence is: the original
+//! proves nothing; some proof of the original that no sample exercised (in every overload of its
+//! name, with its requires holding and the call returning, or a violation); or fewer than
+//! `--min-mutants` mutants (default 1) with a verdict, which an empty plan always is.
 //!
 //! The oracle is testing, not proof: it misses violations no sample reaches, and specs over
 //! state the harness cannot observe (ghost state, structs, arrays) leave samples undetermined.
@@ -127,6 +129,8 @@ struct Opts {
     ops: Vec<&'static str>,
     per_group: usize,
     sample: Option<usize>,
+    /// Mutants that must get a verdict (at least 1).
+    min_mutants: usize,
     only: Option<String>,
     seed: u64,
     jobs: usize,
@@ -139,7 +143,7 @@ struct Opts {
 }
 
 const USAGE: &str = "usage: solar-verify mutate --soundness [--json] [--ops OP,...] [--per-fn N] \
-[--sample N] [--only Contract[.fn]] [--seed N] [--jobs N] [--timeout MS] [--strict] [--runs N] \
+[--sample N] [--min-mutants N] [--only Contract[.fn]] [--seed N] [--jobs N] [--timeout MS] [--strict] [--runs N] \
 [--quick] [--receipts DIR] [PREFIX=PATH...] [--base-path PATH] [--include-path PATH] FILE.sol\n\
 operators: ROR,AOR,LCR,BOOL,CRP,SDL,GDL,MDL,SHB (code) SROR,SAOR,SLCR,SCRP,SNEG,SDEL (specs)";
 
@@ -149,6 +153,7 @@ fn parse_opts(args: impl Iterator<Item = String>) -> Opts {
         json: false,
         ops: CODE_OPS.iter().chain(&SPEC_OPS).copied().collect(),
         per_group: 6,
+        min_mutants: 1,
         sample: None,
         only: None,
         seed: 0,
@@ -186,6 +191,14 @@ fn parse_opts(args: impl Iterator<Item = String>) -> Opts {
             }
             "--per-fn" => o.per_group = num(it.next(), "--per-fn") as usize,
             "--sample" => o.sample = Some(num(it.next(), "--sample") as usize),
+            "--min-mutants" => {
+                o.min_mutants = num(it.next(), "--min-mutants") as usize;
+                if o.min_mutants == 0 {
+                    eprintln!("error: `--min-mutants` must be at least 1: a run without mutants tests nothing
+{USAGE}");
+                    std::process::exit(2)
+                }
+            }
             "--only" => o.only = it.next(),
             "--seed" => o.seed = num(it.next(), "--seed"),
             "--jobs" | "-j" => o.jobs = num(it.next(), "--jobs").max(1) as usize,
@@ -267,8 +280,10 @@ struct Outcome {
     conditional: Vec<Witness>,
     /// Functions the oracle tested.
     tested: usize,
-    /// Of those, the ones the verifier proved (in some overload).
-    tested_proved: usize,
+    /// Fully proved names (every overload proved) that some sample exercised in every overload.
+    exercised: Vec<String>,
+    /// Fully proved names the oracle left unexercised in some overload.
+    unexercised: Vec<String>,
     note: Option<String>,
 }
 
@@ -467,12 +482,20 @@ fn check(
             unproved.insert(short(&r.func).to_string());
         }
     }
+    // A proof is exercised when the oracle exercised its function in every overload: rows name
+    // overloads alike, so one overload's samples never count for another's proof.
+    for f in &out.verified {
+        let mine: Vec<&CheckRow> =
+            rows.iter().filter(|r| r.kind == Kind::Proved && &r.func == f).collect();
+        if !mine.is_empty() && mine.iter().all(|r| r.exercised()) {
+            out.exercised.push(f.clone());
+        } else {
+            out.unexercised.push(f.clone());
+        }
+    }
     for r in &rows {
         if r.status != CheckStatus::Untested {
             out.tested += 1;
-            if r.kind == Kind::Proved && partly.contains(&r.func) {
-                out.tested_proved += 1;
-            }
         }
         let func = &r.func;
         for v in &r.violations {
@@ -506,9 +529,9 @@ fn check(
         "conditional"
     } else if out.witnessed.iter().any(new) {
         "refused"
-    } else if !partly.is_empty() && out.tested_proved == 0 {
-        // Something is proved and the oracle ran none of it: no evidence either way.
-        out.note = Some("the oracle tested none of the proved functions".into());
+    } else if !partly.is_empty() && out.exercised.is_empty() {
+        // Something is proved and the oracle exercised none of it: no evidence either way.
+        out.note = Some("the oracle exercised none of the proved functions".into());
         "untested"
     } else {
         "unwitnessed"
@@ -1072,11 +1095,29 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
     }
     // Evidence: the oracle ran some proof of the original, and some mutant gave it something to
     // run.
-    let evidence = |x: &Outcome| x.result != "untested" && x.result != "stillborn";
-    if !control.verified.is_empty() && control.tested_proved == 0
-        || !outcomes.is_empty() && !outcomes.iter().any(evidence)
-    {
-        eprintln!("error: no oracle evidence: the oracle tested none of the proved functions");
+    // Evidence: the original proves something, the oracle exercised every one of its proofs, and
+    // enough mutants got a verdict.
+    if control.verified.is_empty() {
+        eprintln!("error: no oracle evidence: the original proves nothing");
+        std::process::exit(4);
+    }
+    if !control.unexercised.is_empty() {
+        eprintln!(
+            "error: no oracle evidence for {} of the original's proofs: {}",
+            control.unexercised.len(),
+            control.unexercised.join(", ")
+        );
+        std::process::exit(4);
+    }
+    let verdict =
+        |x: &&Outcome| !matches!(x.result, "untested" | "stillborn" | "unchecked" | "crashed");
+    let verdicts = outcomes.iter().filter(verdict).count();
+    if verdicts < o.min_mutants {
+        eprintln!(
+            "error: no oracle evidence: {verdicts} of {} mutants got a verdict, {} needed",
+            plan.len(),
+            o.min_mutants
+        );
         std::process::exit(4);
     }
     std::process::exit(0)
