@@ -1379,6 +1379,9 @@ pub fn bind(
     admissions: &dyn Fn() -> Result<Vec<Admission>>,
 ) -> Result<Bound> {
     let loaded = load(&opts.inventory)?;
+    // Failures outside any one job, pair or control, which the report records itself; `why`
+    // gathers every failure.
+    let mut outside = Vec::new();
     let mut why = Vec::new();
     let mut report = BindingReport {
         inventory_sha256: loaded.sha256,
@@ -1394,13 +1397,13 @@ pub fn bind(
         why: Vec::new(),
     };
     match &loaded.inventory {
-        Err(e) => why.extend(e.iter().cloned()),
+        Err(e) => outside.extend(e.iter().cloned()),
         Ok(inventory) => {
             report.bases = inventory.bases.clone();
             report.allowed_patches = inventory.allowed_patches.clone();
-            why.extend(check_bases(&opts.checkout, inventory));
+            outside.extend(check_bases(&opts.checkout, inventory));
             if opts.work.exists() {
-                why.push(format!("the run's directory {} already exists", opts.work.display()));
+                outside.push(format!("the run's directory {} already exists", opts.work.display()));
             } else {
                 let mut hooks = NoHooks;
                 let mut gate = Gate {
@@ -1414,7 +1417,7 @@ pub fn bind(
                         report.jobs = checked.jobs;
                         report.pairs = checked.pairs;
                     }
-                    Err(e) => why.push(format!("error: {e}")),
+                    Err(e) => outside.push(format!("error: {e}")),
                 }
                 report.controls =
                     controls(inventory, &loaded.dir, &opts.work.join("controls"), compile, lean);
@@ -1430,8 +1433,10 @@ pub fn bind(
     }
     match admissions() {
         Ok(a) => report.admission = a,
-        Err(e) => why.push(format!("admission: {e}")),
+        Err(e) => outside.push(format!("admission: {e}")),
     }
+    why.splice(0..0, outside.iter().cloned());
+    report.why = outside;
     report.ok = why.is_empty();
     report.exit = i32::from(!report.ok);
     util::write(&opts.report, report.clone().write())?;
