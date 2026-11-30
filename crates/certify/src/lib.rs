@@ -17,6 +17,7 @@ use {snapbox as _, tempfile as _};
 
 pub mod cli;
 pub mod error;
+pub mod generic;
 pub mod lake;
 pub mod negatives;
 pub mod pins;
@@ -25,6 +26,7 @@ pub mod resources;
 pub mod run;
 pub mod sandbox;
 pub mod scan;
+pub mod solc;
 pub mod util;
 pub mod verdict;
 
