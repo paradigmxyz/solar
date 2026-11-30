@@ -230,14 +230,15 @@ pub(super) fn creation_only_loops(lin: &[&Value], extra: &[&Value]) -> FxHashSet
 /// A library or free function the contract runs inline, with the library declaring it.
 pub(super) type Inlined<'a> = (&'a Value, Option<&'a Value>);
 
-/// The code of the source's other units the contract runs inline, and the calls that run a
-/// library's deployed code instead (call, library, function).
+/// The code of the closure's other units the contract runs inline, wherever the sources
+/// `units` declare it, and the calls that run a library's deployed code instead (call, library,
+/// function).
 pub(super) fn sibling_code<'a>(
-    ast: &'a Value,
+    units: &[&'a Value],
     lin: &[&'a Value],
 ) -> (Vec<Inlined<'a>>, Vec<(&'a Value, String, String)>) {
     let mut owner: FxHashMap<i64, Inlined<'a>> = FxHashMap::default();
-    for unit in nodes(ast) {
+    for unit in units.iter().flat_map(|ast| nodes(ast)) {
         if nt(unit) == "ContractDefinition" {
             for n in walk(unit) {
                 if is_callable(n)

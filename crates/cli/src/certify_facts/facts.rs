@@ -412,18 +412,22 @@ impl<'c, 'a> Facts<'c, 'a> {
             .filter_map(|id| cx.by_id.get(&id.as_i64()?).copied())
             .collect();
         let lin = if lin.is_empty() { vec![cdef] } else { lin };
+        // An enum by its name and its canonical name. A name two enum definitions of the closure
+        // share names neither: the ABI's `enum E` does not say which, so its words are refused.
         let mut enums = FxHashMap::default();
+        let mut owners: FxHashMap<String, FxHashSet<usize>> = FxHashMap::default();
         for &n in cx.by_id.values() {
             if nt(n) == "EnumDefinition" {
                 let count = arr(n, "members").len() as u16;
-                enums.insert(s(n, "name").to_string(), count);
                 let canonical = s(n, "canonicalName");
-                enums.insert(
-                    if canonical.is_empty() { s(n, "name") } else { canonical }.to_string(),
-                    count,
-                );
+                let canonical = if canonical.is_empty() { s(n, "name") } else { canonical };
+                for name in [s(n, "name"), canonical] {
+                    owners.entry(name.to_string()).or_default().insert(key(n));
+                    enums.insert(name.to_string(), count);
+                }
             }
         }
+        enums.retain(|name, _| owners[name].len() == 1);
         Self { cx, ast, cdef, lin, slots, enums }
     }
 
@@ -722,7 +726,7 @@ impl<'c, 'a> Facts<'c, 'a> {
                 }
             }
         }
-        let (inline, delegate) = sibling_code(self.ast, &lin);
+        let (inline, delegate) = sibling_code(&cx.units, &lin);
         for (call, lib, f) in &delegate {
             block(
                 "external call",

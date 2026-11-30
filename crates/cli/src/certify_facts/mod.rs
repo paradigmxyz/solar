@@ -48,6 +48,11 @@ const UNROLL_BUDGET: u64 = 256;
 /// Writes the facts of every contract to the directory `-Zemit-certify-facts` names.
 pub(crate) fn emit(gcx: Gcx<'_>) -> Result {
     let Some(dir) = gcx.sess.opts.unstable.emit_certify_facts.as_deref() else { return Ok(()) };
+    // A compilation that already failed writes no facts: a driver must not read documents of a
+    // source the compiler rejects.
+    if gcx.dcx().has_errors().is_err() {
+        return Ok(());
+    }
     if !gcx.sess.opts.unstable.keep_asts {
         return Err(gcx.dcx().err("-Zemit-certify-facts: the ASTs were not kept").emit());
     }
@@ -73,24 +78,38 @@ pub(crate) fn emit(gcx: Gcx<'_>) -> Result {
             }
         }
     }
-    let cx = Cx { by_id, files };
-    let mut written = FxHashMap::default();
+    let units = asts.values().collect();
+    let cx = Cx { by_id, files, units };
+    // The documents are keyed by the contract's name. A name several contracts share (the same
+    // library vendored twice in one import closure) names none of them: their documents are not
+    // written, so a driver asking for one finds none and refuses, and every other contract's
+    // documents are written as they would be alone.
+    let mut sources: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for id in gcx.hir.contract_ids() {
+        let contract = gcx.hir.contract(id);
+        let file = gcx.hir.source(contract.source).file.name.display().to_string();
+        sources.entry(contract.name.as_str()).or_default().push(file);
+    }
+    for (name, files) in sources.iter().filter(|(_, files)| files.len() > 1) {
+        gcx.dcx()
+            .warn(format!(
+                "-Zemit-certify-facts: {} contracts are named `{name}` ({}): the facts of none of them are written",
+                files.len(),
+                files.join(", ")
+            ))
+            .emit();
+    }
     for id in gcx.hir.contract_ids() {
         let contract = gcx.hir.contract(id);
         let name = contract.name.as_str();
+        if sources.get(name).is_some_and(|files| files.len() > 1) {
+            continue;
+        }
         let Some(ast) = asts.get(&contract.source.index()) else { continue };
         let Some(cdef) = nodes(ast).find(|n| nt(n) == "ContractDefinition" && s(n, "name") == name)
         else {
             continue;
         };
-        if let Some(other) = written.insert(name.to_string(), id)
-            && other != id
-        {
-            return Err(gcx
-                .dcx()
-                .err(format!("-Zemit-certify-facts: two contracts are named `{name}`"))
-                .emit());
-        }
         let layout = gcx.storage_layout(id);
         let slots: FxHashMap<i64, U256> = layout
             .storage
@@ -221,6 +240,9 @@ struct Cx<'a> {
     by_id: FxHashMap<i64, &'a Value>,
     /// Each source's name and text, by its index in `src`.
     files: FxHashMap<usize, (String, String)>,
+    /// Every source's AST, in source order: the import closure, whose libraries and free
+    /// functions a contract runs inline wherever they are declared.
+    units: Vec<&'a Value>,
 }
 
 impl Cx<'_> {
