@@ -1378,10 +1378,16 @@ class StrayModules(unittest.TestCase):
                     "ok": True,
                     "command": "check-final",
                     "modules": [
-                        {"module": f"n_0000abcd.{m}", "path": f"/x/{m}.olean", "kind": "replay"}
+                        {
+                            "module": f"n_0000abcd.{m}",
+                            "path": f"/x/{m}.olean",
+                            "kind": "replay",
+                        }
                         for m in ("Final", "Statement", "Proofs.Stages", "Loops.f.Obl")
                     ]
-                    + [{"module": "Init", "path": "/sys/Init.olean", "kind": "trusted"}],
+                    + [
+                        {"module": "Init", "path": "/sys/Init.olean", "kind": "trusted"}
+                    ],
                 }
             )
             # Proofs.Assembly is unchecked; a Gen.lean outside Loops/FNAME/ is no loop script.
