@@ -64,8 +64,10 @@ prints `certify: error: MESSAGE` and exits non-zero:
 7. The generic route's envelope (`generic`): a `source_facts` document without what the statement
    reads (each feature's name, line and detail, each loop's function and line) is refused; a source
    outside the subset, a runtime bytecode with opcodes outside the fragment, or a final EVM IR
-   outside the loop checker's fragment or without a stack bound it accepts ends the run `BLOCKED`
-   (exit 3) before any build.
+   outside the loop checker's fragment, without a stack bound it accepts or with an entry height
+   below zero (a return the checker sends to every return label reaching a call site whose frame
+   holds more words, which `asm_cert.py` wrote into a certificate Lean cannot state) ends the run
+   `BLOCKED` (exit 3) before any build.
 8. The `certify_request`, naming every document with its SHA-256: the export (`stage_manifest`,
    `interface`, `source_facts`), `pins.json` (checked against the files it comes from),
    `solc_ast.json` from the pinned solc (`SOLC`, else the checkout's or the home's cache), and
