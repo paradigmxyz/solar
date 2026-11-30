@@ -61,17 +61,24 @@ pub struct SandboxConfig {
 }
 
 impl SandboxConfig {
-    /// `sandbox.sh`: all of `home` is read-only but `rw`, with fresh temporary directories, in
-    /// its own PID namespace.
-    pub fn home(home: impl Into<PathBuf>, rw: impl Into<PathBuf>) -> Self {
+    /// `sandbox.sh`: all of `home` is read-only but the directories `rw`, with fresh temporary
+    /// directories, in its own PID namespace.
+    pub fn home<P: Into<PathBuf>>(
+        home: impl Into<PathBuf>,
+        rw: impl IntoIterator<Item = P>,
+    ) -> Self {
         let mut mounts = vec![Mount::Bind { path: home.into(), writable: false, hardened: false }];
         mounts.extend(TEMP_DIRS.iter().map(|t| Mount::Tmpfs(PathBuf::from(t))));
-        mounts.push(Mount::Bind { path: rw.into(), writable: true, hardened: false });
+        mounts.extend(rw.into_iter().map(|p| Mount::Bind {
+            path: p.into(),
+            writable: true,
+            hardened: false,
+        }));
         Self { mounts, pid_namespace: true, cwd: None }
     }
 
     /// [`Self::home`] for the caller's `HOME`; refuses when it is unset.
-    pub fn home_from_env(rw: impl Into<PathBuf>) -> Result<Self> {
+    pub fn home_from_env<P: Into<PathBuf>>(rw: impl IntoIterator<Item = P>) -> Result<Self> {
         match std::env::var_os("HOME") {
             Some(home) if !home.is_empty() => Ok(Self::home(home, rw)),
             _ => {
@@ -729,20 +736,20 @@ mod tests {
     fn configs() {
         let out = format!(
             "{:?}\n{:?}\n",
-            SandboxConfig::home("/h", "/h/build"),
+            SandboxConfig::home("/h", ["/h/build", "/h/run"]),
             SandboxConfig::lean_iso("/h/build", "/h/build/iso/lean.1")
         );
         assert_data_eq!(
             out,
             str![[r#"
-SandboxConfig { mounts: [Bind { path: "/h", writable: false, hardened: false }, Tmpfs("/tmp"), Tmpfs("/dev/shm"), Tmpfs("/var/tmp"), Tmpfs("/run/user"), Bind { path: "/h/build", writable: true, hardened: false }], pid_namespace: true, cwd: None }
+SandboxConfig { mounts: [Bind { path: "/h", writable: false, hardened: false }, Tmpfs("/tmp"), Tmpfs("/dev/shm"), Tmpfs("/var/tmp"), Tmpfs("/run/user"), Bind { path: "/h/build", writable: true, hardened: false }, Bind { path: "/h/run", writable: true, hardened: false }], pid_namespace: true, cwd: None }
 SandboxConfig { mounts: [Bind { path: "/h/build", writable: false, hardened: true }, Bind { path: "/h/build/iso/lean.1", writable: true, hardened: true }, Tmpfs("/tmp"), Tmpfs("/dev/shm"), Tmpfs("/var/tmp"), Tmpfs("/run/user")], pid_namespace: true, cwd: None }
 
 "#]]
         );
         let old = std::env::var_os("HOME");
         assert!(
-            SandboxConfig::home_from_env("/x").is_ok()
+            SandboxConfig::home_from_env(["/x"]).is_ok()
                 == old.as_ref().is_some_and(|h| !h.is_empty())
         );
     }
@@ -998,8 +1005,10 @@ a link to a directory: ok
         let tmp = tempfile::tempdir_in(target).unwrap();
         let home = tmp.path().to_owned();
         let rw = home.join("build");
+        let run_dir = home.join("run");
         std::fs::create_dir_all(&rw).unwrap();
-        let mut cfg = SandboxConfig::home(&home, &rw);
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let mut cfg = SandboxConfig::home(&home, [&rw, &run_dir]);
         cfg.cwd = Some(rw.clone());
         let marker = format!("/tmp/certify-sandbox-{}", std::process::id());
         let run = |args: &[&OsStr]| {
@@ -1010,6 +1019,8 @@ a link to a directory: ok
         assert!(run(&[OsStr::new(&marker), OsStr::new("out")]));
         assert!(!Path::new(&marker).exists());
         assert!(rw.join("out").exists());
+        // Every writable directory is writable: a part writes its report in the run directory.
+        assert!(run(&[run_dir.join("Shape.report.json").as_os_str()]));
         assert!(!run(&[home.join("x").as_os_str()]));
         assert!(!home.join("x").exists());
     }
@@ -1025,7 +1036,7 @@ a link to a directory: ok
         let home = tmp.path().to_owned();
         let rw = home.join("build");
         std::fs::create_dir_all(&rw).unwrap();
-        let mut cfg = SandboxConfig::home(&home, &rw);
+        let mut cfg = SandboxConfig::home(&home, [&rw]);
         cfg.cwd = Some(rw.clone());
         // The read-only home remounted writable, by the command and from a namespace of its own;
         // the build directory remounted read-only and written.

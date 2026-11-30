@@ -1,7 +1,8 @@
 //! One step of a run in its own memory-capped cgroup and its own sandbox, as a process wrapper:
-//! `solar-certify step [--rw DIR] [--cgroup-parent CG --memory-mb N --unit U --admission FILE]
+//! `solar-certify step [--rw DIR]... [--cgroup-parent CG --memory-mb N --unit U --admission FILE]
 //! -- CMD...`. The driver puts it in front of every lake build, so that each Lean process a build
-//! starts may write only the package's build directory (`tools/certify/sandbox.sh`) and, when the
+//! starts may write only the package's build directory and the run's directory, where each part
+//! writes its report (`tools/certify/sandbox.sh`), and, when the
 //! caller has a delegated cgroup subtree, runs in a child cgroup capped at its memory without swap
 //! (`tools/certify/box_admit.sh`), whose admission it writes as a schema document.
 
@@ -21,8 +22,8 @@ use std::{
 /// What a step runs in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Step {
-    /// The one writable directory of the read-only home; no sandbox when unset.
-    pub rw: Option<PathBuf>,
+    /// The writable directories of the read-only home; no sandbox when there is none.
+    pub rw: Vec<PathBuf>,
     /// The delegated cgroup to make the step's child cgroup in; the caller's own when unset.
     pub cgroup_parent: Option<String>,
     /// The child cgroup's memory cap, in MB.
@@ -38,7 +39,7 @@ impl Step {
     /// The argument words of `solar-certify step` for this step, after the program.
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["step".to_string()];
-        if let Some(rw) = &self.rw {
+        for rw in &self.rw {
             args.extend(["--rw".into(), rw.display().to_string()]);
         }
         if let Some(parent) = &self.cgroup_parent {
@@ -139,9 +140,10 @@ fn run_in(
     cgroup: Option<&StepCgroup>,
     signals: &Signals,
 ) -> Result<Ran> {
-    let mut child = match &step.rw {
-        Some(rw) => sandbox::spawn(cmd, &SandboxConfig::home_from_env(rw)?)?,
-        None => cmd.spawn().map_err(|e| Error::refused(format!("cannot start {program}: {e}")))?,
+    let mut child = if step.rw.is_empty() {
+        cmd.spawn().map_err(|e| Error::refused(format!("cannot start {program}: {e}")))?
+    } else {
+        sandbox::spawn(cmd, &SandboxConfig::home_from_env(&step.rw)?)?
     };
     let admission = match (cgroup, &step.admission) {
         (Some(cg), Some(_)) => Some(cg.admission(roots, &step.unit, child.id())),
@@ -277,7 +279,7 @@ mod tests {
     #[test]
     fn arguments() {
         let step = Step {
-            rw: Some("/l/.lake/build".into()),
+            rw: vec!["/l/.lake/build".into(), "/l/Certified/x".into()],
             cgroup_parent: Some("/user.slice/run".into()),
             memory_mb: 3000,
             unit: "build-x.Proofs".into(),
@@ -286,7 +288,7 @@ mod tests {
         assert_data_eq!(
             step.args().join(" "),
             str![
-                "step --rw /l/.lake/build --cgroup-parent /user.slice/run --memory-mb 3000 --unit build-x.Proofs --admission /r/admission/build-x.Proofs.json --"
+                "step --rw /l/.lake/build --rw /l/Certified/x --cgroup-parent /user.slice/run --memory-mb 3000 --unit build-x.Proofs --admission /r/admission/build-x.Proofs.json --"
             ]
         );
         let bare = Step { unit: "u".into(), ..Default::default() };

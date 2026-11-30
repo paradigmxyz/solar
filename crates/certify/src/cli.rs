@@ -950,8 +950,9 @@ pub fn run_prepare(
     let cgroup_parent = env.get("CERTIFY_CGROUP_PARENT").map(str::to_string);
     let step_memory = settings.memory_mb.saturating_mul(settings.jobs);
     let prefix = |unit: &str| -> Vec<String> {
+        // The parts write their reports beside the request, in the run's directory.
         let step = Step {
-            rw: Some(build_dir.clone()),
+            rw: vec![build_dir.clone(), dir.clone()],
             cgroup_parent: cgroup_parent.clone(),
             memory_mb: step_memory,
             unit: unit.to_string(),
@@ -1112,9 +1113,9 @@ pub fn step_prefix(exe: &Path, step: &Step) -> Vec<String> {
 /// The arguments of the hidden `step` command ([`Step`]).
 #[derive(Debug, clap::Args)]
 pub struct StepArgs {
-    /// The one writable directory of the read-only home.
+    /// A writable directory of the read-only home (repeatable).
     #[arg(long)]
-    pub rw: Option<PathBuf>,
+    pub rw: Vec<PathBuf>,
     /// The delegated cgroup to make the step's cgroup in.
     #[arg(long, requires = "memory_mb")]
     pub cgroup_parent: Option<String>,
