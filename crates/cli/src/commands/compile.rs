@@ -18,6 +18,23 @@ pub fn run_compiler_args(mut opts: CompileOpts) -> Result {
     opts.unstable.keep_asts |= opts.emit.contains(&CompilerOutput::Ast);
     // NOTE: the certification facts are read from the AST JSON, which needs the ASTs.
     opts.unstable.keep_asts |= opts.unstable.emit_certify_facts.is_some();
+    // Refuse a directory the stages cannot be published to before reading any source.
+    if let Some(dir) = &opts.unstable.emit_lean_stages
+        && opts.unstable.lean_stages_staging.is_none()
+    {
+        let staging = solar_codegen::lean_stages::reserve(dir).map_err(|message| {
+            DiagCtxt::new_early().err(format!("-Zemit-lean-stages: {message}")).emit()
+        })?;
+        opts.unstable.lean_stages_staging = Some(staging.clone());
+        let result = run_compiler_args_staged(opts);
+        // Published or not, the temporary directory never outlives the compilation.
+        solar_codegen::lean_stages::discard(&staging);
+        return result;
+    }
+    run_compiler_args_staged(opts)
+}
+
+fn run_compiler_args_staged(opts: CompileOpts) -> Result {
     if opts.standard_json {
         return crate::standard_json::run(opts).map_err(|e| {
             DiagCtxt::new_early().err(format!("failed to write standard JSON output: {e}")).emit()

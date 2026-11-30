@@ -88,9 +88,11 @@
 //! value is known, each stage is kept pending in a serde-typed file of the hidden `.pending`
 //! directory of the contract's stage directory, its late values a typed list of patches by
 //! function, block and instruction; [`backend_words`] and [`write_manifest`] place them, and
-//! [`write_manifest`] writes the documents, `stages.json` last, and removes `.pending`. Like the
-//! Lean files, they are written in the staging area and published by [`finish`] only when the
-//! whole compilation succeeded, so a failed compilation leaves no document of any contract. Each
+//! [`write_manifest`] writes the documents, `stages.json` last, and removes `.pending`.
+//! The directory must be missing or empty when the compilation starts. Every contract's files,
+//! Lean and JSON, are written to a temporary sibling of it that [`reserve`] makes before parsing,
+//! and [`finish`] publishes them with one rename only when the whole compilation succeeded, so
+//! a failed compilation, or a failed publication, leaves no file of any contract. Each
 //! stage is decided as the Lean one is, by comparing it with the last of its family, and a
 //! disagreement between the two exporters is an error, so both number the stages alike.
 //!
@@ -156,51 +158,122 @@ fn is_stage_file(name: &str) -> bool {
         || numbered("Evm", ".json")
 }
 
-/// Where a compilation writes its stages until [`finish`] publishes them, under the
-/// `-Zemit-lean-stages` directory.
-const STAGING: &str = ".staging";
+/// Reserves the temporary directory a compilation writes its stages to until [`finish`]
+/// publishes them as `dir`, the `-Zemit-lean-stages` directory, and returns it.
+///
+/// `dir` must be missing or an empty directory: stages left there by an earlier compilation would
+/// sit beside this one's and could be bound to it. The temporary directory is a new sibling of
+/// `dir`, `.<name>.tmp-<pid>-<n>`, so that publishing it is one rename on one file system. The
+/// driver calls this before parsing, so that a compilation that cannot publish fails before it
+/// reads a source.
+pub fn reserve(dir: &Path) -> std::result::Result<PathBuf, String> {
+    match fs::read_dir(dir) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return Err(format!(
+                    "`{}` exists and is not empty; remove it or choose another directory",
+                    dir.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot use `{}`: {e}", dir.display())),
+    }
+    let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+        return Err(format!("`{}` does not name a directory", dir.display()));
+    };
+    let parent = parent_of(dir);
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
+    let pid = std::process::id();
+    for n in 0u32.. {
+        let staging = parent.join(format!(".{name}.tmp-{pid}-{n}"));
+        match fs::create_dir(&staging) {
+            Ok(()) => return Ok(staging),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("cannot create `{}`: {e}", staging.display())),
+        }
+    }
+    unreachable!("every temporary directory name is taken")
+}
+
+/// Removes a temporary directory that [`reserve`] made and [`finish`] did not publish, if any.
+pub fn discard(staging: &Path) {
+    let _ = fs::remove_dir_all(staging);
+}
+
+/// The directory `path` is in: `.` for a bare name.
+fn parent_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
 
 /// The directory a contract's stages are written to during the compilation, when
-/// `-Zemit-lean-stages` is set: `<dir>/.staging/<contract>`, which [`finish`] moves to
-/// `<dir>/<contract>` once the whole compilation succeeded.
-fn contract_dir(gcx: Gcx<'_>, contract: &str) -> Option<PathBuf> {
-    gcx.sess.opts.unstable.emit_lean_stages.as_deref().map(|dir| dir.join(STAGING).join(contract))
+/// `-Zemit-lean-stages` is set: `<staging>/<contract>` in the directory [`reserve`] made, which
+/// [`finish`] publishes as `<dir>/<contract>` once the whole compilation succeeded.
+fn contract_dir(gcx: Gcx<'_>, contract: &str) -> Result<Option<PathBuf>> {
+    let opts = &gcx.sess.opts.unstable;
+    if opts.emit_lean_stages.is_none() {
+        return Ok(None);
+    }
+    let Some(staging) = &opts.lean_stages_staging else {
+        return Err(error(gcx, "no temporary directory was reserved for the stages"));
+    };
+    Ok(Some(staging.join(contract)))
 }
 
 /// Publishes the stages of a compilation, or discards them.
 ///
 /// Contract jobs run in parallel, so when one fails, how far the others got, and so which of
 /// their stages exist, depends on timing: a failed compilation's stages are neither complete nor
-/// reproducible. Only a compilation that succeeded moves each staged contract directory to
-/// `<dir>/<contract>`, replacing what an earlier compilation left there. A failed one removes
-/// the staging directory and the earlier stages of the contracts it staged, so it leaves nothing
-/// that a stage proof could bind.
+/// reproducible. Only a compilation that succeeded publishes them, by renaming the whole
+/// temporary directory onto `<dir>` at once, so `<dir>` either holds every contract's stages or
+/// does not exist. A failed compilation, or a failed publication, removes the temporary directory
+/// and leaves `<dir>` as it was.
 pub fn finish(gcx: Gcx<'_>, succeeded: bool) -> Result {
-    let Some(root) = gcx.sess.opts.unstable.emit_lean_stages.as_deref() else { return Ok(()) };
-    let staging = root.join(STAGING);
-    let mut names: Vec<_> = match fs::read_dir(&staging) {
-        Ok(entries) => entries.flatten().map(|entry| entry.file_name()).collect(),
-        Err(_) => return Ok(()),
+    let opts = &gcx.sess.opts.unstable;
+    let (Some(root), Some(staging)) = (&opts.emit_lean_stages, &opts.lean_stages_staging) else {
+        return Ok(());
     };
-    names.sort();
-    let io = |what: &str, path: &Path, e: std::io::Error| {
-        error(gcx, format_args!("cannot {what} `{}`: {e}", path.display()))
-    };
-    for name in names {
-        let target = root.join(&name);
-        if target.exists() {
-            fs::remove_dir_all(&target).map_err(|e| io("remove", &target, e))?;
-        }
-        if succeeded {
-            let source = staging.join(&name);
-            // NOTE: a contract without a manifest, such as a MIR input with program data, keeps
-            // its pending stage documents, which are never published.
-            json::finish(&source).map_err(|message| error(gcx, message))?;
-            fs::rename(&source, &target).map_err(|e| io("publish", &source, e))?;
-        }
-    }
-    fs::remove_dir_all(&staging).map_err(|e| io("remove", &staging, e))
+    let published = if succeeded { publish(root, staging) } else { Ok(()) };
+    discard(staging);
+    published.map_err(|message| error(gcx, message))
 }
+
+/// Moves the staged stages of a compilation that succeeded to `root` in one rename.
+fn publish(root: &Path, staging: &Path) -> std::result::Result<(), String> {
+    let mut names: Vec<_> = fs::read_dir(staging)
+        .map_err(|e| format!("cannot read `{}`: {e}", staging.display()))?
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    names.sort();
+    for name in names {
+        // NOTE: a contract without a manifest, such as a MIR input with program data, keeps
+        // its pending stage documents, which are never published.
+        json::finish(&staging.join(name))?;
+    }
+    if std::env::var_os(FAIL_PUBLISH_ENV).is_some() {
+        return Err(format!("cannot publish `{}`: {FAIL_PUBLISH_ENV} is set", root.display()));
+    }
+    let renamed = match fs::rename(staging, root) {
+        Err(_) if root.is_dir() => {
+            // Some platforms rename onto no existing directory, even an empty one.
+            fs::remove_dir(root).map_err(|e| {
+                format!("cannot publish `{}`: it is no longer empty: {e}", root.display())
+            })?;
+            fs::rename(staging, root)
+        }
+        renamed => renamed,
+    };
+    renamed.map_err(|e| format!("cannot publish `{}`: {e}", root.display()))
+}
+
+/// Set in the environment, makes [`finish`] fail after writing every stage and before publishing
+/// them, so that tests can check that a failed publication leaves nothing behind.
+pub const FAIL_PUBLISH_ENV: &str = "SOLAR_TEST_LEAN_STAGES_FAIL_PUBLISH";
 
 /// The contract whose runtime code a scheduled EVM IR program is, from its name.
 fn runtime_contract(program: &ir::Module) -> Option<String> {
@@ -221,7 +294,7 @@ pub(crate) fn mir_pass(
     module: &Module,
 ) -> Result {
     let contract = module.name.as_str();
-    let Some(dir) = contract_dir(gcx, contract) else { return Ok(()) };
+    let Some(dir) = contract_dir(gcx, contract)? else { return Ok(()) };
     if module.phase() != MirPhase::Lowered {
         return Ok(());
     }
@@ -231,7 +304,6 @@ pub(crate) fn mir_pass(
     })?;
     let index = if before != MirPhase::Lowered {
         clear(gcx, &dir)?;
-        started(&dir);
         Some(0)
     } else {
         next_index(gcx, &dir, "Mir", "Stage0.lean", &body)?
@@ -266,37 +338,20 @@ fn json_stage(
 /// module, so that edit is the `backend-prepare` stage, never part of the input. No pass advanced
 /// its phase, so [`mir_pass`] never writes a first stage for it, and the stages of the passes
 /// that follow would have nothing to be compared with. A module that a pass lowered in this
-/// compilation already has its `Stage0.lean`, and is left alone.
+/// compilation already has its directory, with its `Stage0.lean`, in this compilation's fresh
+/// temporary directory, and is left alone.
 pub(crate) fn mir_input(gcx: Gcx<'_>, module: &Module) -> Result {
     let contract = module.name.as_str();
-    let Some(dir) = contract_dir(gcx, contract) else { return Ok(()) };
-    if module.phase() != MirPhase::Lowered || !started(&dir) {
+    let Some(dir) = contract_dir(gcx, contract)? else { return Ok(()) };
+    if module.phase() != MirPhase::Lowered || dir.exists() {
         return Ok(());
     }
     let shifts = gcx.sess.opts.evm_version.has_bitwise_shifting();
     let body = mir_module(module, shifts)
         .map_err(|message| error(gcx, format_args!("MIR input `{contract}`: {message}")))?;
-    clear(gcx, &dir)?;
     write_stage(gcx, &dir, Stage::mir(0, "input"), contract, &body)?;
     let pending = json::mir_module(module, shifts);
     json_stage(gcx, &dir, (StageKind::Mir, "input", 0), Some(0), contract, pending)
-}
-
-/// Records that this compilation started the stages of `dir`, returning whether it had not.
-fn started(dir: &Path) -> bool {
-    static STARTED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
-    let mut started = STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if started.iter().any(|seen| seen == dir) {
-        return false;
-    }
-    // The first stage of this compilation: whatever a killed compilation left staged is not ours.
-    if started.is_empty()
-        && let Some(staging) = dir.parent()
-    {
-        let _ = fs::remove_dir_all(staging);
-    }
-    started.push(dir.to_path_buf());
-    true
 }
 
 /// Writes the module stack scheduling compiles when the backend's preparation changed it.
@@ -328,7 +383,7 @@ pub(crate) fn backend_words(
     returns: &MultiReturns<'_>,
 ) -> Result {
     let contract = module.name.as_str();
-    let Some(dir) = contract_dir(gcx, contract) else { return Ok(()) };
+    let Some(dir) = contract_dir(gcx, contract)? else { return Ok(()) };
     if !dir.join("Stage0.lean").exists() {
         return Ok(());
     }
@@ -451,7 +506,7 @@ pub(crate) fn backend_words(
 /// Writes the runtime program stack scheduling emitted.
 pub(crate) fn scheduled(gcx: Gcx<'_>, program: &ir::Module) -> Result {
     let Some(contract) = runtime_contract(program) else { return Ok(()) };
-    let Some(dir) = contract_dir(gcx, &contract) else { return Ok(()) };
+    let Some(dir) = contract_dir(gcx, &contract)? else { return Ok(()) };
     let body = evm_program(program).map_err(|message| {
         error(gcx, format_args!("scheduled runtime EVM IR of `{contract}`: {message}"))
     })?;
@@ -474,7 +529,7 @@ pub(crate) fn scheduled(gcx: Gcx<'_>, program: &ir::Module) -> Result {
 /// wrong entry only fails a proof.
 pub(crate) fn schedule_map(gcx: Gcx<'_>, program: &ir::Module, map: &ScheduleMap) -> Result {
     let Some(contract) = runtime_contract(program) else { return Ok(()) };
-    let Some(dir) = contract_dir(gcx, &contract) else { return Ok(()) };
+    let Some(dir) = contract_dir(gcx, &contract)? else { return Ok(()) };
     let location = |l: &Location| match l {
         Location::Value(v) => format!("\"v{}\"", v.index()),
         Location::Ret => "\"ret\"".to_string(),
@@ -555,7 +610,7 @@ fn json_string(s: &str) -> String {
 /// Writes the runtime program after an EVM IR pass when it differs from the last artifact.
 pub(crate) fn evm_pass(gcx: Gcx<'_>, pass: &str, run: u32, program: &ir::Module) -> Result {
     let Some(contract) = runtime_contract(program) else { return Ok(()) };
-    let Some(dir) = contract_dir(gcx, &contract) else { return Ok(()) };
+    let Some(dir) = contract_dir(gcx, &contract)? else { return Ok(()) };
     let body = evm_program(program).map_err(|message| {
         error(gcx, format_args!("after EVM IR pass `{pass}` on `{contract}`: {message}"))
     })?;
@@ -1747,7 +1802,7 @@ pub fn write_manifest(
     data: &[(String, usize, usize)],
     info: &ManifestInfo<'_>,
 ) -> Result {
-    let Some(dir) = contract_dir(gcx, contract) else { return Ok(()) };
+    let Some(dir) = contract_dir(gcx, contract)? else { return Ok(()) };
     if !dir.join("Stage0.lean").exists() {
         return Ok(());
     }
