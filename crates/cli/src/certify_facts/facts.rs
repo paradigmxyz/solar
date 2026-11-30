@@ -165,6 +165,20 @@ fn signature(e: &Value) -> String {
     format!("{}({})", s(e, "name"), inputs.join(","))
 }
 
+/// The signature solc selects a library's function by (`FunctionType::externalSignature`): a
+/// struct parameter is its canonical name (`L.S`, `L.S[2]`) where the ABI has its tuple; the
+/// ABI already writes a library's other parameters (`L.E`, `I`, `function`) as it does.
+fn library_signature(e: &Value) -> String {
+    let inputs: Vec<String> = arr(e, "inputs")
+        .iter()
+        .map(|p| match s(p, "internalType").strip_prefix("struct ") {
+            Some(name) if s(p, "type").starts_with("tuple") => name.to_string(),
+            _ => abi_canon(p),
+        })
+        .collect();
+    format!("{}({})", s(e, "name"), inputs.join(","))
+}
+
 fn selector(sig: &str) -> u32 {
     let h = keccak256(sig.as_bytes());
     u32::from_be_bytes([h[0], h[1], h[2], h[3]])
@@ -417,6 +431,11 @@ impl<'c, 'a> Facts<'c, 'a> {
         s(self.cdef, "name").to_string()
     }
 
+    /// The signature of an ABI function, which its selector hashes.
+    fn function_signature(&self, e: &Value) -> String {
+        if s(self.cdef, "contractKind") == "library" { library_signature(e) } else { signature(e) }
+    }
+
     fn params(&self, ps: &[Value]) -> Vec<Param> {
         ps.iter()
             .map(|p| Param {
@@ -542,7 +561,7 @@ impl<'c, 'a> Facts<'c, 'a> {
         let items = abi.as_array().map_or(&[][..], Vec::as_slice);
         let mut functions = Vec::new();
         for e in items.iter().filter(|e| s(e, "type") == "function") {
-            let sig = signature(e);
+            let sig = self.function_signature(e);
             let sel = selector(&sig);
             let (def, home) = self.entry(sel).unwrap_or((self.cdef, self.cdef));
             let returns: Vec<&str> = arr(e, "outputs").iter().map(|p| s(p, "name")).collect();
@@ -952,7 +971,7 @@ impl<'c, 'a> Facts<'c, 'a> {
         let mut any = false;
         for e in items.iter().filter(|e| s(e, "type") == "function") {
             any = true;
-            let sig = signature(e);
+            let sig = self.function_signature(e);
             let at = self.entry(selector(&sig)).map_or(self.cdef, |(d, _)| d);
             for p in arr(e, "inputs") {
                 if let (_, Some((f, why))) = static_words(p, &self.enums) {
