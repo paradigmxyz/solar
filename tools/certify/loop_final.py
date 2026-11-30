@@ -777,11 +777,10 @@ end Certified.{name}.LoopCore
 def spec_exporter(run, pin_file=None):
     """(path, provenance) of the pinned solar-verify (VERIFY_PIN): an immutable copy of the binary
     (the pin's binary, which no build writes) whose SHA-256 is the pinned one, built from the
-    pinned commit, which must contain VERIFY_FIXES (checked in the pin's tree, or
-    CERTIFY_SPEC_VERIFY_TREE). Nothing is built here: debug builds are not reproducible across
-    machines and caches, so the pin is the artifact's digest, as spec_connect.py's
-    --solar-verify-sha256 is. Raises Refused("exporter", why) otherwise: the loop route never exports
-    a spec with another solar-verify."""
+    pinned commit, which must contain VERIFY_FIXES (checked in the pin's tree). Nothing is built
+    here: debug builds are not reproducible across machines and caches, so the pin is the
+    artifact's digest, as spec_connect.py's --solar-verify-sha256 is. Raises Refused("exporter",
+    why) otherwise: the loop route never exports a spec with another solar-verify."""
     try:
         pin = json.loads(pathlib.Path(pin_file or VERIFY_PIN).read_text())
         commit, want, tree, exe = (
@@ -793,7 +792,7 @@ def spec_exporter(run, pin_file=None):
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Refused("exporter", f"no usable solar-verify pin: {e}") from None
     root = HERE.parent.parent
-    exe = root / (os.environ.get("CERTIFY_SPEC_VERIFY_BINARY") or exe)
+    exe = root / exe
     if not exe.is_file():
         raise Refused("exporter", f"the pinned solar-verify {exe} is missing")
     got = sha(exe)
@@ -801,7 +800,7 @@ def spec_exporter(run, pin_file=None):
         raise Refused(
             "exporter", f"the pinned solar-verify {exe} is {got}, not the pinned {want}"
         )
-    tree = root / (os.environ.get("CERTIFY_SPEC_VERIFY_TREE") or tree)
+    tree = root / tree
     for c in VERIFY_FIXES:
         rc, _, err = run(
             ["git", "-C", str(tree), "merge-base", "--is-ancestor", c, commit]
