@@ -7,6 +7,7 @@ use crate::obs::{Call, Obs, Outcome, hex, parse_word, unhex, word_hex};
 use revm::primitives::U256;
 use std::{
     collections::BTreeMap,
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -252,6 +253,8 @@ pub fn run(
         .stderr(Stdio::from(
             std::fs::File::create(work.join("lean.err")).map_err(|e| e.to_string())?,
         ));
+    // Its own process group, so a timeout stops lake and every Lean process it started.
+    cmd.process_group(0);
     let start = Instant::now();
     let mut child = cmd.spawn().map_err(|e| format!("running lake: {e}"))?;
     loop {
@@ -259,6 +262,8 @@ pub fn run(
             break;
         }
         if start.elapsed() > timeout {
+            let _ =
+                Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).status();
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("Lean did not finish in {}s", timeout.as_secs()));
