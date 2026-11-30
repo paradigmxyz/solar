@@ -9669,7 +9669,12 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     fn quant(&mut self, _e: &'a Expr<'a>, idx: usize, body: &'a Expr<'a>) -> R<Val> {
-        let q = self.prog.quants[idx].clone();
+        let q = self
+            .prog
+            .quants
+            .get(idx)
+            .cloned()
+            .ok_or((body.span, "a quantifier the spec parser did not write".to_string()))?;
         let mut saved = vec![];
         let mut decls = vec![];
         let mut ranges = vec![];

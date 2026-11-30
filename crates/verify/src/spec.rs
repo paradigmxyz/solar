@@ -11,6 +11,20 @@ pub(crate) struct QInfo {
 }
 
 pub(crate) fn preprocess(s: &str, quants: &mut Vec<QInfo>) -> Result<String, String> {
+    // The names the rewriting below writes (`__q<n>(..)` for a quantifier, `__implies`) are the
+    // parser's own: written in a spec, they would stand for a quantifier or operator never
+    // written there.
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    for (i, _) in s.match_indices("__") {
+        if s[..i].ends_with(word) {
+            continue;
+        }
+        let name: String = s[i..].chars().take_while(|&c| word(c)).collect();
+        let quant = name.strip_prefix("__q").is_some_and(|d| d.chars().all(|c| c.is_ascii_digit()));
+        if quant || name == "__implies" {
+            return Err(format!("`{name}` is a name of the spec parser's own"));
+        }
+    }
     let s = rewrite_quants(s, quants)?;
     Ok(rewrite_implies(&s))
 }

@@ -3390,3 +3390,24 @@ fn narrow_cast_encoding() {
         "{smt}"
     );
 }
+
+/// A spec naming the spec parser's own names is an error of the file, as any spec that does not
+/// parse is, not a panic, in both modes.
+#[test]
+fn spec_parser_names() {
+    for no_hir in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args(["--dry-run", "tests/cases/spec_parser_names.sol"]).env("NO_COLOR", "1");
+        if no_hir {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let out = cmd.output().expect("run solar-verify");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        for name in ["__q0", "__implies"] {
+            let want = format!("`{name}` is a name of the spec parser's own");
+            assert!(stderr.contains(&want), "{stderr}");
+        }
+    }
+}
