@@ -78,6 +78,20 @@ fn emit_version(solc_version: &str) -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .unwrap_or(VERSION_UNKNOWN);
 
+    // What a build's provenance records: the full commit, empty outside git, whether no tracked
+    // file had changes, and the profile.
+    // NOTE: debug builds do not track HEAD (above), so their commit is the one this script last
+    // ran at.
+    let full_sha = if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        sha.to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    println!("cargo:rustc-env=SOLAR_COMMIT_SHA={full_sha}");
+    let tree_clean = !full_sha.is_empty() && vergen_env("VERGEN_GIT_DIRTY") == "false";
+    println!("cargo:rustc-env=SOLAR_TREE_CLEAN={tree_clean}");
+    println!("cargo:rustc-env=SOLAR_BUILD_PROFILE={profile}");
+
     let mut cargo_features = env::var("VERGEN_CARGO_FEATURES").unwrap();
     let ignore = ["clap", "version", "serde"];
     for feature in ignore {
