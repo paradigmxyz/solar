@@ -100,7 +100,8 @@
 //! Lean and JSON, are written to a temporary sibling of it that [`reserve`] makes before parsing,
 //! and [`finish`] publishes them with one rename only when the whole compilation succeeded, so
 //! a failed compilation, or a failed publication, leaves no file of any contract and does not
-//! create the directory, not even empty. Each
+//! create the directory, not even empty. Standard JSON publishes them ([`publish`]) only once
+//! its whole output is written and reports no error. Each
 //! stage is decided as the Lean one is, by comparing it with the last of its family, and a
 //! disagreement between the two exporters is an error, so both number the stages alike.
 //!
@@ -249,8 +250,11 @@ pub fn finish(gcx: Gcx<'_>, succeeded: bool) -> Result {
     published.map_err(|message| error(gcx, message))
 }
 
-/// Moves the staged stages of a compilation that succeeded to `root` in one rename.
-fn publish(root: &Path, staging: &Path) -> std::result::Result<(), String> {
+/// Moves the staged stages of a compilation that succeeded to `root` in one rename. [`finish`]
+/// calls it at the end of a compilation; Standard JSON, which reports a failed compilation in its
+/// output, calls it once that output is written and reports no error. The caller removes
+/// `staging` when it fails.
+pub fn publish(root: &Path, staging: &Path) -> std::result::Result<(), String> {
     let mut names: Vec<_> = fs::read_dir(staging)
         .map_err(|e| format!("cannot read `{}`: {e}", staging.display()))?
         .flatten()
