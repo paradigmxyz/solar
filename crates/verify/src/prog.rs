@@ -49,6 +49,10 @@ pub(crate) struct Func<'a> {
     /// `@custom:opaque` on a spec function: specs see an uninterpreted function; its body is
     /// available only through `@custom:reveal f(args)`.
     pub opaque: bool,
+    /// `@custom:unbounded` on an opaque spec function: its applications are mathematical
+    /// integers, not values of its return type, so a reveal always equates them with the body;
+    /// code may not call it.
+    pub unbounded: bool,
     pub trusted: bool,
     pub synthetic: bool,
     /// `@custom:` statement specs in the body that no statement carries (a doc comment with no
@@ -1102,6 +1106,7 @@ impl<'s, 'a> Builder<'s, 'a> {
         let mut is_spec = false;
         let mut checks = vec![];
         let mut opaque = false;
+        let mut unbounded = false;
         let mut broadcast = false;
         let mut triggers = vec![];
         let mut broadcast_use = vec![];
@@ -1140,6 +1145,7 @@ impl<'s, 'a> Builder<'s, 'a> {
                     }
                 }
                 "opaque" => opaque = true,
+                "unbounded" => unbounded = true,
                 "spec" => is_spec = true,
                 _ => {}
             }
@@ -1229,6 +1235,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             spec_body,
             checks,
             opaque,
+            unbounded,
             trusted,
             synthetic: false,
             orphans,
@@ -2180,6 +2187,7 @@ pub(crate) fn build<'s, 'a>(
                     spec_body: None,
                     checks: vec![],
                     opaque: false,
+                    unbounded: false,
                     trusted: false,
                     synthetic: true,
                     orphans: vec![],
@@ -2298,6 +2306,18 @@ pub(crate) fn build<'s, 'a>(
         con.shared = key_shared(&mut con.state, names.is_some());
         contracts.push(con);
     }
+    // An unbounded spec function's applications are mathematical integers: code that called it
+    // would compute a machine word instead.
+    for c in &contracts {
+        for f in c.funcs.iter().filter(|f| f.unbounded) {
+            if !f.opaque || f.spec_body.is_none() {
+                b.errors.push((
+                    f.item.header.span,
+                    format!("@custom:unbounded `{}` must be an opaque spec function (a single `return e;`)", f.name),
+                ));
+            }
+        }
+    }
     // What `using` directives attach in each contract: its own, its file's and every global one.
     let mut using: FxHashMap<String, FxHashSet<String>> = FxHashMap::default();
     let mut global_using: FxHashSet<String> = FxHashSet::default();
@@ -2353,6 +2373,98 @@ pub(crate) fn build<'s, 'a>(
     using.entry(FREE.to_string()).or_default().extend(free_using);
     for c in &contracts {
         using.entry(c.name.clone()).or_default().extend(global_using.iter().cloned());
+    }
+    // Code may not call an unbounded spec function, however the call is written: by its name
+    // (in its contract, a base or as a free function), through its library, or attached by a
+    // `using` directive in force where the code is written. Bodies, modifiers, state variable
+    // initializers and base constructor arguments are code.
+    let unbounded: Vec<(String, String)> = contracts
+        .iter()
+        .flat_map(|c| c.funcs.iter().filter(|f| f.unbounded))
+        .map(|f| (f.contract.clone(), f.name.clone()))
+        .collect();
+    if !unbounded.is_empty() {
+        let mut hits: Vec<Span> = vec![];
+        for c in &contracts {
+            // The contracts whose functions a bare name may call here.
+            let scope = |home: &str| -> Vec<String> {
+                let mut v = c.lin.clone();
+                v.push(home.to_string());
+                v.push(FREE.to_string());
+                v
+            };
+            let mut check = |e: &'a ast::Expr<'a>, home: &str| {
+                let att = using.get(home);
+                let names = scope(home);
+                crate::walk::sub_exprs(e, &mut |x| {
+                    let hit = match &x.kind {
+                        ast::ExprKind::Ident(i) => {
+                            unbounded.iter().any(|(oc, on)| on == i.as_str() && names.contains(oc))
+                        }
+                        ast::ExprKind::Member(base, m) => {
+                            let via = match &base.peel_parens().kind {
+                                ast::ExprKind::Ident(l) if l.as_str() == "super" => unbounded
+                                    .iter()
+                                    .any(|(oc, on)| on == m.as_str() && c.lin.contains(oc)),
+                                ast::ExprKind::Ident(l) => unbounded
+                                    .iter()
+                                    .any(|(oc, on)| oc == l.as_str() && on == m.as_str()),
+                                _ => false,
+                            };
+                            via || unbounded.iter().any(|(oc, on)| {
+                                on == m.as_str()
+                                    && att.is_some_and(|a| {
+                                        a.contains(oc)
+                                            || a.contains(&format!("{oc}.{on}"))
+                                            || (oc == FREE && a.contains(on))
+                                    })
+                            })
+                        }
+                        _ => false,
+                    };
+                    if hit {
+                        hits.push(x.span);
+                    }
+                })
+            };
+            for f in &c.funcs {
+                let own = unbounded.iter().any(|(oc, on)| *oc == f.contract && *on == f.name);
+                if own {
+                    continue;
+                }
+                for st in f.item.body.iter().flat_map(|b| b.stmts.iter()) {
+                    crate::walk::all_stmts(st, &mut |s| {
+                        crate::walk::stmt_exprs(s, &mut |e| check(e, &f.contract))
+                    });
+                }
+            }
+            for m in c.modifiers.values() {
+                for st in m.body.iter().flat_map(|b| b.stmts.iter()) {
+                    crate::walk::all_stmts(st, &mut |s| {
+                        crate::walk::stmt_exprs(s, &mut |e| check(e, &c.name))
+                    });
+                }
+            }
+            for sv in &c.state {
+                if let Some(init) = sv.init {
+                    check(init, &c.name);
+                }
+            }
+            for args in c.base_args.values() {
+                for e in args.exprs() {
+                    check(e, &c.name);
+                }
+            }
+        }
+        for sp in hits {
+            if !b.errors.iter().any(|(s, _)| *s == sp) {
+                b.errors.push((
+                    sp,
+                    "a @custom:unbounded spec function is for specs only: code may not call it"
+                        .into(),
+                ));
+            }
+        }
     }
     let mut unknown_seen = FxHashSet::default();
     let mut program = Program {

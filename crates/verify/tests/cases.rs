@@ -3216,3 +3216,24 @@ fn call_stable_library_delegate() {
     check(file);
     check_name_mode(file);
 }
+
+#[test]
+fn opaque_unbounded() {
+    check("tests/cases/opaque_unbounded.sol")
+}
+
+/// Code may not call an unbounded spec function however the call resolves: each call is a
+/// global error, and its function is refused, in either name-resolution mode.
+#[test]
+fn opaque_unbounded_code() {
+    let file = "tests/cases/opaque_unbounded_code.sol";
+    check(file);
+    name_mode_rejects(
+        file,
+        &["UsingLibrary.bad_using", "UsingList.bad_using_list", "Derived.bad_inherited"],
+    );
+    let run = run_verifier(&["--dry-run", file]);
+    assert_ne!(run.code, Some(0), "{}", run.stderr);
+    let global = "error: a @custom:unbounded spec function is for specs only";
+    assert_eq!(run.stderr.matches(global).count(), 3, "{}", run.stderr);
+}
