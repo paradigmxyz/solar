@@ -3,7 +3,10 @@
 
 use super::{testing::*, *};
 use snapbox::{assert_data_eq, file, str};
-use solar_certify_schema::binding::{AllowedPatch, Base, ExpectedCompiler};
+use solar_certify_schema::{
+    binding::{AllowedPatch, Base, ExpectedCompiler},
+    manifest::SourceFile,
+};
 
 /// The commit and binary the committed exports record.
 const COMMIT: &str = "8756afb9f8ddaaf6ceca2209b6e7bafcbe021c98";
@@ -70,16 +73,21 @@ impl Scratch {
     }
 
     fn inventory(&self) -> BindingInventory {
-        let job = |id: &str, source: &str, input, contract: &str, options: &[&str], expect| Job {
-            id: id.into(),
-            source: source.into(),
-            source_sha256: util::sha256_file(&fixtures().join(source)).unwrap(),
-            input,
-            contract: contract.into(),
-            options: strings(options),
-            expect,
-            source_closure_sha256: None,
-            sources: vec![],
+        let job = |id: &str, source: &str, input, contract: &str, options: &[&str], expect| {
+            let sha = util::sha256_file(&fixtures().join(source)).unwrap();
+            let mut job = Job {
+                id: id.into(),
+                source: source.into(),
+                source_sha256: sha,
+                input,
+                contract: contract.into(),
+                options: strings(options),
+                expect,
+                source_closure_sha256: None,
+                sources: vec![SourceFile { path: source.into(), sha256: sha }],
+            };
+            job.source_closure_sha256 = Some(job_closure(&job));
+            job
         };
         let pair = |id: &str, job: &str, pass: &str, previous: &str, file: &str| Pair {
             id: id.into(),
@@ -108,20 +116,13 @@ impl Scratch {
                     &["-Ogas", "--evm-version", "osaka"],
                     Expect::Compiles,
                 ),
-                job(
-                    "input",
-                    "Input.mir",
-                    InputKind::Mir,
-                    "Input",
-                    &["--emit=bin-runtime"],
-                    Expect::Compiles,
-                ),
+                job("input", "Input.mir", InputKind::Mir, "Input", &[], Expect::Compiles),
                 job(
                     "unsupported",
                     "Unsupported.sol",
                     InputKind::Sol,
                     "LeanStagesLibrary",
-                    &["--emit=bin-runtime"],
+                    &[],
                     Expect::Fails,
                 ),
             ],
@@ -140,12 +141,14 @@ impl Scratch {
     }
 
     fn options(&self, inventory: BindingInventory) -> Options {
+        let inventory = self.write(inventory);
         Options {
-            inventory: self.write(inventory),
+            inventory_sha256: util::sha256_file(&inventory).unwrap(),
+            inventory,
             report: self.root().join("report.json"),
             checkout: self.checkout(),
             work: self.root().join("work"),
-            runs: 1,
+            runs: 2,
             jobs: 1,
             control: None,
         }
@@ -401,7 +404,7 @@ fn refuses_each_export_edit() {
             "counter",
             "other source",
             Box::new(|d| edit_manifest(d, |m| m.sources[0].sha256 = sha(&"4".repeat(64)))),
-            "names no source",
+            "which the job's closure does not list",
         ),
         (
             "counter",
@@ -451,8 +454,8 @@ fn refuses_each_export_edit() {
 #[test]
 fn refuses_a_changed_source() {
     let s = Scratch::new();
-    let mut inventory = s.inventory();
-    inventory.jobs[0].source_sha256 = sha(&"5".repeat(64));
+    let inventory = s.inventory();
+    util::write(&s.root().join("inputs/Counter.sol"), "contract Other {}").unwrap();
     let bound = s.run_plain(inventory);
     assert_refused(&bound, job_why(&bound, "counter"), "source Counter.sol has SHA-256");
     assert_eq!(bound.report.jobs[0].exit, -1, "the source is checked before the compile");
@@ -711,7 +714,11 @@ fn refuses_each_inventory_edit() {
     let path = s.root().join("inputs/inventory.json");
     util::write(&path, "{}").unwrap();
     let compile = compiler(|_, _| {});
-    let opts = Options { inventory: path, ..s.options(s.inventory()) };
+    let opts = Options {
+        inventory: path,
+        inventory_sha256: util::sha256(b"not json"),
+        ..s.options(s.inventory())
+    };
     util::write(&opts.inventory, "not json").unwrap();
     let bound = bind(&opts, &compile, None, &|| Ok(Vec::new())).unwrap();
     assert!(
@@ -832,7 +839,7 @@ fn wpgate_and_solar_arguments() {
         solar
             .argv(&s.inventory().jobs[1], Path::new("in/Input.mir"), Path::new("/w/gen"))
             .join(" "),
-        str!["/bin/solar --emit=bin-runtime in/Input.mir -Zemit-lean-stages=/w/gen"]
+        str!["/bin/solar in/Input.mir --emit=bin-runtime -Zemit-lean-stages=/w/gen"]
     );
 }
 
@@ -979,8 +986,8 @@ fn discovers_the_inventory_the_exports_imply() {
         &inputs.join("jobs.json"),
         r#"{"jobs": [
             {"id": "counter", "source": "Counter.sol", "options": ["-Ogas", "--evm-version", "osaka"], "expect": ""},
-            {"id": "input", "source": "Input.mir", "options": ["--emit=bin-runtime"]},
-            {"id": "unsupported", "source": "Unsupported.sol", "options": ["--emit=bin-runtime"]}
+            {"id": "input", "source": "Input.mir", "options": []},
+            {"id": "unsupported", "source": "Unsupported.sol", "options": []}
         ]}"#,
     )
     .unwrap();
@@ -1011,8 +1018,8 @@ fn discovers_the_inventory_the_exports_imply() {
         jobs.join("\n"),
         str![[r#"
 counter-Counter Counter Sol Compiles ["-Ogas", "--evm-version", "osaka"]
-input-Input Input Mir Compiles ["--emit=bin-runtime"]
-unsupported Unsupported Sol Fails ["--emit=bin-runtime"]
+input-Input Input Mir Compiles []
+unsupported Unsupported Sol Fails []
 "#]]
     );
     let pairs: Vec<String> = inventory
@@ -1082,4 +1089,156 @@ fn runs_one_control_as_the_gate() {
     }
     assert_eq!(Control::from_name("stale-import"), Some(Control::StaleImport));
     assert_eq!(Control::from_name("none"), None);
+}
+
+#[test]
+fn refuses_each_inventory_before_running() {
+    type Edit = Box<dyn Fn(&mut BindingInventory)>;
+    let cases: Vec<(&str, Edit, &str)> = vec![
+        ("no job", Box::new(|i| i.jobs.clear()), "has no job"),
+        (
+            "a duplicate transition",
+            Box::new(|i| {
+                let mut p = i.pairs[0].clone();
+                p.id = "again".into();
+                i.pairs.push(p)
+            }),
+            "is listed twice",
+        ),
+        (
+            "a gate option",
+            Box::new(|i| i.jobs[0].options.push("--out-dir=x".into())),
+            "option `--out-dir=x` is the gate's",
+        ),
+        (
+            "a stopping option",
+            Box::new(|i| i.jobs[0].options.push("--version".into())),
+            "--version",
+        ),
+        (
+            "a closure without the source",
+            Box::new(|i| {
+                i.jobs[0].sources.clear();
+                i.jobs[0].source_closure_sha256 = Some(job_closure(&i.jobs[0]));
+            }),
+            "its sources omit its source Counter.sol",
+        ),
+        (
+            "a wrong closure digest",
+            Box::new(|i| i.jobs[0].source_closure_sha256 = Some(sha(&"6".repeat(64)))),
+            "the closure of its sources and remappings",
+        ),
+        (
+            "a remapping the closure digest left out",
+            Box::new(|i| i.jobs[0].options.push("lib/=deps/lib/".into())),
+            "the closure of its sources and remappings",
+        ),
+        (
+            "no closure digest",
+            Box::new(|i| i.jobs[0].source_closure_sha256 = None),
+            "no source_closure_sha256",
+        ),
+    ];
+    for (what, edit, marker) in cases {
+        let s = Scratch::new();
+        let mut inventory = s.inventory();
+        edit(&mut inventory);
+        let bound = s.run_plain(inventory);
+        assert_refused(&bound, &bound.why, marker);
+        assert!(bound.report.jobs.is_empty(), "{what}: nothing runs");
+        assert_eq!(bound.report.why, bound.why, "{what}");
+    }
+}
+
+#[test]
+fn refuses_a_wrong_pin_run_count_or_binary() {
+    let s = Scratch::new();
+    let opts = Options { inventory_sha256: sha(&"7".repeat(64)), ..s.options(s.inventory()) };
+    let bound = bind(&opts, &compiler(|_, _| {}), None, &|| Ok(Vec::new())).unwrap();
+    assert_refused(&bound, &bound.why, "the pin is 7777");
+    assert!(bound.report.jobs.is_empty());
+
+    let s = Scratch::new();
+    let opts = Options { runs: 1, ..s.options(s.inventory()) };
+    let bound = bind(&opts, &compiler(|_, _| {}), None, &|| Ok(Vec::new())).unwrap();
+    assert_refused(&bound, &bound.why, "at least twice");
+    assert!(bound.report.jobs.is_empty());
+
+    let s = Scratch::new();
+    let mut compile = compiler(|_, _| {});
+    compile.sha256 = sha(&"8".repeat(64));
+    let bound = bind(&s.options(s.inventory()), &compile, None, &|| Ok(Vec::new())).unwrap();
+    assert_refused(&bound, &bound.why, "the inventory pins");
+    assert!(bound.report.jobs.is_empty());
+}
+
+#[test]
+fn refuses_a_closure_that_changed_or_an_export_outside_it() {
+    // A closure file changed on disk: the job fails without compiling.
+    let s = Scratch::new();
+    let mut inventory = s.inventory();
+    util::write(&s.root().join("inputs/Lib.sol"), "library L {}").unwrap();
+    inventory.jobs[0]
+        .sources
+        .push(SourceFile { path: "Lib.sol".into(), sha256: util::sha256(b"library L {}") });
+    inventory.jobs[0].source_closure_sha256 = Some(job_closure(&inventory.jobs[0]));
+    let written = s.write(inventory.clone());
+    util::write(&s.root().join("inputs/Lib.sol"), "library M {}").unwrap();
+    let opts = Options {
+        inventory_sha256: util::sha256_file(&written).unwrap(),
+        ..s.options(inventory.clone())
+    };
+    let bound =
+        bind(&opts, &compiler(|_, _| {}), Some(&FakeLean::new()), &|| Ok(Vec::new())).unwrap();
+    assert_refused(&bound, job_why(&bound, "counter"), "closure file Lib.sol has SHA-256");
+    assert_eq!(bound.report.jobs[0].exit, -1, "nothing compiled");
+
+    // The closure lists a file the compile did not read.
+    let s = Scratch::new();
+    let mut inventory = s.inventory();
+    util::write(&s.root().join("inputs/Lib.sol"), "library L {}").unwrap();
+    inventory.jobs[0]
+        .sources
+        .push(SourceFile { path: "Lib.sol".into(), sha256: util::sha256(b"library L {}") });
+    inventory.jobs[0].source_closure_sha256 = Some(job_closure(&inventory.jobs[0]));
+    let bound = s.run_plain(inventory);
+    assert_refused(&bound, job_why(&bound, "counter"), "which the compile did not read");
+
+    // The export's closure digest is not the job's.
+    let s = Scratch::new();
+    let bound = s.run(
+        s.inventory(),
+        |j, d| {
+            if j.id == "counter" {
+                edit_manifest(d, |m| m.source_closure_sha256 = Some(sha(&"9".repeat(64))))
+            }
+        },
+        Some(FakeLean::new().edit),
+    );
+    assert_refused(&bound, job_why(&bound, "counter"), "source closure 9999");
+
+    // A compile that exits 0 without the named contract.
+    let s = Scratch::new();
+    let mut inventory = s.inventory();
+    inventory.jobs[0].contract = "Missing".into();
+    inventory.pairs.retain(|p| p.job != "counter");
+    let bound = s.run_plain(inventory);
+    assert_refused(&bound, job_why(&bound, "counter"), "exported no stages of the named contract");
+}
+
+#[test]
+fn chains_the_closure() {
+    let s = Scratch::new();
+    let bound = s.run_plain(s.inventory());
+    let chain = bound.report.jobs[0].chain.as_ref().unwrap();
+    let job = &s.inventory().jobs[0];
+    assert_eq!(chain.sources, job.sources);
+    assert_eq!(chain.source_closure_sha256, Some(job_closure(job)));
+    assert_eq!(
+        remappings(&strings(&["-O", "lib/=deps/", "ctx:@a/=b/"])),
+        vec![
+            Remapping { context: String::new(), prefix: "lib/".into(), path: "deps/".into() },
+            Remapping { context: "ctx".into(), prefix: "@a/".into(), path: "b/".into() },
+        ]
+    );
 }
