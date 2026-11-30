@@ -1016,3 +1016,518 @@ pub fn write_mutant(
     request.negative = Some(negative);
     Ok(request)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mir::{Inst, Operand as O, Terminator as T};
+    use snapbox::{assert_data_eq, str};
+    use solar_certify_schema::{
+        Hex, Sha256,
+        manifest::{Bytecode, Compiler, SourceFile, StageEntry, StageKind},
+        request::{DocumentRef, LeanOptions, Tier},
+    };
+
+    fn w(n: u64) -> Word {
+        Word::from_u64(n)
+    }
+
+    fn eff(effect: Effect, arity: u32) -> Instr {
+        Instr::Effect { effect, arity }
+    }
+
+    fn topic() -> Word {
+        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef".parse().expect("word")
+    }
+
+    /// A program with a site for every EVM IR mutation.
+    fn evm_stage() -> Stage {
+        let store = Instr::Op { op: MemoryOp::Store };
+        let blocks = vec![
+            vec![
+                eff(Effect::Callvalue, 0),
+                Instr::Jumpi { target: 4 },
+                push(w(1)),
+                push(w(2)),
+                stack(Op::Add),
+                push(w(3)),
+                stack(Op::Mul),
+                push(w(7)),
+                eff(Effect::Sstore, 2),
+            ],
+            vec![
+                eff(Effect::Caller, 0),
+                push(w(0)),
+                store.clone(),
+                push(w(5)),
+                push(w(32)),
+                store.clone(),
+                push(w(64)),
+                push(w(0)),
+                eff(Effect::Keccak256, 2),
+                push(w(0)),
+                store.clone(),
+                push(w(32)),
+                store,
+                push(w(64)),
+                push(w(0)),
+                eff(Effect::Keccak256, 2),
+                eff(Effect::Sload, 1),
+                stack(Op::Dup { index: 0 }),
+                Instr::Jumpi { target: 4 },
+                push(w(0xff)),
+                stack(Op::Dup { index: 1 }),
+                stack(Op::Gt),
+                Instr::Jumpi { target: 3 },
+                stack(Op::Not),
+                stack(Op::Iszero),
+                Instr::Jumpi { target: 2 },
+            ],
+            vec![
+                push(topic()),
+                push(w(0x20)),
+                push(w(0x80)),
+                eff(Effect::Log { topics: 3 }, 5),
+                eff(Effect::Call { kind: CallKind::Staticcall }, 6),
+                stack(Op::Iszero),
+                Instr::Jumpi { target: 4 },
+                Instr::JumpTable { targets: vec![6, 7] },
+            ],
+            vec![push(w(0x4e487b71)), push(w(17)), Instr::Revert],
+            vec![push(w(0)), push(w(0)), Instr::Revert],
+            vec![
+                push(w(1)),
+                stack(Op::Add),
+                push(w(10)),
+                stack(Op::Lt),
+                Instr::Jumpi { target: 5 },
+                Instr::Stop,
+            ],
+            vec![Instr::Stop],
+            vec![Instr::Stop],
+        ];
+        let blocks = blocks
+            .into_iter()
+            .enumerate()
+            .map(|(i, instrs)| evm::Block { label: i as u32 * 10, instrs })
+            .collect();
+        Stage {
+            contract: "C".into(),
+            index: 3,
+            pass: "legalize-revert".into(),
+            program: Program::Evm(evm::Program { blocks }),
+        }
+    }
+
+    fn json<T: Serialize>(v: &T) -> String {
+        serde_json::to_string(v).expect("serializes")
+    }
+
+    fn lines(s: &Stage) -> Vec<String> {
+        match &s.program {
+            Program::Evm(p) | Program::Sched(p) => p
+                .blocks
+                .iter()
+                .enumerate()
+                .flat_map(|(b, bl)| bl.instrs.iter().map(move |i| format!("bb{b} {}", json(i))))
+                .collect(),
+            Program::Mir(m) => m
+                .functions
+                .iter()
+                .enumerate()
+                .flat_map(|(f, func)| {
+                    func.blocks.iter().enumerate().flat_map(move |(b, bl)| {
+                        let at = format!("f{f} bb{b}");
+                        bl.phis
+                            .iter()
+                            .map({
+                                let at = at.clone();
+                                move |p| format!("{at} phi {}", json(p))
+                            })
+                            .chain(bl.insts.iter().map({
+                                let at = at.clone();
+                                move |i| format!("{at} {}", json(i))
+                            }))
+                            .chain(std::iter::once(format!("{at} term {}", json(&bl.term))))
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    /// The lines an edit removed and added.
+    fn diff(before: &Stage, after: &Stage) -> String {
+        let (a, b) = (lines(before), lines(after));
+        let kept_b = matched(&a, &b);
+        let kept_a = matched(&b, &a);
+        let mut out = String::new();
+        for (l, k) in a.iter().zip(&kept_a) {
+            if !k {
+                out.push_str(&format!("- {l}\n"));
+            }
+        }
+        for (l, k) in b.iter().zip(&kept_b) {
+            if !k {
+                out.push_str(&format!("+ {l}\n"));
+            }
+        }
+        out
+    }
+
+    fn summary(stage: &Stage, input: Option<&Stage>, ms: &[Mutation]) -> String {
+        ms.iter()
+            .map(|m| match m.apply(stage, input) {
+                Ok(edited) => format!("== {m}\n{}", diff(stage, &edited)),
+                Err(e) => format!("== {m}\n! {e}\n"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn evm_edits() {
+        let stage = evm_stage();
+        let evm: Vec<Mutation> = Mutation::ALL.iter().copied().filter(|m| !m.is_mir()).collect();
+        assert_data_eq!(
+            summary(&stage, None, &evm),
+            str![[r#"
+== evm-add-sub
+- bb0 {"op":{"op":{"stack":{"op":"add"}}}}
++ bb0 {"op":{"op":{"stack":{"op":"sub"}}}}
+== evm-sstore-key
+- bb0 {"op":{"op":{"stack":{"op":{"push":{"value":"0x7"}}}}}}
++ bb0 {"op":{"op":{"stack":{"op":{"push":{"value":"0x8"}}}}}}
+== evm-no-callvalue-check
+- bb0 {"jumpi":{"target":4}}
++ bb0 {"op":{"op":{"stack":{"op":"pop"}}}}
+== evm-no-overflow-check
+- bb1 {"jumpi":{"target":3}}
++ bb1 {"op":{"op":{"stack":{"op":"pop"}}}}
+== evm-no-log
+- bb2 {"effect":{"effect":{"log":{"topics":3}},"arity":5}}
++ bb2 {"op":{"op":{"stack":{"op":"pop"}}}}
++ bb2 {"op":{"op":{"stack":{"op":"pop"}}}}
++ bb2 {"op":{"op":{"stack":{"op":"pop"}}}}
++ bb2 {"op":{"op":{"stack":{"op":"pop"}}}}
++ bb2 {"op":{"op":{"stack":{"op":"pop"}}}}
+== evm-no-keccak
+- bb1 {"effect":{"effect":"keccak256","arity":2}}
++ bb1 {"op":{"op":{"stack":{"op":"add"}}}}
+== evm-log-topic
+- bb2 {"op":{"op":{"stack":{"op":{"push":{"value":"0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"}}}}}}
++ bb2 {"op":{"op":{"stack":{"op":{"push":{"value":"0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3f0"}}}}}}
+== evm-log-offset
+- bb2 {"op":{"op":{"stack":{"op":{"push":{"value":"0x80"}}}}}}
++ bb2 {"op":{"op":{"stack":{"op":{"push":{"value":"0xa0"}}}}}}
+== evm-mapping-key
++ bb1 {"op":{"op":{"stack":{"op":{"push":{"value":"0x1"}}}}}}
++ bb1 {"op":{"op":{"stack":{"op":"add"}}}}
+== evm-mapping-slot
+- bb1 {"op":{"op":{"stack":{"op":{"push":{"value":"0x5"}}}}}}
++ bb1 {"op":{"op":{"stack":{"op":{"push":{"value":"0x6"}}}}}}
+== evm-nested-mapping-key
++ bb1 {"op":{"op":{"stack":{"op":{"push":{"value":"0x1"}}}}}}
++ bb1 {"op":{"op":{"stack":{"op":"add"}}}}
+== evm-log-swap-topics
++ bb2 {"op":{"op":{"stack":{"op":{"swap":{"index":0}}}}}}
+== evm-no-storage-check
+- bb1 {"jumpi":{"target":4}}
++ bb1 {"op":{"op":{"stack":{"op":"pop"}}}}
+== evm-no-all-ones-branch
+- bb1 {"jumpi":{"target":2}}
++ bb1 {"op":{"op":{"stack":{"op":"pop"}}}}
+== evm-mul-add
+- bb0 {"op":{"op":{"stack":{"op":"mul"}}}}
++ bb0 {"op":{"op":{"stack":{"op":"add"}}}}
+== evm-no-narrow-check
+- bb1 {"op":{"op":{"stack":{"op":{"push":{"value":"0xff"}}}}}}
+- bb1 {"op":{"op":{"stack":{"op":{"dup":{"index":1}}}}}}
+- bb1 {"op":{"op":{"stack":{"op":"gt"}}}}
++ bb1 {"op":{"op":{"stack":{"op":{"push":{"value":"0x0"}}}}}}
+== evm-call-kind
+- bb2 {"effect":{"effect":{"call":{"kind":"staticcall"}},"arity":6}}
++ bb2 {"effect":{"effect":{"call":{"kind":"delegatecall"}},"arity":6}}
+== evm-no-call-check
+- bb2 {"jumpi":{"target":4}}
++ bb2 {"op":{"op":{"stack":{"op":"pop"}}}}
+== evm-jump-table
+- bb2 {"jumpTable":{"targets":[6,7]}}
++ bb2 {"jumpTable":{"targets":[7,6]}}
+== evm-loop-add-sub
+- bb5 {"op":{"op":{"stack":{"op":"add"}}}}
++ bb5 {"op":{"op":{"stack":{"op":"sub"}}}}
+== evm-loop-exit
++ bb5 {"op":{"op":{"stack":{"op":"iszero"}}}}
+
+"#]]
+        );
+    }
+
+    #[test]
+    fn no_site() {
+        let empty = Stage {
+            contract: "C".into(),
+            index: 0,
+            pass: "stack-schedule".into(),
+            program: Program::Sched(evm::Program {
+                blocks: vec![evm::Block { label: 0, instrs: vec![Instr::Stop] }],
+            }),
+        };
+        for m in Mutation::ALL {
+            let e = m.apply(&empty, None).expect_err("no site");
+            let want = if m.is_mir() {
+                EditError::WrongKind { mutation: *m, kind: "sched" }
+            } else {
+                EditError::NoSite(*m)
+            };
+            assert_eq!(e, want);
+        }
+        assert_data_eq!(
+            EditError::NoSite(Mutation::NoLog).to_string(),
+            str!["evm-no-log: the stage has no such code"]
+        );
+    }
+
+    fn mir_stage(index: u32, blocks: Vec<mir::Block>) -> Stage {
+        Stage {
+            contract: "C".into(),
+            index,
+            pass: "simplify-cfg".into(),
+            program: Program::Mir(mir::Module {
+                functions: vec![mir::Function {
+                    name: "f".into(),
+                    blocks,
+                    params: vec![0],
+                    entry_heap: Some(w(0x80)),
+                }],
+                entry: 0,
+            }),
+        }
+    }
+
+    fn v(id: u32) -> O {
+        O::Value { id }
+    }
+
+    fn c(n: u64) -> O {
+        O::Const { word: w(n) }
+    }
+
+    fn block(phis: Vec<(u32, Vec<(u32, O)>)>, insts: Vec<Inst>, term: T) -> mir::Block {
+        mir::Block { phis, insts, term }
+    }
+
+    fn mir_pair() -> (Stage, Stage) {
+        let add = Inst::Pure { dst: 1, op: Op::Add, args: vec![v(0), c(1)] };
+        let before = mir_stage(
+            1,
+            vec![
+                block(vec![], vec![add.clone()], T::Branch { condition: v(1), yes: 1, no: 2 }),
+                block(vec![], vec![], T::Stop),
+                block(vec![], vec![], T::Stop),
+            ],
+        );
+        let after = mir_stage(
+            2,
+            vec![
+                block(
+                    vec![],
+                    vec![
+                        add,
+                        Inst::Pure { dst: 2, op: Op::Lt, args: vec![v(1), c(5)] },
+                        Inst::Effect {
+                            dst: Some(3),
+                            effect: Effect::Calldataload,
+                            args: vec![c(4)],
+                        },
+                        Inst::Word { dst: 4, arg: v(3) },
+                        Inst::Select { dst: 5, condition: v(2), yes: v(3), no: v(4) },
+                    ],
+                    T::Jump { target: 1 },
+                ),
+                block(
+                    vec![(6, vec![(0, v(1)), (2, c(0))])],
+                    vec![Inst::Call {
+                        dst: Some(7),
+                        callee: 0,
+                        args: vec![],
+                        extras: vec![None, Some(8)],
+                        publish: None,
+                    }],
+                    T::Leave { values: vec![v(6), v(7)] },
+                ),
+                block(vec![], vec![], T::Stop),
+            ],
+        );
+        (before, after)
+    }
+
+    #[test]
+    fn mir_edits() {
+        let (before, after) = mir_pair();
+        let mir: Vec<Mutation> = Mutation::ALL.iter().copied().filter(|m| m.is_mir()).collect();
+        assert_data_eq!(
+            summary(&after, Some(&before), &mir),
+            str![[r#"
+== mir-wrote
+- f0 bb0 term {"jump":{"target":1}}
++ f0 bb0 term {"jump":{"target":2}}
+== mir-wrote-cast
+- f0 bb0 {"word":{"dst":4,"arg":{"value":{"id":3}}}}
++ f0 bb0 {"word":{"dst":4,"arg":{"const":{"word":"0x1"}}}}
+== mir-wrote-phi
+- f0 bb1 phi [6,[[0,{"value":{"id":1}}],[2,{"const":{"word":"0x0"}}]]]
++ f0 bb1 phi [6,[[0,{"const":{"word":"0x0"}}],[2,{"value":{"id":1}}]]]
+== mir-wrote-op
+- f0 bb0 {"pure":{"dst":2,"op":"lt","args":[{"value":{"id":1}},{"const":{"word":"0x5"}}]}}
++ f0 bb0 {"pure":{"dst":2,"op":"gt","args":[{"value":{"id":1}},{"const":{"word":"0x5"}}]}}
+== mir-swap-results
+- f0 bb1 term {"leave":{"values":[{"value":{"id":6}},{"value":{"id":7}}]}}
++ f0 bb1 term {"leave":{"values":[{"value":{"id":7}},{"value":{"id":6}}]}}
+== mir-unbound-result
+- f0 bb1 {"call":{"dst":7,"callee":0,"args":[],"extras":[null,8],"publish":null}}
++ f0 bb1 {"call":{"dst":7,"callee":0,"args":[],"extras":[null,null],"publish":null}}
+
+"#]]
+        );
+        assert_eq!(
+            Mutation::MirWrote.apply(&after, None),
+            Err(EditError::NeedsInput(Mutation::MirWrote))
+        );
+    }
+
+    #[test]
+    fn mir_wrote_branch_first() {
+        let before =
+            mir_stage(0, vec![block(vec![], vec![], T::Stop), block(vec![], vec![], T::Stop)]);
+        let after = mir_stage(
+            1,
+            vec![
+                block(vec![], vec![], T::Branch { condition: v(0), yes: 0, no: 1 }),
+                block(vec![], vec![], T::Stop),
+            ],
+        );
+        let edited = Mutation::MirWrote.apply(&after, Some(&before)).expect("a site");
+        assert_data_eq!(
+            diff(&after, &edited),
+            str![[r#"
+- f0 bb0 term {"branch":{"condition":{"value":{"id":0}},"yes":0,"no":1}}
++ f0 bb0 term {"branch":{"condition":{"value":{"id":0}},"yes":1,"no":0}}
+
+"#]]
+        );
+    }
+
+    #[test]
+    fn table() {
+        let t = Table::builtin().expect("the shipped table is valid");
+        assert_eq!(t.mutants.len(), Mutation::ALL.len());
+        for m in Mutation::ALL {
+            assert_eq!(Mutation::from_id(m.id()), Some(*m));
+            assert_eq!(t.negative(*m).expect("entry").id, m.id());
+        }
+        let mut bad = t.clone();
+        bad.mutants.remove("evm-no-log");
+        bad.mutants.insert(
+            "evm-made-up".into(),
+            Entry { expected_class: " ".into(), description: "nothing".into() },
+        );
+        let e = bad.validate().expect_err("invalid").to_string();
+        assert_data_eq!(
+            e,
+            str![
+                "the mutant table: no entry for evm-no-log; unknown ids evm-made-up; no expected class for evm-made-up"
+            ]
+        );
+        let e =
+            Table::parse("{\"mutants\": {}, \"extra\": 1}").expect_err("unknown field").to_string();
+        assert!(e.starts_with("the mutant table: unknown field"), "{e}");
+    }
+
+    #[test]
+    fn mutant_request() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stage = evm_stage();
+        let original = Envelope::new(stage.clone()).to_json_compact();
+        util::write(&dir.path().join("gen/Evm3.json"), &original).expect("write");
+        let digest = |s: &str| util::sha256(s.as_bytes());
+        let manifest = StageManifest {
+            contract: "C".into(),
+            namespace: "Gen.C".into(),
+            sources: vec![SourceFile { path: "C.sol".into(), sha256: Sha256::default() }],
+            compiler: Compiler {
+                version: "0.3.1".into(),
+                commit: None,
+                tree_clean: true,
+                binary_sha256: Sha256::default(),
+                profile: "release".into(),
+            },
+            arguments: vec![],
+            evm_version: "osaka".into(),
+            optimization: "gas".into(),
+            stages: vec![StageEntry {
+                file: "Evm3.json".into(),
+                sha256: digest(&original),
+                definition: "evm3".into(),
+                kind: StageKind::Evm,
+                index: 3,
+                pass: "legalize-revert".into(),
+                pass_run: 0,
+                previous: Some("Sched.json".into()),
+            }],
+            bytecode: Bytecode { hex: Hex(vec![0x00]), sha256: Sha256::default(), code_end: 1 },
+            data: vec![],
+            immutables: vec![],
+            remappings: vec![],
+            source_closure_sha256: None,
+        };
+        let manifest_text = manifest.clone().write();
+        util::write(&dir.path().join("gen/stages.json"), &manifest_text).expect("write");
+        let base = CertifyRequest {
+            name: "entry_1".into(),
+            contract: "C".into(),
+            module: "Certified.entry_1".into(),
+            tier: Tier::Compiled,
+            source: SourceFile { path: "C.sol".into(), sha256: Sha256::default() },
+            documents: vec![DocumentRef {
+                kind: Kind::StageManifest,
+                path: "gen/stages.json".into(),
+                sha256: digest(&manifest_text),
+            }],
+            constructor_args: vec![],
+            lean: LeanOptions { heartbeats: 200000, max_rec_depth: None },
+            report: "report.json".into(),
+            succeeds_witness: None,
+            routes: vec![],
+            any_caller: false,
+            constructor_widths: vec![],
+            negative: None,
+        };
+        let table = Table::builtin().expect("table");
+        let edited = Mutation::AddSub.apply(&stage, None).expect("a site");
+        let req = write_mutant(dir.path(), &base, Mutation::AddSub, "Evm3.json", &edited, &table)
+            .expect("mutant");
+        assert_eq!(req.documents[0].path, "gen/stages.evm-add-sub.json");
+        assert_eq!(req.report, "report.evm-add-sub.json");
+        assert_eq!(
+            req.negative,
+            Some(Negative { id: "evm-add-sub".into(), expected_class: "mismatch".into() })
+        );
+        let m_path = dir.path().join(&req.documents[0].path);
+        assert_eq!(util::sha256_file(&m_path).expect("digest"), req.documents[0].sha256);
+        let m =
+            StageManifest::read(&util::read_to_string(&m_path).expect("read")).expect("manifest");
+        assert_eq!(m.stages[0].file, "Evm3.evm-add-sub.json");
+        let s_path = dir.path().join("gen").join(&m.stages[0].file);
+        assert_eq!(util::sha256_file(&s_path).expect("digest"), m.stages[0].sha256);
+        let s = Stage::read(&util::read_to_string(&s_path).expect("read")).expect("stage");
+        assert_eq!(s, edited);
+        // The original files are untouched.
+        assert_eq!(
+            util::read_to_string(&dir.path().join("gen/stages.json")).expect("read"),
+            manifest_text
+        );
+        let e = write_mutant(dir.path(), &base, Mutation::AddSub, "Nope.json", &edited, &table)
+            .expect_err("no such stage");
+        assert_data_eq!(e.to_string(), str!["the stage manifest has no stage Nope.json"]);
+    }
+}
