@@ -213,6 +213,27 @@ fn refusals_before_lean() {
             &[&counter],
         ),
         s.expect(
+            "ci-unpinned-prepare-only",
+            &[("CI", "true".into()), lean.clone(), ("CERTIFY_ALLOW_UNPINNED", "1".into())],
+            &["--prepare-only", &counter],
+        ),
+        s.expect(
+            "ci-foreign-solar-prepare-only",
+            &[("GITHUB_ACTIONS", "true".into()), ("CERTIFY_ALLOW_FOREIGN_SOLAR", "1".into())],
+            &["--prepare-only", &counter],
+        ),
+        s.expect(
+            "unpinned-records",
+            &[lean.clone(), ("CERTIFY_ALLOW_UNPINNED", "1".into())],
+            &[&counter],
+        ),
+        s.expect(
+            "foreign-solar-records",
+            &[lean.clone(), ("CERTIFY_ALLOW_FOREIGN_SOLAR", "1".into())],
+            &[&counter],
+        ),
+        s.expect("both-records", &s.allow(), &[&counter, "--tier", "compiled"]),
+        s.expect(
             "pin-base-not-pin",
             &[lean.clone(), ("CERTIFY_PIN_BASE", "0".repeat(40))],
             &[&counter],
@@ -225,7 +246,7 @@ fn refusals_before_lean() {
                 ("CERTIFY_PIN_BASE", s.pin.clone()),
                 ("CERTIFY_ALLOW_UNPINNED", "1".into()),
             ],
-            &[&counter],
+            &["--prepare-only", &counter],
         ),
         s.expect("bad-name", std::slice::from_ref(&lean), &[&counter, "--name", "Bad-Name"]),
         s.expect("no-source", &[], &[&s.path("missing.sol")]),
@@ -233,18 +254,22 @@ fn refusals_before_lean() {
         s.expect(
             "foreign-solar",
             &[allow.as_slice(), &[("SOLAR", s.foreign_solar())]].concat(),
-            &[&counter],
+            &["--prepare-only", &counter],
         ),
     ];
     let mut allow = allow.to_vec();
     allow.push(("CERTIFY_ALLOW_FOREIGN_SOLAR", "1".into()));
-    lines.push(s.expect("two-contracts", &allow, &[&s.path("two.sol")]));
-    lines.push(s.expect("no-such-contract", &allow, &[&counter, "--contract", "Nope"]));
+    lines.push(s.expect("two-contracts", &allow, &["--prepare-only", &s.path("two.sol")]));
+    lines.push(s.expect(
+        "no-such-contract",
+        &allow,
+        &["--prepare-only", &counter, "--contract", "Nope"],
+    ));
     std::fs::create_dir_all(s.counter_dir()).unwrap();
     std::fs::write(s.counter_dir().join("bytecode.hex"), "6080\n").unwrap();
-    lines.push(s.expect("bytecode-pin", &allow, &[&counter]));
+    lines.push(s.expect("bytecode-pin", &allow, &["--prepare-only", &counter]));
     std::fs::remove_file(s.counter_dir().join("bytecode.hex")).unwrap();
-    lines.push(s.expect("not-compiling", &allow, &[&s.path("broken.sol")]));
+    lines.push(s.expect("not-compiling", &allow, &["--prepare-only", &s.path("broken.sol")]));
 
     let opts = s.counter_dir().join("options");
     let options_cases: [(&str, &str); 4] = [
@@ -255,18 +280,34 @@ fn refusals_before_lean() {
     ];
     for (case, text) in options_cases {
         std::fs::write(&opts, text).unwrap();
-        lines.push(s.expect(case, &allow, &[&counter]));
+        lines.push(s.expect(case, &allow, &["--prepare-only", &counter]));
     }
     std::fs::remove_file(&opts).unwrap();
-    lines.push(s.expect("options-driver-flag", &allow, &[&counter, "--", "--emit=asm"]));
-    lines.push(s.expect("options-second-source", &allow, &[&counter, "--", "-Ogas", "extra.sol"]));
-    lines.push(s.expect("options-stray-value", &allow, &[&counter, "--", "osaka"]));
-    lines.push(s.expect("options-empty-word", &allow, &[&counter, "--", "-Ogas", ""]));
+    lines.push(s.expect(
+        "options-driver-flag",
+        &allow,
+        &["--prepare-only", &counter, "--", "--emit=asm"],
+    ));
+    lines.push(s.expect(
+        "options-second-source",
+        &allow,
+        &["--prepare-only", &counter, "--", "-Ogas", "extra.sol"],
+    ));
+    lines.push(s.expect(
+        "options-stray-value",
+        &allow,
+        &["--prepare-only", &counter, "--", "osaka"],
+    ));
+    lines.push(s.expect(
+        "options-empty-word",
+        &allow,
+        &["--prepare-only", &counter, "--", "-Ogas", ""],
+    ));
     std::fs::write(s.counter_dir().join("loops"), "many\n").unwrap();
-    lines.push(s.expect("loops-malformed", &allow, &[&counter]));
+    lines.push(s.expect("loops-malformed", &allow, &["--prepare-only", &counter]));
     std::fs::remove_file(s.counter_dir().join("loops")).unwrap();
     std::fs::write(s.counter_dir().join("bytecode.hex"), "").unwrap();
-    lines.push(s.expect("bytecode-pin-empty", &allow, &[&counter]));
+    lines.push(s.expect("bytecode-pin-empty", &allow, &["--prepare-only", &counter]));
     std::fs::remove_file(s.counter_dir().join("bytecode.hex")).unwrap();
     for var in solar_certify::cli::FIXTURE_ROOT_VARS {
         let mut fixture = allow.clone();
@@ -280,6 +321,11 @@ fn refusals_before_lean() {
 unpinned-checkout: certify: error: [TMP]/lean is at [HEX], not the pinned [PIN] (CERTIFY_ALLOW_UNPINNED=1 accepts it) (exit 1)
 ci-unpinned: certify: error: CERTIFY_ALLOW_UNPINNED is refused in CI (exit 1)
 ci-foreign-solar: certify: error: CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI (exit 1)
+ci-unpinned-prepare-only: certify: error: CERTIFY_ALLOW_UNPINNED is refused in CI (exit 1)
+ci-foreign-solar-prepare-only: certify: error: CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI (exit 1)
+unpinned-records: certify: error: CERTIFY_ALLOW_UNPINNED is refused for a run that writes a record: only --prepare-only, which writes none, accepts it (exit 1)
+foreign-solar-records: certify: error: CERTIFY_ALLOW_FOREIGN_SOLAR is refused for a run that writes a record: only --prepare-only, which writes none, accepts it (exit 1)
+both-records: certify: error: CERTIFY_ALLOW_UNPINNED is refused for a run that writes a record: only --prepare-only, which writes none, accepts it (exit 1)
 pin-base-not-pin: certify: error: CERTIFY_PIN_BASE [HEX] is not the pin [PIN] of tools/certify/solidity-lean.rev (exit 1)
 pin-base-without-dir: certify: error: CERTIFY_PIN_BASE needs SOLIDITY_LEAN_DIR (exit 1)
 pin-base-unpinned: certify: error: CERTIFY_ALLOW_UNPINNED is refused with CERTIFY_PIN_BASE (exit 1)
@@ -363,7 +409,7 @@ fn the_export_takes_the_shape_s_namespace() {
         ("export-ns-not-an-object", "[]"),
     ] {
         std::fs::write(&shape, text).unwrap();
-        lines.push(s.expect(case, &s.allow(), &[&s.path("counter.sol")]));
+        lines.push(s.expect(case, &s.allow(), &["--prepare-only", &s.path("counter.sol")]));
     }
     assert_data_eq!(
         lines.join("\n"),
@@ -460,7 +506,7 @@ fn recdepth_and_heartbeats() {
         ("heartbeats-blank", "heartbeats", " \n"),
     ] {
         std::fs::write(s.counter_dir().join(file), text).unwrap();
-        lines.push(s.expect(case, &s.allow(), &[&s.path("counter.sol")]));
+        lines.push(s.expect(case, &s.allow(), &["--prepare-only", &s.path("counter.sol")]));
     }
     assert_data_eq!(
         lines.join("\n"),
@@ -491,6 +537,12 @@ fn prepares_outside_the_lean_tree() {
     let s = Scratch::new(solar);
     let (dir, stdout, stderr) = s.prepare("counter.sol", &["--tier", "compiled"]);
     assert!(stdout.lines().any(|l| l.starts_with("PREPARED: ")), "{stdout}\n{stderr}");
+    // The escape hatches a scratch checkout needs make it a scratch run, which writes no
+    // verdict, record or receipt manifest.
+    assert!(stderr.lines().any(|l| l.starts_with("certify: a scratch run")), "{stderr}");
+    for file in ["verdict.json", "record.json", "MANIFEST.json", "receipts.sha256"] {
+        assert!(!dir.join(file).exists(), "{file}");
+    }
     let name = s.counter_dir().file_name().unwrap().to_string_lossy().into_owned();
     let request =
         CertifyRequest::read(&std::fs::read_to_string(dir.join("certify_request.json")).unwrap())

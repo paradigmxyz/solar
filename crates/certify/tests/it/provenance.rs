@@ -207,7 +207,8 @@ fn a_loop_source_is_blocked_after_the_provenance_check() {
     assert!(last.contains("a counted for loop, the source erasure's shape"), "{last}");
     let name = solar_certify::run::default_name(&s.tmp.path().join("sum.sol")).unwrap();
     let dir = s.tmp.path().join("lean").join(solar_certify::run::run_dir(&name));
-    for file in ["certify_request.json", "record.json", "MANIFEST.json", "receipts.sha256"] {
+    // A scratch run writes no verdict either.
+    for file in ["certify_request.json", "verdict.json", "record.json", "MANIFEST.json"] {
         assert!(!dir.join(file).exists(), "{file}");
     }
 }

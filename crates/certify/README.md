@@ -33,7 +33,10 @@ prints `certify: error: MESSAGE` and exits non-zero:
    `CERTIFY_TEST_CGROUP_ROOT`, `CERTIFY_TEST_PROC_ROOT`) is refused first; a variable the driver
    parses must be UTF-8, `CERTIFY_LAKE_JOBS`, `LEAN_MEMORY` and `CERTIFY_REPLAY_MEMORY` are positive
    integers, and the escape hatches `CERTIFY_ALLOW_UNPINNED` and `CERTIFY_ALLOW_FOREIGN_SOLAR` are
-   refused when `CI=true` or `GITHUB_ACTIONS` is set (to any value).
+   refused when `CI=true` or `GITHUB_ACTIONS` is set (to any value). Outside CI too, a run that
+   would write a record, a verdict or a receipt manifest refuses them: only `--prepare-only`
+   accepts them, as a scratch run that writes no verdict (it prints its `PREPARED` or `BLOCKED`
+   line, and `certify: a scratch run ...` on standard error), no record and no manifest.
 2. The arguments: the source exists, the name is `[a-z][a-z0-9_]*_` and 8 hex digits (the rule
    the library stanza and the inputs commits read too; by default the source's stem and the first
    8 hex digits of its SHA-256, as `generic.py`'s `run_name`), the contract an identifier, `--loops`
