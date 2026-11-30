@@ -12,8 +12,17 @@ bin=$(realpath "${SOLAR_VERIFY:-target/release/solar-verify}")
 seed=${MUTATION_SEED:-1}
 files=${MUTATION_FILES:-6}
 per_file=${MUTATION_PER_FILE:-12}
+# Mutants of each file that must get a verdict for the file to count.
+min_mutants=${MUTATION_MIN_MUTANTS:-$(((per_file + 1) / 2))}
 out=$(realpath -m "${MUTATION_OUT:-target/verify-mutation}")
 jobs=$(nproc)
+# A run that asks for nothing tests nothing.
+for v in files per_file min_mutants; do
+    if ! [[ ${!v} =~ ^[1-9][0-9]*$ ]]; then
+        echo "::error ::$v must be a positive number, not '${!v}'"
+        exit 1
+    fi
+done
 mkdir -p "$out"
 
 cd crates/verify
@@ -29,13 +38,14 @@ for f in "${order[@]}"; do
     [[ $done_files -ge $files ]] && break
     log="$out/$(basename "$f" .sol).log"
     code=0
-    timeout 900 "$bin" mutate --soundness --sample "$per_file" --seed "$seed" --runs 64 \
+    timeout 900 "$bin" mutate --soundness --sample "$per_file" --min-mutants "$min_mutants" \
+        --seed "$seed" --runs 64 \
         --timeout 5000 --jobs "$jobs" "$f" >"$log" 2>&1 || code=$?
     case $code in
         0) done_files=$((done_files + 1)) ;;
         1)
             done_files=$((done_files + 1))
-            echo "::error file=crates/verify/$f::false proof; rerun: solar-verify mutate --soundness --sample $per_file --seed $seed --runs 64 $f"
+            echo "::error file=crates/verify/$f::false proof; rerun: solar-verify mutate --soundness --sample $per_file --min-mutants $min_mutants --seed $seed --runs 64 $f"
             fail=1
             ;;
         2)
