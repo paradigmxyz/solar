@@ -2437,17 +2437,14 @@ reproducing a module certificate that composes its function certificates.
 The scheduled and manually dispatched CI run checks all default captures
 serially and then evaluates the separate stateful fixture manifest.
 
-The latest full serial audit checks all 2,228 pinned captures at three
-seconds per prover invocation. It verifies 1,539 and records
-389 unsupported checks, 300 timeouts and zero failed checks.
-The normal and capture compilations agree on ABI, creation bytecode and
-runtime bytecode. The per-pass counts and fingerprints are in
-[CORRECTNESS.md](CORRECTNESS.md#m5-pinned-corpus-reproduction).
-
-Across saved audits and targeted retries, all 2,228 IDs have proofs,
-including 11 initialized-heap or funded-call certificates. The coverage
-join includes different checker revisions, proof budgets and proof scopes.
-[Cumulative audit](CORRECTNESS.md#complete-pinned-evm-ir-capture-coverage)
+The rebased census and serial exact-ID retries cover all 2,228 pinned
+captures. The join records 2,216 default certificates and 12 scoped
+certificates under explicit heap, placement or funded-call premises.
+All 307 census timeouts have certificates. The normal and capture
+compilations agree on ABI, creation bytecode and runtime bytecode.
+The per-pass counts and fingerprints include the checker versions,
+proof budgets and scopes used by the component runs.
+[Rebased coverage recovery](CORRECTNESS.md#unsupported-capture-recovery)
 
 The ABI-to-bytecode handoff gives the generated Lean theorem and the
 checked adapters to `solidity-lean` lowered MIR and EthLib's Cancun runtime

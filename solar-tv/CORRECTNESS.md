@@ -7657,3 +7657,67 @@ The proof receipts are under `target/tv-rebase-recovery/`. The
 capture IDs, and diagnostics for the 374 open captures.
 Its SHA-256 is
 `fc2477126b0cfdda359acfdbd9fce839cbb99732cdeef6ede8c77c6b49c62427`.
+
+### Unsupported capture recovery
+
+The next serial sweep used the original raw pair and capture ID for each
+retry. Physical-entry certificates recovered 294 captures, including
+all remaining early EVM CFG, block layout, compact PUSH and terminal
+deduplication rows. These certificates check matching logical actions,
+stack bounds and continuations from both entries. They retain the
+shared-handler and physical placement obligations of the entry model.
+
+The final targeted runs recover the ABI wrapper proofs and their composed
+WETH and Morpho module certificates. Checked concrete memory reads resolve
+the bytes-return free pointer. The storage scheduling proof compares
+returned bytes across the five permuted loads over arbitrary aligned
+initial memory within the 64 KiB direct MIR replay domain.
+
+MIR CFG proofs can pair individual actions across block boundaries,
+expose the false predecessor guard after scalar reuse, and retain both
+loop index checks when only one side can discharge them. The liquidate
+allocation certificate checks its callee graph in separate Lean modules
+with a 4 GiB worker limit. The rebased Morpho block-CSE region checks the
+constant-producing stack positions under the height bound from both
+physical entries. Its shared replies and gas admission remain assumptions
+of the region proof.
+
+The ERC20Mock allocation wrap check uses a separate placement premise
+under `--valid-heap`. Its compiler-provided heap floor is at most
+`2^63`. Lean checks that adding the rounded shifted length cannot wrap and
+that the uint64 cap remains live. Actual backend placement must establish
+the floor bound. The other scoped proofs retain their initialized-heap
+or stable funded-child policy.
+
+| Contract | Captured | Default certificates | Scoped certificates | Without a certificate |
+| --- | ---: | ---: | ---: | ---: |
+| Solady WETH | 330 | 330 | 0 | 0 |
+| OpenZeppelin ERC20Mock | 373 | 371 | 2 | 0 |
+| Morpho Blue | 1,525 | 1,515 | 10 | 0 |
+| **Total** | **2,228** | **2,216** | **12** | **0** |
+
+Every one of the original 307 timed-out IDs now has a certificate. The
+joined audit has zero timeouts, failed checks, and counterexamples. All
+65 MIR ABI lowering, 73 dispatch lowering, 116 egraph, and 10 EVM IR
+block-CSE captures verified in default modes. The scoped certificates
+cover five MIR memory-DSE, three MIR CSE, one MIR check elimination, two
+EVM IR late-word, and one EVM IR early peephole capture.
+
+Rust 1.100 replay matches the pair's complete observations for four
+ERC20Mock storage-length examples and three Morpho `extSloads` inputs.
+It also matches success, revert, and the remaining gas on the two
+assembled Morpho block-CSE examples with the same runtime immutable
+word. These are concrete replays. The Lean certificates establish the
+symbolic claims under the assumptions recorded in each receipt.
+
+The join retains the rebased compiler, replay, archive, input and
+output fingerprints. Each recapture compared its ABI and creation and
+runtime bytecode with capture disabled and enabled. The report records
+the SHA-256 of each component audit, whose checker versions and proof
+budgets can differ.
+
+| Artifact under `target/tv-rebase-recovery/` | SHA-256 |
+| --- | --- |
+| `coverage.json` with all per-pass counts and input fingerprints | `ac57c6cfb1e7e02679b2d8a4e231e6c9433b1e8015d9dec130dbfdd71d4fa96e` |
+| `remaining.json` with the 12 scoped receipt bindings | `df9170754b7a316d22316b65f1c5c0434413d8d34e2f1dc2e06dfdab80768e3d` |
+| `rust-replay.json` with nine concrete comparisons | `5c19f66d91da672e35d46bc22c34f25b35ffe2977da21eeebaaf0182dd64e008` |
