@@ -76,9 +76,9 @@ prints `certify: error: MESSAGE` and exits non-zero:
    bound `gasBoundL` at the block fuel `certify.py` fixed (the final EVM IR's blocks times the
    square of one more than its call sites, times one more than the iterations the first lowered
    MIR's loops run), the bound the Python driver's statement states. A functional or certified run
-   adds `spec_export.json` from the pinned solar-verify (`tools/certify/solar-verify.pin`, run
-   with `--emit-spec-json` on the run's copy of the source), and is refused, as `generic.py`
-   refused it, when no function has a spec. The request carries the routes and constructor widths
+   adds `spec_export.json` from this checkout's solar-verify (below: `--emit-spec-json` on the
+   run's copy of the source), and is refused, as `generic.py` refused it, when no function has a
+   spec. The request carries the routes and constructor widths
    the generic route chooses. Not yet: `any_caller` and the zero-call succeeds witness, which
    `generic.py` decides from its Lean probe (the request states the fixed caller, and a spec
    without succeeds-if conditions is recorded as a caveat); `loop_fuel` and `loop_candidate`,
@@ -254,9 +254,32 @@ is still admitted.
   `plan` probe lists them) or `check_final.json` refuses a theorem with that class. The modules
   step's own report only plans and is never read for a class. Without the table no control runs,
   the run records a caveat and cannot reach `CERTIFIED`.
-- solar-verify: the `pins` document's `BinaryPin` has no fields for `solar-verify.pin`'s
-  `binary` and `tree`, so `provenance::check_solar_verify` reads them (and checks the binary's
-  SHA-256) from `tools/certify/solar-verify.pin` until a schema minor version adds them.
+
+## The spec exporter
+
+Two solar-verify binaries are in play, and they need not be one:
+
+- The run's `spec_export` comes from this checkout's `crates/verify`, under the same rule as
+  solar: `SOLAR_VERIFY`, else `target/debug/solar-verify`, built with
+  `SOLAR_BUILD_PROVENANCE=1 cargo build --locked -p solar-verify --bin solar-verify` unless
+  `CERTIFY_SKIP_BUILD` (as `generic.py`'s `build_solar_verify`). It must be an ELF executable
+  whose `--version` names a full commit and `Tree Clean: true` (only a provenance build of a
+  clean tree says so), and that commit's compiler sources (`crates`, which holds
+  `crates/verify`, `Cargo.toml`, `Cargo.lock`) must be this checkout's committed ones
+  (`CERTIFY_ALLOW_FOREIGN_SOLAR=1` accepts another with a caveat, and is refused in CI). The run
+  writes `spec_exporter.json` (its path, commit and SHA-256), records the same object as the
+  record's `solar_verify`, and lists `spec_export.json` and `spec_exporter.json` among the
+  manifest's receipts.
+- `tools/certify/solar-verify.pin` (commit 47fd2559, a build without `--emit-spec-json`) stays
+  the loop routes' exporter: `tools/certify/loop_final.py`'s `spec_exporter` and
+  `loop_cuts.py`'s `heads_exporter`, which the driver does not run yet (its loop routes are
+  `BLOCKED`). `pins.json` carries it as `solar_verify`, "the spec exporter the loop routes
+  use, when it is not this checkout's", and `solar-certify pins` checks it there; the
+  `BinaryPin` has no fields for the pin's `binary` and `tree`, so
+  `provenance::check_solar_verify` reads them (and checks the binary's SHA-256) from the pin
+  file until a schema minor version adds them. This checkout's build is not pinned in
+  `pins.json`: it is built at run time, and debug builds are not reproducible across machines,
+  so its digest is the run's record, not a pin.
 
 ## The step sandbox needs unprivileged user namespaces
 

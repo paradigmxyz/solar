@@ -198,6 +198,15 @@ fn parse_cli() -> Cli {
             }
             "--jobs" | "-j" => c.jobs = it.next().and_then(|x| x.parse().ok()).unwrap_or(1),
             "--mutant-of" => c.mutant_of = it.next().map(PathBuf::from),
+            "-V" | "--version" => {
+                // The build's provenance, which solar-certify checks before it runs the export.
+                println!(
+                    "{}\nTree Clean: {}",
+                    solar_cli::version::version(),
+                    solar_cli::version::tree_clean()
+                );
+                std::process::exit(0);
+            }
             "-h" | "--help" => {
                 println!(
                     "usage: solar-verify [--strict] [--timeout MS] [--only Contract.fn] [--jobs N] [--dump-smt FILE] [--instrument OUT.sol] [IMPORT OPTIONS] FILE.sol...\n\n\
@@ -233,6 +242,8 @@ fn parse_cli() -> Cli {
                      Imports resolve as with solar and solc: PREFIX=PATH remappings (CONTEXT:PREFIX=PATH\n\
                      to scope one), --base-path PATH and --include-path PATH (-I). Contracts from imported\n\
                      files are not verified themselves.\n\n\
+                     --version  print the build's version, commit and whether its tree was clean\n\
+                     \x20          (`Tree Clean: true` only for a SOLAR_BUILD_PROVENANCE=1 build)\n\n\
                      solar-verify mutate --help: spec mutation testing"
                 );
                 std::process::exit(0);
