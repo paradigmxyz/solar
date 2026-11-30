@@ -105,12 +105,67 @@ pub fn options_sha256(options: &[String]) -> Sha256 {
 }
 
 /// Whether an option is one the gate owns or one that stops solar before it compiles.
+///
+/// The gate also owns the input language: it takes it from the job's `input`, so `--language`
+/// would let the options compile the source as another kind than the inventory declares.
 pub fn is_gate_option(option: &str) -> bool {
     matches!(option, "--version" | "--help" | "-h" | "-V" | "-" | "-o")
         || (option.starts_with("-o") && !option.starts_with("--"))
-        || ["--emit", "--out-dir", "-Zemit-lean-stages", "-Zlean-stages-namespace"]
-            .iter()
-            .any(|p| option.starts_with(p))
+        || [
+            "--emit",
+            "--out-dir",
+            "--language",
+            "--standard-json",
+            "-Zemit-lean-stages",
+            "-Zlean-stages-namespace",
+        ]
+        .iter()
+        .any(|p| option.starts_with(p))
+}
+
+/// The options solar reads its value from the next argument for, when given without `=`.
+const VALUED_OPTIONS: &[&str] = &[
+    "--base-path",
+    "--include-path",
+    "-I",
+    "--allow-paths",
+    "--threads",
+    "--jobs",
+    "-j",
+    "--evm-version",
+    "--stop-after",
+    "--optimize",
+    "-O",
+    "--optimize-runs",
+    "--revert-strings",
+    "--libraries",
+    "--color",
+    "--error-format",
+    "--error-format-human",
+    "--diagnostic-width",
+    "--allow",
+    "-Z",
+];
+
+/// The arguments of a job's options that solar would read as more input files: every argument
+/// that is neither an option, a remapping nor the value of the option before it.
+///
+/// NOTE: an unknown option that takes a separate value makes its value count as an input file,
+/// so such a job is refused rather than compiled with a file the closure may not hold.
+pub fn extra_inputs(options: &[String]) -> Vec<&str> {
+    let mut extra = Vec::new();
+    let mut value_next = false;
+    for option in options {
+        if std::mem::take(&mut value_next) {
+            continue;
+        }
+        if option.starts_with('-') {
+            value_next = VALUED_OPTIONS.contains(&option.as_str());
+        } else if !option.contains('=') {
+            extra.push(option.as_str());
+        }
+    }
+    extra
 }
 
 /// The import remappings a job's options give: every `[context:]prefix=path` argument.
@@ -267,6 +322,12 @@ pub fn validate(inventory: &BindingInventory, dir: &Path) -> Vec<String> {
         for option in job.options.iter().filter(|o| is_gate_option(o)) {
             why.push(format!(
                 "job `{}`: option `{option}` is the gate's or stops the compile",
+                job.id
+            ));
+        }
+        for input in extra_inputs(&job.options) {
+            why.push(format!(
+                "job `{}`: option `{input}` is another input file; a job compiles its source only",
                 job.id
             ));
         }

@@ -102,10 +102,12 @@ the job's declared closure must equal.
    `--inventory-sha256`. Before anything runs the gate refuses: fewer than two `--runs`, a solar
    binary whose SHA-256 is not the pinned `compiler.binary_sha256`, no job, duplicate job or pair
    ids, a transition (job, previous, file) listed twice, pairs naming unknown or failing jobs,
-   sources outside the inventory's directory (`..`, absolute paths, symbolic links out of it),
-   malformed commits or digests, an option the gate owns or one that stops the compile
-   (`--version`, `--help`, `--emit*`, `-o`, `--out-dir*`, `-Zemit-lean-stages*`,
-   `-Zlean-stages-namespace*`, `-` for stdin), a job whose `sources` omit its source (a job that
+   sources outside the inventory's directory (`..`, `.`, absolute paths, symbolic links out of
+   it), malformed commits or digests, an option the gate owns or one that stops the compile
+   (`--version`, `--help`, `--emit*`, `-o`, `--out-dir*`, `--language*` (the job's `input`
+   gives the language), `--standard-json`, `-Zemit-lean-stages*`, `-Zlean-stages-namespace*`,
+   `-` for stdin), an argument solar would read as another input file (one that is not an
+   option, a remapping or the value of an option that takes one), a job whose `sources` omit its source (a job that
    must fail lists only its source), and a `source_closure_sha256` that is not
    `manifest::closure_sha256` of the job's `sources` and the `[context:]prefix=path` remappings
    of its options.
