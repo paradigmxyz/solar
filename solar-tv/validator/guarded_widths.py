@@ -56,6 +56,8 @@ class Guards:
         self.successors = [phi_edges.targets(block["terminator"]) for block in blocks]
         self.definitions = {}
         self.unsigned = defaultdict(list)
+        self.branch_flags = defaultdict(list)
+        self.below = defaultdict(list)
         self.shift_guards = defaultdict(list)
         self.subtract = defaultdict(list)
         self.cuts = {}
@@ -70,11 +72,17 @@ class Guards:
             if term["kind"] != "branch" or term["then"] == term["else"]:
                 continue
             (flag,) = term["args"]
+            if flag["type"] == FLAG and flag["kind"] in DEFINED_WORDS:
+                self.branch_flags[dead_ssa.stable(flag)].append(
+                    ((index, term["then"]), (index, term["else"]))
+                )
             owner, op = self.definition(flag)
             if owner != index or flag["type"] != FLAG or not (args := compare(op)):
                 continue
             lower, upper = args
             rejected = (index, term["else"])
+            if lower["kind"] in DEFINED_WORDS and upper["kind"] != "undefined":
+                self.below[dead_ssa.stable(lower)].append((index, term["then"]))
             if (
                 lower["kind"] in DEFINED_WORDS
                 and (limit := word_constant(upper)) is not None
@@ -109,6 +117,32 @@ class Guards:
         if operand["kind"] == "local":
             return self.definitions.get(operand["index"], (0, {}))
         return 0, {}
+
+    def check_edge(self, flag, use, nonzero):
+        owner, _ = self.definition(flag)
+        for yes, no in self.branch_flags[dead_ssa.stable(flag)]:
+            if site := self.required(owner, use, yes if nonzero else no):
+                return site
+        return None
+
+    def checked_increment(self, inst, use):
+        op = inst["operation"]
+        if (
+            inst["type"] != WORD
+            or op["kind"] != "checked"
+            or op["signed"]
+            or op["bits"] != 256
+            or op["operation"] != "Add"
+            or len(op["args"]) != 2
+            or op["args"][1] != literal(1, WORD)
+        ):
+            return None
+        arg = op["args"][0]
+        owner, _ = self.definition(arg)
+        for edge in self.below[dead_ssa.stable(arg)]:
+            if site := self.required(owner, use, edge):
+                return site
+        return None
 
     def required(self, definition, use, edge):
         key = (definition, edge)
@@ -381,7 +415,31 @@ def normalize(body, name):
     fresh = max(guards.definitions, default=0) + 1
     for index, block in enumerate(blocks):
         instructions = []
+        passed = set()
         for inst in block["instructions"]:
+            op = inst["operation"]
+            if (
+                op["kind"] == "check"
+                and len(op["args"]) == 1
+                and (flag := op["args"][0])["type"] == FLAG
+                and flag["kind"] in DEFINED_WORDS
+            ):
+                key = dead_ssa.stable(op)
+                if key in passed:
+                    stats["repeated_checks"] += 1
+                    continue
+                if site := guards.check_edge(flag, index, op["zero"]):
+                    sites.add(site)
+                    stats["branch_checks"] += 1
+                    continue
+                passed.add(key)
+            if site := guards.checked_increment(inst, index):
+                sites.add(site)
+                stats["guarded_increments"] += 1
+                inst = {
+                    **inst,
+                    "operation": {"kind": "opcode", "name": "add", "args": op["args"]},
+                }
             if redundant := guards.redundant_upper_test(inst, index):
                 limit, shift, site = redundant
                 tag = f"{name}Upper{len(proofs)}"
@@ -483,6 +541,13 @@ theorem {tag} (word room : Word)
                 "low_masks" if original.startswith("MIR.eval .and") else "boolean_words"
             ] += 1
         updated.append({**block, "instructions": instructions})
+    for kind, theorem in (
+        ("repeated_checks", "repeated"),
+        ("branch_checks", "inactive"),
+        ("guarded_increments", "increment_below"),
+    ):
+        if stats[kind]:
+            proofs.append(f"#print axioms MIR.ScalarChecks.{theorem}\n")
     if not proofs:
         return body, {}, ""
     for key, value in aliases.items():

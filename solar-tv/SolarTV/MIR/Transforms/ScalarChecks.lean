@@ -29,6 +29,16 @@ theorem inactive (cfg : Config) (frame : Frame) (panic : Option Word)
     operation cfg frame (.check false panic message) [0] = effect frame ∧
     operation cfg frame (.check true panic message) [1] = effect frame := ⟨rfl, rfl⟩
 
+theorem repeated (cfg : Config) (before after : Frame) (flag : BitVec 1)
+    (zero : Bool) (panic : Option Word) (message : Option (List SolarTV.Execution.Byte))
+    (passed : operation cfg before (.check zero panic message) [flag.setWidth 256] = effect before) :
+    operation cfg after (.check zero panic message) [flag.setWidth 256] = effect after := by
+  rcases BitVec.eq_zero_or_eq_one flag with rfl | rfl <;> cases zero <;>
+    first
+    | rfl
+    | change Except.ok (Outcome.reverted _) = Except.ok (Outcome.returned _) at passed
+      cases passed
+
 theorem negated (cfg : Config) (frame : Frame) (panic : Option Word)
     (message : Option (List SolarTV.Execution.Byte)) (flag : BitVec 1) :
     operation cfg frame (.check false panic message) [(MIR.compare .eq flag 0).setWidth 256] =
@@ -45,8 +55,15 @@ theorem false_disjunct {Result : Type} (flag : BitVec 1) (left : Bool)
       MIR.branch flag yes no := by
   cases left <;> simp [MIR.eval]
 
+theorem increment_below (index limit : Word) (inside : MIR.compare .lt index limit = 1) :
+    MIR.checked .add false index 1 = Outcome.returned (index + 1) := by
+  have below : index.toNat < limit.toNat := by
+    simpa [MIR.compare, BitVec.ult_iff_toNat_lt] using inside
+  have paid : index.toNat + 1 < 2^256 := by have := limit.isLt; omega
+  simp [MIR.checked, BitVec.uaddOverflow, Nat.not_le_of_gt paid]
+
 theorem bounded_index (cfg : Config) (frame : Frame) (index length limit : Word)
-    (small : limit.toNat < 2^255)
+    (_small : limit.toNat < 2^255)
     (nowrap : MIR.compare .lt (MIR.eval .add length 1) length = 0)
     (size : MIR.compare .gt (MIR.eval .add length 1) limit = 0)
     (inside : MIR.compare .lt index length = 1)
@@ -65,9 +82,7 @@ theorem bounded_index (cfg : Config) (frame : Frame) (index length limit : Word)
   have wide : ¬limit.toNat < index.toNat := by omega
   have clear : MIR.compare .gt index limit = 0 := by
     simp [MIR.compare, BitVec.ult_iff_toNat_lt, wide]
-  refine ⟨?_, by rw [inside]; rfl, by rw [clear]; rfl⟩
-  have paid : index.toNat + 1 < 2^256 := by omega
-  simp [MIR.checked, BitVec.uaddOverflow, Nat.not_le_of_gt paid]
+  exact ⟨increment_below index length inside, by rw [inside]; rfl, by rw [clear]; rfl⟩
 
 /-- The false edge of an unsigned length check against a shifted word cannot
 reach the overflow arm of a subsequent increment of that length. -/
