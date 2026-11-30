@@ -1,7 +1,7 @@
 == FnPtr/interface.json
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "1.12",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -943,7 +943,7 @@
 == FnPtr/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "1.12",
   "kind": "source_facts",
   "body": {
     "contract": "FnPtr",
@@ -1160,7 +1160,7 @@
 == L/interface.json
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "1.12",
   "kind": "interface",
   "body": {
     "concrete": false,
@@ -1181,7 +1181,7 @@
 == L/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "1.12",
   "kind": "source_facts",
   "body": {
     "contract": "L",

@@ -1,7 +1,7 @@
 == Counter/interface.json
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "1.12",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -91,7 +91,7 @@
 == Counter/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "1.2",
+  "version": "1.12",
   "kind": "source_facts",
   "body": {
     "contract": "Counter",
