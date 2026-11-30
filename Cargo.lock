@@ -4512,6 +4512,7 @@ dependencies = [
  "serde_json",
  "snapbox",
  "solar-ast",
+ "solar-certify-schema",
  "solar-cli",
  "solar-codegen",
  "solar-config",

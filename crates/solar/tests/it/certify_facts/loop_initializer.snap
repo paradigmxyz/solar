@@ -1,0 +1,185 @@
+== LoopInitializer/interface.json
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "n",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "LoopInitializer",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "LoopInitializer",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "total",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 769380666,
+        "signature": "total()",
+        "span": {
+          "column": 5,
+          "end": 117,
+          "file": "tools/certify/examples/lifecycle/LoopInitializer.sol",
+          "line": 5,
+          "start": 88
+        }
+      },
+      {
+        "declared_in": "LoopInitializer",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "get",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1833756220,
+        "signature": "get()",
+        "span": {
+          "column": 5,
+          "end": 427,
+          "file": "tools/certify/examples/lifecycle/LoopInitializer.sol",
+          "line": 18,
+          "start": 351
+        }
+      },
+      {
+        "declared_in": "LoopInitializer",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "limit",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2765516207,
+        "signature": "limit()",
+        "span": {
+          "column": 5,
+          "end": 143,
+          "file": "tools/certify/examples/lifecycle/LoopInitializer.sol",
+          "line": 6,
+          "start": 123
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "LoopInitializer"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "LoopInitializer",
+        "name": "total",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      },
+      {
+        "declared_in": "LoopInitializer",
+        "name": "limit",
+        "offset": 0,
+        "slot": "1",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== LoopInitializer/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "source_facts",
+  "body": {
+    "contract": "LoopInitializer",
+    "features": [],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": true,
+        "depth": 0,
+        "function": "LoopInitializer.sum",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 339,
+          "file": "tools/certify/examples/lifecycle/LoopInitializer.sol",
+          "line": 13,
+          "start": 273
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": []
+  }
+}
