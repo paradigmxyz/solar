@@ -28,15 +28,21 @@ class StatefulCorpusTests(unittest.TestCase):
             ]
             runtime = outputs[case["contract"]]["evm"]["deployedBytecode"]["object"]
             callback = outputs["RecordingObserver"]["evm"]["deployedBytecode"]["object"]
-            for second, status, expected, total in (
-                (3, "success", word(64) + word(19) + word(2) + word(2) + word(4), "19"),
-                (12, "revert", b"", "7"),
+            for name, fields, status, expected, total in (
+                (
+                    "callback",
+                    (64, observer, 2, 2, 3),
+                    "success",
+                    word(64) + word(19) + word(2) + word(2) + word(4),
+                    "19",
+                ),
+                ("callback revert", (64, observer, 2, 2, 12), "revert", b"", "7"),
+                ("dirty address", (64, 2**160 + observer, 2, 2, 3), "revert", b"", "7"),
+                ("short array", (64, observer, 3, 2, 3), "revert", b"", "7"),
             ):
-                with self.subTest(status=status):
-                    # accumulate(uint256[],address) with two input words.
-                    calldata = bytes.fromhex("ab93f8a0") + b"".join(
-                        map(word, (64, observer, 2, 2, second))
-                    )
+                with self.subTest(name=name):
+                    # accumulate(uint256[],address).
+                    calldata = bytes.fromhex("ab93f8a0") + b"".join(map(word, fields))
                     fixture = folder / f"{status}.json"
                     fixture.write_text(
                         json.dumps(

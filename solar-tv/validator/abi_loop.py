@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from . import mir_cfg, mir_effects, phi_edges
+from . import mir_cfg, mir_effects, phi_edges, scalar_checks
 from .common import Unsupported
 
 WORD_ARRAY = {
@@ -25,6 +25,25 @@ def array_entry(header, body):
         and params[0].get("location") == "calldata"
         and returns[0].get("kind") == "pointer"
         and returns[0].get("location") == "memory"
+    )
+
+
+def array_address_entry(header, body):
+    params, returns = body["params"], body["returns"]
+    return (
+        "abi_params=[array<_, uint256>, address]" in header
+        and "abi_returns=[memory_array<word>, word]" in header
+        and "abi_return_params=[array<_, uint256>, uint256]" in header
+        and len(params) == 2
+        and params[0].get("kind") == "slice"
+        and params[0].get("location") == "calldata"
+        and params[1] == {"kind": "word", "bits": 160, "name": "i160"}
+        and len(returns) == 1
+        and returns[0]["kind"] == "product"
+        and len(returns[0]["fields"]) == 2
+        and returns[0]["fields"][0]
+        == {"kind": "pointer", "bits": 256, "location": "memory", "name": "ptr<memory>"}
+        and returns[0]["fields"][1] == scalar_checks.WORD
     )
 
 
@@ -56,15 +75,31 @@ def split(before, wrapper):
     splits = [
         (index, block, inst)
         for index, block in enumerate(blocks)
-        for inst in block["instructions"]
+        for position, inst in enumerate(block["instructions"])
         if inst["operation"]["kind"] == "make_slice"
         and inst["type"] == before["params"][0]
+        and position + len(before["params"]) == len(block["instructions"])
+        and block["terminator"]["kind"] == "jump"
     ]
     if len(splits) != 1:
         raise Unsupported("word-array ABI proof needs one decoded slice")
     index, block, decoded = splits[0]
     term = block["terminator"]
-    if block["instructions"][-1] != decoded or term["kind"] != "jump":
+    results = [decoded]
+    address = len(before["params"]) == 2
+    if address:
+        narrow = block["instructions"][-1]
+        op = narrow["operation"]
+        if (
+            narrow["type"] != before["params"][1]
+            or op["kind"] != "low_bits"
+            or op["bits"] != 160
+            or len(op["args"]) != 1
+            or op["args"][0]["type"] != scalar_checks.WORD
+        ):
+            raise Unsupported("word-array ABI proof needs the decoded address carrier")
+        results.append(narrow)
+    if block["instructions"][-len(results) :] != results or term["kind"] != "jump":
         raise Unsupported("word-array ABI proof needs a direct decoder-to-body edge")
     entry = term["target"]
     visited = set()
@@ -84,17 +119,17 @@ def split(before, wrapper):
         for inst in body_block["phis"] + body_block["instructions"]
         if inst["result"] is not None
     }
+    bindings = {inst["result"]: (arg, inst["type"]) for arg, inst in enumerate(results)}
 
     def bind(value):
         if isinstance(value, list):
             return [bind(item) for item in value]
         if isinstance(value, dict):
             if value.get("kind") == "local":
-                if (
-                    value["index"] == decoded["result"]
-                    and value["type"] == decoded["type"]
-                ):
-                    return {**value, "kind": "arg", "index": 0}
+                if (binding := bindings.get(value["index"])) and value[
+                    "type"
+                ] == binding[1]:
+                    return {**value, "kind": "arg", "index": binding[0]}
                 if value["index"] not in definitions:
                     raise Unsupported("word-array body uses another decoder local")
             return {key: bind(item) for key, item in value.items()}
@@ -102,12 +137,56 @@ def split(before, wrapper):
 
     body["blocks"] = bind(body["blocks"])
     prefix = deepcopy(wrapper)
-    values = decoded["operation"]["args"]
+    values = list(decoded["operation"]["args"])
+    if address:
+        values.append(scalar_checks.local(narrow["result"], narrow["type"]))
     prefix["returns"] = [value["type"] for value in values]
-    prefix["blocks"][index]["instructions"].pop()
+    del prefix["blocks"][index]["instructions"][-len(results)]
     prefix["blocks"][index]["terminator"] = {"kind": "return", "args": values}
     decoder = restrict(prefix, [i for i in range(len(blocks)) if i not in visited])
     return decoder, body
+
+
+def materialize_revert_data(body, definitions, fork):
+    if not all(
+        definitions[op]["forks"][fork]["available"]
+        for op in ("returndatasize", "returndatacopy")
+    ):
+        raise Unsupported("ABI loop forwards returndata on an unsupported fork")
+    body = deepcopy(body)
+    fresh = (
+        max(
+            (
+                inst["result"]
+                for block in body["blocks"]
+                for inst in block["instructions"] + block["phis"]
+                if inst["result"] is not None
+            ),
+            default=0,
+        )
+        + 1
+    )
+    zero = scalar_checks.literal(0, scalar_checks.WORD)
+    for block in body["blocks"]:
+        if block["terminator"] != {"kind": "revert_return_data"}:
+            continue
+        first = scalar_checks.local(fresh, scalar_checks.WORD)
+        second = scalar_checks.local(fresh + 1, scalar_checks.WORD)
+        block["instructions"].extend(
+            {
+                "result": result,
+                "type": scalar_checks.WORD if result is not None else None,
+                "operation": {"kind": "opcode", "name": name, "args": args},
+            }
+            for name, args, result in (
+                ("returndatasize", [], fresh),
+                ("returndatacopy", [zero, zero, first], None),
+                ("returndatasize", [], fresh + 1),
+            )
+        )
+        block["terminator"] = {"kind": "revert", "args": [zero, second]}
+        fresh += 2
+    return body
 
 
 def code(before, target, opcodes, fork, prelude, local_guard):
@@ -115,6 +194,9 @@ def code(before, target, opcodes, fork, prelude, local_guard):
         body for body in target["functions"] if body["id"] == target["entry_id"]
     )
     decoder, body = split(before, wrapper)
+    address = len(before["params"]) == 2
+    if address:
+        before = materialize_revert_data(before, opcodes, fork)
     if any(
         inst["operation"]["kind"] == "call"
         for function in (before, body)
@@ -143,22 +225,31 @@ def code(before, target, opcodes, fork, prelude, local_guard):
     split_value = (
         "by_cases nonzero : environment.value ≠ 0#256 <;> " if local_guard else ""
     )
+    head_size = 68 if address else 36
+    address_check = (
+        "let address := Execution.readWord environment.input 36\n"
+        "    if MIR.compare .gt address (BitVec.ofNat 256 (2^160-1)) = 1 then\n"
+        "      MIR.Effects.abiDecodeFailure else\n    "
+        if address
+        else ""
+    )
+    address_result = ",(160,(address.setWidth 160).setWidth 256)" if address else ""
     theorem = f"""
 def sourceDecoder (environment : World.Environment) : MIR.Effects.Tree :=
-  {guard}if environment.input.length < 36 then MIR.Effects.abiDecodeFailure else
+  {guard}if environment.input.length < {head_size} then MIR.Effects.abiDecodeFailure else
     let size := BitVec.ofNat 256 environment.input.length
-    let offset := Execution.readWord environment.input 4
+    {address_check}let offset := Execution.readWord environment.input 4
     let head := offset + 4
     let start := head + 32
     let count := Execution.readWord environment.input head.toNat
     if (size - 4 - 32).toNat < offset.toNat then MIR.Effects.abiDecodeFailure
     else if ((size - start) >>> 5).toNat < count.toNat then MIR.Effects.abiDecodeFailure
-    else .done ⟨"return", [(256,start),(256,count)]⟩
+    else .done ⟨"return", [(256,start),(256,count){address_result}]⟩
 def targetDecoder (environment : World.Environment) : MIR.Effects.Tree :=
 {target_decoder}
 theorem sameDecoder (environment : World.Environment) (bounded : environment.input.length < 2^256) :
     sourceDecoder environment = targetDecoder environment := by
-  {split_value}by_cases short : environment.input.length < 36 <;>
+  {split_value}by_cases short : environment.input.length < {head_size} <;>
     simp [*, sourceDecoder, targetDecoder, MIR.Effects.abiDecodeFailure,
       MIR.compare, MIR.eval, MIR.shift, Word.shift, BitVec.ult_iff_toNat_lt,
       BitVec.toNat_ofNat, Nat.mod_eq_of_lt bounded, Decidable.imp_iff_not_or]
@@ -189,5 +280,9 @@ theorem composed {{V S R O : Type}} (env : World.Environment)
         + "open MIR.CfgFlow\nset_option maxRecDepth 16384\n"
         + mir_cfg.certificate(0, old, new, witnesses, limit)
         + theorem,
-        {"kind": "kernel-checked-abi-loop-entry", "paired_points": len(points)},
+        {
+            "kind": "kernel-checked-abi-loop-entry",
+            "paired_points": len(points),
+            "array_and_address": address,
+        },
     )

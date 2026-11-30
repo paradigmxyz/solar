@@ -110,3 +110,36 @@ returndata v4, v5""",
             witness["witness"]["observations"],
             witness["witness"]["native_observations"],
         )
+
+    def test_terminal_array_and_word_keep_the_scratch_layout(self):
+        before = state.module(
+            """v0 = alloc 96
+mstore v0, 2
+v1 = ptradd v0, 32
+mstore v1, 23
+v2 = ptradd v0, 64
+mstore v2, 29
+v6 = mload v1
+jump bb1
+bb1:
+v3 = abi_encode [memory_array<word>, word], scratch, args v0, v6
+v4 = extract_value slice<memory>, v3, 0
+v5 = extract_value slice<memory>, v3, 1
+returndata v4, v5""",
+            "fn @f()",
+        )
+        after = self.lower(before, "lower-abi-encode")
+        proof = self.automatic(before, after, 0)
+        self.assertEqual(proof["evidence"], "kernel-proof")
+        self.assertEqual(
+            proof["region"]["proof"], "kernel-checked-abi-encode-array-word"
+        )
+        self.pair(before, after)
+        last = list(re.finditer(r"(?m)^(\s*mstore [^,]+), [^\n]+$", after))[-1]
+        changed = after[: last.start()] + last[1] + ", 20" + after[last.end() :]
+        self.assertEqual(self.automatic(before, changed, 2)["status"], "unsupported")
+        _, witness = self.pair(after, changed, status=1)
+        self.assertEqual(
+            witness["witness"]["observations"],
+            witness["witness"]["native_observations"],
+        )

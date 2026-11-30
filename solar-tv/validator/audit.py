@@ -255,12 +255,21 @@ def record(
                     "physical gas and backend placement remain separate proof obligations",
                 ]
             )
-            if program.import_evidence["kind"] == "kernel-checked-abi-encode-zero-copy":
+            kind = program.import_evidence["kind"]
+            if kind == "kernel-checked-abi-encode-zero-copy":
                 assumptions.extend(
                     [
                         "shared effects through the terminal encoder cut at every logical work bound",
                         "live header and nonwrapping object below disjoint scratch; bounded memory and admitted encoder writes",
                         "observable terminal returndata and journal, with private frame memory discarded",
+                    ]
+                )
+            elif kind == "kernel-checked-abi-encode-array-word":
+                assumptions.extend(
+                    [
+                        "shared cyclic body through the terminal array-and-word encoder at every logical work bound",
+                        "the memory array length is within the semantic encoder's work budget; the selected fork admits MCOPY",
+                        "equal ordered cursor and length reads, stores, overlap-safe copy and returndata, including faults in the shared memory handler",
                     ]
                 )
             else:
@@ -308,6 +317,10 @@ def record(
                 assumptions.append(
                     "the checked slice decoder supplies pointer and length to the related loop bodies; the bodies use a shared action handler and word-array return encoder at every logical work bound"
                 )
+                if program.import_evidence.get("array_and_address"):
+                    assumptions.append(
+                        "the wrapper checks the 160-bit address and returns the memory array plus a word; the failed message forwards the same returndata through the admitted scratch copy"
+                    )
             if not internal and not constructor and not bytes_return and not loop_entry:
                 assumptions.append(
                     "implicit ABI guards and arguments are compared with the explicit wrapper, and static return words use the checked private-memory ABI adapter"

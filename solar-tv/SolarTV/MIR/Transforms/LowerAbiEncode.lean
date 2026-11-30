@@ -18,6 +18,17 @@ def store (pointer value : Word) (next : Tree) : Tree :=
 def copyCalldata (destination source size : Word) (next : Tree) : Tree :=
   .request ⟨.opcode 0x37, [destination, source, size], false⟩ (fun _ => next)
 
+def scratchArrayWord (object scalar : Word) : Tree :=
+  load 64 fun base =>
+    store base 64 <|
+      load object fun length =>
+        let tail := base + 64
+        let data := tail + 32
+        let size := length * 32
+        store tail length <|
+          .request ⟨.opcode 0x5e, [data, object + 32, size], false⟩ fun _ =>
+            store (base + 32) scalar (.done ⟨"returndata", [(256,base), (256,96 + size)]⟩)
+
 def reserve (size : Word) (next : Word → Tree) : Tree :=
   .request ⟨.allocate false false, [size], true⟩ next
 

@@ -24,7 +24,7 @@ def source_tail(model):
         raise Unsupported(
             "ABI zero-copy proof needs one terminal byte or word-array encoder"
         )
-    source = abi_effects.scratch_returns(model, layout, "abi_encode_return_object")
+    source = abi_effects.scratch_returns(model, [layout], "abi_encode_return_object")
     return source, is_bytes
 
 

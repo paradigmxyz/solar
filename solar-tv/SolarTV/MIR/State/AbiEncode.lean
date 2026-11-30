@@ -305,6 +305,75 @@ private theorem abiEncodeNode_word (cfg : Config) (rule : AbiRule)
         head tupleBase tail = (do abiSpend 1; abiStore head word; pure tail) := by
   rfl
 
+/-- The dynamic memory word array of a scratch return uses one bulk copy.
+The reads, overlapping writes and work checks retain their original order. -/
+private theorem abiEncodeNode_word_array (cfg : Config)
+    (object head tupleBase tail : Word) :
+    abiEncodeNode 33 cfg (.array (.word .any) none 0 false)
+        (.value (abiScalar object) false) head tupleBase tail =
+      (do
+        abiSpend 1
+        abiStore head (tail - tupleBase)
+        let length ← abiInputWord cfg false object
+        abiStore tail length
+        if length.toNat > (← get).work then throw (.unsupported "ABI encoding work limit")
+        abiSpend length.toNat
+        let bytes := BitVec.ofNat 256 (length.toNat * 32)
+        abiCopyFrom cfg 0 (tail + 32) (object + 32) bytes
+        pure (tail + 32 + bytes)) := by
+  rw [abiEncodeNode] <;>
+    simp [AbiEncodeShape.dynamic, AbiEncodeShape.head, AbiEncodeShape.layout,
+      abiEncodeRange, abiScalar, Scalar.ofWord]
+
+def abiScratchArrayWord (cfg : Config) (object scalar : Word) : AbiM Value := do
+  let base ← abiInputWord cfg false 64
+  let tail := base + 64
+  abiSpend 1
+  abiStore base 64
+  let length ← abiInputWord cfg false object
+  abiStore tail length
+  let endPointer ← do
+    if length.toNat > (← get).work then throw (.unsupported "ABI encoding work limit")
+    abiSpend length.toNat
+    let bytes := BitVec.ofNat 256 (length.toNat * 32)
+    abiCopyFrom cfg 0 (tail + 32) (object + 32) bytes
+    pure (tail + 32 + bytes)
+  abiSpend 1
+  abiStore (base + 32) scalar
+  pure (.aggregate [abiScalar base, abiScalar (endPointer - base)])
+
+theorem abiEncodeTree_scratch_array_word (cfg : Config) (frame : Frame)
+    (object scalar : Word) :
+    abiEncodeTree cfg frame 2 false false
+      [.array (.word .any) none 0 false, .word .any] [false,false]
+      [abiScalar object, abiScalar scalar] =
+    match (abiScratchArrayWord cfg object scalar).run ⟨frame,2048⟩ with
+    | .error (.unsupported reason) => .error reason
+    | .error (.reverted data) => .ok (.reverted data)
+    | .error .invalid => .ok .invalid
+    | .ok (value,state) => .ok (.returned (value,state.frame)) := by
+  have same : abiEncodeFields cfg 2 false false
+      [.array (.word .any) none 0 false, .word .any] [false,false]
+      [abiScalar object, abiScalar scalar] = abiScratchArrayWord cfg object scalar := by
+    have offset (base delta : Word) : base + delta - base = delta := by bv_omega
+    have scalarNode (head base tail : Word) :
+        abiEncodeNode 33 cfg (.word .any) (.value (abiScalar scalar) false) head base tail =
+          (do abiSpend 1; abiStore head scalar; pure tail) := rfl
+    have bindIf {A B : Type} (p : Prop) [Decidable p] (yes no : AbiM A)
+        (next : A → AbiM B) :
+        ((if p then yes else no) >>= next) =
+          (if p then yes >>= next else no >>= next) := by
+      split <;> rfl
+    have mapIf {A B : Type} (p : Prop) [Decidable p] (yes no : AbiM A)
+        (next : A → B) :
+        next <$> (if p then yes else no) =
+          (if p then next <$> yes else next <$> no) := by
+      split <;> rfl
+    simp [abiEncodeFields, abiScratchArrayWord, abiEncodeNode_word_array, scalarNode,
+      AbiEncodeShape.head, AbiEncodeShape.dynamic, AbiEncodeShape.layout, BitVec.add_assoc,
+      bindIf, mapIf, offset]
+  rw [abiEncodeTree, same]
+
 private theorem static_total (base size : Word) : base + size - (base + 4#256) + 4#256 = size := by
   rw [← BitVec.sub_sub, BitVec.sub_add_cancel, BitVec.add_comm base size, BitVec.add_sub_cancel]
 

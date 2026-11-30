@@ -527,7 +527,7 @@ theorem contextual {{State Halt : Type}} (environment : World.Environment)
     ), {"kind": "kernel-checked-abi-constructor-effects", "retained_callees": cuts}
 
 
-def scratch_returns(model, shape, kind):
+def scratch_returns(model, shapes, kind):
     model = deepcopy(model)
     entry = next(f for f in model["functions"] if f["id"] == model["entry_id"])
     count = 0
@@ -554,9 +554,9 @@ def scratch_returns(model, shape, kind):
             or op.get("mode") != 2
             or op.get("base")
             or op.get("selector")
-            or op.get("shapes") != [shape]
-            or op.get("memory_slices") != [False]
-            or len(arguments) != 1
+            or op.get("shapes") != shapes
+            or op.get("memory_slices") != [False] * len(shapes)
+            or len(arguments) != len(shapes)
             or arguments[0]["type"].get("location") != "memory"
             or encode["type"].get("kind") != "slice"
             or encode["type"].get("location") != "memory"
@@ -690,9 +690,26 @@ def check(paths, solar, replay, version, timeout, function):
     local_guard = not left["payable"] and any(row["payable"] for row in runtime)
     header = declarations[0][1][function]["text"][0]
     if abi_loop.array_entry(header, body):
-        returned = scratch_returns(new, abi_loop.WORD_ARRAY, "return")
+        returned = scratch_returns(new, [abi_loop.WORD_ARRAY], "return")
         code, evidence = abi_loop.code(
             body, returned, definitions, version, PRELUDE, local_guard
+        )
+        return certificate(code, texts, function, version, timeout, evidence)
+    if abi_loop.array_address_entry(header, body):
+        source_model = product_projections(old, flatten_return=True)
+        source_body = next(
+            f for f in source_model["functions"] if f["id"] == source_model["entry_id"]
+        )
+        returned = scratch_returns(
+            new, [abi_loop.WORD_ARRAY, abi_loop.WORD_ARRAY["element"]], "return"
+        )
+        code, evidence = abi_loop.code(
+            source_body,
+            product_projections(returned),
+            definitions,
+            version,
+            PRELUDE,
+            local_guard,
         )
         return certificate(code, texts, function, version, timeout, evidence)
     params, head_end = runtime_parameters(header, body["params"])
@@ -705,7 +722,9 @@ def check(paths, solar, replay, version, timeout, function):
     )
     if bytes_return:
         returns = ["bytes"]
-        new = scratch_returns(new, {"kind": "bytes", "location": 0}, "abi_return_bytes")
+        new = scratch_returns(
+            new, [{"kind": "bytes", "location": 0}], "abi_return_bytes"
+        )
         cuts, tables = unchanged_callees(old, new)
     else:
         leaves = [leaf for ty in body["returns"] for leaf in mir_state.leaf_types(ty)]
