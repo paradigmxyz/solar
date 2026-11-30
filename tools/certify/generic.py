@@ -5657,10 +5657,10 @@ def loop_promotion_problem(record, reasons, src, ast, a):
     inv = lf.get("inventory") or {}
     if not inv.get("theorem"):
         return "no kernel-checked selector inventory of the export"
-    # Term 6: the final is final.py's expected statement, which binds in its type the fresh source
-    # and the export's inventory, the compiler, options, MIR and stage digests, the bytes, and per
-    # function the inhabited valid calls, Shapes.Certified and the well-typed NonVacuous or the
-    # checked absence of a spec (the inventory module in the final's closure).
+    # Term 6: the final is final.py's expected statement, which states the export's inventory, the
+    # bytes, and per function the inhabited valid calls, Shapes.Certified and the well-typed
+    # NonVacuous or the checked absence of a spec (the inventory module in the final's closure).
+    # The source's and stages' digests and the toolchain are in its record, checked here.
     ex = fin.get("expected") or {}
     if fin.get("statement_kind") != "expected" or not ex:
         return "the final is not the expected statement (statement expected)"
@@ -5668,7 +5668,7 @@ def loop_promotion_problem(record, reasons, src, ast, a):
         ex.get("source_sha256")
         != hashlib.sha256(pathlib.Path(src).read_bytes()).hexdigest()
     ):
-        return "the expected statement binds another source than this run's"
+        return "the expected statement's record names another source than this run's"
     if ex.get("runtime_sha256") != fb.get("runtime_sha256"):
         return "the expected statement binds other bytes than the fresh-byte gate's"
     if ex.get("inventory") != inv.get("specs") or ex.get("inventory_module") != inv.get(
@@ -5683,9 +5683,9 @@ def loop_promotion_problem(record, reasons, src, ast, a):
         or st[0].get("pass") != "lower-evm-shaped"
         or st[-1].get("file") != "Bytecode"
     ):
-        return "the expected statement binds no stage chain from the lowered MIR to the bytecode"
+        return "the expected statement's record lists no stage chain from the lowered MIR to the bytecode"
     if not (ex.get("toolchain") or {}).get("compiler"):
-        return "the expected statement binds no compiler"
+        return "the expected statement's record names no compiler"
     stated = {p.get("selector") for p in lf["parts"].values()}
     extra = [s["name"] for s in inv.get("specs", []) if s.get("selector") not in stated]
     if extra:

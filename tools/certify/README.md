@@ -222,6 +222,15 @@ termination and resources, for a contract with no specification: never the stron
 proof module named in `shape.json` supplies only a term the kernel must accept at that type, and
 the theorem's axioms are audited (only `propext`, `Classical.choice` and `Quot.sound`).
 
+A published statement speaks of terms: the stages through the export, the specification and the
+bytes. The loop route's expected statement (`statement` `expected` with `parts`) states the bytes,
+the export's spec inventory and each loop function's claim, and no digest of an artifact or the
+compile's metadata. The SHA-256 of the source, of each stage file and of the bytecode, and the
+compiler, its options, the EVM version and the optimization, are in the run's manifest and the
+record's `expected` (`source_sha256`, `stages`, `runtime_sha256`, `toolchain`), which the
+driver's binding check reads, so the same terms give the same statement whatever compiler string or
+file bytes produced them.
+
 For a contract whose source stage is the generic check, `shape.json`'s `generic` block makes
 [shape_gen.py](shape_gen.py) write that proof module, `Certified/NAME/Shape.lean`, from this run's
 export: it applies `Shapes.compiled` (or `compiled0`) to the source check, the backend stages, the
