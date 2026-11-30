@@ -113,8 +113,8 @@ impl Scratch {
 }
 
 impl Scratch {
-    /// Runs `run` on `counter.sol` with the escape hatches a scratch checkout needs and `args`;
-    /// returns the run's directory, its standard output and its standard error.
+    /// Runs `run --prepare-only` on `counter.sol` with the escape hatches a scratch checkout needs
+    /// and `args`; returns the run's directory, its standard output and its standard error.
     fn prepare(&self, args: &[&str]) -> (PathBuf, String, String) {
         let mut cmd = Command::new(DRIVER);
         for var in solar_certify::cli::ENV_VARS {
@@ -125,7 +125,7 @@ impl Scratch {
             .env("CERTIFY_ALLOW_UNPINNED", "1")
             .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
             .env("CERTIFY_EXAMPLES", "Examples")
-            .args(["run", &self.path("counter.sol")])
+            .args(["run", &self.path("counter.sol"), "--prepare-only"])
             .args(args);
         let out = cmd.output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
