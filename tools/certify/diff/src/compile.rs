@@ -39,10 +39,15 @@ fn rel(sol: &Path) -> (&Path, String) {
     (dir, sol.file_name().unwrap().to_string_lossy().into_owned())
 }
 
-/// solc's default (legacy) pipeline at the Osaka rules, as the source-semantics corpus pins it.
-pub fn solc(solc: &Path, sol: &Path, name: &str) -> Result<Solc, String> {
+/// solc at the Osaka rules: its default (legacy) pipeline, as the source-semantics corpus pins it,
+/// or with `via_ir` its IR pipeline.
+pub fn solc(solc: &Path, sol: &Path, name: &str, via_ir: bool) -> Result<Solc, String> {
     let (dir, file) = rel(sol);
-    let out = Command::new(solc)
+    let mut cmd = Command::new(solc);
+    if via_ir {
+        cmd.arg("--via-ir");
+    }
+    let out = cmd
         .args(["--combined-json", "abi,bin,hashes", "--evm-version", "osaka", &file])
         .current_dir(dir)
         .output()

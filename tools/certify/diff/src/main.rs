@@ -47,6 +47,7 @@ struct Opts {
     fuel: u64,
     lean_mem_mb: u64,
     lean_timeout: u64,
+    via_ir: bool,
     work: PathBuf,
     out: Option<PathBuf>,
 }
@@ -56,7 +57,7 @@ fn usage() -> ! {
         "usage: solar-certify-diff check --source F.sol --contract C --lean-dir DIR --solc SOLC --solar SOLAR \\
            [--lake LAKE] [--solc-sha256 HEX] [--solar-option OPT]... [--solar-runtime HEX] [--lean-source F.sol]
            [--seed N] [--random N] [--sequences N] [--fuel N] [--lean-mem-mb N] [--lean-timeout SECS]
-           [--work DIR] [--out REPORT.json]
+           [--solc-via-ir] [--work DIR] [--out REPORT.json]
        solar-certify-diff corpus --list LIST.tsv --out-dir DIR --jobs N (same options; LIST rows: id, source, contract)"
     );
     std::process::exit(2)
@@ -80,6 +81,7 @@ fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
         fuel: 100_000,
         lean_mem_mb: 16384,
         lean_timeout: 1800,
+        via_ir: false,
         work: std::env::temp_dir().join("solar-certify-diff"),
         out: None,
     };
@@ -105,6 +107,10 @@ fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
             "--lean-mem-mb" => o.lean_mem_mb = v().parse().unwrap_or_else(|_| usage()),
             "--lean-timeout" => o.lean_timeout = v().parse().unwrap_or_else(|_| usage()),
             "--work" => o.work = v().into(),
+            "--solc-via-ir" => {
+                o.via_ir = true;
+                continue;
+            }
             "--out" => o.out = Some(v().into()),
             k if k.starts_with("--") => extra.push((k.to_string(), v())),
             _ => usage(),
@@ -157,7 +163,7 @@ fn check_inner(o: &Opts) -> Result<(Value, i32), String> {
     };
     compile::check_pin(&o.solc, &pin)?;
     let source = o.source.canonicalize().map_err(|e| format!("{}: {e}", o.source.display()))?;
-    let solc = compile::solc(&o.solc, &source, &o.contract)?;
+    let solc = compile::solc(&o.solc, &source, &o.contract, o.via_ir)?;
     let fns = abi::functions(&solc.abi, &solc.hashes)?;
     let ctor =
         abi::constructor(&solc.abi).map_err(|e| format!("the constructor's parameters: {e}"))?;
@@ -452,6 +458,7 @@ fn check_inner(o: &Opts) -> Result<(Value, i32), String> {
         "source_sha256": compile::sha256_file(&source)?,
         "solidcore_source": lean_src,
         "solc_sha256": pin,
+        "solc_pipeline": if o.via_ir { "via-ir" } else { "legacy" },
         "solar_runtime_sha256": hex(&<sha2::Sha256 as sha2::Digest>::digest(&solar_runtime)),
         "solar_runtime_overridden": o.solar_runtime.is_some(),
         "solar_deployed_runtime_matches": deployed.iter().all(|d| d.2.runtime == solar_runtime),
