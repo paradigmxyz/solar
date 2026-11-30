@@ -1,0 +1,72 @@
+{
+  "schema": "solar-certify",
+  "version": "2.0",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "Entry.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime"
+    ],
+    "bytecode": {
+      "code_end": 53,
+      "hex": "346031575f3560e01c80638f51edf8036031576044361060016004351117603157600435156031576024355f5260205ff35b5f5ffd",
+      "sha256": "b9aaaf38441c3c4a82a8c9e32a0b0fdac4ba95c9808e9d052470afacf2ef7aa9"
+    },
+    "compiler": {
+      "binary_sha256": "c33437e1024cdd6a86d281104d42bc60657afd911f89be7ecbdc63fabb8f401e",
+      "commit": "43f3cbb9da114a05fba1ce93bf913514a50d644a",
+      "profile": "release",
+      "tree_clean": true,
+      "version": "0.8.39+commit.43f3cbb9.solar.0.3.1-dev"
+    },
+    "contract": "Entry",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.entry_f4f02513.Entry",
+    "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": "5d2d9e11b8fe1fa64f3db07e4f36703f41f05f25a180329ce99818e175cf10e9",
+    "sources": [
+      {
+        "path": "Entry.sol",
+        "sha256": "f4f025137b9fbabcb0e9855fc8717c5ecf415615261ec55b613b2ee7e546a2f1"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "af1b05d2e51b7056a8142ef4391a40a134d1133955d8d33f62e56071ab821ac0"
+      },
+      {
+        "definition": "mir1",
+        "file": "Mir1.json",
+        "index": 1,
+        "kind": "mir",
+        "pass": "dce",
+        "pass_run": 1,
+        "previous": "Stage0.json",
+        "sha256": "b25ff4fd889397d93bb347cac41a59dc4a856366b5867867a0e21a5c1c02513a"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Mir1.json",
+        "sha256": "d990e7c3d5d809a5482364c33c2346e6afd23b9360cca5777f1c0b51fb113f53"
+      }
+    ]
+  }
+}

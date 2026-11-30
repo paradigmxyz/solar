@@ -1,0 +1,78 @@
+{
+  "schema": "solar-certify",
+  "version": "2.0",
+  "kind": "record",
+  "body": {
+    "caveats": [],
+    "contract": "Entry",
+    "end_to_end_statement": {
+      "Certified.entry_f4f02513.Final.final": "Certified.entry_f4f02513.Final.Statement"
+    },
+    "name": "entry_f4f02513",
+    "replay": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "axioms_allowed": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "checker": {
+        "exit": 0,
+        "path": "/opt/lean/bin/lean",
+        "run": "lean --run replay_closure.lean",
+        "sha256": "1313131313131313131313131313131313131313131313131313131313131313",
+        "tool": "tools/certify/replay_closure.lean",
+        "tool_sha256": "1414141414141414141414141414141414141414141414141414141414141414"
+      },
+      "closure": 36504,
+      "closure_sha256": "e38639e2dc8f4dff0718e4b09ae98bb3548ab62bb9f0ef38c5e994c776bd57df",
+      "constants": [
+        [
+          "Nat",
+          "inductive"
+        ],
+        [
+          "Nat.add",
+          "definition"
+        ]
+      ],
+      "kinds": {
+        "definition": 21679,
+        "theorem": 14825
+      },
+      "replayed_count": 36504,
+      "shards": [
+        {
+          "exit": 0,
+          "of": 1,
+          "out_sha256": "1212121212121212121212121212121212121212121212121212121212121212",
+          "proofs_checked": 14825,
+          "proofs_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "shard": 0
+        }
+      ],
+      "sorry_present": false,
+      "statement": "Certified.entry_f4f02513.Final.Statement",
+      "theorem": "Certified.entry_f4f02513.Final.final",
+      "theorem_proofs": 14825,
+      "toolchain": "/opt/lean",
+      "trusted": {},
+      "trusted_count": 0,
+      "unaccounted": [],
+      "unit": "constants"
+    },
+    "rest": {
+      "requested_tier": "certified"
+    },
+    "stage_manifest_sha256": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "status": "CERTIFIED",
+    "statuses": {
+      "provenance": "clean",
+      "strongest": true
+    }
+  }
+}
