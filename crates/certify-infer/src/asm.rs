@@ -238,7 +238,7 @@ pub(crate) fn run_block(
             }
             I::Stack("pop") => {
                 h -= 1;
-                known = Vec::new();
+                known.clear();
                 ty = drop(&ty, 1);
             }
             I::Stack(op) => {
@@ -250,23 +250,23 @@ pub(crate) fn run_block(
             I::Store if dyn_ => {
                 top = dyn_top();
                 h -= 2;
-                known = Vec::new();
+                known.clear();
                 ty = drop(&ty, 2);
             }
             I::Load if dyn_ => {
                 top = dyn_top();
-                known = Vec::new();
+                known.clear();
                 ty = cons(Some(false), &drop(&ty, 1));
             }
             I::Effect("gas", 0) if dyn_ => {
                 h += 1;
-                known = Vec::new();
+                known.clear();
                 ty = cons(Some(false), &ty);
             }
             I::Effect("calldatacopy", 3) if dyn_ => {
                 top = dyn_top();
                 h -= 3;
-                known = Vec::new();
+                known.clear();
                 ty = drop(&ty, 3);
             }
             I::Store => {
@@ -295,12 +295,12 @@ pub(crate) fn run_block(
             }
             I::Effect("callvalue" | "calldatasize" | "address", _) => {
                 h += 1;
-                known = Vec::new();
+                known.clear();
                 ty = cons(Some(false), &ty);
             }
             I::Env(name, 0) if ENV_READS.contains(&name.as_str()) => {
                 h += 1;
-                known = Vec::new();
+                known.clear();
                 ty = cons(Some(false), &ty);
             }
             I::Effect("calldataload", _) => {
@@ -308,12 +308,12 @@ pub(crate) fn run_block(
                 ty = cons(Some(false), &drop(&ty, 1));
             }
             I::Effect("sload", _) => {
-                known = Vec::new();
+                known.clear();
                 ty = cons(Some(false), &drop(&ty, 1));
             }
             I::Effect("sstore", _) => {
                 h -= 2;
-                known = Vec::new();
+                known.clear();
                 ty = drop(&ty, 2);
             }
             I::Effect("keccak256", _) => {
@@ -326,7 +326,7 @@ pub(crate) fn run_block(
                     top = reach(&known, top);
                 }
                 h -= 1;
-                known = Vec::new();
+                known.clear();
                 ty = cons(Some(false), &drop(&ty, 2));
             }
             I::Log(topics, _) => {
@@ -339,12 +339,12 @@ pub(crate) fn run_block(
                     top = reach(&known, top);
                 }
                 h -= *topics as i64 + 2;
-                known = Vec::new();
+                known.clear();
                 ty = drop(&ty, *topics as usize + 2);
             }
             I::PushLabel(_) => {
                 h += 1;
-                known = Vec::new();
+                known.clear();
                 ty = cons(Some(true), &ty);
             }
             I::JumpDyn => {
@@ -360,7 +360,7 @@ pub(crate) fn run_block(
                     edges.push(edge(t, h - 2, drop(&ty, 2), drop(&known, 2)));
                 }
                 h -= 2;
-                known = Vec::new();
+                known.clear();
                 ty = drop(&ty, 2);
             }
             I::Ret | I::Revert => {
