@@ -51,15 +51,18 @@ fn documents(dir: &Path) -> String {
     let mut out = String::new();
     for contract in contracts {
         let name = contract.file_name().unwrap().to_string_lossy().into_owned();
-        let interface = fs::read_to_string(contract.join("interface.json")).unwrap();
-        let facts = fs::read_to_string(contract.join("source_facts.json")).unwrap();
+        let interface =
+            String::from_utf8(fs::read(contract.join("interface.json")).unwrap()).unwrap();
+        let facts =
+            String::from_utf8(fs::read(contract.join("source_facts.json")).unwrap()).unwrap();
         let read = Interface::read(&interface).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(read.contract, name);
         assert_eq!(read.write(), interface, "{name}: interface.json is not canonical");
         let read = SourceFacts::read(&facts).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(read.contract, name);
         assert_eq!(read.write(), facts, "{name}: source_facts.json is not canonical");
-        out += &format!("== {name}/interface.json\n{interface}== {name}/source_facts.json\n{facts}");
+        out +=
+            &format!("== {name}/interface.json\n{interface}== {name}/source_facts.json\n{facts}");
     }
     out
 }

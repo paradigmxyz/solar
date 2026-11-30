@@ -70,7 +70,12 @@ impl<'a> Dispatch<'a> {
 
     /// The callable a call or invocation naming `r` runs, if `r` is one: `e` is the callee or the
     /// modifier's name, `site` the callable the call is in.
-    pub(super) fn target(&self, r: Option<i64>, e: Option<&Value>, site: Option<i64>) -> Option<i64> {
+    pub(super) fn target(
+        &self,
+        r: Option<i64>,
+        e: Option<&Value>,
+        site: Option<i64>,
+    ) -> Option<i64> {
         let r = r.filter(|r| self.by_id.contains_key(r))?;
         let null = Value::Null;
         let e = e.unwrap_or(&null);
@@ -132,7 +137,9 @@ pub(super) fn callable_reach<'a>(
                         unresolved = true;
                     }
                 }
-                "BinaryOperation" | "UnaryOperation" if m.get("function").is_some_and(|f| !f.is_null()) => {
+                "BinaryOperation" | "UnaryOperation"
+                    if m.get("function").is_some_and(|f| !f.is_null()) =>
+                {
                     match int(m, "function").filter(|r| defs.contains_key(r)) {
                         Some(k) => todo.push((defs[&k], Some(k))),
                         None => unresolved = true,
@@ -159,7 +166,10 @@ pub(super) fn callable_reach<'a>(
 
 /// The nodes creation can run: every constructor of `lin` and every state variable initializer,
 /// and what they reach.
-pub(super) fn creation_reach<'a>(lin: &[&'a Value], extra: &[&'a Value]) -> (FxHashSet<usize>, bool) {
+pub(super) fn creation_reach<'a>(
+    lin: &[&'a Value],
+    extra: &[&'a Value],
+) -> (FxHashSet<usize>, bool) {
     let mut roots = Vec::new();
     for c in lin {
         for n in walk(c) {
@@ -183,7 +193,10 @@ pub(super) fn creation_reach<'a>(lin: &[&'a Value], extra: &[&'a Value]) -> (FxH
 
 /// The nodes a call of the runtime can run: every public or external function, fallback and
 /// receive of `lin`, and what they reach.
-pub(super) fn runtime_reach<'a>(lin: &[&'a Value], extra: &[&'a Value]) -> (FxHashSet<usize>, bool) {
+pub(super) fn runtime_reach<'a>(
+    lin: &[&'a Value],
+    extra: &[&'a Value],
+) -> (FxHashSet<usize>, bool) {
     let mut roots = Vec::new();
     for c in lin {
         for n in nodes(c) {
@@ -239,7 +252,8 @@ pub(super) fn sibling_code<'a>(
             owner.insert(id, (unit, None));
         }
     }
-    let own: FxHashSet<i64> = lin.iter().flat_map(|c| walk(c)).filter_map(|n| int(n, "id")).collect();
+    let own: FxHashSet<i64> =
+        lin.iter().flat_map(|c| walk(c)).filter_map(|n| int(n, "id")).collect();
     let inlined = |r: i64, here: &Value, e: Option<&Value>| -> bool {
         let Some(&(node, unit)) = owner.get(&r) else { return false };
         if own.contains(&r) {
@@ -249,7 +263,9 @@ pub(super) fn sibling_code<'a>(
         if s(unit, "contractKind") != "library" {
             return false;
         }
-        if matches!(s(node, "visibility"), "internal" | "private") || nt(node) == "ModifierDefinition" {
+        if matches!(s(node, "visibility"), "internal" | "private")
+            || nt(node) == "ModifierDefinition"
+        {
             return true;
         }
         key(unit) == key(here) && e.is_some_and(|e| nt(e) == "Identifier")
@@ -423,7 +439,8 @@ pub(super) fn recursion_cycles<'a>(
         }
     }
     let values = values.into_iter().filter(|(c, _)| reached.contains(c)).map(|(_, n)| n).collect();
-    let offset = |n: &Value| s(n, "src").split(':').next().and_then(|o| o.parse::<i64>().ok()).unwrap_or(0);
+    let offset =
+        |n: &Value| s(n, "src").split(':').next().and_then(|o| o.parse::<i64>().ok()).unwrap_or(0);
     let mut cycles = Vec::new();
     for comp in sccs {
         let members: FxHashSet<i64> = comp.iter().copied().collect();
@@ -435,7 +452,8 @@ pub(super) fn recursion_cycles<'a>(
             continue;
         }
         let first = *inner.iter().min_by_key(|xy| offset(site[xy])).expect("not empty");
-        let mut names: Vec<String> = comp.iter().map(|m| callable_name(callables[m]).to_string()).collect();
+        let mut names: Vec<String> =
+            comp.iter().map(|m| callable_name(callables[m]).to_string()).collect();
         names.sort();
         // The callable the cycle's first call is in, for its measure.
         cycles.push((names, site[&first], first.0));
@@ -469,7 +487,9 @@ pub(super) fn body_words(parts: &[&Value]) -> Vec<String> {
                 "Return" => add("return"),
                 "EmitStatement" => add("log"),
                 "RevertStatement" => add("revert"),
-                "FunctionCall" if matches!(callee(n), "require" | "revert" | "assert") => add(callee(n)),
+                "FunctionCall" if matches!(callee(n), "require" | "revert" | "assert") => {
+                    add(callee(n))
+                }
                 "UnaryOperation" => match s(n, "operator") {
                     "delete" => add("delete"),
                     "--" => {
@@ -506,10 +526,15 @@ fn iteration_refusal(parts: &[&Value], while_loop: bool) -> Option<String> {
         for n in walk(top) {
             let t = nt(n);
             if is_loop(n) {
-                return Some("a nested loop: the erasure covers one loop, whose body has none".into());
+                return Some(
+                    "a nested loop: the erasure covers one loop, whose body has none".into(),
+                );
             }
             if matches!(t, "Break" | "Continue") {
-                return Some(format!("{} in the loop: an iteration must run to its end", t.to_lowercase()));
+                return Some(format!(
+                    "{} in the loop: an iteration must run to its end",
+                    t.to_lowercase()
+                ));
             }
             if t == "Return" {
                 return Some("return in the loop: an iteration must run to its end".into());
@@ -518,7 +543,9 @@ fn iteration_refusal(parts: &[&Value], while_loop: bool) -> Option<String> {
                 return Some("the loop emits a log: an iteration may only add one to words".into());
             }
             if t == "RevertStatement" {
-                return Some("revert in the loop: an iteration may only fail with Panic(0x11)".into());
+                return Some(
+                    "revert in the loop: an iteration may only fail with Panic(0x11)".into(),
+                );
             }
             if t == "FunctionCall" && matches!(callee(n), "require" | "revert") {
                 return Some(format!(
@@ -534,7 +561,9 @@ fn iteration_refusal(parts: &[&Value], while_loop: bool) -> Option<String> {
                 return Some("delete in the loop: an iteration may only add one to words".into());
             }
             if t == "UnaryOperation" && op == "--" && !while_loop {
-                return Some("a decrement in the loop: an iteration may only add one to words".into());
+                return Some(
+                    "a decrement in the loop: an iteration may only add one to words".into(),
+                );
             }
             if t == "UnaryOperation" && op == "--" {
                 let sub = obj(n, "subExpression");
@@ -578,11 +607,14 @@ pub(super) fn loop_refusal(lp: &Value, f: &Value, count: usize) -> Option<String
     }
     let vis = s(f, "visibility");
     if matches!(vis, "internal" | "private") {
-        return Some(format!("a loop in {vis} function {name}: the erasure covers a loop in an external function's own body, not in a callee"));
+        return Some(format!(
+            "a loop in {vis} function {name}: the erasure covers a loop in an external function's own body, not in a callee"
+        ));
     }
     let null = Value::Null;
     let body = obj(lp, "body").unwrap_or(&null);
-    let many = || format!("{count} loops in {name}: the cut certificate covers one loop per function");
+    let many =
+        || format!("{count} loops in {name}: the cut certificate covers one loop per function");
     match nt(lp) {
         "WhileStatement" => {
             if let Some(why) = iteration_refusal(&[body], true) {
@@ -590,7 +622,9 @@ pub(super) fn loop_refusal(lp: &Value, f: &Value, count: usize) -> Option<String
             }
             (count > 1).then(many)
         }
-        "DoWhileStatement" => Some("a do-while loop: the erasure covers counted for loops only".into()),
+        "DoWhileStatement" => {
+            Some("a do-while loop: the erasure covers counted for loops only".into())
+        }
         _ => {
             let update = obj(lp, "loopExpression").unwrap_or(&null);
             if let Some(why) = iteration_refusal(&[body, update], false) {
@@ -600,7 +634,9 @@ pub(super) fn loop_refusal(lp: &Value, f: &Value, count: usize) -> Option<String
                 return Some(many());
             }
             let Some(c) = obj(lp, "condition") else {
-                return Some("a for loop without a condition: the erasure needs `counter < bound`".into());
+                return Some(
+                    "a for loop without a condition: the erasure needs `counter < bound`".into(),
+                );
             };
             if nt(c) != "BinaryOperation" || s(c, "operator") != "<" {
                 let op = if nt(c) == "BinaryOperation" { s(c, "operator") } else { nt(c) };
@@ -619,7 +655,12 @@ pub(super) fn loop_refusal(lp: &Value, f: &Value, count: usize) -> Option<String
 pub(super) fn loop_shapes(c: &Value) -> Vec<(&Value, &Value, Option<String>)> {
     let mut out = Vec::new();
     for f in nodes(c).filter(|n| is_callable(n)) {
-        let loops: Vec<&Value> = obj(f, "body").map(walk).unwrap_or_default().into_iter().filter(|n| is_loop(n)).collect();
+        let loops: Vec<&Value> = obj(f, "body")
+            .map(walk)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|n| is_loop(n))
+            .collect();
         for lp in &loops {
             out.push((*lp, f, loop_refusal(lp, f, loops.len())));
         }
@@ -780,7 +821,9 @@ fn modifier_envs(m: &Value, lin: &[&Value]) -> Option<Vec<FxHashMap<i64, U256>>>
     for c in lin {
         for f in nodes(c).filter(|n| nt(n) == "FunctionDefinition") {
             for inv in arr(f, "modifiers") {
-                if obj(inv, "modifierName").and_then(|n| int(n, "referencedDeclaration")) != int(m, "id") {
+                if obj(inv, "modifierName").and_then(|n| int(n, "referencedDeclaration"))
+                    != int(m, "id")
+                {
                     continue;
                 }
                 let args = arr(inv, "arguments");
@@ -811,7 +854,8 @@ pub(super) fn unrolled(lin: &[&Value]) -> FxHashMap<usize, u64> {
             };
             let Some(body) = obj(holder, "body") else { continue };
             for lp in walk(body).into_iter().filter(|n| is_loop(n)) {
-                let counts: Vec<Option<u64>> = envs.iter().map(|env| trip_count(lp, holder, env)).collect();
+                let counts: Vec<Option<u64>> =
+                    envs.iter().map(|env| trip_count(lp, holder, env)).collect();
                 let counts = if counts.is_empty() { vec![None] } else { counts };
                 if let Some(counts) = counts.into_iter().collect::<Option<Vec<u64>>>() {
                     out.insert(key(lp), counts.into_iter().max().unwrap_or(0));
@@ -843,9 +887,15 @@ pub(super) fn counter(
             (int(d, "id")?, s(d, "name"), uint_bits(ty(d))?, start)
         }
         "ExpressionStatement" => {
-            let a = obj(init, "expression").filter(|a| nt(a) == "Assignment" && s(a, "operator") == "=")?;
+            let a = obj(init, "expression")
+                .filter(|a| nt(a) == "Assignment" && s(a, "operator") == "=")?;
             let lhs = obj(a, "leftHandSide").filter(|l| nt(l) == "Identifier")?;
-            (int(lhs, "referencedDeclaration")?, s(lhs, "name"), uint_bits(ty(lhs))?, obj(a, "rightHandSide"))
+            (
+                int(lhs, "referencedDeclaration")?,
+                s(lhs, "name"),
+                uint_bits(ty(lhs))?,
+                obj(a, "rightHandSide"),
+            )
         }
         _ => return None,
     };
@@ -867,8 +917,12 @@ pub(super) fn counter(
     let init = start.map_or(Bound::Literal(Int::from(0u8)), bound);
     let e = obj(lp, "loopExpression").and_then(|e| obj(e, "expression"))?;
     let step = match (nt(e), s(e, "operator")) {
-        ("UnaryOperation", "++") if obj(e, "subExpression").and_then(ident) == Some(vid) => Step::Increment,
-        ("UnaryOperation", "--") if obj(e, "subExpression").and_then(ident) == Some(vid) => Step::Decrement,
+        ("UnaryOperation", "++") if obj(e, "subExpression").and_then(ident) == Some(vid) => {
+            Step::Increment
+        }
+        ("UnaryOperation", "--") if obj(e, "subExpression").and_then(ident) == Some(vid) => {
+            Step::Decrement
+        }
         ("Assignment", op @ ("+=" | "-="))
             if obj(e, "leftHandSide").and_then(ident) == Some(vid)
                 && obj(e, "rightHandSide").and_then(number) == Some(U256::from(1)) =>
@@ -878,7 +932,8 @@ pub(super) fn counter(
         _ => return None,
     };
     let c = obj(lp, "condition").filter(|c| nt(c) == "BinaryOperation")?;
-    let (mut op, lhs, rhs) = (s(c, "operator"), obj(c, "leftExpression")?, obj(c, "rightExpression")?);
+    let (mut op, lhs, rhs) =
+        (s(c, "operator"), obj(c, "leftExpression")?, obj(c, "rightExpression")?);
     let limit = if ident(lhs) == Some(vid) {
         rhs
     } else if ident(rhs) == Some(vid) {
