@@ -17,7 +17,7 @@ cargo run -p solar-certify -- run FILE.sol [--contract C] [--name NAME] [--loops
     [--tier compiled|functional|certified|lifecycle] [-- SOLAR_OPTIONS...]
 ```
 
-`run --tier open-functional` is refused before any step: the driver has no route for a contract
+`run --tier open_functional` is refused before any step: the driver has no route for a contract
 that calls out yet.
 
 `solar-certify pins` checks `tools/certify/pins.json` against `solidity-lean.rev`,

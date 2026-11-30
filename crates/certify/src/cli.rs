@@ -134,11 +134,12 @@ impl Env {
     }
 }
 
-/// The refusal of `--tier open-functional`.
-pub const OPEN_TIER_REFUSED: &str = "--tier open-functional is not supported yet: the driver has no route for a contract that calls out";
+/// The refusal of `--tier open_functional`.
+pub const OPEN_TIER_REFUSED: &str = "--tier open_functional is not supported yet: the driver has no route for a contract that calls out";
 
-/// The tier a run asks for.
+/// The tier a run asks for, spelled as the schema's [`Tier`] (`open_functional`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
 pub enum TierArg {
     /// Equivalence with a gas bound, termination and resources, without a specification.
     Compiled,
@@ -1398,7 +1399,7 @@ CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixtur
         std::fs::write(&file, "contract Foo {}\n").unwrap();
         let file = file.to_str().unwrap();
         for extra in [&[][..], &["--prepare-only"][..]] {
-            let mut argv = vec!["solar-certify", "run", file, "--tier", "open-functional"];
+            let mut argv = vec!["solar-certify", "run", file, "--tier", "open_functional"];
             argv.extend_from_slice(extra);
             let Cmd::Run(args) = Cli::parse_from(argv).command else { unreachable!("a run") };
             let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -1792,6 +1793,25 @@ the run's outputs: []
 Certified/foo/bar.sol: ["provenance: the solidity-lean checkout is not its commit: untracked or ignored: Certified/foo/bar.sol;"]
 Certified/foo/sub/bytecode.hex: ["provenance: the solidity-lean checkout is not its commit: untracked or ignored: Certified/foo/sub/bytecode.hex;"]
 "#]]
+        );
+    }
+
+    #[test]
+    fn tiers_as_the_schema_spells_them() {
+        for t in TierArg::value_variants() {
+            let name = t.to_possible_value().unwrap().get_name().to_string();
+            let schema = serde_json::to_value(Tier::from(*t)).unwrap();
+            assert_eq!(name, schema.as_str().unwrap());
+            assert_eq!(name, tier_name(Tier::from(*t)));
+        }
+        let parse =
+            |tier: &str| Cli::try_parse_from(["solar-certify", "run", "a.sol", "--tier", tier]);
+        let Cmd::Run(args) = parse("open_functional").unwrap().command else { unreachable!() };
+        assert_eq!(args.tier, TierArg::OpenFunctional);
+        let refused = parse("open-functional").unwrap_err().to_string();
+        snapbox::assert_data_eq!(
+            refused.lines().next().unwrap(),
+            snapbox::str!["error: invalid value 'open-functional' for '--tier <TIER>'"]
         );
     }
 }
