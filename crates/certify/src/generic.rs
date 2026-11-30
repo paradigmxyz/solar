@@ -376,3 +376,94 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
 pub fn blocked(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Option<Vec<Blocked>> {
     envelope(facts, iface, opts).blocked()
 }
+
+/// The opcodes in the runtime bytecode outside the fragment (generic.py `BAD_OPS`, line 126):
+/// calls, creation, self-destruct, gas and return data reads, balances and code reads.
+pub const BAD_OPS: &[(u8, &str)] = &[
+    (0xF0, "CREATE"),
+    (0xF1, "CALL"),
+    (0xF2, "CALLCODE"),
+    (0xF4, "DELEGATECALL"),
+    (0xF5, "CREATE2"),
+    (0xFA, "STATICCALL"),
+    (0xFF, "SELFDESTRUCT"),
+    (0x5A, "GAS"),
+    (0x3D, "RETURNDATASIZE"),
+    (0x3E, "RETURNDATACOPY"),
+    (0x31, "BALANCE"),
+    (0x47, "SELFBALANCE"),
+    (0x3B, "EXTCODESIZE"),
+    (0x3C, "EXTCODECOPY"),
+    (0x3F, "EXTCODEHASH"),
+];
+
+/// The first library placeholder `__$<34 hex digits>$__` in `hex`, as a character offset
+/// (generic.py `LIBRARY_PLACEHOLDER`, line 1939).
+fn library_placeholder(hex: &str) -> Option<usize> {
+    let b = hex.as_bytes();
+    (0..(b.len() + 1).saturating_sub(40)).find(|&i| {
+        b[i..i + 3] == *b"__$"
+            && b[i + 37..i + 40] == *b"$__"
+            && b[i + 3..i + 37].iter().all(u8::is_ascii_hexdigit)
+    })
+}
+
+/// The runtime bytecode's opcodes outside the fragment, each with its first pc, in the order first
+/// found, after `unlinked library` with the byte offset of the first library placeholder
+/// (generic.py `scan_bytecode`, line 1942). Placeholders scan as zeros; the scan stops at
+/// `INVALID` (0xfe), the start of the metadata.
+pub fn scan_bytecode(hex: &str) -> Result<Vec<(String, usize)>, String> {
+    let mut found: Vec<(String, usize)> = Vec::new();
+    let mut hex = hex.to_string();
+    if let Some(at) = library_placeholder(&hex) {
+        found.push(("unlinked library".into(), at / 2));
+        while let Some(i) = library_placeholder(&hex) {
+            hex.replace_range(i..i + 40, &"0".repeat(40));
+        }
+    }
+    let code = alloy_primitives::hex::decode(&hex)
+        .map_err(|e| format!("the runtime bytecode is not hex: {e}"))?;
+    let mut i = 0;
+    while i < code.len() {
+        let op = code[i];
+        if op == 0xFE {
+            break;
+        }
+        if let Some((_, name)) = BAD_OPS.iter().find(|(o, _)| *o == op)
+            && !found.iter().any(|(n, _)| n == name)
+        {
+            found.push(((*name).into(), i));
+        }
+        i += 1 + if (0x60..=0x7F).contains(&op) { (op - 0x5F) as usize } else { 0 };
+    }
+    Ok(found)
+}
+
+/// The reasons the bytecode scan blocks with (generic.py lines 7061-7078).
+pub fn bytecode_reasons(found: &[(String, usize)]) -> Vec<Reason> {
+    found
+        .iter()
+        .map(|(op, pc)| {
+            if op == "unlinked library" {
+                Reason::new(
+                    "unlinked library",
+                    format!("byte {pc}"),
+                    "the runtime bytecode has an unlinked library placeholder",
+                )
+            } else {
+                Reason::new(
+                    "bytecode",
+                    format!("pc {pc}"),
+                    format!("the runtime bytecode has {op}"),
+                )
+            }
+        })
+        .collect()
+}
+
+/// What blocks the runtime bytecode `hex`, grouped as the `BLOCKED` line lists it, or
+/// `None`.
+pub fn bytecode_blocked(hex: &str) -> Result<Option<Vec<Blocked>>, String> {
+    let found = scan_bytecode(hex)?;
+    Ok(if found.is_empty() { None } else { Some(group(&bytecode_reasons(&found))) })
+}
