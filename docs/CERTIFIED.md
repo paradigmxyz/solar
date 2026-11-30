@@ -173,7 +173,8 @@ never evidence.
 ## How a run is checked
 
 [scripts/certify](../scripts/certify) certifies one contract. It stops with an error when a step below fails. It uses the pinned
-solidity-lean checkout and a compiler built from this checkout's committed sources, compiles the
+solidity-lean checkout and a compiler built from this checkout's committed sources (outside CI a
+`CERTIFY_ALLOW_*` override can relax either, and the record then lists it as a caveat), compiles the
 contract, checks that exporting the stages leaves the bytes unchanged and that the bytes equal the
 committed `bytecode.hex` when one exists, writes and builds the proofs, and audits every theorem's
 axioms. When the contract's directory has a `shape.json`, it then writes the published statement
