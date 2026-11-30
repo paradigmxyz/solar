@@ -182,6 +182,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             return self.exec_loop_unrolled(s, cond, next, body, false, &invs);
         }
         let targets = self.loop_targets(cond, body, next);
+        if std::env::var_os("SOLAR_VERIFY_DEBUG").is_some() && self.trial == 0 {
+            eprintln!("infer: loop writes {targets:?}");
+        }
         // NOTE: a call in the body that writes a memory array passed to it havocs that array at
         // the head, but the frame of what the call leaves unchanged is then quantified, and the
         // solver answers unknown where a concrete counterexample exists. Refuse such loops until

@@ -3242,3 +3242,38 @@ fn opaque_unbounded_code() {
 fn infer_cap() {
     check("tests/cases/infer_cap.sol")
 }
+
+#[test]
+fn loop_error_ctor() {
+    check("tests/cases/loop_error_ctor.sol")
+}
+
+/// Proof cycles through modifier arguments, call-stable relations that read beyond the contract's
+/// own state, calls of a name an error also takes, and external calls of unbounded spec functions,
+/// in both modes.
+#[test]
+fn cycles_and_stability() {
+    for file in [
+        "tests/cases/proof_cycle_modifier_arg.sol",
+        "tests/cases/call_stable_balance.sol",
+        "tests/cases/error_name_call.sol",
+        "tests/cases/unbounded_external.sol",
+    ] {
+        check(file);
+        check_name_mode(file);
+    }
+}
+
+/// A local function pointer named like an error is a pointer, and call-stable relations hold
+/// neither over the synthetic world state nor across a delegatecall, in both modes.
+#[test]
+fn pointer_and_stability() {
+    for file in [
+        "tests/cases/error_name_pointer.sol",
+        "tests/cases/call_stable_world.sol",
+        "tests/cases/call_stable_delegate.sol",
+    ] {
+        check(file);
+        check_name_mode(file);
+    }
+}

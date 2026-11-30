@@ -1206,6 +1206,20 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         let g = format!("(and {})", parts.join(" "));
         let goal = g1.to_string();
+        if std::env::var_os("SOLAR_VERIFY_DEBUG_GROUND").is_some() {
+            eprintln!(
+                "ground: goal {goal}
+  {} facts on the path, {} grounded; indices {:?}
+  {}",
+                facts.len(),
+                parts.len() - 1,
+                idx,
+                parts[1..].join(
+                    "
+  "
+                )
+            );
+        }
         matches!(self.smt.check_ground(&g, &goal, ms), Res::Unsat)
     }
     fn split_prove(
@@ -4710,6 +4724,15 @@ impl<'p, 'a> Vc<'p, 'a> {
             || (n == "real" && !self.prog.declares("real"))
             || n.starts_with("__q")
             || self.prog.is_type_name(n)
+            // An error's or event's constructor, only where no function or variable (state,
+            // local or parameter) anywhere takes the name: a call of such a name may run that
+            // function, or one a variable of that name holds.
+            || (self.prog.error_names.contains(n)
+                && !self.prog.variables.contains(n)
+                && !self.prog.contracts.iter().any(|c| {
+                    c.funcs.iter().any(|f| f.name == n)
+                        || c.state.iter().any(|s| crate::hir::Names::display(&s.name) == n)
+                }))
     }
 
     /// What a call through a function pointer may write: what any internal function of its
