@@ -152,6 +152,10 @@ struct Target<'p, 'a> {
     invariants: bool,
     /// Why the target cannot be tested, when it cannot.
     untestable: Option<String>,
+    /// With `--spec-check-all`, the host's constructor parameters, when all are of value types:
+    /// each sample deploys with arguments drawn for them, so state only the constructor writes
+    /// varies too.
+    ctor: Option<Vec<VTy>>,
 }
 
 impl Target<'_, '_> {
@@ -415,6 +419,7 @@ fn collect<'p, 'a>(
             rets,
             invariants: f.is_entry() && !lib,
             untestable,
+            ctor: None,
         });
     }
     if all {
@@ -441,6 +446,7 @@ fn collect<'p, 'a>(
                     rets,
                     invariants: true,
                     untestable,
+                    ctor: None,
                 });
             }
         }
@@ -506,7 +512,27 @@ fn proved<'p, 'a>(
                 rets,
                 invariants: entry,
                 untestable,
+                ctor: ctor_params(program, c, snippet),
             });
+        }
+    }
+}
+
+/// The value-typed parameters of `c`'s own constructor (none without one), or None when one
+/// is not of a value type.
+fn ctor_params(
+    program: &Program<'_>,
+    c: &Contract<'_>,
+    snippet: &dyn Fn(Span) -> String,
+) -> Option<Vec<VTy>> {
+    if c.kind.is_library() {
+        return None;
+    }
+    match c.funcs.iter().find(|g| g.item.kind.is_constructor() && g.contract == c.name) {
+        None => Some(vec![]),
+        Some(g) => {
+            let (params, _, why) = signature(program, g, snippet);
+            why.is_none().then_some(params)
         }
     }
 }
@@ -1029,6 +1055,10 @@ fn check_target<'p, 'a>(
     );
     let invs: Vec<&'p Spec<'a>> =
         if t.invariants { t.host.invariants.iter().collect() } else { vec![] };
+    // With `--spec-check-all`, state only the constructor writes keeps its deployed value.
+    let written = if o.all { v.entry_writes() } else { None };
+    // A `@custom:succeeds-to-here` statement limits what the succeeds-if promises.
+    let partial = program.succeeds_mark(f).is_some();
     let pre_specs: Vec<&'p Spec<'a>> = f.requires.iter().chain(invs.iter().copied()).collect();
     let succ_specs: Vec<&'p Spec<'a>> = f.succeeds.iter().collect();
     let post_specs: Vec<(&'p Spec<'a>, &'static str)> = f
@@ -1063,7 +1093,33 @@ fn check_target<'p, 'a>(
     };
     for i in 0..o.runs {
         let mut chain = Chain::new();
-        let (ok, out, addr) = chain.tx(TxKind::Create, creation.clone())?;
+        // Constructor arguments drawn for this sample, when the host takes value types; zero
+        // arguments when it reverts on them.
+        let mut ctor_args: Vec<BigInt> = vec![];
+        let (mut ok, mut out, mut addr) = (false, vec![], None);
+        if let Some(ps) = t.ctor.as_ref().filter(|ps| !ps.is_empty()) {
+            let mut code = bin.to_vec();
+            for (j, p) in ps.iter().enumerate() {
+                let mut x = draw(&p.ty, i, j + 3, &mut rng);
+                let mut pool = ctor_args.clone();
+                if p.word == Word::Uint(160) {
+                    pool.push(addr_int(CALLER));
+                }
+                if let Some(y) = near(&p.ty, &pool, &mut rng) {
+                    x = y;
+                }
+                code.extend(encode(p.word, &x));
+                ctor_args.push(x);
+            }
+            (ok, out, addr) = chain.tx(TxKind::Create, code)?;
+            if !ok {
+                ctor_args.clear();
+                chain = Chain::new();
+            }
+        }
+        if !ok {
+            (ok, out, addr) = chain.tx(TxKind::Create, creation.clone())?;
+        }
         let Some(at) = addr.filter(|_| ok) else {
             return Err(format!(
                 "deploying `{}` with zero constructor arguments reverted (0x{})",
@@ -1077,8 +1133,8 @@ fn check_target<'p, 'a>(
             if o.all {
                 // The oracle of mutation testing looks for the corner cases specs are about:
                 // an address argument that is the caller or the contract, a value next to
-                // another argument.
-                let mut pool = args.clone();
+                // another argument or a constructor argument.
+                let mut pool = [args.as_slice(), &ctor_args].concat();
                 if p.word == Word::Uint(160) {
                     pool.extend([addr_int(CALLER), addr_int(at)]);
                 }
@@ -1088,7 +1144,9 @@ fn check_target<'p, 'a>(
             }
             args.push(x);
         }
-        let keys = write_state(&mut chain, at, slots, t, &args, i, &mut rng, o.all)?;
+        // State values may land next to the arguments and the constructor's.
+        let drawn = [args.as_slice(), &ctor_args].concat();
+        let keys = write_state(&mut chain, at, slots, t, &drawn, i, &mut rng, o.all, &written)?;
         let pre = read_state(&mut chain, at, slots, &keys)?;
         let words: Vec<[u8; 32]> =
             t.params.iter().zip(&args).map(|(p, a)| encode(p.word, a)).collect();
@@ -1134,7 +1192,7 @@ fn check_target<'p, 'a>(
         };
         if !succ_specs.is_empty() && all(&eval(&mut v, &sample, &succ_specs)?) == Some(true) {
             st.succeeds += 1;
-            if !ok && !st.violations.iter().any(|x| x.what == REVERTS) {
+            if !ok && !partial && !st.violations.iter().any(|x| x.what == REVERTS) {
                 let data = if out.is_empty() {
                     String::new()
                 } else {
@@ -1357,6 +1415,7 @@ fn write_state(
     i: usize,
     rng: &mut Rng,
     correlate: bool,
+    written: &Option<std::collections::BTreeSet<String>>,
 ) -> Result<Vec<Vec<BigInt>>, String> {
     let mut keys_of = vec![];
     // With `correlate`, values already drawn (the arguments, then the state written so far),
@@ -1364,6 +1423,26 @@ fn write_state(
     let mut pool: Vec<BigInt> = if correlate { args.to_vec() } else { vec![] };
     for (j, s) in slots.iter().enumerate() {
         let (val, mut keys) = (&s.val, vec![]);
+        if written.as_ref().is_some_and(|w| !w.contains(&s.name)) {
+            // Only the constructor writes it: read it at the keys the specs may name.
+            if let Some(k) = &s.key {
+                keys.extend(
+                    t.params
+                        .iter()
+                        .zip(args)
+                        .filter(|(p, _)| p.word == k.word)
+                        .map(|(_, a)| a.clone()),
+                );
+                if k.word == Word::Uint(160) {
+                    keys.extend([addr_int(CALLER), addr_int(at)]);
+                }
+                keys.push(BigInt::from(0));
+                keys.sort();
+                keys.dedup();
+            }
+            keys_of.push(keys);
+            continue;
+        }
         match &s.key {
             None if s.settable => {
                 let mut x = draw(&val.ty, i, j + 7, rng);

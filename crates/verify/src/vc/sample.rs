@@ -69,6 +69,14 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         if let Some(post) = s.post {
             self.old = Some(self.env.clone());
+            // What the sample did not observe after the call may differ from what it was
+            // before: a fresh constant, not the pre-state's, or a spec relating the two (`x ==
+            // old(x) + 1`) would be decided by an equation no execution showed.
+            let c = self.c;
+            for sv in c.state.iter().filter(|sv| !sv.constant && !sv.immutable) {
+                let v = self.fresh_var(&sv.name, &sv.ty);
+                self.env.insert(sv.name.clone(), v);
+            }
             self.set_concrete(post);
             for ((n, ty), t) in self.keyed_rets(f).iter().zip(s.rets) {
                 self.env.insert(n.clone(), Var { ty: ty.clone(), t: t.clone(), len: None });
@@ -96,6 +104,18 @@ impl<'p, 'a> Vc<'p, 'a> {
             });
         }
         Ok(out)
+    }
+
+    /// The state variables an entry point other than the constructor may write, or None when
+    /// some entry point's writes are not known. The others keep what the constructor left them:
+    /// the proofs may rest on that (inferred invariants, instances pinned at deployment), so the
+    /// spec check of proved functions does not write them either.
+    pub(crate) fn entry_writes(&self) -> Option<BTreeSet<String>> {
+        let mut written = BTreeSet::new();
+        for f in self.c.funcs.iter().filter(|f| f.is_entry() && !f.item.kind.is_constructor()) {
+            written.extend(self.modset(f, &mut FxHashSet::default())?);
+        }
+        Some(written)
     }
 
     /// Binds the state variables of `vals` that the contract declares.
