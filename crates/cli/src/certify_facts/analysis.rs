@@ -464,6 +464,7 @@ pub(super) fn body_words(parts: &[&Value]) -> Vec<String> {
             match nt(n) {
                 t if is_loop(n) && !t.is_empty() => add("loop"),
                 "Break" => add("break"),
+                "InlineAssembly" => add("assembly"),
                 "Continue" => add("continue"),
                 "Return" => add("return"),
                 "EmitStatement" => add("log"),
