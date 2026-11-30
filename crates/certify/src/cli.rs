@@ -525,10 +525,10 @@ pub fn run_prepare(
     let tier = tier_name(request.tier);
     let record_rel = format!("{run_rel}/{}", layout.record);
     let lib = build_dir.join("lib/lean");
+    let published = run::Published::of_run(&request.name);
     let (mut status, mut outcome, report, replay) =
-        match guard::prove_guarded(&mut lean, &request_path, &lib, &prefix) {
+        match guard::prove_guarded(&mut lean, &request_path, &lib, &prefix, &published) {
             Ok(proved) => {
-                let published = run::Published::of_run(&request.name);
                 let replay = Some(&proved.replay);
                 let status =
                     run::decide(request.tier, &proved.check_final, replay, &published, &caveats);

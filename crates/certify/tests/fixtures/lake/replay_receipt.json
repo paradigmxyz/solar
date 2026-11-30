@@ -21,23 +21,36 @@
       "tool": "tools/certify/replay_closure.lean",
       "tool_sha256": "1414141414141414141414141414141414141414141414141414141414141414"
     },
-    "closure": 2,
+    "closure": 5,
     "closure_sha256": "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3",
     "constants": [
+      [
+        "Certified.r.Final.final",
+        "theorem"
+      ],
+      [
+        "Classical.choice",
+        "axiom"
+      ],
       [
         "Nat",
         "inductive"
       ],
       [
-        "Certified.r.Final.final",
-        "theorem"
+        "Quot.sound",
+        "axiom"
+      ],
+      [
+        "propext",
+        "axiom"
       ]
     ],
     "kinds": {
+      "axiom": 3,
       "inductive": 1,
       "theorem": 1
     },
-    "replayed_count": 2,
+    "replayed_count": 5,
     "shards": [
       {
         "exit": 0,
