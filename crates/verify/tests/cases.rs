@@ -3411,3 +3411,45 @@ fn spec_parser_names() {
         }
     }
 }
+
+/// A pure function named delegatecall leaves an address's delegatecall a call that may write
+/// anything: directly, in a library summary and in a loop, in both modes.
+#[test]
+fn delegatecall_name() {
+    for file in [
+        "tests/cases/delegatecall_name_direct.sol",
+        "tests/cases/delegatecall_name_library.sol",
+        "tests/cases/delegatecall_name_loop.sol",
+    ] {
+        check(file);
+        check_name_mode(file);
+    }
+}
+
+/// A library's pure function named delegatecall leaves an address's delegatecall a call that may
+/// write anything: directly, in a library summary and in a loop, in both modes.
+#[test]
+fn delegatecall_libname() {
+    for file in [
+        "tests/cases/delegatecall_libname_direct.sol",
+        "tests/cases/delegatecall_libname_library.sol",
+        "tests/cases/delegatecall_libname_loop.sol",
+    ] {
+        check(file);
+        check_name_mode(file);
+    }
+}
+
+/// An address variable named like a library keeps its delegatecall a call that may write anything,
+/// with call options too: directly, in a library summary and in a loop, in both modes.
+#[test]
+fn delegatecall_varname() {
+    for file in [
+        "tests/cases/delegatecall_varname_direct.sol",
+        "tests/cases/delegatecall_varname_library.sol",
+        "tests/cases/delegatecall_varname_loop.sol",
+    ] {
+        check(file);
+        check_name_mode(file);
+    }
+}

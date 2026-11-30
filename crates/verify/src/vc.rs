@@ -5021,6 +5021,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     ExprKind::Member(base, m) => {
                         let m = m.as_str();
+                        // An address's call, delegatecall or callcode runs outside code, and a
+                        // delegatecall or callcode runs it on this contract's own storage: it may
+                        // write anything, before anything resolves the call (a variable
+                        // may be named like a library, and a library may declare functions of
+                        // those names, which then only add their own effects).
+                        if matches!(m, "delegatecall" | "callcode")
+                            || (m == "call" && !self.lock_modset.get())
+                        {
+                            *all = true;
+                        }
                         // A call the type checker resolves to a function `using for` attaches
                         // runs that function alone, with the receiver as its first argument.
                         if let Some((_, f)) = self.resolved_lib_fn(callee.span, true) {
@@ -5367,6 +5377,11 @@ impl<'p, 'a> Vc<'p, 'a> {
         // name (a token's `transfer(to, amount)`) may run any code. `abi.*` never reaches here.
         if nargs == 1 && ["transfer", "send", "staticcall"].contains(&m) {
             return true;
+        }
+        // The address members that run other code, on this contract's storage too: never static,
+        // whatever functions of their names the program declares.
+        if matches!(m, "call" | "delegatecall" | "callcode") {
+            return false;
         }
         let mut found = false;
         for c in &self.prog.contracts {
