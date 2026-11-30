@@ -5,6 +5,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use alloy_primitives::U256;
+use serde_json::{Value, json};
 use snapbox::{Data, assert_data_eq, str};
 use solar_certify_infer::{
     MAX_DEPTH, MAX_NODES,
@@ -74,7 +75,8 @@ fn read_case(dir: &Path) -> (LoopLeaves, Options) {
     (leaves, opts)
 }
 
-/// Every recorded case: the same report (and candidate file) as the inference it replaces.
+/// Every recorded case: the same report (and candidate file) as the inference it replaces, up to
+/// what z3 chooses ([`assert_same_up_to_z3`]).
 #[test]
 fn differential() {
     if !have_z3() {
@@ -91,13 +93,10 @@ fn differential() {
         let mut rep = out.report.clone();
         rep.insert("exit", json::J::Num(out.code().to_string()));
         let text = serde_json::to_string_pretty(&rep).unwrap() + "\n";
-        assert_data_eq!(text, Data::read_from(&dir.join("expected_report.json"), None).raw());
+        assert_same_up_to_z3(&text, &dir.join("expected_report.json"));
         if let Some(c) = out.candidate_json() {
             let text = serde_json::to_string_pretty(&c).unwrap() + "\n";
-            assert_data_eq!(
-                text,
-                Data::read_from(&dir.join("expected_candidate.json"), None).raw()
-            );
+            assert_same_up_to_z3(&text, &dir.join("expected_candidate.json"));
         } else {
             assert!(!dir.join("expected_candidate.json").exists(), "{}", dir.display());
         }
@@ -585,10 +584,255 @@ fn while_route_candidate() {
     let c = while_candidate("C.f", &src, &mir, &["i <= n".into()], &opts).unwrap();
     assert_eq!(c.source, CandidateSource::Annotation);
     let text = serde_json::to_string_pretty(&c).unwrap() + "\n";
-    assert_data_eq!(
-        text,
-        Data::read_from(&fixtures().join("../loop_candidate_while.json"), None).raw()
-    );
+    assert_same_up_to_z3(&text, &fixtures().join("../loop_candidate_while.json"));
     let none = while_candidate("C.f", &src, &mir, &["i <= m".into()], &opts).unwrap();
     assert_eq!(none.source, CandidateSource::Inferred);
+}
+
+/// Asserts that `actual` is the document recorded at `path` up to what z3 chooses, and shows the
+/// exact difference otherwise (blessing records the output itself).
+///
+/// The recorded documents come from `loop_infer.py`, which prints Spacer's interpretation and z3's
+/// counterexamples as z3 gives them: on the transfer case z3 4.8.12 gives `x0 + 0 = x1 + x2` and
+/// z3 4.15.4 gives `x1 + x2 = x0 + 0`, and the Python prints each as given, as the inference does.
+/// What the inference decides itself (the candidates, the measure, the sequents, their count and
+/// verdicts) does not depend on z3's choices, so only those choices are compared semantically:
+/// the sides of `=` and `lin` and the operands of commutative operations in any order, the
+/// conjuncts of an invariant and the hypotheses of a sequent as sets, and a sequent's
+/// counterexample by its variables alone (`wrong_candidate_names_the_sequent` checks that one
+/// refutes its sequent). A candidate's `I_lean` is the Lean rendering of its `I`, checked here, so
+/// it is compared through `I`. The translation already gives each constant one form (strict
+/// comparisons as non-strict ones by one, constants on one side), as the Python's does. A
+/// document with a number past `u64`, which `Value` would round, is compared exactly.
+fn assert_same_up_to_z3(actual: &str, path: &Path) {
+    let doc: Value = serde_json::from_str(actual).unwrap();
+    if let (Some(Value::Array(fs)), Some(Value::String(lean))) = (doc.get("I"), doc.get("I_lean")) {
+        let fs: Vec<_> = fs
+            .iter()
+            .map(|f| lean_f(&parse_legacy_f(&json::parse(&f.to_string()).unwrap()).unwrap()))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(*lean, format!("[{}]", fs.join(", ")));
+    }
+    let expected = std::fs::read_to_string(path).unwrap();
+    let canonical = |text: &str| {
+        let v: Value = serde_json::from_str(text).unwrap();
+        exact_numbers(&v).then(|| up_to_z3(v))
+    };
+    let (a, e) = (canonical(actual), canonical(&expected));
+    if a.is_none() || a != e {
+        assert_data_eq!(actual, Data::read_from(path, None).raw());
+    }
+}
+
+/// Whether every number in `v` is an integer `Value` holds exactly.
+fn exact_numbers(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => !n.is_f64(),
+        Value::Array(xs) => xs.iter().all(exact_numbers),
+        Value::Object(m) => m.values().all(exact_numbers),
+        _ => true,
+    }
+}
+
+/// A report, candidate or invariant document in the form [`assert_same_up_to_z3`] compares.
+fn up_to_z3(v: Value) -> Value {
+    let sorted = |xs: Vec<Value>| {
+        let mut xs: Vec<_> = xs.into_iter().map(up_to_z3).collect();
+        xs.sort_by_cached_key(Value::to_string);
+        Value::Array(xs)
+    };
+    let math = |xs: Vec<Value>| {
+        let mut xs: Vec<_> = xs
+            .into_iter()
+            .map(|x| x.as_str().map_or(x.clone(), |s| canon_math(s).into()))
+            .collect();
+        xs.sort_by_cached_key(Value::to_string);
+        Value::Array(xs)
+    };
+    let v = match v {
+        Value::Object(m) => Value::Object(
+            m.into_iter()
+                .map(|(k, x)| {
+                    let x = match (k.as_str(), x) {
+                        ("I" | "conjuncts", Value::Array(xs)) => sorted(xs),
+                        ("I_math" | "hyps", Value::Array(xs)) => math(xs),
+                        ("goal", Value::String(s)) => canon_math(&s).into(),
+                        ("I_lean", _) => Value::Null,
+                        ("failed", Value::Array(xs)) => Value::Array(
+                            xs.into_iter()
+                                .map(|mut f| {
+                                    if let Some(Value::Object(c)) = f.get_mut("counterexample") {
+                                        c.values_mut().for_each(|x| *x = Value::Null);
+                                    }
+                                    up_to_z3(f)
+                                })
+                                .collect(),
+                        ),
+                        (_, x) => up_to_z3(x),
+                    };
+                    (k, x)
+                })
+                .collect(),
+        ),
+        Value::Array(xs) => Value::Array(xs.into_iter().map(up_to_z3).collect()),
+        v => v,
+    };
+    let pair = |a: &Value, b: &Value| {
+        let mut ab = [a.clone(), b.clone()];
+        ab.sort_by_cached_key(Value::to_string);
+        ab
+    };
+    const COMMUTATIVE: [&str; 6] = ["add", "mul", "and", "or", "xor", "eq"];
+    match v {
+        // A positional formula or word: `lin` is `a + d = b + c`.
+        Value::Array(xs) => match (xs.first().and_then(Value::as_str), xs.len()) {
+            (Some("lin"), 5) => {
+                let [l, r] = pair(&json!(pair(&xs[1], &xs[4])), &json!(pair(&xs[2], &xs[3])));
+                json!(["lin", l[0], r[0], r[1], l[1]])
+            }
+            (Some("eq" | "or"), 3) => {
+                json!([xs[0], pair(&xs[1], &xs[2])[0], pair(&xs[1], &xs[2])[1]])
+            }
+            (Some("bin"), 4) if COMMUTATIVE.contains(&xs[1].as_str().unwrap_or("")) => {
+                let [a, b] = pair(&xs[2], &xs[3]);
+                json!(["bin", xs[1], a, b])
+            }
+            _ => Value::Array(xs),
+        },
+        // A schema formula or word.
+        Value::Object(m) if m.len() == 1 => {
+            let (k, x) = m.iter().next().unwrap();
+            match (k.as_str(), x) {
+                ("lin", x) => {
+                    let [l, r] =
+                        pair(&json!(pair(&x["a"], &x["d"])), &json!(pair(&x["b"], &x["c"])));
+                    json!({ "lin": { "a": l[0], "b": r[0], "c": r[1], "d": l[1] } })
+                }
+                ("eq", x) => {
+                    let [a, b] = pair(&x["a"], &x["b"]);
+                    json!({ "eq": { "a": a, "b": b } })
+                }
+                ("or", x) => {
+                    let [f, g] = pair(&x["f"], &x["g"]);
+                    json!({ "or": { "f": f, "g": g } })
+                }
+                ("bin", x) if COMMUTATIVE.contains(&x["op"].as_str().unwrap_or("")) => {
+                    let [a, b] = pair(&x["a"], &x["b"]);
+                    json!({ "bin": { "op": x["op"], "a": a, "b": b } })
+                }
+                _ => Value::Object(m),
+            }
+        }
+        v => v,
+    }
+}
+
+/// The parts of `s` between its occurrences of `sep` outside parentheses.
+fn top_split<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
+    let (b, mut out, mut depth, mut start, mut i) = (s.as_bytes(), vec![], 0i32, 0, 0);
+    while i < b.len() {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && b[i..].starts_with(sep.as_bytes()) {
+            out.push(&s[start..i]);
+            i += sep.len();
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// The inside of `t` when its first parenthesis closes at its end.
+fn parenthesized(t: &str) -> Option<&str> {
+    let inner = t.strip_prefix('(')?.strip_suffix(')')?;
+    let mut depth = 0i32;
+    for c in inner.bytes() {
+        depth += match c {
+            b'(' => 1,
+            b')' => -1,
+            _ => 0,
+        };
+        if depth < 0 {
+            return None;
+        }
+    }
+    Some(inner)
+}
+
+/// A formula as [`fmt_f`] writes it, with the sides of `=` (and the terms of each) and the operands
+/// of `+`, `==` and `or` sorted.
+fn canon_math(s: &str) -> String {
+    if let Some(f) = s.strip_prefix("not (").and_then(|f| f.strip_suffix(')')) {
+        return format!("not ({})", canon_math(f));
+    }
+    if let Some(inner) = parenthesized(s)
+        && let [f, g] = top_split(inner, " or ")[..]
+    {
+        let mut fg = [canon_math(f), canon_math(g)];
+        fg.sort();
+        return format!("({})", fg.join(" or "));
+    }
+    let sum = |side: &str| {
+        let mut ts: Vec<_> = top_split(side, " + ").into_iter().map(canon_term).collect();
+        ts.sort();
+        ts.join(" + ")
+    };
+    if let [l, r] = top_split(s, " = ")[..] {
+        let mut sides = [sum(l), sum(r)];
+        sides.sort();
+        return sides.join(" = ");
+    }
+    for rel in [" <= ", " < ", " != ", " == "] {
+        if let [l, r] = top_split(s, rel)[..] {
+            return format!("{}{rel}{}", canon_term(l), canon_term(r));
+        }
+    }
+    s.to_string()
+}
+
+/// A word as `fmt_w` writes it, with the operands of `+` and `==` sorted.
+fn canon_term(t: &str) -> String {
+    let Some(inner) = parenthesized(t) else { return t.to_string() };
+    for sep in [" + ", " == ", " - ", " < ", " > "] {
+        if let [a, b] = top_split(inner, sep)[..] {
+            let mut ab = [canon_term(a), canon_term(b)];
+            if matches!(sep, " + " | " == ") {
+                ab.sort();
+            }
+            return format!("({})", ab.join(sep));
+        }
+    }
+    t.to_string()
+}
+
+/// z3 4.8.12's and z3 4.15.4's transfer invariants compare equal, and a different one does not.
+#[test]
+fn reports_compare_up_to_z3() {
+    let report = |i: Value, math: [&str; 2]| {
+        up_to_z3(json!({ "I": i, "I_math": math, "engines": { "spacer": { "I_math": math } } }))
+    };
+    let le = json!(["le", ["arg", 2], ["arg", 0]]);
+    let old = report(
+        json!([["lin", ["arg", 0], ["arg", 1], ["arg", 2], ["lit", 0]], le]),
+        ["x0 + 0 = x1 + x2", "x2 <= x0"],
+    );
+    let new = report(
+        json!([le, ["lin", ["arg", 1], ["arg", 0], ["lit", 0], ["arg", 2]]]),
+        ["x2 <= x0", "x1 + x2 = x0 + 0"],
+    );
+    let other = report(
+        json!([["lin", ["arg", 0], ["arg", 1], ["arg", 2], ["lit", 1]], le]),
+        ["x0 + 1 = x1 + x2", "x2 <= x0"],
+    );
+    assert_eq!(old, new);
+    assert_ne!(old, other);
+    assert_eq!(canon_math("(x2 + 1) <= ((x1 + 3) - 1)"), "(1 + x2) <= ((3 + x1) - 1)");
+    assert_ne!(canon_math("x1 <= x2"), canon_math("x2 <= x1"));
 }
