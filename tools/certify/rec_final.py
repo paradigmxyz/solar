@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The published final theorem of a self-recursive contract (Phase 3, slice 5; RECURSION.md).
+"""The published final theorem of a self-recursive contract (docs/CERTIFIED.md, recursion).
 
 The generic source stage erases a function's body to a finite tree and inlines the internal calls
 it erases, so a function that calls itself has no erasure (the "erasure Lowering" refuses it), and

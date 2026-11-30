@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The source stage of a self-recursive function: bind solidity-lean's Verify/Phase3/RecSource to a
-Solidity file (Phase 3, slice 4; see RECURSION.md).
+Solidity file (see docs/CERTIFIED.md, recursion).
 
 The generic source stage erases a function's body to a finite tree (eraseStmt) and inlines every
 internal call it erases, so a function that calls itself has no erasure and the driver refuses it
