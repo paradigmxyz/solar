@@ -16,7 +16,7 @@ use super::{ENV_READS, data_key, immediate_word, log_topics, mir_params, multi_r
 use alloy_primitives::U256;
 use serde::{Deserialize, Serialize};
 use solar_certify_schema::{
-    self as schema, Envelope, Hex, Word,
+    self as schema, Body, Envelope, Hex, Word,
     manifest::{
         Bytecode, Compiler, DataEntry, ImmutablePlaceholder, Remapping, Schedule, ScheduledBlock,
         ScheduledCall, ScheduledFunction, Slot, SourceFile, StageEntry, StageKind, StageManifest,
@@ -1244,4 +1244,37 @@ pub(super) fn documents(
     files.push(("stage_schedule.json".to_string(), Envelope::new(schedule).to_json()));
     files.push(("stages.json".to_string(), Envelope::new(manifest).to_json()));
     Ok(files)
+}
+
+/// Checks that the documents of the contract of `dir` are complete, before they are published:
+/// no stage is still pending, `stages.json` and `stage_schedule.json` read back, and every stage
+/// `stages.json` lists reads back as the stage it lists, with its digest.
+pub(super) fn check_complete(dir: &Path) -> Result<(), String> {
+    if dir.join(PENDING).exists() {
+        return Err("its stages are still pending: no stage manifest was written".to_string());
+    }
+    let read = |file: &str| {
+        let path = dir.join(file);
+        // The documents are this exporter's own output, not sources the source map loads.
+        #[allow(clippy::disallowed_methods)]
+        fs::read_to_string(&path).map_err(|e| io_error(&path, "read", e))
+    };
+    let unreadable = |file: &str, e: schema::ReadError| format!("`{file}` does not read back: {e}");
+    let manifest =
+        StageManifest::read(&read("stages.json")?).map_err(|e| unreadable("stages.json", e))?;
+    Schedule::read(&read("stage_schedule.json")?)
+        .map_err(|e| unreadable("stage_schedule.json", e))?;
+    if manifest.stages.is_empty() {
+        return Err("`stages.json` lists no stage".to_string());
+    }
+    for entry in &manifest.stages {
+        let text = read(&entry.file)?;
+        let stage = Stage::read(&text).map_err(|e| unreadable(&entry.file, e))?;
+        if digest(text.as_bytes()) != entry.sha256
+            || (stage.index, stage.pass.as_str()) != (entry.index, entry.pass.as_str())
+        {
+            return Err(format!("`{}` is not the stage `stages.json` lists", entry.file));
+        }
+    }
+    Ok(())
 }

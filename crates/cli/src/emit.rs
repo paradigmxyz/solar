@@ -257,8 +257,9 @@ fn lean_manifest_info<'a>(
 }
 
 /// Writes the stage manifest of a MIR input, when `-Zemit-lean-stages` exported its stages.
-/// Only an input without program data or immutables has one: assembly records where it places
-/// either for a contract, not for a MIR input.
+/// Only an input without program data or immutables can have one: assembly records where it
+/// places either for a contract, not for a MIR input, so the stages of any other input cannot be
+/// completed, which fails the compilation.
 fn emit_mir_input_manifest(
     gcx: Gcx<'_>,
     file: &solar_interface::source_map::SourceFile,
@@ -266,11 +267,25 @@ fn emit_mir_input_manifest(
     runtime: &[u8],
     libraries: bool,
 ) -> Result {
-    if gcx.sess.opts.unstable.emit_lean_stages.is_none()
-        || !module.data.is_empty()
-        || module.iter_immutables().next().is_some()
-    {
+    if gcx.sess.opts.unstable.emit_lean_stages.is_none() {
         return Ok(());
+    }
+    let unplaced = if !module.data.is_empty() {
+        Some("program data")
+    } else if module.iter_immutables().next().is_some() {
+        Some("immutables")
+    } else {
+        None
+    };
+    if let Some(unplaced) = unplaced {
+        return Err(gcx
+            .dcx()
+            .err(format!(
+                "-Zemit-lean-stages: the stages of MIR input `{}` cannot be completed: \
+                 assembly does not place the {unplaced} of a MIR input",
+                module.name
+            ))
+            .emit());
     }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let sources = vec![(file.name.display().to_string(), file.src.as_bytes())];

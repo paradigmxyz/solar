@@ -101,7 +101,10 @@
 //! and [`finish`] publishes them with one rename only when the whole compilation succeeded, so
 //! a failed compilation, or a failed publication, leaves no file of any contract and does not
 //! create the directory, not even empty. Standard JSON publishes them ([`publish`]) only once
-//! its whole output is written and reports no error. Each
+//! its whole output is written and reports no error. Before the rename, each contract's export
+//! must be complete: both manifests written, every stage they list there, no placeholder left in
+//! a Lean file, and every document read back; an export that cannot be completed, such as that of
+//! a MIR input with program data, fails the compilation instead. Each
 //! stage is decided as the Lean one is, by comparing it with the last of its family, and a
 //! disagreement between the two exporters is an error, so both number the stages alike.
 //!
@@ -262,9 +265,7 @@ pub fn publish(root: &Path, staging: &Path) -> std::result::Result<(), String> {
         .collect();
     names.sort();
     for name in names {
-        // NOTE: a contract without a manifest, such as a MIR input with program data, keeps
-        // its pending stage documents, which are never published.
-        json::finish(&staging.join(name))?;
+        check_complete(&staging.join(&name), &name.to_string_lossy())?;
     }
     if std::env::var_os(FAIL_PUBLISH_ENV).is_some() {
         return Err(format!("cannot publish `{}`: {FAIL_PUBLISH_ENV} is set", root.display()));
@@ -280,6 +281,46 @@ pub fn publish(root: &Path, staging: &Path) -> std::result::Result<(), String> {
         renamed => renamed,
     };
     renamed.map_err(|e| format!("cannot publish `{}`: {e}", root.display()))
+}
+
+/// Checks that the stages of `contract` in `dir` are complete before [`publish`] publishes them:
+/// its manifests are written, every Lean stage `manifest.json` lists is there, no Lean file still
+/// has a placeholder, and every document reads back (`json::check_complete`). An export that cannot
+/// be completed, such as that of a MIR input whose program data assembly does not place, fails here
+/// rather than publishing stages that no manifest binds.
+fn check_complete(dir: &Path, contract: &str) -> std::result::Result<(), String> {
+    let incomplete = |why: String| format!("the stages of `{contract}` are incomplete: {why}");
+    let path = dir.join("manifest.json");
+    // The stage files are this exporter's output, not sources the source map loads.
+    #[allow(clippy::disallowed_methods)]
+    let text =
+        fs::read_to_string(&path).map_err(|e| incomplete(format!("no `manifest.json`: {e}")))?;
+    let manifest: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| incomplete(format!("`manifest.json` does not read back: {e}")))?;
+    let stages = manifest["stages"].as_array().into_iter().flatten();
+    let listed = stages.map(|stage| stage["file"].as_str()).collect::<Option<Vec<_>>>();
+    let Some(listed) = listed.filter(|listed| !listed.is_empty()) else {
+        return Err(incomplete("`manifest.json` lists no stage".to_string()));
+    };
+    for file in listed.into_iter().chain(["Bytecode.lean", "Manifest.lean"]) {
+        if !dir.join(file).is_file() {
+            return Err(incomplete(format!("`{file}` is missing")));
+        }
+    }
+    let entries = fs::read_dir(dir).map_err(|e| format!("cannot read `{}`: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let Ok(file) = entry.file_name().into_string() else { continue };
+        if !file.ends_with(".lean") {
+            continue;
+        }
+        #[allow(clippy::disallowed_methods)]
+        let text = fs::read_to_string(entry.path())
+            .map_err(|e| format!("cannot read `{}`: {e}", entry.path().display()))?;
+        if text.contains('⟪') {
+            return Err(incomplete(format!("`{file}` still has a placeholder")));
+        }
+    }
+    json::check_complete(dir).map_err(incomplete)
 }
 
 /// Set in the environment, makes [`finish`] fail after writing every stage and before publishing

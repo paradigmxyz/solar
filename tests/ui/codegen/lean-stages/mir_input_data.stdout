@@ -1,0 +1,14 @@
+- ; === ROOT/tests/ui/codegen/lean-stages/mir_input_data.mir (before none) ===
++ ; === ROOT/tests/ui/codegen/lean-stages/mir_input_data.mir (after none) ===
+  @module MirInputData
+  @phase lowered
+  @data
+    payload_0: hex"11223344"
+  
+  ; runtime dispatch entry
+  fn @entry() [entry] {
+    bb0:
+      datacopy payload_0, 0, 4
+      returndata 0, 32
+  }
+  
