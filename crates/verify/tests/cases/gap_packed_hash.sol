@@ -23,9 +23,6 @@ contract Create2Predict {
     }
 
     /// @custom:ensures predicted == address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xfe), address(this), salt, keccak256(abi.encodePacked(hex"3d602d80600a3d3981f3363d3d373d3d3d363d73", impl, hex"5af43d82803e903d91602b57fd5bf3")))))))
-    // Refuting the claim needs a model of the hash axioms, which the solver may not find in
-    // time.
-    // expect: solver returned unknown
     function bad_prefix_byte(address impl, bytes32 salt) external view returns (address predicted) {
         bytes memory initCode =
             abi.encodePacked(hex"3d602d80600a3d3981f3363d3d373d3d3d363d73", impl, hex"5af43d82803e903d91602b57fd5bf3");
@@ -33,9 +30,6 @@ contract Create2Predict {
     }
 
     /// @custom:ensures predicted == address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(this), salt, keccak256(abi.encodePacked(hex"3d602d80600a3d3981f3363d3d373d3d3d363d73", impl, hex"5af43d82803e903d91602b57fd5bf4")))))))
-    // Refuting the claim needs a model of the hash axioms, which the solver may not find in
-    // time.
-    // expect: solver returned unknown
     function bad_other_init_code(address impl, bytes32 salt) external view returns (address predicted) {
         bytes memory initCode =
             abi.encodePacked(hex"3d602d80600a3d3981f3363d3d373d3d3d363d73", impl, hex"5af43d82803e903d91602b57fd5bf3");
@@ -64,9 +58,6 @@ contract Create2Predict {
 
     // Different splits of the same bytes hash alike.
     /// @custom:ensures (a.length != c.length) ==> result
-    // Refuting the claim needs a model of the hash axioms, which the solver may not find in
-    // time.
-    // expect: solver returned unknown
     function bad_split_distinct(bytes memory a, bytes memory b, bytes memory c, bytes memory d)
         external
         pure
@@ -76,9 +67,6 @@ contract Create2Predict {
     }
 
     /// @custom:ensures result
-    // Refuting the claim needs a model of the hash axioms, which the solver may not find in
-    // time.
-    // expect: solver returned unknown
     function bad_literal_split_distinct(bytes memory x, bytes memory y) external pure returns (bool result) {
         result = keccak256(abi.encodePacked(hex"0102", x)) != keccak256(abi.encodePacked(hex"01", y));
     }

@@ -1,9 +1,9 @@
 pragma solidity ^0.8.20;
 /// Hashes are injective only over preimages: packed encodings of other widths, or with a
 /// dynamic value inside, can collide, and different encodings of one value hash differently.
-/// The hashes are uninterpreted, so a claim they cannot settle is unknown, not refuted.
+/// The hashes are uninterpreted with injectivity as ground facts, so a claim they cannot settle
+/// gets a counterexample.
 contract Hashing {
-    // expect: solver returned unknown
     /// @custom:ensures (a != c) ==> result
     function bad_packed_widths(uint8 a, uint16 b, uint16 c, uint8 d) external pure returns (bool) {
         return keccak256(abi.encodePacked(a, b)) != keccak256(abi.encodePacked(c, d));
@@ -12,17 +12,14 @@ contract Hashing {
     function ok_packed_same_widths(uint8 a, uint16 b, uint8 c, uint16 d) external pure returns (bool) {
         return keccak256(abi.encodePacked(a, b)) != keccak256(abi.encodePacked(c, d));
     }
-    // expect: solver returned unknown
     /// @custom:ensures (keccak256(a) != keccak256(c)) ==> result
     function bad_packed_dynamic(bytes calldata a, bytes calldata b, bytes calldata c, bytes calldata d) external pure returns (bool) {
         return keccak256(abi.encodePacked(a, b)) != keccak256(abi.encodePacked(c, d));
     }
-    // expect: solver returned unknown
     /// @custom:ensures result
     function bad_sha_encodings(uint8 a) external pure returns (bool) {
         return sha256(abi.encode(a)) == sha256(abi.encodePacked(a));
     }
-    // expect: solver returned unknown
     /// @custom:ensures result
     function bad_signed_packed() external pure returns (bool) {
         return keccak256(abi.encodePacked(int8(-1))) != keccak256(abi.encodePacked(uint8(255)));
@@ -184,7 +181,6 @@ contract PeekPointer {
 /// The signature's selector is all `encodeWithSignature` encodes, and distinct signatures can share it.
 contract SigHashing {
     /// these two signatures share the selector 0x23b872dd, so their encodings are equal
-    // expect: solver returned unknown
     /// @custom:ensures result
     function bad_sig_collision() external pure returns (bool) {
         if (keccak256(abi.encodeWithSignature("transferFrom(address,address,uint256)")) == keccak256(abi.encodeWithSignature("gasprice_bit_ether(int128)"))) {
