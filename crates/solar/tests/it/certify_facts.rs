@@ -1,6 +1,7 @@
 //! `-Zemit-certify-facts`: the interface and source facts of representative contracts, every
 //! document read back through the schema, and bytecode unchanged by the option.
 
+use solar::interface::source_map::{FileLoader, RealFileLoader};
 use solar_certify_schema::{Body, interface::Interface, source::SourceFacts};
 use std::{
     fs,
@@ -51,10 +52,8 @@ fn documents(dir: &Path) -> String {
     let mut out = String::new();
     for contract in contracts {
         let name = contract.file_name().unwrap().to_string_lossy().into_owned();
-        let interface =
-            String::from_utf8(fs::read(contract.join("interface.json")).unwrap()).unwrap();
-        let facts =
-            String::from_utf8(fs::read(contract.join("source_facts.json")).unwrap()).unwrap();
+        let interface = RealFileLoader.load_file(&contract.join("interface.json")).unwrap();
+        let facts = RealFileLoader.load_file(&contract.join("source_facts.json")).unwrap();
         let read = Interface::read(&interface).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(read.contract, name);
         assert_eq!(read.write(), interface, "{name}: interface.json is not canonical");
