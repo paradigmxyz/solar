@@ -1180,15 +1180,21 @@ def premises(ty):
             j += 1
         out += [b.strip() for b in re.findall(r"[({⦃\[]([^(){}\[\]⦃⦄]*:[^(){}\[\]⦃⦄]*)[)}⦄\]]", body[:j])]
         ty = body[j + 1 :].strip()
+    # An arrow after a binder at depth 0 (such as `A ∧ ∀ call, P call → Q call`) is in that
+    # binder's body, which reaches the end, so the split stops at the binder.
     parts, depth, cur = [], 0, ""
-    for ch in ty:
+    for i, ch in enumerate(ty):
         depth += depth_step(ch)
+        if depth == 0 and (ch in "∀∃λ" or re.match(r"fun\b", ty[i:]) and not cur[-1:].isalnum()):
+            cur += ty[i:]
+            break
         if ch == "→" and depth == 0:
             parts.append(cur.strip())
             cur = ""
         else:
             cur += ch
-    return out + parts
+    parts.append(cur.strip())
+    return out + parts[:-1]
 
 
 stmts = {t: statement(t) for t in e2e}
