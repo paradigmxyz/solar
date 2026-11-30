@@ -172,10 +172,12 @@ never evidence.
 
 ## How a run is checked
 
-[scripts/certify](../scripts/certify) checks one contract. It is not a certifying path: it never asks
-the compiler to record its build provenance, so it cannot show that the binary was built from a
-clean tree, and no record it writes counts as a result on this page. The Rust driver
-(`crates/certify`) is the record writer that replaces it. `scripts/certify` stops with an error when a
+[scripts/certify](../scripts/certify) checks one contract. It is not a certifying path: it neither
+requires nor verifies the compiler's recorded build provenance, so it cannot show that the binary
+was built from a clean tree, and no record it writes counts as a result on this page. The Rust
+driver (`crates/certify`) is to replace it as the record writer. Regeneration through it is pending: it
+calls the checker's `modules` command, which the pinned checker at solidity-lean `58b02fcf` does not
+expose yet. `scripts/certify` stops with an error when a
 step below fails. It uses the pinned
 solidity-lean checkout and a compiler built from this checkout's committed sources (outside CI a
 `CERTIFY_ALLOW_*` override can relax either, and the record then lists it as a caveat), compiles the
@@ -215,10 +217,13 @@ The kernel checks the theorem, not the record's prose.
 
 No contract has a result that meets this page's rule yet: a theorem at a pinned commit and a
 receipt of a run that checked it. No contract is `CERTIFIED`. The committed records of counter,
-events, verify_counter and verify_token say `strongest` is true, but each was written with caveats
-that should have prevented it (an unpinned solidity-lean checkout, a compiler not built from this
-repository, or for events and verify_counter a compiler commit that no longer exists), so none of
-the four is a result. They are pending regeneration through the Rust driver. The rows below say how
+events, verify_counter and verify_token say `strongest` is true, and their theorem declarations exist,
+but none has a qualifying receipt: each record lists caveats that should have kept it below the
+strongest status. counter and verify_token record a solidity-lean checkout other than the pinned one
+and a compiler not built from this repository's sources (verify_token also skipped its negative
+controls); events records that it is not end to end (no source or specification theorem); and
+verify_counter records one specification function refused, unproved. None of the four is a result.
+All four are pending regeneration through the Rust driver. The rows below say how
 close each one is. Each row is a run of [scripts/certify](../scripts/certify) at the pins: this repository at
 `6cd28f94e` and solidity-lean at `58b02fcf`. Every run built the compiler from this checkout and
 set neither `CERTIFY_ALLOW_*` override. The counter run also rebuilt its Lean package from source
@@ -362,7 +367,7 @@ Coverage, in the order the corpus measurement ranks it:
 - **C6** inline assembly, by proving common libraries once.
 - **C7** account and environment reads, constructor parameters and immutables, and recursion.
 
-## Reproducing a result
+## Reproducing a legacy check
 
 On a machine with a delegated cgroup (the replay's workers need memory caps):
 
@@ -372,4 +377,4 @@ CERTIFY_CLEAN_BUILD=1 CERTIFY_CGROUP_PARENT=<delegated cgroup> scripts/certify \
 ```
 
 with `--require-headline` for a contract whose directory has a `headline` file. The run prints one
-result line and writes `Certified/<name>/record.json`.
+result line and writes `Certified/<name>/record.json`. As above, such a record is a check, not a result.
