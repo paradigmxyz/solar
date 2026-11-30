@@ -68,6 +68,24 @@
 //! and `⟪call N I⟫` for function `N` and instruction `I`, which no Lean term parses, and the
 //! manifest refuses a stage that still has one.
 //!
+//! Beside the Lean files, the same directory holds each stage as a document of
+//! `solar-certify-schema` (the `json` module), the interchange that replaces the Lean text:
+//!
+//! - `Stage0.json`, `Mir<N>.json`, `Sched.json` and `Evm<N>.json`: a `stage` document each, in
+//!   compact JSON, of the same artifact as the Lean file of the same name, with every late value
+//!   already placed;
+//! - `schedule.json`: the `schedule` document of `Schedule.json`'s map;
+//! - `stages.json`: the `stage_manifest`, which binds the stage documents to the sources, the
+//!   compiler (its version, full commit, whether its tree was clean, the SHA-256 of the running
+//!   executable and its profile), the options and the runtime bytecode, and lists each stage with
+//!   its digest, the invocation of its pass (counted from 0 since the module reached the lowered
+//!   phase for MIR, and since stack scheduling for EVM IR) and the stage before it.
+//!
+//! They are built from the compiler's data structures, never from the Lean text, and written
+//! only by [`write_manifest`], once every late value is known, `stages.json` last. Each stage is
+//! decided as the Lean one is, by comparing it with the last of its family, and a disagreement
+//! between the two exporters is an error, so both number the stages alike.
+//!
 //! Exporting only reads the module and the program, so the generated code is the same with and
 //! without it.
 

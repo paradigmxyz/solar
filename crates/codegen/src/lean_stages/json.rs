@@ -561,7 +561,7 @@ fn mir_function(
                     if bits >= 256 {
                         insts.push(Inst::Word { dst, arg });
                     } else {
-                        insts.push(Inst::Low { dst, bits: u32::from(bits), arg });
+                        insts.push(Inst::Low { dst, bits, arg });
                     }
                 }
                 Some(Semantics::Select(condition, yes, no)) => {
