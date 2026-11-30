@@ -598,6 +598,52 @@ pub fn check_toolchain(dir: &Path, record: &Path, save: Option<&Path>) -> Result
     check_toolchain_digest(dir, &want, &shown, &recorded, &files.display().to_string(), save)
 }
 
+/// The spec exporter's binary and tree, as `tools/certify/solar-verify.pin` names them.
+///
+/// NOTE: the `pins` document's `BinaryPin` has no fields for them yet, so they are read from
+/// `solar-verify.pin` itself until a schema minor version adds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SolarVerifyPaths {
+    /// The read-only copy of the binary (`CERTIFY_SPEC_VERIFY_BINARY`, else `binary` relative to
+    /// the checkout).
+    pub binary: PathBuf,
+    /// The tree it was built in (`CERTIFY_SPEC_VERIFY_TREE`, else `tree` relative to the
+    /// checkout).
+    pub tree: PathBuf,
+}
+
+/// Reads `solar-verify.pin`'s `binary` and `tree` and checks the binary's SHA-256 against the
+/// pin's `sha256`; returns the paths.
+pub fn check_solar_verify(root: &Path, env: &Env) -> Result<SolarVerifyPaths> {
+    let path = root.join(crate::pins::SOLAR_VERIFY_PIN_PATH);
+    let text = crate::util::read_to_string(&path)?;
+    let pin = crate::pins::parse_solar_verify_pin(&text)?;
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("{}: not JSON: {e}", path.display())))?;
+    let field = |k: &str| -> Result<String> {
+        v.get(k).and_then(serde_json::Value::as_str).map(str::to_string).ok_or_else(|| {
+            Error::Other(format!("{}: no string {k}", crate::pins::SOLAR_VERIFY_PIN_PATH))
+        })
+    };
+    let pick = |var: &str, rel: String| env.get(var).map_or_else(|| root.join(&rel), PathBuf::from);
+    let paths = SolarVerifyPaths {
+        binary: pick("CERTIFY_SPEC_VERIFY_BINARY", field("binary")?),
+        tree: pick("CERTIFY_SPEC_VERIFY_TREE", field("tree")?),
+    };
+    if !paths.binary.is_file() {
+        return Err(die(format!("no solar-verify binary at {}", paths.binary.display())));
+    }
+    let digest = crate::util::sha256_file(&paths.binary)?;
+    if digest != pin.sha256 {
+        return Err(die(format!(
+            "{} has SHA-256 {digest}, not the pinned {}",
+            paths.binary.display(),
+            pin.sha256
+        )));
+    }
+    Ok(paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -990,5 +1036,23 @@ certify: error: the recorded toolchain list <tmp>/bad.files does not hash to <tm
         );
         let e = toolchain_list(&tmp.path().join("absent")).unwrap_err().to_string();
         assert!(e.starts_with("cannot digest toolchain: "), "{e}");
+    }
+    #[test]
+    fn solar_verify_pin_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("tools/certify")).unwrap();
+        let bin = root.join("sv");
+        std::fs::write(&bin, b"binary").unwrap();
+        let sha = crate::util::sha256_hex(b"binary");
+        let pin = format!(
+            r#"{{"about":"a","commit":"47fd25590236c2bdfa9e9d91029f2d8f6c20c775","tree":".","binary":"sv","sha256":"{sha}"}}"#
+        );
+        std::fs::write(root.join(crate::pins::SOLAR_VERIFY_PIN_PATH), pin).unwrap();
+        let paths = check_solar_verify(root, &Env::new::<&str, &str>([])).unwrap();
+        assert_eq!(paths.binary, bin);
+        std::fs::write(&bin, b"other").unwrap();
+        let err = check_solar_verify(root, &Env::new::<&str, &str>([])).unwrap_err().to_string();
+        assert!(err.ends_with(&format!("not the pinned {sha}")), "{err}");
     }
 }
