@@ -220,3 +220,77 @@ fn every_leg_difference_is_named() {
         CallCheck::Diverge(vec![Kind::SolcVsSolidcore, Kind::SolarVsSolidcore])
     );
 }
+
+fn fe_report() -> frontend::FrontendReport {
+    frontend::FrontendReport {
+        source: "x.sol".into(),
+        contract: "C".into(),
+        error: None,
+        ast_mismatches: Some(0),
+        ast_classes: Some(Default::default()),
+        ast_examples: Some(vec![]),
+        acceptance: None,
+        importer: Some(frontend::ImporterDiff {
+            same: true,
+            first_line: None,
+            solc: None,
+            solar: None,
+            solc_refusal: None,
+            solar_refusal: None,
+        }),
+        verdict: Verdict::Agree,
+    }
+}
+
+/// Only a clean report agrees; every difference between the front ends diverges.
+#[test]
+fn frontend_verdict_refuses_differences() {
+    assert_eq!(frontend::verdict(&fe_report()), Verdict::Agree);
+    let mut r = fe_report();
+    r.ast_mismatches = Some(1);
+    assert_eq!(frontend::verdict(&r), Verdict::Diverge, "an AST mismatch");
+    let mut r = fe_report();
+    r.importer.as_mut().unwrap().same = false;
+    r.importer.as_mut().unwrap().first_line = Some(3);
+    assert_eq!(frontend::verdict(&r), Verdict::Diverge, "different Lean text");
+    let mut r = fe_report();
+    r.ast_mismatches = None;
+    r.acceptance = Some(frontend::Acceptance { solc: None, solar: Some("refuses".into()) });
+    assert_eq!(frontend::verdict(&r), Verdict::Diverge, "only solc accepts");
+    let mut r = fe_report();
+    r.importer.as_mut().unwrap().same = false;
+    r.importer.as_mut().unwrap().solar_refusal = Some("refuses".into());
+    assert_eq!(frontend::verdict(&r), Verdict::Diverge, "only one importer run succeeds");
+}
+
+/// Coverage gaps are incomplete, not agreement.
+#[test]
+fn frontend_verdict_refuses_missing_coverage() {
+    let mut r = fe_report();
+    r.ast_mismatches = None;
+    r.acceptance = Some(frontend::Acceptance { solc: Some("a".into()), solar: Some("b".into()) });
+    assert_eq!(frontend::verdict(&r), Verdict::Incomplete, "both compilers refuse");
+    let mut r = fe_report();
+    r.importer.as_mut().unwrap().same = true;
+    r.importer.as_mut().unwrap().solc_refusal = Some("a".into());
+    r.importer.as_mut().unwrap().solar_refusal = Some("b".into());
+    assert_eq!(frontend::verdict(&r), Verdict::Incomplete, "the importer refuses both");
+    let mut r = fe_report();
+    r.importer = None;
+    assert_eq!(frontend::verdict(&r), Verdict::Incomplete, "no importer comparison");
+    let mut r = fe_report();
+    r.error = Some("no such file".into());
+    assert_eq!(frontend::verdict(&r), Verdict::Error);
+}
+
+/// A run passes only when every entry agrees, and a divergence is never masked by an incomplete
+/// entry.
+#[test]
+fn exit_status_ranks_divergence_over_incomplete() {
+    use Verdict::*;
+    assert_eq!(exit_status(&[Agree, Agree]), 0);
+    assert_eq!(exit_status(&[Agree, Incomplete, Diverge]), 1);
+    assert_eq!(exit_status(&[Agree, Incomplete]), 3);
+    assert_eq!(exit_status(&[Diverge, Error]), 2);
+    assert_eq!(exit_status(&[]), 3, "an empty list never passes");
+}

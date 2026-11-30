@@ -67,7 +67,8 @@ Exit status:
 Only status 0 may let a certification record be written.
 
 `corpus --list LIST.tsv --out-dir DIR --jobs N` runs `check` on each row (`id`, source,
-contract) and writes one report per row and `summary.tsv`.
+contract) and writes one report per row and `summary.tsv`. It exits 2 if any row errors, else 1
+if any diverges, else 3 if any is incomplete or the list is empty, else 0.
 
 `frontend --list LIST.tsv --out-dir DIR` compares solar's own front end with solc's:
 
@@ -77,6 +78,11 @@ contract) and writes one report per row and `summary.tsv`.
   identifiers with their AST ids left out.
 - The importer's Lean output from each AST.
 - Whether each compiler accepts the source.
+
+Each report carries a verdict. It agrees only when both compilers accept the source, the ASTs
+match on every importer field, and the importer prints the same Lean from each. Any difference
+between the two front ends diverges, including only one compiler or importer accepting the source.
+Both refusing is incomplete. The command exits as `corpus` does.
 
 The refusing controls are Rust tests (`src/tests.rs`, `cargo test --locked`). They need
 `DIFF_LEAN_DIR`, `DIFF_SOLC`, `DIFF_SOLAR` and `DIFF_LAKE`, and fail without them. The

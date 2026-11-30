@@ -556,6 +556,37 @@ pub struct FrontendReport {
     pub acceptance: Option<Acceptance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub importer: Option<ImporterDiff>,
+    /// What the report concludes ([verdict]).
+    pub verdict: crate::report::Verdict,
+}
+
+/// What one source's frontend report concludes: agree only when both compilers accept it, their
+/// ASTs match on every importer field and the importer prints the same Lean from each.
+/// A difference between the two front ends (a mismatch, different Lean text, or only one compiler
+/// or importer accepting the source) diverges; both refusing is incomplete coverage.
+pub fn verdict(r: &FrontendReport) -> crate::report::Verdict {
+    use crate::report::Verdict;
+    if r.error.is_some() {
+        return Verdict::Error;
+    }
+    if let Some(a) = &r.acceptance {
+        return if a.solc.is_some() != a.solar.is_some() {
+            Verdict::Diverge
+        } else {
+            Verdict::Incomplete
+        };
+    }
+    if r.ast_mismatches.is_none_or(|n| n > 0) {
+        return if r.ast_mismatches.is_some() { Verdict::Diverge } else { Verdict::Incomplete };
+    }
+    match &r.importer {
+        None => Verdict::Incomplete,
+        Some(i) if i.same && i.solc_refusal.is_none() && i.solar_refusal.is_none() => {
+            Verdict::Agree
+        }
+        Some(i) if i.solc_refusal.is_some() && i.solar_refusal.is_some() => Verdict::Incomplete,
+        Some(_) => Verdict::Diverge,
+    }
 }
 
 pub fn check(
@@ -574,6 +605,7 @@ pub fn check(
         ast_examples: None,
         acceptance: None,
         importer: None,
+        verdict: crate::report::Verdict::Error,
     };
     let sol = match sol.canonicalize() {
         Ok(p) => p,
@@ -653,5 +685,6 @@ pub fn check(
             ..none
         },
     });
+    report.verdict = verdict(&report);
     report
 }

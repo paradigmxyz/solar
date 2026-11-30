@@ -158,6 +158,22 @@ struct FrontendEntry {
     report: frontend::FrontendReport,
 }
 
+/// The exit status of a run over many entries: 2 if any errored, else 1 if any diverged, else 3
+/// if any is incomplete or there are none, else 0. A divergence is never masked by an incomplete
+/// entry, and an empty list never passes.
+pub(crate) fn exit_status(verdicts: &[Verdict]) -> i32 {
+    let has = |v| verdicts.contains(&v);
+    if has(Verdict::Error) {
+        2
+    } else if has(Verdict::Diverge) {
+        1
+    } else if verdicts.is_empty() || has(Verdict::Incomplete) {
+        3
+    } else {
+        0
+    }
+}
+
 /// How one call's legs compare.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CallCheck {
@@ -679,8 +695,8 @@ fn main() {
                 ));
             }
             std::fs::write(out_dir.join("summary.tsv"), tsv).unwrap();
-            let worst = rs.iter().map(|r| r.1).max().unwrap_or(0);
-            std::process::exit(worst);
+            let verdicts: Vec<Verdict> = rs.iter().map(|r| r.2.verdict()).collect();
+            std::process::exit(exit_status(&verdicts));
         }
         "frontend" => {
             let get = |k: &str| extra.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
@@ -688,15 +704,19 @@ fn main() {
             let out_dir = PathBuf::from(get("--out-dir").unwrap_or_else(|| usage()));
             std::fs::create_dir_all(&out_dir).unwrap();
             let mut all = vec![];
+            let mut verdicts = vec![];
             for l in std::fs::read_to_string(&list).expect("reading the list").lines() {
                 let c: Vec<&str> = l.split('\t').collect();
                 if c.len() < 3 || l.starts_with('#') {
                     continue;
                 }
                 let r = frontend::check(&o.lean_dir, &o.solc, &o.solar, Path::new(c[1]), c[2]);
+                let v = frontend::verdict(&r);
+                verdicts.push(v);
                 eprintln!(
-                    "{}: ast {} importer same={}",
+                    "{}: {} ast {} importer same={}",
                     c[0],
+                    v.as_str(),
                     r.ast_mismatches.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
                     r.importer.as_ref().is_some_and(|i| i.same)
                 );
@@ -709,6 +729,7 @@ fn main() {
             }
             std::fs::write(out_dir.join("all.json"), serde_json::to_string_pretty(&all).unwrap())
                 .unwrap();
+            std::process::exit(exit_status(&verdicts));
         }
         _ => usage(),
     }
