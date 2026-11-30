@@ -126,6 +126,56 @@ pub fn remappings(options: &[String]) -> Vec<Remapping> {
         .collect()
 }
 
+/// Refuses a run during which the executable it ran changed (it existed before and is now
+/// different or gone).
+pub fn executable_unchanged(
+    path: &Path,
+    before: Option<Sha256>,
+    after: Option<Sha256>,
+) -> Result<()> {
+    match (before, after) {
+        (Some(b), a) if a != Some(b) => Err(Error::refused(format!(
+            "{} changed during the run: SHA-256 {b} before, {} after",
+            path.display(),
+            a.map_or("none".to_string(), |a| a.to_string())
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Copies a job's closure from the inventory's directory `dir` into the new directory `input`,
+/// reading each file once and hashing the bytes it writes; returns the files whose copies are not
+/// the inventory's.
+pub fn snapshot_closure(job: &Job, dir: &Path, input: &Path) -> Result<Vec<String>> {
+    let mut why = Vec::new();
+    for s in &job.sources {
+        let from = match source_path(dir, &s.path) {
+            Ok(p) => p,
+            Err(e) => {
+                why.push(e);
+                continue;
+            }
+        };
+        let Ok(bytes) = util::read(&from) else {
+            why.push(format!("closure file {} cannot be read", s.path));
+            continue;
+        };
+        let to = input.join(&s.path);
+        if let Some(parent) = to.parent() {
+            util::create_dir(parent)?;
+        }
+        util::write(&to, &bytes)?;
+        let sha = util::sha256_file(&to)?;
+        if sha != s.sha256 || sha != util::sha256(&bytes) {
+            why.push(format!(
+                "closure file {} has SHA-256 {sha}, the inventory says {}",
+                s.path, s.sha256
+            ));
+        }
+    }
+    Ok(why)
+}
+
 /// The input kind of a source, by its extension.
 pub fn input_kind(source: &str) -> Option<InputKind> {
     match Path::new(source).extension()?.to_str()? {
@@ -457,6 +507,31 @@ impl Solar {
         Ok(Self { path, sha256, runner })
     }
 
+    /// A read-only copy of the binary at `path` in the new directory `dir`, digested once: every
+    /// compile runs the copy, so replacing the binary at `path` afterwards changes nothing.
+    pub fn snapshot(path: &Path, dir: &Path, runner: StepRunner) -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir(dir)
+            .map_err(|e| Error::io("making the solar snapshot directory", e))?;
+        let bytes = util::read(path)?;
+        let copy = dir.join("solar");
+        util::write(&copy, &bytes)?;
+        let read_only = |p: &Path| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o555))
+                .map_err(|e| Error::io("making the solar snapshot read-only", e))
+        };
+        read_only(&copy)?;
+        read_only(dir)?;
+        let sha256 = util::sha256_file(&copy)?;
+        if sha256 != util::sha256(&bytes) {
+            return Err(Error::refused(format!(
+                "the solar snapshot {} is not the bytes read",
+                copy.display()
+            )));
+        }
+        Ok(Self { path: copy, sha256, runner })
+    }
+
     /// The argument words of a job's compile (the source as given, so a `.mir` input stays one).
     pub fn argv(&self, job: &Job, source: &Path, gen_dir: &Path) -> Vec<String> {
         let mut argv = vec![self.path.display().to_string()];
@@ -572,13 +647,20 @@ impl PairLean for Wpgate {
 
     fn check(&self, request: &LeanRequest) -> Result<i32> {
         let run_dir = request.build_dir.parent().unwrap_or(&request.build_dir);
-        self.runner.run(
+        // NOTE: `lake exe` runs the package's own build of wpgate, which cannot be run from a
+        // copy; its digest is taken before and after the run instead, and a change fails it.
+        let executable = self.wp_dir.join(".lake/build/bin/wpgate");
+        let before = util::sha256_file(&executable).ok();
+        let exit = self.runner.run(
             &format!("bind-lean-{}", request.pair.id),
             run_dir,
             Some(&self.wp_dir),
             &[("WPGATE_BUILD_DIR", request.build_dir.display().to_string())],
             &self.argv(request),
-        )
+        )?;
+        let after = util::sha256_file(&executable).ok();
+        executable_unchanged(&executable, before, after)?;
+        Ok(exit)
     }
 }
 
@@ -1159,6 +1241,18 @@ impl Gate<'_> {
             return Ok((r, None));
         }
         r.fresh_output = true;
+        // NOTE: every run compiles the job's own copy of its closure, hashed as it is written, so
+        // a file changed in the inventory's directory after it was hashed is never compiled.
+        let input = out.join("input");
+        util::create_dir(&input)?;
+        let copied = snapshot_closure(job, dir, &input)?;
+        if !copied.is_empty() {
+            for reason in copied {
+                fail(&mut r.outcome, &mut r.why, reason);
+            }
+            return Ok((r, None));
+        }
+        let dir = input.as_path();
         let source = match source_path(dir, &job.source) {
             Ok(s) => s,
             Err(e) => {

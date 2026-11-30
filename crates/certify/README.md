@@ -68,6 +68,17 @@ the inventory can be read. Every reason it fails is printed as `bind: REASON`; t
 `why` holds those outside any one job, pair or control (the inventory, the bases, the run's
 directory and the admission), and each job, pair and control holds its own.
 
+Every input is hashed from the bytes that are used. The inventory is read once, and its digest
+and parse come from the same bytes. solar is copied once into the new directory `<work>.solar`
+(file and directory mode 0555); the copy is hashed, checked against the pin and is the only binary
+any compile runs. Each job copies its closure into its own `jobs/<job>/input`, hashes the
+copies against the inventory and compiles from them, in that directory with the relative source,
+so a file changed after it was hashed is never compiled. wpgate runs through `lake exe`, which
+cannot run a copy: the digest of `.lake/build/bin/wpgate` is taken before and after each run
+and a change fails it. A job's input kind comes from its source's extension, and a declared
+input that disagrees is refused; the digest chain records the closure the export observed, which
+the job's declared closure must equal.
+
 1. The inventory is read once: its SHA-256 is that of the bytes parsed, and must be
    `--inventory-sha256`. Before anything runs the gate refuses: fewer than two `--runs`, a solar
    binary whose SHA-256 is not the pinned `compiler.binary_sha256`, no job, duplicate job or pair
