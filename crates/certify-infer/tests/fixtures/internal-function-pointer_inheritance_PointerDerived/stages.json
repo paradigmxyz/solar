@@ -1,0 +1,101 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "inheritance.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 50,
+      "hex": "346025575f3560e01c80631a18d84f146029578063e9cdf6450360255760025f5260205ff35b5f5ffd5b60015f5260205ff3",
+      "sha256": "694fb20305ff3b3c31831ad38e69bc785edfd010eef8ac5d8258dc9e4b4ab030"
+    },
+    "compiler": {
+      "binary_sha256": "b368662c3ac92c5dc705346e885e8b2c359cce392a487f85380e6d81c84c652c",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "PointerDerived",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.PointerDerived",
+    "optimization": "gas",
+    "sources": [
+      {
+        "path": "inheritance.sol",
+        "sha256": "c5ab36c1074a765a223e8253841679bb6015ef212c558b576a4a1e49675ab528"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "609959ea73354429a02d0541a95c048522c68182a2bfeceedc4bf4a859eeb3e3"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "e85a2296600b0d6510a98c668704de1e79a60c749592548ede0086abcddf4e8b"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "132fb8298810ece76039c6da5b9a86749dc0d28706f3460e87e1740c0f9e7900"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "block-layout",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "e7ba060acb341d049c2e84dbd54379ac29cca58580c5d8bb97b6b5af67c4fb40"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "share-reverts",
+        "pass_run": 0,
+        "previous": "Evm2.json",
+        "sha256": "99a7fef03c95a725dbb5736d3d543d3274a4a6cddaf7fde0b7e31179224da646"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm3.json",
+        "sha256": "f6fa703c404598a2c2de8968947d4b917d5bbe3056645c2dbec35438f694c018"
+      }
+    ]
+  }
+}

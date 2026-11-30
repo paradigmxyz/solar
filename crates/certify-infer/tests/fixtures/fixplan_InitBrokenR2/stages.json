@@ -1,0 +1,101 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "InitBrokenR2.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 88,
+      "hex": "34601d575f3560e01c80630c55699c146021578063371303c014604a575b5f5ffd5b5f545f5260205ff35b626d617860e81b6003602080526040526060526308c379a05f526064601cfd5b5f54801915602a576001015f55",
+      "sha256": "c8215cab54df38d4f05bfb7d22df748f159cb5c7ffe5485e99a598ba2df08aff"
+    },
+    "compiler": {
+      "binary_sha256": "b368662c3ac92c5dc705346e885e8b2c359cce392a487f85380e6d81c84c652c",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "InitBrokenR2",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.InitBrokenR2",
+    "optimization": "gas",
+    "sources": [
+      {
+        "path": "InitBrokenR2.sol",
+        "sha256": "6e8304fc00463527672b0f179f8ddc488185893deca460edc4743d5573c23852"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "278dd9ae49b2036c6187b95c8645cdf522e8d4f923dfe13a7b39d8a7a0641539"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "a916298f2b1ffc2d88d424438adb32f2faf292c2d20d1e39ffe17092aed695cd"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "8c1d02aa7d64967057abb9d7a3947fa790a77c1fdfa0a881cd47fbcc2c6fd9be"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "compact-pushes",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "ddeb570f03f4e5ac13bfecac35ba517c3868fa1a3c99af8a3f1265d0d98435cc"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "block-cse",
+        "pass_run": 0,
+        "previous": "Evm2.json",
+        "sha256": "4cda0f805a961b9861a5cbff3e96e0cc35351846b2c64e07cf26358af28e4eda"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "terminal-layout",
+        "pass_run": 0,
+        "previous": "Evm3.json",
+        "sha256": "d31dc722f651e2367af80dd64e85412fec5fbe860c688707b16438564668792b"
+      }
+    ]
+  }
+}

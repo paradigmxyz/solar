@@ -1,0 +1,86 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "22",
+          "3",
+          "6"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "1",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "37",
+          "41"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "the final EVM IR has 0 loops; the fixed-fuel stage takes exactly one"
+  },
+  "outside": false,
+  "outside_dyn": false,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "22",
+          "3",
+          "6"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "1",
+          "1"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "1"
+        ],
+        "offsets": [
+          "0",
+          "37",
+          "41"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "32",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [
+            false
+          ]
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm4.json"
+}

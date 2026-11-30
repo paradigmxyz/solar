@@ -1,0 +1,102 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "50",
+          "3",
+          "13",
+          "9"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "1",
+          "1",
+          "2"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "1",
+          "2"
+        ],
+        "offsets": [
+          "0",
+          "68",
+          "72",
+          "91"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [
+            false
+          ],
+          [
+            false,
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "the final EVM IR has 0 loops; the fixed-fuel stage takes exactly one"
+  },
+  "outside": false,
+  "outside_dyn": false,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "50",
+          "3",
+          "13",
+          "9"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "1",
+          "1",
+          "2"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "1",
+          "2"
+        ],
+        "offsets": [
+          "0",
+          "68",
+          "72",
+          "91"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "64",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [
+            false
+          ],
+          [
+            false,
+            false
+          ]
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm5.json"
+}

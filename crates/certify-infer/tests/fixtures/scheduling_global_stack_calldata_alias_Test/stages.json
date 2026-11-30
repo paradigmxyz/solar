@@ -1,0 +1,131 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "global_stack_calldata_alias.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 186,
+      "hex": "346013575f3560e01c8063c21f7bbb146029575b5f5ffd5b6011602052634e487b715f526024601cfd5b60043560a01c60443610176013576004356024356001821460ab5760028214609a576003821460895760048214607857906005146067575f5260205ff35b600581019081106017575f5260205ff35b600481019081106017575f5260205ff35b600381019081106017575f5260205ff35b600281019081106017575f5260205ff35b60010180156017575f5260205ff3",
+      "sha256": "adcf503c1640056ca44f15e988260ef27f76621a9c76f168b6ab3d4fb9a9b2e0"
+    },
+    "compiler": {
+      "binary_sha256": "b368662c3ac92c5dc705346e885e8b2c359cce392a487f85380e6d81c84c652c",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "Test",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.Test",
+    "optimization": "gas",
+    "sources": [
+      {
+        "path": "global_stack_calldata_alias.sol",
+        "sha256": "a6f2b7b31b115747d3467ae2785da3614304223b933c047365365cb6e551af4f"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "2afd92dd0b691d0a077f18646ba5e5c1094ee76443663af936ea4e13d74397b8"
+      },
+      {
+        "definition": "mir1",
+        "file": "Mir1.json",
+        "index": 1,
+        "kind": "mir",
+        "pass": "place-reads",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "12e87893ff25f6fdc159e3998b708ee7b71e335fab4bc00f530ae29c01770d66"
+      },
+      {
+        "definition": "mir2",
+        "file": "Mir2.json",
+        "index": 2,
+        "kind": "mir",
+        "pass": "spell-width-tests",
+        "pass_run": 0,
+        "previous": "Mir1.json",
+        "sha256": "81e0b15d6d026748581f3448ae686aac325dffedcb35085d49f4778c70151e59"
+      },
+      {
+        "definition": "mir3",
+        "file": "Mir3.json",
+        "index": 3,
+        "kind": "mir",
+        "pass": "evm-inst-schedule",
+        "pass_run": 0,
+        "previous": "Mir2.json",
+        "sha256": "0b6a5bf2c3f0903a9505e8ff8ef41e00afcd4d435b4e771978e875c74d480313"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Mir3.json",
+        "sha256": "6a49cb4a2977b098e11e38d32606ff942a8528d54607783737e79df36e273349"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "b665d81cfdb5bbfbc892f59916e94f4bc3c4dfff057eea4e8cbea5117269abff"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "block-layout",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "8e67c32c8f4b8dd9a9acc3744777c501acd17b03cd0131856849309b87ab33e9"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "terminal-dedup",
+        "pass_run": 0,
+        "previous": "Evm2.json",
+        "sha256": "51e2d1095faa73dea7db1528a4c006bc224f541737684b47e232b57fecd36e71"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm3.json",
+        "sha256": "ba37e5970457f01225d55634825eb98568d3c33d24e52bed0d526712992cdfcb"
+      }
+    ]
+  }
+}

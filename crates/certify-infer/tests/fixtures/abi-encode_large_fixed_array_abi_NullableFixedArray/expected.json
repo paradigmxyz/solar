@@ -1,0 +1,175 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "65",
+          "22",
+          "14",
+          "3",
+          "9",
+          "12",
+          "24",
+          "9"
+        ],
+        "env": true,
+        "maxs": [
+          "0",
+          "3",
+          "6",
+          "1",
+          "6",
+          "9",
+          "9",
+          "4"
+        ],
+        "needs": [
+          "0",
+          "3",
+          "6",
+          "0",
+          "6",
+          "9",
+          "9",
+          "4"
+        ],
+        "offsets": [
+          "0",
+          "96",
+          "124",
+          "141",
+          "145",
+          "157",
+          "170",
+          "200"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "a cycle besides the loop's back edges (a nested or irreducible loop)"
+  },
+  "outside": true,
+  "outside_dyn": false,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "34",
+          "9",
+          "14",
+          "3",
+          "3",
+          "7",
+          "24",
+          "9"
+        ],
+        "env": true,
+        "maxs": [
+          "0",
+          "0",
+          "0",
+          "1",
+          "0",
+          "0",
+          "0",
+          "0"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0",
+          "0"
+        ],
+        "offsets": [
+          "0",
+          "96",
+          "124",
+          "141",
+          "145",
+          "157",
+          "170",
+          "200"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "160",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm10.json"
+}

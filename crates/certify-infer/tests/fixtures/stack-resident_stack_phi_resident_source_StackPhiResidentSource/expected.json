@@ -1,0 +1,123 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "64",
+          "27",
+          "3",
+          "4"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "15",
+          "1",
+          "14"
+        ],
+        "needs": [
+          "0",
+          "15",
+          "0",
+          "14"
+        ],
+        "offsets": [
+          "0",
+          "91",
+          "120",
+          "124"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "the final EVM IR has 0 loops; the fixed-fuel stage takes exactly one"
+  },
+  "outside": true,
+  "outside_dyn": false,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "51",
+          "27",
+          "3",
+          "4"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "0",
+          "1",
+          "0"
+        ],
+        "needs": [
+          "0",
+          "0",
+          "0",
+          "0"
+        ],
+        "offsets": [
+          "0",
+          "91",
+          "120",
+          "124"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "32",
+        "turned": [],
+        "types": [
+          [],
+          [],
+          [],
+          []
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm7.json"
+}
