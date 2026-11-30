@@ -351,21 +351,57 @@ fn list_refuses_colliding_report_files() {
     assert_eq!(report_file(&ok[0].id), "lean__Certified__counter.json");
 }
 
-const BODY: &str = "namespace DiffHarness.Src\n\ndef importedContract : ContractDecl :=\n  x\n\ndef importedSourceUnit : SourceUnit :=\n  { items := [] }\n";
+const BODY: &str = "namespace DiffHarness
+namespace Src
 
-/// An importer run that prints nothing (or no contract) is refused, so two empty runs never
-/// compare equal.
+def importedSourceName : String := \"/x/C.sol\"
+
+def importedContractDecl0 : ContractDecl :=
+{ kind := ContractKind.contract
+  name := \"C\"
+  items := [(ContractItem.stateVar { name := \"x\", ty := (Ty.uint 256) })] }
+
+def importedContract : ContractDecl :=
+  importedContractDecl0
+
+def importedContracts : List ContractDecl :=
+  [importedContractDecl0]
+
+def importedSourceUnit : SourceUnit :=
+  { items := [SourceItem.contract importedContractDecl0] }
+
+def importedContractAccepted : Bool :=
+  TypeCheck.Result.isOk (TypeCheck.TypecheckedInput.checkedSourceUnit importedSourceUnit)
+
+end Src
+end DiffHarness
+";
+
+/// The importer's output must be the whole module it renders: a truncated, partial or empty
+/// module is refused, even when two runs print the same text.
 #[test]
 fn importer_refuses_empty_output() {
     assert!(lean::importer_body(BODY).is_ok());
-    for (bad, why) in [
-        ("", "empty output"),
-        ("\n\n", "blank lines"),
-        ("def importedSourceName : String := \"x\"\n", "only the source name the diff drops"),
-        ("def importedContract : ContractDecl :=\n  x\n", "no source unit"),
-    ] {
+    let truncated = &BODY[..BODY.find("items := [(ContractItem").unwrap() + 30];
+    let cases: Vec<(String, &str)> = vec![
+        (String::new(), "empty output"),
+        ("\n\n".into(), "blank lines"),
+        (BODY.replace("end Src\nend DiffHarness\n", ""), "no closing namespaces"),
+        (truncated.to_string(), "cut inside a declaration"),
+        (BODY.replace("ty := (Ty.uint 256) })] }", "ty := (Ty.uint 256) })]"), "an unclosed brace"),
+        (BODY.replace("def importedContractAccepted : Bool :=\n  TypeCheck.Result.isOk (TypeCheck.TypecheckedInput.checkedSourceUnit importedSourceUnit)\n", ""), "a definition missing"),
+        (BODY.replace("  importedContractDecl0\n\ndef importedContracts", "\n\ndef importedContracts"), "an empty value"),
+        (BODY.replace("  [importedContractDecl0]", "  []"), "a declaration left out of the list"),
+        (BODY.replace("def importedContract : ContractDecl :=\n  importedContractDecl0", "def importedContract : ContractDecl :=\n  importedContractDecl3"), "a contract that is not declared"),
+        (BODY.replace("{ kind := ContractKind.contract", "sorry"), "a declaration that is not a contract"),
+        (format!("{BODY}junk\n"), "text after the module"),
+    ];
+    for (bad, why) in &cases {
         assert!(lean::importer_body(bad).is_err(), "{why}");
     }
+    // Brackets inside string and character literals do not count.
+    assert!(lean::balanced("f \"(]\" '(' '\\n' [x]").is_ok());
+    assert!(lean::balanced("(]").is_err());
 }
 
 fn one_call() -> Vec<Call> {

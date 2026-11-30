@@ -36,17 +36,146 @@ pub fn import(lean_dir: &Path, solc: &Path, sol: &Path, contract: &str) -> Resul
     importer_body(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// The importer's Lean output, required to be a body: it declares the imported contract and the
-/// source unit (scripts/solc_ast_to_lean_source.py's render_module). Empty or partial output is
-/// refused, so two importer runs that print nothing never compare equal.
+/// The importer's Lean output, checked as the whole module the importer renders
+/// (scripts/solc_ast_to_lean_source.py's render_module with `--body-only` and namespace
+/// `DiffHarness.Src`):
+///
+/// ```text
+/// namespace DiffHarness
+/// namespace Src
+/// def importedSourceName : String := "..."
+/// def importedContractDecl0 : ContractDecl := ...   (one or more, numbered from 0)
+/// def importedContract : ContractDecl := importedContractDeclK
+/// def importedContracts : List ContractDecl := [importedContractDecl0, ...]
+/// def importedSourceUnit : SourceUnit := { items := [...] }
+/// def importedContractAccepted : Bool := ...
+/// end Src
+/// end DiffHarness
+/// ```
+///
+/// Every definition must be there, in that order and once, with a nonempty value whose
+/// brackets balance outside string and character literals; the declarations' list and the
+/// selected contract must name declarations the module defines; and nothing may follow the
+/// closing `end`s. Truncated, partial or empty output is refused, so two importer runs
+/// that print the same incomplete text never compare equal.
 pub(crate) fn importer_body(stdout: &str) -> Result<String, String> {
-    for decl in ["def importedContract : ContractDecl :=", "def importedSourceUnit : SourceUnit :="]
+    let refuse = |why: String| Err(format!("the front end printed no complete Lean module: {why}"));
+    let lines: Vec<&str> = stdout.lines().collect();
+    let first = lines.iter().position(|l| !l.trim().is_empty());
+    let last = lines.iter().rposition(|l| !l.trim().is_empty());
+    let (Some(first), Some(last)) = (first, last) else { return refuse("it is empty".into()) };
+    let body = &lines[first..=last];
+    if body.len() < 4
+        || body[0] != "namespace DiffHarness"
+        || body[1] != "namespace Src"
+        || body[body.len() - 2] != "end Src"
+        || body[body.len() - 1] != "end DiffHarness"
     {
-        if !stdout.lines().any(|l| l.trim_end() == decl) {
-            return Err(format!("the front end printed no Lean body (no `{decl}`)"));
+        return refuse("it does not open and close namespace DiffHarness.Src".into());
+    }
+    // The definitions: each starts at a line `def NAME : TYPE :=` and runs to the next one.
+    let mut defs: Vec<(&str, &str, String)> = vec![];
+    for line in &body[2..body.len() - 2] {
+        if let Some(rest) = line.strip_prefix("def ") {
+            let Some((head, value)) = rest.split_once(" :=") else {
+                return refuse(format!("a definition without `:=`: {line}"));
+            };
+            let Some((name, ty)) = head.split_once(" : ") else {
+                return refuse(format!("a definition without a type: {line}"));
+            };
+            defs.push((name, ty, value.to_string()));
+        } else if let Some(d) = defs.last_mut() {
+            d.2.push('\n');
+            d.2.push_str(line);
+        } else if !line.trim().is_empty() {
+            return refuse(format!("text before the first definition: {line}"));
         }
     }
+    let decls = defs.iter().filter(|d| d.0.starts_with("importedContractDecl")).count();
+    if decls == 0 {
+        return refuse("no contract declaration".into());
+    }
+    let mut want: Vec<(String, &str)> = vec![("importedSourceName".into(), "String")];
+    want.extend((0..decls).map(|i| (format!("importedContractDecl{i}"), "ContractDecl")));
+    want.extend([
+        ("importedContract".into(), "ContractDecl"),
+        ("importedContracts".into(), "List ContractDecl"),
+        ("importedSourceUnit".into(), "SourceUnit"),
+        ("importedContractAccepted".into(), "Bool"),
+    ]);
+    let got: Vec<(String, &str)> = defs.iter().map(|d| (d.0.to_string(), d.1)).collect();
+    if got != want {
+        return refuse(format!(
+            "its definitions are {:?}, expected {:?}",
+            got.iter().map(|g| &g.0).collect::<Vec<_>>(),
+            want.iter().map(|w| &w.0).collect::<Vec<_>>()
+        ));
+    }
+    for (name, _, value) in &defs {
+        if value.trim().is_empty() {
+            return refuse(format!("{name} has no value"));
+        }
+        if let Err(e) = balanced(value) {
+            return refuse(format!("{name}: {e}"));
+        }
+    }
+    let value = |n: &str| defs.iter().find(|d| d.0 == n).map(|d| d.2.trim()).unwrap_or("");
+    let names: Vec<String> = (0..decls).map(|i| format!("importedContractDecl{i}")).collect();
+    if !names.iter().any(|n| value("importedContract") == n) {
+        return refuse("importedContract names no declaration of the module".into());
+    }
+    if value("importedContracts") != format!("[{}]", names.join(", ")) {
+        return refuse("importedContracts does not list every declaration".into());
+    }
+    for n in &names {
+        if !value(n).starts_with("{ kind := ContractKind.") || !value(n).ends_with('}') {
+            return refuse(format!("{n} is not a contract declaration"));
+        }
+    }
+    if !value("importedSourceUnit").starts_with("{ items := [") {
+        return refuse("importedSourceUnit is not a source unit".into());
+    }
     Ok(stdout.to_string())
+}
+
+/// Checks that `()`, `[]` and `{}` balance and nest in Lean text, outside string
+/// (`"..."`, with backslash escapes) and character (`'x'`, `'\n'`) literals.
+pub(crate) fn balanced(text: &str) -> Result<(), String> {
+    let c: Vec<char> = text.chars().collect();
+    let mut stack = vec![];
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '"' => {
+                i += 1;
+                while i < c.len() && c[i] != '"' {
+                    i += if c[i] == '\\' { 2 } else { 1 };
+                }
+                if i >= c.len() {
+                    return Err("an unterminated string".into());
+                }
+            }
+            '\'' if i + 2 < c.len() && c[i + 1] != '\\' && c[i + 2] == '\'' => i += 2,
+            '\'' if i + 3 < c.len() && c[i + 1] == '\\' && c[i + 3] == '\'' => i += 3,
+            o @ ('(' | '[' | '{') => stack.push(o),
+            x @ (')' | ']' | '}') => {
+                let want = match x {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                if stack.pop() != Some(want) {
+                    return Err(format!("an unmatched `{x}`"));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    match stack.last() {
+        None => Ok(()),
+        Some(o) => Err(format!("an unclosed `{o}`")),
+    }
 }
 
 fn call_line(c: &Call, ws: &Option<Vec<U256>>) -> String {
