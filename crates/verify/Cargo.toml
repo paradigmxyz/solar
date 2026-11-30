@@ -27,7 +27,7 @@ num-bigint.workspace = true
 num-traits.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-solar-certify-schema = { path = "../certify-schema" }
+solar-certify-schema.workspace = true
 solar-cli.workspace = true
 solar-parse.workspace = true
 solar-sema.workspace = true
