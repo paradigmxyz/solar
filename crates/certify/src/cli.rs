@@ -9,6 +9,7 @@
 use crate::{
     Error, Result,
     lake::{self, LakeLean, LakeSettings},
+    pins, provenance,
     run::{self, Layout, Solar},
     util,
     verdict::{self, Outcome},
@@ -166,7 +167,8 @@ pub fn main() -> ExitCode {
         Err(e) => {
             // The admission and isolation checks name themselves, as their scripts did.
             let msg = e.to_string();
-            if ["box_admit: ", "lean_iso: ", "guard_build: "].iter().any(|p| msg.starts_with(p)) {
+            let named = ["certify: error: ", "box_admit: ", "lean_iso: ", "guard_build: "];
+            if named.iter().any(|p| msg.starts_with(p)) {
                 let _ = writeln!(stderr, "{msg}");
             } else {
                 let _ = writeln!(stderr, "certify: error: {msg}");
@@ -231,46 +233,6 @@ fn git(dir: &Path, args: &[&str]) -> Result<(bool, String)> {
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string()))
 }
 
-/// The pinned solidity-lean commit, from `tools/certify/solidity-lean.rev`.
-pub fn pinned_commit(root: &Path) -> Result<String> {
-    let pin: String = util::read_to_string(&root.join("tools/certify/solidity-lean.rev"))?
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    if pin.len() != 40 || !pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return Err(Error::refused(
-            "tools/certify/solidity-lean.rev does not hold a full commit sha",
-        ));
-    }
-    Ok(pin)
-}
-
-/// Step 1 for a `SOLIDITY_LEAN_DIR` checkout: it must be at the pin unless
-/// `CERTIFY_ALLOW_UNPINNED=1`; returns the checkout and the caveat of an unpinned one.
-pub fn checkout(env: &Env, pin: &str) -> Result<(PathBuf, Option<String>)> {
-    let Some(dir) = env.get("SOLIDITY_LEAN_DIR") else {
-        return Err(Error::refused(
-            "no SOLIDITY_LEAN_DIR: a driver-owned checkout is made by scripts/certify",
-        ));
-    };
-    let dir = PathBuf::from(dir);
-    let dir = dir.canonicalize().map_err(|e| Error::io(format!("reading {}", dir.display()), e))?;
-    let (ok, head) = git(&dir, &["rev-parse", "HEAD"])?;
-    if !ok {
-        return Err(Error::refused(format!("{} is not a git checkout", dir.display())));
-    }
-    if head == pin {
-        return Ok((dir, None));
-    }
-    if env.get("CERTIFY_ALLOW_UNPINNED") != Some("1") {
-        return Err(Error::refused(format!(
-            "{} is at {head}, not the pinned {pin} (CERTIFY_ALLOW_UNPINNED=1 accepts it)",
-            dir.display()
-        )));
-    }
-    Ok((dir, Some(format!("solidity-lean at {head}, not the pinned {pin}"))))
-}
-
 /// Step 2: the solar binary (`SOLAR`, else this checkout's `target/debug/solar`, built unless
 /// `CERTIFY_SKIP_BUILD`), an ELF executable whose commit's compiler sources are this checkout's
 /// committed ones unless `CERTIFY_ALLOW_FOREIGN_SOLAR=1`. Returns the binary, its commit and the
@@ -296,59 +258,13 @@ pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<Stri
         }
     };
     let path = path.canonicalize().unwrap_or(path);
-    if !path.is_file() {
-        return Err(Error::refused(format!("no solar binary at {}", path.display())));
-    }
-    let head = std::fs::File::open(&path).and_then(|mut f| {
-        let mut b = [0u8; 4];
-        std::io::Read::read_exact(&mut f, &mut b).map(|()| b)
-    });
-    if head.ok() != Some(*b"\x7fELF") {
-        return Err(Error::refused(format!("{} is not an ELF executable", path.display())));
-    }
-    let out = Command::new(&path)
-        .arg("--version")
-        .output()
-        .map_err(|e| Error::io(format!("running {} --version", path.display()), e))?;
-    if !out.status.success() {
-        return Err(Error::refused(format!("{} --version fails", path.display())));
-    }
-    let version_out = String::from_utf8_lossy(&out.stdout);
-    let commit = solar_commit(&version_out).ok_or_else(|| {
-        Error::refused(format!("cannot read the compiler commit from {} --version", path.display()))
-    })?;
-    let mut caveats = Vec::new();
-    let sources = ["crates", "Cargo.toml", "Cargo.lock"];
-    let quiet = |args: &[&str]| -> Result<bool> { Ok(git(root, args)?.0) };
-    let ours = quiet(&[&["diff", "--quiet", "HEAD", "--"][..], &sources].concat())?
-        && quiet(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?
-        && quiet(&[&["diff", "--quiet", &commit, "HEAD", "--"][..], &sources].concat())?;
-    if !ours {
-        if env.get("CERTIFY_ALLOW_FOREIGN_SOLAR") != Some("1") {
-            return Err(Error::refused(format!(
-                "{} reports commit {commit}, whose compiler sources are not this checkout's committed ones (touch crates/config/build.rs and rebuild, or CERTIFY_ALLOW_FOREIGN_SOLAR=1)",
-                path.display()
-            )));
-        }
-        caveats.push(format!("solar {commit}, not built from this checkout's compiler sources"));
-    }
+    provenance::check_solar_binary(&path)?;
+    let commit = provenance::solar_commit(&path, None)?;
+    let caveats =
+        provenance::check_foreign_solar(root, &path, &commit, &pins::Env::new(env.0.clone()))?
+            .into_iter()
+            .collect();
     Ok((path, commit, caveats))
-}
-
-/// The commit `solar --version` names: its `Commit SHA: `line, else the first `+commit.XXXXXXXX`.
-pub fn solar_commit(version_out: &str) -> Option<String> {
-    let is_hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    if let Some(sha) = version_out.lines().find_map(|l| l.strip_prefix("Commit SHA: "))
-        && sha.len() == 40
-        && is_hex(sha)
-    {
-        return Some(sha.to_string());
-    }
-    version_out.lines().find_map(|l| {
-        let rest = &l[l.find("+commit.")? + "+commit.".len()..];
-        let short = rest.get(..8)?;
-        is_hex(short).then(|| short.to_string())
-    })
 }
 
 /// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
@@ -380,10 +296,17 @@ pub fn run_prepare(
     let examples = env.get("CERTIFY_EXAMPLES").unwrap_or("Certified");
 
     let _ = writeln!(out, "== 1. the pinned solidity-lean checkout");
-    let pin = pinned_commit(root)?;
-    let (lean_dir, caveat) = checkout(env, &pin)?;
-    caveats.extend(caveat);
     let run_rel = format!("{examples}/{name}");
+    let co = pins::checkout(root, Some(&run_rel), &pins::Env::new(env.0.clone()))?;
+    for note in &co.notes {
+        let _ = writeln!(err, "{note}");
+    }
+    if let Some(line) = co.provenance_line(&run_rel) {
+        let _ = writeln!(out, "{line}");
+    }
+    caveats.extend(co.caveat());
+    let lean_dir = co.dir.clone();
+    let _ = writeln!(out, "solidity-lean {} at {}", co.head, lean_dir.display());
     let dir = lean_dir.join(&run_rel);
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {run_rel}"), e))?;
     let source_rel = format!("{run_rel}/{name}.sol");
@@ -629,13 +552,5 @@ CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI
             check_env(&env(&[("CERTIFY_WRAP", "slot 4")])).unwrap(),
             ["provenance: the builds ran through CERTIFY_WRAP=slot 4"]
         );
-    }
-
-    #[test]
-    fn commit() {
-        let full = "solar 0.3.1\nCommit SHA: 43f3cbb9da114a05fba1ce93bf913514a50d644a\n";
-        assert_eq!(solar_commit(full).unwrap(), "43f3cbb9da114a05fba1ce93bf913514a50d644a");
-        assert_eq!(solar_commit("0.8.39+commit.43f3cbb9.solar\n").unwrap(), "43f3cbb9");
-        assert_eq!(solar_commit("solar 0.3.1\n"), None);
     }
 }
