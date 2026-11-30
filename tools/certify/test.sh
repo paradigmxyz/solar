@@ -322,7 +322,7 @@ fi
 if command -v lake > /dev/null; then
     cold="$tmp/cold-src"
     mkdir -p "$cold"
-    echo "${CERTIFY_LEAN_TOOLCHAIN:-leanprover/lean4:v4.35.0}" > "$cold/lean-toolchain"
+    echo leanprover/lean4:v4.35.0 > "$cold/lean-toolchain"
     printf 'name = "cold"\n\n[[lean_exe]]\nname = "certify"\nroot = "Main"\n' > "$cold/lakefile.toml"
     printf 'def main : IO Unit := IO.println "certify stand-in"\n' > "$cold/Main.lean"
     git -C "$cold" init -q
@@ -344,7 +344,7 @@ if command -v lake > /dev/null; then
     pkg="$tmp/audit"
     mkdir -p "$pkg"
     # The toolchain solar's Lean pins (elan reads it; a plain Lean install ignores it).
-    echo "${CERTIFY_LEAN_TOOLCHAIN:-leanprover/lean4:v4.35.0}" > "$pkg/lean-toolchain"
+    echo leanprover/lean4:v4.35.0 > "$pkg/lean-toolchain"
     printf 'name = "audit"\n\n[[lean_lib]]\nname = "Bad"\n\n[[lean_lib]]\nname = "Good"\n' > "$pkg/lakefile.toml"
     cat > "$pkg/Bad.lean" <<'EOF'
 axiom certify_bad : False
