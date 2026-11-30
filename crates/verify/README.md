@@ -278,6 +278,13 @@ obligations are checked the same way; a loop without one is verified for partial
 
 - `--show-inferred`: print what each loop kept, where it came from, and its measure.
 - `--no-infer`: use the hand-written invariants only.
+- `--emit-loop-heads OUT.json`: write what each SSA term at every loop head denotes (a storage
+  slot from the compiler's layout, a parameter, a local), bound to the source, the compiler and
+  the options; `--check-loop-heads FILE.json` builds it again and rejects `FILE` if it differs.
+- `--emit-loop-heads-doc OUT.json`: write the same record as a `loop_heads` document of the
+  certification schema ([`crates/certify-schema`](../certify-schema)), with each loop's span
+  (file, byte range, 1-based line and column), each function's failures (empty when it verified)
+  and the SHA-256 of the solar-verify binary that wrote it.
 
 ## Limits
 
@@ -373,6 +380,31 @@ code that is not erasable, imports, or a construct the Lean side has no meaning 
 computed shifts, `~`, `bytesN` mapping keys, `@custom:check`, assembly, arrays of structs,
 `keccak256` and the return data builtins in specs) writes nothing and exits 1. Loop invariants
 are exported but have no meaning on the Lean side yet.
+
+`--emit-spec-json OUT.json` writes the same specs as a `spec_export` document of the
+certification schema ([`crates/certify-schema`](../certify-schema), `spec::SpecExport`), alone or
+in the same run as `--emit-lean-spec`. The export builds each contract's specs once, as the
+schema's typed tree (`src/spec_lean.rs`); the document is that tree, and the Lean module is
+rendered (`src/spec_print.rs`) from the document as read back from its JSON, so the two describe
+the same bundle. Beside each bundle the document holds what the certification driver needs of it:
+
+| Lean module | `spec_export` document |
+|---|---|
+| `manifest` | `manifest` |
+| `C : Bundle` (`fuel`, `spec`) | `contracts[i].bundle`, `contracts[i].name` |
+| `C_ctor`: parameters' ABI types, requires, ensures | `bundle.spec.ctor` (`CtorSpec`) |
+| `C_ctorRefused` | `ctor_refused` |
+| `C_ghostSets` | each `bundle.spec.specs[j].ghostSets`, for the functions `ghost_refused` does not name |
+| `C_ghostRefused` | `ghost_refused` (`(signature, why)`; `C.constructor` for the constructor) |
+| `C_ctorGhostSets` | `ctor_ghost_sets` |
+| `trusted` | `trusted` |
+| (none) | `facts`: per spec, in `specs`' order, the base slots of the mappings its requires, ensures and succeeds-if read, directly or through the spec functions they call (`flat`: `.entry (.slot n) _`; `nested`: `.entry (.entry (.slot n) _) _`, listed only as nested), whether it is non-payable with a succeeds-if conjunct `msg.value == 0`, and the environment it reads |
+
+Three things the module shows are not fields of the document, so a module rendered from the
+document alone differs there (the tests pin which cases): the constructor's own spec functions,
+their fuel and its succeeds-if (`C_ctor`'s first, second and last components; `CtorSpec` has
+none of them), a `C_ctorGhostSets` that sets nothing (an empty `ctor_ghost_sets` is also what
+no constructor gives), and the extra parentheses around a struct invariant's field reads.
 
 ## Trusted base
 
