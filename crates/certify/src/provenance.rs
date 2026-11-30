@@ -101,16 +101,21 @@ impl Caveats {
 /// Checks that `solar` is an executable regular file and an ELF executable, never a script that
 /// could answer `--version` for one binary and compile with another.
 pub fn check_solar_binary(solar: &Path) -> Result<()> {
-    let meta = std::fs::metadata(solar)
-        .ok()
-        .filter(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    check_elf(solar, "solar")
+}
+
+/// Checks that `path` is an executable regular file and an ELF executable; `what` names it in
+/// the refusal.
+fn check_elf(path: &Path, what: &str) -> Result<()> {
+    let meta =
+        std::fs::metadata(path).ok().filter(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     if meta.is_none() {
-        return Err(die(format!("no solar binary at {}", solar.display())));
+        return Err(die(format!("no {what} binary at {}", path.display())));
     }
     let mut magic = [0u8; 4];
-    let read = std::fs::File::open(solar).and_then(|mut f| f.read_exact(&mut magic));
+    let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic));
     if read.is_err() || magic != ELF_MAGIC {
-        return Err(die(format!("{} is not an ELF executable", solar.display())));
+        return Err(die(format!("{} is not an ELF executable", path.display())));
     }
     Ok(())
 }
@@ -645,7 +650,62 @@ pub fn resolve_toolchain(
     Ok(dir)
 }
 
-/// The spec exporter's binary and tree, as `tools/certify/solar-verify.pin` names them.
+// --- the spec exporter ---
+
+/// The commit a solar-verify build reports in `solar-verify --version`, refused unless the
+/// build tracked its provenance and its tree was clean (`Tree Clean: true`, which only a
+/// `SOLAR_BUILD_PROVENANCE=1` build of committed sources claims). `verify` names it.
+pub fn spec_exporter_commit(verify: &Path, version: &str) -> Result<String> {
+    let v = verify.display();
+    let commit = commit_from_version(version)
+        .filter(|c| crate::pins::is_commit(c))
+        .ok_or_else(|| die(format!("cannot read the commit from {v} --version")))?;
+    match version.lines().find_map(|l| l.strip_prefix("Tree Clean: ")) {
+        Some("true") => Ok(commit),
+        Some(_) => Err(die(format!(
+            "{v} was not built from a clean tree with SOLAR_BUILD_PROVENANCE=1 (Tree Clean: false)"
+        ))),
+        None => Err(die(format!(
+            "{v} --version reports no build provenance (no Tree Clean line): it is older than this checkout's solar-verify"
+        ))),
+    }
+}
+
+/// Checks the spec exporter `verify`, solar-verify, as the solar binary is checked: an ELF
+/// executable whose `--version` names a full commit and a clean provenance-tracked build
+/// ([`spec_exporter_commit`]), and whose commit's compiler sources (which hold
+/// `crates/verify`) are this checkout's committed ones, unless `CERTIFY_ALLOW_FOREIGN_SOLAR=1`
+/// accepts it with a caveat. Returns its commit and the caveat.
+pub fn check_spec_exporter(
+    root: &Path,
+    verify: &Path,
+    env: &Env,
+) -> Result<(String, Option<String>)> {
+    check_elf(verify, "solar-verify")?;
+    let out = Command::new(verify)
+        .arg("--version")
+        .output()
+        .map_err(|e| Error::io(format!("running {} --version", verify.display()), e))?;
+    if !out.status.success() {
+        return Err(die(format!("{} --version fails", verify.display())));
+    }
+    let commit = spec_exporter_commit(verify, &String::from_utf8_lossy(&out.stdout))?;
+    if compiler_sources_match(root, &commit)? {
+        return Ok((commit, None));
+    }
+    if env.is_one("CERTIFY_ALLOW_FOREIGN_SOLAR") {
+        let caveat = format!("solar-verify {commit}, not built from this checkout's sources");
+        return Ok((commit, Some(caveat)));
+    }
+    Err(die(format!(
+        "{} reports commit {commit}, whose compiler sources are not this checkout's committed ones (touch crates/config/build.rs and rebuild, or CERTIFY_ALLOW_FOREIGN_SOLAR=1)",
+        verify.display()
+    )))
+}
+
+/// The spec exporter's binary and tree, as `tools/certify/solar-verify.pin` names them: the
+/// loop routes' exporter (`tools/certify/loop_final.py`, `loop_cuts.py`), not the run's
+/// `spec_export`, which this checkout's solar-verify writes ([`check_spec_exporter`]).
 ///
 /// NOTE: the `pins` document's `BinaryPin` has no fields for them yet, so they are read from
 /// `solar-verify.pin` itself until a schema minor version adds them.
@@ -823,6 +883,45 @@ None
 certify: error: <tmp>/script is not an ELF executable
 certify: error: no solar binary at <tmp>/plain
 certify: error: no solar binary at <tmp>/none
+"#]]
+        );
+    }
+
+    #[test]
+    fn spec_exporters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = |n: &str| tmp.path().join(n);
+        put(
+            &p("script"),
+            b"#!/bin/sh\necho 'Commit SHA: 0000000000000000000000000000000000000000'\n",
+        );
+        chmod(&p("script"), 0o755);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let env = Env::new::<String, String>([]);
+        let commit = "47fd25590236c2bdfa9e9d91029f2d8f6c20c775";
+        let version = |tail: &str| {
+            format!("0.3.1-dev+commit.47fd2559\nCommit SHA: {commit}\nBuild Profile: debug{tail}")
+        };
+        let v = Path::new("/t/solar-verify");
+        assert_eq!(spec_exporter_commit(v, &version("\nTree Clean: true")).unwrap(), commit);
+        let errs: Vec<String> = [
+            check_spec_exporter(root, &p("script"), &env).map(|c| c.0),
+            check_spec_exporter(root, &p("none"), &env).map(|c| c.0),
+            spec_exporter_commit(v, &version("\nTree Clean: false")),
+            spec_exporter_commit(v, &version("")),
+            spec_exporter_commit(v, "0.3.1-dev+commit.47fd2559\nTree Clean: true"),
+        ]
+        .into_iter()
+        .map(|r| r.unwrap_err().to_string().replace(tmp.path().to_str().unwrap(), "<tmp>"))
+        .collect();
+        snapbox::assert_data_eq!(
+            errs.join("\n"),
+            snapbox::str![[r#"
+certify: error: <tmp>/script is not an ELF executable
+certify: error: no solar-verify binary at <tmp>/none
+certify: error: /t/solar-verify was not built from a clean tree with SOLAR_BUILD_PROVENANCE=1 (Tree Clean: false)
+certify: error: /t/solar-verify --version reports no build provenance (no Tree Clean line): it is older than this checkout's solar-verify
+certify: error: cannot read the commit from /t/solar-verify --version
 "#]]
         );
     }

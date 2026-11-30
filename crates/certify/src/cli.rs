@@ -43,6 +43,7 @@ pub const ENV_VARS: &[&str] = &[
     "GITHUB_ACTIONS",
     "SOLIDITY_LEAN_DIR",
     "SOLAR",
+    "SOLAR_VERIFY",
     "CERTIFY_SKIP_BUILD",
     "CERTIFY_EXAMPLES",
     "CERTIFY_ALLOW_UNPINNED",
@@ -565,6 +566,48 @@ pub fn built_solar(root: &Path, env: &Env) -> PathBuf {
         .join("debug/solar")
 }
 
+/// The spec exporter: `SOLAR_VERIFY`, else this checkout's `target/debug/solar-verify`, built
+/// unless `CERTIFY_SKIP_BUILD` as solar is ([`build_solar_verify`]), and checked as solar is
+/// ([`provenance::check_spec_exporter`]). Returns the binary, its commit and the caveats. The
+/// pinned solar-verify (`tools/certify/solar-verify.pin`) is the loop routes' exporter, not
+/// this one.
+pub fn solar_verify_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<String>)> {
+    let path = match env.get("SOLAR_VERIFY") {
+        Some(s) => PathBuf::from(s),
+        None => {
+            if env.get("CERTIFY_SKIP_BUILD").is_none() {
+                build_solar_verify(root, env)?;
+            }
+            built_solar_verify(root, env)
+        }
+    };
+    let path = path.canonicalize().unwrap_or(path);
+    let (commit, caveat) =
+        provenance::check_spec_exporter(root, &path, &pins::Env::new(env.0.clone()))?;
+    Ok((path, commit, caveat.into_iter().collect()))
+}
+
+/// Builds this checkout's solar-verify with its provenance (`SOLAR_BUILD_PROVENANCE=1`), as
+/// [`build_solar`] builds solar, so its `--version` can claim a clean tree.
+pub fn build_solar_verify(root: &Path, env: &Env) -> Result<()> {
+    let jobs = env.get("CARGO_BUILD_JOBS").unwrap_or("2");
+    let status = Command::new("cargo")
+        .current_dir(root)
+        .env("SOLAR_BUILD_PROVENANCE", "1")
+        .args(["build", "--locked", "-j", jobs, "-p", "solar-verify", "--bin", "solar-verify"])
+        .status()
+        .map_err(|e| Error::io("running cargo", e))?;
+    if !status.success() {
+        return Err(Error::refused("cargo cannot build solar-verify"));
+    }
+    Ok(())
+}
+
+/// Where [`build_solar_verify`] puts solar-verify.
+pub fn built_solar_verify(root: &Path, env: &Env) -> PathBuf {
+    built_solar(root, env).with_file_name("solar-verify")
+}
+
 /// `bind`: the binding gate. Prints every reason it fails to `err`; returns the report's exit
 /// status.
 pub fn bind_command(
@@ -915,6 +958,7 @@ pub fn run_prepare(
     request.documents.extend(asm_doc);
     // A tier with a specification states solar-verify's export of the source's NatSpec, from the
     // pinned solar-verify, with the succeeds witness generic.py chooses before its probe.
+    let mut spec_exporter = None;
     if generic_opts.natspec {
         match solc::spec_witness(&inputs::candidates(&iface))? {
             solc::SpecWitness::Function(_) => {}
@@ -922,9 +966,13 @@ pub fn run_prepare(
                 "succeeds witness: no function has @custom:succeeds-if, and the zero-call witness needs SolidCore's probe runs, which the driver does not have before Lean".into(),
             ),
         }
-        let verify = provenance::check_solar_verify(root, &pins::Env::new(env.0.clone()))?;
+        // This checkout's solar-verify: the pinned one predates --emit-spec-json.
+        let (verify, verify_commit, verify_caveats) = solar_verify_binary(root, env)?;
+        caveats.extend(verify_caveats);
+        let _ = writeln!(out, "solar-verify {verify_commit}");
+        spec_exporter = Some(inputs::spec_exporter(&dir, &verify, &verify_commit)?);
         request.documents.push(inputs::spec_export(
-            &verify.binary,
+            &verify,
             &dir,
             &source_in_run,
             &export.manifest.compiler.version,
@@ -1115,8 +1163,15 @@ pub fn run_prepare(
             Some(pins_doc.solc.sha256.to_string()),
         ),
     }));
+    // The spec exporter that ran, beside the pinned solc, as `spec_exporter.json` records it.
+    if let Some(v) = &spec_exporter {
+        record.rest.insert("solar_verify".into(), v.clone());
+    }
     let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));
     let mut receipts = vec![layout.request.clone()];
+    if spec_exporter.is_some() {
+        receipts.extend([inputs::SPEC_EXPORT.to_string(), inputs::SPEC_EXPORTER.to_string()]);
+    }
     if dir.join(&layout.replay).is_file() {
         receipts.push(layout.replay.clone());
     }

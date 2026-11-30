@@ -24,6 +24,10 @@ pub const ASM_CERT: &str = "asm_cert.json";
 /// Where the run's `spec_export` goes, relative to the run's directory.
 pub const SPEC_EXPORT: &str = "spec_export.json";
 
+/// Where the run records the solar-verify that wrote its `spec_export`, relative to the run's
+/// directory; a receipt of the run's manifest.
+pub const SPEC_EXPORTER: &str = "spec_exporter.json";
+
 /// The loop checker's certificate of a run, or what blocks it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asm {
@@ -104,7 +108,22 @@ pub fn candidates(iface: &Interface) -> Vec<solc::Candidate> {
         .collect()
 }
 
-/// solar-verify's `spec_export` of the run's source: `verify` (the pinned binary) runs in the
+/// The record of the spec exporter `verify`, this checkout's solar-verify at `commit`
+/// (`provenance::check_spec_exporter` checked it): its path, commit and SHA-256, written to
+/// [`SPEC_EXPORTER`] in the run's directory `dir` and returned for the run's record.
+pub fn spec_exporter(dir: &Path, verify: &Path, commit: &str) -> Result<serde_json::Value> {
+    let v = serde_json::json!({
+        "binary": verify.display().to_string(),
+        "commit": commit,
+        "sha256": util::sha256_file(verify)?.to_string(),
+        "tree_clean": true,
+    });
+    let text = serde_json::to_string_pretty(&v).expect("JSON") + "\n";
+    util::write(&dir.join(SPEC_EXPORTER), text)?;
+    Ok(v)
+}
+
+/// solar-verify's `spec_export` of the run's source: `verify` (this checkout's) runs in the
 /// run's directory `dir` on `source` (the copy there, relative to it), bound to the compiler and
 /// the runtime bytecode's digest, and writes [`SPEC_EXPORT`]. Refused when it fails or writes
 /// anything but a `spec_export` document; `stderr` gets its diagnostics then.
@@ -270,6 +289,15 @@ f.json: feature 0 has no name or detail, which the statement reads
             spec_export(&verify, dir.path(), "x_00000000.sol", "0.8.39", &sha, &mut Vec::new())
                 .unwrap();
         assert_eq!(doc.sha256, util::sha256_file(&fixture).unwrap());
+        // The exporter that ran is recorded beside the export.
+        let recorded =
+            spec_exporter(dir.path(), &verify, "47fd25590236c2bdfa9e9d91029f2d8f6c20c775").unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join(SPEC_EXPORTER)).unwrap())
+                .unwrap();
+        assert_eq!(written, recorded);
+        assert_eq!(recorded["sha256"], util::sha256_file(&verify).unwrap().to_string());
+        assert_eq!(recorded["binary"], verify.display().to_string());
         assert_data_eq!(
             format!(
                 "{} {}\n{}",
