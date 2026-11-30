@@ -262,6 +262,25 @@
       ],
       "type": "string"
     },
+    "BinOp2": {
+      "description": "`BinOp`.",
+      "enum": [
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "lt",
+        "gt",
+        "eq",
+        "and",
+        "or",
+        "xor",
+        "shl",
+        "shr",
+        "byte"
+      ],
+      "type": "string"
+    },
     "BinaryPin": {
       "additionalProperties": false,
       "description": "A binary built from a pinned commit and checked by digest.",
@@ -641,6 +660,21 @@
         {
           "const": "staticcall",
           "description": "`STATICCALL`.",
+          "type": "string"
+        }
+      ]
+    },
+    "CandidateSource": {
+      "description": "Where a candidate comes from.",
+      "oneOf": [
+        {
+          "const": "annotation",
+          "description": "The loop's `@custom:invariant` annotations.",
+          "type": "string"
+        },
+        {
+          "const": "inferred",
+          "description": "The driver's untrusted inference.",
           "type": "string"
         }
       ]
@@ -1660,6 +1694,191 @@
         "commit"
       ],
       "type": "object"
+    },
+    "F": {
+      "description": "`F`: a formula over words.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fact": {
+              "additionalProperties": false,
+              "properties": {
+                "b": {
+                  "type": "boolean"
+                },
+                "e": {
+                  "$ref": "#/$defs/WExpr"
+                }
+              },
+              "required": [
+                "e",
+                "b"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "fact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "le": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "b": {
+                  "$ref": "#/$defs/WExpr"
+                }
+              },
+              "required": [
+                "a",
+                "b"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "le"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "lt": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "b": {
+                  "$ref": "#/$defs/WExpr"
+                }
+              },
+              "required": [
+                "a",
+                "b"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "lt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "eq": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "b": {
+                  "$ref": "#/$defs/WExpr"
+                }
+              },
+              "required": [
+                "a",
+                "b"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "eq"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`a + d = b + c` as integers.",
+          "properties": {
+            "lin": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "b": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "c": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "d": {
+                  "$ref": "#/$defs/WExpr"
+                }
+              },
+              "required": [
+                "a",
+                "b",
+                "c",
+                "d"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "lin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "or": {
+              "additionalProperties": false,
+              "properties": {
+                "f": {
+                  "$ref": "#/$defs/F"
+                },
+                "g": {
+                  "$ref": "#/$defs/F"
+                }
+              },
+              "required": [
+                "f",
+                "g"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "or"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "not": {
+              "additionalProperties": false,
+              "properties": {
+                "f": {
+                  "$ref": "#/$defs/F"
+                }
+              },
+              "required": [
+                "f"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "not"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Feature": {
       "additionalProperties": false,
@@ -3319,6 +3538,28 @@
       ],
       "type": "object"
     },
+    "Invariant": {
+      "additionalProperties": false,
+      "description": "An invariant: its conjuncts and the measure that decreases each iteration.",
+      "properties": {
+        "conjuncts": {
+          "description": "The conjuncts.",
+          "items": {
+            "$ref": "#/$defs/F"
+          },
+          "type": "array"
+        },
+        "measure": {
+          "$ref": "#/$defs/WExpr",
+          "description": "The measure."
+        }
+      },
+      "required": [
+        "conjuncts",
+        "measure"
+      ],
+      "type": "object"
+    },
     "Job": {
       "additionalProperties": false,
       "description": "One compile.",
@@ -3530,6 +3771,11 @@
           "const": "loop_fuel",
           "description": "Untrusted loop resource numbers the kernel re-checks, replacing `fixed_fuel` (since 1.6)\n([`cert::LoopFuel`]).",
           "type": "string"
+        },
+        {
+          "const": "loop_candidate",
+          "description": "A loop function's invariant candidates (since 1.7) ([`invariant::LoopCandidate`]).",
+          "type": "string"
         }
       ]
     },
@@ -3696,6 +3942,48 @@
         "span",
         "occurrence",
         "vars"
+      ],
+      "type": "object"
+    },
+    "LoopCandidate": {
+      "additionalProperties": false,
+      "description": "One loop function's invariant candidates (`GenWhile.emit`'s source and target invariants,\nor `GenInfer.emit`'s one), which only the kernel's checks make a reason to pass.",
+      "properties": {
+        "function": {
+          "description": "The function (`Contract.f`).",
+          "type": "string"
+        },
+        "invariant": {
+          "$ref": "#/$defs/Invariant",
+          "description": "The invariant over the MIR loop."
+        },
+        "selector": {
+          "description": "Its selector.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/CandidateSource",
+          "description": "Where the candidates come from."
+        },
+        "source_invariant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Invariant"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The invariant over the source loop, for the while route."
+        }
+      },
+      "required": [
+        "function",
+        "selector",
+        "source",
+        "invariant"
       ],
       "type": "object"
     },
@@ -6877,6 +7165,14 @@
       ],
       "type": "string"
     },
+    "UnOp2": {
+      "description": "`UnOp`.",
+      "enum": [
+        "iszero",
+        "not"
+      ],
+      "type": "string"
+    },
     "VarKind": {
       "description": "What a loop variable is.",
       "enum": [
@@ -6967,6 +7263,211 @@
       "description": "A schema version, MAJOR.MINOR.",
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
       "type": "string"
+    },
+    "WExpr": {
+      "description": "`WExpr`: a word of the call.",
+      "oneOf": [
+        {
+          "enum": [
+            "caller"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "lit": {
+              "additionalProperties": false,
+              "properties": {
+                "n": {
+                  "$ref": "#/$defs/Int"
+                }
+              },
+              "required": [
+                "n"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "lit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "arg": {
+              "additionalProperties": false,
+              "properties": {
+                "i": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "i"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "arg"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "init": {
+              "additionalProperties": false,
+              "properties": {
+                "slot": {
+                  "$ref": "#/$defs/Int"
+                }
+              },
+              "required": [
+                "slot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "init"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "un": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "op": {
+                  "$ref": "#/$defs/UnOp2"
+                }
+              },
+              "required": [
+                "op",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "un"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bin": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "b": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "op": {
+                  "$ref": "#/$defs/BinOp2"
+                }
+              },
+              "required": [
+                "op",
+                "a",
+                "b"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "bin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "sinit": {
+              "additionalProperties": false,
+              "properties": {
+                "k": {
+                  "$ref": "#/$defs/WExpr"
+                }
+              },
+              "required": [
+                "k"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "sinit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "sel": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "b": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "c": {
+                  "$ref": "#/$defs/WExpr"
+                }
+              },
+              "required": [
+                "c",
+                "a",
+                "b"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "sel"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "hash": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "b": {
+                  "$ref": "#/$defs/WExpr"
+                }
+              },
+              "required": [
+                "a",
+                "b"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "hash"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Word": {
       "description": "A 256-bit word: 0x and lowercase hex without leading zeros.",
@@ -7090,7 +7591,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.6. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.7. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -7580,6 +8081,30 @@
         },
         "kind": {
           "const": "loop_fuel"
+        },
+        "schema": {
+          "const": "solar-certify"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schema",
+        "version",
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/LoopCandidate"
+        },
+        "kind": {
+          "const": "loop_candidate"
         },
         "schema": {
           "const": "solar-certify"

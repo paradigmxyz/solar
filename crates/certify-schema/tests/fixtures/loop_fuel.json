@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.6",
+  "version": "1.7",
   "kind": "loop_fuel",
   "body": {
     "final_evm_ir": "Evm4.json",

@@ -33,6 +33,7 @@ use snapbox as _;
 pub mod binding;
 pub mod cert;
 pub mod interface;
+pub mod invariant;
 pub mod lean;
 pub mod loops;
 pub mod manifest;
@@ -53,7 +54,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = Version { major: 1, minor: 6 };
+pub const VERSION: Version = Version { major: 1, minor: 7 };
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -293,6 +294,8 @@ documents! {
     /// Untrusted loop resource numbers the kernel re-checks, replacing `fixed_fuel` (since 1.6)
     /// ([`cert::LoopFuel`]).
     LoopFuel(cert::LoopFuel) = "loop_fuel",
+    /// A loop function's invariant candidates (since 1.7) ([`invariant::LoopCandidate`]).
+    LoopCandidate(invariant::LoopCandidate) = "loop_candidate",
 }
 
 impl fmt::Display for Kind {
@@ -475,4 +478,5 @@ bodies! {
     BindingInventory(binding::BindingInventory),
     BindingReport(binding::BindingReport),
     LoopFuel(cert::LoopFuel),
+    LoopCandidate(invariant::LoopCandidate),
 }

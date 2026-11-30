@@ -30,6 +30,7 @@ Every file is an envelope:
 | `spec_export` | `solar-verify --emit-spec-json` | Lean, driver | the specification bundle (`SolidCore.Spec`) and each function's mapping slots and environment reads |
 | `loop_heads` | `solar-verify --emit-loop-heads` | driver | what each SSA term at every loop head denotes |
 | `pins` | committed (`tools/certify/pins.json`) | driver | solidity-lean, the spec exporter, solc, the Lean toolchain, the lake packages |
+| `loop_candidate` (1.7) | driver | Lean | a loop function's invariant candidates (untrusted; the kernel re-checks them) |
 | `asm_cert`, `loop_fuel` (1.6) | driver | Lean | untrusted certificates the kernel re-checks (`fixed_fuel` is deprecated since 1.6 and never written) |
 | `lean_report`, `replay_receipt` | Lean | driver | what Lean checked of a module; the kernel replay of a closure |
 | `admission`, `verdict`, `record`, `run_manifest` | driver | people, CI | a run's cgroup admission, verdict, record and receipt manifest |

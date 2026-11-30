@@ -539,6 +539,27 @@ pub(crate) fn example(kind: Kind) -> Document {
         Kind::CertifyRequest => request(),
         Kind::BindingInventory => inventory().into(),
         Kind::BindingReport => binding_report(),
+        Kind::LoopCandidate => {
+            use solar_certify_schema::invariant::{CandidateSource, F, Invariant, LoopCandidate, WExpr};
+            let k = || WExpr::Arg { i: 0 };
+            LoopCandidate {
+                function: "Bump.bump".into(),
+                selector: 0x6bb7b1d9,
+                source: CandidateSource::Annotation,
+                source_invariant: Some(Invariant {
+                    conjuncts: vec![F::Le { a: WExpr::Init { slot: Int::from(0) }, b: k() }],
+                    measure: k(),
+                }),
+                invariant: Invariant {
+                    conjuncts: vec![F::Or {
+                        f: Box::new(F::Fact { e: WExpr::Caller, b: true }),
+                        g: Box::new(F::Lt { a: WExpr::Lit { n: Int::from(1) }, b: k() }),
+                    }],
+                    measure: k(),
+                },
+            }
+            .into()
+        }
         Kind::LoopFuel => solar_certify_schema::cert::LoopFuel {
             function: "Bump.bump".into(),
             selector: Some(0x6bb7b1d9),
