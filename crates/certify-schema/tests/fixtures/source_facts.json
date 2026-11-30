@@ -1,0 +1,68 @@
+{
+  "schema": "solar-certify",
+  "version": "1.0",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Bump",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "sum calls itself",
+        "feature": "recursion",
+        "span": {
+          "column": 20,
+          "end": 320,
+          "file": "Bump.sol",
+          "line": 15,
+          "start": 300
+        }
+      }
+    ],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": false,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "arg": 0
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "Bump.bump",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 180,
+          "file": "Bump.sol",
+          "line": 7,
+          "start": 120
+        },
+        "trip_count": null
+      }
+    ],
+    "recursion": [
+      {
+        "decreases": "n",
+        "functions": [
+          "Bump.sum"
+        ],
+        "span": {
+          "column": 20,
+          "end": 320,
+          "file": "Bump.sol",
+          "line": 15,
+          "start": 300
+        }
+      }
+    ]
+  }
+}

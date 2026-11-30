@@ -1,0 +1,96 @@
+{
+  "schema": "solar-certify",
+  "version": "1.0",
+  "kind": "stage",
+  "body": {
+    "contract": "Entry",
+    "index": 6,
+    "pass": "legalize-revert",
+    "program": {
+      "evm": {
+        "blocks": [
+          {
+            "instrs": [
+              {
+                "effect": {
+                  "arity": 0,
+                  "effect": "callvalue"
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 1
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "load"
+                }
+              },
+              "ret"
+            ],
+            "label": 0
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 49
+          }
+        ]
+      }
+    }
+  }
+}

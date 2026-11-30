@@ -1,0 +1,24 @@
+{
+  "schema": "solar-certify",
+  "version": "1.0",
+  "kind": "verdict",
+  "body": {
+    "blocked": [
+      {
+        "count": 2,
+        "detail": "a low-level call",
+        "feature": "external call",
+        "first": "function withdraw"
+      }
+    ],
+    "contract": "Vault",
+    "exit": 3,
+    "line": "BLOCKED: external call (2x, first function withdraw: a low-level call)",
+    "name": "reentrancy",
+    "record": "runs/reentrancy/record.json",
+    "statement": null,
+    "status": "BLOCKED",
+    "theorem": null,
+    "tier": null
+  }
+}

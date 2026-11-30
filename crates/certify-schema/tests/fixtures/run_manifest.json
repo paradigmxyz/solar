@@ -1,0 +1,126 @@
+{
+  "schema": "solar-certify",
+  "version": "1.0",
+  "kind": "run_manifest",
+  "body": {
+    "admission": [
+      {
+        "cgroup": "/system.slice/entry-ship.service",
+        "memory_max": 42949672960,
+        "memory_peak": null,
+        "pid": 20587,
+        "processes": 4,
+        "swap_max": 0,
+        "unit": "certify"
+      }
+    ],
+    "code": {
+      "about": "Entry receipt",
+      "clean": true,
+      "commit": "43f3cbb9da114a05fba1ce93bf913514a50d644a",
+      "solidity_lean": "adbf49fa6d142c9e0c6e5c7ab43fe29c3de2424b"
+    },
+    "command": [
+      "solar-certify",
+      "run",
+      "Entry.sol",
+      "--tier",
+      "certified"
+    ],
+    "env": {
+      "LEAN_MEMORY": "6000"
+    },
+    "hashes": {
+      "compiler": "0.8.39+commit.43f3cbb9.solar.0.3.1-dev",
+      "exports": {
+        "Stage0.json": "afafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf"
+      },
+      "runtime_hex": "346031575f3560e01c80638f51edf8036031576044361060016004351117603157600435156031576024355f5260205ff35b5f5ffd",
+      "runtime_sha256": "b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9",
+      "solar_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "source_sha256": "f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4",
+      "stage_manifest_sha256": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+    },
+    "negatives": [
+      "entry_f4f02513 negative tests: all 7 passed"
+    ],
+    "options": [
+      "-Ogas",
+      "--evm-version",
+      "osaka"
+    ],
+    "receipts": {
+      "record.json": "5959595959595959595959595959595959595959595959595959595959595959"
+    },
+    "record_sha256": "5959595959595959595959595959595959595959595959595959595959595959",
+    "replay": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "axioms_allowed": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "checker": {
+        "exit": 0,
+        "path": "/opt/lean/bin/lean",
+        "run": "lean --run replay_closure.lean",
+        "sha256": "1313131313131313131313131313131313131313131313131313131313131313",
+        "tool": "tools/certify/replay_closure.lean",
+        "tool_sha256": "1414141414141414141414141414141414141414141414141414141414141414"
+      },
+      "closure": 36504,
+      "closure_sha256": "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3",
+      "constants": [
+        [
+          "Nat",
+          "inductive"
+        ],
+        [
+          "Nat.add",
+          "definition"
+        ]
+      ],
+      "kinds": {
+        "definition": 21679,
+        "theorem": 14825
+      },
+      "replayed_count": 36504,
+      "shards": [
+        {
+          "exit": 0,
+          "of": 1,
+          "out_sha256": "1212121212121212121212121212121212121212121212121212121212121212",
+          "proofs_checked": 14825,
+          "proofs_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "shard": 0
+        }
+      ],
+      "sorry_present": false,
+      "statement": "Certified.entry_f4f02513.Final.Statement",
+      "theorem": "Certified.entry_f4f02513.Final.final",
+      "theorem_proofs": 14825,
+      "toolchain": "/opt/lean",
+      "trusted": {},
+      "trusted_count": 0,
+      "unaccounted": [],
+      "unit": "constants"
+    },
+    "source": "Entry.sol",
+    "verdict": {
+      "blocked": [],
+      "contract": "Entry",
+      "exit": 0,
+      "line": "CERTIFIED: entry_f4f02513: the requested tier holds (record runs/spec-rec/record.json)",
+      "name": "entry_f4f02513",
+      "record": "runs/spec-rec/record.json",
+      "statement": "Certified.entry_f4f02513.Final.Statement",
+      "status": "CERTIFIED",
+      "theorem": "Certified.entry_f4f02513.Final.final",
+      "tier": "certified"
+    }
+  }
+}

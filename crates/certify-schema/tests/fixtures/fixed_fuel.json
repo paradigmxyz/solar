@@ -1,0 +1,27 @@
+{
+  "schema": "solar-certify",
+  "version": "1.0",
+  "kind": "fixed_fuel",
+  "body": {
+    "body": 12,
+    "entry": 20,
+    "exit": 9,
+    "exit_gas": "198909",
+    "final_evm_ir": "Evm4.json",
+    "fuel": 41,
+    "function": "Bump.bump",
+    "gas": null,
+    "header": 3,
+    "iterations": null,
+    "limit": {
+      "arg": 0
+    },
+    "max_item_cost": 22100,
+    "max_iterations": "69557906658187",
+    "memory": "9",
+    "per_iteration_gas": "265200",
+    "selector": 1807200729,
+    "verdict": "bounded",
+    "why": null
+  }
+}
