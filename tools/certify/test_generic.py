@@ -76,6 +76,7 @@ def tearDownModule():
     if _CGROUP_FIXTURE is not None:
         _CGROUP_FIXTURE.cleanup()
 
+
 NAME, CONTRACT = "meter_ca0b7786", "Meter"
 BOUND = (
     f"Certified/{NAME}/Source.lean is the front end's AST of {CONTRACT} in "
@@ -4565,12 +4566,14 @@ class LakeJobsAdmission(unittest.TestCase):
             (self.cg / "memory.swap.max").unlink(missing_ok=True)
         env = dict(os.environ, CERTIFY_LAKE_JOBS=str(jobs))
         admit = fixture_admit(self.root, self.proc, self.proc.parent)
-        with unittest.mock.patch.dict(os.environ, env, clear=True):
-            with unittest.mock.patch.object(generic, "ADMIT", admit):
-                try:
-                    generic.admit_lake_jobs()
-                except SystemExit as e:
-                    return str(e)
+        with (
+            unittest.mock.patch.dict(os.environ, env, clear=True),
+            unittest.mock.patch.object(generic, "ADMIT", admit),
+        ):
+            try:
+                generic.admit_lake_jobs()
+            except SystemExit as e:
+                return str(e)
         return None
 
     def production(self, cmd, var):
@@ -4590,15 +4593,23 @@ class LakeJobsAdmission(unittest.TestCase):
     def test_builds_are_admitted_at_their_cap(self):
         """The generated library's builds run at GEN_LEAN_MEMORY (12000 MB), so a cgroup that fits
         only LEAN_MEMORY (6000 MB) per job does not admit them."""
-        self.assertEqual(generic.LAKE, ["lake", "-R", f"-KleanMemory={generic.GEN_LEAN_MEMORY}"])
+        self.assertEqual(
+            generic.LAKE, ["lake", "-R", f"-KleanMemory={generic.GEN_LEAN_MEMORY}"]
+        )
         self.assertEqual(generic.build_memory(), 12000)
         err = self.admit(1, 6000 * 1024 * 1024)
-        self.assertIn("1 Lean processes of 12000 MB (LEAN_MEMORY) need 12000 MB, more than the 6000 MB", err)
+        self.assertIn(
+            "1 Lean processes of 12000 MB (LEAN_MEMORY) need 12000 MB, more than the 6000 MB",
+            err,
+        )
         err = self.admit(2, 12000 * 1024 * 1024)
         self.assertIn("need 24000 MB, more than the 12000 MB", err)
 
     def test_swap(self):
-        self.assertIn("memory.swap.max is max, not 0", self.admit(1, 2 * 6000 * 1024 * 1024, "max"))
+        self.assertIn(
+            "memory.swap.max is max, not 0",
+            self.admit(1, 2 * 6000 * 1024 * 1024, "max"),
+        )
         self.assertIn("cannot read", self.admit(1, 2 * 6000 * 1024 * 1024, None))
 
     def test_fits(self):
@@ -4620,7 +4631,10 @@ class LakeJobsAdmission(unittest.TestCase):
         ):
             for name, cmd in (
                 ("admit.sh", [*generic.ADMIT[:1], str(HERE / "admit.sh"), "1", "3000"]),
-                ("scripts/certify", ["bash", str(HERE.parent.parent / "scripts" / "certify")]),
+                (
+                    "scripts/certify",
+                    ["bash", str(HERE.parent.parent / "scripts" / "certify")],
+                ),
             ):
                 with self.subTest(entry=name, var=var):
                     r = self.production(cmd, var)

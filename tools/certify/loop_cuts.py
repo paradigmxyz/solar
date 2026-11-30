@@ -114,7 +114,9 @@ def certify_axioms(run, lake, lean_dir, env, root, modules):
     mods = sorted({m.replace("/", ".") for m in modules})
     if not mods:
         return None
-    rc, out, err = run([*lake, "exe", "certify", "axioms", root, *mods], cwd=lean_dir, env=env)
+    rc, out, err = run(
+        [*lake, "exe", "certify", "axioms", root, *mods], cwd=lean_dir, env=env
+    )
     r = certify_result(out)
     if rc == 0 and r.get("ok") is True:
         return None
