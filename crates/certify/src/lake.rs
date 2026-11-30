@@ -241,6 +241,41 @@ pub struct LakeLean {
     pub check_final_report: Option<PathBuf>,
     /// The frozen checker every certify step runs; none refuses them.
     pub checker: Option<Checker>,
+    /// The sysroot every build runs lake from, whose lean is the further sandbox; none refuses
+    /// the builds.
+    pub iso: Option<IsoLean>,
+}
+
+/// Where the builds run lake from: the bin directory of [`crate::sandbox::sysroot`], first on
+/// `PATH`, whose lean runs each Lean process lake starts in a further sandbox
+/// ([`crate::sandbox::lean_iso`]) that may write only its own outputs, and the variables that
+/// sandbox reads (`scripts/certify`'s `iso_setup`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsoLean {
+    /// The sysroot's bin directory.
+    pub bin: PathBuf,
+    /// The variables every build gets.
+    pub env: Vec<(String, String)>,
+}
+
+impl IsoLean {
+    /// The sysroot `bin` of `toolchain`'s lean, for the package's build directory `build`:
+    /// `CERTIFY_REAL_LEAN` the toolchain's lean, `CERTIFY_ISO_DIR` `build/.iso`, `CERTIFY_ISO_RO`
+    /// `build`, and `bin` first on `PATH`.
+    pub fn new(bin: PathBuf, toolchain: &Path, build: &Path) -> Self {
+        let mut path = bin.clone().into_os_string();
+        if let Some(rest) = std::env::var_os("PATH").filter(|p| !p.is_empty()) {
+            path.push(":");
+            path.push(rest);
+        }
+        let env = vec![
+            ("CERTIFY_REAL_LEAN".into(), toolchain.join("bin/lean").display().to_string()),
+            ("CERTIFY_ISO_DIR".into(), build.join(".iso").display().to_string()),
+            ("CERTIFY_ISO_RO".into(), build.display().to_string()),
+            ("PATH".into(), path.to_string_lossy().into_owned()),
+        ];
+        Self { bin, env }
+    }
 }
 
 /// The certify executable a run's steps run, frozen before any module of the run is built
@@ -354,6 +389,7 @@ impl LakeLean {
             replay_receipt: None,
             check_final_report: None,
             checker: None,
+            iso: None,
         }
     }
 
@@ -443,20 +479,29 @@ impl LakeLean {
     }
 
     /// The build of one module: `CERTIFY_WRAP`, the build prefix, then
-    /// `env LEAN_NUM_THREADS=JOBS lake -KleanMemory=MB build MODULE`.
+    /// `env LEAN_NUM_THREADS=JOBS lake -KleanMemory=MB build MODULE`, lake the sysroot's
+    /// ([`IsoLean`]) with its variables.
     pub fn build_invocation(&self, module: &str) -> Invocation {
         let s = &self.settings;
         let mut argv = s.wrap.clone();
         argv.extend(self.build_prefix.iter().cloned());
+        let mut env = s.env();
+        let lake = match &self.iso {
+            Some(iso) => {
+                env.extend(iso.env.iter().cloned());
+                iso.bin.join("lake").display().to_string()
+            }
+            None => self.lake(),
+        };
         argv.extend([
             "env".into(),
             format!("LEAN_NUM_THREADS={}", s.jobs),
-            self.lake(),
+            lake,
             format!("-KleanMemory={}", s.memory_mb),
             "build".into(),
             module.into(),
         ]);
-        Invocation { argv, env: s.env(), dir: self.project.clone() }
+        Invocation { argv, env, dir: self.project.clone() }
     }
 
     /// `lake exe certify replay REQUEST --toolchain DIR`, never through `CERTIFY_WRAP`, with the
@@ -531,6 +576,11 @@ impl Lean for LakeLean {
     }
 
     fn build(&mut self, modules: &[String]) -> Result<()> {
+        if self.iso.is_none() {
+            return Err(Error::refused(
+                "a build runs only from the sysroot whose lean sandboxes every Lean process lake starts",
+            ));
+        }
         for module in modules {
             let status = self.build_invocation(module).run(&self.log)?;
             if status != Some(0) {
@@ -1048,6 +1098,19 @@ no shard: the kernel replay of the closure of Certified.r.Final.final is not acc
         );
     }
 
+    /// A sysroot under `dir` whose lake exits with `code`, or has none.
+    fn sysroot(dir: &Path, code: Option<i32>) -> IsoLean {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join(format!("sysroot-{code:?}/bin"));
+        std::fs::create_dir_all(&bin).unwrap();
+        if let Some(code) = code {
+            util::write(&bin.join("lake"), format!("#!/bin/sh\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(bin.join("lake"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        IsoLean { bin, env: Vec::new() }
+    }
+
     #[test]
     fn runs_lake_in_a_pristine_checkout() {
         // The driver's log goes into the package's .lake, which a pristine checkout lacks
@@ -1056,6 +1119,9 @@ no shard: the kernel replay of the closure of Certified.r.Final.final is not acc
         let log = t.path().join(".lake/certify-r.log");
         let mut lean =
             LakeLean::new("true".into(), t.path().into(), LakeSettings::default(), log.clone());
+        let e = refusal(lean.build(&["A".into()]));
+        assert!(e.starts_with("a build runs only from the sysroot"), "{e}");
+        lean.iso = Some(sysroot(t.path(), Some(0)));
         lean.build(&["A".into()]).unwrap();
         assert!(log.is_file());
     }
@@ -1161,11 +1227,13 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
         let e = refusal(ok.modules(&request));
         assert!(e.starts_with("lake exe certify modules wrote no lean_report at "), "{e}");
         assert!(!run.join("lean_report.json").exists());
+        ok.iso = Some(sysroot(t.path(), Some(0)));
         ok.build(&["A".into()]).unwrap();
 
         let mut fail =
             LakeLean::new("false".into(), t.path().into(), LakeSettings::default(), log.clone());
         fail.checker = ok.checker.clone();
+        fail.iso = Some(sysroot(t.path(), Some(1)));
         let e = refusal(fail.build(&["A".into(), "B".into()]));
         assert!(e.starts_with("A does not check (exit status 1; see "), "{e}");
         let e = refusal(fail.replay(&request));
@@ -1176,6 +1244,7 @@ built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provena
             LakeLean::new(t.path().join("no-lake"), t.path().into(), LakeSettings::default(), log);
         let e = refusal(missing.modules_invocation(&request).run(&t.path().join("l")));
         assert!(e.starts_with("running "), "{e}");
+        missing.iso = Some(sysroot(t.path(), None));
         let e = refusal(missing.build(&["A".into()]));
         assert!(e.starts_with("A does not check (exit status 127; see "), "{e}");
     }

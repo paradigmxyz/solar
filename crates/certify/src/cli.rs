@@ -174,6 +174,13 @@ pub enum Cmd {
     /// Runs one step of a run in its own cgroup and sandbox (the driver's own wrapper).
     #[command(hide = true)]
     Step(StepArgs),
+    /// Runs the toolchain's lean in a further sandbox (the lean of a build's sysroot).
+    #[command(hide = true)]
+    LeanIso {
+        /// lean's arguments.
+        #[arg(last = true)]
+        args: Vec<OsString>,
+    },
     Pins {
         /// Regenerate the file from this solidity-lean checkout instead of checking it.
         #[arg(long, value_name = "DIR")]
@@ -227,6 +234,7 @@ pub fn main() -> ExitCode {
     let result = match cli.command {
         Cmd::Run(args) => run_prepare(&root, &env, &args, &command, &mut stdout, &mut stderr),
         Cmd::Step(s) => step_command(&s),
+        Cmd::LeanIso { args } => crate::sandbox::lean_iso(&args),
         Cmd::Pins { write } => pins_command(&root, write.as_deref(), &mut stdout),
     };
     match result {
@@ -610,6 +618,11 @@ pub fn run_prepare(
         &receipts,
     )?;
     lean.freeze_checker(&toolchain, vec![exe.clone()])?;
+    // Every Lean process a build's lake starts runs in a further sandbox where the build directory
+    // is read-only but its own outputs (lean_iso.sh's), through the sysroot whose lean it is.
+    let iso_bin =
+        crate::sandbox::sysroot(&toolchain, &lean_dir.join(".lake/certify-sysroot"), &exe)?;
+    lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
     lean.replay_receipt = Some(dir.join(&layout.replay));
     let tier = tier_name(request.tier);
     let record_rel = format!("{run_rel}/{}", layout.record);
@@ -1024,6 +1037,7 @@ certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW
             watched: Vec::new(),
             fingerprint: String::new(),
         });
+        lean.iso = Some(crate::lake::IsoLean { bin: "/sysroot/bin".into(), env: Vec::new() });
         let request = tmp.path().join("run/certify_request.json");
         util::write(&request, include_str!("../tests/fixtures/lake/request.json")).unwrap();
         // Every lake process that builds, the modules step among them, runs through the wrap,
@@ -1040,7 +1054,7 @@ certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW
             logged,
             snapbox::str![[r#"
 lake env /frozen/certify modules <tmp>/run/certify_request.json
-/bin/solar-certify step --unit build-X -- env LEAN_NUM_THREADS=1 lake -KleanMemory=3000 build X
+/bin/solar-certify step --unit build-X -- env LEAN_NUM_THREADS=1 /sysroot/bin/lake -KleanMemory=3000 build X
 
 "#]]
         );
