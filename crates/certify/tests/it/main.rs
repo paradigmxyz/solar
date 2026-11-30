@@ -71,6 +71,30 @@ impl Scratch {
         self.tmp.path().join(p).display().to_string()
     }
 
+    /// A copy of the workspace's solar that reports a commit no checkout has, so that its
+    /// compiler sources are never this checkout's committed ones, whatever commit the workspace's
+    /// solar was built at.
+    fn foreign_solar(&self) -> String {
+        let out = Command::new(&self.solar).arg("--version").output().unwrap();
+        let version = String::from_utf8_lossy(&out.stdout);
+        let commit = version
+            .lines()
+            .find_map(|l| l.strip_prefix("Commit SHA: "))
+            .filter(|c| c.len() == 40)
+            .expect("solar --version reports no full commit");
+        let mut bytes = std::fs::read(&self.solar).unwrap();
+        let foreign = b"0123456789abcdef0123456789abcdef01234567";
+        let mut i = 0;
+        while let Some(at) = bytes[i..].windows(40).position(|w| w == commit.as_bytes()) {
+            bytes[i + at..i + at + 40].copy_from_slice(foreign);
+            i += at + 40;
+        }
+        let path = self.tmp.path().join("foreign-solar");
+        std::fs::copy(&self.solar, &path).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        path.display().to_string()
+    }
+
     fn counter_dir(&self) -> PathBuf {
         self.tmp.path().join("lean/Examples/counter")
     }
@@ -150,9 +174,11 @@ fn refusals_before_lean() {
         s.expect("bad-name", std::slice::from_ref(&lean), &[&counter, "--name", "Bad-Name"]),
         s.expect("no-source", &[], &[&s.path("missing.sol")]),
         s.expect("replay-memory", &[("CERTIFY_REPLAY_MEMORY", "6g".into())], &[&counter]),
-        // This checkout's compiler sources differ from the base commit the workspace's solar
-        // reports whenever the branch changes crates/, as this one does.
-        s.expect("foreign-solar", &allow, &[&counter]),
+        s.expect(
+            "foreign-solar",
+            &[allow.as_slice(), &[("SOLAR", s.foreign_solar())]].concat(),
+            &[&counter],
+        ),
     ];
     let mut allow = allow.to_vec();
     allow.push(("CERTIFY_ALLOW_FOREIGN_SOLAR", "1".into()));
@@ -195,7 +221,7 @@ ci-foreign-solar: certify: error: CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI (
 bad-name: certify: error: the name Bad-Name is not lowercase letters, digits and _ (exit 1)
 no-source: certify: error: no such file [TMP]/missing.sol (exit 1)
 replay-memory: certify: error: CERTIFY_REPLAY_MEMORY must be a positive integer (exit 1)
-foreign-solar: certify: error: [SOLAR] reports commit [HEX], whose compiler sources are not this checkout's committed ones (touch crates/config/build.rs and rebuild, or CERTIFY_ALLOW_FOREIGN_SOLAR=1) (exit 1)
+foreign-solar: certify: error: [TMP]/foreign-solar reports commit [HEX], whose compiler sources are not this checkout's committed ones (touch crates/config/build.rs and rebuild, or CERTIFY_ALLOW_FOREIGN_SOLAR=1) (exit 1)
 two-contracts: certify: error: Examples/two/two.sol has no single contract with runtime code; name one with --contract (exit 1)
 no-such-contract: certify: error: Examples/counter/counter.sol has no contract Nope with runtime bytecode (above) (exit 1)
 bytecode-pin: certify: error: the bytecode is not the pinned Examples/counter/bytecode.hex: [HEX] (exit 1)
