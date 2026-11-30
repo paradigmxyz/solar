@@ -28,11 +28,12 @@ fn inventory(dir: &Path, source_sha256: &str, extra_job: bool) -> String {
     let base = String::from_utf8(out.stdout).unwrap().trim().to_string();
     std::fs::copy(fixture("Counter.sol"), dir.join("Counter.sol")).unwrap();
     let job = format!(
-        r#"{{"id":"counter","source":"Counter.sol","source_sha256":"{source_sha256}","input":"sol","contract":"Counter","options":[],"expect":"compiles"}}"#
+        r#"{{"id":"counter","source":"Counter.sol","source_sha256":"{source_sha256}","input":"sol","contract":"Counter","options":[],"expect":"compiles","source_closure_sha256":null,"sources":[]}}"#
     );
     let jobs = if extra_job { format!("{job},{job}") } else { job };
+    let zero = "0".repeat(64);
     format!(
-        r#"{{"schema":"solar-certify","version":"1.6","kind":"binding_inventory","body":{{"bases":[{{"repository":"paradigmxyz/solar","commit":"{base}"}}],"allowed_patches":[],"compiler":{{"commit":"{base}","binary_sha256":null}},"jobs":[{jobs}],"pairs":[]}}}}"#
+        r#"{{"schema":"solar-certify","version":"2.0","kind":"binding_inventory","body":{{"bases":[{{"repository":"paradigmxyz/solar","commit":"{base}"}}],"allowed_patches":[],"compiler":{{"commit":"{base}","binary_sha256":"{zero}"}},"checker":{{"repository":"checker","commit":"{base}","executable_sha256":"{zero}","imports_sha256":"{zero}","theorems":[{{"name":"WPGatePair.refines","statement":"Refines {{before}} {{after}}"}}]}},"jobs":[{jobs}],"pairs":[]}}}}"#
     )
 }
 
