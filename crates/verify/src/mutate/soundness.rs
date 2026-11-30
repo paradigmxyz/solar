@@ -33,8 +33,9 @@
 //! - `unwitnessed`: no sample shows a spec violated (an equivalent mutant, a weak spec, or one the
 //!   samples miss); `lost` counts functions proved on the original that no longer verify;
 //! - `unchecked`: the oracle gave no result;
-//! - `untested`: the mutant proves something, but the oracle could test none of it (its arguments
-//!   or state are not of value types);
+//! - `untested`: the mutant proves something the oracle did not exercise (its arguments or state
+//!   are not of value types, or no sample satisfied its requires);
+//! - `unproved`: verification proves nothing in the mutant, so the oracle had nothing to test;
 //! - `stillborn`: the mutant does not compile or the verifier rejects the file;
 //! - `crashed`: the verifier panicked or was killed.
 //!
@@ -49,7 +50,7 @@
 //! state the harness cannot observe (ghost state, structs, arrays) leave samples undetermined.
 //! It shares the verifier's reading of the specs (their encoding in `crate::vc`), so it finds
 //! a proof that the code breaks, not a spec the verifier misreads.
-use super::{Func, Rng, collect, find_on_path, json_rows};
+use super::{Func, Rng, collect, find_on_path, verify_rows};
 use crate::{
     prog::custom_tags,
     sources::{ImportOpts, Loader},
@@ -386,7 +387,7 @@ fn check(
             return out;
         }
     };
-    let rows = json_rows(&res.stdout);
+    let rows = verify_rows(&res.stdout);
     let err = String::from_utf8_lossy(&res.stderr);
     // A panic (status 101) or a death by signal (no status) is a crash, never a rejection: it
     // says nothing about the file, and the run fails on it.
@@ -408,19 +409,19 @@ fn check(
         let _ = std::fs::remove_file(file);
         return out;
     }
-    // The rows name overloads alike: a name is proved only when every function of that name is,
-    // so a witness in one overload is never credited to a sibling's proof.
-    let mut by_name: FxHashMap<&str, bool> = FxHashMap::default();
-    for (f, st) in &rows {
-        *by_name.entry(f.as_str()).or_insert(true) &= st == "verified";
-    }
-    out.verified = by_name.iter().filter(|(_, ok)| **ok).map(|(f, _)| f.to_string()).collect();
-    let partly: FxHashSet<String> =
-        rows.iter().filter(|(_, st)| st == "verified").map(|(f, _)| f.clone()).collect();
-    let unproved: FxHashSet<String> =
-        rows.iter().filter(|(_, st)| st != "verified").map(|(f, _)| short(f).to_string()).collect();
-    if quick && partly.is_empty() {
-        out.result = "unwitnessed";
+    // Each proof is one declaration: overloads share a name, so rows are keyed by the name and
+    // the declaration both.
+    let known: FxHashSet<String> = rows.iter().map(|r| key(&r.func, &r.decl)).collect();
+    out.verified =
+        rows.iter().filter(|r| r.status == "verified").map(|r| key(&r.func, &r.decl)).collect();
+    // Names with a declaration that is not proved: a proof that may reach one rests on it.
+    let unproved: FxHashSet<String> = rows
+        .iter()
+        .filter(|r| r.status != "verified")
+        .map(|r| short(&r.func).to_string())
+        .collect();
+    if quick && out.verified.is_empty() {
+        out.result = "unproved";
         out.note = Some("nothing proved; not tested".into());
         let _ = std::fs::remove_file(file);
         return out;
@@ -482,40 +483,56 @@ fn check(
             unproved.insert(short(&r.func).to_string());
         }
     }
-    // A proof is exercised when the oracle exercised its function in every overload: rows name
-    // overloads alike, so one overload's samples never count for another's proof.
-    for f in &out.verified {
-        let mine: Vec<&CheckRow> =
-            rows.iter().filter(|r| r.kind == Kind::Proved && &r.func == f).collect();
-        if !mine.is_empty() && mine.iter().all(|r| r.exercised()) {
-            out.exercised.push(f.clone());
+    // A row the oracle tested as a proof whose name verification reported, but not this
+    // declaration, could be credited to the wrong proof: the run gives no result. A function
+    // verification never reports on its own (an internal one only inlined into its callers) is
+    // no proof of its own, and its row proves nothing.
+    let names: FxHashSet<&str> = known_names(&known);
+    if let Some(r) = rows.iter().find(|r| {
+        r.kind == Kind::Proved
+            && !known.contains(&key(&r.func, &r.decl))
+            && names.contains(r.func.as_str())
+    }) {
+        out.result = "unchecked";
+        out.note = Some(format!(
+            "the spec check tested {} ({}), a declaration verification did not report",
+            r.func, r.decl
+        ));
+        return out;
+    }
+    // A proof is exercised when the oracle exercised that very declaration.
+    for k in &out.verified {
+        let row = rows.iter().find(|r| r.kind == Kind::Proved && key(&r.func, &r.decl) == *k);
+        if row.is_some_and(CheckRow::exercised) {
+            out.exercised.push(k.clone());
         } else {
-            out.unexercised.push(f.clone());
+            out.unexercised.push(k.clone());
         }
     }
     for r in &rows {
         if r.status != CheckStatus::Untested {
             out.tested += 1;
         }
-        let func = &r.func;
+        let k = key(&r.func, &r.decl);
+        let name = short(&r.func);
         for v in &r.violations {
             let w = Witness {
-                func: func.clone(),
+                func: k.clone(),
                 what: v.what.clone(),
                 spec: v.spec.clone(),
                 cex: v.cex.clone(),
             };
             // A trusted function's own spec check says nothing about the verifier.
-            if r.kind == Kind::Proved && out.verified.contains(func) {
-                if graph.callees(short(func)).any(|c| unproved.contains(c)) {
+            if r.kind == Kind::Proved && out.verified.contains(&k) {
+                // It rests on what it can reach: another function, or another declaration of
+                // its own name, that is not proved.
+                let own = unproved.contains(name)
+                    && graph.calls.get(name).is_some_and(|refs| refs.contains(name));
+                if own || graph.callees(name).any(|c| unproved.contains(c)) {
                     out.conditional.push(w.clone());
                 } else {
                     out.false_proofs.push(w.clone());
                 }
-            } else if r.kind == Kind::Proved && partly.contains(func) {
-                // proved in some overload, refused in another: which one this is, the rows
-                // cannot tell
-                out.conditional.push(w.clone());
             }
             out.witnessed.push(w);
         }
@@ -529,9 +546,16 @@ fn check(
         "conditional"
     } else if out.witnessed.iter().any(new) {
         "refused"
-    } else if !partly.is_empty() && out.exercised.is_empty() {
-        // Something is proved and the oracle exercised none of it: no evidence either way.
-        out.note = Some("the oracle exercised none of the proved functions".into());
+    } else if out.verified.is_empty() {
+        // Nothing is proved: verification refused the mutant, and the oracle had nothing to test.
+        "unproved"
+    } else if !out.unexercised.is_empty() {
+        // A proof the oracle did not exercise: no evidence about it either way.
+        out.note = Some(format!(
+            "the oracle exercised {} of {} proofs",
+            out.exercised.len(),
+            out.verified.len()
+        ));
         "untested"
     } else {
         "unwitnessed"
@@ -547,6 +571,16 @@ fn mention(x: &ast::Expr<'_>, refs: &mut FxHashSet<String>) {
         }
         _ => {}
     }
+}
+
+/// A proof's key: its name and its declaration.
+fn key(func: &str, decl: &str) -> String {
+    format!("{func} ({decl})")
+}
+
+/// The names of a set of `key`s.
+fn known_names(keys: &FxHashSet<String>) -> FxHashSet<&str> {
+    keys.iter().filter_map(|k| k.split_once(" (").map(|(f, _)| f)).collect()
 }
 
 /// The last segment of `C.f`.
@@ -1109,8 +1143,12 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
         );
         std::process::exit(4);
     }
-    let verdict =
-        |x: &&Outcome| !matches!(x.result, "untested" | "stillborn" | "unchecked" | "crashed");
+    // A verdict is what the oracle established: a witness, or every proof of the mutant
+    // exercised without one. A mutant that proves nothing, or that the oracle skipped or could not
+    // fully test, has none.
+    let verdict = |x: &&Outcome| {
+        matches!(x.result, "false-proof" | "conditional" | "refused" | "unwitnessed")
+    };
     let verdicts = outcomes.iter().filter(verdict).count();
     if verdicts < o.min_mutants {
         eprintln!(
