@@ -4431,6 +4431,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "solar-certify-infer"
+version = "0.3.1"
+dependencies = [
+ "alloy-primitives",
+ "serde_json",
+ "sha2 0.11.1",
+ "snapbox",
+ "solar-certify-schema",
+]
+
+[[package]]
 name = "solar-certify-schema"
 version = "0.3.1"
 dependencies = [

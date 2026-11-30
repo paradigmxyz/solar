@@ -1,0 +1,141 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "LibInline.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 98,
+      "hex": "346036575f3560e01c8063b3de648b03603657608060405260243610603657600435603a5b5f8215604c5750600190910360416024565b5f5ffd5b5f5260205ff35b600101801560505790565b9150565b6011602052634e487b715f526024601cfd",
+      "sha256": "429b6e303a15336b40cc6c01e0257213139d4403ccb3b68b05626760550544e8"
+    },
+    "compiler": {
+      "binary_sha256": "b368662c3ac92c5dc705346e885e8b2c359cce392a487f85380e6d81c84c652c",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "ReachesRec",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.ReachesRec",
+    "optimization": "gas",
+    "sources": [
+      {
+        "path": "LibInline.sol",
+        "sha256": "e284926b3f750a43f29a5e57109a96c90b9a508d8a05bf5715ac05aa1331915d"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "d93c006820f444a14243534b7d557bc0c2d172707d394db6b7e7fc97bb22c88c"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "49bb5d0b316a0ae2f79a38005a986df869e513b1a0f20991720d89d110251169"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "18efea8affbfbf03f37db46dda30e6a7c75fc1e140aeed5acd71664f24f631eb"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "block-layout",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "2de4b33b7a703dac4e5bf957842d5e73e45eed0ec1dc4f4f9b102de5b4e7041e"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "share-reverts",
+        "pass_run": 0,
+        "previous": "Evm2.json",
+        "sha256": "fa89ee7760a7669617312d6bffbac775ce1ae7cf0b74861992be10c51971dc8a"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "terminal-dedup",
+        "pass_run": 0,
+        "previous": "Evm3.json",
+        "sha256": "4e1a87569edbbe28e4bb1f0bc8efdf49cdb28df43bc3e1d49d15ea6919f12baf"
+      },
+      {
+        "definition": "evm5",
+        "file": "Evm5.json",
+        "index": 5,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm4.json",
+        "sha256": "e2844d69dff073eaddb82809b8934555292f2293b51a36a3315e177263983fd5"
+      },
+      {
+        "definition": "evm6",
+        "file": "Evm6.json",
+        "index": 6,
+        "kind": "evm",
+        "pass": "block-layout",
+        "pass_run": 1,
+        "previous": "Evm5.json",
+        "sha256": "ec7dfb073f50d9c1ca0ce867b699c31bbdb46de21568fa784eb9ea2f6651ca92"
+      },
+      {
+        "definition": "evm7",
+        "file": "Evm7.json",
+        "index": 7,
+        "kind": "evm",
+        "pass": "inline-returns",
+        "pass_run": 0,
+        "previous": "Evm6.json",
+        "sha256": "71c71d32835b56f6fc59adcd4b3a1b2a3f194c881949d37bd7c7afe7ab242ea1"
+      },
+      {
+        "definition": "evm8",
+        "file": "Evm8.json",
+        "index": 8,
+        "kind": "evm",
+        "pass": "cfg-simplify",
+        "pass_run": 1,
+        "previous": "Evm7.json",
+        "sha256": "d5b04bd018e14243b148bc2518a5714fd0c17954a02bd5f60a6128c8d7f7f349"
+      }
+    ]
+  }
+}

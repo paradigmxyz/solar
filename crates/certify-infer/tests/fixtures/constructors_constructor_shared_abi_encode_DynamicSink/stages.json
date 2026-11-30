@@ -1,0 +1,131 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "constructor_shared_abi_encode.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 114,
+      "hex": "346025575f3560e01c806301b2c69814603b578063305f72b7036025575f545f5260205ff35b5f5ffd5b6011602052634e487b715f526024601cfd5b60043560a01c6044361017602435600481019060243603109091178135916020013603909111176025575f5460010180156029575f55",
+      "sha256": "19b67c93f21bca886d4aecd6b4442852b1b8c4ec8c7537c4f7d6b1fefaaddd27"
+    },
+    "compiler": {
+      "binary_sha256": "493802e87fa06764eeaf497fbbd0c6cb9640fbedcdb7ac5653a5953ce451a508",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "DynamicSink",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.DynamicSink",
+    "optimization": "gas",
+    "sources": [
+      {
+        "path": "constructor_shared_abi_encode.sol",
+        "sha256": "5c2c9b59fb4deba0630697a4008b40e4017000e55a63a3342ba675dcb849a337"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "bfa1e241d52cdf86361a5187d19a0e80f109b3982db6f1e96c642884cbf3e958"
+      },
+      {
+        "definition": "mir1",
+        "file": "Mir1.json",
+        "index": 1,
+        "kind": "mir",
+        "pass": "spell-width-tests",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "fafaa10f8e859fb30c89841f0e9c16ab9d23183eef01f2e0816d49764dff8921"
+      },
+      {
+        "definition": "mir2",
+        "file": "Mir2.json",
+        "index": 2,
+        "kind": "mir",
+        "pass": "evm-inst-schedule",
+        "pass_run": 0,
+        "previous": "Mir1.json",
+        "sha256": "17127755df38c68b81175e3752f11fab629edcc9fa1d1e3501b723b72af4786e"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Mir2.json",
+        "sha256": "bd91c3d97bf59d7fb9517b99572b292907f9edfac82fa43877e2746286fe1e57"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "1482e73ba88ba967cda725cd1872eea6b32a68f3e80ed21e94c598a1fe230542"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "share-reverts",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "4cee03f6786282f03cd3a5fa96d3657daad5815845e82a352938dcd88c4a4dd4"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "terminal-dedup",
+        "pass_run": 0,
+        "previous": "Evm2.json",
+        "sha256": "5a5028a6ba0d28f18550baa2805d0d4eba579559b943144a540631acfe8ba502"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm3.json",
+        "sha256": "f73ae0c7b670959995574ad3148478e76514bc2bf1dc9005e74c725354ce031d"
+      },
+      {
+        "definition": "evm5",
+        "file": "Evm5.json",
+        "index": 5,
+        "kind": "evm",
+        "pass": "terminal-layout",
+        "pass_run": 0,
+        "previous": "Evm4.json",
+        "sha256": "0bbeb15dabbcb126496b2db894ce5c72a3af32f283e4e28cca17f48ed34f7ab1"
+      }
+    ]
+  }
+}
