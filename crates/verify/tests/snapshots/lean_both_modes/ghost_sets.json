@@ -1,0 +1,1633 @@
+{
+  "body": {
+    "contracts": [
+      {
+        "bundle": {
+          "fuel": 0,
+          "spec": {
+            "ctor": null,
+            "fns": [],
+            "ghosts": [
+              "total",
+              "per"
+            ],
+            "invariants": [
+              {
+                "bin": {
+                  "a": {
+                    "ghost": {
+                      "keys": [],
+                      "name": "total"
+                    }
+                  },
+                  "b": {
+                    "load": {
+                      "offset": {
+                        "lit": {
+                          "v": "0"
+                        }
+                      },
+                      "place": {
+                        "slot": {
+                          "n": "0"
+                        }
+                      },
+                      "size": 32,
+                      "ty": {
+                        "uint": {
+                          "bits": 256
+                        }
+                      }
+                    }
+                  },
+                  "op": "eq"
+                }
+              }
+            ],
+            "name": "G",
+            "specs": [
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [
+                  [
+                    "total",
+                    [],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [],
+                            "name": "total"
+                          }
+                        },
+                        "b": {
+                          "arg": {
+                            "i": 0
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ],
+                  [
+                    "per",
+                    [
+                      {
+                        "env": {
+                          "v": "sender"
+                        }
+                      }
+                    ],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [
+                              {
+                                "env": {
+                                  "v": "sender"
+                                }
+                              }
+                            ],
+                            "name": "per"
+                          }
+                        },
+                        "b": {
+                          "arg": {
+                            "i": 0
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ],
+                "name": "G.add",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 268690130,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.none",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 2826427295,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.nested",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 280496392,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.rerun",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3942862759,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.reads_storage",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 2982683504,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.reads_local",
+                "params": [],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3177452125,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.reassigned",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 401870868,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.via_call",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 4081016150,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.early",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 344401174,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.modifier_arg",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 635540748,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.indirect",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 4231086284,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.calls_out",
+                "params": [
+                  "address"
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 4099276481,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.halts",
+                "params": [
+                  "address",
+                  "bool"
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 2961893525,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [
+                  [
+                    "total",
+                    [],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [],
+                            "name": "total"
+                          }
+                        },
+                        "b": {
+                          "arg": {
+                            "i": 0
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ],
+                "name": "G.over",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 1792336465,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "bin": {
+                          "a": {
+                            "old": {
+                              "e": {
+                                "load": {
+                                  "offset": {
+                                    "lit": {
+                                      "v": "0"
+                                    }
+                                  },
+                                  "place": {
+                                    "slot": {
+                                      "n": "0"
+                                    }
+                                  },
+                                  "size": 32,
+                                  "ty": {
+                                    "uint": {
+                                      "bits": 256
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "b": {
+                            "arg": {
+                              "i": 0
+                            }
+                          },
+                          "op": "add"
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [
+                  [
+                    "total",
+                    [],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [],
+                            "name": "total"
+                          }
+                        },
+                        "b": {
+                          "bin": {
+                            "a": {
+                              "lit": {
+                                "v": "2"
+                              }
+                            },
+                            "b": {
+                              "arg": {
+                                "i": 0
+                              }
+                            },
+                            "op": "mul"
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ],
+                "name": "G.over",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 128
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3854491229,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [],
+                "ghostSets": [],
+                "name": "G.dbl",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "selector": 1563060323,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.helper_rhs",
+                "params": [
+                  {
+                    "uint": {
+                      "bits": 256
+                    }
+                  }
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 1169359805,
+                "succeedsIf": []
+              },
+              {
+                "ensures": [
+                  {
+                    "bin": {
+                      "a": {
+                        "load": {
+                          "offset": {
+                            "lit": {
+                              "v": "0"
+                            }
+                          },
+                          "place": {
+                            "slot": {
+                              "n": "0"
+                            }
+                          },
+                          "size": 32,
+                          "ty": {
+                            "uint": {
+                              "bits": 256
+                            }
+                          }
+                        }
+                      },
+                      "b": {
+                        "old": {
+                          "e": {
+                            "load": {
+                              "offset": {
+                                "lit": {
+                                  "v": "0"
+                                }
+                              },
+                              "place": {
+                                "slot": {
+                                  "n": "0"
+                                }
+                              },
+                              "size": 32,
+                              "ty": {
+                                "uint": {
+                                  "bits": 256
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "op": "eq"
+                    }
+                  }
+                ],
+                "ghostSets": [],
+                "name": "G.iface_call",
+                "params": [
+                  "address"
+                ],
+                "payable": false,
+                "requires": [],
+                "rets": [],
+                "selector": 3683611022,
+                "succeedsIf": []
+              }
+            ]
+          }
+        },
+        "ctor_ghost_sets": [],
+        "ctor_refused": null,
+        "facts": [
+          {
+            "env": [],
+            "name": "G.add",
+            "selector": 268690130,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.none",
+            "selector": 2826427295,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.nested",
+            "selector": 280496392,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.rerun",
+            "selector": 3942862759,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.reads_storage",
+            "selector": 2982683504,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.reads_local",
+            "selector": 3177452125,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.reassigned",
+            "selector": 401870868,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.via_call",
+            "selector": 4081016150,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.early",
+            "selector": 344401174,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.modifier_arg",
+            "selector": 635540748,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.indirect",
+            "selector": 4231086284,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.calls_out",
+            "selector": 4099276481,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.halts",
+            "selector": 2961893525,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.over",
+            "selector": 1792336465,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.over",
+            "selector": 3854491229,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.dbl",
+            "selector": 1563060323,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.helper_rhs",
+            "selector": 1169359805,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          },
+          {
+            "env": [],
+            "name": "G.iface_call",
+            "selector": 3683611022,
+            "slots": {
+              "flat": [],
+              "nested": []
+            },
+            "succeeds_if_nonpayable": false
+          }
+        ],
+        "ghost_refused": [
+          [
+            "G.nested(uint256)",
+            "a ghost update of `nested` is inside a block, branch or loop"
+          ],
+          [
+            "G.rerun(uint256)",
+            "modifier `twice` may run the body of `rerun` other than once"
+          ],
+          [
+            "G.reads_storage()",
+            "a ghost update reads storage `other`"
+          ],
+          [
+            "G.reads_local()",
+            "a ghost update reads local `l`"
+          ],
+          [
+            "G.reassigned(uint256)",
+            "a ghost update reads parameter `a`, which the body or a modifier argument assigns"
+          ],
+          [
+            "G.via_call(uint256)",
+            "`via_call` calls `bump`, which updates a ghost variable"
+          ],
+          [
+            "G.early(uint256)",
+            "`early` may return before a ghost update"
+          ],
+          [
+            "G.modifier_arg(uint256)",
+            "a ghost update reads parameter `a`, which the body or a modifier argument assigns"
+          ],
+          [
+            "G.indirect(uint256)",
+            "`indirect` calls `outer`, which calls `inner`, which updates a ghost variable"
+          ],
+          [
+            "G.calls_out(address)",
+            "`calls_out` makes an external call (which may re-enter code that updates ghost variables)"
+          ],
+          [
+            "G.halts(address,bool)",
+            "`halts` may self-destruct (a successful halt that skips later ghost updates)"
+          ],
+          [
+            "G.helper_rhs(uint256)",
+            "a ghost update calls spec function `dbl`"
+          ],
+          [
+            "G.iface_call(address)",
+            "`iface_call` makes an external call (which may re-enter code that updates ghost variables)"
+          ]
+        ],
+        "name": "G"
+      }
+    ],
+    "manifest": {
+      "bytecodeSha256": "",
+      "compiler": "",
+      "options": [],
+      "source": "tests/snapshots/lean_both_modes/ghost_sets.sol",
+      "sourceSha256": "79b2d48313067cee7dfa33eacec0ab144d3b3101492f5d7d89358730b8efe967"
+    },
+    "trusted": []
+  },
+  "kind": "spec_export",
+  "schema": "solar-certify",
+  "version": "1.2"
+}
