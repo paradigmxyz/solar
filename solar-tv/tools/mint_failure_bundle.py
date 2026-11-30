@@ -121,7 +121,9 @@ def capture(directory, compiler, timeout):
     }
 
 
-def checker(checkout, directory, compiler, replay, timeout, mode):
+def checker(
+    checkout, directory, compiler, replay, timeout, mode, *, entry="mint", budget=None
+):
     report = directory / f"{mode}.json"
     log = report.with_suffix(".log")
     command = [
@@ -144,10 +146,14 @@ def checker(checkout, directory, compiler, replay, timeout, mode):
         "--verbose",
     ]
     if mode == "symbolic":
-        command.append("--mint-layout")
+        command.append(f"--{entry}-layout")
     try:
         # The symbolic entry proof checks a series of Lean modules.
-        result = run_checker(command, checkout, 25 * timeout)
+        result = run_checker(
+            command,
+            checkout,
+            min(25 * timeout, budget) if budget is not None else 25 * timeout,
+        )
     except subprocess.TimeoutExpired as error:
         log.write_text(f"{mode} checker exceeded its wall-time budget\n")
         return {"status": "timeout", "diagnostic": str(error)}

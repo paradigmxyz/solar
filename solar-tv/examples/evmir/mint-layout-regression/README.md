@@ -90,5 +90,36 @@ Review `proposal.patch`, `explanation.txt`, and `nanocodex.log` in the
 output directory. The run also saves the prompt, raw response, adapter
 build log, and `receipt.json` with the inputs, tool fingerprints, and
 proposal status. A proposal receipt records a patch prepared for review.
-Lean verification and independent replay of the proposed compiler belong
-to the next milestone.
+
+## Verify a proposal
+
+Use the clean archived checker and the pinned Rust replay binary from the
+bundle. Build the modified compiler in its detached checkout with a separate
+target directory. The verifier runs one job at a time and uses a 40-minute
+budget by default.
+
+```sh
+archive="$PWD/target/nanocodex-m1"
+PYTHONPATH="$archive/checkout/solar-tv:$PWD/solar-tv" \
+  uv run --locked python solar-tv/tools/nanocodex_verify.py \
+  --bundle "$archive/mint-layout-failure" \
+  --archive "$archive/checkout" --bin-dir "$archive/build/debug" \
+  --proposal target/nanocodex-m2/mint-layout-proposal \
+  --build-dir target/nanocodex-m3/build \
+  --output target/nanocodex-m3/checked
+```
+
+The verifier checks the patch, archived tools, and standard-JSON inputs
+against their fingerprints. It recaptures the physical-entry layout pair
+and binds both assembled runtimes to the strict `erc20_layout_refines`
+certificate for each ABI selector. The replay compares the candidate with
+the archived pre-pass image at the four saved mint gas budgets.
+
+The verdict records the proof assumptions, both runtime fingerprints,
+and the full Rust observations at the mint and burn boundaries. A second
+compiler build exercises a source patch that leaves the faulty layout
+algorithm in place. The other controls substitute an unpriced proof policy,
+raise the fixed witness budget, and replay the old broken target image
+against Lean's candidate prediction. Only the original policy and fixture
+and matching replay can yield an accepted verdict. The certificate applies
+to the selected ABI entries of the captured pass pair.
