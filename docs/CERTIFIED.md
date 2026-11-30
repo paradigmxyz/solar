@@ -172,7 +172,11 @@ never evidence.
 
 ## How a run is checked
 
-[scripts/certify](../scripts/certify) certifies one contract. It stops with an error when a step below fails. It uses the pinned
+[scripts/certify](../scripts/certify) checks one contract. It is not a certifying path: it never asks
+the compiler to record its build provenance, so it cannot show that the binary was built from a
+clean tree, and no record it writes counts as a result on this page. The Rust driver
+(`crates/certify`) is the record writer that replaces it. `scripts/certify` stops with an error when a
+step below fails. It uses the pinned
 solidity-lean checkout and a compiler built from this checkout's committed sources (outside CI a
 `CERTIFY_ALLOW_*` override can relax either, and the record then lists it as a caveat), compiles the
 contract, checks that exporting the stages leaves the bytes unchanged and that the bytes equal the
@@ -210,14 +214,19 @@ The kernel checks the theorem, not the record's prose.
 ## Results
 
 No contract has a result that meets this page's rule yet: a theorem at a pinned commit and a
-receipt of a run that checked it. The rows below say how close each one is. Each row is a run of [scripts/certify](../scripts/certify) at the pins: this repository at
+receipt of a run that checked it. No contract is `CERTIFIED`. The committed records of counter,
+events, verify_counter and verify_token say `strongest` is true, but each was written with caveats
+that should have prevented it (an unpinned solidity-lean checkout, a compiler not built from this
+repository, or for events and verify_counter a compiler commit that no longer exists), so none of
+the four is a result. They are pending regeneration through the Rust driver. The rows below say how
+close each one is. Each row is a run of [scripts/certify](../scripts/certify) at the pins: this repository at
 `6cd28f94e` and solidity-lean at `58b02fcf`. Every run built the compiler from this checkout and
 set neither `CERTIFY_ALLOW_*` override. The counter run also rebuilt its Lean package from source
 (`CERTIFY_CLEAN_BUILD=1`): without that, a run prints `CHECKED`, never `CERTIFIED`.
 
 | Contract | Result at the pins | Theorem |
 |---|---|---|
-| counter | pending commit: a run at the pins printed `CERTIFIED`, but the statement it proved is not the one committed at `58b02fcf` | `Certified.counter.Final.final` of the regenerated tree, not yet committed |
+| counter | not a result: a `scripts/certify` run at the pins printed `CERTIFIED` for a regenerated statement, but that route is not a certifying path (below) and the tree is not committed | none at the pins |
 | events | refused before any proof: the bytes the compiler emits are not the pinned `bytecode.hex` | none at the pins |
 | verify_counter | refused before any proof, as events | none at the pins |
 | verify_token | refused before any proof, as events | none at the pins |
@@ -244,8 +253,10 @@ sha256 `61243c87…`), with only the three axioms. All nine stage and assembly n
 The statement above is the one the run regenerated: the run writes a new `Certified/counter`,
 with a separate `Statement.lean` and the specification bound to the export. The tree committed
 at `58b02fcf` holds an earlier statement under the same theorem name, without `NonVacuous`, and
-this run did not check that one. Counter becomes a result when the regenerated tree and its
-`record.json` are committed to solidity-lean; this row will then cite that commit.
+this run did not check that one. This run is evidence about the proofs, not a
+certification: `scripts/certify` does not check the compiler's build provenance (below). Counter
+becomes a result when the Rust driver regenerates it and the tree and its `record.json` are
+committed to solidity-lean; this row will then cite that commit.
 
 **events, verify_counter, verify_token.** The compiler at the pins emits shorter bytes for all
 three: 77 bytes instead of 130, 248 instead of 496, and 409 instead of 685. The driver therefore
