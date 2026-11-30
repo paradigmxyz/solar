@@ -303,19 +303,65 @@ pub struct Leaf {
 
 /// The while route's source header (`GenWhile.srcJson`): what the `@custom:invariant` translation
 /// reads.
+///
+/// It is written as the schema's 1.12 header, with the deprecated `exit` as `null` and the words
+/// in `exits`; a 1.10 or 1.11 header's `exit`, one word or a list, reads into `exits`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "WireHeader", into = "WireHeader")]
 pub struct WhileHeader {
     /// The header's names, in its order (`namesOf`): header word `j` is argument `nargs + j`.
     pub names: Vec<String>,
     /// The function's parameter names.
     pub params: Vec<String>,
     /// The words after the loop, fitted to concrete runs (`exitOf`).
-    pub exit: Vec<Word>,
+    pub exits: Vec<Word>,
     /// The word each header word steps to (`stepsOf`).
     pub steps: Vec<Word>,
     /// The word each header word holds before the loop (`initsOf`).
     pub inits: Vec<Word>,
+}
+
+/// [`WhileHeader`] as written: the schema's fields, with the deprecated `exit`.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireHeader {
+    names: Vec<String>,
+    params: Vec<String>,
+    #[serde(default)]
+    exit: Option<OneOrMany>,
+    #[serde(default)]
+    exits: Vec<Word>,
+    steps: Vec<Word>,
+    inits: Vec<Word>,
+}
+
+/// A 1.10 or 1.11 header's `exit`: one word, or a list of them.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(Word),
+    Many(Vec<Word>),
+}
+
+impl From<WireHeader> for WhileHeader {
+    fn from(w: WireHeader) -> Self {
+        let WireHeader { names, params, exit, mut exits, steps, inits } = w;
+        if exits.is_empty() {
+            exits = match exit {
+                Some(OneOrMany::One(x)) => vec![x],
+                Some(OneOrMany::Many(xs)) => xs,
+                None => vec![],
+            };
+        }
+        Self { names, params, exits, steps, inits }
+    }
+}
+
+impl From<WhileHeader> for WireHeader {
+    fn from(h: WhileHeader) -> Self {
+        let WhileHeader { names, params, exits, steps, inits } = h;
+        Self { names, params, exit: None, exits, steps, inits }
+    }
 }
 
 /// The leaves of one loop's cut-point check (the proposed `loop_leaves` document).
@@ -386,7 +432,7 @@ impl LoopLeaves {
             (Some(names), Some(steps), Some(inits)) => Some(WhileHeader {
                 names: strs(names)?,
                 params: j.get("params").map(strs).transpose()?.unwrap_or_default(),
-                exit: j.get("exit").map(words).transpose()?.unwrap_or_default(),
+                exits: j.get("exits").or(j.get("exit")).map(words).transpose()?.unwrap_or_default(),
                 steps: words(steps)?,
                 inits: words(inits)?,
             }),
