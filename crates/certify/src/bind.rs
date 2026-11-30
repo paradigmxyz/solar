@@ -126,6 +126,15 @@ pub fn remappings(options: &[String]) -> Vec<Remapping> {
         .collect()
 }
 
+/// The input kind of a source, by its extension.
+pub fn input_kind(source: &str) -> Option<InputKind> {
+    match Path::new(source).extension()?.to_str()? {
+        "sol" => Some(InputKind::Sol),
+        "mir" => Some(InputKind::Mir),
+        _ => None,
+    }
+}
+
 /// The closure digest a job's sources and options imply.
 pub fn job_closure(job: &Job) -> Sha256 {
     closure_sha256(&job.sources, &remappings(&job.options))
@@ -717,7 +726,18 @@ pub fn check_export(
                 ));
             }
             let input = first.pass == "input";
-            match job.input {
+            // NOTE: the source's own kind decides, never the declared one, which must agree.
+            let observed = input_kind(&job.source);
+            if observed != Some(job.input) {
+                why.push(format!(
+                    "the job declares a {:?} input, but its source {} is {}",
+                    job.input,
+                    job.source,
+                    observed
+                        .map_or("neither .sol nor .mir".to_string(), |k| format!("a {k:?} input"))
+                ));
+            }
+            match observed.unwrap_or(job.input) {
                 InputKind::Mir if !input => why.push(format!(
                     "Stage0 mislabelled: a MIR input's first stage is pass `input`, not `{}`",
                     first.pass
@@ -788,12 +808,23 @@ pub fn check_export(
     for (path, sha) in listed.difference(&read) {
         why.push(format!("the job's closure lists {path} ({sha}), which the compile did not read"));
     }
+    // NOTE: the closure is the one the export observed; the job's declared closure is only a pin
+    // that must equal it.
     let closure = job_closure(job);
-    if let Some(exported) = manifest.source_closure_sha256
-        && exported != closure
-    {
-        why.push(format!("stages.json's source closure {exported} is not the job's {closure}"));
+    match manifest.source_closure_sha256 {
+        None => why.push("stages.json records no source closure".to_string()),
+        Some(exported) if exported != closure => {
+            why.push(format!("stages.json's source closure {exported} is not the job's {closure}"))
+        }
+        Some(_) => {}
     }
+    let observed_sources: Vec<solar_certify_schema::manifest::SourceFile> = read
+        .iter()
+        .map(|(path, sha256)| solar_certify_schema::manifest::SourceFile {
+            path: path.clone(),
+            sha256: *sha256,
+        })
+        .collect();
 
     // Each stage's Lean file, as manifest.json lists it.
     let mut lean = BTreeMap::new();
@@ -843,9 +874,9 @@ pub fn check_export(
             .map(|s| StageDigest { file: s.file.clone(), sha256: s.sha256 })
             .collect(),
         runtime_sha256: manifest.bytecode.sha256,
-        sources: job.sources.clone(),
-        remappings: remappings(&job.options),
-        source_closure_sha256: Some(closure),
+        sources: observed_sources,
+        remappings: manifest.remappings.clone(),
+        source_closure_sha256: manifest.source_closure_sha256,
     };
     let export = Export { dir: dir.to_path_buf(), stages: manifest.stages, documents, lean };
     Ok((chain, export))

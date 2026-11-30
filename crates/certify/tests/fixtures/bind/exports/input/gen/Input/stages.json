@@ -1,7 +1,4 @@
 {
-  "schema": "solar-certify",
-  "version": "1.2",
-  "kind": "stage_manifest",
   "body": {
     "arguments": [
       "--emit=bin-runtime",
@@ -26,6 +23,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.Input",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": "5340f55b1d1b3afece6854cdb8449682805845b1b2b726a167e062724aaca819",
     "sources": [
       {
         "path": "Input.mir",
@@ -84,5 +83,8 @@
         "sha256": "71ebad3f6b4e274ea51fdb741d02b2298b514248fa6067d69938a6c0481b1e96"
       }
     ]
-  }
+  },
+  "kind": "stage_manifest",
+  "schema": "solar-certify",
+  "version": "1.2"
 }

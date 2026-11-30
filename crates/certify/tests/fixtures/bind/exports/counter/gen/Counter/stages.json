@@ -1,7 +1,4 @@
 {
-  "schema": "solar-certify",
-  "version": "1.2",
-  "kind": "stage_manifest",
   "body": {
     "arguments": [
       "-Ogas",
@@ -28,6 +25,8 @@
     "immutables": [],
     "namespace": "SolarTV.Export.Counter",
     "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": "2a214f987e51198cdecbff0ddd3d0ea0d3e52900ea6d27a9cb0ce3adfbf5998a",
     "sources": [
       {
         "path": "Counter.sol",
@@ -76,5 +75,8 @@
         "sha256": "f36f83d3863b14ba10e328a908d3b69c3ca9de0159941e6a39b1cf002cd35189"
       }
     ]
-  }
+  },
+  "kind": "stage_manifest",
+  "schema": "solar-certify",
+  "version": "1.2"
 }
