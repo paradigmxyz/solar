@@ -74,6 +74,8 @@ pub(crate) struct Opts {
     /// Mutation testing (`solar-verify mutate --soundness`) uses it as its oracle: a function
     /// the verifier proves must never have a counterexample here.
     pub all: bool,
+    /// `--strict`: with `all`, arithmetic, bounds and `pop` panics are failures too.
+    pub strict: bool,
 }
 
 /// What a file's spec check found.
@@ -257,16 +259,21 @@ pub(crate) fn run<'a>(
                 continue;
             }
         };
-        let mut row = t.row(&label, if st.violations.is_empty() { "held" } else { "violated" });
+        let failed = !st.violations.is_empty() || st.panic.is_some();
+        let mut row = t.row(&label, if failed { "violated" } else { "held" });
         row["samples"] = st.samples.into();
         row["requires_held"] = st.held.into();
         row["returned"] = st.returned.into();
         row["undetermined"] = st.undetermined.into();
-        row["violations"] = st
+        let mut vs: Vec<serde_json::Value> = st
             .violations
             .iter()
             .map(|v| serde_json::json!({ "what": v.what, "spec": v.spec.text, "cex": v.cex }))
             .collect();
+        if let Some(cex) = &st.panic {
+            vs.push(serde_json::json!({ "what": PANICS, "spec": "", "cex": cex }));
+        }
+        row["violations"] = vs.into();
         totals.rows.push(row);
         let mut summary = format!(
             "{} samples, requires held in {}, returned in {}",
@@ -278,7 +285,7 @@ pub(crate) fn run<'a>(
         if st.undetermined > 0 {
             let _ = write!(summary, ", {} undetermined", st.undetermined);
         }
-        if st.violations.is_empty() {
+        if !failed {
             totals.held += 1;
             println!("{} {label}: {summary}", crate::mark(true));
             if st.held == 0 {
@@ -294,8 +301,12 @@ pub(crate) fn run<'a>(
         println!(
             "{} {label}: {} of its specs violated; {summary}",
             crate::mark(false),
-            st.violations.len()
+            st.violations.len() + usize::from(st.panic.is_some())
         );
+        if let Some(cex) = &st.panic {
+            let notes = vec![format!("in {label}"), format!("counterexample: {cex}")];
+            report(sess, PANICS, t.spec_fn.item.header.span, &notes);
+        }
         for v in &st.violations {
             let notes = vec![
                 format!("in {label}"),
@@ -461,10 +472,8 @@ fn proved<'p, 'a>(
             {
                 continue;
             }
+            // Every function: one without specs still owes that its `assert`s hold.
             let entry = f.is_entry() && !lib;
-            if !has_specs(f) && !(entry && !c.invariants.is_empty()) {
-                continue;
-            }
             let sp = f.item.header.span;
             if out.iter().any(|t| t.host.name == c.name && t.spec_fn.item.header.span == sp) {
                 continue;
@@ -978,6 +987,24 @@ struct Stats<'p, 'a> {
     succeeds: usize,
     undetermined: usize,
     violations: Vec<Violation<'p, 'a>>,
+    /// With `--spec-check-all`, the first sample whose requires hold and that panics where
+    /// the proof says it cannot: an `assert` (and, with `--strict`, an overflow, a division by
+    /// zero, an out-of-bounds access or a `pop` on an empty array).
+    panic: Option<String>,
+}
+
+/// The code of a `Panic(uint256)` revert.
+fn panic_code(out: &[u8]) -> Option<u64> {
+    if out.len() != 36 || out[..4] != [0x4e, 0x48, 0x7b, 0x71] || out[4..28].iter().any(|b| *b != 0)
+    {
+        return None;
+    }
+    Some(u64::from_be_bytes(out[28..36].try_into().ok()?))
+}
+
+/// Whether a panic with `code` is one the verifier proves cannot happen.
+fn proved_panic(code: u64, strict: bool) -> bool {
+    code == 0x01 || strict && matches!(code, 0x11 | 0x12 | 0x31 | 0x32)
 }
 
 /// The value of a conjunction: false when a conjunct is false, else undetermined when one is.
@@ -992,6 +1019,7 @@ fn all(v: &[Option<bool>]) -> Option<bool> {
 }
 
 const REVERTS: &str = "call reverts where @custom:succeeds-if says it returns";
+const PANICS: &str = "call panics where the proof says it cannot";
 
 fn check_target<'p, 'a>(
     program: &'p Program<'a>,
@@ -1127,6 +1155,12 @@ fn check_target<'p, 'a>(
             }
         }
         if !ok {
+            if o.all
+                && st.panic.is_none()
+                && let Some(code) = panic_code(&out).filter(|c| proved_panic(*c, o.strict))
+            {
+                st.panic = Some(format!("{}; panicked with code 0x{code:02x}", inputs()));
+            }
             continue;
         }
         st.returned += 1;
@@ -1298,6 +1332,12 @@ fn check_ctor<'p, 'a>(
             }
         }
         if !ok {
+            if st.panic.is_none()
+                && let Some(code) = panic_code(&out).filter(|c| proved_panic(*c, o.strict))
+            {
+                st.panic =
+                    Some(format!("{}; deployment panicked with code 0x{code:02x}", inputs()));
+            }
             continue;
         }
         st.returned += 1;
