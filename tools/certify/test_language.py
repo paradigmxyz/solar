@@ -21,8 +21,8 @@ contract C {
 """
 
 
-def pragma(*literals):
-    return {"nodeType": "PragmaDirective", "literals": list(literals)}
+def pragma(src, *literals):
+    return {"nodeType": "PragmaDirective", "src": src, "literals": list(literals)}
 
 
 class Admitted(unittest.TestCase):
@@ -46,21 +46,71 @@ class Admitted(unittest.TestCase):
         self.assertIn("not 0.6.12", why)
 
 
-class Blocks(unittest.TestCase):
+class Reasons(unittest.TestCase):
+    TEXT = "pragma solidity ^0.8.0;\npragma abicoder v1;\n"
+
     def test_abicoder_v1(self):
-        n = pragma("abicoder", "v1")
-        ast = {"nodes": [pragma("solidity", "^", "0.8", ".0"), n]}
-        self.assertEqual(language.blocks(ast), [(n, language.ABICODER_V1)])
+        ast = {
+            "nodes": [
+                pragma("0:24:0", "solidity", "^", "0.8", ".0"),
+                pragma("24:19:0", "abicoder", "v1"),
+            ]
+        }
+        self.assertEqual(
+            language.reasons(ast, self.TEXT),
+            [
+                {
+                    "feature": "language version",
+                    "where": "line 2",
+                    "detail": language.ABICODER_V1,
+                }
+            ],
+        )
 
     def test_admitted(self):
         ast = {
             "nodes": [
-                pragma("solidity", "^", "0.8", ".0"),
-                pragma("abicoder", "v2"),
-                pragma("experimental", "ABIEncoderV2"),
+                pragma("0:24:0", "solidity", "^", "0.8", ".0"),
+                pragma("24:19:0", "abicoder", "v2"),
+                pragma("43:34:0", "experimental", "ABIEncoderV2"),
             ]
         }
-        self.assertEqual(language.blocks(ast), [])
+        self.assertEqual(language.reasons(ast, self.TEXT), [])
+
+    def test_unreadable_refused(self):
+        for ast in [
+            {},
+            {"nodes": "x"},
+            {"nodes": [{"nodeType": "PragmaDirective"}]},
+            {
+                "nodes": [
+                    {"nodeType": "PragmaDirective", "src": "0:1:0", "literals": [1]}
+                ]
+            },
+            {
+                "nodes": [
+                    {"nodeType": "PragmaDirective", "src": "x:1:0", "literals": []}
+                ]
+            },
+        ]:
+            [r] = language.reasons(ast, self.TEXT)
+            self.assertEqual(r["feature"], "language version", ast)
+            self.assertIn("cannot be read", r["detail"], ast)
+
+
+class Pin(unittest.TestCase):
+    def test_closed(self):
+        with self.assertRaises(ValueError):
+            language.SolcPin.parse({"version": "0.8.35", "sha256": "00", "extra": 1})
+        with self.assertRaises(ValueError):
+            language.SolcPin.parse({"version": "0.8.35", "sha256": 1})
+
+    def test_unreadable_pin_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = pathlib.Path(d) / "pins.json"
+            bad.write_text('{"body": {"solc": {"version": "0.8.35"}}}')
+            with self.assertRaises(ValueError):
+                language.SolcPin.load(bad)
 
 
 @unittest.skipUnless(SOLC.exists(), f"needs {SOLC}")
