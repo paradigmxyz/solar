@@ -1,1 +1,519 @@
-//! TODO(solc): filled in by its own commit.
+//! solc's AST of the run's source, the binding of a checked source AST to the run's source, and
+//! the succeeds witness of a specification without succeeds-if conditions.
+//!
+//! Ports `tools/certify/generic.py`'s `solc_ast` (line 239), `source_bound` (line 5896),
+//! `spec_witness` (line 2690) and `synth_witness` (line 2708), `tools/certify/source_bind.sh` and
+//! `tools/certify/succeeds_witness.py`'s `check` and `call_term`.
+
+use crate::{
+    Error, Result, util,
+    verdict::{Outcome, Reason, clip, group},
+};
+use alloy_primitives::U256;
+use solar_certify_schema::{
+    Body, Int, Sha256, manifest::SourceFile, pins::SolcPin, request::SucceedsWitness,
+    source::SolcAst,
+};
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+// --- refusals ------------------------------------------------------------------------------------
+
+/// Why a step of this module refused the run, as `generic.py` raises it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The source is outside the subset (`Blocked`): the run ends `BLOCKED`, exit 3.
+    Blocked(Vec<Reason>),
+    /// A check failed (`Failed`): the run ends `REJECTED`, exit 1.
+    Failed(String),
+}
+
+impl Refusal {
+    /// The outcome the run ends with.
+    pub fn outcome(&self) -> Outcome {
+        match self {
+            Self::Blocked(reasons) => Outcome::Blocked(group(reasons)),
+            Self::Failed(message) => Outcome::Rejected(message.clone()),
+        }
+    }
+}
+
+impl From<Refusal> for Error {
+    fn from(r: Refusal) -> Self {
+        let (message, exit) = crate::verdict::line(&r.outcome());
+        Self::Refused { message, exit }
+    }
+}
+
+// --- the pinned solc -----------------------------------------------------------------------------
+
+/// The pinned solc: `solc` (the `SOLC` variable), else `<lean_dir>/.cache/solc-<version>`,
+/// else `~/.cache/solc/solc-<version>`, the first that exists (source_bind.sh lines 22-27).
+pub fn find_solc(
+    solc: Option<&Path>,
+    lean_dir: Option<&Path>,
+    home: Option<&Path>,
+    version: &str,
+) -> Result<PathBuf> {
+    if let Some(s) = solc.filter(|s| !s.as_os_str().is_empty()) {
+        return Ok(s.to_path_buf());
+    }
+    let name = format!("solc-{version}");
+    let candidates = [
+        lean_dir.map(|d| d.join(".cache").join(&name)),
+        home.map(|h| h.join(".cache").join("solc").join(&name)),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|c| c.is_file())
+        .ok_or_else(|| Error::refused(format!("no solc {version} (set SOLC)")))
+}
+
+/// Refuses unless `solc` is a file whose SHA-256 is the pin's (source_bind.sh lines 28-29).
+pub fn check_solc(solc: &Path, pin: &SolcPin) -> Result<()> {
+    if !solc.is_file() {
+        return Err(Error::refused(format!("no solc {} (set SOLC)", pin.version)));
+    }
+    let got = util::sha256_file(solc)?;
+    check_digest(solc, &got, pin)
+}
+
+/// Refuses unless `got`, the digest of `solc`, is the pin's.
+pub fn check_digest(solc: &Path, got: &Sha256, pin: &SolcPin) -> Result<()> {
+    if *got != pin.sha256 {
+        return Err(Error::refused(format!(
+            "{} is not the pinned solc {}",
+            solc.display(),
+            pin.version
+        )));
+    }
+    Ok(())
+}
+
+// --- solc's AST ----------------------------------------------------------------------------------
+
+/// What solc gives for the source: its AST and its contracts' ABIs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compiled {
+    /// The source unit's compact AST.
+    pub ast: serde_json::Value,
+    /// `contracts[<source>]`: each contract's `abi`.
+    pub contracts: serde_json::Value,
+}
+
+/// The standard JSON input solc reads for `name`, the source's file name (generic.py line 242).
+pub fn standard_input(name: &str) -> String {
+    serde_json::json!({
+        "language": "Solidity",
+        "sources": {name: {"urls": [name]}},
+        "settings": {"outputSelection": {"*": {"": ["ast"], "*": ["abi"]}}},
+    })
+    .to_string()
+}
+
+/// The AST and ABIs in solc's standard JSON output `out` for `name`, or the refusal of solc's
+/// first error (generic.py lines 260-276): an import solc cannot find blocks the run (the driver
+/// takes one self-contained file), any other error rejects it.
+pub fn parse_output(out: &str, name: &str) -> Result<Compiled> {
+    let res: serde_json::Value = serde_json::from_str(out)
+        .map_err(|e| Error::Other(format!("solc's output is not JSON: {e}")))?;
+    let first_error = res
+        .get("errors")
+        .and_then(|e| e.as_array())
+        .into_iter()
+        .flatten()
+        .find(|e| e.get("severity").and_then(|s| s.as_str()) == Some("error"));
+    if let Some(e) = first_error {
+        // generic.py line 264: formattedMessage, else message, else "".
+        let msg = e
+            .get("formattedMessage")
+            .or_else(|| e.get("message"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("");
+        if msg.contains("not found") && msg.to_lowercase().contains("import") {
+            return Err(Refusal::Blocked(vec![Reason::new(
+                "imports",
+                "",
+                "the source imports other files; the driver takes one self-contained file and never flattens (a frozen import closure is not supported yet)",
+            )])
+            .into());
+        }
+        return Err(
+            Refusal::Failed(format!("solc rejects the source: {}", clip(msg.trim(), 400))).into()
+        );
+    }
+    let ast = res.pointer(&format!("/sources/{}/ast", escape(name))).cloned();
+    let contracts = res.pointer(&format!("/contracts/{}", escape(name))).cloned();
+    match (ast, contracts) {
+        (Some(ast), Some(contracts)) => Ok(Compiled { ast, contracts }),
+        _ => Err(Error::Other(format!("solc's output has no AST and ABIs for {name}"))),
+    }
+}
+
+/// A JSON pointer token.
+fn escape(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+/// Runs `solc` on `source` with its standard JSON input, reading imports only from the source's
+/// directory, and returns its AST and ABIs (generic.py `solc_ast`, line 239).
+pub fn compile(solc: &Path, source: &Path) -> Result<Compiled> {
+    let name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| Error::Other(format!("{} has no file name", source.display())))?;
+    let dir = match source.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let mut child = Command::new(solc)
+        .arg("--standard-json")
+        .arg("--base-path")
+        .arg(dir)
+        .arg("--allow-paths")
+        .arg(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::io(format!("running {}", solc.display()), e))?;
+    let input = standard_input(name);
+    {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        stdin
+            .write_all(input.as_bytes())
+            .map_err(|e| Error::io(format!("writing to {}", solc.display()), e))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| Error::io(format!("running {}", solc.display()), e))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let rc = out.status.code().unwrap_or(-1);
+        return Err(Refusal::Failed(format!(
+            "solc --standard-json exits {rc}: {}",
+            clip(err.trim(), 400)
+        ))
+        .into());
+    }
+    parse_output(&String::from_utf8_lossy(&out.stdout), name)
+}
+
+/// The `solc_ast` document of `compiled`, for the source at `path` (as the request names it)
+/// with SHA-256 `source_sha256`, from the pinned `solc`.
+pub fn document(compiled: &Compiled, path: &str, source_sha256: Sha256, solc: &SolcPin) -> SolcAst {
+    SolcAst {
+        source: SourceFile { path: path.to_string(), sha256: source_sha256 },
+        solc: solc.clone(),
+        ast: compiled.ast.clone(),
+    }
+}
+
+/// Checks that `solc` is the pinned one, runs it on `source`, and writes the `solc_ast`
+/// document to `out` canonically, naming the source as `path`. Returns what solc gave and the
+/// document.
+pub fn solc_ast(
+    solc: &Path,
+    pin: &SolcPin,
+    source: &Path,
+    path: &str,
+    out: &Path,
+) -> Result<(Compiled, SolcAst)> {
+    check_solc(solc, pin)?;
+    let source_sha256 = util::sha256_file(source)?;
+    let compiled = compile(solc, source)?;
+    let doc = document(&compiled, path, source_sha256, pin);
+    util::write(out, doc.clone().write())?;
+    Ok((compiled, doc))
+}
+
+// --- the source binding --------------------------------------------------------------------------
+
+/// The label line source_bind.sh sets aside (the path the AST was generated from).
+const IMPORTED_SOURCE_NAME: &str = "def importedSourceName : String := ";
+
+/// The header source_bind.sh puts before the front end's body (line 37).
+const HEADER: &str = "\nimport SolidCore.Solidity.Checked\n\nopen SolidCore.Solidity\n\n";
+
+/// `grep -v '^def importedSourceName : String := '`: every other line, each ended by a newline.
+fn without_label(text: &str) -> String {
+    let mut s = String::with_capacity(text.len() + 1);
+    for line in text.split_inclusive('\n') {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        if !line.starts_with(IMPORTED_SOURCE_NAME) {
+            s.push_str(line);
+            s.push('\n');
+        }
+    }
+    s
+}
+
+/// Refuses unless `checked`, the checked-in AST module `file`, is `body`, the front end's
+/// output for `contract` in `sol`: the same text after its first line (which must be its
+/// generator's comment) and the label set aside, under the header (source_bind.sh lines 33-42).
+pub fn compare_bound(
+    checked: &str,
+    body: &str,
+    file: &str,
+    contract: &str,
+    sol: &str,
+) -> Result<()> {
+    let (first, rest) = checked.split_once('\n').unwrap_or((checked, ""));
+    if !first.starts_with("-- Generated") {
+        return Err(Error::refused(format!("{file} does not start with its generator's comment")));
+    }
+    let fresh = format!("{HEADER}{}", without_label(body));
+    if without_label(rest) != fresh {
+        return Err(Error::refused(format!(
+            "{file} is not the front end's AST of {contract} in {sol}"
+        )));
+    }
+    Ok(())
+}
+
+/// The line source_bind.sh prints after `source: ` when `file` is bound (line 43).
+pub fn bound_line(file: &str, contract: &str, sol: &str, version: &str) -> String {
+    format!("{file} is the front end's AST of {contract} in {sol} (solc {version})")
+}
+
+/// Whether a record's `statuses.source` and `source_ast` are both the binding line of the run's
+/// own generated source AST under the pinned solc (generic.py `source_bound`, line 5896). An
+/// absent or other value is not a binding.
+pub fn source_bound(
+    status: Option<&str>,
+    source_ast: Option<&str>,
+    name: &str,
+    contract: &str,
+    version: &str,
+) -> bool {
+    let want = bound_line(
+        &format!("Certified/{name}/Source.lean"),
+        contract,
+        &format!("Certified/{name}/{name}.sol"),
+        version,
+    );
+    status == Some(want.as_str()) && source_ast == Some(want.as_str())
+}
+
+/// What [`check_source_binding`] needs.
+#[derive(Clone, Debug)]
+pub struct Binding<'a> {
+    /// The solidity-lean checkout.
+    pub lean_dir: &'a Path,
+    /// The run's Solidity source.
+    pub sol: &'a Path,
+    /// The checked AST module, relative to `lean_dir`.
+    pub file: &'a str,
+    /// Its namespace.
+    pub namespace: &'a str,
+    /// The contract.
+    pub contract: &'a str,
+    /// `SOLC`, when set.
+    pub solc: Option<&'a Path>,
+    /// The home directory.
+    pub home: Option<&'a Path>,
+}
+
+/// Regenerates the AST of the contract with the checkout's own front end and its pinned solc, and
+/// refuses unless the checked-in module is that output (source_bind.sh). Returns the line printed
+/// after `source: `.
+pub fn check_source_binding(b: &Binding<'_>) -> Result<String> {
+    let gen_sh = b.lean_dir.join("scripts/refinement/gen.sh");
+    if !gen_sh.is_file() {
+        return Err(Error::refused(format!("{} is missing", gen_sh.display())));
+    }
+    let pin = crate::pins::parse_solc(&util::read_to_string(&gen_sh)?).map_err(|_| {
+        Error::refused(format!("cannot read the pinned solc from {}", gen_sh.display()))
+    })?;
+    let solc = find_solc(b.solc, Some(b.lean_dir), b.home, &pin.version)?;
+    check_solc(&solc, &pin)?;
+    let module = b.lean_dir.join(b.file);
+    if !module.is_file() {
+        return Err(Error::refused(format!("{} is not in {}", b.file, b.lean_dir.display())));
+    }
+    let out = Command::new("python3")
+        .arg(b.lean_dir.join("scripts/solc_ast_to_lean_source.py"))
+        .arg(b.sol)
+        .arg("--contract")
+        .arg(b.contract)
+        .arg("--solc")
+        .arg(&solc)
+        .arg("--namespace")
+        .arg(b.namespace)
+        .arg("--body-only")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Error::io("running the front end", e))?;
+    let sol = b.sol.display().to_string();
+    if !out.status.success() {
+        return Err(Error::refused(format!("the front end cannot read {sol}")));
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    let checked = String::from_utf8_lossy(&util::read(&module)?).into_owned();
+    compare_bound(&checked, &body, b.file, b.contract, &sol)?;
+    Ok(bound_line(b.file, b.contract, &sol, &pin.version))
+}
+
+// --- the succeeds witness ------------------------------------------------------------------------
+
+/// What the witness choice reads of a function in the envelope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    /// Its name.
+    pub name: String,
+    /// Its signature (`f(uint256)`), as the probe names its run.
+    pub sig: String,
+    /// Its selector.
+    pub selector: u32,
+    /// Its parameter count.
+    pub arity: u32,
+    /// Whether it may write state.
+    pub mutates: bool,
+    /// Whether it has a spec (requires or ensures).
+    pub specified: bool,
+    /// Whether it has succeeds-if conditions.
+    pub succeeds: bool,
+}
+
+/// The non-vacuity witness of a spec run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpecWitness {
+    /// A function with succeeds-if conditions.
+    Function(String),
+    /// None has any: the succeeds witness is chosen after the probe ([`synth_witness`]).
+    Synthesized,
+}
+
+/// How the scoreboard names [`SpecWitness::Synthesized`] (generic.py `SYNTH_WITNESS`).
+pub const SYNTH_WITNESS: &str = "<succeeds witness>";
+
+/// The first function with succeeds-if conditions, mutating first, else
+/// [`SpecWitness::Synthesized`] when some function has a spec; refuses when none has (generic.py
+/// `spec_witness`, line 2690).
+pub fn spec_witness(fns: &[Candidate]) -> Result<SpecWitness> {
+    let w =
+        fns.iter().find(|f| f.mutates && f.succeeds).or_else(|| fns.iter().find(|f| f.succeeds));
+    if let Some(f) = w {
+        return Ok(SpecWitness::Function(f.name.clone()));
+    }
+    if fns.iter().any(|f| f.specified) {
+        return Ok(SpecWitness::Synthesized);
+    }
+    Err(Refusal::Failed(
+        "spec: no function has @custom:succeeds-if, so the spec's allowed statuses reject nothing and \
+         the certified statement's non-vacuity (a revert the spec rejects) cannot hold; add succeeds-if \
+         conditions, or run with SPEC none"
+            .into(),
+    )
+    .into())
+}
+
+/// The succeeds witness of a spec without succeeds-if conditions: the zero call (zero words, no
+/// value, the constructor's slots written with 0) of the first function with a spec, mutating
+/// first, whose probe run (`probe("run fn <sig>")`) is `success` (generic.py `synth_witness`,
+/// line 2708). Untrusted: the proofs check it. Refuses, naming every verdict, when none succeeds.
+pub fn synth_witness<'a>(
+    probe: impl Fn(&str) -> Option<&'a str>,
+    fns: &[Candidate],
+    contract: &str,
+) -> Result<SucceedsWitness> {
+    // generic.py line 2716 sorts by `not mutates`, stably: mutating first, each group in order.
+    let cands: Vec<&Candidate> = fns
+        .iter()
+        .filter(|f| f.specified && f.mutates)
+        .chain(fns.iter().filter(|f| f.specified && !f.mutates))
+        .collect();
+    for f in &cands {
+        if probe(&format!("run fn {}", f.sig)) == Some("success") {
+            return Ok(SucceedsWitness {
+                function: format!("{contract}.{}", f.name),
+                selector: f.selector,
+                arity: f.arity,
+                args: vec![Int::from(0u8); f.arity as usize],
+                value: Int::from(0u8),
+            });
+        }
+    }
+    let seen = cands
+        .iter()
+        .map(|f| format!("{}: {}", f.sig, probe(&format!("run fn {}", f.sig)).unwrap_or("not run")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(Refusal::Failed(format!(
+        "spec: no succeeds witness: no function has @custom:succeeds-if, and no spec'd function's zero \
+         call (zero words, no value, the constructor's slots written with 0) succeeds in SolidCore \
+         ({seen}); the spec may be vacuous there (the witness proofs support only the zero call); \
+         add succeeds-if conditions, or run with SPEC none"
+    ))
+    .into())
+}
+
+/// The run's succeeds witness: none when a function has succeeds-if conditions, else the
+/// synthesized one, checked (generic.py lines 7118-7122).
+pub fn succeeds_witness<'a>(
+    witness: &SpecWitness,
+    probe: impl Fn(&str) -> Option<&'a str>,
+    fns: &[Candidate],
+    contract: &str,
+) -> Result<Option<SucceedsWitness>> {
+    match witness {
+        SpecWitness::Function(_) => Ok(None),
+        SpecWitness::Synthesized => {
+            let sw = synth_witness(probe, fns, contract)?;
+            check(&sw, contract)?;
+            Ok(Some(sw))
+        }
+    }
+}
+
+/// Refuses a succeeds witness that is not the spec witness `witness` (generic.py line 4695).
+pub fn check_is_spec_witness(sw: &SucceedsWitness, witness: &str, contract: &str) -> Result<()> {
+    if sw.function != format!("{contract}.{witness}") {
+        return Err(Refusal::Failed("the succeeds witness must be the spec witness".into()).into());
+    }
+    Ok(())
+}
+
+/// A word below 2^256.
+fn word(n: &Int) -> Option<U256> {
+    if n.is_negative() {
+        return None;
+    }
+    U256::from_str_radix(n.as_str(), 10).ok()
+}
+
+/// Refuses a succeeds witness the proofs do not support (succeeds_witness.py `check` and
+/// `call_term`): its function must be `<contract>.<name>`, its arity below 64 with that many
+/// argument words below 2^256, and it must be the zero call (zero words, no value).
+pub fn check(sw: &SucceedsWitness, contract: &str) -> Result<()> {
+    let bad = |m: &str| Err(Refusal::Failed(m.to_string()).into());
+    let name = sw.function.strip_prefix(contract).and_then(|r| r.strip_prefix('.'));
+    if !name.is_some_and(is_identifier) {
+        return bad("succeeds_witness.function must be a Solidity name");
+    }
+    if sw.arity >= 64 {
+        return bad("succeeds_witness: sel and arity");
+    }
+    if sw.args.len() != sw.arity as usize || !sw.args.iter().all(|w| word(w).is_some()) {
+        return bad("succeeds_witness.args must be arity words below 2^256");
+    }
+    if word(&sw.value).is_none() {
+        return bad("succeeds_witness.value must be a word below 2^256");
+    }
+    // call_term: only the zero call is supported so far.
+    if sw.args.iter().chain([&sw.value]).any(|w| word(w) != Some(U256::ZERO)) {
+        return bad("succeeds_witness: only the zero call is supported");
+    }
+    Ok(())
+}
+
+/// Python's `str.isidentifier` for the ASCII names Solidity allows.
+fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
