@@ -78,8 +78,10 @@
 //! - `stages.json`: the `stage_manifest`, which binds the stage documents to the sources, the
 //!   compiler (its version, full commit, whether its tree was clean, the SHA-256 of the running
 //!   executable and its profile), the options and the runtime bytecode, and lists each stage with
-//!   its digest, the invocation of its pass (counted from 0 since the module reached the lowered
-//!   phase for MIR, and since stack scheduling for EVM IR) and the stage before it.
+//!   its digest, the invocation of its pass and the stage before it. A pass's invocations are
+//!   counted from 0 over the module's whole MIR pipeline, semantic passes included, or over the
+//!   whole EVM IR pipeline, so a pass that runs twice, such as `dce`, has invocations 0 and 1;
+//!   `backend-prepare`, `stack-schedule` and `legalize-revert` run once each.
 //!
 //! They are built from the compiler's data structures, never from the Lean text, and written
 //! only by [`write_manifest`], once every late value is known, `stages.json` last. Each stage is
@@ -164,7 +166,13 @@ fn error(gcx: Gcx<'_>, message: impl std::fmt::Display) -> ErrorGuaranteed {
 
 /// Writes the module after a MIR pass: the first lowered module when `pass` advanced it to the
 /// lowered phase from `before`, and a later one when it differs from the last artifact.
-pub(crate) fn mir_pass(gcx: Gcx<'_>, pass: &str, before: MirPhase, module: &Module) -> Result {
+pub(crate) fn mir_pass(
+    gcx: Gcx<'_>,
+    pass: &str,
+    run: u32,
+    before: MirPhase,
+    module: &Module,
+) -> Result {
     let contract = module.name.as_str();
     let Some(dir) = contract_dir(gcx, contract) else { return Ok(()) };
     if module.phase() != MirPhase::Lowered {
@@ -185,7 +193,7 @@ pub(crate) fn mir_pass(gcx: Gcx<'_>, pass: &str, before: MirPhase, module: &Modu
         write_stage(gcx, &dir, Stage::mir(index, pass), contract, &body)?;
     }
     let pending = json::mir_module(module, shifts);
-    json_stage(gcx, &dir, StageKind::Mir, pass, index, contract, pending)
+    json_stage(gcx, &dir, (StageKind::Mir, pass, run), index, contract, pending)
 }
 
 /// Records the schema stage of the same artifact as a Lean stage the exporter wrote at `index`,
@@ -193,8 +201,7 @@ pub(crate) fn mir_pass(gcx: Gcx<'_>, pass: &str, before: MirPhase, module: &Modu
 fn json_stage(
     gcx: Gcx<'_>,
     dir: &Path,
-    kind: StageKind,
-    pass: &str,
+    (kind, pass, run): (StageKind, &str, u32),
     index: Option<usize>,
     contract: &str,
     pending: Result<json::Pending, String>,
@@ -202,13 +209,13 @@ fn json_stage(
     let pending = pending.map_err(|message| {
         error(gcx, format_args!("JSON stage after `{pass}` on `{contract}`: {message}"))
     })?;
-    json::stage(dir, kind, pass, index, pending)
+    json::stage(dir, kind, pass, run, index, pending)
         .map_err(|message| error(gcx, format_args!("in `{contract}`: {message}")))
 }
 
 /// Writes the module stack scheduling compiles when the backend's preparation changed it.
 pub(crate) fn mir_prepared(gcx: Gcx<'_>, module: &Module) -> Result {
-    mir_pass(gcx, "backend-prepare", MirPhase::Lowered, module)
+    mir_pass(gcx, "backend-prepare", 0, MirPhase::Lowered, module)
 }
 
 /// How codegen passes the further results of internal calls that return several words.
@@ -364,7 +371,7 @@ pub(crate) fn scheduled(gcx: Gcx<'_>, program: &ir::Module) -> Result {
     })?;
     write_stage(gcx, &dir, Stage::scheduled(), &contract, &body)?;
     let pending = json::evm_program(program, true);
-    json_stage(gcx, &dir, StageKind::Sched, "stack-schedule", Some(0), &contract, pending)
+    json_stage(gcx, &dir, (StageKind::Sched, "stack-schedule", 0), Some(0), &contract, pending)
 }
 
 /// Writes where stack scheduling put each MIR value of a contract's runtime, `Schedule.json`:
@@ -460,7 +467,7 @@ fn json_string(s: &str) -> String {
 }
 
 /// Writes the runtime program after an EVM IR pass when it differs from the last artifact.
-pub(crate) fn evm_pass(gcx: Gcx<'_>, pass: &str, program: &ir::Module) -> Result {
+pub(crate) fn evm_pass(gcx: Gcx<'_>, pass: &str, run: u32, program: &ir::Module) -> Result {
     let Some(contract) = runtime_contract(program) else { return Ok(()) };
     let Some(dir) = contract_dir(gcx, &contract) else { return Ok(()) };
     let body = evm_program(program).map_err(|message| {
@@ -471,7 +478,7 @@ pub(crate) fn evm_pass(gcx: Gcx<'_>, pass: &str, program: &ir::Module) -> Result
         write_stage(gcx, &dir, Stage::evm(index, pass), &contract, &body)?;
     }
     let pending = json::evm_program(program, false);
-    json_stage(gcx, &dir, StageKind::Evm, pass, index, &contract, pending)
+    json_stage(gcx, &dir, (StageKind::Evm, pass, run), index, &contract, pending)
 }
 
 /// One stage file.

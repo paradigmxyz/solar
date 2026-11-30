@@ -74,7 +74,7 @@ impl Assembler<'_> {
         if !succeeded() {
             return false;
         }
-        if crate::lean_stages::evm_pass(self.gcx, "legalize-revert", program).is_err() {
+        if crate::lean_stages::evm_pass(self.gcx, "legalize-revert", 0, program).is_err() {
             return false;
         }
         ir::verifier(self.gcx).verify_after_legalization(program);
