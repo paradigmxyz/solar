@@ -5672,23 +5672,33 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn member(&mut self, e: &'a Expr<'a>, base: &'a Expr<'a>, m: &str, skip: bool) -> R<Val> {
         if m == "selector" {
             // a function selector: an opaque bytes4 constant per named function
+            // Only a function named outright (`f`, `C.f`, `this.f`) has the constant of its name.
+            // Any other base holds a function (a variable, a field, an element): reading it reads
+            // what holds it (and its hooks), and the selector is that of whatever function it
+            // holds, which no name gives.
+            let var =
+                |s: &Self, i: &Ident| s.env.contains_key(&s.key(i)) || s.bound_name(i.as_str());
             let key = match &base.kind {
                 ExprKind::Member(b2, f) => match &b2.kind {
-                    ExprKind::Ident(c) => Some(format!("sel.{}.{}", c.as_str(), f.as_str())),
+                    ExprKind::Ident(c)
+                        if !var(self, c)
+                            && (self.contract_named(c.as_str()).is_some()
+                                || matches!(c.as_str(), "this" | "super")) =>
+                    {
+                        Some(format!("sel.{}.{}", c.as_str(), f.as_str()))
+                    }
                     _ => None,
                 },
-                ExprKind::Ident(f) if self.env.contains_key(&self.key(f)) => {
-                    // The selector of the function a variable holds: reading it reads the
-                    // variable (and its hook), and it is that function's, which no name gives.
-                    self.eval(base)?;
-                    return Ok(self.fresh_var("selector", &Ty::Bytes(32)));
+                ExprKind::Ident(f) if !var(self, f) => {
+                    Some(format!("sel.{}.{}", self.c.name, f.as_str()))
                 }
-                ExprKind::Ident(f) => Some(format!("sel.{}.{}", self.c.name, f.as_str())),
                 _ => None,
             };
             if let Some(k) = key {
                 return Ok(self.named_const(&k, &Ty::Bytes(32)));
             }
+            self.eval(base)?;
+            return Ok(self.fresh_var("selector", &Ty::Bytes(32)));
         }
         // `E.m` or `C.E.m` of the enum the compiler resolves `E` or `C.E` to.
         if let Some(r) = self.prog.type_at(base.span)

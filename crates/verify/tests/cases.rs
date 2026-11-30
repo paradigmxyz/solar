@@ -2644,3 +2644,20 @@ fn read_requires_pointer() {
 fn read_requires_private() {
     check("tests/cases/read_requires_private.sol")
 }
+
+/// A call through a function pointer a hooked variable holds, assigned in the function, reads the
+/// variable, in both modes.
+#[test]
+fn read_requires_pointer_set() {
+    let file = "tests/cases/read_requires_pointer_set.sol";
+    check(file);
+    check_name_mode(file);
+}
+
+/// The selector of a function a hooked struct's field holds reads the struct, in both modes.
+#[test]
+fn read_requires_selector_field() {
+    let file = "tests/cases/read_requires_selector_field.sol";
+    check(file);
+    check_name_mode(file);
+}
