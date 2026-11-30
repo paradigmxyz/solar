@@ -20,9 +20,10 @@ workspace = true
 solar-certify-schema = { path = "../certify-schema" }
 alloy-primitives.workspace = true
 sha2.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 snapbox = { workspace = true, features = ["json"] }
 
 [[test]]
