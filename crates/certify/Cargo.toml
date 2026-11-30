@@ -31,6 +31,7 @@ solar-certify-schema = { path = "../certify-schema" }
 alloy-primitives.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 libc.workspace = true
+nix = { version = "0.31", features = ["fs", "mount", "process", "sched", "user"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
