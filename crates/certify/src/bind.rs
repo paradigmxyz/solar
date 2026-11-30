@@ -24,7 +24,7 @@ use solar_certify_schema::{
         InputKind, Job, JobResult, Outcome, Pair, PairResult, StageDigest,
     },
     lean::{LeanReport, TheoremStatus},
-    manifest::{StageEntry, StageManifest},
+    manifest::{Remapping, StageEntry, StageManifest, closure_sha256},
     run::Admission,
     stage::Stage,
 };
@@ -104,6 +104,33 @@ pub fn options_sha256(options: &[String]) -> Sha256 {
     util::sha256(text.as_bytes())
 }
 
+/// Whether an option is one the gate owns or one that stops solar before it compiles.
+pub fn is_gate_option(option: &str) -> bool {
+    matches!(option, "--version" | "--help" | "-h" | "-V" | "-" | "-o")
+        || (option.starts_with("-o") && !option.starts_with("--"))
+        || ["--emit", "--out-dir", "-Zemit-lean-stages", "-Zlean-stages-namespace"]
+            .iter()
+            .any(|p| option.starts_with(p))
+}
+
+/// The import remappings a job's options give: every `[context:]prefix=path` argument.
+pub fn remappings(options: &[String]) -> Vec<Remapping> {
+    options
+        .iter()
+        .filter(|o| !o.starts_with('-'))
+        .filter_map(|o| {
+            let (lhs, path) = o.split_once('=')?;
+            let (context, prefix) = lhs.split_once(':').unwrap_or(("", lhs));
+            Some(Remapping { context: context.into(), prefix: prefix.into(), path: path.into() })
+        })
+        .collect()
+}
+
+/// The closure digest a job's sources and options imply.
+pub fn job_closure(job: &Job) -> std::result::Result<Sha256, String> {
+    closure_sha256(&job.sources, &remappings(&job.options))
+}
+
 fn is_commit(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -140,6 +167,9 @@ pub fn validate(inventory: &BindingInventory, dir: &Path) -> Vec<String> {
     if inventory.bases.is_empty() {
         why.push("the inventory names no base".to_string());
     }
+    if inventory.jobs.is_empty() {
+        why.push("the inventory has no job".to_string());
+    }
     for c in inventory
         .bases
         .iter()
@@ -174,6 +204,54 @@ pub fn validate(inventory: &BindingInventory, dir: &Path) -> Vec<String> {
         }
         if let Err(e) = source_path(dir, &job.source) {
             why.push(format!("job `{}`: {e}", job.id));
+        }
+        for option in job.options.iter().filter(|o| is_gate_option(o)) {
+            why.push(format!(
+                "job `{}`: option `{option}` is the gate's or stops the compile",
+                job.id
+            ));
+        }
+        match job.sources.iter().find(|s| s.path == job.source) {
+            None => {
+                why.push(format!("job `{}`: its sources omit its source {}", job.id, job.source))
+            }
+            Some(s) if s.sha256 != job.source_sha256 => why.push(format!(
+                "job `{}`: its sources give {} SHA-256 {}, not {}",
+                job.id, job.source, s.sha256, job.source_sha256
+            )),
+            Some(_) => {}
+        }
+        let mut paths = BTreeSet::new();
+        for s in &job.sources {
+            if !paths.insert(s.path.as_str()) {
+                why.push(format!("job `{}`: source {} is listed twice", job.id, s.path));
+            }
+            if let Err(e) = source_path(dir, &s.path) {
+                why.push(format!("job `{}`: {e}", job.id));
+            }
+        }
+        if job.expect == Expect::Fails && job.sources.len() != 1 {
+            why.push(format!("job `{}`: a job that must fail lists its source only", job.id));
+        }
+        match job.source_closure_sha256 {
+            None => why.push(format!("job `{}`: no source_closure_sha256", job.id)),
+            Some(pin) => match job_closure(job) {
+                Err(e) => why.push(format!("job `{}`: its closure has no digest: {e}", job.id)),
+                Ok(closure) if closure != pin => why.push(format!(
+                    "job `{}`: source_closure_sha256 {pin} is not {closure}, the closure of its sources and remappings",
+                    job.id
+                )),
+                Ok(_) => {}
+            },
+        }
+    }
+    let mut transitions = BTreeSet::new();
+    for pair in &inventory.pairs {
+        if !transitions.insert((&pair.job, &pair.previous, &pair.file)) {
+            why.push(format!(
+                "pair `{}`: transition {} -> {} of job `{}` is listed twice",
+                pair.id, pair.previous, pair.file, pair.job
+            ));
         }
     }
     let mut pairs = BTreeSet::new();
@@ -375,6 +453,8 @@ impl Solar {
         let mut argv = vec![self.path.display().to_string()];
         argv.extend(job.options.iter().cloned());
         argv.push(source.display().to_string());
+        // NOTE: the gate owns the emit options, so a MIR input compiles as a Solidity one does.
+        argv.push("--emit=bin-runtime".into());
         argv.push(format!("-Zemit-lean-stages={}", gen_dir.display()));
         argv
     }
@@ -384,6 +464,15 @@ impl Compile for Solar {
     fn compile(&self, job: &Job, source: &Path, gen_dir: &Path) -> Result<i32> {
         let out = gen_dir.parent().unwrap_or(gen_dir);
         let argv = self.argv(job, source, gen_dir);
+        // The binary is hashed again right before it runs.
+        let now = util::sha256_file(&self.path)?;
+        if now != self.sha256 {
+            return Err(Error::refused(format!(
+                "solar binary {} changed: SHA-256 {now}, was {}",
+                self.path.display(),
+                self.sha256
+            )));
+        }
         self.runner.run(&format!("bind-compile-{}", job.id), out, Some(out), &[], &argv)
     }
 
@@ -528,13 +617,17 @@ fn read_doc<T: Body>(bytes: &[u8]) -> std::result::Result<T, String> {
 /// check against, or every reason it fails.
 pub fn check_export(
     job: &Job,
+    root: &Path,
     dir: &Path,
     inventory: &BindingInventory,
     binary_sha256: Sha256,
 ) -> std::result::Result<(DigestChain, Export), Vec<String>> {
     let mut why = Vec::new();
     let Ok(manifest_bytes) = util::read(&dir.join("stages.json")) else {
-        return Err(vec![format!("{}: no stages.json", job.contract)]);
+        return Err(vec![format!(
+            "{}: no stages.json: the compile exported no stages of the named contract",
+            job.contract
+        )]);
     };
     let manifest: StageManifest = match read_doc(&manifest_bytes) {
         Ok(m) => m,
@@ -659,8 +752,36 @@ pub fn check_export(
     if !compiler.tree_clean {
         why.push("the compiler was not built from a clean tree".to_string());
     }
-    if !manifest.sources.iter().any(|s| s.sha256 == job.source_sha256) {
-        why.push(format!("stages.json names no source with SHA-256 {}", job.source_sha256));
+    // The sources the compile read must be the job's closure exactly.
+    let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut read = BTreeSet::new();
+    for s in &manifest.sources {
+        let path = Path::new(&s.path);
+        let path = if path.is_absolute() { path.to_path_buf() } else { real_root.join(path) };
+        let real = path.canonicalize().unwrap_or(path);
+        match real.strip_prefix(&real_root) {
+            Ok(rel) => {
+                read.insert((rel.display().to_string(), s.sha256));
+            }
+            Err(_) => {
+                why.push(format!("the compile read {} outside the closure's directory", s.path))
+            }
+        }
+    }
+    let listed: BTreeSet<(String, Sha256)> =
+        job.sources.iter().map(|s| (s.path.clone(), s.sha256)).collect();
+    for (path, sha) in read.difference(&listed) {
+        why.push(format!("the compile read {path} ({sha}), which the job's closure does not list"));
+    }
+    for (path, sha) in listed.difference(&read) {
+        why.push(format!("the job's closure lists {path} ({sha}), which the compile did not read"));
+    }
+    match (manifest.source_closure_sha256, job_closure(job)) {
+        (Some(_), Err(e)) => why.push(format!("the job's closure has no digest: {e}")),
+        (Some(exported), Ok(closure)) if exported != closure => {
+            why.push(format!("stages.json's source closure {exported} is not the job's {closure}"))
+        }
+        _ => {}
     }
 
     // Each stage's Lean file, as manifest.json lists it.
@@ -711,12 +832,29 @@ pub fn check_export(
             .map(|s| StageDigest { file: s.file.clone(), sha256: s.sha256 })
             .collect(),
         runtime_sha256: manifest.bytecode.sha256,
-        sources: Vec::new(),
-        remappings: Vec::new(),
-        source_closure_sha256: None,
+        sources: job.sources.clone(),
+        remappings: remappings(&job.options),
+        source_closure_sha256: job_closure(job).ok(),
     };
     let export = Export { dir: dir.to_path_buf(), stages: manifest.stages, documents, lean };
     Ok((chain, export))
+}
+
+/// Why a job's source closure on disk is not the one its inventory lists: each file hashed now.
+pub fn closure_changes(job: &Job, dir: &Path) -> Vec<String> {
+    let mut why = Vec::new();
+    for s in &job.sources {
+        let now = source_path(dir, &s.path).ok().and_then(|p| util::sha256_file(&p).ok());
+        match now {
+            None => why.push(format!("closure file {} cannot be read", s.path)),
+            Some(now) if now != s.sha256 => why.push(format!(
+                "closure file {} has SHA-256 {now}, the inventory says {}",
+                s.path, s.sha256
+            )),
+            Some(_) => {}
+        }
+    }
+    why
 }
 
 /// Every file under `dir` by its path relative to `dir`, with its bytes, in which each
@@ -734,7 +872,7 @@ pub fn snapshot(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
             let path = entry.map_err(|e| Error::io("listing a run", e))?.path();
             let rel = path.strip_prefix(root).unwrap_or(&path).display().to_string();
             if path.is_dir() {
-                out.insert(format!("{rel}/"), Vec::new());
+                // NOTE: the file list only: an empty directory is not a file.
                 walk(root, &path, own, out)?;
             } else {
                 let mut bytes = util::read(&path)?;
@@ -995,7 +1133,7 @@ impl Gate<'_> {
             fail(&mut r.outcome, &mut r.why, reason);
             return Ok((r, None));
         }
-        let (mut r, export) = self.first_run(job, inventory, &source, &out, r)?;
+        let (mut r, export) = self.first_run(job, inventory, dir, &source, &out, r)?;
         if r.outcome != Outcome::Pass {
             return Ok((r, None));
         }
@@ -1006,6 +1144,13 @@ impl Gate<'_> {
             if let Err(e) = std::fs::create_dir(&run_dir) {
                 let reason = format!("output directory jobs/{}/run{run} is not new: {e}", job.id);
                 fail(&mut r.outcome, &mut r.why, reason);
+                return Ok((r, None));
+            }
+            let changed = closure_changes(job, dir);
+            if !changed.is_empty() {
+                for reason in changed {
+                    fail(&mut r.outcome, &mut r.why, format!("run {run}: {reason}"));
+                }
                 return Ok((r, None));
             }
             let exit = self.compile.compile(job, &source, &run_dir.join("gen"))?;
@@ -1044,6 +1189,7 @@ impl Gate<'_> {
         &self,
         job: &Job,
         inventory: &BindingInventory,
+        root: &Path,
         source: &Path,
         out: &Path,
         mut r: JobResult,
@@ -1055,6 +1201,13 @@ impl Gate<'_> {
             return Ok((r, None));
         }
         let gen_dir = run_dir.join("gen");
+        let changed = closure_changes(job, root);
+        if !changed.is_empty() {
+            for reason in changed {
+                fail(&mut r.outcome, &mut r.why, reason);
+            }
+            return Ok((r, None));
+        }
         let exit = self.compile.compile(job, source, &gen_dir)?;
         let exit = self.hooks.after_compile(job, &run_dir, exit)?;
         r.exit = exit;
@@ -1074,7 +1227,7 @@ impl Gate<'_> {
                     }
                 }
                 let binary = self.compile.binary_sha256();
-                match check_export(job, &gen_dir.join(&job.contract), inventory, binary) {
+                match check_export(job, root, &gen_dir.join(&job.contract), inventory, binary) {
                     Ok((chain, export)) => {
                         r.chain = Some(chain);
                         if r.outcome == Outcome::Pass {
@@ -1581,6 +1734,8 @@ pub struct Options {
     pub jobs: usize,
     /// Runs this one control as the gate's run instead of the inventory and every control.
     pub control: Option<Control>,
+    /// The SHA-256 the inventory's bytes must have.
+    pub inventory_sha256: Sha256,
 }
 
 /// A binding run's report and every reason it fails.
@@ -1617,8 +1772,28 @@ pub fn bind(
         exit: 1,
         why: Vec::new(),
     };
+    // Refusals before anything runs: the pinned bytes, the run count and the pinned binary.
+    if loaded.sha256 != opts.inventory_sha256 {
+        why.push(format!(
+            "the inventory's SHA-256 is {}, the pin is {}",
+            loaded.sha256, opts.inventory_sha256
+        ));
+    }
+    if opts.runs < 2 {
+        why.push(format!("--runs is {}; the gate compiles every job at least twice", opts.runs));
+    }
+    if let Ok(inventory) = &loaded.inventory
+        && compile.binary_sha256() != inventory.compiler.binary_sha256
+    {
+        why.push(format!(
+            "the solar binary has SHA-256 {}, the inventory pins {}",
+            compile.binary_sha256(),
+            inventory.compiler.binary_sha256
+        ));
+    }
     match &loaded.inventory {
         Err(e) => outside.extend(e.iter().cloned()),
+        Ok(_) if !why.is_empty() => {}
         Ok(inventory) => {
             report.bases = inventory.bases.clone();
             report.allowed_patches = inventory.allowed_patches.clone();
@@ -1702,6 +1877,7 @@ pub fn bind(
     report.why = outside;
     report.ok = why.is_empty();
     report.exit = i32::from(!report.ok);
+    report.why = why.clone();
     util::write(&opts.report, report.clone().write())?;
     Ok(Bound { report, why })
 }
