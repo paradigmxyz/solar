@@ -469,7 +469,11 @@ impl Solar {
 impl Compile for Solar {
     fn compile(&self, job: &Job, source: &Path, gen_dir: &Path) -> Result<i32> {
         let out = gen_dir.parent().unwrap_or(gen_dir);
-        let argv = self.argv(job, source, gen_dir);
+        // NOTE: the compile runs in the inventory's directory with the job's relative source, so
+        // stages.json records the source paths the job's closure lists.
+        let depth = Path::new(&job.source).components().count();
+        let root = source.ancestors().nth(depth).unwrap_or(out);
+        let argv = self.argv(job, Path::new(&job.source), gen_dir);
         // The binary is hashed again right before it runs.
         let now = util::sha256_file(&self.path)?;
         if now != self.sha256 {
@@ -479,7 +483,7 @@ impl Compile for Solar {
                 self.sha256
             )));
         }
-        self.runner.run(&Self::unit(job, gen_dir), out, Some(out), &[], &argv)
+        self.runner.run(&Self::unit(job, gen_dir), out, Some(root), &[], &argv)
     }
 
     fn binary_sha256(&self) -> Sha256 {
