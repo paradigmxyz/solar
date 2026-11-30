@@ -11,7 +11,8 @@
 //!
 //! The obligation is `G = 22100 * (F * bmax) + memory = M * perIter + exit`, where
 //! `perIter = 22100 * (B * bmax)` and `exit = 22100 * ((E + X) * bmax) + memory`
-//! (`Verify.Gas.FixedFuel.gasBoundL_eq`), and its verdict is `verdictOf`'s.
+//! (`Verify.Gas.FixedFuel.gasBoundL_eq`), and its verdict is `verdictOf`'s. The numbers are
+//! written as a `loop_fuel` document ([`LoopFuel`]), every one an exact integer.
 
 use crate::{
     asm::{self, InferError},
@@ -21,7 +22,7 @@ use crate::{
 use alloy_primitives::{U256, aliases::U512};
 use solar_certify_schema::{
     Int,
-    cert::{FixedFuel, FuelVerdict, Limit},
+    cert::{FuelNumbers, FuelOutcome, Limit, LoopFuel},
     stage::evm::Program,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -317,31 +318,56 @@ fn int(v: U512) -> Int {
     v.to_string().parse().expect("a natural number")
 }
 
-/// The resource obligation's numbers and verdict for the final EVM IR `stage` of a contract with
-/// one loop.
-pub fn fixed_fuel(
-    stage: &str,
+fn nat(v: &Int) -> U512 {
+    v.as_str().parse().expect("a natural number below 2^512")
+}
+
+fn overflow() -> Unsupported {
+    Unsupported("the loop's resource numbers do not fit in 512 bits".to_string())
+}
+
+/// The resource obligation's numbers for the final EVM IR of a contract with one loop.
+///
+/// Every number is exact: they are computed in 512 bits, where an iteration bound of a word
+/// (below 2^256) times the blocks, the item cost and the highest block cost always fits; a
+/// program whose numbers do not is refused rather than saturated.
+pub fn loop_numbers(
     program: &Program,
     code: &[u8],
     bound: &LoopBound,
-) -> Result<FixedFuel, Unsupported> {
+) -> Result<FuelNumbers, Unsupported> {
     if let Some((b, i)) = asm::outside(program, false) {
         return unsupported(format!(
             "the final EVM IR is outside the loop checker's fragment: block {b}: {i}"
         ));
     }
     let f = fuel(program, bound.iterations)?;
+    numbers(program, code, &f, bound)
+}
+
+/// The numbers of the fuel `f` of `program`: its parts, the highest block cost and the gas.
+pub(crate) fn numbers(
+    program: &Program,
+    code: &[u8],
+    f: &Fuel,
+    bound: &LoopBound,
+) -> Result<FuelNumbers, Unsupported> {
     let inferred =
         asm::infer(program, code, false, None, &BTreeMap::new()).map_err(|e| match e {
             InferError::Unbounded(s) | InferError::Other(s) => Unsupported(s),
         })?;
-    let bmax = inferred.cert.costs.iter().copied().max().unwrap_or(0);
+    let bmax = U512::from(inferred.cert.costs.iter().copied().max().unwrap_or(0));
     let mem = gas::memory_cost(inferred.top);
     let item = U512::from(gas::ITEM);
-    let per_iter = item * U512::from(f.body) * U512::from(bmax);
-    let exit_gas = item * (U512::from(f.entry) + U512::from(f.exit)) * U512::from(bmax) + mem;
-    let g = item * f.fuel * U512::from(bmax) + mem;
-    debug_assert_eq!(g, U512::from(bound.iterations) * per_iter + exit_gas);
+    let mul = |a: U512, b: U512| a.checked_mul(b).ok_or_else(overflow);
+    let add = |a: U512, b: U512| a.checked_add(b).ok_or_else(overflow);
+    let per_iter = mul(mul(item, U512::from(f.body))?, bmax)?;
+    let exit_gas = add(mul(mul(item, U512::from(f.entry) + U512::from(f.exit))?, bmax)?, mem)?;
+    let g = add(mul(mul(item, f.fuel)?, bmax)?, mem)?;
+    debug_assert_eq!(
+        Some(g),
+        U512::from(bound.iterations).checked_mul(per_iter).map(|p| p + exit_gas)
+    );
     let literal = matches!(bound.limit, Limit::Literal(_));
     // `Kmax`: the largest iteration count whose bound fits in 64 bits, `-1` when none does.
     // NOTE: a loop whose iterations cost nothing fits at any count, which the word range covers.
@@ -352,59 +378,79 @@ pub fn fixed_fuel(
     } else {
         int((gas_limit() - U512::from(1u8) - exit_gas) / per_iter)
     };
-    let verdict = if g < gas_limit() { FuelVerdict::Bounded } else { FuelVerdict::OutOfGas };
-    Ok(FixedFuel {
-        function: bound.function.clone(),
-        selector: bound.selector,
-        final_evm_ir: stage.to_string(),
+    Ok(FuelNumbers {
         header: f.header as u32,
-        body: f.body,
-        exit: f.exit,
-        entry: f.entry,
-        // NOTE: the schema's `fuel` is a u64; a fuel past it (a word-sized limit) saturates.
-        fuel: if f.fuel > U512::from(u64::MAX) { u64::MAX } else { f.fuel.to::<u64>() },
-        iterations: literal.then(|| int(U512::from(bound.iterations))),
+        body: f.body.into(),
+        exit: f.exit.into(),
+        entry: f.entry.into(),
+        fuel: int(f.fuel),
+        iterations: literal.then(|| bound.iterations.into()),
         limit: bound.limit.clone(),
-        max_item_cost: bmax,
+        max_item_cost: int(bmax),
         memory: int(mem),
         per_iteration_gas: int(per_iter),
         exit_gas: int(exit_gas),
         gas: literal.then(|| int(g)),
         max_iterations,
-        verdict,
-        why: (verdict != FuelVerdict::Bounded)
-            .then(|| format!("the fixed bound {g} is at least 2^64")),
     })
 }
 
-/// The verdict line of an obligation: `BOUNDED G: ...` or `REJECTED: resource: out of gas: ...`,
-/// or for an unsupported loop `BLOCKED: loop: ...`, and its exit code (0, 1 or 3).
-pub fn verdict_line(result: &Result<(FixedFuel, Fuel, U256), Unsupported>) -> (i32, String) {
-    match result {
-        Err(why) => (3, format!("BLOCKED: loop: {why}")),
-        Ok((ob, f, m)) => {
-            let item = U512::from(gas::ITEM);
-            let g = item * f.fuel * U512::from(ob.max_item_cost)
-                + ob.memory.as_str().parse::<U512>().expect("a number");
-            if ob.verdict == FuelVerdict::Bounded {
-                (
-                    0,
-                    format!(
-                        "BOUNDED {g}: {m} iterations of at most {} blocks, fuel {}",
-                        f.body, f.fuel
-                    ),
-                )
-            } else {
-                let limit = if matches!(ob.limit, Limit::Literal(_)) { "literal" } else { "word" };
-                (
-                    1,
-                    format!(
-                        "REJECTED: resource: out of gas: the fixed bound {g} is at least 2^64 ({m} \
-                         iterations, {limit} limit, of at most {} blocks)",
-                        f.body
-                    ),
-                )
-            }
+/// The gas bound the numbers give: `22100 * (F * bmax) + memory`.
+pub fn bound_of(n: &FuelNumbers) -> U512 {
+    U512::from(gas::ITEM) * nat(&n.fuel) * nat(&n.max_item_cost) + nat(&n.memory)
+}
+
+/// The outcome the numbers decide: bounded when the gas bound is below 2^64, else out of gas.
+pub fn outcome_of(n: FuelNumbers) -> FuelOutcome {
+    let g = bound_of(&n);
+    if g < gas_limit() {
+        FuelOutcome::Bounded(n)
+    } else {
+        FuelOutcome::OutOfGas { numbers: n, why: format!("the fixed bound {g} is at least 2^64") }
+    }
+}
+
+/// The `loop_fuel` document of the final EVM IR `stage` of a contract with one loop: its
+/// numbers and what they decide, or why the loop is outside what the bound covers.
+pub fn loop_fuel(stage: &str, program: &Program, code: &[u8], bound: &LoopBound) -> LoopFuel {
+    let outcome = match loop_numbers(program, code, bound) {
+        Ok(n) => outcome_of(n),
+        Err(Unsupported(why)) => FuelOutcome::Unsupported { why },
+    };
+    LoopFuel {
+        function: bound.function.clone(),
+        selector: bound.selector,
+        final_evm_ir: stage.to_string(),
+        outcome,
+    }
+}
+
+/// The verdict line of a `loop_fuel` document for `m` iterations at most:
+/// `BOUNDED G: ...`, `REJECTED: resource: out of gas: ...`, or for an unsupported loop
+/// `BLOCKED: loop: ...`, and its exit code (0, 1 or 3).
+pub fn verdict_line(doc: &LoopFuel, m: U256) -> (i32, String) {
+    match &doc.outcome {
+        FuelOutcome::Unsupported { why } => (3, format!("BLOCKED: loop: {why}")),
+        FuelOutcome::Bounded(n) => (
+            0,
+            format!(
+                "BOUNDED {}: {m} iterations of at most {} blocks, fuel {}",
+                bound_of(n),
+                n.body,
+                n.fuel
+            ),
+        ),
+        FuelOutcome::OutOfGas { numbers: n, .. } => {
+            let limit = if matches!(n.limit, Limit::Literal(_)) { "literal" } else { "word" };
+            (
+                1,
+                format!(
+                    "REJECTED: resource: out of gas: the fixed bound {} is at least 2^64 ({m} \
+                     iterations, {limit} limit, of at most {} blocks)",
+                    bound_of(n),
+                    n.body
+                ),
+            )
         }
     }
 }

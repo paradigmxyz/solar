@@ -10,7 +10,7 @@ wrong inference only fails a proof; nothing here is a reason to pass.
 | `asm` | `Assemble.Cert` and the highest entry heights: `infer` (`checkL`, or `checkC` with dynamic memory), `infer_known` (`checkK`, with the constants each block is entered with), `infer_route` (which of the two), `outside` (the first instruction outside the fragment) | `AssembleLoop`, `AssembleCut`, `AssembleRec.checkR` (with heads) | `tools/certify/asm_cert.py` |
 | `frames` | `infer_frames`: the certificate and `AssembleRec.Frames` of a program with one recursive function | `AssembleRec.checkF` | `asm_cert.py`'s `infer_frames` |
 | `ctx` | `infer_ctx`: `AssembleCtx.CtxCert`; `ctx_gas`: the checked blocks' memory bound, flags and costs for a skip set, a slice or a selector | `AssembleCtx.checkX`, `AssembleCtxGas.checkXL` | `asm_ctxl.py`, the inference of `gen_ctxgas.py` |
-| `fuel` | the one loop's header, `B`, `E`, `X` and `F = E + M * B + X`; `fixed_fuel`: the `FixedFuel` document with `Kmax` and the verdict line | `Verify.Gas.FixedFuel.verdictOf` | `fixed_fuel.py`'s control-flow part, `loop_resources.py`'s numbers |
+| `fuel` | the one loop's header, `B`, `E`, `X` and `F = E + M * B + X`; `loop_fuel`: the `LoopFuel` document (every number an exact integer, with `Kmax`; or why the loop is unsupported) and `verdict_line` | `Verify.Gas.FixedFuel.verdictOf` | `fixed_fuel.py`'s control-flow part, `loop_resources.py`'s numbers |
 | `gas` | `gasBoundL = 22100 * fuel * max(costs) + 3w + w^2/512`, `w = top / 32` | `AssembleLoop.gasBoundL` | `gen_ctxgas.gas_bound` |
 
 `Contract::read(dir)` reads one contract's export directory and writes its `asm_cert` documents,
@@ -20,7 +20,8 @@ each with its route set explicitly: `asm_cert` (`loop` or `known`, with `knowns`
 `gas_bound`) and `asm_cert_recursive` (`recursive`, with `frames`).
 
 The source-level part of the fixed-fuel stage (the counted loop's shape from the solc AST, which
-gives `M` and where the limit is read) is the caller's: `fixed_fuel` takes it as a `LoopBound`.
+gives `M` and where the limit is read) is the caller's: `loop_fuel` takes it as a `LoopBound`.
+`fixed_fuel` documents (schema 1.5 and before) are no longer written.
 
 ## Tests
 
