@@ -10,7 +10,7 @@ use solar_certify_schema::{
     interface::{Interface, Param, WordType},
     request::{FunctionRoute, Route, Tier},
     run::Blocked,
-    source::{Cmp, LoopKind, SourceFacts, SourceLoop},
+    source::{Cmp, LoopKind, SourceFacts, SourceLoop, Step},
 };
 use std::collections::BTreeMap;
 
@@ -125,36 +125,87 @@ fn cmp_op(c: Cmp) -> &'static str {
 
 /// Why a loop is certainly outside the counted-loop erasure, or `None` when only the erasure can
 /// tell (tools/certify/loop_cuts.py `_loop_refusal`, the parts `source_facts` decides).
-fn loop_refusal(l: &SourceLoop, count: usize, external: bool) -> Option<String> {
+fn loop_refusal(loops: &[SourceLoop], i: usize, external: bool) -> Option<String> {
+    let l = &loops[i];
     let name = bare(&l.function);
+    let count = loops.iter().filter(|m| m.function == l.function).count();
     if !external {
-        // loop_cuts.py: a loop in a modifier, the constructor or a callee.
+        // loop_cuts.py: a loop in a modifier, the constructor or a callee; source_facts does not
+        // say which kind of function holds it, beyond its name.
+        if matches!(name, "constructor" | "fallback" | "receive") {
+            return Some(format!(
+                "a loop in the {name}: the erasure covers a loop in an external function's own body"
+            ));
+        }
         return Some(format!(
-            "a loop in {name}: the erasure covers a loop in an external function's own body"
+            "a loop in internal function {name}: the erasure covers a loop in an external function's own body, not in a callee"
         ));
     }
     let several = || {
         Some(format!("{count} loops in {name}: the cut certificate covers one loop per function"))
     };
     match l.kind {
-        LoopKind::While if count > 1 => several(),
-        LoopKind::While => None,
         LoopKind::DoWhile => {
             Some("a do-while loop: the erasure covers counted for loops only".into())
         }
-        LoopKind::For if count > 1 => several(),
-        LoopKind::For => match &l.counter {
-            None => Some(
-                "the left side of the loop's condition is not a variable: the erasure needs `counter < bound`"
-                    .into(),
-            ),
-            Some(c) if c.cmp != Cmp::Lt => Some(format!(
-                "the loop's condition is `{}`, not `counter < bound`",
-                cmp_op(c.cmp)
-            )),
-            Some(_) => None,
-        },
+        LoopKind::While => {
+            iteration_refusal(loops, i, true).or_else(|| if count > 1 { several() } else { None })
+        }
+        LoopKind::For => {
+            if let Some(why) = iteration_refusal(loops, i, false) {
+                return Some(why);
+            }
+            if count > 1 {
+                return several();
+            }
+            match &l.counter {
+                None => Some(
+                    "the left side of the loop's condition is not a variable: the erasure needs `counter < bound`"
+                        .into(),
+                ),
+                Some(c) if c.cmp != Cmp::Lt => Some(format!(
+                    "the loop's condition is `{}`, not `counter < bound`",
+                    cmp_op(c.cmp)
+                )),
+                Some(_) => None,
+            }
+        }
     }
+}
+
+/// Why a loop's iteration is certainly outside the erasure, from what its body contains
+/// (loop_cuts.py `_iteration_refusal`): a nested loop, then the first body entry it refuses.
+fn iteration_refusal(loops: &[SourceLoop], i: usize, while_loop: bool) -> Option<String> {
+    let l = &loops[i];
+    let nested = loops.iter().any(|m| {
+        m.depth > l.depth
+            && m.span.file == l.span.file
+            && m.span.start >= l.span.start
+            && m.span.end <= l.span.end
+    });
+    if nested {
+        return Some("a nested loop: the erasure covers one loop, whose body has none".into());
+    }
+    let body = l.body.iter().find_map(|b| {
+        Some(match b.as_str() {
+            "break" | "continue" | "return" => {
+                format!("{b} in the loop: an iteration must run to its end")
+            }
+            "log" => "the loop emits a log: an iteration may only add one to words".into(),
+            "revert" | "require" => {
+                format!("{b} in the loop: an iteration may only fail with Panic(0x11)")
+            }
+            "assert" => "assert in the loop: it fails with Panic(0x01), and an iteration may only fail with Panic(0x11)".into(),
+            "delete" => "delete in the loop: an iteration may only add one to words".into(),
+            "mapping write" => "the loop writes a mapping or array element: an iteration may write constant slots only".into(),
+            _ => return None,
+        })
+    });
+    // The update comes after the body (loop_cuts.py walks [body, loopExpression]).
+    body.or_else(|| {
+        (!while_loop && l.counter.as_ref().is_some_and(|c| c.step == Step::Decrement))
+            .then(|| "a decrement in the loop: an iteration may only add one to words".into())
+    })
 }
 
 /// The constructor's parameters as static words, or one refusal per parameter outside them
@@ -278,9 +329,8 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
             });
         } else {
             let fname = bare(&l.function);
-            let count = facts.loops.iter().filter(|m| m.function == l.function).count();
             let external = iface.functions.iter().any(|f| f.name == fname);
-            let mut detail = match loop_refusal(l, count, external) {
+            let mut detail = match loop_refusal(&facts.loops, i, external) {
                 Some(why) => format!("{fname}: outside the source erasure's counted loop: {why}"),
                 None if l.kind == LoopKind::While => format!(
                     "{fname}: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet"
@@ -827,7 +877,7 @@ pub fn routes(facts: &SourceFacts, iface: &Interface, env: &Envelope) -> Vec<Fun
         let Some(&(first, l)) = mine.first() else { continue };
         let route = if let Some(u) = env.unrolled.iter().find(|u| u.index == first) {
             Route::Unrolled { r#loop: first as u32, iterations: u.iterations.clone() }
-        } else if loop_refusal(l, mine.len(), true).is_some() {
+        } else if loop_refusal(&facts.loops, first, true).is_some() {
             continue;
         } else if l.kind == LoopKind::While {
             Route::While { r#loop: first as u32 }
@@ -955,7 +1005,7 @@ unsupported: a call through an internal function value, so the call graph is not
         assert_data_eq!(
             refused(&|v| v["loops"][0]["function"] = json!("Bump.helper")),
             str![
-                "helper: outside the source erasure's counted loop: a loop in helper: the erasure covers a loop in an external function's own body"
+                "helper: outside the source erasure's counted loop: a loop in internal function helper: the erasure covers a loop in an external function's own body, not in a callee"
             ]
         );
         assert_data_eq!(
@@ -975,6 +1025,42 @@ unsupported: a call through an internal function value, so the call graph is not
             str![
                 "bump: a while loop, the while route's shape (eraseWhile through an invariant; bodyRuns_of_eraseWhile): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet"
             ]
+        );
+    }
+
+    #[test]
+    fn iteration_refusals() {
+        let refused = |edit: &dyn Fn(&mut Value)| {
+            let f = with(|v| edit(v));
+            envelope(&f, &iface(), &Options::default()).reasons[0].reason.detail.clone()
+        };
+        let lines = [
+            refused(&|v| v["loops"][0]["body"] = json!(["mapping write", "break"])),
+            refused(&|v| v["loops"][0]["body"] = json!(["require"])),
+            refused(&|v| v["loops"][0]["body"] = json!(["assert"])),
+            refused(&|v| v["loops"][0]["body"] = json!(["log"])),
+            refused(&|v| v["loops"][0]["counter"]["step"] = json!("decrement")),
+            refused(&|v| v["loops"][0]["function"] = json!("Bump.constructor")),
+            refused(&|v| {
+                let mut inner = v["loops"][0].clone();
+                inner["depth"] = json!(1);
+                inner["span"]["start"] = json!(130);
+                inner["span"]["end"] = json!(170);
+                inner["span"]["line"] = json!(8);
+                v["loops"] = json!([v["loops"][0].clone(), inner]);
+            }),
+        ];
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+bump: outside the source erasure's counted loop: the loop writes a mapping or array element: an iteration may write constant slots only
+bump: outside the source erasure's counted loop: require in the loop: an iteration may only fail with Panic(0x11)
+bump: outside the source erasure's counted loop: assert in the loop: it fails with Panic(0x01), and an iteration may only fail with Panic(0x11)
+bump: outside the source erasure's counted loop: the loop emits a log: an iteration may only add one to words
+bump: outside the source erasure's counted loop: a decrement in the loop: an iteration may only add one to words
+constructor: outside the source erasure's counted loop: a loop in the constructor: the erasure covers a loop in an external function's own body
+bump: outside the source erasure's counted loop: a nested loop: the erasure covers one loop, whose body has none
+"#]]
         );
     }
 
