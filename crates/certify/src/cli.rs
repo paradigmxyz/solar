@@ -277,10 +277,8 @@ pub fn check_env(env: &Env) -> Result<Vec<String>> {
             "{var} is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh"
         )));
     }
-    let jobs = positive(env, "CERTIFY_LAKE_JOBS", 1)?;
+    positive(env, "CERTIFY_LAKE_JOBS", 1)?;
     let memory = positive(env, "LEAN_MEMORY", 3000)?;
-    // Several Lean processes at once start only when their caps fit the run's cgroup limit.
-    crate::resources::Roots::system().admit_jobs(&jobs.to_string(), &memory.to_string())?;
     positive(env, "CERTIFY_REPLAY_MEMORY", memory)?;
     if env.in_ci() {
         for var in ["CERTIFY_ALLOW_UNPINNED", "CERTIFY_ALLOW_FOREIGN_SOLAR"] {
@@ -488,6 +486,12 @@ pub fn run_prepare(
 
     let _ = writeln!(out, "== 4. Lean");
     let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
+    // NOTE: no lake process starts before its builds are admitted: CERTIFY_LAKE_JOBS Lean processes
+    // of LEAN_MEMORY MB must fit the run's own capped cgroup without swap, one job included
+    // (admit.sh JOBS MB). The refusals before Lean and --prepare-only start none, so they run
+    // outside such a cgroup.
+    crate::resources::Roots::system()
+        .admit_jobs(&settings.jobs.to_string(), &settings.memory_mb.to_string())?;
     let penv = pins::Env::new(env.0.clone());
     if penv.is_one("CERTIFY_CLEAN_BUILD") {
         guard::clean_build(&lean_dir)?;

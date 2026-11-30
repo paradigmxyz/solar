@@ -284,19 +284,16 @@ impl Roots {
         })
     }
 
-    /// Admits `jobs` Lean processes at once, each capped at `mb` megabytes, only when
-    /// `jobs * mb` fits the `memory.max` of the caller's own cgroup. Above one job, a limit that
-    /// cannot be read or is `max` refuses, since nothing then bounds the run's peak. Returns the
-    /// limit admitted against, or `None` for one job, which needs no limit.
-    pub fn admit_jobs(&self, jobs: &str, mb: &str) -> Result<Option<u64>> {
+    /// Admits the lake builds of a run, `jobs` Lean processes of `mb` megabytes at once, as
+    /// `admit.sh JOBS MB` does: the caller's own cgroup (not the root) must have a `memory.max`
+    /// that is a byte count (never `max`) of at least `jobs * mb` MiB and a `memory.swap.max`
+    /// of 0. One job is checked like any other. Returns the limit admitted against.
+    pub fn admit_jobs(&self, jobs: &str, mb: &str) -> Result<u64> {
         if !is_positive(jobs) {
             return Err(Error::refused("CERTIFY_LAKE_JOBS must be a positive integer"));
         }
         if !is_positive(mb) {
             return Err(Error::refused("LEAN_MEMORY must be a positive integer"));
-        }
-        if jobs == "1" {
-            return Ok(None);
         }
         let refuse = |m: String| Error::refused(format!("CERTIFY_LAKE_JOBS={jobs}: {m}"));
         let path = self.self_cgroup().ok_or_else(|| {
@@ -305,7 +302,13 @@ impl Roots {
                     .into(),
             )
         })?;
-        let file = self.cgroup_dir(path.strip_suffix('/').unwrap_or(&path)).join("memory.max");
+        let path = path.strip_suffix('/').unwrap_or(&path);
+        if path.is_empty() {
+            return Err(refuse(
+                "the driver runs in the root cgroup, which has no memory limit".into(),
+            ));
+        }
+        let file = self.cgroup_dir(path).join("memory.max");
         let file_s = file.display();
         let limit = read_value(&file).ok_or_else(|| {
             refuse(format!("cannot read {file_s}, so no memory limit to admit against"))
@@ -331,7 +334,13 @@ impl Roots {
                 limit_n / 1_048_576
             )));
         }
-        Ok(Some(u64::try_from(limit_n).unwrap_or(u64::MAX)))
+        let swap_file = self.cgroup_dir(path).join("memory.swap.max");
+        let swap_s = swap_file.display();
+        let swap = read_value(&swap_file).ok_or_else(|| refuse(format!("cannot read {swap_s}")))?;
+        if swap != "0" {
+            return Err(refuse(format!("{swap_s} is {swap}, not 0: Lean may not swap")));
+        }
+        Ok(u64::try_from(limit_n).unwrap_or(u64::MAX))
     }
 
     /// Creates the child cgroup `name` of the delegated cgroup `parent` for one step, capped at
@@ -850,21 +859,23 @@ negative tests without a summary: exit 1: box_admit: ABORT: negative_any.out has
             |out: &mut String, name: &str, setup: &dyn Fn(&Fixture), jobs: &str, mb: &str| {
                 let f = Fixture::new();
                 setup(&f);
-                let r = f.roots.admit_jobs(jobs, mb).map(|l| format!("{l:?}"));
+                let r = f.roots.admit_jobs(jobs, mb);
                 out.push_str(&f.line(name, r));
             };
         let none = &|_: &Fixture| {};
+        case(&mut out, "one job", none, "1", "8192");
+        case(&mut out, "jobs that fit", none, "4", "8192");
+        case(&mut out, "jobs that do not fit", none, "8", "8192");
+        case(&mut out, "one job that does not fit", none, "1", "50000");
+        case(&mut out, "zero jobs", none, "0", "8192");
+        case(&mut out, "a memory that is not a number", none, "2", "8G");
         case(
             &mut out,
-            "one job",
+            "one job without a cgroup entry",
             &|f| std::fs::remove_file(f.path("proc/self/cgroup")).unwrap(),
             "1",
             "8192",
         );
-        case(&mut out, "jobs that fit", none, "4", "8192");
-        case(&mut out, "jobs that do not fit", none, "8", "8192");
-        case(&mut out, "zero jobs", none, "0", "8192");
-        case(&mut out, "a memory that is not a number", none, "2", "8G");
         case(
             &mut out,
             "no cgroup v2 entry",
@@ -872,6 +883,7 @@ negative tests without a summary: exit 1: box_admit: ABORT: negative_any.out has
             "2",
             "8192",
         );
+        case(&mut out, "the root cgroup", &|f| f.write("proc/self/cgroup", "0::/\n"), "1", "8192");
         case(
             &mut out,
             "an unreadable limit",
@@ -883,13 +895,27 @@ negative tests without a summary: exit 1: box_admit: ABORT: negative_any.out has
             &mut out,
             "no limit",
             &|f| std::fs::write(f.scope("memory.max"), "max\n").unwrap(),
-            "2",
+            "1",
             "8192",
         );
         case(
             &mut out,
             "a limit that is not a number",
             &|f| std::fs::write(f.scope("memory.max"), "lots\n").unwrap(),
+            "2",
+            "8192",
+        );
+        case(
+            &mut out,
+            "swap",
+            &|f| std::fs::write(f.scope("memory.swap.max"), "max\n").unwrap(),
+            "1",
+            "8192",
+        );
+        case(
+            &mut out,
+            "an unreadable swap limit",
+            &|f| std::fs::remove_file(f.scope("memory.swap.max")).unwrap(),
             "2",
             "8192",
         );
@@ -903,16 +929,21 @@ negative tests without a summary: exit 1: box_admit: ABORT: negative_any.out has
         assert_data_eq!(
             out,
             str![[r#"
-one job: None
-jobs that fit: Some(47244640256)
+one job: 47244640256
+jobs that fit: 47244640256
 jobs that do not fit: exit 1: CERTIFY_LAKE_JOBS=8: 8 Lean processes of 8192 MB (LEAN_MEMORY) need 65536 MB, more than the 45056 MB of [ROOT]/cgroup/system.slice/run-1.scope/memory.max
+one job that does not fit: exit 1: CERTIFY_LAKE_JOBS=1: 1 Lean processes of 50000 MB (LEAN_MEMORY) need 50000 MB, more than the 45056 MB of [ROOT]/cgroup/system.slice/run-1.scope/memory.max
 zero jobs: exit 1: CERTIFY_LAKE_JOBS must be a positive integer
 a memory that is not a number: exit 1: LEAN_MEMORY must be a positive integer
+one job without a cgroup entry: exit 1: CERTIFY_LAKE_JOBS=1: no cgroup v2 entry in /proc/self/cgroup, so no memory limit to admit against
 no cgroup v2 entry: exit 1: CERTIFY_LAKE_JOBS=2: no cgroup v2 entry in /proc/self/cgroup, so no memory limit to admit against
+the root cgroup: exit 1: CERTIFY_LAKE_JOBS=1: the driver runs in the root cgroup, which has no memory limit
 an unreadable limit: exit 1: CERTIFY_LAKE_JOBS=2: cannot read [ROOT]/cgroup/system.slice/run-1.scope/memory.max, so no memory limit to admit against
-no limit: exit 1: CERTIFY_LAKE_JOBS=2: [ROOT]/cgroup/system.slice/run-1.scope/memory.max is max (no limit), so nothing bounds 2 Lean processes of 8192 MB
+no limit: exit 1: CERTIFY_LAKE_JOBS=1: [ROOT]/cgroup/system.slice/run-1.scope/memory.max is max (no limit), so nothing bounds 1 Lean processes of 8192 MB
 a limit that is not a number: exit 1: CERTIFY_LAKE_JOBS=2: [ROOT]/cgroup/system.slice/run-1.scope/memory.max holds no byte count: lots
-a trailing slash: Some(47244640256)
+swap: exit 1: CERTIFY_LAKE_JOBS=1: [ROOT]/cgroup/system.slice/run-1.scope/memory.swap.max is max, not 0: Lean may not swap
+an unreadable swap limit: exit 1: CERTIFY_LAKE_JOBS=2: cannot read [ROOT]/cgroup/system.slice/run-1.scope/memory.swap.max
+a trailing slash: 47244640256
 
 "#]]
         );
