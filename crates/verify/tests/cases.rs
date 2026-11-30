@@ -1493,6 +1493,29 @@ fn loop_heads() {
     let (code, _, err) = check(&wrong);
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("].slot is \"1\" in the manifest, \"0\""), "{err}");
+
+    // The manifest's own JSON form only: a struct written as the array of its fields' values, at
+    // the top or nested, is no manifest, though it would deserialize to the same values.
+    fn positional(v: serde_json::Value, depth: usize) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(m) if depth > 0 => serde_json::Value::Array(
+                m.into_iter().map(|(_, v)| positional(v, depth - 1)).collect(),
+            ),
+            serde_json::Value::Array(a) => {
+                serde_json::Value::Array(a.into_iter().map(|v| positional(v, depth)).collect())
+            }
+            v => v,
+        }
+    }
+    let read: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for (depth, why) in [
+        (1, "not a loop-head manifest in its schema's form"),
+        (usize::MAX, "invalid type: sequence"),
+    ] {
+        let (code, _, err) = check(&positional(read.clone(), depth));
+        assert_eq!(code, Some(2), "{err}");
+        assert!(err.contains("error: --check-loop-heads") && err.contains(why), "{err}");
+    }
     let _ = std::fs::remove_dir_all(&out);
 }
 

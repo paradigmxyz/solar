@@ -16,7 +16,7 @@
 //! others is refused: its storage layout would need them.
 
 use crate::vc::LoopHead;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use solar_certify_schema::{
     Sha256,
     interface::Span as DocSpan,
@@ -39,18 +39,159 @@ pub(crate) struct FnHeads {
     pub failures: Vec<String>,
 }
 
+/// The options of a run that change the terms at a loop's heads, as the manifest records them.
+/// Fields are in the manifest's (sorted) key order.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManifestOptions {
+    pub dry_run: bool,
+    pub infer: bool,
+    pub infer_absint: bool,
+    pub infer_bound_measures: bool,
+    pub only: Option<String>,
+    pub strict: bool,
+}
+
+/// The loop-head manifest of one run (`--emit-loop-heads`, see the module docs), a closed schema
+/// read back by `--check-loop-heads`. Fields are in the manifest's (sorted) key order.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Manifest {
+    pub compiler: String,
+    pub format: String,
+    pub functions: Vec<ManifestFn>,
+    pub options: ManifestOptions,
+    pub source: ManifestSource,
+}
+
+/// The source file a manifest binds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManifestSource {
+    pub path: String,
+    pub sha256: String,
+}
+
+/// One function's loops.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManifestFn {
+    pub function: String,
+    pub loops: Vec<ManifestLoop>,
+    pub status: String,
+}
+
+/// One loop, by where its head is (and which occurrence of that position, for loops the
+/// verification reaches more than once).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManifestLoop {
+    pub column: usize,
+    pub line: usize,
+    pub occurrence: usize,
+    pub vars: Vec<ManifestVar>,
+}
+
+/// A variable at a loop's head: what its SSA terms denote, and for state its storage slot.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ManifestVar {
+    pub entry: Term,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_length: Option<Term>,
+    pub havocked: bool,
+    pub head: Term,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_length: Option<Term>,
+    pub kind: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
+    pub sort: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
+}
+
+/// A term as the manifest writes it: `{"ssa": name}` for a symbol, else `{"term": text}`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Term {
+    #[serde(rename = "ssa")]
+    Ssa(String),
+    #[serde(rename = "term")]
+    Term(String),
+}
+
+/// The part of the compiler's Standard JSON output this module reads (an open schema: other
+/// fields are ignored).
+#[derive(Deserialize)]
+struct SolcOutput {
+    #[serde(default)]
+    errors: Vec<SolcError>,
+    #[serde(default)]
+    contracts: BTreeMap<String, BTreeMap<String, SolcContract>>,
+}
+
+#[derive(Deserialize)]
+struct SolcError {
+    severity: String,
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct SolcContract {
+    #[serde(rename = "storageLayout", default)]
+    storage_layout: SolcStorageLayout,
+}
+
+#[derive(Deserialize, Default)]
+struct SolcStorageLayout {
+    #[serde(default)]
+    storage: Vec<StorageEntry>,
+}
+
+/// One state variable of the compiler's storage layout.
+#[derive(Deserialize, Clone)]
+pub(crate) struct StorageEntry {
+    label: String,
+    slot: String,
+    offset: u64,
+    #[serde(rename = "type")]
+    ty: String,
+}
+
 /// The storage layout of each contract of `src` (at `path`), label to entry, from the compiler's
 /// Standard JSON output.
 pub(crate) fn storage_layouts(
     path: &str,
     src: &str,
-) -> Result<BTreeMap<String, BTreeMap<String, Value>>, String> {
-    let input = json!({
-        "language": "Solidity",
-        "sources": { path: { "content": src } },
-        "settings": { "outputSelection": { "*": { "*": ["storageLayout"] } } },
+) -> Result<BTreeMap<String, BTreeMap<String, StorageEntry>>, String> {
+    #[derive(Serialize)]
+    struct Input<'s> {
+        language: &'static str,
+        sources: BTreeMap<&'s str, Content<'s>>,
+        settings: Settings,
+    }
+    #[derive(Serialize)]
+    struct Content<'s> {
+        content: &'s str,
+    }
+    #[derive(Serialize)]
+    struct Settings {
+        #[serde(rename = "outputSelection")]
+        output_selection: BTreeMap<&'static str, BTreeMap<&'static str, [&'static str; 1]>>,
+    }
+    let input = serde_json::to_string(&Input {
+        language: "Solidity",
+        sources: BTreeMap::from([(path, Content { content: src })]),
+        settings: Settings {
+            output_selection: BTreeMap::from([("*", BTreeMap::from([("*", ["storageLayout"])]))]),
+        },
     })
-    .to_string();
+    .map_err(|e| e.to_string())?;
     // The compiler keeps its session in thread-local state: give it a thread of its own.
     let out = std::thread::spawn(move || {
         let mut out = Vec::new();
@@ -65,25 +206,21 @@ pub(crate) fn storage_layouts(
     })
     .join()
     .map_err(|_| "the compiler panicked".to_string())??;
-    let out: Value = serde_json::from_slice(&out).map_err(|e| e.to_string())?;
-    if let Some(e) = out["errors"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|e| e["severity"].as_str() == Some("error"))
-    {
-        return Err(format!("the compiler rejects the file: {}", e["message"]));
+    let mut out: SolcOutput = serde_json::from_slice(&out).map_err(|e| e.to_string())?;
+    if let Some(e) = out.errors.iter().find(|e| e.severity == "error") {
+        let message = serde_json::to_string(&e.message).map_err(|e| e.to_string())?;
+        return Err(format!("the compiler rejects the file: {message}"));
     }
     let mut layouts = BTreeMap::new();
-    for (name, c) in out["contracts"][path].as_object().into_iter().flatten() {
+    for (name, c) in out.contracts.remove(path).unwrap_or_default() {
         let mut vars = BTreeMap::new();
-        for e in c["storageLayout"]["storage"].as_array().into_iter().flatten() {
-            let label = e["label"].as_str().unwrap_or_default().to_string();
-            if vars.insert(label.clone(), e.clone()).is_some() {
+        for e in c.storage_layout.storage {
+            let label = e.label.clone();
+            if vars.insert(label.clone(), e).is_some() {
                 return Err(format!("contract {name} has two state variables named {label}"));
             }
         }
-        layouts.insert(name.clone(), vars);
+        layouts.insert(name, vars);
     }
     Ok(layouts)
 }
@@ -94,11 +231,11 @@ fn ssa(t: &str) -> Option<String> {
     (!inner.contains('|')).then(|| inner.to_string())
 }
 
-/// A term as the manifest writes it: `{"ssa": name}` for a symbol, else `{"term": text}`.
-fn term(t: &str) -> Value {
+/// A term as the manifest writes it (see [`Term`]).
+fn term(t: &str) -> Term {
     match ssa(t) {
-        Some(n) => json!({ "ssa": n }),
-        None => json!({ "term": t }),
+        Some(n) => Term::Ssa(n),
+        None => Term::Term(t.to_string()),
     }
 }
 
@@ -113,9 +250,9 @@ pub(crate) fn manifest(
     sess: &Session,
     path: &str,
     src: &str,
-    options: Value,
+    options: ManifestOptions,
     fns: &[FnHeads],
-) -> Result<Value, String> {
+) -> Result<Manifest, String> {
     use sha2::Digest;
     let layouts = storage_layouts(path, src)?;
     let digest: String =
@@ -129,20 +266,19 @@ pub(crate) fn manifest(
             let occurrence = seen.entry((line, col)).or_insert(0);
             let mut vars = vec![];
             for v in &h.vars {
-                let mut o = json!({
-                    "name": v.name,
-                    "kind": v.kind,
-                    "havocked": v.havocked,
-                    "sort": v.sort,
-                    "head": term(&v.head),
-                    "entry": term(&v.entry),
-                });
-                if let Some(l) = &v.head_len {
-                    o["head_length"] = term(l);
-                }
-                if let Some(l) = &v.entry_len {
-                    o["entry_length"] = term(l);
-                }
+                let mut o = ManifestVar {
+                    entry: term(&v.entry),
+                    entry_length: v.entry_len.as_deref().map(term),
+                    havocked: v.havocked,
+                    head: term(&v.head),
+                    head_length: v.head_len.as_deref().map(term),
+                    kind: v.kind.to_string(),
+                    name: v.name.clone(),
+                    offset: None,
+                    slot: None,
+                    sort: v.sort.clone(),
+                    ty: None,
+                };
                 if matches!(v.kind, "storage" | "transient") {
                     let e = layouts
                         .get(&f.contract)
@@ -154,26 +290,24 @@ pub(crate) fn manifest(
                                 f.name, f.contract, v.name, v.kind
                             )
                         })?;
-                    o["slot"] = e["slot"].clone();
-                    o["offset"] = e["offset"].clone();
-                    o["type"] = e["type"].clone();
+                    o.slot = Some(e.slot.clone());
+                    o.offset = Some(e.offset);
+                    o.ty = Some(e.ty.clone());
                 }
                 vars.push(o);
             }
-            loops.push(
-                json!({ "line": line, "column": col, "occurrence": *occurrence, "vars": vars }),
-            );
+            loops.push(ManifestLoop { column: col, line, occurrence: *occurrence, vars });
             *occurrence += 1;
         }
-        functions.push(json!({ "function": f.name, "status": f.status, "loops": loops }));
+        functions.push(ManifestFn { function: f.name.clone(), loops, status: f.status.clone() });
     }
-    Ok(json!({
-        "format": FORMAT,
-        "source": { "path": path, "sha256": digest },
-        "compiler": solar_cli::version::solc_compat_version(),
-        "options": options,
-        "functions": functions,
-    }))
+    Ok(Manifest {
+        compiler: solar_cli::version::solc_compat_version().to_string(),
+        format: FORMAT.to_string(),
+        functions,
+        options,
+        source: ManifestSource { path: path.to_string(), sha256: digest },
+    })
 }
 
 /// A term at a loop head as the document holds it.
@@ -267,19 +401,9 @@ pub(crate) fn document(
                         })?;
                     let bad =
                         |what: &str| format!("{}: {} has no {what} in the layout", f.name, v.name);
-                    var.slot = Some(
-                        e["slot"]
-                            .as_str()
-                            .and_then(|s| s.parse().ok())
-                            .ok_or_else(|| bad("slot"))?,
-                    );
-                    var.offset = Some(
-                        e["offset"]
-                            .as_u64()
-                            .and_then(|o| u32::try_from(o).ok())
-                            .ok_or_else(|| bad("offset"))?,
-                    );
-                    var.ty = Some(e["type"].as_str().ok_or_else(|| bad("type"))?.to_string());
+                    var.slot = Some(e.slot.parse().map_err(|_| bad("slot"))?);
+                    var.offset = Some(u32::try_from(e.offset).map_err(|_| bad("offset"))?);
+                    var.ty = Some(e.ty.clone());
                 }
                 vars.push(var);
             }
@@ -309,8 +433,31 @@ pub(crate) fn document(
     })
 }
 
-/// The first path at which `a` and `b` differ, with both values, or None.
-fn first_diff(a: &Value, b: &Value, path: &str) -> Option<(String, Value, Value)> {
+/// The manifest `text` holds, read strictly: it must be the manifest's own JSON form, objects
+/// with exactly its fields at every level. Deriving `Deserialize` also accepts a struct written
+/// as an array of its fields in order, which `deny_unknown_fields` does not forbid, so the
+/// manifest read must write back as the very JSON value it was read from.
+pub(crate) fn read_manifest(text: &str) -> Result<Manifest, String> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let manifest = Manifest::deserialize(&value).map_err(|e| e.to_string())?;
+    let written = serde_json::to_value(&manifest).map_err(|e| e.to_string())?;
+    if let Some((p, g, _)) = first_diff(&value, &written, "") {
+        return Err(format!(
+            "not a loop-head manifest in its schema's form: {} is {g}",
+            if p.is_empty() { "the document" } else { p.trim_start_matches('.') }
+        ));
+    }
+    Ok(manifest)
+}
+
+/// The first path at which `a` and `b` differ, with both values, or None: a structural
+/// comparison of two manifests' typed values (as JSON), to name the first field that differs.
+fn first_diff(
+    a: &serde_json::Value,
+    b: &serde_json::Value,
+    path: &str,
+) -> Option<(String, serde_json::Value, serde_json::Value)> {
+    use serde_json::Value;
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
             let keys: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
@@ -330,11 +477,24 @@ fn first_diff(a: &Value, b: &Value, path: &str) -> Option<(String, Value, Value)
 
 /// Why the manifest `given` is not the one this run builds (`built`), or None. The format and
 /// the source digest are checked first, so a manifest of another file says so.
-pub(crate) fn check(given: &Value, built: &Value) -> Option<String> {
-    for key in ["format", "source", "compiler", "options", "functions"] {
-        if let Some((p, g, b)) = first_diff(&given[key], &built[key], key) {
+pub(crate) fn check(given: &Manifest, built: &Manifest) -> Option<String> {
+    if given == built {
+        return None;
+    }
+    fn json(v: &impl Serialize) -> serde_json::Value {
+        serde_json::to_value(v).expect("a manifest field is JSON")
+    }
+    let fields: [(&str, serde_json::Value, serde_json::Value); 5] = [
+        ("format", json(&given.format), json(&built.format)),
+        ("source", json(&given.source), json(&built.source)),
+        ("compiler", json(&given.compiler), json(&built.compiler)),
+        ("options", json(&given.options), json(&built.options)),
+        ("functions", json(&given.functions), json(&built.functions)),
+    ];
+    for (key, g, b) in &fields {
+        if let Some((p, g, b)) = first_diff(g, b, key) {
             return Some(format!("{p} is {g} in the manifest, {b} for this source and compiler"));
         }
     }
-    first_diff(given, built, "").map(|(p, g, b)| format!("{p} is {g} in the manifest, {b} here"))
+    Some("the manifest differs from this run's".into())
 }

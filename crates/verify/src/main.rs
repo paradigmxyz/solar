@@ -500,7 +500,7 @@ fn run() {
         std::process::exit(2);
     }
     let mut heads: Vec<loop_heads::FnHeads> = vec![];
-    let mut heads_manifest: Option<Result<serde_json::Value, String>> = None;
+    let mut heads_manifest: Option<Result<loop_heads::Manifest, String>> = None;
     let mut heads_doc: Option<Result<solar_certify_schema::loops::LoopHeads, String>> = None;
     if let Some(dir) = &cli.emit_lean {
         if let Err(e) = std::fs::create_dir_all(dir) {
@@ -763,14 +763,14 @@ fn run() {
                 heads_manifest = Some(if loaded.units.len() != 1 {
                     Err("the file imports other files: its storage layout would need them".into())
                 } else {
-                    let options = serde_json::json!({
-                        "strict": cli.strict,
-                        "infer": !cli.no_infer,
-                        "infer_absint": cli.infer_absint,
-                        "infer_bound_measures": cli.infer_bound_measures,
-                        "only": cli.only,
-                        "dry_run": cli.dry_run,
-                    });
+                    let options = loop_heads::ManifestOptions {
+                        dry_run: cli.dry_run,
+                        infer: !cli.no_infer,
+                        infer_absint: cli.infer_absint,
+                        infer_bound_measures: cli.infer_bound_measures,
+                        only: cli.only.clone(),
+                        strict: cli.strict,
+                    };
                     loop_heads::manifest(&sess, &path.display().to_string(), &loaded.file.src, options, &heads)
                 });
                 if cli.emit_loop_heads_doc.is_some() {
@@ -832,9 +832,9 @@ fn run() {
         if let Some(given) = &cli.check_loop_heads {
             // The manifest is JSON, not a source the session loads.
             #[allow(clippy::disallowed_methods)]
-            let given: serde_json::Value = match std::fs::read_to_string(given)
+            let given: loop_heads::Manifest = match std::fs::read_to_string(given)
                 .map_err(|e| e.to_string())
-                .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+                .and_then(|t| loop_heads::read_manifest(&t))
             {
                 Ok(v) => v,
                 Err(e) => {
