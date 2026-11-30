@@ -20,6 +20,8 @@ mod evm;
 mod frontend;
 mod lean;
 mod obs;
+#[cfg(test)]
+mod tests;
 
 use obs::{Call, Outcome, hex, word_hex};
 use revm::primitives::U256;

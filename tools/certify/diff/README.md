@@ -76,11 +76,15 @@ contract) and writes one report per row and `summary.tsv`.
 - The importer's Lean output from each AST.
 - Whether each compiler accepts the source.
 
-`controls/run.sh` holds the refusing controls. The baseline must agree, and each edit must be
-caught:
+The refusing controls are Rust tests (`src/tests.rs`, `cargo test --locked`). They need
+`DIFF_LEAN_DIR`, `DIFF_SOLC`, `DIFF_SOLAR` and `DIFF_LAKE`, and fail without them. The
+unedited counter must agree, and each edit must be caught:
 - a `SUB` for the `ADD` in solar's bytes;
 - SolidCore reading the counter with unchecked arithmetic (`controls/counter_unchecked.sol`);
-- one identifier retyped in solar's AST (`controls/solar_ast_retype.sh`).
+- one identifier retyped in solar's AST.
+
+A fifth test checks that a run writes nothing under `--lean-dir`. The harness writes only under
+`--work` and `--out`, and needs no network.
 
 ```sh
 cargo build --release --manifest-path tools/certify/diff/Cargo.toml
