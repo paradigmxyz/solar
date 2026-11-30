@@ -7749,3 +7749,69 @@ only the capture hook is toggled.
 The `target/tv-ci-layout/mint-replay.json` receipt binds both images and
 both Rust binaries. Its SHA-256 is
 `a349c5ec578d90fcc0d09eb9490a4207f1d1e30b23b02c5e0f9437fad5817901`.
+
+Rust replay of the final emitted ERC20Mock runtime reaches warm `mint`
+success at 2,906 gas and exhausts gas at 2,905. It also succeeds at 2,917
+and 2,927, the endpoints of the earlier regression. The final runtime
+needs 29,198 gas for cold `mint`, 12,175 for cold `burn`, and 2,994 for
+warm `burn` on the same fixtures. The final-bytecode receipt is
+`target/tv-ci-layout/mint-final-replay.json` with SHA-256
+`69b701cf56017f2af7df67c6654ff362705d530aca3d6f91baecfd3993667fd4`.
+
+### Effect on the original pinned corpus
+
+Recapturing the three pinned contracts checked that toggling capture
+preserves their ABIs and creation and runtime bytes. The layout change
+preserves all three ABIs. WETH also keeps its bytecode and capture IDs.
+ERC20Mock and Morpho Blue have new bytecode and EVM IR capture IDs.
+
+| Contract | Captures | Identical IDs | New IDs |
+| --- | ---: | ---: | ---: |
+| Solady WETH | 330 | 330 | 0 |
+| OpenZeppelin ERC20Mock | 368 | 225 | 143 |
+| Morpho Blue | 1,524 | 956 | 568 |
+
+The earlier 2,228-capture proof audit is bound to its prior artifacts.
+The recapture inventory gives input and output hashes and new IDs per
+pass. It is saved as `target/tv-ci-layout/recapture-pinned/results.json`
+with SHA-256
+`2ce552e84666070020807f89b1cafa3f581fd3166f870c322afb7cd0b0aa9f37`.
+
+## Expanded StatefulRoutes proof closure
+
+The serial strict run used Rust 1.100.0, Lean 4.34.1, seed 0 and a
+90-second budget per prover invocation. It verified all 73 captures
+from the original expanded corpus, up from 45. The input, capture IDs,
+ABI and creation and runtime bytes match the previous expanded run.
+Capture on and off also produce identical compiler output.
+
+| Layer | Verified | Unsupported | Timed out | Failed |
+| --- | ---: | ---: | ---: | ---: |
+| MIR | 40 | 0 | 0 | 0 |
+| EVM IR | 33 | 0 | 0 | 0 |
+
+The kernel checked initialized typed fields, modular cursor induction
+with the index and guard retained, 160-bit call and code-size addresses,
+guard reachability and panic payloads, the ABI array and address decoder,
+and the terminal array-and-word scratch encoder. The EVM peephole recovered
+the inherited literal from physical stack entry. The cyclic
+certificates compare the state, GAS and message requests under shared
+handlers. Physical gas and child funding remain outside those MIR
+certificates. The scratch encoder assumes the semantic work budget and
+available MCOPY, and keeps its reads and writes in order when regions
+alias.
+
+Pinned Rust replay checks callback commit, rollback, rejection of
+noncanonical addresses and truncated array data on the final runtime.
+It also confirms the changed return bytes when the lowered scratch
+encoder is mutated to store a different scalar. The kernel refuses
+the mutated encoder's symbolic certificate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Compiler | `99c0eba6f48497b0ef28900a2ca9f169eba3b4057c4a0ea99a77d6917605dcaf` |
+| Replay runner | `58121917c2070eeeeab20d6f78aa84984f07ef0b9fcd6e5513d7ec493e586e23` |
+| Stateful input | `f5345069cad40e42e410d0b1557b1acd3acf51e0e1102e22ab8b475cbe25615e` |
+| Stateful output | `5322eaf19402b77fbc90275c989c2a1e3786cf7995209af38dd54fb9c32f778f` |
+| `target/tv-ci-layout/stateful-verified/results.json` | `5c3800e60a1356379aa6cc62a171a49bd227a3cec6273a3b0161789963199fb6` |
+| `target/tv-ci-layout/stateful-verified/per-pass.json` | `b3284175d1133975405a110a4d3d273a77bde1982692711463454a67df98d328` |
