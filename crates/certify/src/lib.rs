@@ -27,6 +27,7 @@ pub mod run;
 pub mod sandbox;
 pub mod scan;
 pub mod solc;
+pub mod step;
 pub mod util;
 pub mod verdict;
 
