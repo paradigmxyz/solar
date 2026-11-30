@@ -350,3 +350,20 @@ fn list_refuses_colliding_report_files() {
         .expect("ids in the corpus's form");
     assert_eq!(report_file(&ok[0].id), "lean__Certified__counter.json");
 }
+
+const BODY: &str = "namespace DiffHarness.Src\n\ndef importedContract : ContractDecl :=\n  x\n\ndef importedSourceUnit : SourceUnit :=\n  { items := [] }\n";
+
+/// An importer run that prints nothing (or no contract) is refused, so two empty runs never
+/// compare equal.
+#[test]
+fn importer_refuses_empty_output() {
+    assert!(lean::importer_body(BODY).is_ok());
+    for (bad, why) in [
+        ("", "empty output"),
+        ("\n\n", "blank lines"),
+        ("def importedSourceName : String := \"x\"\n", "only the source name the diff drops"),
+        ("def importedContract : ContractDecl :=\n  x\n", "no source unit"),
+    ] {
+        assert!(lean::importer_body(bad).is_err(), "{why}");
+    }
+}

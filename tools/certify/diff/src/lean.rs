@@ -33,7 +33,20 @@ pub fn import(lean_dir: &Path, solc: &Path, sol: &Path, contract: &str) -> Resul
             String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("")
         ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    importer_body(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The importer's Lean output, required to be a body: it declares the imported contract and the
+/// source unit (scripts/solc_ast_to_lean_source.py's render_module). Empty or partial output is
+/// refused, so two importer runs that print nothing never compare equal.
+pub(crate) fn importer_body(stdout: &str) -> Result<String, String> {
+    for decl in ["def importedContract : ContractDecl :=", "def importedSourceUnit : SourceUnit :="]
+    {
+        if !stdout.lines().any(|l| l.trim_end() == decl) {
+            return Err(format!("the front end printed no Lean body (no `{decl}`)"));
+        }
+    }
+    Ok(stdout.to_string())
 }
 
 fn call_line(c: &Call, ws: &Option<Vec<U256>>) -> String {

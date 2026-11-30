@@ -496,7 +496,8 @@ fn lean_text(
             .unwrap_or("")
             .to_string());
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
+    let body = crate::lean::importer_body(&String::from_utf8_lossy(&out.stdout))?;
+    Ok(body
         .lines()
         .filter(|l| !l.starts_with("def importedSourceName"))
         .collect::<Vec<_>>()
