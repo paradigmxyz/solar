@@ -25,6 +25,12 @@ proof of the same compile, and check the result in one kernel environment.
   and requires `stage_match` to fail.
 
 Run the driver on the annotated source (`tools/certify/certify Entry.sol
-natspec`), run `solar-tv/tools/check_model_adapters.py --fixture Entry` against
-the driver's solidity-lean pin, then
+natspec`), run solar-tv's model-adapter check against the driver's solidity-lean pin with
+`adapters.py`, which passes the pin as an explicit argument to the unchanged
+`solar-tv/tools/check_model_adapters.py` (`PYTHONPATH=solar-tv uv run --locked
+--all-packages python tools/certify/backend_compose/adapters.py --source-pin
+"$(cat tools/certify/solidity-lean.rev)" --fixture Entry ...`), then
 `NAME=<run name> CERT=EntryCertificate FORK=fusaka RECEIPT=1 RECEIPT_SRC=EntryReceiptSpec joint_check.sh <driver clone> <backend output> <backend cache> <out>`.
+
+This is a hand-run harness, not yet a driver step: `scripts/certify` does not call
+it and CI does not run it.
