@@ -5,6 +5,11 @@
 //! that differs, naming the first field: a manifest of another source (its sha256), another
 //! compiler, other options, or another slot is stale.
 //!
+//! `--emit-loop-heads-doc FILE` writes the same record as a `loop_heads` document of the
+//! certification schema (`solar_certify_schema::loops::LoopHeads`, see [`document`]): each loop
+//! with its span, each function with what failed to verify, and the digest of the solar-verify
+//! binary that wrote it.
+//!
 //! The manifest binds one source file, the compiler build (its version names the commit, with
 //! `-dev` for a build from a modified tree) and the options that change the terms (SSA numbers
 //! depend on what the run declares, so on `--strict` and on inference). A file that imports
@@ -12,6 +17,12 @@
 
 use crate::vc::LoopHead;
 use serde_json::{Value, json};
+use solar_certify_schema::{
+    Sha256,
+    interface::Span as DocSpan,
+    loops::{self, HeadOptions, HeadTerm, VarKind},
+    manifest::SourceFile,
+};
 use solar_parse::interface::{Session, Span};
 use std::collections::BTreeMap;
 
@@ -24,6 +35,8 @@ pub(crate) struct FnHeads {
     pub contract: String,
     pub status: String,
     pub heads: Vec<LoopHead>,
+    /// What failed to verify, as the run reports it (empty when nothing did).
+    pub failures: Vec<String>,
 }
 
 /// The storage layout of each contract of `src` (at `path`), label to entry, from the compiler's
@@ -161,6 +174,139 @@ pub(crate) fn manifest(
         "options": options,
         "functions": functions,
     }))
+}
+
+/// A term at a loop head as the document holds it.
+fn head_term(t: &str) -> HeadTerm {
+    match ssa(t) {
+        Some(n) => HeadTerm::Ssa(n),
+        None => HeadTerm::Term(t.to_string()),
+    }
+}
+
+fn var_kind(kind: &str) -> Result<VarKind, String> {
+    Ok(match kind {
+        "storage" => VarKind::Storage,
+        "transient" => VarKind::Transient,
+        "ghost" => VarKind::Ghost,
+        "model" => VarKind::Model,
+        "param" => VarKind::Param,
+        "return" => VarKind::Return,
+        "local" => VarKind::Local,
+        _ => return Err(format!("a loop variable of kind {kind}")),
+    })
+}
+
+/// Where `sp` is in its file: byte offsets, and the 1-based line and column of its start.
+fn doc_span(sess: &Session, path: &str, sp: Span) -> Result<DocSpan, String> {
+    let sm = sess.source_map();
+    let offset = |p| sm.lookup_byte_offset(p).pos.0;
+    let (line, column) = line_col(sess, sp);
+    let n = |x: usize| u32::try_from(x).map_err(|e| e.to_string());
+    Ok(DocSpan {
+        file: path.to_string(),
+        start: offset(sp.lo()),
+        end: offset(sp.hi()),
+        line: n(line)?,
+        column: n(column)?,
+    })
+}
+
+/// The SHA-256 of the running solar-verify binary, when it can be read.
+fn exporter_sha256() -> Option<Sha256> {
+    use sha2::Digest;
+    let exe = std::env::current_exe().ok()?;
+    // The binary is not a source the session loads.
+    #[allow(clippy::disallowed_methods)]
+    let bytes = std::fs::read(exe).ok()?;
+    Some(Sha256(sha2::Sha256::digest(&bytes).into()))
+}
+
+/// The `loop_heads` document of one run (`--emit-loop-heads-doc`): what `manifest` records, with
+/// each loop's span and each function's failures.
+pub(crate) fn document(
+    sess: &Session,
+    path: &str,
+    src: &str,
+    options: HeadOptions,
+    fns: &[FnHeads],
+) -> Result<loops::LoopHeads, String> {
+    use sha2::Digest;
+    let layouts = storage_layouts(path, src)?;
+    let mut functions = vec![];
+    for f in fns {
+        let mut out = vec![];
+        let mut seen = BTreeMap::<(usize, usize), u32>::new();
+        for h in &f.heads {
+            let occurrence = seen.entry(line_col(sess, h.span)).or_insert(0);
+            let mut vars = vec![];
+            for v in &h.vars {
+                let mut var = loops::HeadVar {
+                    name: v.name.clone(),
+                    kind: var_kind(v.kind)?,
+                    havocked: v.havocked,
+                    sort: v.sort.clone(),
+                    head: head_term(&v.head),
+                    entry: head_term(&v.entry),
+                    head_length: v.head_len.as_deref().map(head_term),
+                    entry_length: v.entry_len.as_deref().map(head_term),
+                    slot: None,
+                    offset: None,
+                    ty: None,
+                };
+                if matches!(v.kind, "storage" | "transient") {
+                    let e = layouts
+                        .get(&f.contract)
+                        .and_then(|l| l.get(&v.name))
+                        .filter(|_| v.kind == "storage")
+                        .ok_or_else(|| {
+                            format!(
+                                "{}: the compiler's storage layout of {} has no slot for {} ({})",
+                                f.name, f.contract, v.name, v.kind
+                            )
+                        })?;
+                    let bad =
+                        |what: &str| format!("{}: {} has no {what} in the layout", f.name, v.name);
+                    var.slot = Some(
+                        e["slot"]
+                            .as_str()
+                            .and_then(|s| s.parse().ok())
+                            .ok_or_else(|| bad("slot"))?,
+                    );
+                    var.offset = Some(
+                        e["offset"]
+                            .as_u64()
+                            .and_then(|o| u32::try_from(o).ok())
+                            .ok_or_else(|| bad("offset"))?,
+                    );
+                    var.ty = Some(e["type"].as_str().ok_or_else(|| bad("type"))?.to_string());
+                }
+                vars.push(var);
+            }
+            out.push(loops::Loop {
+                span: doc_span(sess, path, h.span)?,
+                occurrence: *occurrence,
+                vars,
+            });
+            *occurrence += 1;
+        }
+        functions.push(loops::FunctionHeads {
+            function: f.name.clone(),
+            status: f.status.clone(),
+            loops: out,
+            failures: f.failures.clone(),
+        });
+    }
+    Ok(loops::LoopHeads {
+        source: SourceFile {
+            path: path.to_string(),
+            sha256: Sha256(sha2::Sha256::digest(src.as_bytes()).into()),
+        },
+        compiler: solar_cli::version::solc_compat_version().to_string(),
+        options,
+        functions,
+        exporter_sha256: exporter_sha256(),
+    })
 }
 
 /// The first path at which `a` and `b` differ, with both values, or None.
