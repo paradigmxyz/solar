@@ -1233,7 +1233,7 @@ def statement(thm, text=text):
 
 
 def depth_step(ch):
-    return 1 if ch in "([{⦃" else -1 if ch in ")]}⦄" else 0
+    return 1 if ch in "([{⦃«" else -1 if ch in ")]}⦄»" else 0
 
 
 def premises(ty):
@@ -1242,6 +1242,10 @@ def premises(ty):
     # text could not be read in full (unbalanced brackets, or binder text kept as written), and the
     # record then marks the list incomplete rather than presenting it as every premise.
     out, complete = [], True
+    # Term syntax this reader does not follow (local definitions, matches, tactic blocks) leaves
+    # the list unchecked, however it parses.
+    if re.search(r"(?<![\w.«])(have|let|show|match|do|by)(?![\w»])", ty):
+        complete = False
     group = r"[({⦃\[]([^(){}\[\]⦃⦄]*:[^(){}\[\]⦃⦄]*)[)}⦄\]]"
     while True:
         ty = ty.strip()
@@ -1342,7 +1346,10 @@ if final:
         f"all {replay['closure']} constants of the closure of {replay.get('theorem')} replayed by the kernel in this "
         f"run (closure sha256 {replay.get('closure_sha256')}, axioms {', '.join(replay.get('axioms') or []) or 'none'}); 0 unaccounted"
         if replay_ok else "not accounted for")
-    statuses["strongest"] = bool(final.get("strongest")) and not provenance and replay_ok and all(
+    # Any caveat (skipped negative controls, an unpinned checkout, another compiler, refuted
+    # obligations, a provenance finding) keeps a run below the strongest status.
+    caveated = [c for c in open(sys.argv[1] + ".caveats").read().splitlines() if c]
+    statuses["strongest"] = bool(final.get("strongest")) and not caveated and replay_ok and all(
         v.startswith(("proved", "not applicable")) for v in final["statuses"].values())
 else:
     replay = None
