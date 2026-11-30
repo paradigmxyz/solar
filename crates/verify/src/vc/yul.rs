@@ -1022,6 +1022,14 @@ impl<'p, 'a> Vc<'p, 'a> {
             return Ok(Var { ty, t, len: None });
         }
         let (kind, mut vals) = self.hash_args(argv)?;
+        // The words of one dynamic array, as assembly hashes them.
+        if kind == "encodePacked"
+            && let [v] = &vals[..]
+            && !self.encode_writes(argv[0])
+            && let Some(t) = self.keccak_array(v)
+        {
+            return Ok(Var { ty, t, len: None });
+        }
         // abi.encode of static values goes through the keccak that assembly shares. Its words
         // are read from each value when it is evaluated, while the compiled code encodes memory
         // only after every argument ran: an argument that writes anything (`abi.encode(a, a[0] =
@@ -2304,6 +2312,81 @@ impl<'p, 'a> Vc<'p, 'a> {
         Some(v.t.clone())
     }
 
+    /// The key of the Solidity memory array `p` when a keccak256's arguments are `add(p, 32)`
+    /// and `mul(mload(p), 32)` (or `shl(5, mload(p))`): the hash of its words.
+    fn y_words_of(&self, cx: &Yc<'a>, c: &'a yul::ExprCall<'a>) -> Option<String> {
+        let [off, len] = &c.arguments[..] else { return None };
+        let ident = |e: &yul::Expr<'_>| match &e.kind {
+            yul::ExprKind::Path(p) if p.segments().len() == 1 => Some(p.segments()[0]),
+            _ => None,
+        };
+        let path = |e: &yul::Expr<'_>| ident(e).map(|i| i.as_str().to_string());
+        let lit = |e: &yul::Expr<'_>, k: u64| matches!(&e.kind, yul::ExprKind::Lit(l) if matches!(&l.kind, LitKind::Number(n) if *n == k));
+        let call = |e: &'a yul::Expr<'a>, name: &str| match &e.kind {
+            yul::ExprKind::Call(c) if c.name.as_str() == name && c.arguments.len() == 2 => {
+                Some(&c.arguments[..])
+            }
+            yul::ExprKind::Call(c) if c.name.as_str() == name && c.arguments.len() == 1 => {
+                Some(&c.arguments[..])
+            }
+            _ => None,
+        };
+        let add = call(off, "add")?;
+        let id = match (ident(&add[0]), ident(&add[1])) {
+            (Some(p), None) if lit(&add[1], 32) => p,
+            (None, Some(p)) if lit(&add[0], 32) => p,
+            _ => return None,
+        };
+        let p = id.as_str().to_string();
+        let mload_p = |e: &'a yul::Expr<'a>| {
+            call(e, "mload").is_some_and(|m| m.len() == 1 && path(&m[0]).as_deref() == Some(&p))
+        };
+        let n_ok = match (call(len, "mul"), call(len, "shl")) {
+            (Some(m), _) if m.len() == 2 => {
+                (mload_p(&m[0]) && lit(&m[1], 32)) || (mload_p(&m[1]) && lit(&m[0], 32))
+            }
+            (_, Some(m)) if m.len() == 2 => lit(&m[0], 5) && mload_p(&m[1]),
+            _ => false,
+        };
+        // The variable is keyed by its declaration, as everywhere else.
+        (n_ok && !Self::is_local(cx, &p)).then(|| self.akey(&id))
+    }
+
+    /// keccak256 of the words of memory array `v` (abi.encodePacked of a dynamic array of value
+    /// types, each element padded to a word, as memory holds it): an uninterpreted function of the
+    /// array and its length, one per element type. None for other types.
+    pub(super) fn keccak_array(&mut self, v: &Var) -> Option<String> {
+        let Ty::Arr(e, None) = &v.ty else { return None };
+        if !matches!(
+            **e,
+            Ty::Uint(_)
+                | Ty::Int(_)
+                | Ty::Bytes(_)
+                | Ty::Addr
+                | Ty::Contract(_)
+                | Ty::Enum(..)
+                | Ty::Bool
+        ) {
+            return None;
+        }
+        let len = v.len.clone()?;
+        let tag = match &**e {
+            Ty::Contract(_) => "address".to_string(),
+            Ty::Enum(..) => "uint8".to_string(),
+            t => t.name(),
+        };
+        let f = format!("|sv_keccak.words.{tag}|");
+        if self.declared_funs.insert(f.clone()) {
+            self.smt.send(&format!(
+                "(declare-fun {f} ({} Int) Int)
+",
+                v.ty.sort()
+            ));
+            self.ret_bound(&f, &Ty::Uint(256));
+        }
+        Some(format!("({f} {} {len})", v.t))
+    }
+
     fn y_call(&mut self, cx: &mut Yc<'a>, span: Span, c: &'a yul::ExprCall<'a>) -> R<Vec<String>> {
         let name = c.name.as_str();
         if let Some(r) = self.y_struct_slot(cx, span, name, c)? {
@@ -2750,6 +2833,13 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             "keccak256" => {
                 want(2)?;
+                // the words of a Solidity memory array: keccak256(abi.encodePacked(p))
+                if let Some(p) = self.y_words_of(cx, c)
+                    && let Some(v) = self.env.get(&p).cloned()
+                    && let Some(t) = self.keccak_array(&v)
+                {
+                    return one(t);
+                }
                 let (Some(off), Some(len)) = (self.y_addr(cx, &a[0]), self.y_konst(&a[1])) else {
                     // hash of memory we do not track: an arbitrary word
                     return one(self.y_fresh(span, "keccak")?);
