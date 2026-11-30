@@ -193,7 +193,7 @@ loop route passes the bytes; `scripts/certify` does not yet, so there freshness 
 `final.py` writing the literal and the kernel's equality check.
 
 Negative controls run unless a run passes `--no-negatives`, which records the caveat
-`negative tests skipped`; any caveat keeps a run below `CERTIFIED`.
+`negative tests skipped` in the record.
 [negative.sh](../tools/certify/negative.sh) edits the bytes and each stage artifact, and each must
 fail by a mismatch, not a timeout.
 [final_neg.sh](../tools/certify/final_neg.sh) checks that stale or substituted bytes, the strongest
