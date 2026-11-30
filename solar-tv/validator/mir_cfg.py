@@ -1740,9 +1740,22 @@ set_option maxHeartbeats 2000000
                     }
                     setup += scalar_reuse.AXIOMS
                 normalized = []
+                # An unchanged check inventory can still carry different SSA
+                # names until state reads are forwarded. Preserve those checks
+                # while looking for read reuse and scalar equivalence.
+                check_counts = [
+                    sum(
+                        inst["operation"]["kind"] in {"check", "checked"}
+                        for block in body["blocks"]
+                        for inst in block["instructions"]
+                    )
+                    for body in (first, second)
+                ]
                 for side, body in enumerate((first, second)):
                     projected, guarded, width_code = guarded_widths.normalize(
-                        body, f"guarded{i}_{side}"
+                        body,
+                        f"guarded{i}_{side}",
+                        eliminate_checks=check_counts[0] != check_counts[1],
                     )
                     guarded_stats.append(guarded)
                     body_code += width_code

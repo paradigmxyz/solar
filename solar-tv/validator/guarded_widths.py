@@ -405,7 +405,7 @@ theorem {tag} (flag : BitVec 1) {bound.inputs} {" ".join(bound.premises)} :
 """
 
 
-def normalize(body, name):
+def normalize(body, name, *, eliminate_checks=False):
     blocks = body["blocks"]
     if len(blocks) > 1024:
         return body, {}, ""
@@ -419,7 +419,8 @@ def normalize(body, name):
         for inst in block["instructions"]:
             op = inst["operation"]
             if (
-                op["kind"] == "check"
+                eliminate_checks
+                and op["kind"] == "check"
                 and len(op["args"]) == 1
                 and (flag := op["args"][0])["type"] == FLAG
                 and flag["kind"] in DEFINED_WORDS
@@ -433,7 +434,7 @@ def normalize(body, name):
                     stats["branch_checks"] += 1
                     continue
                 passed.add(key)
-            if site := guards.checked_increment(inst, index):
+            if eliminate_checks and (site := guards.checked_increment(inst, index)):
                 sites.add(site)
                 stats["guarded_increments"] += 1
                 inst = {
