@@ -14,7 +14,7 @@ proof of the same compile, and check the result in one kernel environment.
   same composition for a run without a specification (`source_to_bytecode`).
 - `EntryReceiptSpec.lean` bundles the driver's statement, the byte binding,
   `stage_match` and `spec_to_bytecode` into one proposition, `Receipt`, for
-  `tools/certify/replay_closure.lean`. `EntryReceipt.lean` does the same for
+  the closure replay (solidity-lean's `certify replay`). `EntryReceipt.lean` does the same for
   the compiled tier with `EntryProperty.lean`, a statement of the function's
   NatSpec on the exact bytes; `EntryPropertyMut.lean` states a wrong result and
   must fail.
@@ -32,5 +32,5 @@ natspec`), run solar-tv's model-adapter check against the driver's solidity-lean
 "$(cat tools/certify/solidity-lean.rev)" --fixture Entry ...`), then
 `NAME=<run name> CERT=EntryCertificate FORK=fusaka RECEIPT=1 RECEIPT_SRC=EntryReceiptSpec joint_check.sh <driver clone> <backend output> <backend cache> <out>`.
 
-This is a hand-run harness, not yet a driver step: `scripts/certify` does not call
+This is a hand-run harness, not a driver step: `scripts/certify` does not call
 it and CI does not run it.
