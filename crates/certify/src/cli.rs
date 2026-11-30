@@ -314,11 +314,16 @@ pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<Stri
         None => {
             if env.get("CERTIFY_SKIP_BUILD").is_none() {
                 let jobs = env.get("CARGO_BUILD_JOBS").unwrap_or("2");
-                let status = Command::new("cargo")
+                // Through CERTIFY_WRAP, as `scripts/certify`'s `run cargo build`.
+                let mut argv = crate::lake::split_wrap(env.get("CERTIFY_WRAP").unwrap_or(""));
+                argv.extend(
+                    ["cargo", "build", "--locked", "-j", jobs, "--bin", "solar"].map(String::from),
+                );
+                let status = Command::new(&argv[0])
                     .current_dir(root)
-                    .args(["build", "--locked", "-j", jobs, "--bin", "solar"])
+                    .args(&argv[1..])
                     .status()
-                    .map_err(|e| Error::io("running cargo", e))?;
+                    .map_err(|e| Error::io(format!("running {}", argv[0]), e))?;
                 if !status.success() {
                     return Err(Error::refused("cargo cannot build solar"));
                 }
@@ -516,15 +521,9 @@ pub fn run_prepare(
                 .as_ref()
                 .map(|_| admission_dir.join(format!("{}.json", step::cgroup_name(unit)))),
         };
-        let mut argv = settings.wrap.clone();
-        argv.push(exe.display().to_string());
-        argv.extend(step.args());
-        argv
+        step_prefix(&exe, &step)
     };
-    let mut settings_unwrapped = settings.clone();
-    // NOTE: the step prefix already carries CERTIFY_WRAP, so lake's own wrap is left out of builds.
-    settings_unwrapped.wrap.clear();
-    let mut lean = LakeLean::new(args.lake.clone(), lean_dir.clone(), settings_unwrapped, log);
+    let mut lean = run_lake(&args.lake, &lean_dir, &settings, log);
     lean.replay_receipt = Some(dir.join(&layout.replay));
     let tier = tier_name(request.tier);
     let record_rel = format!("{run_rel}/{}", layout.record);
@@ -609,6 +608,21 @@ pub fn run_prepare(
     run::finish(&dir, &layout, &export, record, verdict.clone(), finish)?;
     let _ = writeln!(out, "{}", verdict.line);
     Ok(verdict.exit)
+}
+
+/// The lake of a run's Lean steps in the checkout `lean_dir`: every lake process that builds
+/// (the modules step and each build) runs through `CERTIFY_WRAP`, as `scripts/certify`'s
+/// `run` ran them; the kernel replay and the final check never do.
+pub fn run_lake(lake: &Path, lean_dir: &Path, settings: &LakeSettings, log: PathBuf) -> LakeLean {
+    LakeLean::new(lake.to_path_buf(), lean_dir.to_path_buf(), settings.clone(), log)
+}
+
+/// The command prefix of a build that runs as `step` (the driver `exe`'s step wrapper), after
+/// the `CERTIFY_WRAP` the build itself puts first ([`LakeLean::build_invocation`]).
+pub fn step_prefix(exe: &Path, step: &Step) -> Vec<String> {
+    let mut argv = vec![exe.display().to_string()];
+    argv.extend(step.args());
+    argv
 }
 
 /// The arguments of the hidden `step` command ([`Step`]).
@@ -864,6 +878,61 @@ solidity-lean <head> at <tmp>/upstream
 certify: error: CERTIFY_PIN_BASE 1 is not the pin <pin> of tools/certify/solidity-lean.rev
 certify: error: CERTIFY_PIN_BASE needs SOLIDITY_LEAN_DIR
 certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW_UNPINNED=1 accepts it)
+"#]]
+        );
+    }
+
+    /// A `CERTIFY_WRAP` that logs its arguments to `log` and exits 42.
+    fn logging_wrap(dir: &Path, log: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let wrap = dir.join("wrap");
+        std::fs::write(&wrap, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 42\n", log.display()))
+            .unwrap();
+        std::fs::set_permissions(&wrap, std::fs::Permissions::from_mode(0o755)).unwrap();
+        wrap.display().to_string()
+    }
+
+    #[test]
+    fn cargo_runs_through_the_wrap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("wrap.log");
+        let wrap = logging_wrap(tmp.path(), &log);
+        let e = solar_binary(tmp.path(), &env(&[("CERTIFY_WRAP", &wrap)])).unwrap_err();
+        assert_eq!(e.to_string(), "cargo cannot build solar");
+        assert_eq!(util::read_to_string(&log).unwrap(), "cargo build --locked -j 2 --bin solar\n");
+    }
+
+    #[test]
+    fn lean_steps_run_through_the_wrap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("wrap.log");
+        let wrap = logging_wrap(tmp.path(), &log);
+        let settings =
+            LakeSettings::from_env(|k| (k == "CERTIFY_WRAP").then(|| wrap.clone())).unwrap();
+        let lean_dir = tmp.path().join("lean");
+        std::fs::create_dir(&lean_dir).unwrap();
+        let mut lean =
+            run_lake(Path::new("lake"), &lean_dir, &settings, tmp.path().join("lake.log"));
+        let step = Step { unit: "build-X".into(), ..Default::default() };
+        lean.build_prefix = step_prefix(Path::new("/bin/solar-certify"), &step);
+        let request = tmp.path().join("run/certify_request.json");
+        util::write(&request, include_str!("../tests/fixtures/lake/request.json")).unwrap();
+        // Every lake process that builds, the modules step among them, runs through the wrap,
+        // once.
+        let modules = crate::lake::Lean::modules(&mut lean, &request).unwrap_err().to_string();
+        assert!(modules.contains("exit status 42"), "{modules}");
+        let build = crate::lake::Lean::build(&mut lean, &["X".into()]).unwrap_err().to_string();
+        assert!(build.contains("exit status 42"), "{build}");
+        let words = lean.build_invocation("X").argv;
+        assert_eq!(words.iter().filter(|w| **w == wrap).count(), 1);
+        let logged =
+            util::read_to_string(&log).unwrap().replace(tmp.path().to_str().unwrap(), "<tmp>");
+        snapbox::assert_data_eq!(
+            logged,
+            snapbox::str![[r#"
+lake exe certify modules <tmp>/run/certify_request.json
+/bin/solar-certify step --unit build-X -- env LEAN_NUM_THREADS=1 lake -KleanMemory=3000 build X
+
 "#]]
         );
     }
