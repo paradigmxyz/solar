@@ -77,8 +77,22 @@ class Reasons(unittest.TestCase):
         }
         self.assertEqual(language.reasons(ast, self.TEXT), [])
 
+    def test_line_after_multibyte_text(self):
+        head = "// " + "\u00e9" * 40 + "\n"
+        text = head + "pragma abicoder v1;\n" + "\n" * 30
+        start = len(head.encode())
+        ast = {"nodes": [pragma(f"{start}:19:0", "abicoder", "v1")]}
+        [r] = language.reasons(ast, text)
+        self.assertEqual(r["where"], "line 2")
+
     def test_unreadable_refused(self):
         for ast in [
+            {"nodes": [{"nodeType": "PragmaDirective", "src": "0:1:0"}]},
+            {
+                "nodes": [
+                    {"nodeType": "PragmaDirective", "src": "0:1:0", "literals": []}
+                ]
+            },
             {},
             {"nodes": "x"},
             {"nodes": [{"nodeType": "PragmaDirective"}]},

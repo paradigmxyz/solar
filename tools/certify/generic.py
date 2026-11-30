@@ -6961,7 +6961,9 @@ def main():
         solc, why = language.admitted_solc(a.solc, SOLC_VERSION)
         if why:
             raise Failed(why)
-        ast, contracts = solc_ast(solc, src)
+        # Every later step (the solidity-lean front end among them) runs the checked copy.
+        a.solc = solc
+        ast, contracts = solc_ast(a.solc, src)
         lifecycle_open = []
         try:
             contract, fns, events = envelope(
