@@ -391,10 +391,10 @@ the same bundle. Beside each bundle the document holds what the certification dr
 | Lean module | `spec_export` document |
 |---|---|
 | `manifest` | `manifest` |
-| `C : Bundle` (`fuel`, `spec`) | `contracts[i].bundle`, `contracts[i].name` |
-| `C_ctor` (spec functions, fuel, parameters' ABI types, requires, ensures, succeeds-if) | `ctor_export` (`CtorExport`); `bundle.spec.ctor` (`CtorSpec`) holds its parameters, requires and ensures |
+| `C : Bundle` (`fuel`, `spec`) | `contracts[i].bundle`, `contracts[i].name`: the same bundle, with each function's `ghostSets` empty and `ctor` null, as the module's |
+| `C_ctor` (spec functions, fuel, parameters' ABI types, requires, ensures, succeeds-if) | `ctor_export` (`CtorExport`) |
 | `C_ctorRefused` | `ctor_refused` |
-| `C_ghostSets` | each `bundle.spec.specs[j].ghostSets`, for the functions `ghost_refused` does not name |
+| `C_ghostSets` | `ghost_sets` (`[name, [selector, sets]]`), for the functions `ghost_refused` does not name |
 | `C_ghostRefused` | `ghost_refused` (`(signature, why)`; `C.constructor` for the constructor) |
 | `C_ctorGhostSets` | `ctor_ghost_sets`, written when `ctor_ghost_sets_declared` (even empty) |
 | `trusted` | `trusted` |

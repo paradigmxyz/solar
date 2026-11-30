@@ -2249,20 +2249,23 @@ fn emit_both(file: &Path, module: &str, hir: bool) -> (String, String) {
     out
 }
 
+/// The top-level Lean export cases of `snapshots/`, with their modules' last name.
+const LEAN_CASES: &[(&str, &str)] = &[
+    ("lean_export", "Test"),
+    ("lean_export_enum", "Enum"),
+    ("lean_export_enum_scope", "EnumScope"),
+    ("lean_export_inherit_scope", "InheritScope"),
+    ("lean_export_same_name", "SameName"),
+    ("lean_straight_line", "lean_straight_line"),
+    ("lean_straight_line_scope", "lean_straight_line_scope"),
+];
+
 /// `--emit-spec-json` writes each top-level Lean export case's specs as a `spec_export` document
 /// (`snapshots/<case>.json`), which reads back and renders as the module `--emit-lean-spec`
 /// writes in the same run.
 #[test]
 fn emit_spec_json() {
-    for (case, module) in [
-        ("lean_export", "Test"),
-        ("lean_export_enum", "Enum"),
-        ("lean_export_enum_scope", "EnumScope"),
-        ("lean_export_inherit_scope", "InheritScope"),
-        ("lean_export_same_name", "SameName"),
-        ("lean_straight_line", "lean_straight_line"),
-        ("lean_straight_line_scope", "lean_straight_line_scope"),
-    ] {
+    for &(case, module) in LEAN_CASES {
         let f = Path::new("tests/snapshots").join(format!("{case}.sol"));
         let module = format!("SolidCore.Spec.Export.{module}");
         let (lean, json) = emit_both(&f, &module, true);
@@ -2295,6 +2298,139 @@ fn emit_spec_json_both_modes() {
             );
             spec_json_agrees(&stem, &module, &json, &lean);
         }
+    }
+}
+
+/// The declarations of a Lean module by name (`C`, `C_ghostSets`, `C_wf`...), each the
+/// paragraph that declares it, with its doc comment.
+fn decls(module: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for block in module.split("\n\n") {
+        let Some(name) = block
+            .lines()
+            .find_map(|l| l.strip_prefix("def ").or_else(|| l.strip_prefix("theorem ")))
+            .and_then(|l| l.split_whitespace().next())
+        else {
+            continue;
+        };
+        assert!(out.insert(name.to_string(), block.to_string()).is_none(), "{name} twice");
+    }
+    out
+}
+
+/// What the module states of each contract beside its bundle `C`: `C` followed by these.
+const SIDE_CONSTANTS: &[&str] =
+    &["_ghostSets", "_ctor", "_ctorGhostSets", "_ghostRefused", "_ctorRefused"];
+
+/// Whether the `spec_export` document `json` holds each contract's bundle exactly as the module
+/// `lean` (`module`) states `def C : Bundle`, and renders every constant beside it
+/// (`SIDE_CONSTANTS`) from the document alone as the module states it, with no declaration more
+/// or less. Where the module shows what the document does not hold (`GAPS`), the bundle agrees up
+/// to those parentheses.
+fn bundles_agree(case: &str, module: &str, json: &str, lean: &str) -> Result<(), String> {
+    use solar_certify_schema::{Body, spec::SpecExport};
+    let doc = SpecExport::read(json).map_err(|e| format!("{case}: {e}"))?;
+    let rendered = decls(&spec_print::module(&doc, module, &[]));
+    let lean = decls(lean);
+    let gap = GAPS.iter().any(|g| g.0 == case);
+    for c in &doc.contracts {
+        let n = &c.name;
+        let (Some(r), Some(l)) = (rendered.get(n), lean.get(n)) else {
+            return Err(format!("{case}: no bundle {n}"));
+        };
+        if if gap { undouble(r) != undouble(l) } else { r != l } {
+            return Err(format!(
+                "{case}: the document's bundle {n} is not the module's:\n{r}\n{l}"
+            ));
+        }
+        for side in SIDE_CONSTANTS {
+            let k = format!("{n}{side}");
+            if rendered.get(&k) != lean.get(&k) {
+                return Err(format!("{case}: {k} renders otherwise from the document"));
+            }
+        }
+    }
+    if !rendered.keys().eq(lean.keys()) {
+        return Err(format!("{case}: declarations {:?}, not {:?}", rendered.keys(), lean.keys()));
+    }
+    Ok(())
+}
+
+/// Every Lean spec export case (`LEAN_CASES`, `snapshots/lean_both_modes` and
+/// `snapshots/lean_hir_scope`): the bundle its `spec_export` document holds renders as the
+/// `def C : Bundle` of the module of the same run, which is the case's `.lean` snapshot, and
+/// every constant beside it (`C_ghostSets`, `C_ctor`, `C_ctorGhostSets`, `C_ghostRefused`,
+/// `C_ctorRefused`) renders from the document alone as the module states it.
+#[test]
+fn spec_json_bundle_is_the_lean_bundle() {
+    let snapshots = Path::new("tests/snapshots");
+    let mut cases: Vec<(std::path::PathBuf, String)> = LEAN_CASES
+        .iter()
+        .map(|(case, module)| (snapshots.join(format!("{case}.sol")), module.to_string()))
+        .collect();
+    for dir in ["lean_both_modes", "lean_hir_scope"] {
+        let mut files: Vec<_> = std::fs::read_dir(snapshots.join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "sol"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty());
+        cases.extend(files.into_iter().map(|f| {
+            let stem = f.file_stem().unwrap().to_str().unwrap().to_string();
+            (f, stem)
+        }));
+    }
+    let mut constants = BTreeMap::<&str, usize>::new();
+    for (f, module) in cases {
+        let case = f.file_stem().unwrap().to_str().unwrap();
+        let module = format!("SolidCore.Spec.Export.{module}");
+        let (lean, json) = emit_both(&f, &module, true);
+        assert_data_eq!(tidy(&lean), snapbox::Data::read_from(&f.with_extension("lean"), None));
+        bundles_agree(case, &module, &json, &lean).unwrap();
+        for name in decls(&lean).keys() {
+            if let Some(side) = SIDE_CONSTANTS.iter().find(|s| name.ends_with(*s)) {
+                *constants.entry(side).or_default() += 1;
+            }
+        }
+    }
+    // Every kind of constant beside the bundle is covered.
+    for side in SIDE_CONSTANTS {
+        assert!(
+            constants.get(side).is_some_and(|n| *n > 0),
+            "no case states C{side}: {constants:?}"
+        );
+    }
+}
+
+/// A document whose bundle holds what the module states beside it (a function's ghost sets, the
+/// constructor's spec) is not the module's bundle: `bundles_agree` refuses it.
+#[test]
+fn spec_json_bundle_refuses_side_constants_inside() {
+    for (case, edit) in [("ghost_sets", "ghost sets"), ("ctor_spec", "constructor")] {
+        let f = Path::new("tests/snapshots/lean_both_modes").join(format!("{case}.sol"));
+        let module = format!("SolidCore.Spec.Export.{case}");
+        let (lean, json) = emit_both(&f, &module, true);
+        bundles_agree(case, &module, &json, &lean).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let c = &mut v["body"]["contracts"][0];
+        if edit == "ghost sets" {
+            // The first function's ghost transition, inside its `FnSpec` as well.
+            let (name, sets) = (c["ghost_sets"][0][0].clone(), c["ghost_sets"][0][1][1].clone());
+            assert!(!sets.as_array().unwrap().is_empty(), "{case}: no ghost sets");
+            let specs = c["bundle"]["spec"]["specs"].as_array_mut().unwrap();
+            let spec = specs.iter_mut().find(|s| s["name"] == name).unwrap();
+            spec["ghostSets"] = sets;
+        } else {
+            let e = c["ctor_export"].clone();
+            assert!(e.is_object(), "{case}: no constructor spec");
+            c["bundle"]["spec"]["ctor"] = serde_json::json!({
+                "params": e["params"], "requires": e["requires"], "ensures": e["ensures"],
+            });
+        }
+        let edited = serde_json::to_string(&v).unwrap();
+        let e = bundles_agree(case, &module, &edited, &lean).unwrap_err();
+        assert!(e.contains("is not the module's"), "{case}: {e}");
     }
 }
 

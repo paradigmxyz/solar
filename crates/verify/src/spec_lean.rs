@@ -38,7 +38,9 @@
 //! of its body that reads only arguments, the environment, ghosts and literals (see
 //! `Cx::ghost_sets`), and `C_ghostRefused`: every other function with ghost code, with why. A
 //! constructor with specs gets `C_ctor` (its parameters' types, requires, ensures and succeeds-if)
-//! or `C_ctorRefused`, with why.
+//! or `C_ctorRefused`, with why. Those are constants beside the bundle `def C : Bundle`, whose
+//! `FnSpec.ghostSets` and `ctor` stay at their defaults; the document states the bundle exactly
+//! as the module does, and the constants in its other fields (`ghost_sets`, `ctor_export`).
 use crate::{
     hir::{Meaning, Names, TypeKind as DeclKind},
     prog::{Contract, EnumMember, Func, Program, Spec, StateVar},
@@ -2717,14 +2719,16 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
         }
         let ghosts: Vec<String> =
             c.state.iter().filter(|s| s.ghost_decl.is_some()).map(|s| s.name.clone()).collect();
-        // Each exported function's ghost updates (and the constructor's), or why not.
+        // Each exported function's ghost updates (and the constructor's), or why not. They are the
+        // module's `C_ghostSets`, beside the bundle: its `FnSpec.ghostSets` stay empty.
         let mut ghost_refused = vec![];
+        let mut ghost_sets = vec![];
         let mut ctor_ghost = None;
         if !ghosts.is_empty() {
             let reach = GhostReach::new(program, c);
-            for (spec, (f, sig)) in specs.iter_mut().zip(&spec_fns) {
+            for (spec, (f, sig)) in specs.iter().zip(&spec_fns) {
                 match cx.ghost_sets(f, &reach) {
-                    Ok(sets) => spec.ghost_sets = sets,
+                    Ok(sets) => ghost_sets.push((spec.name.clone(), (spec.selector, sets))),
                     Err((_, why)) => ghost_refused.push((sig.clone(), why)),
                 }
             }
@@ -2754,13 +2758,10 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             });
         let fuel = fuel(&cx.fns);
         let extra = LeanOnly { fields };
-        let (ctor, ctor_export, ctor_refused) = match ctor_spec {
+        // The constructor's spec is the module's `C_ctor`, beside the bundle: its `ctor` stays
+        // `none`.
+        let (ctor_export, ctor_refused) = match ctor_spec {
             Some(Ok(((params, requires, ensures, succeeds_if), fns, fuel))) => (
-                Some(S::CtorSpec {
-                    params: params.clone(),
-                    requires: requires.clone(),
-                    ensures: ensures.clone(),
-                }),
                 Some(S::CtorExport {
                     fns,
                     fuel: count(fuel)?,
@@ -2771,8 +2772,8 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                 }),
                 None,
             ),
-            Some(Err((_, why))) => (None, None, Some(why)),
-            None => (None, None, None),
+            Some(Err((_, why))) => (None, Some(why)),
+            None => (None, None),
         };
         let fns = std::mem::take(&mut cx.fns);
         let facts = specs.iter().map(|s| facts(s, &fns)).collect();
@@ -2785,14 +2786,14 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                     invariants: invs,
                     ghosts,
                     specs,
-                    ctor,
+                    ctor: None,
                 },
                 fuel: count(fuel)?,
             },
             facts,
             ctor_refused,
             ghost_refused,
-            ghost_sets: vec![],
+            ghost_sets,
             ctor_ghost_sets_declared: ctor_ghost.is_some(),
             ctor_ghost_sets: ctor_ghost.unwrap_or_default(),
             ctor_export,
