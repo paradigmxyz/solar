@@ -1,0 +1,120 @@
+== SumTen/interface.json
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "SumTen",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "SumTen",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "get",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1833756220,
+        "signature": "get()",
+        "span": {
+          "column": 5,
+          "end": 408,
+          "file": "tools/certify/examples/fixed_fuel/bounded.sol",
+          "line": 16,
+          "start": 332
+        }
+      },
+      {
+        "declared_in": "SumTen",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "run",
+        "natspec": [],
+        "outputs": [],
+        "selector": 3225444902,
+        "signature": "run()",
+        "span": {
+          "column": 5,
+          "end": 326,
+          "file": "tools/certify/examples/fixed_fuel/bounded.sol",
+          "line": 8,
+          "start": 176
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "SumTen"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "SumTen",
+        "name": "total",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== SumTen/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "source_facts",
+  "body": {
+    "contract": "SumTen",
+    "features": [],
+    "loops": [
+      {
+        "body": [],
+        "counter": {
+          "bits": 256,
+          "checked": true,
+          "cmp": "lt",
+          "init": {
+            "literal": "0"
+          },
+          "limit": {
+            "literal": "10"
+          },
+          "step": "increment",
+          "var": "i"
+        },
+        "creation_only": false,
+        "depth": 0,
+        "function": "SumTen.run",
+        "invariants": [],
+        "kind": "for",
+        "span": {
+          "column": 9,
+          "end": 301,
+          "file": "tools/certify/examples/fixed_fuel/bounded.sol",
+          "line": 10,
+          "start": 237
+        },
+        "trip_count": "10"
+      }
+    ],
+    "recursion": []
+  }
+}

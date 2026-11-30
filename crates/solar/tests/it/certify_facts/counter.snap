@@ -1,0 +1,102 @@
+== Counter/interface.json
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Counter",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Counter",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "get",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1833756220,
+        "signature": "get()",
+        "span": {
+          "column": 5,
+          "end": 211,
+          "file": "tools/certify/examples/counter.sol",
+          "line": 6,
+          "start": 151
+        }
+      },
+      {
+        "declared_in": "Counter",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "d",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "inc",
+        "natspec": [],
+        "outputs": [],
+        "selector": 2166751455,
+        "signature": "inc(uint256)",
+        "span": {
+          "column": 5,
+          "end": 146,
+          "file": "tools/certify/examples/counter.sol",
+          "line": 5,
+          "start": 102
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Counter"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Counter",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== Counter/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Counter",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
