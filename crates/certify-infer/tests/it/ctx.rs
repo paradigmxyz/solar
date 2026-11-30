@@ -17,7 +17,7 @@ fn s(v: impl ToString) -> Value {
 }
 
 fn ss<T: std::fmt::Display>(v: &[T]) -> Value {
-    v.iter().map(|x| s(x)).collect::<Vec<_>>().into()
+    v.iter().map(s).collect::<Vec<_>>().into()
 }
 
 fn attempt<T, E: std::fmt::Display>(r: Result<T, E>, f: impl FnOnce(T) -> Value) -> Value {
