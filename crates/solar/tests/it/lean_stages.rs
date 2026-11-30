@@ -5,7 +5,7 @@ use snapbox::{assert_data_eq, file};
 use solar_certify_schema::{
     Body,
     manifest::{Schedule, StageManifest},
-    stage::Stage,
+    stage::{Program, Stage},
 };
 use std::{
     fs,
@@ -198,4 +198,102 @@ fn json_and_lean_stages_agree() {
         }
     }
     assert!(compared >= 20, "compared only {compared} contracts");
+}
+
+/// Every file under `dir`, relative to it, in order.
+fn listing(dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&next) else { continue };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            files.push(path.strip_prefix(dir).unwrap().display().to_string());
+            if path.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// A compilation that fails exports nothing, whatever its contracts' jobs got to first, so
+/// identical reruns leave identical directories without a stage, Lean or JSON.
+#[test]
+fn failed_compiles_export_nothing() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ui/codegen/lean-stages");
+    let failing: [(&str, &[&str]); 2] = [
+        ("unsupported_library.sol", &["--emit=bin-runtime"]),
+        ("namespace_invalid.sol", &["--emit=bin-runtime", "-Zlean-stages-namespace=Run.1x"]),
+    ];
+    for (file, flags) in failing {
+        let flags = flags.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let reused = tempfile::tempdir().unwrap();
+        let mut listings = Vec::new();
+        for _ in 0..4 {
+            let fresh = tempfile::tempdir().unwrap();
+            for dir in [fresh.path(), reused.path()] {
+                assert!(!compile(dir, &tests.join(file), &flags), "{file} compiled");
+                listings.push(listing(&dir.join("out")));
+            }
+        }
+        assert!(listings.windows(2).all(|pair| pair[0] == pair[1]), "{file}: {listings:?}");
+        let documents = listings[0]
+            .iter()
+            .filter(|f| f.ends_with(".json") || f.ends_with(".lean"))
+            .collect::<Vec<_>>();
+        assert!(documents.is_empty(), "{file} exported {documents:?}");
+    }
+}
+
+/// A lowered MIR input's first stage is the input itself, before the backend prepares it, and the
+/// preparation is its own stage after it.
+#[test]
+fn mir_input_stages() {
+    const INPUT: &str = "\
+@module Input
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    jump bb1
+  bb1:
+    v0 = phi [bb0: 0], [bb1: v1]
+    v1 = add v0, 1
+    v2 = lt v1, 10
+    jumpi v2, bb1, bb2
+  bb2:
+    mstore 0, v0
+    returndata 0, 32
+}
+";
+    for pipeline in [None, Some("-Zmir-pipeline=none")] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Input.mir"), INPUT).unwrap();
+        let mut flags = vec!["--emit=bin-runtime".to_string()];
+        flags.extend(pipeline.map(ToOwned::to_owned));
+        assert!(compile(dir.path(), Path::new("Input.mir"), &flags));
+        let out = dir.path().join("out/Input");
+        let manifest = StageManifest::read(&read(&out.join("stages.json"))).unwrap();
+        let stages = manifest
+            .stages
+            .iter()
+            .map(|s| (s.file.as_str(), s.pass.as_str(), s.previous.as_deref()))
+            .take(2)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stages,
+            [("Stage0.json", "input", None), ("Mir1.json", "backend-prepare", Some("Stage0.json"))]
+        );
+        let blocks = |file: &str| match Stage::read(&read(&out.join(file))).unwrap().program {
+            Program::Mir(module) => module.functions[module.entry as usize].blocks.len(),
+            other => panic!("{file} is {}", other.kind()),
+        };
+        // NOTE: the preparation splits the loop's back edge, which the phi's value outlives.
+        assert_eq!((blocks("Stage0.json"), blocks("Mir1.json")), (3, 4));
+        let mut lean = listed(&json(&read(&out.join("manifest.json"))));
+        lean.retain(|(_, kind, ..)| kind != "bytecode");
+        assert_eq!(lean, listed(&json(&read(&out.join("stages.json")))["body"]));
+    }
 }
