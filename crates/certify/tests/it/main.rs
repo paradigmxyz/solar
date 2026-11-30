@@ -332,3 +332,47 @@ export-ns-not-an-object: certify: error: cannot read Examples/counter/shape.json
 "#]]
     );
 }
+
+/// A variable whose value is not UTF-8 counts as set where the driver tests its presence, as the
+/// shell's did, and is refused where the driver parses it.
+#[test]
+fn values_that_are_not_utf8() {
+    use std::os::unix::ffi::OsStringExt;
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    let ff = || std::ffi::OsString::from_vec(b"\xff".to_vec());
+    let cases = [
+        ("github-actions", vec![("GITHUB_ACTIONS", ff()), ("CERTIFY_ALLOW_UNPINNED", "1".into())]),
+        ("ci-foreign", vec![("GITHUB_ACTIONS", ff()), ("CERTIFY_ALLOW_FOREIGN_SOLAR", ff())]),
+        ("lean-dir", vec![("SOLIDITY_LEAN_DIR", ff())]),
+        ("lake-jobs", vec![("CERTIFY_LAKE_JOBS", ff())]),
+        ("examples", vec![("CERTIFY_EXAMPLES", ff())]),
+    ];
+    let mut lines = Vec::new();
+    for (case, envs) in cases {
+        let mut cmd = Command::new(DRIVER);
+        for var in solar_certify::cli::ENV_VARS {
+            cmd.env_remove(var);
+        }
+        cmd.env("SOLAR", &s.solar).envs(envs).args(["run", &s.path("counter.sol")]);
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{case} succeeded: {stderr}");
+        let last = stderr.lines().rfind(|l| l.starts_with("certify: error: ")).unwrap_or("");
+        lines.push(format!("{case}: {last} (exit {})", out.status.code().unwrap_or(-1)));
+    }
+    assert_data_eq!(
+        lines.join("\n"),
+        str![[r#"
+github-actions: certify: error: CERTIFY_ALLOW_UNPINNED is refused in CI (exit 1)
+ci-foreign: certify: error: CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI (exit 1)
+lean-dir: certify: error: SOLIDITY_LEAN_DIR is not UTF-8 (exit 1)
+lake-jobs: certify: error: CERTIFY_LAKE_JOBS is not UTF-8 (exit 1)
+examples: certify: error: CERTIFY_EXAMPLES is not UTF-8 (exit 1)
+"#]]
+    );
+}
