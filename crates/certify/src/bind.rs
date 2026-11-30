@@ -2237,6 +2237,9 @@ pub struct Options {
     pub control: Option<Control>,
     /// The SHA-256 the inventory's bytes must have.
     pub inventory_sha256: Sha256,
+    /// Why the gate's steps cannot be admitted, which refuses the run before anything runs; none
+    /// once every step runs in a capped child cgroup whose admission it records.
+    pub unadmitted: Option<String>,
 }
 
 /// A binding run's report and every reason it fails.
@@ -2274,7 +2277,11 @@ pub fn bind(
         exit: 1,
         why: Vec::new(),
     };
-    // Refusals before anything runs: the pinned bytes, the run count and the pinned binary.
+    // Refusals before anything runs: the admission, the pinned bytes, the run count and the
+    // pinned binary.
+    if let Some(unadmitted) = &opts.unadmitted {
+        outside.push(format!("admission: {unadmitted}"));
+    }
     if loaded.sha256 != opts.inventory_sha256 {
         outside.push(format!(
             "the inventory's SHA-256 is {}, the pin is {}",

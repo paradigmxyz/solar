@@ -112,3 +112,26 @@ For more information, try '--help'.
 "#]]
     );
 }
+
+#[test]
+fn refuses_to_run_unadmitted_steps() {
+    // An inventory that pins this solar, so only the admission stops the compiles.
+    let tmp = tempfile::tempdir().unwrap();
+    let text = inventory(tmp.path(), &sha256(&fixture("Counter.sol")), false);
+    let zero = "0".repeat(64);
+    let pinned = format!(r#""binary_sha256":"{}""#, sha256(Path::new("/bin/true")));
+    let text = text.replacen(&format!(r#""binary_sha256":"{zero}""#), &pinned, 1);
+    let (code, stderr, report) = bind(tmp.path(), &text);
+    assert_eq!(code, Some(1));
+    let line = stderr.lines().find(|l| l.contains("admission")).unwrap_or_default();
+    assert_data_eq!(
+        line,
+        str![
+            "bind: admission: CERTIFY_CGROUP_PARENT is not set: every compile and Lean check runs only in a capped child cgroup of a delegated cgroup, admitted before it runs"
+        ]
+    );
+    let body = &report.unwrap()["body"];
+    assert_eq!(body["why"][0].as_str(), line.strip_prefix("bind: "));
+    assert_eq!(body["jobs"].as_array().map(Vec::len), Some(0));
+    assert_eq!(body["controls"].as_array().map(Vec::len), Some(0));
+}
