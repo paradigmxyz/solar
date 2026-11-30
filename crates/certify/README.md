@@ -44,8 +44,9 @@ prints `certify: error: MESSAGE` and exits non-zero:
 4. The run's directory `CERTIFY_EXAMPLES/NAME` (default `Certified/NAME`): the source, the
    solar options (`options`, one per line, checked as `check_options` did), `loops`,
    `heartbeats` and `recdepth`.
-5. solar: `SOLAR`, else this checkout's `target/debug/solar` (built unless
-   `CERTIFY_SKIP_BUILD`); an ELF executable whose commit's compiler sources are this checkout's.
+5. solar: `SOLAR`, else this checkout's `target/debug/solar` (built with
+   `SOLAR_BUILD_PROVENANCE=1` unless `CERTIFY_SKIP_BUILD`, since only such a build claims a clean
+   tree); an ELF executable whose commit's compiler sources are this checkout's.
 6. The compile (`--emit=bin-runtime`) and the export (`-Zemit-lean-stages` and
    `-Zemit-certify-facts`, under the namespace a `shape.json` names in `export_ns`, whose last
    segment must be the contract): the export must leave the bytecode as it is, the bytecode must
@@ -58,6 +59,49 @@ prints `certify: error: MESSAGE` and exits non-zero:
    (`tools/certify/pins.json`, checked against the files it comes from), and `solc_ast.json` from
    the pinned solc (`SOLC`, else the checkout's or the home's cache), with the routes and
    constructor widths the generic route chooses.
+
+## The binding gate
+
+```bash
+cargo run -p solar-certify -- bind INVENTORY.json --report REPORT.json [--wp-dir DIR] \
+    [--solar PATH] [--work DIR] [--lake LAKE] [--no-sandbox]
+```
+
+`bind` checks a `binding_inventory` exactly and writes a `binding_report`; it exits 0 only when the
+report is ok, and any failure, omission or error exits non-zero and still writes the report once
+the inventory can be read. Every reason it fails is printed as `bind: REASON`.
+
+1. The inventory is read once: its SHA-256 is that of the bytes parsed. Duplicate job or pair ids,
+   pairs naming unknown or failing jobs, sources outside the inventory's directory (`..`,
+   absolute paths, symbolic links out of it) and malformed commits are refused.
+2. The solar checkout's `HEAD` must be one base plus exactly the allowed patches of its
+   repository, in order (`git rev-list --reverse BASE..HEAD`).
+3. Each job compiles into a new directory `WORK/run/jobs/<id>` (an existing one is refused),
+   after its source's digest is checked, with its options, the source as given and
+   `-Zemit-lean-stages=<dir>/gen`. Without `--solar` the driver builds solar with
+   `SOLAR_BUILD_PROVENANCE=1`. A job that compiles must exit 0 and leave exactly the stage
+   documents `stages.json` lists, each with its digest, a chain from `Stage0.json` (no previous;
+   pass `input` for a MIR input, the lowering pass otherwise), the bytecode's digest, the
+   inventory's compiler commit, the binary that ran (and the pinned one), a clean tree, and each
+   stage's Lean file listed with its digest in `manifest.json`; it gets a `DigestChain` whose
+   `options_sha256` is that of the options, one per line. A job that must fail must exit non-zero
+   and leave no bindable file (`Stage*`, `Mir*`, `Sched*`, `Evm*`, `stages*`, `manifest*`,
+   `Manifest*`, `Bytecode*` `.lean` or `.json`, nor a `.staging` or `.pending` directory).
+4. Each pair's stages must be adjacent stages of its job with the pair's pass and invocation.
+   Lean runs `lake exe wpgate pair BEFORE.lean SHA256 AFTER.lean SHA256 --report PATH` in
+   `--wp-dir`, with a new build directory of its own in `WPGATE_BUILD_DIR` (`fresh_imports`);
+   only the `lean_report` it writes is read: the theorem checked, its axioms among `propext`,
+   `Classical.choice` and `Quot.sound`, and `probes.imports` (`[{path, sha256}]`) the export's
+   Lean files with the digests their check recorded. The pair's files are hashed again before and
+   after Lean. A pair without a result is an omission.
+5. The refusing controls (`bind::Control`), each in its own directory under `WORK/controls`,
+   must each be refused for their own reason: `omitted-pair`, `extra-file`,
+   `substituted-import`, `stale-import`, `failed-compile-leftover`, `stage0-mislabelled`,
+   `wrong-compiler`, `non-fresh-output` and `stale-binding-module`.
+
+Every compile and Lean run goes through the step wrapper: the read-only home but its output or
+run directory (unless `--no-sandbox`), and with `CERTIFY_CGROUP_PARENT` a child cgroup capped at
+`CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB whose admissions go to the report (required in CI).
 
 ## Around Lean
 
@@ -110,6 +154,8 @@ Relative to the run's directory (`run::Layout`):
 
 - `run`: the argument and option checks, the compile and export, the manifest checks, the
   request, the decision from Lean's report and replay, and the record, verdict and manifest.
+- `bind`: the binding gate, its checks, the Lean check behind a trait, and the refusing controls
+  as typed edits.
 - `cli`: the command line.
 - `pins`, `provenance`: `tools/certify/pins.json`, the pinned checkout, the solar binary's
   provenance, the clean-tree check and the toolchain digest.
@@ -127,6 +173,8 @@ Relative to the run's directory (`run::Layout`):
 cargo nextest run -p solar-certify
 ```
 
-`tests/it` ports `tools/certify/test.sh`'s refusals that come before any Lean runs; it uses the
+`bind`'s tests run every check and control on committed exports of the exporter's solar
+(`tests/fixtures/bind/exports`) with a fake Lean, and the real compile with the workspace's solar
+when it exports stage documents (skipped otherwise). `tests/it` ports `tools/certify/test.sh`'s refusals that come before any Lean runs; it uses the
 workspace's solar (`SOLAR`, else `target/debug/solar`; build it with `cargo build --bin solar`)
 and is skipped without one outside CI. Snapshots are blessed with `SNAPSHOTS=overwrite`.
