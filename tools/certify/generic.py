@@ -7088,6 +7088,7 @@ def replay_main(a):
             bind_file.write_text(json.dumps(life["bind"]))
             cmd += ["--lifecycle-bind", str(bind_file)]
     for flag, val in (
+        ("--solc", a.solc),
         ("--packages-from", a.packages_from),
         ("--probe-cache", a.probe_cache),
     ):

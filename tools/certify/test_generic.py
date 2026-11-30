@@ -748,6 +748,7 @@ class LifecycleRecordReplay(unittest.TestCase):
             solidity_lean=str(self.repo),
             packages_from=None,
             probe_cache=None,
+            solc="/given/solc",
         )
         buf = io.StringIO()
         saved = generic.subprocess.run
@@ -1058,6 +1059,7 @@ class ReplayClaims(unittest.TestCase):
             solidity_lean=str(self.repo),
             packages_from=str(self.cache) if packages_from else None,
             probe_cache=None,
+            solc="/given/solc",
         )
         buf = io.StringIO()
         saved = generic.subprocess.run
@@ -1079,6 +1081,13 @@ class ReplayClaims(unittest.TestCase):
                 line,
             )
             self.assertNotIn("every pin", line)
+
+    def test_fresh_run_takes_the_solc(self):
+        # The fresh run checks the same solc the replay was given, never its own default.
+        with tempfile.TemporaryDirectory() as t:
+            self.replay(self.make(pathlib.Path(t)))
+            i = self.fresh_cmd.index("--solc")
+            self.assertEqual(self.fresh_cmd[i + 1], "/given/solc")
 
     def test_build_provenance_binds_the_build_output(self):
         """build_provenance refuses an executable that is not this run's build artifact, and reads
