@@ -932,6 +932,7 @@ fn spec_check(cli: &Cli) -> ! {
             t.held += r.held;
             t.violated += r.violated;
             t.untested += r.untested;
+            t.idle.extend(r.idle);
         }
         Ok(())
     });
@@ -942,7 +943,25 @@ fn spec_check(cli: &Cli) -> ! {
         "spec-check results:: {} held, {} violated, {} not tested",
         t.held, t.violated, t.untested
     );
-    std::process::exit(if t.violated == 0 { 0 } else { 1 });
+    if t.violated > 0 {
+        std::process::exit(1);
+    }
+    // Every target needs a verdict from samples that exercised it: a check with no target, or
+    // with one untested or never exercised, did not test what it names, and must not pass.
+    if t.held == 0 {
+        eprintln!("error: the spec check exercised nothing: no target to test");
+        std::process::exit(4);
+    }
+    if !t.idle.is_empty() {
+        eprintln!(
+            "error: no sample exercised {} of {} targets: {}",
+            t.idle.len(),
+            t.held + t.untested,
+            t.idle.join(", ")
+        );
+        std::process::exit(4);
+    }
+    std::process::exit(0);
 }
 
 /// Write the file with each \x60@custom:check P\x60 as \x60require(P, "...")\x60: at the start of

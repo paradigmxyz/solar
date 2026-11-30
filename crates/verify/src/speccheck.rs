@@ -78,6 +78,9 @@ pub(crate) struct Totals {
     pub held: usize,
     pub violated: usize,
     pub untested: usize,
+    /// Targets no sample exercised: not tested, or held only because no sample satisfied the
+    /// requires or returned. Each target needs a verdict from samples that exercised it.
+    pub idle: Vec<String>,
 }
 
 /// The ABI encoding of a value type.
@@ -187,6 +190,7 @@ pub(crate) fn run<'a>(
         Err(e) => {
             sess.dcx.err(format!("spec check: the harness does not compile: {e}")).emit();
             totals.untested += targets.len();
+            totals.idle.extend(targets.iter().map(|t| t.label(false)));
             return totals;
         }
     };
@@ -205,6 +209,7 @@ pub(crate) fn run<'a>(
         if let Some(why) = why {
             println!("- {label}: not tested: {why}");
             totals.untested += 1;
+            totals.idle.push(label);
             continue;
         }
         let s = slots.get(&t.deploy).unwrap_or(&none);
@@ -214,6 +219,7 @@ pub(crate) fn run<'a>(
             Err(why) => {
                 println!("- {label}: not tested: {why}");
                 totals.untested += 1;
+                totals.idle.push(label);
                 continue;
             }
         };
@@ -229,6 +235,9 @@ pub(crate) fn run<'a>(
         }
         if st.violations.is_empty() {
             totals.held += 1;
+            if st.held == 0 || st.returned == 0 {
+                totals.idle.push(label.clone());
+            }
             println!("{} {label}: {summary}", crate::mark(true));
             if st.held == 0 {
                 let w = format!("{label}: no sample satisfied the requires: the check is vacuous");
