@@ -25,7 +25,8 @@ What a run does:
 2. Builds solar from this checkout (or takes `SOLAR`, which must report a commit with this
    checkout's compiler sources).
 3. Compiles `Certified/NAME/NAME.sol` with `-Zemit-lean-stages`, which exports every
-   backend stage as Lean, and checks that the flag does not change the bytecode, that the
+   backend stage as Lean and as a `solar-certify-schema` document (`stages.json` binds them to
+   the compiler build and the bytecode; see `crates/codegen/src/lean_stages.rs`), and checks that the flag does not change the bytecode, that the
    bytecode is the pinned `Certified/NAME/bytecode.hex` when there is one, and the manifest's
    hashes.
 4. [certify.py](certify.py) writes `Certified/NAME/Proofs`: a `sym_exec` proof per pair of
