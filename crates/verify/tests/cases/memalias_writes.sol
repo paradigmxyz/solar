@@ -63,6 +63,37 @@ contract MemAliasWrites is IHealth {
         return x;
     }
 
+    function forward(P memory p) internal pure returns (uint256) {
+        return readLltv(p);
+    }
+
+    // passed on to callees that only read it
+    /// @custom:ensures result == ps[0].lltv
+    function ok_forwarded(P[] memory ps) public pure returns (uint256 result) {
+        require(ps.length > 0);
+        P memory p = ps[0];
+        forward(p);
+        return p.lltv;
+    }
+
+    function handBack(P memory p) internal pure returns (P memory) {
+        return p;
+    }
+
+    function writeHandedBack(P memory p) internal pure {
+        P memory q = handBack(p);
+        q.lltv = 9;
+    }
+
+    // passed on to a callee that hands the reference back, which is then written
+    // expect: aliased memory is not modelled
+    function bad_handed_back(P[] memory ps) public pure returns (uint256) {
+        require(ps.length > 0);
+        P memory p = ps[0];
+        writeHandedBack(p);
+        return ps[0].lltv;
+    }
+
     // an external call ABI-copies the alias, and a rebinding writes nothing
     function ok_external_and_rebind(P memory p, bool buy, bytes memory a, bytes memory b) public {
         bytes memory d = buy ? a : b;
