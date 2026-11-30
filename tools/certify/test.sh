@@ -7,13 +7,16 @@
 # a pipe would hide (tools/certify/inputs.sh), missing or malformed records, truncated spec exports
 # and a solar-verify cut short (tools/certify/spec.sh, export_check.py). The audit cases, which
 # need Lean on PATH, check that tools/certify/audit.sh rejects a declared axiom, native_decide and
-# sorry. The admission cases check that the driver refuses outside a capped cgroup without swap
-# (tools/certify/admit_test.sh tests admit.sh on fixture trees), and the cold-start case that the
-# certify executable builds from a pristine checkout. The kernel replay, its accounting and the
+# sorry. The admission cases check that the driver refuses while a fixture cgroup root variable is
+# set (it reads only the system's cgroups), and admit_test.sh tests admit.sh's checks on fixture
+# trees through its own entry; the cold-start case checks that the certify executable builds from a
+# pristine checkout. The kernel replay, its accounting and the
 # checker are solidity-lean's certify executable, tested there (tests/certify/CertifyTest.lean).
 #
-#   tools/certify/test.sh
+#   systemd-run --scope -p MemoryMax=16G -p MemorySwapMax=0 tools/certify/test.sh
 #
+# The driver admits its lake builds only inside a capped cgroup without swap, read from the
+# system's cgroups, so the tests run inside one (as above): they stop at once outside one.
 # SOLAR names the solar binary (else target/debug/solar). The cases run against scratch packages
 # standing in for solidity-lean, so they need no network.
 set -euo pipefail
@@ -26,14 +29,13 @@ trap 'rm -rf "$tmp"' EXIT
 pin="$(tr -d '[:space:]' < "$root/tools/certify/solidity-lean.rev")"
 failures=0
 
-# The driver admits its lake builds only inside a capped cgroup (tools/certify/admit.sh). The
-# driver cases stop before any Lean runs, so they run against a fixture cgroup that admits them
-# (scripts/certify refuses to run Lean under one); admit_test.sh tests the admission itself.
-mkdir -p "$tmp/cg/drv" "$tmp/proc/self"
-printf '0::/drv\n' > "$tmp/proc/self/cgroup"
-echo $((64 * 1073741824)) > "$tmp/cg/drv/memory.max"
-echo 0 > "$tmp/cg/drv/memory.swap.max"
-export CERTIFY_CGROUP_ROOT="$tmp/cg" CERTIFY_PROC_ROOT="$tmp/proc"
+# The driver admits its lake builds only inside a capped cgroup (tools/certify/admit.sh, on the
+# system's cgroups): the driver cases need one that admits a run's default, one job of 3000 MB.
+if ! env -u CERTIFY_LAKE_JOBS -u LEAN_MEMORY bash "$root/tools/certify/admit.sh" 1 3000 > "$tmp/admit.out" 2>&1; then
+    echo "error: run the tests in a capped cgroup without swap, such as under" \
+        "systemd-run --scope -p MemoryMax=16G -p MemorySwapMax=0: $(cat "$tmp/admit.out")" >&2
+    exit 1
+fi
 
 # A scratch package at a commit that is not the pin.
 lean="$tmp/lean"
@@ -83,13 +85,11 @@ expect bad-name "is not lowercase letters" \
     SOLIDITY_LEAN_DIR="$lean" -- "$tmp/counter.sol" --name Bad-Name
 expect no-source "no such file" -- "$tmp/missing.sol"
 expect replay-memory "CERTIFY_REPLAY_MEMORY must be a positive integer" CERTIFY_REPLAY_MEMORY=6g -- "$tmp/counter.sol"
-echo max > "$tmp/cg/drv/memory.max"
-expect admission-unlimited "memory.max is max \(no limit\)" -- "$tmp/counter.sol"
-echo $((64 * 1073741824)) > "$tmp/cg/drv/memory.max"
-echo max > "$tmp/cg/drv/memory.swap.max"
-expect admission-swap "memory.swap.max is max, not 0" -- "$tmp/counter.sol"
-echo 0 > "$tmp/cg/drv/memory.swap.max"
-expect admission-outside-cgroup "no cgroup v2 entry" CERTIFY_PROC_ROOT="$tmp/no-proc" -- "$tmp/counter.sol"
+# The driver reads only the system's cgroups: any fixture root variable stops it before anything.
+for var in CERTIFY_CGROUP_ROOT CERTIFY_PROC_ROOT CERTIFY_TEST_CGROUP_ROOT CERTIFY_TEST_PROC_ROOT; do
+    expect "fixture-root-$var" "^certify: error: $var is set: the driver reads only the system's cgroups" \
+        "$var=$tmp" -- "$tmp/counter.sol"
+done
 # The remaining cases accept the scratch checkout to reach the compiler steps.
 allow=(SOLIDITY_LEAN_DIR="$lean" CERTIFY_ALLOW_UNPINNED=1 CERTIFY_EXAMPLES=Examples)
 version="$("$solar" --version | sed -n 's/^Commit SHA: //p')"

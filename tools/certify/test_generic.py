@@ -24,14 +24,41 @@ sys.path.insert(0, str(HERE))
 import generic
 
 # The driver admits its lake builds only inside a cgroup that caps them, one job included
-# (tools/certify/admit.sh). These tests stop before any Lean runs, so they run against a fixture
-# cgroup that admits them: the driver in /drv with 64 GiB and no swap. LakeJobsAdmission tests the
-# admission itself on its own fixtures.
+# (tools/certify/admit.sh, which reads only the system's cgroups). These tests stop before any Lean
+# runs, so the admission runs as the test entry fixture_admit makes: admit_lib.sh's checks on a
+# fixture cgroup that admits them (the driver in /drv with 64 GiB and no swap), in place of
+# generic.ADMIT. LakeJobsAdmission tests the admission itself on its own fixtures.
 _CGROUP_FIXTURE = None
+_ADMIT = None
+
+
+def fixture_admit(cg, proc, where):
+    """The test entry of the admission: a script in WHERE that runs admit_lib.sh's checks with the
+    fixture trees CG and PROC as their roots, as a command list like generic.ADMIT."""
+    script = pathlib.Path(where) / "fixture_admit.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"cgroot='{cg}'\nproc='{proc}'\n"
+        f"source '{HERE / 'admit_lib.sh'}'\n"
+        'admit_main "$@"\n'
+    )
+    return ["bash", str(script)]
+
+
+def generic_cli():
+    """generic.py's command line as the tests run it: generic.main() in a fresh interpreter, with
+    the admission replaced by the test entry setUpModule made (generic.ADMIT), never by reading a
+    fixture tree through the production admit.sh."""
+    code = (
+        "import json, sys; sys.path.insert(0, sys.argv[1]); import generic; "
+        "generic.ADMIT = json.loads(sys.argv[2]); sys.argv = ['generic.py'] + sys.argv[3:]; "
+        "generic.main()"
+    )
+    return [sys.executable, "-c", code, str(HERE), json.dumps(generic.ADMIT)]
 
 
 def setUpModule():
-    global _CGROUP_FIXTURE
+    global _CGROUP_FIXTURE, _ADMIT
     _CGROUP_FIXTURE = tempfile.TemporaryDirectory()
     root = pathlib.Path(_CGROUP_FIXTURE.name)
     (root / "cg" / "drv").mkdir(parents=True)
@@ -39,11 +66,13 @@ def setUpModule():
     (root / "proc" / "self" / "cgroup").write_text("0::/drv\n")
     (root / "cg" / "drv" / "memory.max").write_text(f"{64 * 1024**3}\n")
     (root / "cg" / "drv" / "memory.swap.max").write_text("0\n")
-    os.environ.setdefault("CERTIFY_CGROUP_ROOT", str(root / "cg"))
-    os.environ.setdefault("CERTIFY_PROC_ROOT", str(root / "proc"))
+    _ADMIT = generic.ADMIT
+    generic.ADMIT = fixture_admit(root / "cg", root / "proc", root)
 
 
 def tearDownModule():
+    if _ADMIT is not None:
+        generic.ADMIT = _ADMIT
     if _CGROUP_FIXTURE is not None:
         _CGROUP_FIXTURE.cleanup()
 
@@ -138,8 +167,7 @@ class ReplayManifest(unittest.TestCase):
         # the fresh run, with a different message.
         p = subprocess.run(
             [
-                sys.executable,
-                str(HERE / "generic.py"),
+                *generic_cli(),
                 "--replay",
                 str(d),
                 "--solidity-lean",
@@ -1628,8 +1656,7 @@ def run_driver(src_text, spec, root):
     src.write_text(src_text)
     p = subprocess.run(
         [
-            sys.executable,
-            str(HERE / "generic.py"),
+            *generic_cli(),
             str(src),
             spec,
             "--solidity-lean",
@@ -3936,8 +3963,7 @@ class LifecycleEnvelope(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             p = subprocess.run(
                 [
-                    sys.executable,
-                    str(HERE / "generic.py"),
+                    *generic_cli(),
                     str(LIFE / "LoopRuntime.sol"),
                     "none",
                     "--tier",
@@ -3971,8 +3997,7 @@ class LifecycleEnvelope(unittest.TestCase):
             src = LIFE / "ArgCtor.sol"
             p = subprocess.run(
                 [
-                    sys.executable,
-                    str(HERE / "generic.py"),
+                    *generic_cli(),
                     str(src),
                     "none",
                     "--constructor-args",
@@ -3991,7 +4016,7 @@ class LifecycleEnvelope(unittest.TestCase):
             self.assertEqual(p.returncode, 2)
             self.assertIn("--constructor-args needs --tier lifecycle", p.stderr)
             p = subprocess.run(
-                [sys.executable, str(HERE / "generic.py"), "--help"],
+                [*generic_cli(), "--help"],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -4518,7 +4543,8 @@ class AfterRunPackages(unittest.TestCase):
 
 class LakeJobsAdmission(unittest.TestCase):
     """CERTIFY_LAKE_JOBS Lean processes of LEAN_MEMORY MB start only when they fit the memory.max of
-    the driver's cgroup with no swap, read under a fixture CERTIFY_CGROUP_ROOT; one job too."""
+    the driver's cgroup with no swap, read by the test entry on fixture trees; one job too. The
+    production entries (admit.sh, scripts/certify) refuse while a fixture root variable is set."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -4537,37 +4563,24 @@ class LakeJobsAdmission(unittest.TestCase):
             (self.cg / "memory.swap.max").write_text(f"{swap}\n")
         else:
             (self.cg / "memory.swap.max").unlink(missing_ok=True)
-        env = dict(
-            os.environ,
-            CERTIFY_LAKE_JOBS=str(jobs),
-            CERTIFY_CGROUP_ROOT=str(self.root),
-            CERTIFY_PROC_ROOT=str(self.proc),
-        )
+        env = dict(os.environ, CERTIFY_LAKE_JOBS=str(jobs))
+        admit = fixture_admit(self.root, self.proc, self.proc.parent)
         with unittest.mock.patch.dict(os.environ, env, clear=True):
-            try:
-                generic.admit_lake_jobs()
-            except SystemExit as e:
-                return str(e)
+            with unittest.mock.patch.object(generic, "ADMIT", admit):
+                try:
+                    generic.admit_lake_jobs()
+                except SystemExit as e:
+                    return str(e)
         return None
 
-    def driver(self, jobs, limit):
-        """scripts/certify itself, which must refuse before it reads its arguments."""
-        (self.cg / "memory.max").write_text(f"{limit}\n")
+    def production(self, cmd, var):
+        """A production entry (CMD) with the fixture root variable VAR set, on a fixture tree that
+        would admit it: it must refuse before it reads anything."""
+        (self.cg / "memory.max").write_text(f"{64 * 1024**3}\n")
         (self.cg / "memory.swap.max").write_text("0\n")
-        env = dict(
-            os.environ,
-            CERTIFY_LAKE_JOBS=str(jobs),
-            CERTIFY_CGROUP_ROOT=str(self.root),
-            CERTIFY_PROC_ROOT=str(self.proc),
-            LEAN_MEMORY="3000",
-        )
-        return subprocess.run(
-            ["bash", str(HERE.parent.parent / "scripts" / "certify")],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CERTIFY_")}
+        env[var] = str(self.proc if "PROC" in var else self.root)
+        return subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
 
     def test_one_job_needs_a_limit(self):
         self.assertIn("cannot read", self.admit(1, None))
@@ -4584,15 +4597,28 @@ class LakeJobsAdmission(unittest.TestCase):
     def test_too_big(self):
         err = self.admit(3, 2 * 6000 * 1024 * 1024)
         self.assertIn("need 18000 MB, more than the 12000 MB", err)
-        r = self.driver(4, 8000 * 1024 * 1024)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("need 12000 MB, more than the 8000 MB", r.stderr)
 
     def test_unlimited(self):
         self.assertIn("is max (no limit)", self.admit(2, "max"))
-        r = self.driver(2, "max")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("is max (no limit)", r.stderr)
+
+    def test_production_entries_refuse_fixture_roots(self):
+        for var in (
+            "CERTIFY_CGROUP_ROOT",
+            "CERTIFY_PROC_ROOT",
+            "CERTIFY_TEST_CGROUP_ROOT",
+            "CERTIFY_TEST_PROC_ROOT",
+        ):
+            for name, cmd in (
+                ("admit.sh", [*generic.ADMIT[:1], str(HERE / "admit.sh"), "1", "3000"]),
+                ("scripts/certify", ["bash", str(HERE.parent.parent / "scripts" / "certify")]),
+            ):
+                with self.subTest(entry=name, var=var):
+                    r = self.production(cmd, var)
+                    self.assertEqual(r.returncode, 1, r.stderr)
+                    self.assertIn(f"{var} is set", r.stderr)
+                    self.assertNotIn("memory.max", r.stderr)
+        # generic.ADMIT, as the module ships it, is admit.sh itself.
+        self.assertEqual(_ADMIT, ["bash", str(HERE / "admit.sh")])
 
     def test_unreadable(self):
         self.assertIn("cannot read", self.admit(2, None))
