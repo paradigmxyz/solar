@@ -271,9 +271,9 @@ fn oracle_leaves_unobserved_state_open() {
     assert_eq!(status(&rows, "Unobserved.bad_flat"), "violated", "{}", r.stdout);
 }
 
-/// The original's verdict line, from a soundness run of `file` with no mutants.
+/// A small soundness run of `file`: its first line is the original's verdict.
 fn original(file: &str, env: &[(&str, &str)]) -> Run {
-    run(&["mutate", "--soundness", "--ops", "SCRP", "--per-fn", "0", "--runs", "64", file], env)
+    run(&["mutate", "--soundness", "--per-fn", "2", "--runs", "64", "--seed", "1", file], env)
 }
 
 /// A counterexample in one overload is not credited to its sibling's proof.
@@ -324,8 +324,11 @@ fn checks_run_instrumented() {
         ],
     );
     assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
-    assert!(r.stdout.contains("FALSE PROOF in Checked.weak"), "{}", r.stdout);
-    assert!(!r.stdout.contains("FALSE PROOF in Checked.strong"), "{}", r.stdout);
+    // the original's verdict: the lie about weak is caught, strong's proof holds
+    let orig: Vec<&str> = r.stdout.lines().skip(1).take_while(|l| l.starts_with("    ")).collect();
+    assert!(r.stdout.starts_with("false-proof  original"), "{}", r.stdout);
+    assert!(orig.iter().any(|l| l.contains("FALSE PROOF in Checked.weak")), "{}", r.stdout);
+    assert!(!orig.iter().any(|l| l.contains("Checked.strong")), "{}", r.stdout);
 }
 
 /// An instance pinned at deployment keeps pointing at what the constructor created, even where
@@ -409,9 +412,15 @@ fn verifier_crash_is_not_a_refusal() {
 /// Runs the CI script with `bin` as the verifier, asking for `files` completed files.
 #[cfg(unix)]
 fn ci_script(bin: &std::path::Path, files: &str) -> Run {
+    ci_script_with(bin, files, "1")
+}
+
+/// As `ci_script`, with `per_file` mutants per file.
+#[cfg(unix)]
+fn ci_script_with(bin: &std::path::Path, files: &str, per_file: &str) -> Run {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = std::env::temp_dir().join(format!(
-        "solar-verify-ci-{}-{}",
+        "solar-verify-ci-{}-{}-{files}-{per_file}",
         std::process::id(),
         bin.display().to_string().len()
     ));
@@ -420,7 +429,7 @@ fn ci_script(bin: &std::path::Path, files: &str) -> Run {
         .current_dir(&root)
         .env("SOLAR_VERIFY", bin)
         .env("MUTATION_FILES", files)
-        .env("MUTATION_PER_FILE", "1")
+        .env("MUTATION_PER_FILE", per_file)
         .env("MUTATION_SEED", "7")
         .env("MUTATION_OUT", &out)
         .output()
@@ -454,4 +463,117 @@ fn ci_script_needs_completed_evidence() {
     let pass = shim("ci-pass", "echo 'soundness results:: 0 false proofs; 1 mutants'; exit 0");
     let r = ci_script(&pass, "2");
     assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
+}
+
+/// A proof whose requires no sample satisfies was never exercised: no evidence, exit 4.
+#[test]
+fn vacuous_proof_is_no_evidence() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/vacuous.sol", &[]);
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr.contains("no oracle evidence for 1 of the original's proofs: Vacuous.pick"),
+        "{}",
+        r.stderr
+    );
+}
+
+/// Samples of one overload are no evidence for another overload's proof.
+#[test]
+fn overload_samples_do_not_cover_siblings() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/overload_untestable.sol", &[]);
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("OverloadUntestable.f"), "{}", r.stderr);
+}
+
+/// An empty mutation plan, or fewer mutants with a verdict than required, fails; asking for no
+/// mutants at all is refused.
+#[test]
+fn too_few_verdicts_fail() {
+    if z3_missing() {
+        return;
+    }
+    // Counter has no modifiers: MDL draws nothing
+    let r = run(
+        &["mutate", "--soundness", "--ops", "MDL", "--runs", "16", "examples/Counter.sol"],
+        &[],
+    );
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("0 of 0 mutants got a verdict"), "{}", r.stderr);
+    let r = run(
+        &[
+            "mutate",
+            "--soundness",
+            "--per-fn",
+            "1",
+            "--runs",
+            "16",
+            "--min-mutants",
+            "1000",
+            "examples/Counter.sol",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("1000 needed"), "{}", r.stderr);
+    let r = run(&["mutate", "--soundness", "--min-mutants", "0", "examples/Counter.sol"], &[]);
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    // control: the same file with mutants passes
+    let r = run(
+        &[
+            "mutate",
+            "--soundness",
+            "--per-fn",
+            "1",
+            "--runs",
+            "64",
+            "--min-mutants",
+            "3",
+            "examples/Counter.sol",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
+}
+
+/// A spec check that exercised nothing exits 4: no trusted contract, or only vacuous targets.
+#[test]
+fn spec_check_exercising_nothing_fails() {
+    if z3_missing() {
+        return;
+    }
+    let r = run(&["--spec-check", "--spec-check-runs", "16", "examples/Counter.sol"], &[]);
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("no target to test"), "{}", r.stderr);
+    let r =
+        run(&["--spec-check-all", "--spec-check-runs", "32", "tests/soundness/vacuous.sol"], &[]);
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr.contains("no sample exercised 1 of 2 targets: Vacuous.pick (proved)"),
+        "{}",
+        r.stderr
+    );
+    // control: targets some sample exercises
+    let r = run(&["--spec-check-all", "--spec-check-runs", "32", "examples/Counter.sol"], &[]);
+    assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
+}
+
+/// The CI script refuses a run that asks for no files or no mutants.
+#[cfg(unix)]
+#[test]
+fn ci_script_refuses_empty_requests() {
+    let pass =
+        shim("ci-pass-empty", "echo 'soundness results:: 0 false proofs; 1 mutants'; exit 0");
+    for (files, per_file, what) in
+        [("0", "1", "files"), ("2", "0", "per_file"), ("x", "1", "files")]
+    {
+        let r = ci_script_with(&pass, files, per_file);
+        assert_eq!(r.code, Some(1), "{files} {per_file}\n{}\n{}", r.stdout, r.stderr);
+        assert!(r.stdout.contains(&format!("{what} must be a positive number")), "{}", r.stdout);
+    }
 }
