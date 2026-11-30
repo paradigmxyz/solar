@@ -5,7 +5,7 @@
 //! `--prepare-only`), `1` when it was refused, `2` when a strict tier was not reached (or a
 //! lifecycle's composed theorem does not build), `3` when the source is outside the subset, `4`
 //! when the kernel does not support the lifecycle. [`Outcome`] holds what each kind of line needs;
-//! [`line`] formats it and [`verdict`] wraps it in the schema's [`Verdict`] with the run's names.
+//! [`line()`] formats it and [`verdict`] wraps it in the schema's [`Verdict`] with the run's names.
 
 use solar_certify_schema::run::{Blocked, Status, Verdict};
 use std::fmt::Write as _;

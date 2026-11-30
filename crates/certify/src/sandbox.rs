@@ -5,7 +5,7 @@
 //! optionally a PID namespace it is killed with), mapped to the caller's uid and gid, where the
 //! mounts of a [`SandboxConfig`] are made in order: read-only and writable bind mounts and fresh
 //! temporary directories; the command then executes as the caller's uid in a further user
-//! namespace, with no capability to change those mounts ([`drop_privileges`]).
+//! namespace, with no capability to change those mounts (`drop_privileges`).
 //! [`SandboxConfig::home`] is `tools/certify/sandbox.sh`'s isolation and
 //! [`SandboxConfig::lean_iso`] `tools/certify/lean_iso.sh`'s. [`BuildSnapshot`] is
 //! `tools/certify/guard_build.py`'s `snap` and `check`: the files of a build tree before a step,
@@ -474,7 +474,7 @@ pub fn move_outputs(scratch: &Path, moves: &[PathBuf]) -> Result<()> {
 /// its outputs redirected there ([`iso_args`]) and, once it succeeds, moved to where they were
 /// asked for ([`move_outputs`]), with `LEAN_NUM_THREADS` set to `CERTIFY_LEAN_THREADS` (default
 /// 1). A module's code then never writes any file but its own outputs, whatever else the build
-/// directory holds, and cannot change the mounts it runs under ([`drop_privileges`]). Returns
+/// directory holds, and cannot change the mounts it runs under (`drop_privileges`). Returns
 /// lean's exit status, or 128 + the signal that ended it.
 pub fn lean_iso(args: &[OsString]) -> Result<i32> {
     let var = |k: &str| {
