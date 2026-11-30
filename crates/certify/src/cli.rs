@@ -343,6 +343,76 @@ pub fn solar_binary(root: &Path, env: &Env) -> Result<(PathBuf, String, Vec<Stri
     Ok((path, commit, caveats))
 }
 
+/// Whether `path` (relative to the solidity-lean checkout) is a file this driver writes in a
+/// run's `Certified/NAME/` besides those `scripts/certify` wrote there
+/// ([`provenance::is_generated_output`]): the facts, the request and its mutants, the pins, Lean's
+/// documents, the verdict, the receipt manifest and the admissions.
+pub fn is_run_output(path: &str) -> bool {
+    let Some((name, file)) = path.strip_prefix("Certified/").and_then(|r| r.split_once('/')) else {
+        return false;
+    };
+    let mut n = name.bytes();
+    if !matches!(n.next(), Some(b'a'..=b'z'))
+        || !n.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return false;
+    }
+    let layout = Layout::default();
+    let mutant = file
+        .strip_prefix("certify_request.")
+        .and_then(|r| r.strip_suffix(".json"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'));
+    mutant
+        || [
+            &layout.request,
+            &layout.report,
+            &layout.replay,
+            &layout.verdict,
+            &layout.manifest,
+            &layout.receipts,
+        ]
+        .iter()
+        .any(|f| file == f.as_str())
+        || ["pins.json", "check_final.json"].contains(&file)
+        || [layout.facts_dir.as_str(), "admission"]
+            .iter()
+            .any(|d| file.strip_prefix(*d).is_some_and(|r| r.starts_with('/') && r.len() > 1))
+}
+
+/// Step 2's provenance, `scripts/certify`'s: a caveat that starts with `provenance:` for a
+/// solidity-lean checkout `lean_dir` that is not its commit outside the outputs the drivers
+/// write ([`provenance::is_generated_output`], [`is_run_output`]), for driver or compiler
+/// sources of the solar checkout `root` that are not its commit, and for the solar binary's
+/// digest `solar_sha`: one this run did not build (`SOLAR` or `CERTIFY_SKIP_BUILD`) whatever it
+/// is, one it built when `CERTIFY_SOLAR_SHA256` records another. Each keeps the run below
+/// `CERTIFIED`.
+pub fn provenance_caveats(
+    root: &Path,
+    lean_dir: &Path,
+    env: &Env,
+    solar_sha: &str,
+) -> Result<Vec<String>> {
+    let tree = |what: &str, e: Error| Error::refused(format!("clean_tree on {what} fails: {e}"));
+    let allow: &dyn Fn(&str) -> bool = &|p| provenance::is_generated_output(p) || is_run_output(p);
+    let opts = provenance::CleanTree { allow: Some(allow), ..Default::default() };
+    let dirty = provenance::clean_tree(lean_dir, &opts)
+        .map_err(|e| tree("the solidity-lean checkout", e))?;
+    let mut caveats = Vec::new();
+    if !dirty.is_empty() {
+        caveats.push(provenance::Caveats::solidity_lean_dirty(&dirty));
+    }
+    caveats.extend(
+        provenance::solar_checkout_caveat(root).map_err(|e| tree("the solar checkout", e))?,
+    );
+    let built = env.get("SOLAR").is_none() && env.get("CERTIFY_SKIP_BUILD").is_none();
+    caveats.extend(provenance::Caveats::solar_digest(
+        built,
+        solar_sha,
+        env.get("CERTIFY_SOLAR_SHA256"),
+    ));
+    Ok(caveats)
+}
+
 /// `run`: every step before Lean, then (unless `--prepare-only`) Lean through lake, and the
 /// record, verdict and receipt manifest. Prints the steps' lines to `out` and the verdict's line
 /// last; returns the exit status.
@@ -435,6 +505,9 @@ pub fn run_prepare(
     let (solar_path, commit, solar_caveats) = solar_binary(root, env)?;
     caveats.extend(solar_caveats);
     let _ = writeln!(out, "solar {commit}");
+    let solar_sha = util::sha256_file(&solar_path)?.to_string();
+    caveats.extend(provenance_caveats(root, &lean_dir, env, &solar_sha)?);
+    let _ = writeln!(out, "solar sha256 {solar_sha}");
 
     let _ =
         writeln!(out, "== 3. compile {source_rel} and export its stages ({})", options.join(" "));
@@ -983,6 +1056,102 @@ lake exe certify modules <tmp>/run/certify_request.json
             snapbox::str![[r#"
 []: [] Certified: CERTIFIED: r: the requested tier holds (record rec)
 ["--no-negatives"]: ["negative tests skipped"] Checked: REJECTED: strict tier: r reached none, below the requested tier certified (false: negatives)
+"#]]
+        );
+    }
+
+    #[test]
+    fn run_outputs() {
+        for p in [
+            "Certified/foo/certify_request.json",
+            "Certified/foo/certify_request.evm-add-sub.json",
+            "Certified/foo/pins.json",
+            "Certified/foo/lean_report.json",
+            "Certified/foo/replay_receipt.json",
+            "Certified/foo/check_final.json",
+            "Certified/foo/verdict.json",
+            "Certified/foo/MANIFEST.json",
+            "Certified/foo/receipts.sha256",
+            "Certified/foo/facts/C/interface.json",
+            "Certified/foo/admission/certify-1-build-x.json",
+        ] {
+            assert!(is_run_output(p), "{p}");
+        }
+        for p in [
+            "Certified/foo/foo.sol",
+            "Certified/foo/bytecode.hex",
+            "Certified/foo/certify_request..json",
+            "Certified/foo/facts",
+            "Certified/Foo/pins.json",
+            "Other/foo/pins.json",
+            "Certified/foo/sub/pins.json",
+        ] {
+            assert!(!is_run_output(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn provenance_keeps_a_run_below_certified() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_path = tmp.path().canonicalize().unwrap();
+        let (root, lean) = (tmp_path.join("solar"), tmp_path.join("lean"));
+        for (dir, files) in [
+            (&root, &["tools/certify/pins.json", "crates/a.rs", "README.md"][..]),
+            (&lean, &["lakefile.lean", "Certified/foo/foo.sol"]),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+            g(dir, &["init", "-q"]);
+            for f in files {
+                util::write(&dir.join(f), format!("{f}\n")).unwrap();
+            }
+            g(dir, &["add", "-A"]);
+            g(dir, &["commit", "-q", "-m", "c"]);
+        }
+        let sha = util::sha256_hex(b"solar");
+        // What the run writes under Certified/foo is no difference.
+        for f in ["options", "certify_request.json", "gen/C/stages.json", "facts/C/x.json"] {
+            util::write(&lean.join("Certified/foo").join(f), "out\n").unwrap();
+        }
+        let lake =
+            |f: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lake").join(f);
+        let report =
+            LeanReport::read(&util::read_to_string(&lake("check_final.json")).unwrap()).unwrap();
+        let replay = solar_certify_schema::lean::ReplayReceipt::read(
+            &util::read_to_string(&lake("replay_receipt.json")).unwrap(),
+        )
+        .unwrap();
+        let published = run::Published::of_run("r");
+        let mut lines = Vec::new();
+        let mut case = |what: &str, vars: &[(&str, &str)]| {
+            let caveats = provenance_caveats(&root, &lean, &env(vars), &sha).unwrap();
+            let status = run::decide(Tier::Certified, &report, Some(&replay), &published, &caveats);
+            lines.push(format!("{what}: {status:?} {caveats:?}"));
+        };
+        case("built by the run", &[]);
+        case("built, as recorded", &[("CERTIFY_SOLAR_SHA256", &sha)]);
+        case("built, not as recorded", &[("CERTIFY_SOLAR_SHA256", &"0".repeat(64))]);
+        case("an external solar", &[("SOLAR", "/opt/solar")]);
+        case("an external solar, as recorded", &[("SOLAR", "x"), ("CERTIFY_SOLAR_SHA256", &sha)]);
+        case("a kept solar", &[("CERTIFY_SKIP_BUILD", "1")]);
+        util::write(&lean.join("Certified/foo/Extra.lean"), "theorem x : True := trivial\n")
+            .unwrap();
+        case("an untracked Lean file", &[]);
+        std::fs::remove_file(lean.join("Certified/foo/Extra.lean")).unwrap();
+        util::write(&root.join("crates/a.rs"), "changed\n").unwrap();
+        case("a changed compiler source", &[]);
+        let head = g(&root, &["rev-parse", "HEAD"]);
+        let shown = lines.join("\n").replace(&sha, "<sha>").replace(&head, "<head>");
+        snapbox::assert_data_eq!(
+            shown,
+            snapbox::str![[r#"
+built by the run: Certified []
+built, as recorded: Certified []
+built, not as recorded: Checked ["provenance: the solar this run built has digest <sha>, not the recorded CERTIFY_SOLAR_SHA256"]
+an external solar: Checked ["provenance: solar was not built by this run and its digest <sha> is not the recorded CERTIFY_SOLAR_SHA256"]
+an external solar, as recorded: Checked ["provenance: solar was not built by this run (its digest <sha> is the runner's recorded CERTIFY_SOLAR_SHA256)"]
+a kept solar: Checked ["provenance: solar was not built by this run and its digest <sha> is not the recorded CERTIFY_SOLAR_SHA256"]
+an untracked Lean file: Checked ["provenance: the solidity-lean checkout is not its commit: untracked or ignored: Certified/foo/Extra.lean;"]
+a changed compiler source: Checked ["provenance: the solar checkout (driver or compiler sources) is not its commit <head>: changed: crates/a.rs;"]
 "#]]
         );
     }
