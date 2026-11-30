@@ -541,16 +541,26 @@ def record(
                     "trusted compiler structural exporter and action-constructor binding; no physical gas pricing, ABI frame initialization or runtime callback binding",
                 ]
             )
-            if any(
-                check.get("affine_induction")
+            inductions = [
+                check["affine_induction"]
                 for check in program.import_evidence["correspondence"].values()
-            ):
+                if check.get("affine_induction")
+            ]
+            if inductions:
                 assumptions.extend(
                     [
-                        "kernel-checked affine cursor arithmetic, admitted count bounds and paired loop observations for every logical iteration budget and shared stateful effect",
+                        "kernel-checked affine cursor arithmetic and loop observations for every logical iteration budget and shared stateful effect",
                         "typed export binds the compared loop headers, backedges, address producers and untouched outer control flow. Physical work and gas remain outside the induction certificate",
                     ]
                 )
+                if any(loop.get("keeps_index") for loop in inductions):
+                    assumptions.append(
+                        "the retained index and identical control tests admit modular address induction without a count bound; each base redefinition must cross the initialization edge before a backedge"
+                    )
+                if any(not loop.get("keeps_index") for loop in inductions):
+                    assumptions.append(
+                        "a checked iteration count bound prevents the paired address sentinel from wrapping early"
+                    )
             if any(
                 check.get("specialized_arguments")
                 for check in program.import_evidence["correspondence"].values()

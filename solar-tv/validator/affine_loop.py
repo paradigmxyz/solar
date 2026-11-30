@@ -1,4 +1,4 @@
-"""Relate counted MIR loops to two carried cursors and an address sentinel."""
+"""Relate MIR address recomputation to a carried cursor or an address sentinel."""
 
 from dataclasses import dataclass
 from itertools import count
@@ -153,7 +153,165 @@ def project(before, after, name):
             before, after, name, guards, dominators, predecessors, header, head
         ):
             return result
+        if len(after["blocks"][header]["phis"]) == len(head["phis"]) + 1 and (
+            result := retained_index(
+                before, after, name, guards, dominators, predecessors, header, head
+            )
+        ):
+            return result
     return None
+
+
+def retained_index(before, after, name, guards, dom, parents, header, head):
+    incoming = parents[header]
+    if header == 0 or len(incoming) != 2:
+        return None
+    backedges = [parent for parent in incoming if header in dom[parent]]
+    if len(backedges) != 1:
+        return None
+    (latch,) = backedges
+    (entry,) = incoming - {latch}
+    if any(guards.successors[parent] != [header] for parent in incoming):
+        return None
+    blocks = before["blocks"]
+    definitions = {key: op for key, (_, op) in guards.definitions.items()}
+
+    def invariant(operand):
+        if operand["kind"] == "arg":
+            return True
+        owner, _ = guards.definition(operand)
+        return operand["kind"] == "local" and owner in dom[entry]
+
+    for phi in head["phis"]:
+        index = local(phi["result"], WORD)
+        values = dict(phi["incoming"])
+        advance = values.get(latch)
+        step_owner, step = guards.definition(advance) if advance else (None, {})
+        if (
+            phi["type"] != WORD
+            or values.keys() != incoming
+            or values[entry] != literal(0, WORD)
+            or step_owner != latch
+            or step
+            != {"kind": "opcode", "name": "add", "args": [index, literal(1, WORD)]}
+        ):
+            continue
+        for owner, block in enumerate(blocks):
+            if header not in dom.get(owner, ()):
+                continue
+            for inst in block["instructions"]:
+                op = inst["operation"]
+                if op.get("kind") != "opcode" or op.get("name") not in {
+                    "mload",
+                    "mstore",
+                }:
+                    continue
+                word = op["args"][0]
+                cursor = affine(word, index, definitions, invariant)
+                if (
+                    cursor is None
+                    or cursor.base is None
+                    or cursor.stride not in (1, 32)
+                ):
+                    continue
+                base_owner, _ = guards.definition(cursor.base)
+                if site := guards.required(base_owner, latch, (entry, header)):
+                    result = introduce_cursor(
+                        before,
+                        after,
+                        guards,
+                        name,
+                        header,
+                        entry,
+                        latch,
+                        word,
+                        cursor,
+                        site,
+                    )
+                    if result:
+                        return result
+    return None
+
+
+def introduce_cursor(
+    before, after, guards, name, header, entry, latch, word, cursor, site
+):
+    start, carried, advance = range(
+        max(guards.definitions) + 1, max(guards.definitions) + 4
+    )
+
+    def add(result, left, right):
+        return {
+            "result": result,
+            "type": WORD,
+            "operation": {
+                "kind": "opcode",
+                "name": "add",
+                "args": [left, literal(right, WORD)],
+            },
+        }
+
+    projected = [
+        {
+            **block,
+            "instructions": [
+                inst
+                for inst in block["instructions"]
+                if inst["result"] not in cursor.erased
+            ],
+        }
+        for block in before["blocks"]
+    ]
+    projected = scalar_checks.substitute(
+        projected, {word["index"]: local(carried, WORD)}
+    )
+    if cursor.erased.intersection(dead_ssa.reads(projected, reject_undefined=False)):
+        return None
+    projected[entry]["instructions"].append(add(start, cursor.base, cursor.bias))
+    projected[latch]["instructions"].append(
+        add(advance, local(carried, WORD), cursor.stride)
+    )
+    projected[header]["phis"].append(
+        {
+            "result": carried,
+            "type": WORD,
+            "incoming": [[entry, local(start, WORD)], [latch, local(advance, WORD)]],
+        }
+    )
+    if not dead_ssa.same_definitions({**before, "blocks": projected}, after):
+        return None
+    definition, use, (source, target), outside = site
+    edges = ",".join(
+        f"({parent},{target})"
+        for parent, targets in enumerate(guards.successors)
+        for target in targets
+    )
+    code = f"""
+def {name}Edges : List MIR.GuardedWidths.Edge := [{edges}]
+theorem {name}EntryEdges :
+    {name}Edges.filter (fun e => e.2 == {header}) =
+      {sorted([(entry, header), (latch, header)])} := by decide +kernel
+def {name}Site : MIR.GuardedWidths.Site :=
+  ⟨{definition},{use},({source},{target}),{list(outside)}⟩
+theorem {name}BasePath : ¬ MIR.GuardedWidths.Bypass {name}Edges {name}Site {use} :=
+  MIR.GuardedWidths.sound {name}Edges {name}Site (by decide +kernel)
+theorem {name}Address (base index : Word) :
+    {cursor.expression} =
+      MIR.AffineLoop.address (base + {cursor.bias}#256) {cursor.stride} index := by
+  simp [MIR.AffineLoop.address, MIR.eval, MIR.shift, Word.shift,
+    BitVec.shiftLeft_eq_mul_twoPow, BitVec.add_mul, -BitVec.mul_twoPow_eq_shiftLeft]
+  <;> ac_rfl
+#print axioms {name}EntryEdges
+#print axioms {name}BasePath
+#print axioms {name}Address
+#print axioms MIR.AffineLoop.carryEntry
+"""
+    return {
+        "header": header,
+        "latch": latch,
+        "strides": [cursor.stride],
+        "keeps_index": True,
+    }, code
 
 
 def match_loop(before, after, name, guards, dominators, predecessors, header, head):

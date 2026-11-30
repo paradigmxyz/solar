@@ -90,6 +90,13 @@ def carrySimulation (base stride : Word) (guard : Guard State Event Failure)
       · simp [Step.related,carries]
         exact (addressStep base stride i).symm
 
+theorem carryEntry (base stride : Word) (guard : Guard State Event Failure)
+    (effect : Effect State Event Failure) (fuel : Nat) (state : State) :
+    observe (indexed base stride guard effect) fuel ⟨0,0,state⟩ =
+      observe (carried stride guard effect) fuel ⟨0,base,state⟩ := by
+  apply (carrySimulation base stride guard effect).observe
+  simp [carrySimulation, carries, address]
+
 def below (limit index : Word) (state : State) : List Event × Except Failure (Bool × State) :=
   ([],.ok (decide (index.toNat < limit.toNat),state))
 
