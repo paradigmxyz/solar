@@ -3,12 +3,12 @@
 
 use super::{
     Fm, Seq, Unsupported, Z, all_seqs, annotation, dedup, facts_f, fmt_f, fmt_w, halt_goals_w,
-    lean_f, lean_w, legacy_f, paths,
+    lean_f, lean_w, paths,
     smt::{self, SeqStatus, Z3},
     translate::{self, Model},
     weval, wleaves,
 };
-use crate::leaves::{Fact, Leaf, LoopLeaves, OByte, Out, Tree, Word};
+use crate::leaves::{Fact, Leaf, LoopLeaves, OByte, Out, Tree, Word, json::J};
 use alloy_primitives::U256;
 use serde_json::{Map, Value, json};
 use solar_certify_schema::invariant::{BinOp, CandidateSource, Invariant, LoopCandidate};
@@ -830,8 +830,8 @@ impl Default for Options {
 /// What the inference ends with.
 #[derive(Clone, Debug)]
 pub struct Outcome {
-    /// The report (`loop infer 1`).
-    pub report: Value,
+    /// The report (`loop infer 1`), with its formulas and measure in the positional JSON.
+    pub report: J,
     /// The invariant and measure, when every sequent screens valid.
     pub found: Option<(Vec<Fm>, Word)>,
     /// Which engine found it (or `candidate`).
@@ -847,20 +847,21 @@ impl Outcome {
     }
 
     /// The candidate file the Lean generators read during the transition (`loop infer candidate
-    /// 1`).
-    pub fn candidate_json(&self) -> Option<Value> {
+    /// 1`), its words' integers as JSON numbers of any size.
+    pub fn candidate_json(&self) -> Option<J> {
         let (inv, mu) = self.found.as_ref()?;
         let lean: Result<Vec<String>, _> = inv.iter().map(lean_f).collect();
-        Some(json!({
+        let mut c = J::from(json!({
             "format": "loop infer candidate 1",
             "source": self.source,
-            "I": inv.iter().map(legacy_value).collect::<Vec<_>>(),
-            "mu": word_value(mu),
             "I_lean": lean.ok().map(|l| format!("[{}]", l.join(", "))),
             "mu_lean": lean_w(mu).ok(),
             "I_math": inv.iter().map(fmt_f).collect::<Vec<_>>(),
             "mu_math": fmt_w(mu),
-        }))
+        }));
+        c.insert("I", J::Arr(inv.iter().map(legacy_value).collect()));
+        c.insert("mu", word_value(mu));
+        Some(c)
     }
 
     /// The schema's invariant.
@@ -873,37 +874,29 @@ impl Outcome {
     }
 }
 
-/// A formula's positional JSON value (numbers past 2^53 as strings).
-pub fn legacy_value(f: &Fm) -> Value {
-    serde_json::from_str(&quote_big(&legacy_f(f))).unwrap_or(Value::Null)
+/// A formula's positional JSON value (`["le", a, b]`), integers as JSON numbers of any size, as
+/// Python's `json` writes them.
+pub fn legacy_value(f: &Fm) -> J {
+    let tag = |t: &str, mut xs: Vec<J>| {
+        xs.insert(0, J::Str(t.into()));
+        J::Arr(xs)
+    };
+    match f {
+        Fm::Fact(e, b) => tag("fact", vec![e.legacy_json(), J::Bool(*b)]),
+        Fm::Le(a, b) => tag("le", vec![a.legacy_json(), b.legacy_json()]),
+        Fm::Lt(a, b) => tag("lt", vec![a.legacy_json(), b.legacy_json()]),
+        Fm::Eq(a, b) => tag("eq", vec![a.legacy_json(), b.legacy_json()]),
+        Fm::Lin(a, b, c, d) => {
+            tag("lin", vec![a.legacy_json(), b.legacy_json(), c.legacy_json(), d.legacy_json()])
+        }
+        Fm::Or(f, g) => tag("or", vec![legacy_value(f), legacy_value(g)]),
+        Fm::Not(f) => tag("not", vec![legacy_value(f)]),
+    }
 }
 
 /// A word's positional JSON value.
-pub fn word_value(w: &Word) -> Value {
-    serde_json::from_str(&quote_big(&w.legacy())).unwrap_or(Value::Null)
-}
-
-fn quote_big(s: &str) -> String {
-    // Words of any size: digits runs longer than 15 become strings before serde_json reads them.
-    let mut out = String::new();
-    let mut digits = String::new();
-    for ch in s.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_digit() {
-            digits.push(ch);
-            continue;
-        }
-        if !digits.is_empty() {
-            if digits.len() > 15 {
-                out.push_str(&format!("\"{digits}\""))
-            } else {
-                out.push_str(&digits)
-            }
-            digits.clear();
-        }
-        out.push(ch);
-    }
-    out.pop();
-    out
+pub fn word_value(w: &Word) -> J {
+    w.legacy_json()
 }
 
 /// The calls the concrete runs try: every word the same, 0, 1, 2, 3, 7 and 2^256 - 1.
@@ -1032,7 +1025,12 @@ pub fn infer(leaves: &LoopLeaves, opts: &Options) -> Result<Outcome, InferError>
                     .into(),
             );
             report.insert("refused".into(), "target given for leaves with a source tree".into());
-            return Ok(Outcome { report: Value::Object(report), found: None, source: None, log });
+            return Ok(Outcome {
+                report: Value::Object(report).into(),
+                found: None,
+                source: None,
+                log,
+            });
         }
         (Some(t), None) => {
             let from = leaves.tree_source.as_deref().unwrap_or("leaves file");
@@ -1078,17 +1076,19 @@ pub fn infer(leaves: &LoopLeaves, opts: &Options) -> Result<Outcome, InferError>
     if !engines.is_empty() {
         report.insert("engines".into(), Value::Object(engines.clone()));
     }
-    let done = |ctx: Ctx<'_>, report: Map<String, Value>, found, source| Outcome {
-        report: Value::Object(report),
-        found,
-        source,
-        log: ctx.log,
+    // The formulas and measure go in last, as positional JSON with exact integers.
+    let done = |ctx: Ctx<'_>, report: Map<String, Value>, legacy: &[(&str, J)], found, source| {
+        let mut report = J::from(Value::Object(report));
+        for (k, v) in legacy {
+            report.insert(k, v.clone());
+        }
+        Outcome { report, found, source, log: ctx.log }
     };
     let Some((inv, mu)) = found else {
         if opts.candidate.is_some() {
             ctx.log.push("no measure falls on every back edge".into());
             report.insert("measure".into(), Value::Null);
-            return Ok(done(ctx, report, None, None));
+            return Ok(done(ctx, report, &[], None, None));
         }
         let verdicts: Vec<(String, Value)> = engines
             .iter()
@@ -1112,12 +1112,11 @@ pub fn infer(leaves: &LoopLeaves, opts: &Options) -> Result<Outcome, InferError>
             "no invariant: {discovery} ({})",
             Value::Object(verdicts.into_iter().collect())
         ));
-        return Ok(done(ctx, report, None, None));
+        return Ok(done(ctx, report, &[], None, None));
     };
     let (seqs, fails) = ctx.check_all(&inv, &mu);
-    report.insert("I".into(), json!(inv.iter().map(legacy_value).collect::<Vec<_>>()));
+    let legacy = [("I", J::Arr(inv.iter().map(legacy_value).collect())), ("mu", word_value(&mu))];
     report.insert("I_math".into(), json!(inv.iter().map(fmt_f).collect::<Vec<_>>()));
-    report.insert("mu".into(), word_value(&mu));
     report.insert("mu_math".into(), fmt_w(&mu).into());
     report.insert("sequents".into(), seqs.len().into());
     report.insert("failed".into(), json!(fails.iter().map(Failure::to_json).collect::<Vec<_>>()));
@@ -1130,7 +1129,7 @@ pub fn infer(leaves: &LoopLeaves, opts: &Options) -> Result<Outcome, InferError>
         if let Some(cex) = concrete_cex(ctx.le, ctx.li, ctx.t, &calls) {
             report.insert("concrete".into(), cex.to_json());
         }
-        return Ok(done(ctx, report, None, None));
+        return Ok(done(ctx, report, &legacy, None, None));
     }
     report.insert("discovery".into(), "found".into());
     let n = seqs.len();
@@ -1139,7 +1138,7 @@ pub fn infer(leaves: &LoopLeaves, opts: &Options) -> Result<Outcome, InferError>
         inv.iter().map(fmt_f).collect::<Vec<_>>(),
         fmt_w(&mu)
     ));
-    Ok(done(ctx, report, Some((inv, mu)), source))
+    Ok(done(ctx, report, &legacy, Some((inv, mu)), source))
 }
 
 /// Why no candidate is emitted.
@@ -1163,7 +1162,7 @@ pub fn mir_candidate(
 ) -> Result<LoopCandidate, NoCandidate> {
     let out = infer(leaves, opts).map_err(|e| no_candidate(e.to_string(), None))?;
     let Some(invariant) = out.invariant() else {
-        let d = out.report.get("discovery").cloned().unwrap_or(Value::Null);
+        let d = out.report["discovery"].clone();
         return Err(no_candidate(format!("no invariant ({d})"), Some(out)));
     };
     Ok(LoopCandidate {
