@@ -229,12 +229,12 @@ close each one is. Each row is a run of [scripts/certify](../scripts/certify) at
 set neither `CERTIFY_ALLOW_*` override. The counter run also rebuilt its Lean package from source
 (`CERTIFY_CLEAN_BUILD=1`): without that, a run prints `CHECKED`, never `CERTIFIED`.
 
-| Contract | Result at the pins | Theorem |
+| Contract | Result at the pins | Qualifying receipt |
 |---|---|---|
-| counter | not a result: a `scripts/certify` run at the pins printed `CERTIFIED` for a regenerated statement, but that route is not a certifying path (below) and the tree is not committed | none at the pins |
-| events | refused before any proof: the bytes the compiler emits are not the pinned `bytecode.hex` | none at the pins |
-| verify_counter | refused before any proof, as events | none at the pins |
-| verify_token | refused before any proof, as events | none at the pins |
+| counter | not a result: a `scripts/certify` run at the pins printed `CERTIFIED` for a regenerated statement, but that route is not a certifying path (below) and the tree is not committed | none |
+| events | refused before any proof: the bytes the compiler emits are not the pinned `bytecode.hex` | none |
+| verify_counter | refused before any proof, as events | none |
+| verify_token | refused before any proof, as events | none |
 
 **counter.** The run printed
 `CERTIFIED counter (Counter): equivalence, termination, spec and resources by Certified.counter.Final.final`.
@@ -269,8 +269,8 @@ stops at the pinned `bytecode.hex`. A second run with that file removed, so that
 takes this run's bytes, did not certify either: it stopped before writing a statement, because the
 committed proof modules fail to build: they import stage modules the export no longer writes
 (`gen/Events/Evm5`, `gen/Counter/Evm11`, `gen/Token/Evm12`) and the earlier spec modules. Their
-committed records describe bytes from an earlier compiler build, recorded at commits that aren't
-public, so they are not results at the pins. They are pending regeneration.
+committed records describe bytes from an earlier compiler build, so they are not results at the
+pins. They are pending regeneration.
 
 The other committed directories reach less: `abi_hash`, `bank` and `mulx` record only `Compiled`
 (no specification), and `c4`, `callsqrt`, `masks`, `reader` and `w4` record only stage results. None of
