@@ -1,9 +1,11 @@
 {
   "schema": "solar-certify",
-  "version": "1.1",
+  "version": "1.2",
   "kind": "certify_request",
   "body": {
+    "any_caller": true,
     "constructor_args": [],
+    "constructor_widths": [],
     "contract": "Entry",
     "documents": [
       {
@@ -43,10 +45,31 @@
     },
     "module": "Certified.entry_f4f02513",
     "name": "entry_f4f02513",
+    "negative": {
+      "expected_class": "stage mismatch",
+      "id": "stage-opcode"
+    },
     "report": "report.json",
+    "routes": [
+      {
+        "function": "Entry.echo",
+        "route": "generic",
+        "selector": 2404511224
+      }
+    ],
     "source": {
       "path": "entry_f4f02513.sol",
       "sha256": "f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4"
+    },
+    "succeeds_witness": {
+      "args": [
+        "1",
+        "0"
+      ],
+      "arity": 2,
+      "function": "Entry.echo",
+      "selector": 2404511224,
+      "value": "0"
     },
     "tier": "certified"
   }

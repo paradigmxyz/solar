@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.1",
+  "version": "1.2",
   "kind": "fixed_fuel",
   "body": {
     "body": 12,

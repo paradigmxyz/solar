@@ -33,7 +33,8 @@ Every file is an envelope:
 | `asm_cert`, `fixed_fuel` | driver | Lean | untrusted certificates the kernel re-checks |
 | `lean_report`, `replay_receipt` | Lean | driver | what Lean checked of a module; the kernel replay of a closure |
 | `admission`, `verdict`, `record`, `run_manifest` | driver | people, CI | a run's cgroup admission, verdict, record and receipt manifest |
-| `certify_request` (1.1) | driver | Lean | what a run asks Lean to prove, and the digests of the documents it names |
+| `certify_request` (1.1) | driver | Lean | what a run asks Lean to prove, and the digests of the documents it names; from 1.2 also the succeeds-if witness, each loop function's route, any-caller, constructor widths and the negative control it is |
+| `solc_ast` (1.2) | driver (pinned solc) | Lean | solc's compact AST of the source, for Lean's source front end |
 
 ## The driver and Lean
 

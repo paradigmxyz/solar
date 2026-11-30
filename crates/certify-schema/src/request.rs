@@ -75,4 +75,86 @@ pub struct CertifyRequest {
     pub lean: LeanOptions,
     /// Where Lean writes its `lean_report`, relative to the request.
     pub report: String,
+    /// The succeeds-if witness the driver chose and validated (since 1.2).
+    #[serde(default)]
+    pub succeeds_witness: Option<SucceedsWitness>,
+    /// The route each loop function takes (since 1.2).
+    #[serde(default)]
+    pub routes: Vec<FunctionRoute>,
+    /// Whether the statement quantifies over every caller (since 1.2).
+    #[serde(default)]
+    pub any_caller: bool,
+    /// The constructor's argument widths in bits, when it has word parameters (since 1.2).
+    #[serde(default)]
+    pub constructor_widths: Vec<u16>,
+    /// The negative control this run is, if it is one (since 1.2).
+    #[serde(default)]
+    pub negative: Option<Negative>,
+}
+
+/// A call on which the source returns, which the statement's non-vacuity names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SucceedsWitness {
+    /// The function (`Contract.f`).
+    pub function: String,
+    /// Its selector.
+    pub selector: u32,
+    /// Its argument count.
+    pub arity: u32,
+    /// The argument words.
+    pub args: Vec<Int>,
+    /// The call's value.
+    pub value: Int,
+}
+
+/// How a loop function is certified.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum Route {
+    /// No loop: the generic source check.
+    Generic,
+    /// A counted loop the source erasure covers.
+    LoopErasure {
+        /// The loop, by its index in `source_facts.loops`.
+        r#loop: u32,
+    },
+    /// A `while` loop with its annotated invariant.
+    While {
+        /// The loop, by its index in `source_facts.loops`.
+        r#loop: u32,
+    },
+    /// A loop with literal bounds, unrolled.
+    Unrolled {
+        /// The loop, by its index in `source_facts.loops`.
+        r#loop: u32,
+        /// Its trip count.
+        iterations: Int,
+    },
+}
+
+/// The route one function takes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FunctionRoute {
+    /// The function (`Contract.f`).
+    pub function: String,
+    /// Its selector.
+    pub selector: u32,
+    /// Its route.
+    pub route: Route,
+}
+
+/// A negative control: an edited input that must be refused with the expected class.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Negative {
+    /// The mutant's id in the mutant table.
+    pub id: String,
+    /// The class of refusal it must get (`TheoremResult::class`).
+    pub expected_class: String,
 }

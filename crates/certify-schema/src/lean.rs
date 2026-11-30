@@ -52,6 +52,9 @@ pub struct TheoremResult {
     pub why: Option<String>,
     /// Where it failed.
     pub error: Option<LeanError>,
+    /// The class of a refusal or failure, for comparing negative controls (since 1.2).
+    #[serde(default)]
+    pub class: Option<String>,
 }
 
 /// What Lean checked of one generated module (the `#certify` command's report).

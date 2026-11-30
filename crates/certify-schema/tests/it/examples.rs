@@ -11,7 +11,10 @@ use solar_certify_schema::{
         SourceFile, StageEntry, StageKind, StageManifest,
     },
     pins::{BinaryPin, GitPin, PackagePin, Pins, SolcPin, ToolchainPin},
-    request::{CertifyRequest, DocumentRef, LeanOptions, Tier},
+    request::{
+        CertifyRequest, DocumentRef, FunctionRoute, LeanOptions, Negative, Route, SucceedsWitness,
+        Tier,
+    },
     run::{Admission, Blocked, Code, Hashes, Record, RunManifest, Status, Verdict},
     source::{Bound, Cmp, Counter, Feature, LoopKind, Recursion, SourceFacts, SourceLoop, Step},
     spec::{
@@ -499,12 +502,19 @@ pub(crate) fn example(kind: Kind) -> Document {
                 statement: Some("Certified.entry_f4f02513.Final.Statement".into()),
                 why: None,
                 error: None,
+                class: None,
             }],
             probes: [("fresh".to_string(), serde_json::json!({ "bytes": 53 }))].into(),
         }
         .into(),
         Kind::ReplayReceipt => replay().into(),
         Kind::CertifyRequest => request(),
+        Kind::SolcAst => solar_certify_schema::source::SolcAst {
+            source: SourceFile { path: "Entry.sol".into(), sha256: sha(0xf4) },
+            solc: SolcPin { version: "0.8.35".into(), sha256: sha(0x35) },
+            ast: serde_json::json!({ "absolutePath": "Entry.sol", "nodeType": "SourceUnit", "nodes": [] }),
+        }
+        .into(),
         Kind::Admission => admission().into(),
         Kind::Verdict => Verdict {
             status: Status::Blocked,
@@ -600,6 +610,24 @@ fn request() -> Document {
         constructor_args: vec![],
         lean: LeanOptions { heartbeats: 2000000, max_rec_depth: None },
         report: "report.json".into(),
+        succeeds_witness: Some(SucceedsWitness {
+            function: "Entry.echo".into(),
+            selector: 0x8f51edf8,
+            arity: 2,
+            args: vec![Int::from(1), Int::from(0)],
+            value: Int::from(0),
+        }),
+        routes: vec![FunctionRoute {
+            function: "Entry.echo".into(),
+            selector: 0x8f51edf8,
+            route: Route::Generic,
+        }],
+        any_caller: true,
+        constructor_widths: vec![],
+        negative: Some(Negative {
+            id: "stage-opcode".into(),
+            expected_class: "stage mismatch".into(),
+        }),
     }
     .into()
 }

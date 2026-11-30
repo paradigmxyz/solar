@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.1",
+  "version": "1.2",
   "kind": "lean_report",
   "body": {
     "module": "entry_f4f02513.Final",
@@ -16,6 +16,7 @@
           "Quot.sound",
           "propext"
         ],
+        "class": null,
         "error": null,
         "name": "Certified.entry_f4f02513.Final.final",
         "statement": "Certified.entry_f4f02513.Final.Statement",

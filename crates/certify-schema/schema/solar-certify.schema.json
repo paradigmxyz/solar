@@ -518,10 +518,26 @@
       "additionalProperties": false,
       "description": "What the driver asks Lean to prove.",
       "properties": {
+        "any_caller": {
+          "default": false,
+          "description": "Whether the statement quantifies over every caller (since 1.2).",
+          "type": "boolean"
+        },
         "constructor_args": {
           "description": "The constructor's argument words, for a constructor with parameters.",
           "items": {
             "$ref": "#/$defs/Int"
+          },
+          "type": "array"
+        },
+        "constructor_widths": {
+          "default": [],
+          "description": "The constructor's argument widths in bits, when it has word parameters (since 1.2).",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
           },
           "type": "array"
         },
@@ -548,13 +564,45 @@
           "description": "The run's name (`entry_f4f02513`), the last component of its Lean modules.",
           "type": "string"
         },
+        "negative": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Negative"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The negative control this run is, if it is one (since 1.2)."
+        },
         "report": {
           "description": "Where Lean writes its `lean_report`, relative to the request.",
           "type": "string"
         },
+        "routes": {
+          "default": [],
+          "description": "The route each loop function takes (since 1.2).",
+          "items": {
+            "$ref": "#/$defs/FunctionRoute"
+          },
+          "type": "array"
+        },
         "source": {
           "$ref": "#/$defs/SourceFile",
           "description": "The source, relative to the request."
+        },
+        "succeeds_witness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SucceedsWitness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The succeeds-if witness the driver chose and validated (since 1.2)."
         },
         "tier": {
           "$ref": "#/$defs/Tier",
@@ -1560,6 +1608,32 @@
         "status",
         "loops",
         "failures"
+      ],
+      "type": "object"
+    },
+    "FunctionRoute": {
+      "additionalProperties": false,
+      "description": "The route one function takes.",
+      "properties": {
+        "function": {
+          "description": "The function (`Contract.f`).",
+          "type": "string"
+        },
+        "route": {
+          "$ref": "#/$defs/Route",
+          "description": "Its route."
+        },
+        "selector": {
+          "description": "Its selector.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "function",
+        "selector",
+        "route"
       ],
       "type": "object"
     },
@@ -2592,6 +2666,11 @@
           "const": "certify_request",
           "description": "What the driver asks Lean to prove (since 1.1) ([`request::CertifyRequest`]).",
           "type": "string"
+        },
+        {
+          "const": "solc_ast",
+          "description": "solc's compact AST of a source, from the pinned solc (since 1.2) ([`source::SolcAst`]).",
+          "type": "string"
         }
       ]
     },
@@ -2908,6 +2987,25 @@
         "payable"
       ],
       "type": "string"
+    },
+    "Negative": {
+      "additionalProperties": false,
+      "description": "A negative control: an edited input that must be refused with the expected class.",
+      "properties": {
+        "expected_class": {
+          "description": "The class of refusal it must get (`TheoremResult::class`).",
+          "type": "string"
+        },
+        "id": {
+          "description": "The mutant's id in the mutant table.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "expected_class"
+      ],
+      "type": "object"
     },
     "Op": {
       "description": "`EVM.Op`.",
@@ -3758,6 +3856,96 @@
       ],
       "type": "object"
     },
+    "Route": {
+      "description": "How a loop function is certified.",
+      "oneOf": [
+        {
+          "const": "generic",
+          "description": "No loop: the generic source check.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A counted loop the source erasure covers.",
+          "properties": {
+            "loopErasure": {
+              "additionalProperties": false,
+              "properties": {
+                "loop": {
+                  "description": "The loop, by its index in `source_facts.loops`.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "loop"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "loopErasure"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A `while` loop with its annotated invariant.",
+          "properties": {
+            "while": {
+              "additionalProperties": false,
+              "properties": {
+                "loop": {
+                  "description": "The loop, by its index in `source_facts.loops`.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "loop"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "while"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A loop with literal bounds, unrolled.",
+          "properties": {
+            "unrolled": {
+              "additionalProperties": false,
+              "properties": {
+                "iterations": {
+                  "$ref": "#/$defs/Int",
+                  "description": "Its trip count."
+                },
+                "loop": {
+                  "description": "The loop, by its index in `source_facts.loops`.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "loop",
+                "iterations"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "unrolled"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "RunManifest": {
       "additionalProperties": false,
       "description": "A run's receipt manifest (`MANIFEST.json`): what was run, on what, its verdict, and the digest\nof every receipt it left.",
@@ -4057,6 +4245,29 @@
           "type": "object"
         }
       ]
+    },
+    "SolcAst": {
+      "additionalProperties": false,
+      "description": "solc's compact AST of a source, from the pinned solc (since 1.2).",
+      "properties": {
+        "ast": {
+          "description": "solc's `--ast-compact-json` output for the source, as solc wrote it."
+        },
+        "solc": {
+          "$ref": "#/$defs/SolcPin",
+          "description": "The solc that wrote it, as the pins name it."
+        },
+        "source": {
+          "$ref": "#/$defs/SourceFile",
+          "description": "The source."
+        }
+      },
+      "required": [
+        "source",
+        "solc",
+        "ast"
+      ],
+      "type": "object"
     },
     "SolcPin": {
       "additionalProperties": false,
@@ -4637,6 +4848,47 @@
         "offset",
         "type",
         "declared_in"
+      ],
+      "type": "object"
+    },
+    "SucceedsWitness": {
+      "additionalProperties": false,
+      "description": "A call on which the source returns, which the statement's non-vacuity names.",
+      "properties": {
+        "args": {
+          "description": "The argument words.",
+          "items": {
+            "$ref": "#/$defs/Int"
+          },
+          "type": "array"
+        },
+        "arity": {
+          "description": "Its argument count.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "function": {
+          "description": "The function (`Contract.f`).",
+          "type": "string"
+        },
+        "selector": {
+          "description": "Its selector.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "$ref": "#/$defs/Int",
+          "description": "The call's value."
+        }
+      },
+      "required": [
+        "function",
+        "selector",
+        "arity",
+        "args",
+        "value"
       ],
       "type": "object"
     },
@@ -5335,6 +5587,14 @@
           },
           "type": "array"
         },
+        "class": {
+          "default": null,
+          "description": "The class of a refusal or failure, for comparing negative controls (since 1.2).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "error": {
           "anyOf": [
             {
@@ -5780,7 +6040,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.1. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.2. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -6174,6 +6434,30 @@
         },
         "kind": {
           "const": "certify_request"
+        },
+        "schema": {
+          "const": "solar-certify"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schema",
+        "version",
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/SolcAst"
+        },
+        "kind": {
+          "const": "solc_ast"
         },
         "schema": {
           "const": "solar-certify"

@@ -52,7 +52,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = Version { major: 1, minor: 1 };
+pub const VERSION: Version = Version { major: 1, minor: 2 };
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -283,6 +283,8 @@ documents! {
     RunManifest(run::RunManifest) = "run_manifest",
     /// What the driver asks Lean to prove (since 1.1) ([`request::CertifyRequest`]).
     CertifyRequest(request::CertifyRequest) = "certify_request",
+    /// solc's compact AST of a source, from the pinned solc (since 1.2) ([`source::SolcAst`]).
+    SolcAst(source::SolcAst) = "solc_ast",
 }
 
 impl fmt::Display for Kind {
@@ -461,4 +463,5 @@ bodies! {
     Record(run::Record),
     RunManifest(run::RunManifest),
     CertifyRequest(request::CertifyRequest),
+    SolcAst(source::SolcAst),
 }

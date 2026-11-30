@@ -122,6 +122,26 @@ fn readers_refuse_what_they_cannot_read() {
     assert!(matches!(e, ReadError::Kind { .. }), "{e}");
 }
 
+/// A 1.1 request, without the fields 1.2 added, reads with their defaults.
+#[test]
+fn requests_of_1_1_read_at_1_2() {
+    let text = Envelope::new(examples::example(Kind::CertifyRequest)).to_json();
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["version"] = "1.1".into();
+    let body = v["body"].as_object_mut().unwrap();
+    for added in ["succeeds_witness", "routes", "any_caller", "constructor_widths", "negative"] {
+        body.remove(added).unwrap();
+    }
+    let read = Envelope::from_json(&v.to_string()).unwrap();
+    let Document::CertifyRequest(r) = read.document else { panic!("not a request") };
+    assert!(
+        r.succeeds_witness.is_none()
+            && r.routes.is_empty()
+            && !r.any_caller
+            && r.negative.is_none()
+    );
+}
+
 #[test]
 fn kinds_are_named_once() {
     let mut names: Vec<_> = Kind::ALL.iter().map(|k| k.name()).collect();

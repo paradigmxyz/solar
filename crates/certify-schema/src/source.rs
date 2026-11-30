@@ -146,3 +146,16 @@ pub struct SourceFacts {
     /// Every feature outside the subset, in source order.
     pub features: Vec<Feature>,
 }
+
+/// solc's compact AST of a source, from the pinned solc (since 1.2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SolcAst {
+    /// The source.
+    pub source: crate::manifest::SourceFile,
+    /// The solc that wrote it, as the pins name it.
+    pub solc: crate::pins::SolcPin,
+    /// solc's `--ast-compact-json` output for the source, as solc wrote it.
+    pub ast: serde_json::Value,
+}
