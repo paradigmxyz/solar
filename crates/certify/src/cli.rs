@@ -62,6 +62,8 @@ pub const ENV_VARS: &[&str] = &[
     "CARGO_TARGET_DIR",
     "CERTIFY_CGROUP_PARENT",
     "SOLC",
+    "CERTIFY_SPEC_VERIFY_BINARY",
+    "CERTIFY_SPEC_VERIFY_TREE",
     "CERTIFY_CGROUP_ROOT",
     "CERTIFY_PROC_ROOT",
     "CERTIFY_TEST_CGROUP_ROOT",
@@ -115,14 +117,14 @@ impl Env {
     /// The process's environment, restricted to [`ENV_VARS`]. A value that is not UTF-8 is kept,
     /// lossily, so that it counts as set ([`check_encoding`] refuses one the driver parses).
     pub fn from_process() -> Self {
-        Self(
-            ENV_VARS
-                .iter()
-                .filter_map(|k| {
-                    std::env::var_os(k).map(|v| (k.to_string(), v.to_string_lossy().into_owned()))
-                })
-                .collect(),
-        )
+        Self::from_vars(ENV_VARS.iter().filter_map(|k| {
+            std::env::var_os(k).map(|v| (k.to_string(), v.to_string_lossy().into_owned()))
+        }))
+    }
+
+    /// The variables of `vars` that [`ENV_VARS`] names.
+    pub fn from_vars(vars: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self(vars.into_iter().filter(|(k, _)| ENV_VARS.contains(&k.as_str())).collect())
     }
 
     /// A variable's value, when set; an empty value counts as unset, as the shell driver's
@@ -1724,6 +1726,23 @@ SOLIDITY_LEAN_DIR is not UTF-8
 LEAN_MEMORY is not UTF-8
 CERTIFY_EXAMPLES is not UTF-8
 "#]]
+        );
+    }
+
+    #[test]
+    fn spec_verify_paths_reach_the_run() {
+        let vars = [
+            ("CERTIFY_SPEC_VERIFY_BINARY", "/ro/solar-verify"),
+            ("CERTIFY_SPEC_VERIFY_TREE", "/ro/tree"),
+            ("UNRELATED", "x"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let env = Env::from_vars(vars);
+        snapbox::assert_data_eq!(
+            format!("{:?}", env.0),
+            snapbox::str![[
+                r#"{"CERTIFY_SPEC_VERIFY_BINARY": "/ro/solar-verify", "CERTIFY_SPEC_VERIFY_TREE": "/ro/tree"}"#
+            ]]
         );
     }
 
