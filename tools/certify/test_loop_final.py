@@ -1219,7 +1219,7 @@ class ExpectedStatement(unittest.TestCase):
 
     def test_manifest_in_the_final_closure(self):
         """The statement imports no stage manifest, and Final.lean does: the manifest stays in the
-        final's module closure (check_final's MODULE lines), so loop_final's stray-module check
+        final's module closure (certify check-final's modules), so loop_final's stray-module check
         accepts the run's generated modules and check_final's module axiom guard covers them."""
         import re
         import shutil
@@ -1235,7 +1235,7 @@ class ExpectedStatement(unittest.TestCase):
             shutil.copy(self.d / "F.lean", d / "Final.lean")
             for f in ("Manifest", "Spec", "Bytecode"):
                 shutil.copy(self.gen / f"{f}.lean", d / "gen" / "C" / f"{f}.lean")
-            # n.Final's closure over the generated modules here, as check_final lists it.
+            # n.Final's closure over the generated modules here, as certify check-final lists it.
             closure, todo = set(), ["n.Final"]
             while todo:
                 m = todo.pop()
@@ -1245,7 +1245,16 @@ class ExpectedStatement(unittest.TestCase):
                 f = d.joinpath(*m.split(".")[1:]).with_suffix(".lean")
                 if f.is_file():
                     todo += re.findall(r"^import (\S+)$", f.read_text(), re.MULTILINE)
-            out = "".join(f"MODULE {m} /x/{m}.olean replay\n" for m in sorted(closure))
+            out = json.dumps(
+                {
+                    "ok": True,
+                    "command": "check-final",
+                    "modules": [
+                        {"module": m, "path": f"/x/{m}.olean", "kind": "replay"}
+                        for m in sorted(closure)
+                    ],
+                }
+            )
             self.assertEqual(loop_final.stray_modules(d, "n", out), [])
             self.assertIn("n.gen.C.Manifest", closure)
         self.assertIn("import n.gen.C.Manifest\n", (self.d / "F.lean").read_text())
