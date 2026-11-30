@@ -32,9 +32,16 @@
 //! - `refused`: some function has a counterexample, and none of those is proved;
 //! - `unwitnessed`: no sample shows a spec violated (an equivalent mutant, a weak spec, or one the
 //!   samples miss); `lost` counts functions proved on the original that no longer verify;
-//! - `unchecked`: the oracle gave no result (the run then exits with status 3 unless it found a
-//!   false proof, so missing evidence never passes);
-//! - `stillborn`: the mutant does not compile or the verifier rejects the file.
+//! - `unchecked`: the oracle gave no result;
+//! - `untested`: the mutant proves something, but the oracle could test none of it (its arguments
+//!   or state are not of value types);
+//! - `stillborn`: the mutant does not compile or the verifier rejects the file;
+//! - `crashed`: the verifier panicked or was killed.
+//!
+//! The exit status says what a run shows, the first that applies: 1 a false proof; 5 a crash (of
+//! the original or of a mutant); 3 a run without an oracle result; 4 no evidence (the oracle
+//! tested none of the original's proofs, or every mutant is untested or stillborn); 2 the
+//! verifier rejects the original as a whole; 0 otherwise. Only 0 passes.
 //!
 //! The oracle is testing, not proof: it misses violations no sample reaches, and specs over
 //! state the harness cannot observe (ghost state, structs, arrays) leave samples undetermined.
@@ -260,6 +267,8 @@ struct Outcome {
     conditional: Vec<Witness>,
     /// Functions the oracle tested.
     tested: usize,
+    /// Of those, the ones the verifier proved (in some overload).
+    tested_proved: usize,
     note: Option<String>,
 }
 
@@ -363,13 +372,24 @@ fn check(
         }
     };
     let rows = json_rows(&res.stdout);
+    let err = String::from_utf8_lossy(&res.stderr);
+    // A panic (status 101) or a death by signal (no status) is a crash, never a rejection: it
+    // says nothing about the file, and the run fails on it.
+    if matches!(res.status.code(), None | Some(101)) {
+        out.result = "crashed";
+        out.note = Some(match res.status.code() {
+            None => "the verifier was killed by a signal".into(),
+            _ => err
+                .lines()
+                .find(|l| l.contains("panicked"))
+                .map_or_else(|| "the verifier panicked".into(), str::to_string),
+        });
+        let _ = std::fs::remove_file(file);
+        return out;
+    }
     if res.status.code() == Some(2) || rows.is_empty() {
         out.result = "stillborn";
-        let err = String::from_utf8_lossy(&res.stderr);
         out.note = err.lines().find(|l| l.starts_with("error")).map(str::to_string);
-        if res.status.code() == Some(101) {
-            out.result = "crashed";
-        }
         let _ = std::fs::remove_file(file);
         return out;
     }
@@ -450,6 +470,9 @@ fn check(
     for r in &rows {
         if r.status != CheckStatus::Untested {
             out.tested += 1;
+            if r.kind == Kind::Proved && partly.contains(&r.func) {
+                out.tested_proved += 1;
+            }
         }
         let func = &r.func;
         for v in &r.violations {
@@ -483,6 +506,10 @@ fn check(
         "conditional"
     } else if out.witnessed.iter().any(new) {
         "refused"
+    } else if !partly.is_empty() && out.tested_proved == 0 {
+        // Something is proved and the oracle ran none of it: no evidence either way.
+        out.note = Some("the oracle tested none of the proved functions".into());
+        "untested"
     } else {
         "unwitnessed"
     };
@@ -879,6 +906,7 @@ struct Summary<'r> {
     refused: usize,
     unwitnessed: usize,
     unchecked: usize,
+    untested: usize,
     stillborn: usize,
     crashed: usize,
     original: &'r str,
@@ -919,7 +947,14 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
         control.tested
     );
     show(control);
-    if control.result == "stillborn" || control.result == "crashed" {
+    if control.result == "crashed" {
+        eprintln!(
+            "error: the verifier crashed on the file: {}",
+            control.note.clone().unwrap_or_default()
+        );
+        std::process::exit(5);
+    }
+    if control.result == "stillborn" {
         eprintln!("error: the file does not verify: {}", control.note.clone().unwrap_or_default());
         std::process::exit(2);
     }
@@ -992,6 +1027,7 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
         refused: count("refused"),
         unwitnessed: count("unwitnessed"),
         unchecked: count("unchecked"),
+        untested: count("untested"),
         stillborn: count("stillborn"),
         crashed: count("crashed"),
         original: control.result,
@@ -1007,25 +1043,43 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
         println!("JSON {}", serde_json::to_string(&rows).expect("rows serialize"));
     }
     println!(
-        "soundness results:: {} false proofs, {} conditional, {} refused, {} unwitnessed, {} unchecked, {} stillborn, {} crashed; {} mutants",
+        "soundness results:: {} false proofs, {} conditional, {} refused, {} unwitnessed, {} unchecked, {} untested, {} stillborn, {} crashed; {} mutants",
         count("false-proof"),
         count("conditional"),
         count("refused"),
         count("unwitnessed"),
         count("unchecked"),
+        count("untested"),
         count("stillborn"),
         count("crashed"),
         plan.len()
     );
     let _ = find_on_path;
+    if false_proofs > 0 {
+        std::process::exit(1);
+    }
+    let crashed = count("crashed");
+    if crashed > 0 {
+        eprintln!("error: the verifier crashed on {crashed} mutants");
+        std::process::exit(5);
+    }
     let unchecked = count("unchecked") + usize::from(control.result == "unchecked");
-    if false_proofs == 0 && unchecked > 0 {
+    if unchecked > 0 {
         eprintln!(
             "error: {unchecked} runs gave no oracle result: nothing can be concluded about them"
         );
         std::process::exit(3);
     }
-    std::process::exit(if false_proofs == 0 { 0 } else { 1 })
+    // Evidence: the oracle ran some proof of the original, and some mutant gave it something to
+    // run.
+    let evidence = |x: &Outcome| x.result != "untested" && x.result != "stillborn";
+    if !control.verified.is_empty() && control.tested_proved == 0
+        || !outcomes.is_empty() && !outcomes.iter().any(evidence)
+    {
+        eprintln!("error: no oracle evidence: the oracle tested none of the proved functions");
+        std::process::exit(4);
+    }
+    std::process::exit(0)
 }
 
 #[cfg(test)]
