@@ -1092,6 +1092,11 @@ pub fn run_prepare(
     lean.iso = Some(crate::lake::IsoLean::new(iso_bin, &toolchain, &build_dir));
     lean.freeze_checker(&toolchain, vec![exe.clone()])?;
     lean.replay_receipt = Some(dir.join(&layout.replay));
+    // The replay runs in the step sandbox too, with the home read-only.
+    let replay_home =
+        std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| {
+            Error::refused("HOME is not set, so the replay's sandbox has no home to make read-only")
+        })?;
     // check-final's HEX: the runtime bytecode the stage manifest names, for the fresh-byte gate.
     lean.runtime_bytecode = Some(export.manifest.bytecode.hex.clone());
     lean.replay_cgroup = Some(crate::lake::ReplayCgroup {
@@ -1100,6 +1105,13 @@ pub fn run_prepare(
         hold: vec![exe.display().to_string(), "hold".into(), "--".into()],
         admission_dir: admission_dir.clone(),
         result: dir.join(REPLAY_ADMISSION),
+        sandbox: Some(crate::lake::replay_sandbox(
+            &replay_home,
+            &build_dir,
+            &dir,
+            &crate::lake::certify_executable(&lean_dir),
+            &exe,
+        )?),
     });
     let tier = tier_name(request.tier);
     let record_rel = format!("{run_rel}/{}", layout.record);
