@@ -567,3 +567,294 @@ impl BuildSnapshot {
         Err(Error::refused(message))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapbox::{assert_data_eq, str};
+    use std::{
+        fmt::Write as _,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn configs() {
+        let out = format!(
+            "{:?}\n{:?}\n",
+            SandboxConfig::home("/h", "/h/build"),
+            SandboxConfig::lean_iso("/h/build", "/h/build/iso/lean.1")
+        );
+        assert_data_eq!(
+            out,
+            str![[r#"
+SandboxConfig { mounts: [Bind { path: "/h", writable: false, hardened: false }, Tmpfs("/tmp"), Tmpfs("/dev/shm"), Tmpfs("/var/tmp"), Tmpfs("/run/user"), Bind { path: "/h/build", writable: true, hardened: false }], pid_namespace: true, cwd: None }
+SandboxConfig { mounts: [Bind { path: "/h/build", writable: false, hardened: true }, Bind { path: "/h/build/iso/lean.1", writable: true, hardened: true }, Tmpfs("/tmp"), Tmpfs("/dev/shm"), Tmpfs("/var/tmp"), Tmpfs("/run/user")], pid_namespace: true, cwd: None }
+
+"#]]
+        );
+        let old = std::env::var_os("HOME");
+        assert!(
+            SandboxConfig::home_from_env("/x").is_ok()
+                == old.as_ref().is_some_and(|h| !h.is_empty())
+        );
+    }
+
+    #[test]
+    fn iso_arguments() {
+        let scratch = Path::new("/s");
+        let mut out = String::new();
+        for args in [
+            &["A.lean", "-o", "/b/A.olean", "-i", "/b/A.ilean", "-c", "/b/A.c", "-R", "."][..],
+            &["-b", "/b/A.bc"],
+            &["A.lean", "-o"],
+            &["-o/b/A.olean"],
+            &["--olean=/b/A.olean"],
+            &["--bc=x"],
+            &["-R", "-Dx=1", "--json"],
+        ] {
+            match iso_args(&os(args), scratch) {
+                Ok(r) => writeln!(out, "{args:?} -> {:?} moves {:?}", r.args, r.moves),
+                Err(e) => writeln!(out, "{args:?} -> exit {}: {e}", e.exit()),
+            }
+            .unwrap();
+        }
+        assert_data_eq!(
+            out,
+            str![[r#"
+["A.lean", "-o", "/b/A.olean", "-i", "/b/A.ilean", "-c", "/b/A.c", "-R", "."] -> ["A.lean", "-o", "/s/out0", "-i", "/s/out1", "-c", "/s/out2", "-R", "."] moves ["/b/A.olean", "/b/A.ilean", "/b/A.c"]
+["-b", "/b/A.bc"] -> ["-b", "/s/out0"] moves ["/b/A.bc"]
+["A.lean", "-o"] -> exit 2: lean_iso: -o needs a path
+["-o/b/A.olean"] -> exit 2: lean_iso: unsupported output argument -o/b/A.olean
+["--olean=/b/A.olean"] -> exit 2: lean_iso: unsupported output argument --olean=/b/A.olean
+["--bc=x"] -> exit 2: lean_iso: unsupported output argument --bc=x
+["-R", "-Dx=1", "--json"] -> ["-R", "-Dx=1", "--json"] moves []
+
+"#]]
+        );
+    }
+
+    #[test]
+    fn outputs_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        std::fs::write(scratch.join("out0"), "olean").unwrap();
+        let moves = vec![tmp.path().join("b/A.olean"), tmp.path().join("b/A.ilean")];
+        move_outputs(&scratch, &moves).unwrap();
+        assert_eq!(util::read_to_string(&moves[0]).unwrap(), "olean");
+        assert!(!moves[1].exists());
+        std::os::unix::fs::symlink("/etc/hostname", scratch.join("out1")).unwrap();
+        let e = move_outputs(&scratch, &moves).unwrap_err();
+        assert_data_eq!(e.to_string(), str!["lean_iso: output 1 is not a regular file"]);
+    }
+
+    #[test]
+    fn modules() {
+        let lib = Path::new("/l/lib/lean");
+        let out: Vec<String> = ["Foo.olean", "Foo/Bar.olean.hash", "Foo/Bar/Baz.c", "X"]
+            .iter()
+            .map(|p| module_of(lib, &lib.join(p)))
+            .collect();
+        assert_eq!(out, ["Foo", "Foo.Bar", "Foo.Bar.Baz", "X"]);
+    }
+
+    /// A fresh copy of the build tree fixture.
+    fn build_fixture() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sandbox/lib");
+        let lib = tmp.path().join("lib");
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let e = e.unwrap();
+                if e.file_type().unwrap().is_dir() {
+                    copy(&e.path(), &to.join(e.file_name()));
+                } else {
+                    std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+                }
+            }
+        }
+        copy(&src, &lib);
+        (tmp, lib)
+    }
+
+    #[test]
+    fn build_snapshot_text() {
+        let (tmp, lib) = build_fixture();
+        let snap = BuildSnapshot::take(&lib).unwrap();
+        let text = snap.to_text();
+        assert_eq!(BuildSnapshot::parse(&lib, &text).unwrap(), snap);
+        assert_data_eq!(
+            text.replace(&tmp.path().display().to_string(), "[ROOT]"),
+            str![[r#"
+22f62e5b338b8cf38d8246cfed30228278688c7b4c27aa217e031ca28702b6a0 [ROOT]/lib/Baz.ilean
+98d9981e7ac85f54e58d480131e60150526f46e8f9221b972d5340cc7be911d3 [ROOT]/lib/Baz.olean
+717bd74dea7e13126be4ffe98bdb43fc7366c8b9c15b7eeb68295aaa5209523a [ROOT]/lib/Baz.trace
+94f5fb45e8ab78fa25cc2add83276801a301289c10c4de2d2a59c6fda32c3402 [ROOT]/lib/Foo.ilean
+93aef8f9eacdac3dc0cec4d6fb25f2957f964fd02b8193f46bb264e10d744b80 [ROOT]/lib/Foo.olean
+1c8fdac62c84fcf138bebb6bd5f759022b7ae4dc9aea2b1ed8b25bd6f83e00dd [ROOT]/lib/Foo.trace
+592d794877d5a222cb35ca89a23f5cc2a803c04393a73e26e65e4277611e007b [ROOT]/lib/Foo/Bar.ilean
+f8252f290db43a0a41c32598afac91ebbbbfbf65f41f07161c30cbb95d40280d [ROOT]/lib/Foo/Bar.olean
+c5755ac8f9a288073a09268a23748a94e4108cdc269954bbd7c6000f91f85959 [ROOT]/lib/Foo/Bar.olean.hash
+
+"#]]
+        );
+        assert!(BuildSnapshot::parse(&lib, "nospace\n").is_err());
+    }
+
+    #[test]
+    fn build_checks() {
+        let allowed: BTreeSet<String> = ["Foo.Bar".to_owned()].into();
+        let mut out = String::new();
+        let case = |out: &mut String, name: &str, change: &dyn Fn(&Path)| {
+            let (tmp, lib) = build_fixture();
+            let snap = BuildSnapshot::take(&lib).unwrap();
+            change(&lib);
+            let r = snap.check(&allowed);
+            let mut left: Vec<String> = BuildSnapshot::take(&lib)
+                .unwrap()
+                .files
+                .into_keys()
+                .map(|p| p.trim_start_matches(&format!("{}/", lib.display())).to_owned())
+                .collect();
+            left.sort();
+            let r = match r {
+                Ok(()) => "ok".to_owned(),
+                Err(e) => format!("exit {}: {e}", e.exit()),
+            };
+            writeln!(out, "{name}: {r}\n  left: {}", left.join(" ")).unwrap();
+            *out = out.replace(&tmp.path().display().to_string(), "[ROOT]");
+        };
+        case(&mut out, "nothing changed", &|_| {});
+        case(&mut out, "an allowed module rebuilt", &|l| {
+            std::fs::write(l.join("Foo/Bar.olean"), "new").unwrap();
+            std::fs::write(l.join("Foo/Bar.trace"), "new").unwrap();
+        });
+        case(&mut out, "another module changed", &|l| {
+            std::fs::write(l.join("Baz.olean"), "new").unwrap()
+        });
+        case(&mut out, "another module gone", &|l| {
+            std::fs::remove_file(l.join("Foo.ilean")).unwrap()
+        });
+        case(&mut out, "a new module", &|l| std::fs::write(l.join("Qux.olean"), "new").unwrap());
+        case(&mut out, "a link in an allowed module", &|l| {
+            std::fs::remove_file(l.join("Foo/Bar.olean")).unwrap();
+            std::os::unix::fs::symlink("../Baz.olean", l.join("Foo/Bar.olean")).unwrap();
+        });
+        case(&mut out, "a link to a directory", &|l| {
+            std::os::unix::fs::symlink("Foo", l.join("Dir")).unwrap();
+        });
+        assert_data_eq!(
+            out,
+            str![[r#"
+nothing changed: ok
+  left: Baz.ilean Baz.olean Baz.trace Foo.ilean Foo.olean Foo.trace Foo/Bar.ilean Foo/Bar.olean Foo/Bar.olean.hash
+an allowed module rebuilt: ok
+  left: Baz.ilean Baz.olean Baz.trace Foo.ilean Foo.olean Foo.trace Foo/Bar.ilean Foo/Bar.olean Foo/Bar.olean.hash Foo/Bar.trace
+another module changed: exit 1: guard_build: changed outside the modules this step may build: [ROOT]/lib/Baz.olean
+  left: Foo.ilean Foo.olean Foo.trace Foo/Bar.ilean Foo/Bar.olean Foo/Bar.olean.hash
+another module gone: exit 1: guard_build: changed outside the modules this step may build: [ROOT]/lib/Foo.ilean
+  left: Baz.ilean Baz.olean Baz.trace Foo/Bar.ilean Foo/Bar.olean Foo/Bar.olean.hash
+a new module: exit 1: guard_build: changed outside the modules this step may build: [ROOT]/lib/Qux.olean
+  left: Baz.ilean Baz.olean Baz.trace Foo.ilean Foo.olean Foo.trace Foo/Bar.ilean Foo/Bar.olean Foo/Bar.olean.hash
+a link in an allowed module: exit 1: guard_build: changed outside the modules this step may build: [ROOT]/lib/Foo/Bar.olean
+  left: Baz.ilean Baz.olean Baz.trace Foo.ilean Foo.olean Foo.trace
+a link to a directory: ok
+  left: Baz.ilean Baz.olean Baz.trace Foo.ilean Foo.olean Foo.trace Foo/Bar.ilean Foo/Bar.olean Foo/Bar.olean.hash
+
+"#]]
+        );
+    }
+
+    /// Whether this host lets the tests enter user namespaces.
+    fn userns() -> bool {
+        match check_userns() {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn read_only_home() {
+        if !userns() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let rw = home.join("build");
+        std::fs::create_dir_all(&rw).unwrap();
+        let cfg = SandboxConfig {
+            mounts: vec![
+                Mount::Bind { path: home.clone(), writable: false, hardened: false },
+                Mount::Bind { path: rw.clone(), writable: true, hardened: true },
+            ],
+            pid_namespace: true,
+            cwd: Some(rw.clone()),
+        };
+        let status = |args: &[&Path]| {
+            let mut cmd = Command::new("touch");
+            cmd.args(args).stderr(Stdio::null());
+            spawn(&mut cmd, &cfg).unwrap().wait().unwrap().success()
+        };
+        assert!(!status(&[&home.join("x")]));
+        assert!(status(&[&rw.join("y"), Path::new("relative")]));
+        assert!(!home.join("x").exists());
+        assert!(rw.join("y").exists() && rw.join("relative").exists());
+
+        // The command is the first process of its PID namespace, with its own /proc.
+        let out = Command::new("readlink").arg("/proc/self").output_sandboxed(&cfg);
+        assert_eq!(out.trim(), "1");
+    }
+
+    #[test]
+    fn spawn_returns_while_the_command_runs() {
+        if !userns() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = SandboxConfig {
+            mounts: vec![Mount::Bind {
+                path: tmp.path().to_owned(),
+                writable: false,
+                hardened: false,
+            }],
+            pid_namespace: true,
+            cwd: None,
+        };
+        let start = Instant::now();
+        let mut child = spawn(Command::new("sleep").arg("2"), &cfg).unwrap();
+        assert!(start.elapsed() < Duration::from_millis(1500));
+        assert!(child.wait().unwrap().success());
+        let mut missing = Command::new("/nonexistent/program");
+        let e = spawn(&mut missing, &cfg).unwrap_err();
+        assert_data_eq!(
+            e.to_string(),
+            str![
+                "certify: error: cannot start /nonexistent/program in the sandbox: No such file or directory (os error 2)"
+            ]
+        );
+        let mut fails = Command::new("false");
+        assert_eq!(spawn(&mut fails, &cfg).unwrap().wait().unwrap().code(), Some(1));
+    }
+
+    trait OutputSandboxed {
+        fn output_sandboxed(&mut self, cfg: &SandboxConfig) -> String;
+    }
+
+    impl OutputSandboxed for Command {
+        fn output_sandboxed(&mut self, cfg: &SandboxConfig) -> String {
+            self.stdout(Stdio::piped());
+            let child = spawn(self, cfg).unwrap();
+            let out = child.wait_with_output().unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        }
+    }
+}
