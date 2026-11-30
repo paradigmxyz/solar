@@ -166,7 +166,8 @@ pub(crate) struct Row {
     pub contract: String,
 }
 
-/// Parses a run's list: blank lines and lines starting with `#` are skipped; every other line must
+/// Parses a run's list: only empty lines and lines starting with `#` are skipped (a line of only
+/// whitespace or tabs is a malformed record); every other line must
 /// be exactly three non-empty tab-separated fields, and ids must be distinct (each names a report
 /// file). Any other line refuses the whole list, by its line number, so no listed contract is
 /// silently left unchecked.
@@ -174,7 +175,7 @@ pub(crate) fn parse_list(text: &str) -> Result<Vec<Row>, String> {
     let mut rows = vec![];
     let mut ids = std::collections::BTreeSet::new();
     for (n, line) in text.lines().enumerate() {
-        if line.trim().is_empty() || line.starts_with('#') {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let fields: Vec<&str> = line.split('\t').collect();

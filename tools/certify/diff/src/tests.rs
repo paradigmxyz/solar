@@ -315,3 +315,18 @@ fn list_refuses_malformed_rows() {
     }
     assert_eq!(parse_list("# only comments\n\n").unwrap(), vec![]);
 }
+
+/// A record of only tabs or whitespace is malformed, not blank.
+#[test]
+fn list_refuses_whitespace_records() {
+    for (bad, why) in [
+        ("a\tA.sol\tA\n\t\t\n", "two tabs"),
+        ("a\tA.sol\tA\n \t \t \n", "padded empty fields"),
+        ("a\tA.sol\tA\n   \n", "spaces only"),
+        ("\t\n", "one tab"),
+    ] {
+        let e = parse_list(bad).expect_err(why);
+        assert!(e.starts_with("line "), "{why}: {e}");
+    }
+    assert_eq!(parse_list("a\tA.sol\tA\n\n# c\n").unwrap().len(), 1, "an empty line is skipped");
+}
