@@ -14,7 +14,7 @@
       "literal": "10"
     },
     "max_item_cost": 22,
-    "max_iterations": "18970325044949",
+    "max_iterations": "18970325044948",
     "memory": "6",
     "per_iteration_gas": "972400",
     "selector": null,

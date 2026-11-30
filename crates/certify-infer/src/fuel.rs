@@ -239,9 +239,7 @@ pub(crate) fn cfg_loop(blocks: &[Vec<I>]) -> Result<CfgLoop, Unsupported> {
     let heads: Vec<usize> = comp
         .iter()
         .copied()
-        .filter(|&v| {
-            v == 0 || reach.iter().any(|u| !comp.contains(u) && succ[*u].contains(&v))
-        })
+        .filter(|&v| v == 0 || reach.iter().any(|u| !comp.contains(u) && succ[*u].contains(&v)))
         .collect();
     if heads.len() != 1 {
         return unsupported(format!(
@@ -333,9 +331,10 @@ pub fn fixed_fuel(
         ));
     }
     let f = fuel(program, bound.iterations)?;
-    let inferred = asm::infer(program, code, false, None, &BTreeMap::new()).map_err(|e| match e {
-        InferError::Unbounded(s) | InferError::Other(s) => Unsupported(s),
-    })?;
+    let inferred =
+        asm::infer(program, code, false, None, &BTreeMap::new()).map_err(|e| match e {
+            InferError::Unbounded(s) | InferError::Other(s) => Unsupported(s),
+        })?;
     let bmax = inferred.cert.costs.iter().copied().max().unwrap_or(0);
     let mem = gas::memory_cost(inferred.top);
     let item = U512::from(gas::ITEM);
@@ -344,13 +343,14 @@ pub fn fixed_fuel(
     let g = item * f.fuel * U512::from(bmax) + mem;
     debug_assert_eq!(g, U512::from(bound.iterations) * per_iter + exit_gas);
     let literal = matches!(bound.limit, Limit::Literal(_));
-    // The largest iteration count whose bound stays below 2^64.
+    // `Kmax`: the largest iteration count whose bound fits in 64 bits, `-1` when none does.
+    // NOTE: a loop whose iterations cost nothing fits at any count, which the word range covers.
     let max_iterations = if exit_gas >= gas_limit() {
-        U512::ZERO
+        "-1".parse().expect("an integer")
     } else if per_iter.is_zero() {
-        U512::from(U256::MAX)
+        int(U512::from(U256::MAX))
     } else {
-        (gas_limit() - U512::from(1u8) - exit_gas) / per_iter + U512::from(1u8)
+        int((gas_limit() - U512::from(1u8) - exit_gas) / per_iter)
     };
     let verdict = if g < gas_limit() { FuelVerdict::Bounded } else { FuelVerdict::OutOfGas };
     Ok(FixedFuel {
@@ -370,9 +370,10 @@ pub fn fixed_fuel(
         per_iteration_gas: int(per_iter),
         exit_gas: int(exit_gas),
         gas: literal.then(|| int(g)),
-        max_iterations: int(max_iterations),
+        max_iterations,
         verdict,
-        why: (verdict != FuelVerdict::Bounded).then(|| format!("the fixed bound {g} is at least 2^64")),
+        why: (verdict != FuelVerdict::Bounded)
+            .then(|| format!("the fixed bound {g} is at least 2^64")),
     })
 }
 
@@ -386,7 +387,13 @@ pub fn verdict_line(result: &Result<(FixedFuel, Fuel, U256), Unsupported>) -> (i
             let g = item * f.fuel * U512::from(ob.max_item_cost)
                 + ob.memory.as_str().parse::<U512>().expect("a number");
             if ob.verdict == FuelVerdict::Bounded {
-                (0, format!("BOUNDED {g}: {m} iterations of at most {} blocks, fuel {}", f.body, f.fuel))
+                (
+                    0,
+                    format!(
+                        "BOUNDED {g}: {m} iterations of at most {} blocks, fuel {}",
+                        f.body, f.fuel
+                    ),
+                )
             } else {
                 let limit = if matches!(ob.limit, Limit::Literal(_)) { "literal" } else { "word" };
                 (

@@ -139,7 +139,10 @@ fn effect_name(e: &Effect) -> Option<&'static str> {
         Effect::Codecopy => "codecopy",
         Effect::Create => "create",
         Effect::Create2 => "create2",
-        Effect::Log { .. } | Effect::Env { .. } | Effect::Call { .. } | Effect::Immutable { .. } => {
+        Effect::Log { .. }
+        | Effect::Env { .. }
+        | Effect::Call { .. }
+        | Effect::Immutable { .. } => {
             return None;
         }
     })

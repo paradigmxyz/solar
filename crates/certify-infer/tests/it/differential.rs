@@ -6,9 +6,7 @@
 use alloy_primitives::U256;
 use serde_json::{Value, json};
 use snapbox::{Data, assert_data_eq};
-use solar_certify_infer::{
-    Contract, Inferred, asm, fuel,
-};
+use solar_certify_infer::{Contract, Inferred, asm, fuel};
 use solar_certify_schema::cert::AsmRoute;
 use std::{collections::BTreeMap, path::Path};
 
@@ -35,7 +33,8 @@ fn cert(i: &Inferred) -> Value {
         out["knowns"] = k
             .iter()
             .map(|ws| ws.iter().map(|w| w.map(s).unwrap_or(Value::Null)).collect::<Vec<_>>())
-            .collect::<Vec<_>>().into();
+            .collect::<Vec<_>>()
+            .into();
     }
     out
 }
@@ -60,12 +59,14 @@ fn actual(dir: &Path) -> String {
     });
     let mut bail = Vec::new();
     let dyn_ = asm::infer(p, code, true, Some(&mut bail), &BTreeMap::new());
-    let dyn_ = attempt(dyn_, |i| {
-        json!({ "cert": cert(&i), "bail": bail.iter().map(s).collect::<Vec<_>>() })
-    });
-    let fuel10 = attempt(fuel::fuel(p, U256::from(10)), |f| {
-        json!({ "header": s(f.header), "B": s(f.body), "X": s(f.exit), "E": s(f.entry), "F": s(f.fuel) })
-    });
+    let dyn_ = attempt(
+        dyn_,
+        |i| json!({ "cert": cert(&i), "bail": bail.iter().map(s).collect::<Vec<_>>() }),
+    );
+    let fuel10 = attempt(
+        fuel::fuel(p, U256::from(10)),
+        |f| json!({ "header": s(f.header), "B": s(f.body), "X": s(f.exit), "E": s(f.entry), "F": s(f.fuel) }),
+    );
     let out = json!({
         "stage": c.stage,
         "outside": asm::outside(p, false).is_some(),
@@ -81,8 +82,11 @@ fn actual(dir: &Path) -> String {
 #[allow(clippy::disallowed_methods)]
 fn certificates_match_the_recorded_ones() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let mut dirs: Vec<_> =
-        std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
+    let mut dirs: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect();
     dirs.sort();
     assert!(!dirs.is_empty());
     let mut differ = Vec::new();
