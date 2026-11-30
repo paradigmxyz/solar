@@ -55,7 +55,6 @@ import sys
 import tempfile
 
 import export_ns
-import module_axioms
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -90,6 +89,38 @@ REFUSED = 2
 # The loop cut hook's lake options: -R so the lakefile is elaborated with this -K, at the generated
 # library's cap (generic.GEN_LEAN_MEMORY; Counter's Obl fails the kernel at 6000).
 LAKE = ["lake", "-R", "-KleanMemory=12000"]
+# The audit commands are solidity-lean's certify executable (Certify/Audit), run as
+# [*LAKE, "exe", "certify", COMMAND, ...]; each prints one JSON object on stdout.
+
+
+def certify_result(out):
+    """The JSON object a certify command printed last on stdout, or {}."""
+    for line in reversed(out.splitlines()):
+        if line.startswith("{"):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                return {}
+            return r if isinstance(r, dict) else {}
+    return {}
+
+
+def certify_axioms(run, lake, lean_dir, env, root, modules):
+    """None when `certify axioms ROOT MODULE...` passes on MODULES (dotted names under ROOT, already
+    built in LEAN_DIR), else why not: every declaration of every module under ROOT they reach, used or
+    not, depends only on propext, Classical.choice and Quot.sound, and none is an axiom declaration,
+    unsafe, or has its code replaced (@[extern], @[implemented_by]). RUN(cmd, cwd=, env=) returns
+    (rc, out, err); LAKE is the caller's lake prefix."""
+    mods = sorted({m.replace("/", ".") for m in modules})
+    if not mods:
+        return None
+    rc, out, err = run([*lake, "exe", "certify", "axioms", root, *mods], cwd=lean_dir, env=env)
+    r = certify_result(out)
+    if rc == 0 and r.get("ok") is True:
+        return None
+    return "module axioms: " + (r.get("error") or (err + out).strip()[-300:])[:500]
+
+
 # keep(label, output) -> (log name or None, tail): the driver's keeper of failed builds' logs
 # (generic.keep_log), set by hook; None keeps none.
 KEEP = None
@@ -508,7 +539,7 @@ def obligations(
             kept(f"{name}.Loops.{fname}.Obl", out + err),
         )
     # Every declaration of the obligations and the generated modules they reach, used or not.
-    why = module_axioms.guard(run, LAKE, lean_dir, lake_env, name, [obl])
+    why = certify_axioms(run, LAKE, lean_dir, lake_env, name, [obl])
     if why is not None:
         raise Stop("obligations", f"{obl}: {why}")
     return files, measure, route

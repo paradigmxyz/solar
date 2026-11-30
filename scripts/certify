@@ -67,8 +67,8 @@
 # Environment: SOLIDITY_LEAN_DIR, SOLAR, CERTIFY_SKIP_BUILD, LEAN_MEMORY (MB per Lean process,
 # default 3000), LEAN_NUM_THREADS (default 1: threads per Lean process), CERTIFY_LAKE_JOBS (default
 # 1: Lean processes lake runs at once; peak memory is about CERTIFY_LAKE_JOBS * LEAN_MEMORY),
-# CERTIFY_REPLAY_SHARDS (default 1) and CERTIFY_REPLAY_MEMORY (MB per Lean process of the kernel
-# replay, default LEAN_MEMORY; peak memory is about CERTIFY_REPLAY_SHARDS * CERTIFY_REPLAY_MEMORY),
+# CERTIFY_REPLAY_SHARDS (default 1: Lean tasks of the one kernel replay process) and
+# CERTIFY_REPLAY_MEMORY (MB the kernel replay process is admitted with, default LEAN_MEMORY),
 # CARGO_BUILD_JOBS (default 2), CERTIFY_WRAP (a
 # command prefix for every cargo, lake and lean process, such as a job slot limiter),
 # CERTIFY_EXAMPLES (default Certified). Two escape hatches, each reported in the result line and
@@ -92,9 +92,9 @@ export LEAN_MEMORY="${LEAN_MEMORY:-3000}"
 memory="$LEAN_MEMORY"
 # Several Lean processes at once start only when their caps fit the run's cgroup memory limit.
 bash "$here/admit.sh" "$CERTIFY_LAKE_JOBS" "$memory" || exit 1
-# The kernel replay of final's closure (step 6b) loads the whole closure into each of its Lean
-# processes, which can need more than any one module's build: CERTIFY_REPLAY_MEMORY caps them on
-# their own, LEAN_MEMORY by default.
+# The kernel replay of final's closure (step 6b) loads the whole closure into its process, which
+# can need more than any one module's build: CERTIFY_REPLAY_MEMORY admits it on its own, LEAN_MEMORY
+# by default.
 replay_memory="${CERTIFY_REPLAY_MEMORY:-$memory}"
 [[ "$replay_memory" =~ ^[1-9][0-9]*$ ]] || { echo "certify: error: CERTIFY_REPLAY_MEMORY must be a positive integer" >&2; exit 1; }
 examples="${CERTIFY_EXAMPLES:-Certified}"
@@ -522,6 +522,20 @@ echo "== 5. build and audit the proofs"
 # compiled forms of this contract's modules (its proofs, generated stages, statement and published
 # proof) are removed with their traces, so that each is built again from the source this run wrote.
 rm -rf "$lean_dir/.lake/build/lib/lean/$name" "$lean_dir/.lake/build/ir/$name"
+# The checker of the published statement and the kernel replay of its closure are solidity-lean's
+# certify executable (Certify/Audit: check-final, replay), built now from the pinned checkout,
+# outside the sandbox and before any generated module is compiled, and kept outside the build
+# directory (no_planted_bins refuses executables there). The driver runs it by absolute path under
+# lake env.
+certify_bin="$lean_dir/.lake/certify-tool/certify"
+rm -rf "$lean_dir/.lake/certify-tool" "$lean_dir/.lake/build/bin"
+printf 'certify: '
+(cd "$lean_dir" && ${threads[@]+"${threads[@]}"} lake "-KleanMemory=$memory" build certify > "$lean_dir/.lake/certify-tool.log" 2>&1) ||
+    { tail -40 "$lean_dir/.lake/certify-tool.log" >&2; die "solidity-lean's certify executable does not build"; }
+tail -n 1 "$lean_dir/.lake/certify-tool.log"
+mkdir -p "$lean_dir/.lake/certify-tool"
+cp "$lean_dir/.lake/build/bin/certify" "$certify_bin" || die "cannot copy the certify executable"
+rm -rf "$lean_dir/.lake/build/bin"
 if [[ $lakefile == lakefile.lean ]]; then
     if ! grep -Eq "^lean_lib («$name»|$name)( |$)" lakefile.lean; then
         cat >> lakefile.lean <<EOF
@@ -947,8 +961,8 @@ PYEOF
     # when the checker fails or lists none, so that a fingerprint never covers an empty closure.
     closure_oleans() {
         local listing
-        listing="$(lake env "$toolchain/bin/lean" --run "$here/check_final.lean" --closure "$1")" || return 1
-        awk '$1 == "MODULE" { print $3 }' <<<"$listing" | grep . || return 1
+        listing="$(lake env "$certify_bin" check-final --closure "$1")" || return 1
+        python3 -c 'import json, sys; [print(m["path"]) for m in json.load(sys.stdin)["modules"]]' <<<"$listing" | grep . || return 1
     }
     # fingerprint_files: what the fingerprint covers, each producer's status checked (a group
     # piped on would report only its last command's).
@@ -963,7 +977,7 @@ PYEOF
         for f in "$final_record" "$lean_dir/.lake/certify-$name.json.binding" "$lean_dir/.lake/certify-vacuous-$name"                 "$lean_dir/.lake/certify-$name.json.source" "$lean_dir/.lake/certify-$name.json.linearization" "$dir/Statement.lean" "$dir/Final.lean"                 "$lean_dir/.lake/certify-headline-$name.out" "$lean_dir/.lake/certify-audit-$name.out"; do
             if [[ -e "$f" ]]; then echo "$f"; fi
         done
-        printf '%s\n' "$root/scripts/certify"
+        printf '%s\n' "$root/scripts/certify" "$certify_bin"
     }
     fingerprint() {
         local files
@@ -1007,24 +1021,29 @@ PYEOF
     # final's axioms are the three admitted.
     proof_mod="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["proof_module"])' "$dir/shape.json")"
     no_planted_bins
-    if ! lake env "$toolchain/bin/lean" --run "$here/check_final.lean" "$name" "$proof_mod" > "$log" 2>&1; then
-        cat "$log" >&2
+    if ! lake env "$certify_bin" check-final "$name" "$proof_mod" > "$log" 2> "$log.err"; then
+        cat "$log" "$log.err" >&2
         die "the checker refuses the published statement of $name"
     fi
-    grep -v '^MODULE ' "$log"
+    python3 - "$log" <<'PYEOF' || die "cannot read the checker's result"
+import json, sys
+r = json.load(open(sys.argv[1]))
+g = r["module_axioms"]
+print(f"STATEMENT {r['statement']} := {r['statement_value']}")
+print(f"MODULE-AXIOMS {g['declarations']} declarations in {g['modules']} modules of {g['root']}: within propext, Classical.choice and Quot.sound")
+print("check-final: " + r["message"])
+PYEOF
     # Every module of final's closure that is not upstream must come from a committed, unchanged
     # source, or be one of this contract's own modules: an untracked, ignored or edited file
     # (another contract's generated module among them) imported by the statement or its proof is
     # a provenance caveat.
     unbound="$(python3 - "$log" "$lean_dir" "$name" "$here/clean_tree.py" <<'PYEOF'
-import os, re, subprocess, sys, tempfile
+import json, os, re, subprocess, sys, tempfile
 log, top, name, ct = sys.argv[1:]
 need = {}
 out = []
-for line in open(log):
-    if not line.startswith("MODULE "):
-        continue
-    _, mod, path, kind, *_ = line.split()
+for m in json.load(open(log))["modules"]:
+    mod, path, kind = m["module"], m["path"], m["kind"]
     if kind != "replay" or mod == name or mod.startswith(name + "."):
         continue
     marker = "/.lake/build/lib/lean/"
@@ -1056,41 +1075,36 @@ PYEOF
         caveats+=("provenance: final's closure imports modules whose sources are not committed: $(head -5 <<<"$unbound" | tr '\n' ';')")
     # An olean can hold a declaration the kernel never checked (a proof module may add one with the
     # kernel check switched off), so the kernel replays final's whole constant closure in this run
-    # (tools/certify/replay_closure.lean): every constant final's type and proof reach, through
-    # types and values, inductive blocks, constructors and recursors, Init's, Std's, Lean's and the
-    # upstream packages' included, from an empty environment, nothing skipped for an earlier run or
-    # trusted for its module or directory. It also refuses a closure with an unsafe or partial
-    # constant or an axiom beyond propext, Classical.choice and Quot.sound, and a final whose type
-    # is not exactly the statement. CERTIFY_REPLAY_SHARDS=N (default 1) splits the proofs of the
-    # closure's theorems into N shards run at once, each checking every other constant; the run
-    # holds N lean processes of at most CERTIFY_REPLAY_MEMORY MB each, admitted like lake's jobs.
-    # tools/certify/replay.py closure accounts for it: every shard exits 0 on the same closure and
-    # their proofs are an exact disjoint union of its theorems, or the run fails.
+    # (certify replay, solidity-lean's Certify/Audit/Replay.lean): every constant final's type and
+    # proof reach, through types and values, inductive blocks, constructors and recursors, Init's,
+    # Std's, Lean's and the upstream packages' included, from an empty environment, nothing skipped
+    # for an earlier run or trusted for its module or directory. It also refuses a closure with an
+    # unsafe or partial constant or an axiom beyond propext, Classical.choice and Quot.sound, and a
+    # final whose type is not exactly the statement. CERTIFY_REPLAY_SHARDS=N (default 1) splits the
+    # proofs of the closure's theorems into N shards, Lean tasks of the one process, each checking
+    # every other constant on its own kernel environment; the process is admitted with
+    # CERTIFY_REPLAY_MEMORY MB. It accounts for its shards' records (every shard exits 0 on the same
+    # closure and their proofs are an exact disjoint union of its theorems) and writes the receipt,
+    # or the run fails; its kernel must be the toolchain's (the same Lean commit).
     [[ "${CERTIFY_REPLAY_TRUST_UPSTREAM:-}" != 1 ]] ||
         die "CERTIFY_REPLAY_TRUST_UPSTREAM is gone: the kernel replays final's whole constant closure in every run"
     shards="${CERTIFY_REPLAY_SHARDS:-1}"
     [[ "$shards" =~ ^[1-9][0-9]*$ ]] || die "CERTIFY_REPLAY_SHARDS is not a positive number: $shards"
-    bash "$here/admit.sh" "$shards" "$replay_memory" ||
-        die "$shards replay shard(s) of $replay_memory MB (CERTIFY_REPLAY_MEMORY) are not admitted"
+    bash "$here/admit.sh" 1 "$replay_memory" ||
+        die "the kernel replay of $replay_memory MB (CERTIFY_REPLAY_MEMORY) is not admitted"
     stmt_const="Certified.$name.Final.Statement"
     replay_prefix="$lean_dir/.lake/certify-$name.closure"
     rm -f "$replay_prefix".*
     no_planted_bins
-    echo "kernel replay of the closure of $final_thm: $shards shard(s), at most $replay_memory MB each"
-    replay_pids=()
-    for ((k = 0; k < shards; k++)); do
-        (
-            st=0
-            lake env "$toolchain/bin/lean" -M "$replay_memory" --run "$here/replay_closure.lean" "$name.Final" "$final_thm" \
-                "$stmt_const" "$replay_prefix.$k-of-$shards" "$k" "$shards" > "$replay_prefix.$k-of-$shards.out" 2>&1 || st=$?
-            echo "$st" > "$replay_prefix.$k-of-$shards.status"
-        ) &
-        replay_pids+=("$!")
-    done
-    for p in "${replay_pids[@]}"; do wait "$p" || die "a shard of the kernel replay of $name.Final's closure did not record its status"; done
-    grep -h -E '^(CLOSURE|AXIOMS|SHARD|REPLAYED|replay_closure:)' "$replay_prefix".*-of-"$shards".out || true
-    python3 "$here/replay.py" closure "$replay_prefix" "$shards" "$replay_receipt" --theorem "$final_thm" \
-        --statement "$stmt_const" --toolchain "$toolchain" --checker "$toolchain/bin/lean" --tool "$here/replay_closure.lean" ||
+    echo "kernel replay of the closure of $final_thm: $shards shard(s)"
+    replay_status=0
+    lake env "$certify_bin" replay "$name.Final" "$final_thm" "$stmt_const" "$replay_prefix" \
+        --receipt "$replay_receipt" --toolchain "$toolchain" --shards "$shards" \
+        > "$replay_prefix.json" 2> "$replay_prefix.err" || replay_status=$?
+    grep -h -E '^(CLOSURE|AXIOMS|SHARD|REPLAYED|replay:)' "$replay_prefix".*-of-"$shards".out || true
+    python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r.get("message") or "certify replay: " + r.get("error", ""))' \
+        "$replay_prefix.json" || cat "$replay_prefix.json" "$replay_prefix.err" >&2
+    [[ $replay_status -eq 0 && -s "$replay_receipt" ]] ||
         die "the kernel replay of $name.Final's closure is not accounted for"
     audit "$lean_dir/.lake/certify-final-$name.out" "$name.Final" -- "$final_thm"
     closure_after="$(closure_fp)" || die "cannot fingerprint final's closure"

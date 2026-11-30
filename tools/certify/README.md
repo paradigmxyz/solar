@@ -11,11 +11,13 @@ scripts/certify tools/certify/examples/counter.sol
 ```
 
 All Lean lives in [paradigmxyz/solidity-lean](https://github.com/paradigmxyz/solidity-lean)
-(EvmYul, SolidCore, SolarTV, Loom, Verify and the generated per-contract `Certified/`). This repository
-holds no `.lean` files of its own for certification: [solidity-lean.rev](solidity-lean.rev)
+(EvmYul, SolidCore, SolarTV, Loom, Verify, Certify and the generated per-contract `Certified/`).
+This repository holds no `.lean` files of its own for certification: [solidity-lean.rev](solidity-lean.rev)
 pins the solidity-lean commit the generated proofs are checked against, and the driver checks it
 out in `target/certify/solidity-lean` (or uses `SOLIDITY_LEAN_DIR`, which must be at that
-commit).
+commit). The audits of a run (the checker of the published statement, the kernel replay of its
+closure and the module-wide axiom guard) are that checkout's `lake exe certify` (its
+Certify/README.md).
 
 What a run does:
 
@@ -207,9 +209,9 @@ loop function's final theorem in the same clone: the backend stage proofs of the
 run's bytes, `LoopJoin.join` (solidity-lean's `EraseLoopFinal.final_of_generated`, hence
 `EraseLoopJoin.eraseLoop_certified_generated`), and a `shape.json` for final.py with
 `iteration_bound` (the loop's limit bounded by `K ≤ Kmax`) and `source_ast`. It builds
-`NAME.Final` and checks it with check_final.lean and the run's bytes. The statement covers the loop
-function's calls from any storage (runtime only), with the specification `True` and its vacuity
-declared, so the run stays `BLOCKED`; the record's `loop_final` holds the checked statement or
+`NAME.Final` and checks it with `certify check-final` and the run's bytes. The statement covers
+the loop function's calls from any storage (runtime only), with the specification `True` and its
+vacuity declared, so the run stays `BLOCKED`; the record's `loop_final` holds the checked statement or
 the step that refused (`route`, `functions`, `abi`, `resources`, `export`, `stages`,
 `statement`, `build`, `check`). [test_loop_final.py](test_loop_final.py) runs without Lean.
 
@@ -253,7 +255,8 @@ the triples a specified contract names, and proves that the checker rejects the 
 jump target moved, an SSTORE dropped and an unsupported opcode.
 
 The statement is its own module, `NAME.Statement`, which never imports the proof module, and
-`NAME.Final` only proves it. [check_final.lean](check_final.lean), which imports nothing but Lean,
+`NAME.Final` only proves it. The checker is solidity-lean's `certify check-final`
+(Certify/Audit/CheckFinal.lean, an executable that loads nothing but Lean), which
 reads the built environments and requires `final`'s type to be exactly `NAME.Statement`'s
 `Statement`, that module not to import the proof module, and `final`'s axioms to be `propext`,
 `Classical.choice` and `Quot.sound`: no name, alias, notation or macro of the proof module changes
@@ -274,23 +277,32 @@ specifications (with no witness, a `sorryAx` witness, or a proof the kernel acce
 module that declares the statement's names, aliases its name or rewrites its command by a macro.
 
 The kernel replays the published theorem's whole constant closure in every run, with nothing skipped
-for an earlier one ([replay_closure.lean](replay_closure.lean)): every constant its type and proof
-reach, through types and values, inductive blocks, constructors and recursors, the toolchain's and
-the upstream lake packages' (Mathlib, Batteries, Aesop and the rest) included, from an empty
-environment. A closure with an unsafe or partial constant or an axiom beyond `propext`,
-`Classical.choice` and `Quot.sound` fails, and so does a theorem whose type is not exactly the
-statement. `CERTIFY_REPLAY_SHARDS=N` splits the proofs of the closure's theorems into N shards that
-run at once. The proof builds in a mount namespace where all of HOME is read-only but the package's
-.lake, and what later steps read is fingerprinted before and after it; a toolchain or package
-altered before the run is not detected.
+for an earlier one (solidity-lean's `certify replay`, Certify/Audit/Replay.lean): every constant
+its type and proof reach, through types and values, inductive blocks, constructors and recursors,
+the toolchain's and the upstream lake packages' (Mathlib, Batteries, Aesop and the rest) included,
+from an empty environment. A closure with an unsafe or partial constant or an axiom beyond
+`propext`, `Classical.choice` and `Quot.sound` fails, and so does a theorem whose type is not
+exactly the statement. `CERTIFY_REPLAY_SHARDS=N` splits the proofs of the closure's theorems into
+N shards, Lean tasks of the one process, each on its own kernel environment; the kernel is the
+toolchain's (the executable must report the toolchain's Lean commit). The proof builds in a mount
+namespace where all of HOME is read-only but the package's .lake, and what later steps read is
+fingerprinted before and after it; a toolchain or package altered before the run is not detected.
 
-The replay is accounted for ([replay.py](replay.py) `closure`): every shard exits 0 on the same
-closure and their checked proofs are an exact disjoint union of its theorems, or the run fails. The
-receipt (the closure's count, digest, kinds and constants, its axioms, each shard, and the checker and
-tool with their digests) is the record's `replay` and its status `statuses.replay`.
-[replay_closure_test.sh](replay_closure_test.sh) tests it: a tampered Init lemma, a `sorry` or an
-axiom deep in the closure, an omitted dependency, omitted, overlapping or incomplete shards and a
-theorem whose type is not the statement all fail.
+The replay accounts for itself (`certify replay`, and `certify replay-account` on records alone):
+every shard exits 0 on the same closure and their checked proofs are an exact disjoint union of its
+theorems, or the run fails. The receipt (the closure's count, digest, kinds and constants, its
+axioms, each shard, and the checker and tool with their digests) is the record's `replay` and its
+status `statuses.replay`; its fields and their JSON are those of the earlier Python accounting.
+solidity-lean's tests/certify/CertifyTest.lean (`lake exe certifyTest`) tests it: a tampered Init
+lemma, a `sorry` or an axiom deep in the closure, an omitted dependency, omitted, overlapping or
+incomplete shards, a theorem whose type is not the statement and a declaration added without the
+kernel check all fail. The module-wide guard on generated modules is `certify axioms ROOT
+MODULE...`, run after each build of generated modules (no declaration of the run's modules, used or
+not, may rest on `sorryAx`, `Lean.ofReduceBool`, a `native_decide` or `bv_decide` certificate or
+a declared axiom, or be unsafe, `@[extern]` or `@[implemented_by]`); it reads the compiled
+environment. [audit.sh](audit.sh) `scan` stays a check of the source text (comments excluded) and
+`audit.sh axioms` the `#print axioms` report the record quotes. Every certify command prints one
+JSON object and exits 0, 1 (refused) or 2 (usage).
 
 The driver checks every producer's exit status: a list read from a command goes through `capture`
 ([inputs.sh](inputs.sh)), never `mapfile < <(...)` or a pipe into `while read`, both of which

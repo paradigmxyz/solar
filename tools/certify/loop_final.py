@@ -71,7 +71,7 @@ is the pinned SHA-256), never the shared checkout's; spec_connect.py's receipt i
 this run's source digest (record source.sha256, the source file now and the copy the export read),
 of the pinned exporter and of NAME.LoopSpec as it is now, both after the bridge and again once
 check_final accepted the final; and the kernel replays the final's whole constant closure
-(replay_closure.lean, accounted by replay.py closure) before the final is recorded.
+(solidity-lean's `certify replay`, which accounts for its shards) before the final is recorded.
 
 Refusals are precise and never a weaker proof (Refused, with the step that refused):
 "route": a function on the summary route, or the hook did not complete; "functions": no loop
@@ -97,7 +97,6 @@ sys.path.insert(0, str(HERE))
 
 import export_ns
 import loop_cuts
-import module_axioms
 
 JOIN_MODULE = "Verify.LoopSource.Equiv.EraseLoopFinal"
 JOIN_LEMMA = f"{JOIN_MODULE}.final_of_generated"
@@ -1564,11 +1563,12 @@ LOOP_SCRIPTS = ("Gen.lean", "WhileProbe.lean", "WhileEmit.lean")
 
 def stray_modules(d, name, check_out):
     """The generated modules under D (Certified/NAME) that are neither in the final's closure,
-    as check_final's MODULE lines list it, nor one of the loop route's scripts."""
+    as `certify check-final`'s result (CHECK_OUT, its stdout) lists it, nor one of the loop route's
+    scripts."""
     closure = {
-        l.split()[1]
-        for l in check_out.splitlines()
-        if l.startswith("MODULE ") and len(l.split()) > 1
+        m.get("module")
+        for m in loop_cuts.certify_result(check_out).get("modules") or []
+        if isinstance(m, dict)
     }
     out = []
     for f in sorted(pathlib.Path(d).rglob("*.lean")):
@@ -1582,12 +1582,12 @@ def stray_modules(d, name, check_out):
 
 
 def replay_closure(run, lean_dir, name, env):
-    """The kernel replay of NAME.Final's constant closure (tools/certify/replay_closure.lean), as
+    """The kernel replay of NAME.Final's constant closure (solidity-lean's `certify replay`), as
     scripts/certify's step 6b runs it: an olean records declarations the kernel need not have
-    checked, so check_final's reading of the built environment is only as good as this replay.
-    CERTIFY_REPLAY_SHARDS=N (default 1) shards, run one after another with the toolchain's lean
-    under lake env in the clone LEAN_DIR, then tools/certify/replay.py closure accounts for them.
-    Returns the accounting's receipt; raises Refused("replay", why) otherwise."""
+    checked, so check-final's reading of the built environment is only as good as this replay.
+    CERTIFY_REPLAY_SHARDS=N (default 1) shards, Lean tasks of the one process, run under lake in the
+    clone LEAN_DIR, which accounts for them and writes the receipt. Returns the receipt's summary;
+    raises Refused("replay", why) otherwise."""
     shards = os.environ.get("CERTIFY_REPLAY_SHARDS", "1")
     if not re.fullmatch(r"[1-9][0-9]*", shards):
         raise Refused(
@@ -1601,8 +1601,7 @@ def replay_closure(run, lean_dir, name, env):
     toolchain = (
         pathlib.Path(out.strip().splitlines()[-1]) if rc == 0 and out.strip() else None
     )
-    lean = toolchain / "bin" / "lean" if toolchain else None
-    if lean is None or not lean.is_file():
+    if toolchain is None or not (toolchain / "bin" / "lean").is_file():
         raise Refused(
             "replay", f"cannot find the toolchain's lean: {(out + err).strip()[-200:]}"
         )
@@ -1611,36 +1610,20 @@ def replay_closure(run, lean_dir, name, env):
     prefix.parent.mkdir(parents=True, exist_ok=True)
     for f in prefix.parent.glob(prefix.name + ".*"):
         f.unlink()
-    for k in range(n):
-        base = f"{prefix}.{k}-of-{n}"
-        rc, out, err = run(
-            [*loop_cuts.LAKE, "env", str(lean), "-M", "12000", "--run"]
-            + [str(HERE / "replay_closure.lean"), f"{name}.Final", thm, stmt, base]
-            + [str(k), str(n)],
-            cwd=lean_dir,
-            env=env,
-        )
-        pathlib.Path(base + ".out").write_text(out + err)
-        pathlib.Path(base + ".status").write_text(f"{rc}\n")
     receipt = pathlib.Path(f"{prefix}.receipt.json")
     rc, out, err = run(
-        [sys.executable, str(HERE / "replay.py"), "closure", str(prefix), str(n)]
-        + [
-            str(receipt),
-            "--theorem",
-            thm,
-            "--statement",
-            stmt,
-            "--toolchain",
-            str(toolchain),
-        ]
-        + ["--checker", str(lean), "--tool", str(HERE / "replay_closure.lean")]
+        [*loop_cuts.LAKE, "exe", "certify", "replay", f"{name}.Final", thm, stmt]
+        + [str(prefix), "--receipt", str(receipt), "--toolchain", str(toolchain)]
+        + ["--shards", str(n)],
+        cwd=lean_dir,
+        env=env,
     )
+    pathlib.Path(f"{prefix}.json").write_text(out + err)
     if rc != 0 or not receipt.is_file():
+        why = loop_cuts.certify_result(out).get("error") or (err or out).strip()[-300:]
         raise Refused(
             "replay",
-            f"the kernel replay of {name}.Final's closure is not accounted for: "
-            f"{(err or out).strip()[-300:]}",
+            f"the kernel replay of {name}.Final's closure is not accounted for: {why[-300:]}",
         )
     r = json.loads(receipt.read_text())
     return {
@@ -2044,7 +2027,7 @@ def attach(
     obligations in the run's clone LEAN_DIR: export this run's stages (solar -Zemit-lean-stages) and
     their backend proofs (certify.py, through cut points), write the modules of every loop function
     (one part each when there are several) and shape.json,
-    the published statement (final.py), build NAME.Final with lake and check it with check_final.lean
+    the published statement (final.py), build NAME.Final with lake and check it with certify check-final
     and this run's bytes PLAIN (the fresh-byte gate). Records record["loop_final"]; returns [] when the
     final theorem checked, else the run's BLOCKED reason (a refusal names its step)."""
     import shutil
@@ -2162,7 +2145,7 @@ def attach(
             if rc != 0:
                 return (out + err).strip()[-300:]
             # Every declaration of the generated modules built (and those they reach), used or not.
-            return module_axioms.guard(
+            return loop_cuts.certify_axioms(
                 run,
                 loop_cuts.LAKE,
                 lean_dir,
@@ -2355,10 +2338,9 @@ def attach(
         rc, out, err = run(
             [
                 *loop_cuts.LAKE,
-                "env",
-                "lean",
-                "--run",
-                str(HERE / "check_final.lean"),
+                "exe",
+                "certify",
+                "check-final",
                 name,
                 sh["proof_module"],
                 plain,
@@ -2367,9 +2349,12 @@ def attach(
             env=lake_env,
         )
         if rc != 0:
-            raise Refused("check", f"check_final refuses: {(out + err).strip()[-300:]}")
-        # check_final checked every declaration of the run's modules in the final's closure (its
-        # MODULE lines). No other generated module may remain beside it: each is in that closure, or
+            raise Refused(
+                "check",
+                f"check-final refuses: {(loop_cuts.certify_result(out).get('error') or (out + err).strip())[-300:]}",
+            )
+        # check-final checked every declaration of the run's modules in the final's closure (its
+        # modules). No other generated module may remain beside it: each is in that closure, or
         # a script lean --run executes and nothing imports (the generators and the while probes).
         stray = stray_modules(d, name, out)
         if stray:
@@ -2394,11 +2379,11 @@ def attach(
             if accepted:
                 raise Refused("receipt", accepted)
             accepted = json.loads((d / "LoopSpec.lean.receipt.json").read_text())
-        axioms = re.search(r"axioms \[([^\]]*)\]", out)
-        fresh_line = next((l for l in out.splitlines() if l.startswith("FRESH ")), None)
-        if fresh_line is None:
+        checked = loop_cuts.certify_result(out)
+        fresh_line = checked.get("fresh")
+        if not isinstance(fresh_line, str) or not fresh_line.startswith("FRESH "):
             raise Refused(
-                "check", "check_final printed no fresh-byte line for this run's bytes"
+                "check", "check-final gave no fresh-byte line for this run's bytes"
             )
         one = (
             (lambda k: parts[0][k])
@@ -2424,7 +2409,7 @@ def attach(
             # which it does not. generic.loop_promotion_problem compares the source's and bytes'
             # digests and checks the stage list's shape and the compiler's presence only.
             "expected": fin.get("expected"),
-            "axioms": axioms.group(1).split(", ") if axioms else None,
+            "axioms": checked.get("axioms"),
             "fresh_byte": {
                 "check_final": fresh_line,
                 "runtime_sha256": hashlib.sha256(bytes.fromhex(plain)).hexdigest(),
@@ -3186,7 +3171,7 @@ def spec_args_step(
     plain,
     log,
 ):
-    """Write, build, check (check_final.lean) and replay (replay_closure) NAME.SpecArgs.Final;
+    """Write, build, check (certify check-final) and replay (replay_closure) NAME.SpecArgs.Final;
     return its record, or raise Refused(step, why)."""
     import hashlib
 
@@ -3314,10 +3299,9 @@ def spec_args_step(
     rc, out, err = run(
         [
             *loop_cuts.LAKE,
-            "env",
-            "lean",
-            "--run",
-            str(HERE / "check_final.lean"),
+            "exe",
+            "certify",
+            "check-final",
             nm,
             f"{nm}.Proof",
         ],
@@ -3326,8 +3310,11 @@ def spec_args_step(
     )
     (d / "SpecArgs" / "check_final.out").write_text(out + err)
     if rc != 0:
-        raise Refused("spec_args", f"check_final refuses: {(out + err).strip()[-300:]}")
-    axioms = re.search(r"axioms \[([^\]]*)\]", out)
+        raise Refused(
+            "spec_args",
+            f"check-final refuses: {(loop_cuts.certify_result(out).get('error') or (out + err).strip())[-300:]}",
+        )
+    axioms = loop_cuts.certify_result(out).get("axioms")
     replayed = replay_closure(run, lean_dir, nm, lake_env)
     if replayed.get("trusted_count") != 0 or not set(replayed.get("axioms") or []) <= {
         "propext",
@@ -3340,7 +3327,7 @@ def spec_args_step(
     return {
         "theorem": f"Certified.{nm}.Final.final",
         "statement": f"Certified.{nm}.Final.Statement",
-        "axioms": axioms.group(1).split(", ") if axioms else None,
+        "axioms": axioms,
         "replay": replayed,
         "ctor": ctor,
         "init_sha256": hashlib.sha256(init).hexdigest(),
@@ -3622,10 +3609,9 @@ def e4_step(*, run, contract, name, lean_dir, lake_env, plain, spec_args, log):
     rc, out, err = run(
         [
             *loop_cuts.LAKE,
-            "env",
-            "lean",
-            "--run",
-            str(HERE / "check_final.lean"),
+            "exe",
+            "certify",
+            "check-final",
             nm,
             f"{nm}.Proof",
         ],
@@ -3634,8 +3620,11 @@ def e4_step(*, run, contract, name, lean_dir, lake_env, plain, spec_args, log):
     )
     (d / "E4" / "check_final.out").write_text(out + err)
     if rc != 0:
-        raise Refused("e4", f"check_final refuses: {(out + err).strip()[-300:]}")
-    axioms = re.search(r"axioms \[([^\]]*)\]", out)
+        raise Refused(
+            "e4",
+            f"check-final refuses: {(loop_cuts.certify_result(out).get('error') or (out + err).strip())[-300:]}",
+        )
+    axioms = loop_cuts.certify_result(out).get("axioms")
     replayed = replay_closure(run, lean_dir, nm, lake_env)
     if replayed.get("trusted_count") != 0 or not set(replayed.get("axioms") or []) <= {
         "propext",
@@ -3648,7 +3637,7 @@ def e4_step(*, run, contract, name, lean_dir, lake_env, plain, spec_args, log):
     return {
         "theorem": f"Certified.{nm}.Final.final",
         "statement": f"Certified.{nm}.Final.Statement",
-        "axioms": axioms.group(1).split(", ") if axioms else None,
+        "axioms": axioms,
         "replay": replayed,
         "files": [
             {

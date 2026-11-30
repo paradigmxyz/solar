@@ -21,7 +21,7 @@ whose measure is written (@custom:decreases):
   bytecode, with the statement's inputs in RecSource/CertSpec.lean (valid calls, allowed statuses,
   postcondition, non-vacuity);
 * final.py's statement (kind certified, the pinned bytes bound to this run's by runtime_is_fresh),
-  lake build NAME.Final, check_final.lean with this run's bytes, and the kernel replay of the final's
+  lake build NAME.Final, certify check-final with this run's bytes, and the kernel replay of the final's
   closure (loop_final.replay_closure).
 
 What is generic and what is not: the checker, the backward and forward assembly theorems, final.py and
@@ -362,10 +362,9 @@ def attach(
         rc, out, err = run(
             [
                 *loop_cuts.LAKE,
-                "env",
-                "lean",
-                "--run",
-                str(HERE / "check_final.lean"),
+                "exe",
+                "certify",
+                "check-final",
                 name,
                 prog["proof_module"],
                 plain,
@@ -374,8 +373,11 @@ def attach(
             env=lake_env,
         )
         if rc != 0:
-            raise Refused("check", f"check_final refuses: {(out + err).strip()[-300:]}")
-        axioms = re.search(r"axioms \[([^\]]*)\]", out)
+            raise Refused(
+                "check",
+                f"check-final refuses: {(loop_cuts.certify_result(out).get('error') or (out + err).strip())[-300:]}",
+            )
+        axioms = loop_cuts.certify_result(out).get("axioms")
         try:
             replayed = loop_final.replay_closure(run, lean_dir, name, lake_env)
         except loop_final.Refused as e:
@@ -386,7 +388,7 @@ def attach(
             "source_binding": bound,
             "proof_module": prog["proof_module"],
             "final": fin,
-            "axioms": axioms.group(1).split(", ") if axioms else None,
+            "axioms": axioms,
             "replay": replayed,
         }
         log(f"recursion final {r['function']}: Certified.{name}.Final.final checked")

@@ -66,17 +66,17 @@ class Fake:
             if "cut" in self.fail:
                 return 2, "", "loop_equiv: refused"
             return generic.run(cmd)
-        if cmd[:6] == [*lc.LAKE, "env", "lean", "--run"] and "--axioms" in cmd:
-            # The module-wide axiom guard (check_final.lean --axioms) after a build.
+        if cmd[:6] == [*lc.LAKE, "exe", "certify", "axioms"]:
+            # The module-wide axiom guard (certify axioms) after a build.
             if "axioms" in self.fail:
                 return (
                     1,
+                    '{"ok": false, "command": "axioms", "error": "1 declaration(s) of n depend on axioms beyond propext, Classical.choice and Quot.sound or are not checked by the kernel: x (module m) depends on [sorryAx]"}\n',
                     "",
-                    "check_final: module axioms: x (module m) depends on [sorryAx]\n",
                 )
             return (
                 0,
-                "MODULE-AXIOMS 1 declarations in 1 modules of n: within propext, Classical.choice and Quot.sound\n",
+                '{"ok": true, "command": "axioms", "root": "n", "modules": 1, "declarations": 1}\n',
                 "",
             )
         if cmd[:6] == [*lc.LAKE, "env", "lean", "--run"]:
@@ -145,7 +145,7 @@ class Hook(unittest.TestCase):
         self.assertEqual(blocked["bump"]["step"], "obligations")
         self.assertIn("module axioms", blocked["bump"]["why"])
         self.assertIn("sorryAx", blocked["bump"]["why"])
-        g = [c for c in f.calls if "--axioms" in c]
+        g = [c for c in f.calls if "axioms" in c]
         self.assertEqual(len(g), 1)
         self.assertEqual(g[0][-2:], ["bump_00000000", "bump_00000000.Loops.bump.Obl"])
 

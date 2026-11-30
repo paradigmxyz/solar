@@ -5,10 +5,10 @@
 # after printing plausible output or prints the bytecode missing, empty or malformed. The unit
 # cases test the driver's helpers on what it cannot meet before Lean: producers whose exit status
 # a pipe would hide (tools/certify/inputs.sh), missing or malformed records, truncated spec exports
-# and a solar-verify cut short (tools/certify/spec.sh, export_check.py), and the kernel replay's
-# accounting (tools/certify/replay.py). The audit cases, which need Lean on PATH, check that
-# tools/certify/audit.sh rejects a declared axiom, native_decide and sorry, and run the replay
-# accounting against the real checker and leanchecker.
+# and a solar-verify cut short (tools/certify/spec.sh, export_check.py). The audit cases, which
+# need Lean on PATH, check that tools/certify/audit.sh rejects a declared axiom, native_decide and
+# sorry. The kernel replay, its accounting and the checker are solidity-lean's certify executable,
+# tested there (tests/certify/CertifyTest.lean).
 #
 #   tools/certify/test.sh
 #
@@ -291,103 +291,6 @@ else
     echo "FAIL vc-export-whole:"; sed 's/^/  /' "$tmp/out" | tail -10; failures=$((failures + 1))
 fi
 
-# The kernel replay's accounting (tools/certify/replay.py) on a closure of stand-in oleans: the
-# toolchain's Init.Core and Mathlib's Mathlib.Logic trusted by directory, the contract's three
-# modules to replay. Every module must be replayed by leanchecker or trusted by directory.
-rp="$tmp/replay"
-mkdir -p "$rp/tc/lib/lean/Init" "$rp/mathlib/.lake/build/lib/lean/Mathlib" "$rp/mathlib/.lake/build/lib/lean/Evil" \
-    "$rp/pkg/.lake/build/lib/lean/counter"
-lib="$rp/pkg/.lake/build/lib/lean/counter"
-for f in tc/lib/lean/Init/Core mathlib/.lake/build/lib/lean/Mathlib/Logic mathlib/.lake/build/lib/lean/Evil/X \
-    pkg/.lake/build/lib/lean/counter/Statement pkg/.lake/build/lib/lean/counter/Shape pkg/.lake/build/lib/lean/counter/Final; do
-    echo "$f" > "$rp/$f.olean"
-done
-closure() {
-    printf 'MODULE Init.Core %s trusted\n' "$rp/tc/lib/lean/Init/Core.olean"
-    printf 'MODULE Mathlib.Logic %s trusted Init.Core\n' "$rp/mathlib/.lake/build/lib/lean/Mathlib/Logic.olean"
-    printf 'MODULE counter.Statement %s replay Init.Core Mathlib.Logic\n' "$lib/Statement.olean"
-    printf 'MODULE counter.Shape %s replay counter.Statement\n' "$lib/Shape.olean"
-    printf 'MODULE counter.Final %s replay counter.Statement counter.Shape\n' "$lib/Final.olean"
-    echo "check_final: Certified.counter.Final.final : Certified.counter.Final.Statement"
-}
-closure > "$rp/closure"
-printf 'replaying counter.Statement\nreplaying counter.Shape\nreplaying counter.Final\n' > "$rp/all.out"
-# replay_case CASE PATTERN CLOSURE CHECKER_OUT STATUS [PLAN_ARGS...]: plan and account must fail
-# with PATTERN (replay_ok: pass with it).
-replay_run() {
-    local closure=$1 out=$2 st=$3
-    shift 3
-    CERTIFY_TRUSTED_ROOTS="$rp/mathlib=Mathlib;" python3 "$root/tools/certify/replay.py" plan "$closure" "$rp/plan" \
-        --syslib "$rp/tc/lib/lean" --require counter.Final --require counter.Statement --require counter.Shape "$@" &&
-        python3 "$root/tools/certify/replay.py" account "$rp/plan" "$out" "$st" "$rp/receipt.json"
-}
-replay_case() {
-    local case=$1 pattern=$2 status=0
-    shift 2
-    replay_run "$@" > "$tmp/out" 2>&1 || status=$?
-    if [[ $status -ne 0 ]] && grep -Eq -- "$pattern" "$tmp/out"; then
-        echo "ok   $case: $(grep -Eo -- "$pattern" "$tmp/out" | head -1)"
-    else
-        echo "FAIL $case (exit $status, expected /$pattern/):"; sed 's/^/  /' "$tmp/out" | tail -10; failures=$((failures + 1))
-    fi
-}
-replay_ok() {
-    local case=$1 pattern=$2 status=0
-    shift 2
-    replay_run "$@" > "$tmp/out" 2>&1 || status=$?
-    if [[ $status -eq 0 ]] && grep -Eq -- "$pattern" "$tmp/out"; then
-        echo "ok   $case: $(grep -Eo -- "$pattern" "$tmp/out" | head -1)"
-    else
-        echo "FAIL $case (exit $status, expected success with /$pattern/):"; sed 's/^/  /' "$tmp/out" | tail -10; failures=$((failures + 1))
-    fi
-}
-replay_ok replay-accounted "kernel replay: 3 of 3 .* 2 trusted by directory .*0 unaccounted; closure 5 = 3 \+ 2" \
-    "$rp/closure" "$rp/all.out" 0
-printf 'replaying %s\n' Init.Core Mathlib.Logic counter.Statement counter.Shape counter.Final > "$rp/every.out"
-replay_ok replay-include-trusted "kernel replay: 5 of 5 .*closure 5 = 5 \+ 0" "$rp/closure" "$rp/every.out" 0 --include-trusted
-printf 'replaying counter.Statement\nreplaying counter.Final\n' > "$rp/two.out"
-replay_case replay-module-missing "1 of 3 modules of the closure were not replayed by leanchecker in this run: counter.Shape" \
-    "$rp/closure" "$rp/two.out" 0
-replay_case replay-checker-silent "3 of 3 modules of the closure were not replayed" "$rp/closure" /dev/null 0
-replay_case replay-checker-nonzero-after-output "leanchecker exits 1: the kernel replay of the closure fails" "$rp/closure" "$rp/all.out" 1
-closure | sed 's/^\(MODULE counter.Shape [^ ]*\) replay/\1 trusted/' > "$rp/c-trusted"
-replay_case replay-trusted-outside-roots "unaccounted for: counter.Shape .* is marked trusted but is under no trusted directory" \
-    "$rp/c-trusted" "$rp/all.out" 0
-{ closure; printf 'MODULE Evil.X %s trusted\n' "$rp/mathlib/.lake/build/lib/lean/Evil/X.olean"; } > "$rp/c-evil"
-replay_case replay-root-not-the-packages "unaccounted for: Evil.X" "$rp/c-evil" "$rp/all.out" 0
-{ closure; echo "MODULE counter.Extra"; } > "$rp/c-malformed"
-replay_case replay-malformed-line "malformed closure line" "$rp/c-malformed" "$rp/all.out" 0
-{ closure; closure | grep 'MODULE counter.Shape'; } > "$rp/c-dup"
-replay_case replay-duplicate-module "module counter.Shape is listed twice" "$rp/c-dup" "$rp/all.out" 0
-replay_case replay-empty-closure "lists no module of the closure" /dev/null "$rp/all.out" 0
-closure | grep -v 'MODULE counter.Final' > "$rp/c-nofinal"
-replay_case replay-final-missing "the closure has no module counter.Final" "$rp/c-nofinal" "$rp/all.out" 0
-closure | sed 's|Shape.olean|Gone.olean|' > "$rp/c-gone"
-replay_case replay-olean-missing "the olean of counter.Shape at .* does not exist" "$rp/c-gone" "$rp/all.out" 0
-# The replay must have run the toolchain's own leanchecker, by its real path.
-mkdir -p "$rp/tc/bin" "$rp/pkg/.lake/build/bin"
-printf '#!/bin/sh\n' > "$rp/tc/bin/leanchecker"
-printf '#!/bin/sh\nexit 0\n' > "$rp/pkg/.lake/build/bin/leanchecker"
-replay_ok replay-toolchain-checker "kernel replay: 3 of 3" "$rp/closure" "$rp/all.out" 0 &&
-    python3 "$root/tools/certify/replay.py" account "$rp/plan" "$rp/all.out" 0 "$rp/receipt.json" \
-        --checker "$rp/tc/bin/leanchecker" --toolchain "$rp/tc" > /dev/null
-if ! python3 "$root/tools/certify/replay.py" account "$rp/plan" "$rp/all.out" 0 "$rp/receipt.json" \
-    --checker "$rp/pkg/.lake/build/bin/leanchecker" --toolchain "$rp/tc" > "$tmp/out" 2>&1 &&
-    grep -q "not the toolchain's leanchecker" "$tmp/out"; then
-    echo "ok   replay-planted-checker: $(grep -o "the replay ran .*bin/leanchecker (" "$tmp/out" | head -1)... not the toolchain's leanchecker"
-else
-    echo "FAIL replay-planted-checker:"; sed 's/^/  /' "$tmp/out" | tail -5; failures=$((failures + 1))
-fi
-# An olean changed between the plan and the account.
-if CERTIFY_TRUSTED_ROOTS="$rp/mathlib=Mathlib;" python3 "$root/tools/certify/replay.py" plan "$rp/closure" "$rp/plan" \
-    --syslib "$rp/tc/lib/lean" > /dev/null && echo changed >> "$lib/Shape.olean" &&
-    ! python3 "$root/tools/certify/replay.py" account "$rp/plan" "$rp/all.out" 0 "$rp/receipt.json" > "$tmp/out" 2>&1 &&
-    grep -q "oleans of the closure changed since they were planned: counter.Shape" "$tmp/out"; then
-    echo "ok   replay-olean-changed: $(grep -o 'oleans of the closure changed.*' "$tmp/out")"
-else
-    echo "FAIL replay-olean-changed:"; sed 's/^/  /' "$tmp/out" | tail -5; failures=$((failures + 1))
-fi
-
 # The audits themselves, when Lean is on PATH: a theorem that uses a declared axiom, native_decide
 # or sorry must fail the axiom audit, their file must fail the scan, and a clean theorem passes.
 if command -v lake > /dev/null; then
@@ -436,49 +339,6 @@ EOF
             echo "ok   scan-good: Good.lean passes the scan"
         else
             echo "FAIL scan-good:"; sed 's/^/  /' "$tmp/out"; failures=$((failures + 1))
-        fi
-        # The replay accounting against the real checker and leanchecker, as the driver runs it:
-        # every module of Good's closure (Good and each toolchain module it imports) replayed by
-        # leanchecker in this run, none trusted; and leanchecker's output for another module does
-        # not account for Good.
-        prefix="$(cd "$pkg" && lake env lean --print-prefix)"
-        syslib="$prefix/lib/lean"
-        if (cd "$pkg" && lake env lean --run "$root/tools/certify/check_final.lean" --closure Good) > "$tmp/good.closure" 2>&1 &&
-            python3 "$root/tools/certify/replay.py" plan "$tmp/good.closure" "$tmp/good.plan" --syslib "$syslib" --require Good \
-                --include-trusted > "$tmp/out" 2>&1; then
-            n_closure="$(grep -c '^MODULE ' "$tmp/good.closure")"
-            for target in Good Bad; do
-                st=0
-                if [[ $target == Good ]]; then
-                    gmods_out="$(awk '$1 == "replay" { print $2 }' "$tmp/good.plan")"
-                    mapfile -t gmods <<<"$gmods_out"
-                    (cd "$pkg" && lake env "$prefix/bin/leanchecker" --verbose "${gmods[@]}") > "$tmp/replay-$target.out" 2>&1 || st=$?
-                else
-                    (cd "$pkg" && lake env "$prefix/bin/leanchecker" --verbose "$target") > "$tmp/replay-$target.out" 2>&1 || st=$?
-                fi
-                if python3 "$root/tools/certify/replay.py" account "$tmp/good.plan" "$tmp/replay-$target.out" "$st" \
-                    "$tmp/good.receipt" --checker "$prefix/bin/leanchecker" --toolchain "$prefix" > "$tmp/account-$target.out" 2>&1; then
-                    echo ok > "$tmp/account-$target.status"
-                else
-                    echo failed > "$tmp/account-$target.status"
-                fi
-            done
-            if [[ "$(cat "$tmp/account-Good.status")" == ok ]] &&
-                grep -q "^kernel replay: $n_closure of $n_closure .*; 0 trusted by directory (none); 0 unaccounted; closure $n_closure = $n_closure + 0" "$tmp/account-Good.out" &&
-                [[ "$(grep -c '^replayed ' "$tmp/account-Good.out")" -eq "$n_closure" ]]; then
-                echo "ok   lean-replay-accounted: $(cat "$tmp/out"); $(grep '^kernel replay' "$tmp/account-Good.out")"
-            else
-                echo "FAIL lean-replay-accounted:"; sed 's/^/  /' "$tmp/account-Good.out" "$tmp/replay-Good.out" | tail -10
-                failures=$((failures + 1))
-            fi
-            if [[ "$(cat "$tmp/account-Bad.status")" == failed ]] && grep -Eq "^certify: error: $n_closure of $n_closure modules of the closure were not replayed by leanchecker in this run" "$tmp/account-Bad.out"; then
-                echo "ok   lean-replay-other-module: $(grep -o '[0-9]* of [0-9]* modules of the closure were not replayed' "$tmp/account-Bad.out")"
-            else
-                echo "FAIL lean-replay-other-module:"; sed 's/^/  /' "$tmp/account-Bad.out" | tail -10; failures=$((failures + 1))
-            fi
-        else
-            echo "FAIL lean-replay: cannot plan Good's closure:"; sed 's/^/  /' "$tmp/good.closure" "$tmp/out" | tail -10
-            failures=$((failures + 1))
         fi
     else
         echo "FAIL audit: the scratch package does not build:"; tail -20 "$tmp/audit-build.log"

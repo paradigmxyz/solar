@@ -33,8 +33,8 @@ run at `618800 * (2 * a + 4) + 9` gas into `Shapes.Certified` of the checked sou
 bytecode (`shape_ok`; the statement's inputs, with non-vacuity, in `CertSpec.lean`). `rec_final.py`
 is the driver's recursion route (generic.main's `rec_route`, after the envelope): rec_source.py's
 binding in place of the erasure Lowering, the pinned export (this run's must equal it) and checkF in
-place of shape_gen and checkL, then final.py's statement, check_final with this run's bytes and the
-closure's kernel replay; the run stays BLOCKED with the checked final as its reason, as the loop
+place of shape_gen and checkL, then final.py's statement, certify check-final with this run's
+bytes and the closure's kernel replay; the run stays BLOCKED with the checked final as its reason, as the loop
 route does. Its recursion proofs are RecSum's own (`rec_final.PROGRAMS`): any other recursive body is
 refused at step "program". The postcondition is a Lean predicate written for the ensures, not
 solar-verify's export, so the statement is never the strongest status. The envelope's recursion check
