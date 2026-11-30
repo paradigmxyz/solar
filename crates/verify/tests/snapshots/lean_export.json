@@ -498,30 +498,7 @@
                     }
                   }
                 ],
-                "ghostSets": [
-                  [
-                    "total",
-                    [
-                      [],
-                      {
-                        "bin": {
-                          "a": {
-                            "ghost": {
-                              "keys": [],
-                              "name": "total"
-                            }
-                          },
-                          "b": {
-                            "lit": {
-                              "v": "1"
-                            }
-                          },
-                          "op": "add"
-                        }
-                      }
-                    ]
-                  ]
-                ],
+                "ghostSets": [],
                 "name": "Export.deposit",
                 "params": [
                   {
@@ -1568,7 +1545,8 @@
               ],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -1578,7 +1556,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [
@@ -1597,10 +1576,57 @@
                 "3"
               ]
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           }
         ],
         "ghost_refused": [],
+        "ghost_sets": [
+          [
+            "Export.deposit",
+            [
+              3065339685,
+              [
+                [
+                  "total",
+                  [
+                    [],
+                    {
+                      "bin": {
+                        "a": {
+                          "ghost": {
+                            "keys": [],
+                            "name": "total"
+                          }
+                        },
+                        "b": {
+                          "lit": {
+                            "v": "1"
+                          }
+                        },
+                        "op": "add"
+                      }
+                    }
+                  ]
+                ]
+              ]
+            ]
+          ],
+          [
+            "Export.call",
+            [
+              1256194113,
+              []
+            ]
+          ],
+          [
+            "Export.probe",
+            [
+              3814172165,
+              []
+            ]
+          ]
+        ],
         "name": "Export"
       }
     ],
@@ -1615,5 +1641,5 @@
   },
   "kind": "spec_export",
   "schema": "solar-certify",
-  "version": "2.0"
+  "version": "2.1"
 }

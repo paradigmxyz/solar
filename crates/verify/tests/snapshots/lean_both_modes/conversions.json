@@ -757,7 +757,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -767,7 +768,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -777,7 +779,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -787,7 +790,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -797,7 +801,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -807,7 +812,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [
@@ -819,7 +825,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -829,7 +836,8 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           },
           {
             "env": [],
@@ -839,10 +847,12 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           }
         ],
         "ghost_refused": [],
+        "ghost_sets": [],
         "name": "C"
       }
     ],
@@ -857,5 +867,5 @@
   },
   "kind": "spec_export",
   "schema": "solar-certify",
-  "version": "2.0"
+  "version": "2.1"
 }

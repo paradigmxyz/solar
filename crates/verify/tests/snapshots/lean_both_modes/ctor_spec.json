@@ -5,130 +5,7 @@
         "bundle": {
           "fuel": 0,
           "spec": {
-            "ctor": {
-              "ensures": [
-                {
-                  "bin": {
-                    "a": {
-                      "bin": {
-                        "a": {
-                          "bin": {
-                            "a": {
-                              "load": {
-                                "offset": {
-                                  "lit": {
-                                    "v": "0"
-                                  }
-                                },
-                                "place": {
-                                  "slot": {
-                                    "n": "0"
-                                  }
-                                },
-                                "size": 32,
-                                "ty": {
-                                  "uint": {
-                                    "bits": 256
-                                  }
-                                }
-                              }
-                            },
-                            "b": {
-                              "arg": {
-                                "i": 0
-                              }
-                            },
-                            "op": "eq"
-                          }
-                        },
-                        "b": {
-                          "bin": {
-                            "a": {
-                              "load": {
-                                "offset": {
-                                  "lit": {
-                                    "v": "0"
-                                  }
-                                },
-                                "place": {
-                                  "slot": {
-                                    "n": "1"
-                                  }
-                                },
-                                "size": 20,
-                                "ty": "address"
-                              }
-                            },
-                            "b": {
-                              "env": {
-                                "v": "sender"
-                              }
-                            },
-                            "op": "eq"
-                          }
-                        },
-                        "op": "and"
-                      }
-                    },
-                    "b": {
-                      "bin": {
-                        "a": {
-                          "load": {
-                            "offset": {
-                              "lit": {
-                                "v": "0"
-                              }
-                            },
-                            "place": {
-                              "slot": {
-                                "n": "2"
-                              }
-                            },
-                            "size": 32,
-                            "ty": {
-                              "uint": {
-                                "bits": 256
-                              }
-                            }
-                          }
-                        },
-                        "b": {
-                          "lit": {
-                            "v": "0"
-                          }
-                        },
-                        "op": "eq"
-                      }
-                    },
-                    "op": "and"
-                  }
-                }
-              ],
-              "params": [
-                {
-                  "uint": {
-                    "bits": 256
-                  }
-                }
-              ],
-              "requires": [
-                {
-                  "bin": {
-                    "a": {
-                      "arg": {
-                        "i": 0
-                      }
-                    },
-                    "b": {
-                      "lit": {
-                        "v": "0"
-                      }
-                    },
-                    "op": "gt"
-                  }
-                }
-              ]
-            },
+            "ctor": null,
             "fns": [],
             "ghosts": [],
             "invariants": [],
@@ -347,68 +224,19 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           }
         ],
         "ghost_refused": [],
+        "ghost_sets": [],
         "name": "Limit"
       },
       {
         "bundle": {
           "fuel": 0,
           "spec": {
-            "ctor": {
-              "ensures": [
-                {
-                  "bin": {
-                    "a": {
-                      "load": {
-                        "offset": {
-                          "lit": {
-                            "v": "0"
-                          }
-                        },
-                        "place": {
-                          "slot": {
-                            "n": "0"
-                          }
-                        },
-                        "size": 32,
-                        "ty": {
-                          "uint": {
-                            "bits": 256
-                          }
-                        }
-                      }
-                    },
-                    "b": {
-                      "bin": {
-                        "a": {
-                          "lit": {
-                            "v": "2"
-                          }
-                        },
-                        "b": {
-                          "arg": {
-                            "i": 0
-                          }
-                        },
-                        "op": "mul"
-                      }
-                    },
-                    "op": "eq"
-                  }
-                }
-              ],
-              "params": [
-                {
-                  "uint": {
-                    "bits": 256
-                  }
-                }
-              ],
-              "requires": []
-            },
+            "ctor": null,
             "fns": [],
             "ghosts": [],
             "invariants": [],
@@ -476,6 +304,7 @@
         "ctor_refused": null,
         "facts": [],
         "ghost_refused": [],
+        "ghost_sets": [],
         "name": "Doubled"
       },
       {
@@ -496,61 +325,14 @@
         "ctor_refused": "`old` in a constructor's spec reads the state before deployment",
         "facts": [],
         "ghost_refused": [],
+        "ghost_sets": [],
         "name": "Old"
       },
       {
         "bundle": {
           "fuel": 0,
           "spec": {
-            "ctor": {
-              "ensures": [
-                {
-                  "bin": {
-                    "a": {
-                      "load": {
-                        "offset": {
-                          "lit": {
-                            "v": "0"
-                          }
-                        },
-                        "place": {
-                          "slot": {
-                            "n": "0"
-                          }
-                        },
-                        "size": 32,
-                        "ty": {
-                          "uint": {
-                            "bits": 256
-                          }
-                        }
-                      }
-                    },
-                    "b": {
-                      "call": {
-                        "args": [
-                          {
-                            "arg": {
-                              "i": 0
-                            }
-                          }
-                        ],
-                        "fn": "twice"
-                      }
-                    },
-                    "op": "eq"
-                  }
-                }
-              ],
-              "params": [
-                {
-                  "uint": {
-                    "bits": 256
-                  }
-                }
-              ],
-              "requires": []
-            },
+            "ctor": null,
             "fns": [],
             "ghosts": [],
             "invariants": [],
@@ -719,10 +501,12 @@
               "flat": [],
               "nested": []
             },
-            "succeeds_if_nonpayable": false
+            "succeeds_if_nonpayable": false,
+            "unclassified": []
           }
         ],
         "ghost_refused": [],
+        "ghost_sets": [],
         "name": "Helped"
       }
     ],
@@ -737,5 +521,5 @@
   },
   "kind": "spec_export",
   "schema": "solar-certify",
-  "version": "2.0"
+  "version": "2.1"
 }
