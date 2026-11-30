@@ -280,6 +280,15 @@ pub struct Fuel {
     pub fuel: U512,
 }
 
+impl Fuel {
+    /// The same loop's fuel for `m` iterations at most: `E + m * B + X`.
+    pub fn with_iterations(&self, m: U256) -> Self {
+        let fuel =
+            U512::from(self.entry) + U512::from(m) * U512::from(self.body) + U512::from(self.exit);
+        Self { fuel, ..self.clone() }
+    }
+}
+
 /// `F = E + M * B + X` for `m` iterations at most, and its parts.
 pub fn fuel(program: &Program, m: U256) -> Result<Fuel, Unsupported> {
     fuel_of(&blocks(program), m)
