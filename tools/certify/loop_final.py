@@ -38,7 +38,10 @@ success that writes 1 to every slot): the specification's half of final.py's Non
 bridge takes no succeeds-if conditions on the loop route, so the allowed statuses accept every
 revert; the statement declares that (allowed_vacuity) and is not the strongest status.
 
-A part states True only by a checked no-spec determination (spec_gate, review 206): the solc AST
+A loop function's part never states True: a loop function the export does not specify refuses the
+whole final at step "spec" (loop_spec_gate), since a statement whose specification is True says nothing
+about the loop's result. A loop-free entry point's part states True only by a checked no-spec
+determination (spec_gate, review 206): the solc AST
 has no NatSpec tag that may carry a spec on the function or one that applies to every function
 (spec_inventory), and NAME.LoopSpecInventory proves by decide over this run's export (of this run's source
 bytes) that the bundle has no invariant and no entry with the function's name or selector, beside
@@ -1913,6 +1916,22 @@ def spec_gate(ast, contract, parts, specs, inventory):
     return none
 
 
+def loop_spec_gate(ast, contract, parts, specs, inventory):
+    """spec_gate for the loop functions' parts, which never state True: a loop function spec_gate
+    would make a True part (no spec in the export, no NatSpec tag that may carry one) refuses the
+    whole final at step "spec". Returns [] or raises Refused("spec")."""
+    none = spec_gate(ast, contract, parts, specs, inventory)
+    if none:
+        names = ", ".join(p["fname"] for p in none)
+        raise Refused(
+            "spec",
+            f"{names}: a loop function with no specification would be stated True (translation "
+            "only); a loop function's statement is never published with the specification True: "
+            "give it a @custom:ensures the export and the bridge prove",
+        )
+    return none
+
+
 def part_record(p, sh, multi, fin=None):
     """record loop_final.parts[F] for the part P of the statement SH (shape.json): the spec it states,
     read per function (proved by the bridge, or True by the checked no-spec determination: translation
@@ -2184,7 +2203,7 @@ def attach(
         # The export's selector inventory, kernel-checked, decides every part (spec_gate).
         spec_file = d / "gen" / contract / "Spec.lean"
         inventory = export_inventory(spec_file.read_text(), contract)
-        nospec = spec_gate(ast, contract, parts, specs, inventory)
+        nospec = loop_spec_gate(ast, contract, parts, specs, inventory)
         # E3: the loop-free entry points as parts, each with no specification (spec_gate on them
         # alone); a refusal keeps them out, and the promotion's selector coverage refuses as before.
         plains, pwhy = [], None

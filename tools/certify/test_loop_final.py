@@ -910,6 +910,29 @@ class SpecGate(unittest.TestCase):
                 loop_final.spec_gate(ast, "Horn", self.parts, specs, inv)
             self.assertEqual(e.exception.step, "spec")
 
+    def test_loop_part_never_states_true(self):
+        inv = loop_final.export_inventory(HORN_EXPORT, "Horn")
+        with self.assertRaises(loop_final.Refused) as e:
+            loop_final.loop_spec_gate(
+                self.ast(),
+                "Horn",
+                self.parts,
+                {"ok_transfer": PROVED, "bad_transfer": None},
+                inv,
+            )
+        self.assertEqual(e.exception.step, "spec")
+        self.assertIn("bad_transfer", e.exception.why)
+        self.assertIn("never published with the specification True", e.exception.why)
+
+    def test_loop_parts_with_specs_pass(self):
+        inv = loop_final.export_inventory(HORN_EXPORT, "Horn")
+        self.assertEqual(
+            loop_final.loop_spec_gate(
+                self.ast(), "Horn", self.parts[:1], {"ok_transfer": PROVED}, inv
+            ),
+            [],
+        )
+
     def test_proved_spec_must_be_listed(self):
         with self.assertRaises(loop_final.Refused):
             loop_final.spec_gate(

@@ -6170,6 +6170,11 @@ def loop_promotion_problem(record, reasons, src, ast, a):
                 )
             proved += 1
         elif p.get("spec") == "none":
+            if f in loops["functions"]:
+                return (
+                    f"{f}: a loop function's part states True: a loop function's statement is "
+                    "never published with the specification True"
+                )
             if not (p.get("no_spec") or {}).get("theorem"):
                 return f"{f}: True without the checked no-spec determination"
         else:

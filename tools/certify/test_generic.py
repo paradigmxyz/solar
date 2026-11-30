@@ -5319,7 +5319,7 @@ class LoopVerdict(unittest.TestCase):
             self.verdict(ast=ast)
         self.assertEqual(generic.abi_functions(ast, "T"), ({0xFD0011A5: "f"}, []))
 
-    def test_compiled_tier_takes_translation_only(self):
+    def test_compiled_tier_refuses_a_true_loop_part(self):
         import copy
 
         rec = copy.deepcopy(self.record)
@@ -5330,9 +5330,11 @@ class LoopVerdict(unittest.TestCase):
         self.a.spec = "none"
         ast = copy.deepcopy(self.ast)
         ast["nodes"][0]["nodes"][0].pop("documentation")
-        with self.assertRaises(generic.LoopCertified) as e:
-            self.verdict(record=rec, ast=ast)
-        self.assertEqual(e.exception.status, "COMPILED")
+        why = generic.loop_promotion_problem(
+            rec, self.reasons, str(self.src), ast, self.a
+        )
+        self.assertIsNotNone(why)
+        self.assertIn("never published with the specification True", why)
 
 
 class InlineAssemblyRefusal(unittest.TestCase):
