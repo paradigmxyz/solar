@@ -388,19 +388,17 @@ the same bundle. Beside each bundle the document holds what the certification dr
 |---|---|
 | `manifest` | `manifest` |
 | `C : Bundle` (`fuel`, `spec`) | `contracts[i].bundle`, `contracts[i].name` |
-| `C_ctor`: parameters' ABI types, requires, ensures | `bundle.spec.ctor` (`CtorSpec`) |
+| `C_ctor` (spec functions, fuel, parameters' ABI types, requires, ensures, succeeds-if) | `ctor_export` (`CtorExport`); `bundle.spec.ctor` (`CtorSpec`) holds its parameters, requires and ensures |
 | `C_ctorRefused` | `ctor_refused` |
 | `C_ghostSets` | each `bundle.spec.specs[j].ghostSets`, for the functions `ghost_refused` does not name |
 | `C_ghostRefused` | `ghost_refused` (`(signature, why)`; `C.constructor` for the constructor) |
-| `C_ctorGhostSets` | `ctor_ghost_sets` |
+| `C_ctorGhostSets` | `ctor_ghost_sets`, written when `ctor_ghost_sets_declared` (even empty) |
 | `trusted` | `trusted` |
 | (none) | `facts`: per spec, in `specs`' order, the base slots of the mappings its requires, ensures and succeeds-if read, directly or through the spec functions they call (`flat`: `.entry (.slot n) _`; `nested`: `.entry (.entry (.slot n) _) _`, listed only as nested), whether it is non-payable with a succeeds-if conjunct `msg.value == 0`, and the environment it reads |
 
-Three things the module shows are not fields of the document, so a module rendered from the
-document alone differs there (the tests pin which cases): the constructor's own spec functions,
-their fuel and its succeeds-if (`C_ctor`'s first, second and last components; `CtorSpec` has
-none of them), a `C_ctorGhostSets` that sets nothing (an empty `ctor_ghost_sets` is also what
-no constructor gives), and the extra parentheses around a struct invariant's field reads.
+One thing the module shows is not in the document, so a module rendered from the document alone
+differs there (the tests pin which cases): the extra pair of parentheses around a struct
+invariant's field reads.
 
 ## Trusted base
 

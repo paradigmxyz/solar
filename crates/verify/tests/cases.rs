@@ -2107,26 +2107,17 @@ fn ctor_fixed() {
 mod spec_print;
 
 /// Where the Lean module shows what a `spec_export` document does not hold (see
-/// `crates/verify/LEAN.md`), so the document alone renders it otherwise.
+/// `crates/verify/README.md`), so the document alone renders it otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Gap {
     /// A struct invariant's field reads, which the module writes in one more pair of
     /// parentheses.
     Fields,
-    /// The constructor's own spec functions, their fuel and its succeeds-if.
-    Ctor,
-    /// A constructor ghost transition that sets nothing, which the module states (`[]`) and the
-    /// document cannot tell from no constructor.
-    CtorGhost,
 }
 
 /// The cases whose module the document alone does not render byte for byte, with why.
-const GAPS: &[(&str, Gap)] = &[
-    ("lean_export", Gap::Fields),
-    ("lean_export_same_name", Gap::Fields),
-    ("ctor_spec", Gap::Ctor),
-    ("ghost_ctor_base_args", Gap::CtorGhost),
-];
+const GAPS: &[(&str, Gap)] =
+    &[("lean_export", Gap::Fields), ("lean_export_same_name", Gap::Fields)];
 
 /// `s` without the parentheses that only wrap another parenthesized group: `((x))` is `(x)`.
 fn undouble(s: &str) -> String {
@@ -2155,14 +2146,6 @@ fn undouble(s: &str) -> String {
     s.char_indices().filter(|(i, _)| !drop[*i]).map(|(_, c)| c).collect()
 }
 
-/// Each contract's bundle in a module: its `def C : Bundle` through its well-formedness theorem.
-fn bundles(lean: &str) -> Vec<String> {
-    lean.split("/-- The specs of ")
-        .skip(1)
-        .map(|b| b.split("theorem ").next().unwrap_or_default().to_string())
-        .collect()
-}
-
 /// The spec export `json` reads back as a `spec_export` document, and renders as the module
 /// `lean` (`--emit-lean-spec`'s output in the same run) that `module` names. Where the module
 /// shows what the document does not hold (`GAPS`), what the document does hold renders the same.
@@ -2178,21 +2161,6 @@ fn spec_json_agrees(case: &str, module: &str, json: &str, lean: &str) {
         Some(Gap::Fields) => {
             assert_ne!(rendered, lean, "{case}: no longer a gap");
             assert_eq!(undouble(&rendered), undouble(lean), "{case}");
-        }
-        Some(Gap::Ctor) => {
-            assert_ne!(rendered, lean, "{case}: no longer a gap");
-            assert_eq!(bundles(&rendered), bundles(lean), "{case}");
-        }
-        Some(Gap::CtorGhost) => {
-            // Each empty `C_ctorGhostSets`, with its doc comment.
-            let mut stated = lean.to_string();
-            while let Some(i) = stated.find("/-- The constructor's ghost transition") {
-                let rest = &stated[i..];
-                let end = rest.find(":= []\n\n").expect("an empty constructor ghost transition");
-                stated.replace_range(i..i + end + ":= []\n\n".len(), "");
-            }
-            assert_ne!(rendered, lean, "{case}: no longer a gap");
-            assert_eq!(rendered, stated, "{case}");
         }
     }
 }

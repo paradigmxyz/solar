@@ -42,7 +42,7 @@
 use crate::{
     hir::{Meaning, Names, TypeKind as DeclKind},
     prog::{Contract, EnumMember, Func, Program, Spec, StateVar},
-    spec_print::{self, CtorLean, LeanOnly},
+    spec_print::{self, LeanOnly},
     ty::{Ty, parse_ty_text},
     walk,
 };
@@ -2752,15 +2752,26 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                 r.map(|t| (t, own, own_fuel))
             });
         let fuel = fuel(&cx.fns);
-        let mut extra =
-            LeanOnly { ctor_ghost: ctor_ghost.is_some(), fields, ..LeanOnly::default() };
-        let (ctor, ctor_refused) = match ctor_spec {
-            Some(Ok(((params, requires, ensures, succeeds_if), fns, fuel))) => {
-                extra.ctor = CtorLean { fns, fuel: count(fuel)?, succeeds_if };
-                (Some(S::CtorSpec { params, requires, ensures }), None)
-            }
-            Some(Err((_, why))) => (None, Some(why)),
-            None => (None, None),
+        let extra = LeanOnly { fields };
+        let (ctor, ctor_export, ctor_refused) = match ctor_spec {
+            Some(Ok(((params, requires, ensures, succeeds_if), fns, fuel))) => (
+                Some(S::CtorSpec {
+                    params: params.clone(),
+                    requires: requires.clone(),
+                    ensures: ensures.clone(),
+                }),
+                Some(S::CtorExport {
+                    fns,
+                    fuel: count(fuel)?,
+                    params,
+                    requires,
+                    ensures,
+                    succeeds_if,
+                }),
+                None,
+            ),
+            Some(Err((_, why))) => (None, None, Some(why)),
+            None => (None, None, None),
         };
         let fns = std::mem::take(&mut cx.fns);
         let facts = specs.iter().map(|s| facts(s, &fns)).collect();
@@ -2780,9 +2791,9 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
             facts,
             ctor_refused,
             ghost_refused,
+            ctor_ghost_sets_declared: ctor_ghost.is_some(),
             ctor_ghost_sets: ctor_ghost.unwrap_or_default(),
-            ctor_ghost_sets_declared: false,
-            ctor_export: None,
+            ctor_export,
         });
         lean_only.push(extra);
     }
