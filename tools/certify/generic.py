@@ -4312,20 +4312,26 @@ def lifecycle_loop_resources(
     return rec
 
 
+# The admission (tools/certify/admit.sh, which reads only the system's cgroups and refuses while a
+# fixture root variable is set). Only the tests replace it, with admit_lib.sh's checks on fixture
+# trees.
+ADMIT = ["bash", str(HERE / "admit.sh")]
+
+
 def admit_lake_jobs():
     """Refuse the run unless CERTIFY_LAKE_JOBS Lean processes of LEAN_MEMORY MB at once, and
     CERTIFY_REPLAY_SHARDS replay processes of CERTIFY_REPLAY_MEMORY MB at once, fit the memory limit
     of the driver's cgroup (tools/certify/admit.sh, which scripts/certify runs too): an unreadable or
     unlimited memory.max, or a memory.swap.max other than 0, refuses, one process included."""
     jobs = os.environ.get("CERTIFY_LAKE_JOBS", "1")
-    rc, _, err = run(["bash", str(HERE / "admit.sh"), jobs, LEAN_MEMORY])
+    rc, _, err = run([*ADMIT, jobs, LEAN_MEMORY])
     if rc != 0:
         sys.exit(err.strip() or "certify: error: CERTIFY_LAKE_JOBS is not admitted")
     # The kernel replay's shards, each capped at CERTIFY_REPLAY_MEMORY MB (LEAN_MEMORY by default),
     # are admitted the same way before any work, as scripts/certify admits them again.
     shards = os.environ.get("CERTIFY_REPLAY_SHARDS", "1")
     mb = os.environ.get("CERTIFY_REPLAY_MEMORY", LEAN_MEMORY)
-    rc, _, err = run(["bash", str(HERE / "admit.sh"), shards, mb])
+    rc, _, err = run([*ADMIT, shards, mb])
     if rc != 0:
         sys.exit(
             err.strip() or "certify: error: the kernel replay's shards are not admitted"

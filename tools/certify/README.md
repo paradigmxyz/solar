@@ -321,8 +321,14 @@ delegated `CERTIFY_CGROUP_PARENT` (an absolute cgroup path the driver's user own
 its cgroup.subtree_control and the driver's cgroup inside it), with memory.max SHARDS × MB MiB
 plus 1024 MiB for the replay's coordinator and launcher, and memory.swap.max 0, both read back, and the replay itself checks that cgroup again and caps each
 shard (solidity-lean's Certify/README.md). Without `CERTIFY_CGROUP_PARENT` the replay is refused.
-[admit_test.sh](admit_test.sh) runs each refusal on fixture cgroup and /proc trees
-(`CERTIFY_CGROUP_ROOT`, `CERTIFY_PROC_ROOT`, under which scripts/certify runs no Lean).
+admit.sh and scripts/certify read only the system's cgroups (/sys/fs/cgroup, /proc), and each
+refuses (exit 1) before anything else while a fixture root variable is set (`CERTIFY_CGROUP_ROOT`,
+`CERTIFY_PROC_ROOT`, `CERTIFY_TEST_CGROUP_ROOT`, `CERTIFY_TEST_PROC_ROOT`). Their checks live in
+[admit_lib.sh](admit_lib.sh); [admit_test.sh](admit_test.sh) runs each refusal on fixture cgroup
+and /proc trees through its own entry to that library, and checks the production refusals. After the
+replay's command, `admit.sh replay` kills whatever it left in the step cgroup (`cgroup.kill`)
+before removing the step. [test.sh](test.sh) runs the driver itself, so it runs inside a capped
+cgroup without swap (`systemd-run --scope -p MemoryMax=16G -p MemorySwapMax=0 tools/certify/test.sh`).
 
 A run in a memory-limited cgroup scope is admitted and accounted for by
 [box_admit.sh](box_admit.sh): `admit` reads back the scope's memory.max (a byte count, never

@@ -76,6 +76,11 @@
 # refused when CI or GITHUB_ACTIONS is set: CERTIFY_ALLOW_UNPINNED=1 accepts a SOLIDITY_LEAN_DIR at another commit, and
 # CERTIFY_ALLOW_FOREIGN_SOLAR=1 accepts a SOLAR built from other compiler sources.
 set -euo pipefail
+# The driver reads only the system's cgroups: fixture cgroup roots are for the admission's tests
+# (tools/certify/admit_test.sh), and a run with one set is refused before anything else.
+for var in CERTIFY_CGROUP_ROOT CERTIFY_PROC_ROOT CERTIFY_TEST_CGROUP_ROOT CERTIFY_TEST_PROC_ROOT; do
+    [[ -z "${!var:-}" ]] || { echo "certify: error: $var is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh" >&2; exit 1; }
+done
 # Bytewise collation for every sort, comm and join here (the toolchain digest and the closure
 # fingerprints among them), whatever the host's locale.
 export LC_ALL=C
@@ -530,9 +535,6 @@ rm -rf "$lean_dir/.lake/build/lib/lean/$name" "$lean_dir/.lake/build/ir/$name"
 # outside the sandbox and before any generated module is compiled, and kept outside the build
 # directory (no_planted_bins refuses executables there). The driver runs it by absolute path under
 # lake env.
-# No Lean runs under a fixture cgroup tree (tools/certify/admit.sh's test roots).
-[[ -z "${CERTIFY_CGROUP_ROOT:-}" && -z "${CERTIFY_PROC_ROOT:-}" ]] ||
-    die "CERTIFY_CGROUP_ROOT and CERTIFY_PROC_ROOT are for admit.sh's tests only: no Lean runs under a fixture cgroup"
 certify_bin="$lean_dir/.lake/certify-tool/certify"
 printf 'certify: '
 build_certify_tool "$lean_dir" "$memory" ${threads[@]+"${threads[@]}"} || die "solidity-lean's certify executable does not build"
