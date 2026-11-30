@@ -19,8 +19,27 @@ use std::collections::BTreeMap;
 
 /// The two-word stack operations of the checker's fragment (`Assemble.stackNeed`).
 const STACK2: &[&str] = &[
-    "add", "mul", "sub", "div", "sdiv", "mod", "smod", "signextend", "exp", "lt", "gt", "slt",
-    "sgt", "eq", "and", "or", "xor", "byte", "shl", "shr", "sar",
+    "add",
+    "mul",
+    "sub",
+    "div",
+    "sdiv",
+    "mod",
+    "smod",
+    "signextend",
+    "exp",
+    "lt",
+    "gt",
+    "slt",
+    "sgt",
+    "eq",
+    "and",
+    "or",
+    "xor",
+    "byte",
+    "shl",
+    "shr",
+    "sar",
 ];
 
 /// The environment reads the checker executes (`Assemble.envRead`).
@@ -100,7 +119,10 @@ fn ty_swap(ty: &[Ty], i: usize) -> Vec<Ty> {
 /// `AssembleLoop.kSwap`: what SWAP i leaves known.
 fn kswap(known: &Known, i: usize) -> Known {
     let rest = (known.len().saturating_sub(1)).max(i + 1);
-    cons(at(known, i + 1), &(0..rest).map(|j| at(known, if j == i { 0 } else { j + 1 })).collect::<Vec<_>>())
+    cons(
+        at(known, i + 1),
+        &(0..rest).map(|j| at(known, if j == i { 0 } else { j + 1 })).collect::<Vec<_>>(),
+    )
 }
 
 /// `AssembleLoop.kOp`: the word a stack operation leaves known on top (ADD of two known words).
@@ -582,8 +604,14 @@ pub fn infer(
         rising.clear();
         for b in 0..n {
             let Some((need, high, ty)) = entry[b].clone() else { continue };
-            let (edges, _, _) =
-                run_block(&cx, b, need, &pad(&ty, need.min(ty.len() as i64)), Mode { dyn_, kn: None }, None);
+            let (edges, _, _) = run_block(
+                &cx,
+                b,
+                need,
+                &pad(&ty, need.min(ty.len() as i64)),
+                Mode { dyn_, kn: None },
+                None,
+            );
             for e in edges {
                 let t = e.target;
                 if t >= n {
@@ -765,4 +793,45 @@ pub fn outside(program: &Program, dyn_: bool) -> Option<(usize, String)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solar_certify_schema::{
+        Word,
+        stage::evm::{Block, Instr},
+    };
+
+    #[test]
+    fn conditional_dynamic_jump_goes_to_every_return_label_and_on() {
+        // The label on top, the condition below: a JUMPI to every return label with both words
+        // gone, and on with the rest of the block (AssembleLoop.blockStepL).
+        let push = Instr::Op {
+            op: solar_certify_schema::stage::evm::MemoryOp::Stack {
+                op: solar_certify_schema::stage::evm::Op::Push { value: Word::from_u64(1) },
+            },
+        };
+        let p = Program {
+            blocks: vec![
+                Block {
+                    label: 0,
+                    instrs: vec![
+                        push,
+                        Instr::PushLabel { target: 1 },
+                        Instr::JumpiDyn,
+                        Instr::Stop,
+                    ],
+                },
+                Block { label: 1, instrs: vec![Instr::Stop] },
+            ],
+        };
+        let bs = blocks(&p);
+        assert_eq!(bs[0][2], I::JumpiDyn);
+        let cx = Ctx { blocks: &bs, turned: &[], rets: &[1] };
+        let (edges, items, _) = run_block(&cx, 0, 0, &[], Mode::default(), None);
+        let edges: Vec<_> = edges.iter().map(|e| (e.target, e.height, e.ty.clone())).collect();
+        assert_eq!(edges, [(1, 0, vec![])]);
+        assert_eq!(items, 3);
+    }
 }

@@ -90,7 +90,17 @@ type Exit = (usize, i64, Vec<Ty>, Vec<Labels>);
 fn swap<T: Clone + Default>(xs: &[T], i: usize) -> Vec<T> {
     let size = xs.len().max(i + 2);
     let at = |j: usize| xs.get(j).cloned().unwrap_or_default();
-    (0..size).map(|j| if j == 0 { at(i + 1) } else if j == i + 1 { at(0) } else { at(j) }).collect()
+    (0..size)
+        .map(|j| {
+            if j == 0 {
+                at(i + 1)
+            } else if j == i + 1 {
+                at(0)
+            } else {
+                at(j)
+            }
+        })
+        .collect()
 }
 
 fn padded<T: Clone + Default>(x: &[T], k: usize) -> Vec<T> {
@@ -152,20 +162,21 @@ fn run_ctx(
             }
             return Ok((exits, pushed));
         }
-        let effect = |name: &str, arity: u32, h: &mut i64, ty: &mut Vec<Ty>, labs: &mut Vec<Labels>| {
-            need(*h, arity as i64)?;
-            let a = arity as usize;
-            if NOPUSH.contains(&name) || name == "log" {
-                *h -= arity as i64;
-                *ty = tail(ty, a);
-                *labs = tail(labs, a);
-            } else {
-                *h += 1 - arity as i64;
-                *ty = cons(Some(false), &tail(ty, a));
-                *labs = cons(None, &tail(labs, a));
-            }
-            Ok::<_, CtxError>(())
-        };
+        let effect =
+            |name: &str, arity: u32, h: &mut i64, ty: &mut Vec<Ty>, labs: &mut Vec<Labels>| {
+                need(*h, arity as i64)?;
+                let a = arity as usize;
+                if NOPUSH.contains(&name) || name == "log" {
+                    *h -= arity as i64;
+                    *ty = tail(ty, a);
+                    *labs = tail(labs, a);
+                } else {
+                    *h += 1 - arity as i64;
+                    *ty = cons(Some(false), &tail(ty, a));
+                    *labs = cons(None, &tail(labs, a));
+                }
+                Ok::<_, CtxError>(())
+            };
         match i {
             I::Push(_) | I::Stack("returndatasize") => {
                 h += 1;
@@ -220,7 +231,9 @@ fn run_ctx(
             }
             I::Other(s) => return fail(format!("block {b}: {s} outside the fragment")),
             I::Invalid => return fail(format!("block {b}: .invalid outside the fragment")),
-            I::JumpTable(_) => return fail(format!("block {b}: {} outside the fragment", i.py_repr())),
+            I::JumpTable(_) => {
+                return fail(format!("block {b}: {} outside the fragment", i.py_repr()));
+            }
             I::Jump(t) => {
                 exits.push((*t, h, ty, labs));
                 return Ok((exits, pushed));
@@ -273,8 +286,9 @@ fn norm(ty: &[Ty], labs: &[Labels], h: i64) -> (Vec<Ty>, Vec<Labels>) {
 
 fn merge(a: &Entry, b: &Entry) -> Entry {
     let need = a.0.min(b.0);
-    let ty =
-        (0..need.max(0) as usize).map(|i| if a.2.get(i) == b.2.get(i) { a.2[i] } else { None }).collect();
+    let ty = (0..need.max(0) as usize)
+        .map(|i| if a.2.get(i) == b.2.get(i) { a.2[i] } else { None })
+        .collect();
     (need, a.1.max(b.1), ty, a.3.clone())
 }
 
@@ -351,12 +365,16 @@ pub fn infer_ctx(program: &Program, code: &[u8]) -> Result<CtxCert, CtxError> {
         })
         .collect();
     let flat = || blocks.iter().flatten();
-    let rets: BTreeSet<usize> = flat().filter_map(|i| if let I::PushLabel(t) = i { Some(*t) } else { None }).collect();
+    let rets: BTreeSet<usize> =
+        flat().filter_map(|i| if let I::PushLabel(t) = i { Some(*t) } else { None }).collect();
     let env = flat().any(|i| matches!(i, I::Effect("caller" | "keccak256", _)));
     let reads = flat().any(|i| matches!(i, I::Env(..)));
     let calls = flat().any(|i| {
         matches!(i, I::Other(s) if s.contains("staticcall"))
-            || matches!(i, I::Stack("returndatasize") | I::Effect("returndatasize" | "returndatacopy", _))
+            || matches!(
+                i,
+                I::Stack("returndatasize") | I::Effect("returndatasize" | "returndatacopy", _)
+            )
     });
     let ctxs = ctxs
         .into_iter()
@@ -373,7 +391,10 @@ pub fn infer_ctx(program: &Program, code: &[u8]) -> Result<CtxCert, CtxError> {
                         max,
                         types,
                         labs,
-                        succ: succ.get(&(b, j)).map(|m| m.iter().map(|(&t, &i)| (t, i)).collect()).unwrap_or_default(),
+                        succ: succ
+                            .get(&(b, j))
+                            .map(|m| m.iter().map(|(&t, &i)| (t, i)).collect())
+                            .unwrap_or_default(),
                         rets: r.into_iter().collect(),
                     }
                 })
