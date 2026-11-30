@@ -203,6 +203,11 @@ pub(crate) struct Group {
 
 pub(crate) struct Program<'a> {
     pub contracts: Vec<Contract<'a>>,
+    /// Declared errors and events: calling one constructs a value, never a function pointer.
+    pub error_names: FxHashSet<String>,
+    /// The name of every variable of the program's Solidity code (see `walk::variable_names`):
+    /// a local or parameter of an error's or event's name may hold a function.
+    pub variables: FxHashSet<String>,
     pub quants: Vec<QInfo>,
     /// statement span -> (tag, spec) for `@custom:invariant|decreases|assert|ghost`
     pub stmt_specs: FxHashMap<Span, Vec<(String, Spec<'a>)>>,
@@ -583,6 +588,7 @@ struct Builder<'s, 'a> {
     hir_qualified: FxHashSet<String>,
     quants: Vec<QInfo>,
     errors: Vec<(Span, String)>,
+    error_names: FxHashSet<String>,
     enums: FxHashMap<String, usize>,
     enum_variants: FxHashMap<String, usize>,
     enum_decls: Vec<EnumDecl>,
@@ -1289,9 +1295,13 @@ pub(crate) fn build<'s, 'a>(
     names: Option<&'s crate::hir::Names>,
 ) -> Program<'a> {
     let mut declared = FxHashSet::default();
+    let mut variables: FxHashSet<String> = FxHashSet::default();
     for u in units {
         crate::walk::declared_names(u, &mut |n| {
             declared.insert(n.to_string());
+        });
+        crate::walk::variable_names(u, &mut |n| {
+            variables.insert(n.to_string());
         });
     }
     let mut b = Builder {
@@ -1335,6 +1345,7 @@ pub(crate) fn build<'s, 'a>(
         block_tail: FxHashMap::default(),
         const_sizes: FxHashMap::default(),
         seen_docs: vec![],
+        error_names: FxHashSet::default(),
     };
     // The later declarations of each interface several files declare alike.
     let mut shared_ifaces: FxHashMap<String, Vec<&'a ast::ItemContract<'a>>> = FxHashMap::default();
@@ -1372,6 +1383,12 @@ pub(crate) fn build<'s, 'a>(
     }
     let collect_names =
         |b: &mut Builder<'_, 'a>, it: &'a ast::Item<'a>, container: Option<&str>| match &it.kind {
+            ItemKind::Error(e) => {
+                b.error_names.insert(e.name.as_str().to_string());
+            }
+            ItemKind::Event(e) => {
+                b.error_names.insert(e.name.as_str().to_string());
+            }
             ItemKind::Enum(e) => {
                 b.enum_decls.push(EnumDecl {
                     name: e.name.as_str().to_string(),
@@ -2499,6 +2516,8 @@ pub(crate) fn build<'s, 'a>(
             .chain(std::mem::take(&mut b.hook_refused))
             .collect(),
         refused_fns,
+        error_names: b.error_names.clone(),
+        variables,
         absint: b.absint,
         using,
         import_aliases: b.import_aliases.clone(),

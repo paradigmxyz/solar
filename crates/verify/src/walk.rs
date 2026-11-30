@@ -203,3 +203,23 @@ pub(crate) fn declared_names<'a>(u: &'a SourceUnit<'a>, f: &mut dyn FnMut(&str))
     }
     let _ = V(f).visit_source_unit(u);
 }
+
+/// Calls `f` with the name of every variable `u` declares (state variables, parameters, returns
+/// and locals, at any depth).
+pub(crate) fn variable_names<'a>(u: &'a SourceUnit<'a>, f: &mut dyn FnMut(&str)) {
+    use solar_parse::ast::VariableDefinition;
+    struct V<'f>(&'f mut dyn FnMut(&str));
+    impl<'a> Visit<'a> for V<'_> {
+        type BreakValue = Never;
+        fn visit_variable_definition(
+            &mut self,
+            v: &'a VariableDefinition<'a>,
+        ) -> ControlFlow<Never> {
+            if let Some(n) = v.name {
+                (self.0)(n.as_str());
+            }
+            self.walk_variable_definition(v)
+        }
+    }
+    let _ = V(f).visit_source_unit(u);
+}
