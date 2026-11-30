@@ -858,6 +858,18 @@ no shard: the kernel replay of the closure of Certified.r.Final.final is not acc
     }
 
     #[test]
+    fn runs_lake_in_a_pristine_checkout() {
+        // The driver's log goes into the package's .lake, which a pristine checkout lacks
+        // (build_certify_tool's fix in tools/certify/inputs.sh): it is made before lake starts.
+        let t = tempfile::tempdir().unwrap();
+        let log = t.path().join(".lake/certify-r.log");
+        let mut lean =
+            LakeLean::new("true".into(), t.path().into(), LakeSettings::default(), log.clone());
+        lean.build(&["A".into()]).unwrap();
+        assert!(log.is_file());
+    }
+
+    #[test]
     fn runs_lake() {
         let t = tempfile::tempdir().unwrap();
         let run = t.path().join("run");
