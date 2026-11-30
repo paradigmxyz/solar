@@ -438,6 +438,21 @@ pub fn check_env(env: &Env) -> Result<Vec<String>> {
     Ok(caveats)
 }
 
+/// The escape hatches ([`pins::HATCHES`]) a run sets. A run that writes a record, a verdict or a
+/// receipt manifest refuses them, in CI or not: only `--prepare-only` accepts them (outside CI,
+/// [`check_env`]), as a scratch run that writes none of those. Returns whether the run is one.
+pub fn check_hatches(env: &Env, prepare_only: bool) -> Result<bool> {
+    let set: Vec<&str> = pins::HATCHES.iter().copied().filter(|v| env.get(v).is_some()).collect();
+    if let Some(var) = set.first()
+        && !prepare_only
+    {
+        return Err(Error::refused(format!(
+            "{var} is refused for a run that writes a record: only --prepare-only, which writes none, accepts it"
+        )));
+    }
+    Ok(!set.is_empty())
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<(bool, String)> {
     let out = Command::new("git")
         .arg("-C")
@@ -785,6 +800,14 @@ pub fn run_prepare(
     err: &mut dyn std::io::Write,
 ) -> Result<i32> {
     let mut caveats = check_env(env)?;
+    // A scratch run writes no verdict: its checkout or its solar is not the pinned one.
+    let scratch = check_hatches(env, args.prepare_only)?;
+    if scratch {
+        let _ = writeln!(
+            err,
+            "certify: a scratch run (an escape hatch is set): it writes no verdict, record or manifest"
+        );
+    }
     if !args.file.is_file() {
         return Err(Error::refused(format!("no such file {}", args.file.display())));
     }
@@ -959,7 +982,9 @@ pub fn run_prepare(
         let outcome = Outcome::Blocked(blocked);
         let names = verdict::Names { name, contract: Some(export.contract), ..Default::default() };
         let verdict = verdict::verdict(&outcome, &names);
-        util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        if !scratch {
+            util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        }
         let _ = writeln!(out, "{}", verdict.line);
         return Ok(verdict.exit);
     }
@@ -1048,10 +1073,14 @@ pub fn run_prepare(
     if args.prepare_only {
         let outcome = Outcome::Prepared { lean_dir: lean_dir.display().to_string(), inputs: head };
         let verdict = verdict::verdict(&outcome, &names(None));
-        util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        if !scratch {
+            util::write(&dir.join(&layout.verdict), verdict.clone().write())?;
+        }
         let _ = writeln!(out, "{}", verdict.line);
         return Ok(verdict.exit);
     }
+    // NOTE: every run past here writes a record; check_hatches refused the hatches for it.
+    debug_assert!(!scratch);
 
     let _ = writeln!(out, "== 4. Lean");
     caveats.extend(argument_caveats(args));
@@ -1435,6 +1464,35 @@ CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixtur
 CERTIFY_TEST_CGROUP_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
 CERTIFY_TEST_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
 CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh
+"#]]
+        );
+        // Outside CI too, a hatch is refused for a run that writes a record, and accepted only
+        // by --prepare-only, which writes none.
+        let hatches: Vec<String> = [
+            (env(&[("CERTIFY_ALLOW_UNPINNED", "1")]), false),
+            (env(&[("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")]), false),
+            (env(&[("CERTIFY_ALLOW_FOREIGN_SOLAR", "0")]), false),
+            (env(&[("CERTIFY_ALLOW_UNPINNED", "1")]), true),
+            (env(&[("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")]), true),
+            (env(&[("CERTIFY_ALLOW_UNPINNED", "")]), false),
+            (env(&[]), false),
+        ]
+        .iter()
+        .map(|(e, prepare_only)| match check_hatches(e, *prepare_only) {
+            Ok(scratch) => format!("scratch: {scratch}"),
+            Err(e) => e.to_string(),
+        })
+        .collect();
+        snapbox::assert_data_eq!(
+            hatches.join("\n"),
+            snapbox::str![[r#"
+CERTIFY_ALLOW_UNPINNED is refused for a run that writes a record: only --prepare-only, which writes none, accepts it
+CERTIFY_ALLOW_FOREIGN_SOLAR is refused for a run that writes a record: only --prepare-only, which writes none, accepts it
+CERTIFY_ALLOW_FOREIGN_SOLAR is refused for a run that writes a record: only --prepare-only, which writes none, accepts it
+scratch: true
+scratch: true
+scratch: false
+scratch: false
 "#]]
         );
         // An empty root counts as unset, as the shell's `${VAR:-}` reads it.
