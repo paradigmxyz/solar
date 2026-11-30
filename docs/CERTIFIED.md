@@ -287,9 +287,10 @@ These hold for every result above, and each record lists its own:
   [Constructor parameters](../tools/certify/README.md#constructor-parameters)). It still says
   nothing about the creation bytecode. Any other constructor parameter is refused.
   Solidity before 0.8 is out of scope and will stay so: there are no 0.4, 0.6 or 0.7 semantics.
-  A source is refused as `language version` when no release from 0.8.0 to the compiler's own meets
-  every version pragma of the compilation, or when it selects `abicoder v1`: the facts export and
-  the generic driver's envelope check both refuse it.
+  The facts export reports `language version` when no release from 0.8.0 to the compiler's own
+  meets every version pragma of the compilation, or when a source selects `abicoder v1`. On the
+  generic driver, the pinned solc rejects a source whose version pragmas it does not meet before the
+  envelope check runs, and the envelope check blocks `abicoder v1` as `language version`.
   Measured on 33 deployed contracts from 13 open-source projects (31 compile), one is inside the
   subset after flattening, and imports alone block 30. That figure comes from the
   `-Zemit-certify-facts` export, not from Lean runs.
