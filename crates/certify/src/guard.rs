@@ -97,11 +97,20 @@ pub fn clean_build(lean_dir: &Path) -> Result<()> {
 pub trait StepLean: Lean {
     /// Sets the prefix of the next builds.
     fn set_build_prefix(&mut self, prefix: Vec<String>);
+
+    /// Refuses when what the checker runs changed since it was frozen (the builds are over).
+    fn check_frozen(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl StepLean for lake::LakeLean {
     fn set_build_prefix(&mut self, prefix: Vec<String>) {
         self.build_prefix = prefix;
+    }
+
+    fn check_frozen(&mut self) -> Result<()> {
+        Self::check_frozen(self)
     }
 }
 
@@ -139,6 +148,8 @@ pub fn prove_guarded(
         ))
     })?;
     status?;
+    // The checker, the toolchain and the driver are as they were frozen before the builds.
+    lean.check_frozen()?;
     let replay = lean.replay(request)?;
     lake::check_receipt(&replay, published)?;
     let check_final = lean.check_final(request)?;
