@@ -14,7 +14,7 @@
 //! words repeated, a struct as its members' words in order; `null` for a dynamic value), the
 //! events with their topics, the constructor, `fallback` and `receive`, the immutables numbered
 //! as the backend stages number them, the storage layout, the linearization and the NatSpec, with
-//! `@inheritdoc` resolved.
+//! `@inheritdoc` resolved as solc resolves it and the specification tags the driver reads.
 //!
 //! The source facts hold every loop of the contract's code (its linearization and the library
 //! and free functions it runs inline): its counter, its trip count when it is closed (at most 256

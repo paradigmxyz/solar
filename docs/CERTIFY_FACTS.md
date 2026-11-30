@@ -8,7 +8,13 @@ certification driver needs about its source, as documents of the `solar-certify`
   each parameter's and result's ABI words; events and their topics; the constructor, `fallback` and
   `receive`; immutables, numbered as `-Zemit-lean-stages` numbers their placeholders (base contracts
   first, in declaration order); the storage layout; the C3 linearization, most derived first; and
-  the NatSpec of the contract and of each entry point, `@inheritdoc` resolved.
+  the NatSpec of the contract and of each entry point. An entry point's tags are resolved as solc
+  resolves them for userdoc and devdoc: those it lacks come from the base function its
+  `@inheritdoc` names, through the functions it overrides, or, when it has none, from the one
+  function it overrides, never `@inheritdoc` or a `@custom:` tag, with `@return` renamed after
+  its results. Its `@custom:requires`, `@custom:ensures` and `@custom:succeeds-if` tags are those
+  the driver reads: the own tags of the most derived function definition with its selector, so a
+  getter has only those of a function it overrides.
 - `DIR/<Contract>/source_facts.json` (kind `source_facts`): every loop of the code the contract runs
   (its linearization and the library and free functions it runs inline), every cycle of internal
   calls, and every construct outside the certified subset.
