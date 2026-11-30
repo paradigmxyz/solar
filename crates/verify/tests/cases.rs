@@ -2819,3 +2819,30 @@ fn memalias_writes() {
 fn clz() {
     check("tests/cases/clz.sol")
 }
+
+#[test]
+fn arraylit() {
+    check("tests/cases/arraylit.sol")
+}
+
+/// In name mode (`SOLAR_VERIFY_NO_HIR`) too, every `bad_*` function of `file` fails or is
+/// refused.
+fn name_mode_bad(file: &str) {
+    if z3_missing() {
+        return;
+    }
+    let (got, stderr) = name_mode(file);
+    let bad: Vec<_> = got
+        .iter()
+        .filter(|(f, _)| f.rsplit('.').next().is_some_and(|n| n.starts_with("bad_")))
+        .collect();
+    assert!(!bad.is_empty(), "no bad_* function\n{stderr}");
+    for (f, s) in bad {
+        assert!(s == "failed" || s == "unsupported", "{f}: {s}\n{stderr}");
+    }
+}
+
+#[test]
+fn arraylit_name_mode() {
+    name_mode_bad("tests/cases/arraylit.sol");
+}
