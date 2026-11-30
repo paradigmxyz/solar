@@ -1,7 +1,7 @@
 == SiblingFnsR2/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.1",
+  "version": "2.2",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -201,7 +201,7 @@
 == SiblingFnsR2/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.1",
+  "version": "2.2",
   "kind": "source_facts",
   "body": {
     "contract": "SiblingFnsR2",
