@@ -10,6 +10,7 @@ from pathlib import Path
 from . import (
     affine_loop,
     audit,
+    cfg_flow,
     dead_ssa,
     entry_proof,
     guarded_widths,
@@ -178,6 +179,113 @@ def shifted_length(value, definitions):
         and shift[1]["kind"] == "constant"
         and int(shift[1]["value"]) > 0
     )
+
+
+def floor_overflow_checks(body, name):
+    """Remove a wrap test under the compiler heap-floor placement bound."""
+    uses = Counter(dead_ssa.reads(body["blocks"], reject_undefined=False))
+    definitions = {
+        inst["result"]: inst
+        for block in body["blocks"]
+        for inst in block["instructions"]
+        if inst["result"] is not None
+    }
+    blocks, proofs = [], []
+    for index, block in enumerate(body["blocks"]):
+        proof = floor_overflow_site(
+            block, uses, definitions, body["return_buffer"], f"{name}_{index}"
+        )
+        if proof is not None:
+            block, theorem = proof
+            proofs.append(theorem)
+        blocks.append(block)
+    return {**body, "blocks": blocks}, len(proofs), "".join(proofs)
+
+
+def floor_overflow_site(block, uses, definitions, function, name):
+    term, instructions = block["terminator"], block["instructions"]
+    if term["kind"] != "branch" or len(instructions) < 4:
+        return None
+    add, wrap, cap, guard = instructions[-4:]
+    bad = scalar_checks.local(guard["result"], FLAG)
+    carry = scalar_checks.local(wrap["result"], FLAG)
+    capped = scalar_checks.local(cap["result"], FLAG)
+    if term["args"] != [bad] or uses[bad["index"]] != 1 or uses[carry["index"]] != 1:
+        return None
+    operands = word_operands(add, "add")
+    if len(operands) != 2 or any(word["kind"] != "local" for word in operands):
+        return None
+    floor, extent = operands
+    end = word_local(add["result"])
+    if any(
+        inst["type"] != FLAG
+        or inst["operation"] != {"kind": "opcode", "name": op, "args": args}
+        for inst, op, args in (
+            (wrap, "lt", [end, floor]),
+            (cap, "gt", [end, word_constant(2**64 - 1)]),
+            (guard, "or", [carry, capped]),
+        )
+    ):
+        return None
+
+    producers = [definitions.get(value["index"]) for value in (floor, extent)]
+    if None in producers:
+        return None
+    base, padded = producers
+    if base["operation"] != {
+        "kind": "layout",
+        "query": "heap_floor",
+        "function": function,
+        "args": [],
+    }:
+        return None
+    pad = word_operands(padded, "add")
+    if len(pad) != 2 or pad[1] != word_constant(32) or pad[0]["kind"] != "local":
+        return None
+    masked = definitions.get(pad[0]["index"])
+    mask = word_operands(masked, "and") if masked else ()
+    if (
+        len(mask) != 2
+        or mask[1] != word_constant(2**256 - 32)
+        or mask[0]["kind"] != "local"
+    ):
+        return None
+    rounded = definitions.get(mask[0]["index"])
+    size = word_operands(rounded, "add") if rounded else ()
+    if len(size) != 2 or size[1] != word_constant(31) or size[0]["kind"] != "local":
+        return None
+    length = size[0]
+    if shifted_length(length, definitions):
+        measure = definitions[length["index"]]
+        arguments = "(word : Word)"
+        value = f"MIR.shift .shr word {word_operands(measure, 'shr')[1]['value']}"
+        fits = "MIR.RoundedExtent.shifted_length _ _ (by decide)"
+    else:
+        source = definitions.get(length["index"])
+        measure = word_operands(source, "and") if source else ()
+        if len(measure) != 2 or not shifted_length(measure[0], definitions):
+            return None
+        shift = word_operands(definitions[measure[0]["index"]], "shr")[1]["value"]
+        arguments = "(word mask : Word)"
+        value = f"(MIR.shift .shr word {shift}) &&& mask"
+        fits = "MIR.RoundedExtent.masked_length _ _ (MIR.RoundedExtent.shifted_length _ _ (by decide))"
+    code = f"""
+theorem {name} {{Result : Type}} (floor : Word) {arguments} (placed : floor.toNat ≤ 2^63)
+    (bad ok : Result) :
+    let endPtr := MIR.eval .add floor (MIR.LowerReturndata.size ({value}))
+    let capped := MIR.compare .gt endPtr {2**64 - 1}
+    MIR.branch (MIR.eval .or (MIR.compare .lt endPtr floor) capped) bad ok =
+      MIR.branch capped bad ok := by
+  dsimp only
+  rw [MIR.RoundedExtent.floor_add_overflow_clear floor _ placed ({fits})]
+  exact MIR.ScalarChecks.false_disjunct _ true bad ok
+#print axioms {name}
+"""
+    return {
+        **block,
+        "instructions": [*instructions[:-3], cap],
+        "terminator": {**term, "args": [capped]},
+    }, code
 
 
 def incoming_edges(blocks):
@@ -939,7 +1047,7 @@ def render(nodes, symbols):
                 key = f"(.opaque {symbol})"
         return f".action ⟨{key},{reads(data)},{writes(data)},{edges}⟩"
 
-    return "#[" + ",".join(row(*node) for node in nodes) + "]"
+    return [row(*node) for node in nodes]
 
 
 def render_point(point, targets, live):
@@ -947,21 +1055,23 @@ def render_point(point, targets, live):
     return f"⟨{point[0]},{point[1]},[{pairs}],{targets}⟩"
 
 
-def graph_source(i, old, new):
-    symbols = {}
-    return f"""
-def before{i} : Graph := {render(old, symbols)}
-def after{i} : Graph := {render(new, symbols)}
-"""
+def graph_source(name, nodes, symbols):
+    rows = render(nodes, symbols)
+    if len(rows) <= 128:
+        return f"\ndef {name} : Graph := #[{','.join(rows)}]\n"
+    table = cfg_flow.table(f"{name}Nodes", "MIR.CfgFlow.Node", rows, lookup=False)
+    return table + f"\ndef {name} : Graph := {name}Nodes.rows.toArray\n"
 
 
 def identity_certificate(i, graph, limit):
-    code = f"""
-def before{i} : Graph := {render(graph, {})}
+    code = (
+        graph_source(f"before{i}", graph, {})
+        + f"""
 def after{i} : Graph := before{i}
 theorem identical{i} : before{i} = after{i} := by rfl
 #print axioms identical{i}
 """
+    )
     matched = (
         f"fun handle work locals state => congrArg "
         f"(fun graph => run graph {limit} handle work 0 locals state) identical{i}"
@@ -970,7 +1080,10 @@ theorem identical{i} : before{i} = after{i} := by rfl
 
 
 def certificate(i, old, new, witnesses, limit):
-    code = graph_source(i, old, new)
+    symbols = {}
+    code = graph_source(f"before{i}", old, symbols) + graph_source(
+        f"after{i}", new, symbols
+    )
     parts = []
     checks = []
     proof = ""
@@ -986,8 +1099,8 @@ def certificate(i, old, new, witnesses, limit):
             f"theorem {theorem} : {name}.all {predicate} = true := by decide +kernel"
         )
         proof = f"(append_checked {proof} {theorem})" if proof else theorem
-    # Keep random access to the full table independent of proof partitioning.
-    code += f"def points{i} : Array Point := #[{','.join(witnesses)}]\n"
+    # Use the same partitions to assemble the complete point table.
+    code += f"def points{i} : Array Point := {' ++ '.join(parts)}\n"
     code += "\n".join(checks) + "\n"
     return (
         code
@@ -1488,6 +1601,19 @@ set_option maxHeartbeats 2000000
         (first, first_checks), (second, second_checks) = map(
             scalar_checks.normalize, (source, b)
         )
+        plain_bodies = first, second
+        floor_checks = []
+        floor_code = ""
+        if valid_heap:
+            first, first_floors, first_floor_code = floor_overflow_checks(
+                first, f"placement{i}_0"
+            )
+            second, second_floors, second_floor_code = floor_overflow_checks(
+                second, f"placement{i}_1"
+            )
+            if first_floors or second_floors:
+                floor_checks = [first_floors, second_floors]
+                floor_code = first_floor_code + second_floor_code
         first, first_disjuncts, first_disjunct_code = false_disjuncts(
             first, f"disjunction{i}_0"
         )
@@ -1524,7 +1650,8 @@ set_option maxHeartbeats 2000000
                 work.extend(targets)
         product_initialization = []
         body_code = (
-            first_disjunct_code
+            floor_code
+            + first_disjunct_code
             + second_disjunct_code
             + first_increment_code
             + second_increment_code
@@ -1560,26 +1687,34 @@ set_option maxHeartbeats 2000000
                 try:
                     pairs = pairing(old, new)
                 except Unsupported:
-                    proposed = list(map(threadable_guards, (first, second)))
-                    if not any(guards for guards, _ in proposed):
-                        raise
+                    # A jump merge can leave an identical recipe straddling
+                    # different block boundaries. Compare its individual steps.
                     projected = [
-                        import_graph(body, threaded=guards)
-                        for body, (guards, _) in zip(
-                            (first, second), proposed, strict=True
-                        )
+                        import_graph(body, combine=False) for body in plain_bodies
                     ]
-                    pairs = pairing(*projected)
+                    try:
+                        pairs = pairing(*projected)
+                    except Unsupported:
+                        proposed = list(map(threadable_guards, (first, second)))
+                        if not any(guards for guards, _ in proposed):
+                            raise
+                        projected = [
+                            import_graph(body, threaded=guards)
+                            for body, (guards, _) in zip(
+                                (first, second), proposed, strict=True
+                            )
+                        ]
+                        pairs = pairing(*projected)
+                        threaded_guards = [len(guards) for guards, _ in proposed]
+                        for side, (guards, reads) in enumerate(proposed):
+                            body_code += phi_guard_certificate(
+                                f"phiGuard{i}_{side}", guards, reads
+                            )
                     old, new = projected
-                    threaded_guards = [len(guards) for guards, _ in proposed]
                     literal_branches = [
                         sum(node[0] == "literal" for node in graph)
                         for graph in projected
                     ]
-                    for side, (guards, reads) in enumerate(proposed):
-                        body_code += phi_guard_certificate(
-                            f"phiGuard{i}_{side}", guards, reads
-                        )
                 points, edges, live, limit, word_rewrites, increment_rewrites = pairs
             except Unsupported as error:
                 try:
@@ -1619,6 +1754,23 @@ set_option maxHeartbeats 2000000
                     body_code += scalar_reuse.certificate(
                         f"scalar{i}_{side}", projected, sites
                     )
+                    projected, late_disjuncts, disjunct_code = false_disjuncts(
+                        reduced, f"reusedDisjunction{i}_{side}"
+                    )
+                    if late_disjuncts:
+                        # A repeated comparison can become the dominating
+                        # branch flag only after scalar reuse exposes it.
+                        reduced, extra, sites = scalar_reuse.normalize(
+                            projected,
+                            scalar_definitions,
+                            version,
+                            empty_targets=empty_targets,
+                        )
+                        body_code += disjunct_code + scalar_reuse.certificate(
+                            f"disjunctionScalars{i}_{side}", projected, sites
+                        )
+                        stats = dict(Counter(stats) + Counter(extra))
+                        stats["false_disjuncts_after_reuse"] = late_disjuncts
                     pruned, literal_count = scalar_reuse.literal_edges(reduced)
                     if literal_count:
                         reduced, extra, sites = scalar_reuse.normalize(
@@ -1651,6 +1803,33 @@ set_option maxHeartbeats 2000000
                         width_stats = widths
                         old, new = projected
                         body_code += width_code
+                if pairs is None and bool(first_indices) != bool(second_indices):
+                    # Retain both index checks when only one side can
+                    # discharge them. Loop-carried copies may still pair.
+                    candidates = [
+                        scalar_reuse.normalize(
+                            body,
+                            scalar_definitions,
+                            version,
+                            empty_targets=empty_targets,
+                        )
+                        for body in plain_bodies
+                    ]
+                    projected = [import_graph(body) for body, _, _ in candidates]
+                    try:
+                        pairs = pairing(*projected)
+                    except Unsupported:
+                        pass
+                    else:
+                        old, new = projected
+                        first_indices = second_indices = 0
+                        scalar_stats = [stats for _, stats, _ in candidates]
+                        for side, (_, _, sites) in enumerate(candidates):
+                            body_code += scalar_reuse.certificate(
+                                f"retainedIndex{i}_{side}",
+                                plain_bodies[side],
+                                sites,
+                            )
                 if pairs is None:
                     carriers = [
                         scalar_reuse.inline_carriers(body) for body in normalized
@@ -1769,6 +1948,8 @@ set_option maxHeartbeats 2000000
             }
         checked[name]["product_initialization"] = product_initialization
         checked[name].update(expansions)
+        if floor_checks:
+            checked[name]["heap_floor_overflow_checks"] = floor_checks
         if first_checks or second_checks:
             checked[name]["scalar_checks"] = [first_checks, second_checks]
         if first_increments or second_increments:
@@ -1854,8 +2035,8 @@ set_option maxHeartbeats 2000000
                     }
                 caller_heaps.append(evidence_side)
     sources = proof_sources(prefix, setup, bodies, composition) + caller_proofs
-    # Kernel cursor reductions can exhaust a 2 GiB worker even in a short module.
-    memory = 4096 if heap_used else 2048
+    # Cursor reductions and large procedure tables can exhaust a 2 GiB worker.
+    memory = 4096 if heap_used or len(sources) > 1 else 2048
     entry_proof.success(build_model(timeout), "MIR CFG proof model")
     with tempfile.TemporaryDirectory(prefix="solar-tv-mir-cfg-") as folder:
         for name, code in sources:

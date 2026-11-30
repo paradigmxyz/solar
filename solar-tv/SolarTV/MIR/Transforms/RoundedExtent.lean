@@ -39,6 +39,21 @@ theorem overflow_clear (length : Word) (fits : length.toNat < 2^255) :
     omega
   simp [MIR.compare, Bool.eq_false_iff.mpr ordered]
 
+/-- A compiler placement floor and a rounded shifted length cannot wrap. -/
+theorem floor_add_overflow_clear (floor length : Word) (placement : floor.toNat ≤ 2^63)
+    (fits : length.toNat < 2^255) :
+    MIR.compare .lt (MIR.eval .add floor (LowerReturndata.size length)) floor = 0 := by
+  have sizeEq := LowerReturndata.roundedSize length.toNat (by omega)
+  have same : BitVec.ofNat 256 length.toNat = length := BitVec.eq_of_toNat_eq (by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt length.isLt])
+  rw [same] at sizeEq
+  have sizeBound : (length.toNat + 63) / 32 * 32 < 2^256 := by omega
+  have ordered : ¬ (floor + LowerReturndata.size length).ult floor := by
+    rw [BitVec.ult_iff_toNat_lt, BitVec.toNat_add, sizeEq, BitVec.toNat_ofNat,
+      Nat.mod_eq_of_lt sizeBound, Nat.mod_eq_of_lt (by omega)]
+    omega
+  simp [MIR.compare, MIR.eval, Bool.eq_false_iff.mpr ordered]
+
 def result (division checked : Bool) (length : Word) : Word × Word × Word × Word × BitVec 1 :=
   let sum := MIR.eval .add length 31
   let words := if division then MIR.eval .div sum 32 else MIR.shift .shr sum 5

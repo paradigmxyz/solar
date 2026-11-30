@@ -779,7 +779,7 @@ def main() -> int:
     parser.add_argument(
         "--valid-heap",
         action="store_true",
-        help="admit an initialized free-memory pointer at the relevant logical MIR entries",
+        help="admit initialized MIR heap cursors and bounded compiler heap floors",
     )
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument(

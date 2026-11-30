@@ -710,6 +710,13 @@ def record(
                     assumptions.append(
                         "lowered cursor stores publish the tracked word on continuing paths. Their published values carry no checked-allocation upper bound"
                     )
+            if any(
+                check.get("heap_floor_overflow_checks")
+                for check in program.import_evidence["correspondence"].values()
+            ):
+                assumptions.append(
+                    "each eliminated wrap guard uses a shared compiler-provided heap floor at most 2^63; Lean proves the exact rounded shifted length cannot wrap when added to this floor; the uint64 cap check remains live and backend placement must establish the floor bound"
+                )
             if program.import_evidence.get("caller_heaps"):
                 assumptions.append(
                     "the internal entry heap follows from initialized public MIR wrappers along all exported direct caller paths. The kernel checks cursor edges, normal-return summaries and preservation by direct activation setup"

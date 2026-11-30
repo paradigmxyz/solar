@@ -243,10 +243,12 @@ def check(programs, function, replay, version, timeout):
     BitVec.toNat_ofNat, Nat.mod_eq_of_lt bounded,
     MIR.RoutedDispatch.callvalue, contextCaller, contextAddress, contextChainId,
     MIR.State.fixedSlot, MIR.State.conclude,
-    MIR.State.equivalent, MIR.State.observe, Except.bind, EVM.State.finalize
+    MIR.State.equivalent, MIR.State.observe, Except.bind, EVM.State.finalize,
+    Execution.memoryLimit
     {", MIR.State.layoutOperation, MIR.State.immutableWord" if immutable_ids else ""}"""
     reduce_result = f"""
-    {read_splits}, readAppendedWord, readWrittenWord, readOtherWord, List.append_assoc"""
+    {read_splits}, readAppendedWord, readWrittenWord, readOtherWord, List.append_assoc,
+    ↓Execution.readWord_writeWord"""
     memory = (
         "Execution.writeBytes (List.replicate 96 0) 64 (Execution.wordBytes 128)"
         if bytes_return

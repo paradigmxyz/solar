@@ -348,7 +348,7 @@ def prove_direct(a, b, timeout, *, preserve_memory_terms=False):
             ", MIR.PhaseShaping.expand_after_write, MIR.Schedule.expand_aligned_end"
             ", Nat.max_le, Execution.writeBytes_length, MIR.ContinuedCounter.padLength"
             ", MIR.PhaseShaping.read_padded_write, MIR.RoutedDispatch.expand_zero"
-            ", ↓MIR.State.reduceOpcode"
+            ", ↓MIR.State.reduceOpcode, Execution.memoryLimit"
         )
         unfold = unfold.replace("↓MIR.State.reduceRun,", "↓MIR.State.reduceShapedRun,")
         unfold = unfold.replace("MIR.State.Value.flatten,", "↓MIR.State.reduceFlatten,")
@@ -369,10 +369,9 @@ def prove_direct(a, b, timeout, *, preserve_memory_terms=False):
     theorem = f"""
 theorem pair_correct (environment : World.Environment) (context : Execution.Block)
  (debug : Bool) (frame : MIR.State.Frame) {binders}
- (valid : MIR.Universal.MemoryValid frame) :
+ (bounded : frame.memory.length ≤ 65536) (aligned : frame.memory.length % 32 = 0) :
  MIR.State.equivalent (before environment context debug frame {args})
    (after environment context debug frame {args}) := by
-  rcases valid with ⟨bounded, aligned⟩
   have alignment : 32 * (frame.memory.length / 32) = frame.memory.length := by omega
   unfold before after
   conv => arg 1; {simplify} [{unfold}]

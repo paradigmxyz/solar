@@ -1957,6 +1957,21 @@ fn @choose() -> i256 {
             after.write_text(target.replace("ret 8", "jump bb2"))
             self.check_loop(root, 2)
 
+            # The lower copy of the comparison first needs scalar reuse.
+            repeated = source.replace(
+                "v4 = or v1, v3", "v6 = ne v0, 0\n    v4 = or v6, v3"
+            )
+            before.write_text(repeated)
+            after.write_text(target)
+            record = self.check_loop(root, 0)
+            proofs = record["import_correspondence"][0]["correspondence"]["choose"]
+            self.assertEqual(
+                proofs["scalar_reuse"][0]["false_disjuncts_after_reuse"], 1
+            )
+            before.write_text(repeated.replace("ret 8", "jump bb2"))
+            after.write_text(target.replace("ret 8", "jump bb2"))
+            self.check_loop(root, 2)
+
     def test_loop_index_checks_require_the_retained_entry_bound(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -2003,6 +2018,53 @@ fn @choose() -> i256 {
             before.write_text(source.replace("    icall panic_if<0x41>, v3\n", ""))
             after.write_text(target.replace("    icall panic_if<0x41>, v3\n", ""))
             self.check_loop(root, 2)
+
+    def test_heap_floor_wrap_removal_keeps_the_extent_cap(self):
+        original = f"""@module HeapFloorGuard
+fn @choose(arg0: i256) -> i256 {{
+  bb0:
+    v0 = shr arg0, 1
+    jump bb1
+  bb1:
+    v1 = add v0, 31
+    v2 = and v1, {2**256 - 32}
+    v3 = add v2, 32
+    v4 = heap_floor
+    v5 = add v4, v3
+    v6 = lt v5, v4
+    v7 = gt v5, {2**64 - 1}
+    v8 = or v6, v7
+    jumpi v8, bb2, bb3
+  bb2:
+    revert 0, 0
+  bb3:
+    ret v5
+}}
+"""
+        lowered = original.replace("jumpi v8,", "jumpi v7,")
+        with tempfile.TemporaryDirectory() as folder:
+            before, after = (
+                Path(folder) / f"{side}.mir" for side in ("before", "after")
+            )
+            before.write_text(original)
+            after.write_text(lowered)
+            args = (
+                (before, after),
+                SOLAR,
+                native.default(SOLAR),
+                "cancun",
+                60,
+                "choose",
+            )
+            with self.assertRaises(Unsupported):
+                mir_cfg.check(*args)
+            proof = mir_cfg.check(*args, valid_heap=True).program.import_evidence
+            self.assertEqual(
+                proof["correspondence"]["choose"]["heap_floor_overflow_checks"], [1, 0]
+            )
+            after.write_text(lowered.replace("jumpi v7,", "jumpi v6,"))
+            with self.assertRaises(Unsupported):
+                mir_cfg.check(*args, valid_heap=True)
 
     def test_integer_cleanup_preserves_guarded_words_through_effects(self):
         with tempfile.TemporaryDirectory() as folder:

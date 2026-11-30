@@ -502,6 +502,26 @@ def evaluate_case(
                 target, record = scoped, candidate
         if (
             row["layer"] == "evmir"
+            and row["pass"] == "block-cse"
+            and region
+            and region["kind"] in {"region", "window"}
+            and record["status"] == "unsupported"
+        ):
+            scoped = folder / f"entry-stack-{index:03}.json"
+            candidate = check_entry(
+                solar,
+                row,
+                scoped,
+                timeout,
+                "--region",
+                region["name"],
+                "--entry-stack",
+                "--interaction-trace",
+            )
+            if candidate["status"] in {"verified", "counterexample"}:
+                target, record = scoped, candidate
+        if (
+            row["layer"] == "evmir"
             and row["pass"] in {"reorder-pushes", "stack-normalize", "stack-reschedule"}
             and region
             and record["status"] in {"unsupported", "timeout", "inconclusive"}
