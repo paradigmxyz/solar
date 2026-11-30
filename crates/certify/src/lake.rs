@@ -766,7 +766,7 @@ impl ReplayCgroup {
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
-                let _ = cg.remove_tree();
+                let _ = cg.release();
                 return Err(e);
             }
         };
@@ -813,7 +813,7 @@ impl ReplayCgroup {
             }
             Ok((out.status.code(), stdout))
         })();
-        let removed = cg.remove_tree();
+        let removed = cg.release();
         let ran = ran?;
         removed?;
         Ok(ran)

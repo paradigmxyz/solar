@@ -237,18 +237,20 @@ is still admitted.
   starts enter C. After it exits, C's admission and each shard's (from the result's
   `admission`: cgroup, cap and `memory.peak`) go to `admission/`, the result's `admission`
   object (with each shard's `oom_kill` and the shard cgroups it left) to
-  `replay_admission.json`, and C is removed with the coordinator leaf; a shard the OOM killer ran
-  in, a shard cgroup left behind or a C that cannot be removed fails the run. The launcher also
-  runs in the step sandbox (`lake::replay_sandbox`), entered straight from the held process
-  with no wrapper and no PID namespace (from inside one, the namespace's waiting parent reads as
-  pid 0 in `cgroup.procs`, and the replay could not move it out of C): the home is read-only but
-  the package's `.lake/build`, where lake takes its build lock, and the run's directory, where
-  the receipt and the shard records (`replay/`) go, and `.lake/build/bin` is read-only again.
-  The replay re-invokes `.lake/build/bin/certify`, the executable `lake exe certify` runs, as
-  `certify replay-shard` for each shard, so the run is refused unless it and the driver's hold
-  command stay readable and executable there, unchanged: under a read-only mount, not hidden by
-  a fresh temporary directory (`/tmp` and the like), not writable, executable files on a file
-  system without `noexec`.
+  `replay_admission.json`, and whatever is left in C is killed (`cgroup.kill`) and C is removed with
+  the coordinator leaf, as a build step's cgroup is; a refusal once C is made removes it; a shard
+  the OOM killer ran in, a shard cgroup left behind or a C that cannot be removed fails the run. The
+  launcher also runs in the step sandbox (`lake::replay_sandbox`), entered straight from the held
+  process with no wrapper and no PID namespace (from inside one, the namespace's waiting parent
+  reads as pid 0 in `cgroup.procs`, and the replay could not move it out of C): the home is
+  read-only but the package's `.lake/build`, where lake takes its build lock, and the run's
+  directory, where the receipt and the shard records (`replay/`) go, and `.lake/certify-tool` is
+  read-only again. The replay re-invokes `.lake/certify-tool/certify`, the certify executable the
+  driver froze before any module of the run built (never the package's `.lake/build/bin/certify`,
+  which a build may write), as `certify replay-shard` for each shard, so the run is refused unless
+  it and the driver's hold command stay readable and executable there, unchanged: under a read-only
+  mount, not hidden by a fresh temporary directory (`/tmp` and the like), not writable, executable
+  files on a file system without `noexec`.
 - The final check, `lake exe certify check-final REQUEST PROOF_MODULE HEX --report
   check_final.json`, always gets the proof module: the first module `NAME.Final` imports (its
   file found through the modules plan's `plan` probe) that is `NAME.<...>` but not
