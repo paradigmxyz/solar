@@ -76,6 +76,8 @@ struct Cli {
     emit_loop_heads: Option<PathBuf>,
     /// `--check-loop-heads FILE`: build the manifest and reject FILE if it differs.
     check_loop_heads: Option<PathBuf>,
+    /// `--emit-loop-heads-doc FILE`: write the loop heads as a `loop_heads` document.
+    emit_loop_heads_doc: Option<PathBuf>,
 }
 
 impl Cli {
@@ -126,6 +128,7 @@ fn parse_cli() -> Cli {
         infer_bound_measures: false,
         emit_loop_heads: None,
         check_loop_heads: None,
+        emit_loop_heads_doc: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -154,6 +157,7 @@ fn parse_cli() -> Cli {
             "--instrument" => c.instrument = it.next().map(PathBuf::from),
             "--emit-lean-spec" => c.emit_lean_spec = it.next().map(PathBuf::from),
             "--emit-spec-json" => c.emit_spec_json = it.next().map(PathBuf::from),
+            "--emit-loop-heads-doc" => c.emit_loop_heads_doc = it.next().map(PathBuf::from),
             "--emit-loop-heads" => c.emit_loop_heads = it.next().map(PathBuf::from),
             "--check-loop-heads" => c.check_loop_heads = it.next().map(PathBuf::from),
             "--lean-spec-module" => c.lean_spec_module = it.next(),
@@ -185,6 +189,8 @@ fn parse_cli() -> Cli {
                      --emit-loop-heads OUT.json  write what each SSA term at every loop head denotes\n\
                      \x20          (storage slot, parameter, local), bound to the source and compiler\n\
                      --check-loop-heads FILE.json  build that manifest and reject FILE if it differs\n\
+                     --emit-loop-heads-doc OUT.json  write the loop heads as a loop_heads document of the\n\
+                     \x20          certification schema, with each loop's span and each function's failures\n\
                      --no-infer  use hand-written loop invariants only (no inference)\n\
                      --show-inferred  print the loop invariants and measures inference proved\n\
                      --infer-absint  also take loop facts abstract interpretation finds (octagons,\n\
@@ -432,6 +438,7 @@ fn run() {
         && cli.instrument.is_none()
         && cli.emit_loop_heads.is_none()
         && cli.check_loop_heads.is_none()
+        && cli.emit_loop_heads_doc.is_none()
     {
         run_parallel(&cli);
     }
@@ -442,13 +449,18 @@ fn run() {
     let mut smt_log = String::new();
     let mut json_rows: Vec<String> = vec![];
     let mut statuses = lean::Statuses::new();
-    let want_heads = cli.emit_loop_heads.is_some() || cli.check_loop_heads.is_some();
+    let want_heads = cli.emit_loop_heads.is_some()
+        || cli.check_loop_heads.is_some()
+        || cli.emit_loop_heads_doc.is_some();
     if want_heads && cli.files.len() != 1 {
-        eprintln!("error: --emit-loop-heads and --check-loop-heads take one file");
+        eprintln!(
+            "error: --emit-loop-heads, --emit-loop-heads-doc and --check-loop-heads take one file"
+        );
         std::process::exit(2);
     }
     let mut heads: Vec<loop_heads::FnHeads> = vec![];
     let mut heads_manifest: Option<Result<serde_json::Value, String>> = None;
+    let mut heads_doc: Option<Result<solar_certify_schema::loops::LoopHeads, String>> = None;
     if let Some(dir) = &cli.emit_lean {
         if let Err(e) = std::fs::create_dir_all(dir) {
             eprintln!("error: cannot create {}: {e}", dir.display());
@@ -571,11 +583,22 @@ fn run() {
                         "failed"
                     };
                     if want_heads {
+                        let mut failures = vec![];
+                        if let Some((sp, m)) = &rep.unsupported {
+                            failures.push(format!("{}: unsupported: {m}", line(&sess, *sp)));
+                        }
+                        for fl in &rep.fails {
+                            let sp = fl.spec.as_ref().map(|s| s.1).unwrap_or(fl.span);
+                            let spec = fl.spec.as_ref().map(|s| format!(": {}", s.0)).unwrap_or_default();
+                            let note = fl.note.as_ref().map(|n| format!(" ({n})")).unwrap_or_default();
+                            failures.push(format!("{}: {}{spec}{note}", line(&sess, sp), fl.kind));
+                        }
                         heads.push(loop_heads::FnHeads {
                             name: name.clone(),
                             contract: c.name.clone(),
                             status: status.into(),
                             heads: std::mem::take(&mut rep.loop_heads),
+                            failures,
                         });
                     }
                     statuses.insert(name, status.into());
@@ -673,6 +696,21 @@ fn run() {
                     });
                     loop_heads::manifest(&sess, &path.display().to_string(), &loaded.file.src, options, &heads)
                 });
+                if cli.emit_loop_heads_doc.is_some() {
+                    heads_doc = Some(if loaded.units.len() != 1 {
+                        Err("the file imports other files: its storage layout would need them".into())
+                    } else {
+                        let options = solar_certify_schema::loops::HeadOptions {
+                            strict: cli.strict,
+                            infer: !cli.no_infer,
+                            infer_absint: cli.infer_absint,
+                            infer_bound_measures: cli.infer_bound_measures,
+                            only: cli.only.clone(),
+                            dry_run: cli.dry_run,
+                        };
+                        loop_heads::document(&sess, &path.display().to_string(), &loaded.file.src, options, &heads)
+                    });
+                }
             }
         }
         Ok(())
@@ -692,6 +730,24 @@ fn run() {
         if let Some(out) = &cli.emit_loop_heads {
             let text = serde_json::to_string_pretty(&built).expect("manifest JSON") + "\n";
             if let Err(e) = std::fs::write(out, text) {
+                eprintln!("error: cannot write {}: {e}", out.display());
+                std::process::exit(2);
+            }
+        }
+        if let Some(out) = &cli.emit_loop_heads_doc {
+            use solar_certify_schema::Body;
+            let doc = match heads_doc {
+                Some(Ok(d)) => d,
+                Some(Err(e)) => {
+                    eprintln!("error: loop-heads document: {e}");
+                    std::process::exit(2);
+                }
+                None => {
+                    eprintln!("error: loop-heads document: the file was not verified");
+                    std::process::exit(2);
+                }
+            };
+            if let Err(e) = std::fs::write(out, doc.write()) {
                 eprintln!("error: cannot write {}: {e}", out.display());
                 std::process::exit(2);
             }
