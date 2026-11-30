@@ -140,3 +140,24 @@ assert isinstance(d, dict) and isinstance(d.get("statuses"), dict), "no statuses
 assert isinstance(d["statuses"].get("strongest"), bool), "strongest is not a boolean"
 ' "$1" || die "the run's record $1 is missing or malformed"
 }
+
+# build_certify_tool LEAN_DIR MB [PREFIX...]: builds solidity-lean's certify executable in LEAN_DIR
+# with lake (run under PREFIX, such as env with LEAN_NUM_THREADS) and keeps it as
+# LEAN_DIR/.lake/certify-tool/certify, outside the build directory. It works from a pristine checkout
+# (no .lake yet): the directory its log goes to is made before anything is written there. Prints the
+# build's last line; fails, with the log's tail, when the build or the copy fails.
+build_certify_tool() {
+    local dir=$1 mb=$2 tool
+    shift 2
+    tool="$dir/.lake/certify-tool"
+    rm -rf "$tool" "$dir/.lake/build/bin"
+    mkdir -p "$tool" || { echo "certify: error: cannot create $tool" >&2; return 1; }
+    if ! (cd "$dir" && "$@" lake "-KleanMemory=$mb" build certify) > "$tool/build.log" 2>&1; then
+        tail -40 "$tool/build.log" >&2
+        echo "certify: error: solidity-lean's certify executable does not build" >&2
+        return 1
+    fi
+    tail -n 1 "$tool/build.log"
+    cp "$dir/.lake/build/bin/certify" "$tool/certify" || { echo "certify: error: cannot copy the certify executable" >&2; return 1; }
+    rm -rf "$dir/.lake/build/bin"
+}
