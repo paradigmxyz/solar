@@ -51,11 +51,72 @@ fn count(stdout: &str, label: &str) -> usize {
     words[i - 1].parse().expect("a count")
 }
 
-/// The JSON rows of a `--json` run.
-fn rows(stdout: &str) -> Vec<serde_json::Value> {
+/// A row of `--spec-check-all --json`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    #[serde(rename = "fn")]
+    func: String,
+    #[serde(rename = "declared")]
+    _declared: String,
+    #[serde(rename = "label")]
+    _label: String,
+    #[serde(rename = "kind")]
+    _kind: String,
+    status: String,
+    #[serde(default, rename = "why")]
+    _why: Option<String>,
+    #[serde(default, rename = "samples")]
+    _samples: Option<usize>,
+    #[serde(default, rename = "requires_held")]
+    _requires_held: Option<usize>,
+    #[serde(default, rename = "returned")]
+    _returned: Option<usize>,
+    #[serde(default, rename = "undetermined")]
+    _undetermined: Option<usize>,
+    #[serde(default)]
+    violations: Vec<Violation>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Violation {
+    what: String,
+    #[serde(rename = "spec")]
+    _spec: String,
+    #[serde(rename = "cex")]
+    _cex: String,
+}
+
+/// The rows of a `--json` run.
+fn rows(stdout: &str) -> Vec<Row> {
     let json = stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
     serde_json::from_str(json).expect("bad JSON line")
 }
+
+/// The status of function `f`'s row.
+fn status(rows: &[Row], f: &str) -> String {
+    rows.iter()
+        .find(|r| r.func == f)
+        .map(|r| r.status.clone())
+        .unwrap_or_else(|| panic!("no row {f}"))
+}
+
+/// A shell script in a fresh directory, run as a stand-in binary.
+#[cfg(unix)]
+fn shim(name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("solar-verify-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.sh"));
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Verifies with the real binary and reports every function verified.
+#[cfg(unix)]
+const LIAR: &str = "\"$SOLAR_VERIFY_REAL\" \"$@\" | sed -e 's/\"status\":\"failed\"/\"status\":\"verified\"/g' -e 's/\"status\":\"unsupported\"/\"status\":\"verified\"/g'";
 
 const COUNTER: &[&str] =
     &["mutate", "--soundness", "--per-fn", "6", "--runs", "64", "--seed", "1", "--jobs", "4"];
@@ -77,19 +138,10 @@ fn counter_has_no_false_proof() {
 #[cfg(unix)]
 #[test]
 fn lying_verifier_is_caught() {
-    use std::os::unix::fs::PermissionsExt;
     if z3_missing() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("solar-verify-liar-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let shim = dir.join("liar.sh");
-    std::fs::write(
-        &shim,
-        "#!/bin/sh\n\"$SOLAR_VERIFY_REAL\" \"$@\" | sed -e 's/\"status\":\"failed\"/\"status\":\"verified\"/g' -e 's/\"status\":\"unsupported\"/\"status\":\"verified\"/g'\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let shim = shim("liar", LIAR);
     let r = run(
         &[COUNTER, &["examples/Counter.sol"]].concat(),
         &[
@@ -97,7 +149,6 @@ fn lying_verifier_is_caught() {
             ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify")),
         ],
     );
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
     assert!(count(&r.stdout, "false") >= 10, "{}", r.stdout);
     assert!(r.stdout.contains("FALSE PROOF in Counter.increment"), "{}", r.stdout);
@@ -168,13 +219,10 @@ fn oracle_checks_constructors() {
     assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
     let ctor = rows(&r.stdout)
         .into_iter()
-        .find(|r| r["fn"] == "CtorInvariant.constructor")
+        .find(|r| r.func == "CtorInvariant.constructor")
         .expect("a constructor row");
-    assert_eq!(ctor["status"], "violated");
-    assert_eq!(
-        ctor["violations"][0]["what"],
-        "contract invariant does not hold after the constructor"
-    );
+    assert_eq!(ctor.status, "violated");
+    assert_eq!(ctor.violations[0].what, "contract invariant does not hold after the constructor");
 }
 
 /// The oracle reports an `assert` that fails where the requires hold.
@@ -194,12 +242,11 @@ fn oracle_checks_asserts() {
         &[],
     );
     let rows = rows(&r.stdout);
-    let status = |f: &str| rows.iter().find(|r| r["fn"] == f).map(|r| r["status"].clone());
     // shadowed `addmod`, `mulmod` and `require` run the code that shadows them
-    assert_eq!(status("Hashes.bad_addmod").unwrap(), "violated");
-    assert_eq!(status("Hashes.bad_mulmod").unwrap(), "violated");
-    assert_eq!(status("Hashes.bad_require").unwrap(), "violated");
-    assert_eq!(status("Hashes.addmod").unwrap(), "held");
+    assert_eq!(status(&rows, "Hashes.bad_addmod"), "violated");
+    assert_eq!(status(&rows, "Hashes.bad_mulmod"), "violated");
+    assert_eq!(status(&rows, "Hashes.bad_require"), "violated");
+    assert_eq!(status(&rows, "Hashes.addmod"), "held");
 }
 
 /// State the harness does not observe is not the same before and after the call.
@@ -219,8 +266,99 @@ fn oracle_leaves_unobserved_state_open() {
         &[],
     );
     let rows = rows(&r.stdout);
-    let row = |f: &str| rows.iter().find(|r| r["fn"] == f).cloned().unwrap();
-    assert_eq!(row("Unobserved.ok_nested")["status"], "held", "{}", r.stdout);
+    assert_eq!(status(&rows, "Unobserved.ok_nested"), "held", "{}", r.stdout);
     // control: an observed entry still decides the spec
-    assert_eq!(row("Unobserved.bad_flat")["status"], "violated", "{}", r.stdout);
+    assert_eq!(status(&rows, "Unobserved.bad_flat"), "violated", "{}", r.stdout);
+}
+
+/// The original's verdict line, from a soundness run of `file` with no mutants.
+fn original(file: &str, env: &[(&str, &str)]) -> Run {
+    run(&["mutate", "--soundness", "--ops", "SCRP", "--per-fn", "0", "--runs", "64", file], env)
+}
+
+/// A counterexample in one overload is not credited to its sibling's proof.
+#[test]
+fn overload_witness_is_not_a_false_proof() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/overloads.sol", &[]);
+    assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.starts_with("conditional  original"), "{}", r.stdout);
+}
+
+/// A proof that reaches a refused callee through a function pointer, or through a modifier
+/// argument, is conditional.
+#[test]
+fn pointer_and_modifier_callees_are_dependencies() {
+    if z3_missing() {
+        return;
+    }
+    for (file, f) in [
+        ("tests/soundness/pointer.sol", "Pointers.viaPointer"),
+        ("tests/soundness/modifier_arg.sol", "ModifierArg.outer"),
+    ] {
+        let r = original(file, &[]);
+        assert_eq!(r.code, Some(0), "{file}\n{}\n{}", r.stdout, r.stderr);
+        assert!(r.stdout.contains(&format!("conditional in {f}")), "{file}\n{}", r.stdout);
+    }
+}
+
+/// The oracle runs the instrumented code, where a `@custom:check` the proof assumes holds.
+#[cfg(unix)]
+#[test]
+fn checks_run_instrumented() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/checked.sol", &[]);
+    assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
+    assert!(!r.stdout.contains("FALSE PROOF"), "{}", r.stdout);
+    // control: a verifier that claims the weak function is still caught there
+    let liar = shim("liar-checked", LIAR);
+    let r = original(
+        "tests/soundness/checked.sol",
+        &[
+            ("SOLAR_VERIFY_MUTATE_VERIFIER", liar.to_str().unwrap()),
+            ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify")),
+        ],
+    );
+    assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("FALSE PROOF in Checked.weak"), "{}", r.stdout);
+    assert!(!r.stdout.contains("FALSE PROOF in Checked.strong"), "{}", r.stdout);
+}
+
+/// An instance pinned at deployment keeps pointing at what the constructor created, even where
+/// calls through it leave what the entry points write unknown (the oracle used to point it at a
+/// random address there and report User.ok_sender violated).
+#[test]
+fn pinned_instances_are_not_overwritten() {
+    if z3_missing() {
+        return;
+    }
+    let r = run(
+        &[
+            "--spec-check-all",
+            "--json",
+            "--spec-check-runs",
+            "64",
+            "tests/cases/pinned_instance.sol",
+        ],
+        &[],
+    );
+    assert_eq!(status(&rows(&r.stdout), "User.ok_sender"), "held", "{}", r.stdout);
+}
+
+/// A run whose oracle answers nothing fails with status 3 instead of passing.
+#[cfg(unix)]
+#[test]
+fn missing_oracle_result_fails() {
+    if z3_missing() {
+        return;
+    }
+    let mute = shim("mute", "exit 0");
+    let r =
+        original("examples/Counter.sol", &[("SOLAR_VERIFY_MUTATE_ORACLE", mute.to_str().unwrap())]);
+    assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.starts_with("unchecked    original"), "{}", r.stdout);
 }
