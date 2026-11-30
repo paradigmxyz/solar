@@ -343,38 +343,89 @@ impl Roots {
         Ok(u64::try_from(limit_n).unwrap_or(u64::MAX))
     }
 
-    /// Creates the child cgroup `name` of the delegated cgroup `parent` for one step, capped at
-    /// `memory_max` bytes without swap. The parent's `cgroup.subtree_control` gets the memory
-    /// controller when it lacks it, which needs the parent to hold no process itself.
+    /// Creates the fresh child cgroup `name` of the delegated cgroup `parent` for one step, capped
+    /// at `memory_max` bytes without swap, as `admit.sh replay` makes its step: `parent` is an
+    /// absolute cgroup path below the root that exists, the memory controller is enabled in its
+    /// `cgroup.subtree_control` (written when missing, which needs `parent` to hold no process),
+    /// the caller's own cgroup is inside it (so that it may move a process into the step), the
+    /// step did not exist before, and its `memory.max` and `memory.swap.max` read back as written.
+    /// A refusal once the step exists removes it.
     pub fn create_step(&self, parent: &str, name: &str, memory_max: u64) -> Result<StepCgroup> {
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
             return Err(Error::Other(format!("'{name}' is not a cgroup name")));
         }
-        let parent_dir = self.scope_dir(parent)?;
+        if !parent.starts_with('/') || parent == "/" || format!("/{parent}/").contains("/../") {
+            return Err(Error::refused(format!(
+                "CERTIFY_CGROUP_PARENT '{parent}' is not an absolute cgroup path below the root"
+            )));
+        }
+        let parent = parent.strip_suffix('/').unwrap_or(parent);
+        let parent_dir = self.cgroup_dir(parent);
+        if !parent_dir.is_dir() {
+            return Err(Error::refused(format!(
+                "CERTIFY_CGROUP_PARENT: no cgroup {}",
+                parent_dir.display()
+            )));
+        }
         let control = parent_dir.join("cgroup.subtree_control");
-        let enabled = util::read_to_string(&control)?;
-        if !enabled.split_whitespace().any(|c| c == "memory") {
-            std::fs::write(&control, "+memory").map_err(|e| {
-                Error::io(format!("enabling the memory controller in {}", control.display()), e)
-            })?;
+        let enabled = |ctl: &str| ctl.split_whitespace().any(|c| c == "memory");
+        let read_control = || {
+            read_value(&control)
+                .ok_or_else(|| Error::refused(format!("cannot read {}", control.display())))
+        };
+        let mut ctl = read_control()?;
+        if !enabled(&ctl) {
+            // NOTE: writing fails unless the parent holds no process itself; the read below
+            // decides either way.
+            let _ = std::fs::write(&control, "+memory");
+            ctl = read_control()?;
         }
-        let cgroup = format!("{}/{name}", parent.strip_suffix('/').unwrap_or(parent));
+        if !enabled(&ctl) {
+            return Err(Error::refused(format!(
+                "{} does not enable memory for its children: '{ctl}'",
+                control.display()
+            )));
+        }
+        let own = self.self_cgroup().ok_or_else(|| {
+            Error::refused(format!(
+                "no cgroup v2 entry in {}",
+                self.proc.join("self/cgroup").display()
+            ))
+        })?;
+        if !own.starts_with(&format!("{parent}/")) {
+            return Err(Error::refused(format!(
+                "the driver's cgroup {own} is not inside CERTIFY_CGROUP_PARENT {parent}, so it cannot move the step there"
+            )));
+        }
+        let cgroup = format!("{parent}/{name}");
         let dir = self.cgroup_dir(&cgroup);
-        match std::fs::create_dir(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(Error::io(format!("creating {}", dir.display()), e)),
+        std::fs::create_dir(&dir).map_err(|_| {
+            Error::refused(format!("cannot create the step cgroup {}", dir.display()))
+        })?;
+        let configured = (|| {
+            for (file, value) in
+                [("memory.max", memory_max.to_string()), ("memory.swap.max", "0".to_owned())]
+            {
+                let path = dir.join(file);
+                let p = path.display();
+                std::fs::write(&path, &value)
+                    .map_err(|_| Error::refused(format!("cannot write {p}")))?;
+                let got =
+                    read_value(&path).ok_or_else(|| Error::refused(format!("cannot read {p}")))?;
+                if got != value {
+                    return Err(Error::refused(format!("{p} reads back '{got}', not {value}")));
+                }
+            }
+            CString::new(dir.join("cgroup.procs").as_os_str().as_bytes())
+                .map_err(|_| Error::Other(format!("{} holds a NUL byte", dir.display())))
+        })();
+        match configured {
+            Ok(procs) => Ok(StepCgroup { cgroup, dir, procs, memory_max }),
+            Err(e) => {
+                let _ = std::fs::remove_dir(&dir);
+                Err(e)
+            }
         }
-        for (file, value) in
-            [("memory.max", memory_max.to_string()), ("memory.swap.max", "0".to_owned())]
-        {
-            let path = dir.join(file);
-            std::fs::write(&path, &value)
-                .map_err(|e| Error::io(format!("writing {}", path.display()), e))?;
-        }
-        let procs = CString::new(dir.join("cgroup.procs").as_os_str().as_bytes())
-            .map_err(|_| Error::Other(format!("{} holds a NUL byte", dir.display())))?;
-        Ok(StepCgroup { cgroup, dir, procs, memory_max })
     }
 }
 
@@ -548,7 +599,7 @@ pub fn check_receipts(run: &Path) -> Result<Receipts> {
 mod tests {
     use super::*;
     use snapbox::{assert_data_eq, str};
-    use std::fmt::Write as _;
+    use std::{fmt::Write as _, os::unix::fs::PermissionsExt as _};
 
     const CG: &str = "/system.slice/run-1.scope";
     const MEM: &str = "47244640256";
@@ -952,16 +1003,68 @@ a trailing slash: 47244640256
     #[test]
     fn step_cgroup_on_a_fixture() {
         let f = Fixture::new();
-        f.write("cgroup/system.slice/cgroup.subtree_control", "cpu\n");
-        let step = f.roots.create_step("/system.slice", "step-1", 1 << 30).unwrap();
+        f.write("cgroup/system.slice/cgroup.subtree_control", "cpu memory\n");
+        let step = f.roots.create_step("/system.slice/", "step-1", 1 << 30).unwrap();
         assert_eq!(step.cgroup(), "/system.slice/step-1");
         let read = |p: &str| util::read_to_string(&f.path(p)).unwrap();
-        assert_eq!(read("cgroup/system.slice/cgroup.subtree_control"), "+memory");
         assert_eq!(read("cgroup/system.slice/step-1/memory.max"), "1073741824");
         assert_eq!(read("cgroup/system.slice/step-1/memory.swap.max"), "0");
         assert_eq!(step.memory_peak(), None);
         f.write("cgroup/system.slice/step-1/memory.peak", "4096\n");
         assert_eq!(step.memory_peak(), Some(4096));
         assert!(f.roots.create_step("/system.slice", "../x", 1).is_err());
+
+        let mut out = String::new();
+        let case = |out: &mut String, name: &str, parent: &str, setup: &dyn Fn(&Fixture)| {
+            let f = Fixture::new();
+            f.write("cgroup/system.slice/cgroup.subtree_control", "cpu memory\n");
+            setup(&f);
+            let r = f.roots.create_step(parent, "step-1", 1 << 30).map(|c| c.cgroup().to_owned());
+            out.push_str(&f.line(name, r));
+        };
+        let none = &|_: &Fixture| {};
+        case(&mut out, "admitted", "/system.slice", none);
+        case(&mut out, "a relative parent", "system.slice", none);
+        case(&mut out, "the root as parent", "/", none);
+        case(&mut out, "a parent above another", "/system.slice/../x", none);
+        case(&mut out, "no parent", "/run.slice", none);
+        case(&mut out, "an unreadable subtree_control", "/system.slice", &|f| {
+            std::fs::remove_file(f.path("cgroup/system.slice/cgroup.subtree_control")).unwrap()
+        });
+        case(&mut out, "no memory for the children", "/system.slice", &|f| {
+            let control = f.path("cgroup/system.slice/cgroup.subtree_control");
+            std::fs::write(&control, "cpu\n").unwrap();
+            std::fs::set_permissions(&control, std::fs::Permissions::from_mode(0o444)).unwrap();
+        });
+        case(&mut out, "the driver outside the parent", "/system.slice", &|f| {
+            f.write("proc/self/cgroup", "0::/user.slice/u.scope\n")
+        });
+        case(&mut out, "the driver in the parent itself", "/system.slice", &|f| {
+            f.write("proc/self/cgroup", "0::/system.slice\n")
+        });
+        case(&mut out, "the driver in a sibling of the parent", "/system.slice", &|f| {
+            f.write("proc/self/cgroup", "0::/system.slice2/x\n")
+        });
+        case(&mut out, "no cgroup v2 entry", "/system.slice", &|f| {
+            f.write("proc/self/cgroup", "1:name=x:/\n")
+        });
+        case(&mut out, "a step that exists", "/system.slice", &|f| {
+            f.write("cgroup/system.slice/step-1/cgroup.procs", "")
+        });
+        assert_data_eq!(out, str![[r#"
+admitted: /system.slice/step-1
+a relative parent: exit 1: CERTIFY_CGROUP_PARENT 'system.slice' is not an absolute cgroup path below the root
+the root as parent: exit 1: CERTIFY_CGROUP_PARENT '/' is not an absolute cgroup path below the root
+a parent above another: exit 1: CERTIFY_CGROUP_PARENT '/system.slice/../x' is not an absolute cgroup path below the root
+no parent: exit 1: CERTIFY_CGROUP_PARENT: no cgroup [ROOT]/cgroup/run.slice
+an unreadable subtree_control: exit 1: cannot read [ROOT]/cgroup/system.slice/cgroup.subtree_control
+no memory for the children: exit 1: [ROOT]/cgroup/system.slice/cgroup.subtree_control does not enable memory for its children: 'cpu'
+the driver outside the parent: exit 1: the driver's cgroup /user.slice/u.scope is not inside CERTIFY_CGROUP_PARENT /system.slice, so it cannot move the step there
+the driver in the parent itself: exit 1: the driver's cgroup /system.slice is not inside CERTIFY_CGROUP_PARENT /system.slice, so it cannot move the step there
+the driver in a sibling of the parent: exit 1: the driver's cgroup /system.slice2/x is not inside CERTIFY_CGROUP_PARENT /system.slice, so it cannot move the step there
+no cgroup v2 entry: exit 1: no cgroup v2 entry in [ROOT]/proc/self/cgroup
+a step that exists: exit 1: cannot create the step cgroup [ROOT]/cgroup/system.slice/step-1
+
+"#]]);
     }
 }
