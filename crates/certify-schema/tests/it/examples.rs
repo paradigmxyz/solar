@@ -11,6 +11,7 @@ use solar_certify_schema::{
         SourceFile, StageEntry, StageKind, StageManifest,
     },
     pins::{BinaryPin, GitPin, PackagePin, Pins, SolcPin, ToolchainPin},
+    request::{CertifyRequest, DocumentRef, LeanOptions, Tier},
     run::{Admission, Blocked, Code, Hashes, Record, RunManifest, Status, Verdict},
     source::{Bound, Cmp, Counter, Feature, LoopKind, Recursion, SourceFacts, SourceLoop, Step},
     spec::{
@@ -503,6 +504,7 @@ pub(crate) fn example(kind: Kind) -> Document {
         }
         .into(),
         Kind::ReplayReceipt => replay().into(),
+        Kind::CertifyRequest => request(),
         Kind::Admission => admission().into(),
         Kind::Verdict => Verdict {
             status: Status::Blocked,
@@ -573,6 +575,33 @@ pub(crate) fn example(kind: Kind) -> Document {
         }
         .into(),
     }
+}
+
+fn request() -> Document {
+    let doc = |kind: Kind, path: &str, byte: u8| DocumentRef {
+        kind,
+        path: path.into(),
+        sha256: sha(byte),
+    };
+    CertifyRequest {
+        name: "entry_f4f02513".into(),
+        contract: "Entry".into(),
+        module: "Certified.entry_f4f02513".into(),
+        tier: Tier::Certified,
+        source: SourceFile { path: "entry_f4f02513.sol".into(), sha256: sha(0xf4) },
+        documents: vec![
+            doc(Kind::StageManifest, "gen/Entry/stages.json", 0x5a),
+            doc(Kind::Interface, "interface.json", 0x1f),
+            doc(Kind::SourceFacts, "source_facts.json", 0x5f),
+            doc(Kind::SpecExport, "spec.json", 0x5e),
+            doc(Kind::Pins, "pins.json", 0x91),
+            doc(Kind::AsmCert, "asm_cert.json", 0xac),
+        ],
+        constructor_args: vec![],
+        lean: LeanOptions { heartbeats: 2000000, max_rec_depth: None },
+        report: "report.json".into(),
+    }
+    .into()
 }
 
 /// An EVM IR stage, to cover its constructors.

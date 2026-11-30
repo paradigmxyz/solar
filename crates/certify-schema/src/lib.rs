@@ -37,6 +37,7 @@ pub mod loops;
 pub mod manifest;
 pub mod num;
 pub mod pins;
+pub mod request;
 pub mod run;
 pub mod source;
 pub mod spec;
@@ -51,7 +52,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = Version { major: 1, minor: 0 };
+pub const VERSION: Version = Version { major: 1, minor: 1 };
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -280,6 +281,8 @@ documents! {
     /// A run's receipt manifest: what was run, on what, and the digests of its outputs
     /// ([`run::RunManifest`]).
     RunManifest(run::RunManifest) = "run_manifest",
+    /// What the driver asks Lean to prove (since 1.1) ([`request::CertifyRequest`]).
+    CertifyRequest(request::CertifyRequest) = "certify_request",
 }
 
 impl fmt::Display for Kind {
@@ -457,4 +460,5 @@ bodies! {
     Verdict(run::Verdict),
     Record(run::Record),
     RunManifest(run::RunManifest),
+    CertifyRequest(request::CertifyRequest),
 }

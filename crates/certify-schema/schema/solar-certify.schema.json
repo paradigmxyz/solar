@@ -514,6 +514,66 @@
       ],
       "type": "object"
     },
+    "CertifyRequest": {
+      "additionalProperties": false,
+      "description": "What the driver asks Lean to prove.",
+      "properties": {
+        "constructor_args": {
+          "description": "The constructor's argument words, for a constructor with parameters.",
+          "items": {
+            "$ref": "#/$defs/Int"
+          },
+          "type": "array"
+        },
+        "contract": {
+          "description": "The contract.",
+          "type": "string"
+        },
+        "documents": {
+          "description": "The run's documents: one `stage_manifest` (whose stages are relative to it), one\n`interface`, one `source_facts`, one `pins`, and, when the run has them, one\n`spec_export`, `loop_heads`, `asm_cert` and `fixed_fuel` per loop function.",
+          "items": {
+            "$ref": "#/$defs/DocumentRef"
+          },
+          "type": "array"
+        },
+        "lean": {
+          "$ref": "#/$defs/LeanOptions",
+          "description": "Lean resource settings."
+        },
+        "module": {
+          "description": "The Lean module root of the run's declarations (`Certified.entry_f4f02513`).",
+          "type": "string"
+        },
+        "name": {
+          "description": "The run's name (`entry_f4f02513`), the last component of its Lean modules.",
+          "type": "string"
+        },
+        "report": {
+          "description": "Where Lean writes its `lean_report`, relative to the request.",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/SourceFile",
+          "description": "The source, relative to the request."
+        },
+        "tier": {
+          "$ref": "#/$defs/Tier",
+          "description": "The tier asked for."
+        }
+      },
+      "required": [
+        "name",
+        "contract",
+        "module",
+        "tier",
+        "source",
+        "documents",
+        "constructor_args",
+        "lean",
+        "report"
+      ],
+      "type": "object"
+    },
     "Cmp": {
       "description": "The comparison that ends a counted loop, as `counter OP limit`.",
       "enum": [
@@ -849,6 +909,30 @@
         "key",
         "offset",
         "size"
+      ],
+      "type": "object"
+    },
+    "DocumentRef": {
+      "additionalProperties": false,
+      "description": "A document a request names, relative to the request.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/Kind",
+          "description": "Its kind."
+        },
+        "path": {
+          "description": "Its path, relative to the request.",
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "The SHA-256 of its bytes, which the reader checks before reading it."
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "sha256"
       ],
       "type": "object"
     },
@@ -2421,6 +2505,96 @@
       ],
       "type": "object"
     },
+    "Kind": {
+      "description": "The kind of a document, the `kind` field of its [`Envelope`].",
+      "oneOf": [
+        {
+          "const": "stage",
+          "description": "One backend stage: lowered MIR, scheduled EVM IR or EVM IR after a pass ([`stage::Stage`]).",
+          "type": "string"
+        },
+        {
+          "const": "stage_manifest",
+          "description": "What binds a contract's stages to its source, compiler, options and bytecode\n([`manifest::StageManifest`]).",
+          "type": "string"
+        },
+        {
+          "const": "schedule",
+          "description": "Where stack scheduling put each MIR block and value ([`manifest::Schedule`]).",
+          "type": "string"
+        },
+        {
+          "const": "interface",
+          "description": "A contract's external interface, linearization and NatSpec ([`interface::Interface`]).",
+          "type": "string"
+        },
+        {
+          "const": "spec_export",
+          "description": "solar-verify's export of a source's specifications ([`spec::SpecExport`]).",
+          "type": "string"
+        },
+        {
+          "const": "loop_heads",
+          "description": "What each SSA term at every loop head denotes ([`loops::LoopHeads`]).",
+          "type": "string"
+        },
+        {
+          "const": "source_facts",
+          "description": "The source's loops, recursion and the features outside the certified subset\n([`source::SourceFacts`]).",
+          "type": "string"
+        },
+        {
+          "const": "pins",
+          "description": "The pinned inputs of a run ([`pins::Pins`]).",
+          "type": "string"
+        },
+        {
+          "const": "asm_cert",
+          "description": "An untrusted assembly certificate the kernel re-checks ([`cert::AsmCert`]).",
+          "type": "string"
+        },
+        {
+          "const": "fixed_fuel",
+          "description": "Untrusted loop resource numbers the kernel re-checks ([`cert::FixedFuel`]).",
+          "type": "string"
+        },
+        {
+          "const": "lean_report",
+          "description": "What Lean checked of a generated module ([`lean::LeanReport`]).",
+          "type": "string"
+        },
+        {
+          "const": "replay_receipt",
+          "description": "The kernel replay of a theorem's closure ([`lean::ReplayReceipt`]).",
+          "type": "string"
+        },
+        {
+          "const": "admission",
+          "description": "A memory-capped cgroup's admission ([`run::Admission`]).",
+          "type": "string"
+        },
+        {
+          "const": "verdict",
+          "description": "A run's verdict ([`run::Verdict`]).",
+          "type": "string"
+        },
+        {
+          "const": "record",
+          "description": "A run's record ([`run::Record`]).",
+          "type": "string"
+        },
+        {
+          "const": "run_manifest",
+          "description": "A run's receipt manifest: what was run, on what, and the digests of its outputs\n([`run::RunManifest`]).",
+          "type": "string"
+        },
+        {
+          "const": "certify_request",
+          "description": "What the driver asks Lean to prove (since 1.1) ([`request::CertifyRequest`]).",
+          "type": "string"
+        }
+      ]
+    },
     "LeanError": {
       "additionalProperties": false,
       "description": "A Lean error position.",
@@ -2451,6 +2625,31 @@
         "line",
         "column",
         "message"
+      ],
+      "type": "object"
+    },
+    "LeanOptions": {
+      "additionalProperties": false,
+      "description": "Lean resource settings for the run.",
+      "properties": {
+        "heartbeats": {
+          "description": "`maxHeartbeats` for the run's proofs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_rec_depth": {
+          "description": "`maxRecDepth`, when raised.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "heartbeats"
       ],
       "type": "object"
     },
@@ -5202,6 +5401,36 @@
         }
       ]
     },
+    "Tier": {
+      "description": "The tier asked for.",
+      "oneOf": [
+        {
+          "const": "compiled",
+          "description": "Equivalence with a gas bound, termination and resources, without a specification.",
+          "type": "string"
+        },
+        {
+          "const": "functional",
+          "description": "Equivalence, termination and the specification.",
+          "type": "string"
+        },
+        {
+          "const": "open_functional",
+          "description": "Equivalence and termination of a contract that calls out (`Shapes.OpenFunctional`).",
+          "type": "string"
+        },
+        {
+          "const": "certified",
+          "description": "Equivalence, termination, the specification and resources: the strongest.",
+          "type": "string"
+        },
+        {
+          "const": "lifecycle",
+          "description": "The creation and the runtime, for given constructor arguments.",
+          "type": "string"
+        }
+      ]
+    },
     "ToolchainPin": {
       "additionalProperties": false,
       "description": "The Lean toolchain, by the digest of its files.",
@@ -5551,7 +5780,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.0. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.1. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -5921,6 +6150,30 @@
         },
         "kind": {
           "const": "run_manifest"
+        },
+        "schema": {
+          "const": "solar-certify"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schema",
+        "version",
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/CertifyRequest"
+        },
+        "kind": {
+          "const": "certify_request"
         },
         "schema": {
           "const": "solar-certify"

@@ -53,7 +53,10 @@ fn example_file(name: &str) -> std::path::PathBuf {
 
 fn check_example(name: &str, document: Document) {
     let text = Envelope::new(document.clone()).to_json();
-    assert_data_eq!(&text, snapbox::Data::read_from(&example_file(name), None).raw());
+    assert_data_eq!(
+        &text,
+        snapbox::Data::read_from(&example_file(name), Some(snapbox::data::DataFormat::Text)).raw()
+    );
     let read = Envelope::from_json(&text).unwrap();
     assert_eq!(read.version, VERSION);
     assert_eq!(read.document, document, "{name} does not read back as written");
@@ -87,6 +90,12 @@ fn readers_refuse_what_they_cannot_read() {
     let body = admission_body();
     let ok = envelope(&VERSION.to_string(), "admission", &body);
     assert!(Envelope::from_json(&ok).is_ok());
+
+    // A document of an earlier minor version of this major version stays readable.
+    for minor in 0..VERSION.minor {
+        let older = envelope(&format!("{}.{minor}", VERSION.major), "admission", &body);
+        assert_eq!(Envelope::from_json(&older).unwrap().version.minor, minor);
+    }
 
     let newer = format!("{}.{}", VERSION.major, VERSION.minor + 1);
     let other = format!("{}.0", VERSION.major + 1);

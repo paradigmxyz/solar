@@ -33,6 +33,23 @@ Every file is an envelope:
 | `asm_cert`, `fixed_fuel` | driver | Lean | untrusted certificates the kernel re-checks |
 | `lean_report`, `replay_receipt` | Lean | driver | what Lean checked of a module; the kernel replay of a closure |
 | `admission`, `verdict`, `record`, `run_manifest` | driver | people, CI | a run's cgroup admission, verdict, record and receipt manifest |
+| `certify_request` (1.1) | driver | Lean | what a run asks Lean to prove, and the digests of the documents it names |
+
+## The driver and Lean
+
+A run crosses from the driver to Lean and back through files only:
+
+1. The driver compiles the source, exports its documents and writes a `certify_request` that names
+   each of them with its SHA-256. Lean checks every digest before it reads a document.
+2. Lean's `#certify` reads the request, builds the statement and its proof as terms from those
+   documents, and writes a `lean_report` where the request says: each theorem with its status,
+   axioms and statement, and the probes it documents.
+3. The kernel replay of the published theorem's closure writes a `replay_receipt`.
+4. The driver checks the report and the receipt, runs the negative controls on edited documents,
+   and writes the `record`, the `verdict` and the `run_manifest`.
+
+Lean never reads what the driver prints, and the driver never reads what Lean prints: a value
+either side needs from the other is a field of a document.
 
 ## Encoding
 
