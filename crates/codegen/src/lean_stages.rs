@@ -89,6 +89,9 @@
 //! directory of the contract's stage directory, its late values a typed list of patches by
 //! function, block and instruction; [`backend_words`] and [`write_manifest`] place them, and
 //! [`write_manifest`] writes the documents, `stages.json` last, and removes `.pending`.
+//! `stages.json` also lists every source the compilation read, imports included, with its digest,
+//! the import remappings, and the digest of that closure.
+//!
 //! The directory must be missing or empty when the compilation starts. Every contract's files,
 //! Lean and JSON, are written to a temporary sibling of it that [`reserve`] makes before parsing,
 //! and [`finish`] publishes them with one rename only when the whole compilation succeeded, so
@@ -1640,8 +1643,10 @@ pub struct ManifestInfo<'a> {
     pub compiler: &'a str,
     /// The command line, after the program name.
     pub arguments: &'a [String],
-    /// Every source of the compilation: its path and contents.
+    /// Every source of the compilation, imports included: its path and contents as read.
     pub sources: Vec<(String, &'a [u8])>,
+    /// The import remappings of the compilation, in order: each one's context, prefix and path.
+    pub remappings: Vec<(String, String, String)>,
     /// The build of the compiler.
     pub build: BuildInfo<'a>,
 }
