@@ -201,7 +201,7 @@ pub struct RunArgs {
     /// Stops after the request: prints the PREPARED line, runs no proof.
     #[arg(long)]
     pub prepare_only: bool,
-    /// Skips the negative controls.
+    /// Skips the negative controls, a caveat that keeps the run below CERTIFIED.
     #[arg(long)]
     pub no_negatives: bool,
     /// The lake program.
@@ -490,6 +490,7 @@ pub fn run_prepare(
     }
 
     let _ = writeln!(out, "== 4. Lean");
+    caveats.extend(argument_caveats(args));
     let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
     // NOTE: no lake process starts before its builds are admitted: CERTIFY_LAKE_JOBS Lean processes
     // of LEAN_MEMORY MB must fit the run's own capped cgroup without swap, one job included
@@ -553,10 +554,14 @@ pub fn run_prepare(
 
     // The negative controls, against the expected classes the pinned checkout holds.
     let mut negatives = Vec::new();
-    if !args.no_negatives && status != Status::Rejected {
+    if status != Status::Rejected {
         let _ = writeln!(out, "== 5. negative controls");
         let table_path = lean_dir.join(guard::NEGATIVES_TABLE);
-        if table_path.is_file() {
+        if args.no_negatives {
+            // The caveat is the run's already (argument_caveats).
+            let _ = writeln!(out, "skipped (--no-negatives)");
+            negatives.push(guard::NEGATIVES_SKIPPED.to_string());
+        } else if table_path.is_file() {
             let table = crate::negatives::Table::load(&table_path)?;
             let stages_dir = dir.join(layout.stage_manifest(&export.contract));
             let stages_dir = stages_dir.parent().expect("a file has a parent");
@@ -608,6 +613,16 @@ pub fn run_prepare(
     run::finish(&dir, &layout, &export, record, verdict.clone(), finish)?;
     let _ = writeln!(out, "{}", verdict.line);
     Ok(verdict.exit)
+}
+
+/// The caveats a run's arguments add before Lean decides its status: `--no-negatives` is
+/// `scripts/certify`'s "negative tests skipped", so such a run never reaches `CERTIFIED`.
+pub fn argument_caveats(args: &RunArgs) -> Vec<String> {
+    let mut caveats = Vec::new();
+    if args.no_negatives {
+        caveats.push(guard::NEGATIVES_SKIPPED.to_string());
+    }
+    caveats
 }
 
 /// The lake of a run's Lean steps in the checkout `lean_dir`: every lake process that builds
@@ -729,6 +744,9 @@ pub fn outcome_of(
                 .collect();
             if caveats.iter().any(|c| c.starts_with("provenance:")) {
                 missing.push("provenance".into());
+            }
+            if caveats.iter().any(|c| c == guard::NEGATIVES_SKIPPED) {
+                missing.push("negatives".into());
             }
             Outcome::BelowTier {
                 name: name.into(),
@@ -933,6 +951,38 @@ certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW
 lake exe certify modules <tmp>/run/certify_request.json
 /bin/solar-certify step --unit build-X -- env LEAN_NUM_THREADS=1 lake -KleanMemory=3000 build X
 
+"#]]
+        );
+    }
+
+    #[test]
+    fn skipped_negatives_keep_a_run_below_certified() {
+        let lake =
+            |f: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lake").join(f);
+        let report =
+            LeanReport::read(&util::read_to_string(&lake("check_final.json")).unwrap()).unwrap();
+        let replay = solar_certify_schema::lean::ReplayReceipt::read(
+            &util::read_to_string(&lake("replay_receipt.json")).unwrap(),
+        )
+        .unwrap();
+        let published = run::Published::of_run("r");
+        let mut lines = Vec::new();
+        for flags in [&[][..], &["--no-negatives"]] {
+            let cli = Cli::parse_from([&["solar-certify", "run", "r.sol"][..], flags].concat());
+            let Cmd::Run(args) = cli.command else { unreachable!("a run") };
+            let caveats = argument_caveats(&args);
+            let status = run::decide(Tier::Certified, &report, Some(&replay), &published, &caveats);
+            let outcome = outcome_of(status, "r", "certified", "rec", &report, &caveats);
+            lines.push(format!(
+                "{flags:?}: {caveats:?} {status:?}: {}",
+                verdict::verdict(&outcome, &verdict::Names::default()).line
+            ));
+        }
+        snapbox::assert_data_eq!(
+            lines.join("\n"),
+            snapbox::str![[r#"
+[]: [] Certified: CERTIFIED: r: the requested tier holds (record rec)
+["--no-negatives"]: ["negative tests skipped"] Checked: REJECTED: strict tier: r reached none, below the requested tier certified (false: negatives)
 "#]]
         );
     }
