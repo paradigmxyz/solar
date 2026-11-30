@@ -47,6 +47,11 @@ impl<'gcx> EvmCodegen<'gcx> {
         if self.emit_unsupported(module) {
             return false;
         }
+        // The module the MIR pipeline produced, before the preparation below edits it: the first
+        // Lean stage of a lowered input that no MIR pass ran on.
+        if crate::lean_stages::mir_input(self.gcx, module).is_err() {
+            return false;
+        }
         self.immutable_staging_base = immutable_staging_base(module);
         self.immutable_encodings.clear();
         for (id, immutable) in module.iter_immutables() {
