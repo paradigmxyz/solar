@@ -5,6 +5,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use alloy_primitives::U256;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use snapbox::{Data, assert_data_eq, str};
 use solar_certify_infer::{
@@ -55,14 +56,14 @@ fn transfer() -> LoopLeaves {
 fn read_case(dir: &Path) -> (LoopLeaves, Options) {
     let leaves =
         LoopLeaves::parse(&std::fs::read_to_string(dir.join("leaves.json")).unwrap()).unwrap();
-    let case: serde_json::Value =
+    let case: Case =
         serde_json::from_str(&std::fs::read_to_string(dir.join("case.json")).unwrap()).unwrap();
     let mut opts = Options::default();
-    if let Some(t) = case.get("target").and_then(|t| t.as_str()) {
+    if let Some(t) = &case.target {
         opts.target = Some(Target::parse(t).unwrap());
     }
-    if let Some(es) = case.get("engines").and_then(|e| e.as_array()) {
-        opts.engines = es.iter().map(|e| Engine::parse(e.as_str().unwrap()).unwrap()).collect();
+    if let Some(es) = &case.engines {
+        opts.engines = es.iter().map(|e| Engine::parse(e).unwrap()).collect();
     }
     if let Ok(text) = std::fs::read_to_string(dir.join("candidate.json")) {
         let j = json::parse(&text).unwrap();
@@ -878,4 +879,15 @@ fn recordings_need_their_lean_invariant() {
     assert!(refuses(&|v| v["I_lean"] = "[True]".into()));
     assert!(!refuses(&|_| {}));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A recorded case's options (its `case.json`): the target, when the leaves carry no tree, and the
+/// engines, when not the default ones.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Case {
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    engines: Option<Vec<String>>,
 }
