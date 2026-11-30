@@ -3,7 +3,7 @@
 `solar-verify --emit-lean DIR FILE.sol` writes every query solar-verify asks a solver while it
 verifies the file as a Lean term, with a manifest that binds each one to the run that produced
 it. The terms are values of a small deep embedding of the SMT-LIB fragment solar-verify writes,
-whose meaning is the Lean library in [`crates/verify/lean`](../crates/verify/lean): an
+whose meaning is solidity-lean's `Verify/Obligation` library: an
 obligation is valid in Lean exactly when the query solar-verify sent is unsatisfiable. This is
 how a kernel-checked proof can take the place of the solver for any obligation, and how other
 tools can read what solar-verify claims.
@@ -19,32 +19,19 @@ meaning of a manifest field is a new version; consumers check `manifest.json`'s 
 
 ## Running
 
+With `SOLIDITY_LEAN` a paradigmxyz/solidity-lean checkout:
+
 ```text
 cargo build -p solar-verify
 target/debug/solar-verify --emit-lean out crates/verify/examples/Counter.sol
-cd crates/verify/lean && lake build
-lake env lean ../../../out/Counter/increment.lean
+cd "$SOLIDITY_LEAN" && lake build Verify.Obligation
+lake env lean "$OLDPWD/out/Counter/increment.lean"
 ```
 
 The export runs the solvers as a plain run does, and records their answers. With `--dry-run`
 nothing is asked and every answer is `not-run`. `--emit-lean` turns off `--jobs`. A unit
 whose recording cannot be translated is an error (the run exits 1) and its manifest entry says
 why: the export fails closed and never drops an assertion it cannot write.
-
-## Coverage
-
-Every example under `crates/verify/examples` exports without errors, and the tests pin what
-each exercises:
-
-| Example | Units | Obligations | What it exercises |
-| --- | --- | --- | --- |
-| Counter | 4 | 18 | state variables, `old`, a contract invariant |
-| Token | 4 | 17 | mappings (arrays of the embedding), a ghost sum, constructor invariants |
-| Vault | 3 | 20 | a reentrancy lock, `assert`, external calls |
-| ArrayMax | 2 | 12 | a loop: invariant on entry and preserved, `decreases`, array reads |
-
-Counts are queries with Z3 4.13 and include split cases, side queries and advisory checks; the
-manifest's `role` tells them apart.
 
 ## Layout
 
@@ -121,8 +108,9 @@ that the symbol equals its body at every argument.
   run's canonical working directory with `/` between components. A source outside that
   directory is an error (`source outside the run's directory`) and is left out. Locations in
   obligations (`site`, `spec`) name files the same way.
-- `lean`: the toolchain, and the sha256 of `Smt.lean` and `Vc.lean` as the binary was built
-  with them, so a proof can check it reads the terms with the semantics they were written for.
+- `lean`: the toolchain, and the sha256 of solidity-lean's `Verify/Obligation/Smt.lean` and
+  `Vc.lean` this exporter targets (`src/lean.rs`), so a proof can check it reads the terms with
+  the semantics they were written for.
 - `units`: per unit its `name`, `status` (`verified`, `failed`, `unknown`, `unsupported`,
   `lemma` for a broadcast lemma, or `not-exported` with an `error`), `module`, `namespace`,
   `scripts` (the Lean name, the SMT-LIB file, the command count and the declared symbols in
@@ -133,7 +121,6 @@ The manifest holds nothing that differs between two checkouts of the same source
 example exported from two paths gives the same `manifest.json`. What does differ goes to
 `run.json`, which is not part of the export and no lock hashes: `arguments` (the command
 line), `cwd` (the canonical working directory) and `output` (the export directory as given).
-Version 1 manifests also held `arguments` and absolute source paths.
 
 Each obligation has:
 
@@ -165,7 +152,7 @@ Each obligation has:
 
 The export is faithful to the queries; it says nothing about whether they encode the program.
 The encoding in `src/vc.rs` and `src/vc/yul.rs` stays in the trusted base (see the
-[README](../crates/verify/README.md#trusted-base)): in particular, the interval analysis also
+[README](README.md#trusted-base)): in particular, the interval analysis also
 rewrites terms where it shows a value in range (no wrap, no `mod`), which no query records.
 Queries solved on the bitvector lowering (`solver` ending in `(bv)`) are exported as the
 integer query solar-verify meant; `src/bvlower.rs` claims the two agree when it drops nothing.
@@ -174,15 +161,15 @@ integer query solar-verify meant; `src/bvlower.rs` claims the two agree when it 
 
 The source semantics the refinement proofs use is SolidCore, in paradigmxyz/solidity-lean, and
 its verification-condition generator is Loom's weakest preconditions over a model of each
-function (`SolidCore/Verify`). This export is not a second generator or program logic: it is
+function (`SolidCore.Verify`). This export is not a second generator or program logic: it is
 an exact image of what solar-verify asked the solver, so that solar-verify's verification
-conditions can be checked against Loom's. The intended bridge is, per function, a theorem that
-the required obligations' `Valid` imply Loom's `wp` of the function's model under its spec;
-the manifest's declared symbol names (such as `|count@17|` for a state variable's value at
-entry) and spec clauses are what map the SMT constants onto the model's storage and arguments.
-That check lives in paradigmxyz/solidity-lean (paradigmxyz/solidity-lean#158), on top of the
-Loom port to Lean 4.35 there and SolidCore's spec semantics (paradigmxyz/solidity-lean#157).
-Until it exists a certified theorem about deployed bytecode rests on the Loom side alone and
+conditions can be checked against Loom's. The manifest's declared symbol names (such as
+`|count@17|` for a state variable's value at entry) and spec clauses are what map the SMT
+constants onto the model's storage and arguments. solidity-lean's `Verify/VC` (its modules are
+listed in `Verify/VC.lean`) is that bridge for the `--dump-lean` transcripts:
+`triple_of_binds` and `triple_of_checked` turn valid obligations and a binding of the
+function's erased stage tree to them into the function's triple against SolidCore. The
+certification driver does not read this export, so a certified theorem about deployed bytecode
 trusts nothing exported here.
 
 Proofs of exported obligations meant for certified theorems keep to the same rules as the
@@ -192,21 +179,23 @@ terms.
 
 ## Discharge
 
-solidity-lean's discharge driver (`Verify/Discharge`, run as `discharge.sh DIR [TIMEOUT]`) proves
-every required obligation of an export in the Lean kernel and writes `DIR/discharge/results.tsv`:
-one row per required obligation with its status, the backend that proved it, wall time, peak memory
-and the axioms its proof uses. It fails unless every required obligation is proved with no axiom but
-`propext`, `Classical.choice` and `Quot.sound`. Before any proof it reads the whole manifest: a
-missing module, an obligation listed twice, a required obligation without a module, or inputs that
-differ from `DISCHARGE_LOCK` fail the run. The default backend is `vc_valid` from
-`SolarVerify.Discharge`: `vc_valid_prep` reduces `ob.Valid` to `False` under hypotheses over `Int`,
-`Bool` and `Int → Int`, and `vc_search` closes it with case splits, quantifier instantiation and
-`omega`. Other backends plug in through `DISCHARGE_BACKENDS`, `DISCHARGE_IMPORTS`,
-`DISCHARGE_LEAN_PATH` and `DISCHARGE_LEAN_ARGS`, and pass the same axiom check.
+solidity-lean's discharge driver (`Verify/Discharge/discharge.sh DIR [TIMEOUT_SECONDS]`) proves
+every required obligation of an export in the Lean kernel and writes `DIR/discharge/results.tsv`
+(one row per required obligation and backend tried, with time, memory and the axioms its proof
+uses), `summary.tsv` (per obligation, the backend that proved it and whether its hypotheses are
+contradictory) and `inputs.sha256`. It fails unless every required obligation is proved with no
+axiom but `propext`, `Classical.choice` and `Quot.sound`. Before any proof it reads the whole
+manifest: a unit that was not exported, a missing, duplicate or changed input, or inputs that
+differ from `DISCHARGE_LOCK` fail the run. Backends are tried in the order `DISCHARGE_BACKENDS`
+lists (default `smt=vc_smt;vc_valid=vc_valid@30`): `vc_smt` has cvc5 refute the goal and
+lean-smt rebuild its proof as a Lean term (`Verify/Discharge/Reconstruct`); `vc_valid`, from
+`SolarVerify.Discharge`, reduces `ob.Valid` to `False` under hypotheses over `Int`, `Bool` and
+`Int → Int` (`vc_valid_prep`) and closes it with case splits, quantifier instantiation and
+`omega` (`vc_search`); `cert` takes a theorem written for the obligation from
+`DISCHARGE_CERTS`. Every backend passes the same axiom check.
 
-solidity-lean's `freeze.sh SOLAR_VERIFY DIR` regenerates the examples' exports and runs the
-discharge against the locks in its `frozen/` directory (`PINS` names the exporter commit,
-toolchain and solvers).
+solidity-lean's `Verify/Discharge/frozen/` holds the examples' input locks (`<Example>.sha256`,
+for `DISCHARGE_LOCK`) and `PINS`, the exporter commit, toolchain and solvers they were made with.
 
 ## Testing
 
@@ -219,8 +208,8 @@ has the same value. Terms Z3 does not reduce to a literal are skipped. A flipped
 must fail by a mismatch the kernel computes. The `emit_lean_round_trip` test runs it on
 Counter, Token, Vault and ArrayMax when z3 and Lean are installed, and elaborates every module
 it exported with `lake env lean`. Terms under a quantifier or comparing arrays are counted as
-`classical` and skipped, since their value is not computable (15 of about 630 terms on these
-examples). `emit_lean` and `emit_lean_examples` need neither: they snapshot
+`classical` and skipped, since their value is not computable. `emit_lean` and
+`emit_lean_examples` need neither: they snapshot
 `Counter/increment`, `Token/transfer`, `Vault/withdraw` and `ArrayMax/max` from a
 `--dry-run` export, and check that the manifest names every function and the spec clause or
 loop obligation each query discharges.
