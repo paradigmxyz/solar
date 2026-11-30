@@ -21,8 +21,9 @@ use crate::{
 };
 use solar_certify_schema::{Body, Sha256};
 use std::{
+    io::{Read, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 /// The exit status of a step the wrapper refused to start, or could not see through: an input that
@@ -123,8 +124,19 @@ pub fn cgroup_name(unit: &str) -> String {
 pub fn run(step: &Step, roots: &Roots, argv: &[String]) -> Result<i32> {
     let (program, rest) =
         argv.split_first().ok_or_else(|| Error::refused("step: no command to run"))?;
-    let mut cmd = Command::new(program);
-    cmd.args(rest);
+    // NOTE: an admitted step starts as `solar-certify hold`, which waits in the cgroup until the
+    // admission is read, so a command that ends at once cannot leave before it is admitted.
+    let hold = step.cgroup_parent.is_some() && step.admission.is_some();
+    let mut cmd = if hold {
+        let exe = std::env::current_exe().map_err(|e| Error::io("finding the driver", e))?;
+        let mut cmd = Command::new(exe);
+        cmd.arg("hold").arg("--").args(argv).stdin(Stdio::piped());
+        cmd
+    } else {
+        let mut cmd = Command::new(program);
+        cmd.args(rest);
+        cmd
+    };
     if let Some(fd) = step.run_fd {
         if step.rw.is_none() {
             return Err(Error::refused("step: --run-fd mounts the run only in a sandbox (--rw)"));
@@ -226,6 +238,12 @@ fn run_in(
         (Some(cg), Some(_)) => Some(cg.admission(roots, &step.unit, child.id())),
         _ => None,
     };
+    if let Some(mut stdin) = child.stdin.take() {
+        // NOTE: the held command runs only once admitted; otherwise its stdin closes empty.
+        if matches!(admission, Some(Ok(_))) {
+            let _ = stdin.write_all(b"1");
+        }
+    }
     let status = loop {
         if let Some(status) =
             child.try_wait().map_err(|e| Error::io(format!("waiting for {program}"), e))?
@@ -311,6 +329,20 @@ impl Drop for Signals {
         // SAFETY: putting back the mask this replaced.
         unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.old, std::ptr::null_mut()) };
     }
+}
+
+/// `hold`: waits for one byte on stdin, then runs `argv` in this process; without the byte it
+/// runs nothing and returns 125.
+pub fn hold(argv: &[String]) -> Result<i32> {
+    let (program, rest) =
+        argv.split_first().ok_or_else(|| Error::refused("hold: no command to run"))?;
+    let mut byte = [0u8; 1];
+    if !matches!(std::io::stdin().read(&mut byte), Ok(1)) {
+        return Ok(125);
+    }
+    use std::os::unix::process::CommandExt;
+    let e = Command::new(program).args(rest).stdin(Stdio::null()).exec();
+    Err(Error::refused(format!("cannot start {program}: {e}")))
 }
 
 /// The admissions the steps of a run wrote into `dir`, by file name.
