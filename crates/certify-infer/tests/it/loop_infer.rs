@@ -115,23 +115,19 @@ fn leaves_round_trip() {
     assert_eq!(l.entry[0].out, Out::Back { words: vec![Word::lit(U256::MAX)] });
 }
 
-/// A header writes its exit words as `exits`, with the deprecated `exit` as `null`, and a 1.10 or
-/// 1.11 header's `exit` reads into `exits`.
+/// A header writes its exit words as `exits`, and a header with the 1.x drafts' `exit` is refused.
 #[test]
 fn header_exit_words() {
     let h = WhileHeader { exits: vec![a(1), lit(10)], ..header() };
     let v = serde_json::to_value(&h).unwrap();
-    assert_eq!(v["exit"], serde_json::Value::Null);
+    assert!(v.get("exit").is_none());
     assert_eq!(v["exits"], serde_json::to_value(vec![a(1), lit(10)]).unwrap());
     assert_eq!(serde_json::from_value::<WhileHeader>(v.clone()).unwrap(), h);
 
     let mut old = v;
     old.as_object_mut().unwrap().remove("exits");
     old["exit"] = serde_json::to_value(a(1)).unwrap();
-    let read = serde_json::from_value::<WhileHeader>(old.clone()).unwrap();
-    assert_eq!(read.exits, vec![a(1)]);
-    old["exit"] = serde_json::to_value(vec![a(1), lit(10)]).unwrap();
-    assert_eq!(serde_json::from_value::<WhileHeader>(old).unwrap(), h);
+    assert!(serde_json::from_value::<WhileHeader>(old).is_err());
 }
 
 #[test]
