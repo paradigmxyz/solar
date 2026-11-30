@@ -7,7 +7,7 @@
 //! prints `certify: error: MESSAGE` and exits with the refusal's status.
 
 use crate::{
-    Error, Result,
+    Error, Result, pins,
     run::{self, Layout, Solar},
     util,
 };
@@ -150,7 +150,13 @@ pub fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            let _ = writeln!(stderr, "certify: error: {e}");
+            // The checkout's refusals are the driver's error lines already, as checkout.sh's were.
+            let msg = e.to_string();
+            if msg.starts_with("certify: error: ") {
+                let _ = writeln!(stderr, "{msg}");
+            } else {
+                let _ = writeln!(stderr, "certify: error: {msg}");
+            }
             ExitCode::from(u8::try_from(e.exit()).unwrap_or(1))
         }
     }
@@ -207,46 +213,6 @@ fn git(dir: &Path, args: &[&str]) -> Result<(bool, String)> {
         .output()
         .map_err(|e| Error::io("running git", e))?;
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string()))
-}
-
-/// The pinned solidity-lean commit, from `tools/certify/solidity-lean.rev`.
-pub fn pinned_commit(root: &Path) -> Result<String> {
-    let pin: String = util::read_to_string(&root.join("tools/certify/solidity-lean.rev"))?
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    if pin.len() != 40 || !pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return Err(Error::refused(
-            "tools/certify/solidity-lean.rev does not hold a full commit sha",
-        ));
-    }
-    Ok(pin)
-}
-
-/// Step 1 for a `SOLIDITY_LEAN_DIR` checkout: it must be at the pin unless
-/// `CERTIFY_ALLOW_UNPINNED=1`; returns the checkout and the caveat of an unpinned one.
-pub fn checkout(env: &Env, pin: &str) -> Result<(PathBuf, Option<String>)> {
-    let Some(dir) = env.get("SOLIDITY_LEAN_DIR") else {
-        return Err(Error::refused(
-            "no SOLIDITY_LEAN_DIR: a driver-owned checkout is made by scripts/certify",
-        ));
-    };
-    let dir = PathBuf::from(dir);
-    let dir = dir.canonicalize().map_err(|e| Error::io(format!("reading {}", dir.display()), e))?;
-    let (ok, head) = git(&dir, &["rev-parse", "HEAD"])?;
-    if !ok {
-        return Err(Error::refused(format!("{} is not a git checkout", dir.display())));
-    }
-    if head == pin {
-        return Ok((dir, None));
-    }
-    if env.get("CERTIFY_ALLOW_UNPINNED") != Some("1") {
-        return Err(Error::refused(format!(
-            "{} is at {head}, not the pinned {pin} (CERTIFY_ALLOW_UNPINNED=1 accepts it)",
-            dir.display()
-        )));
-    }
-    Ok((dir, Some(format!("solidity-lean at {head}, not the pinned {pin}"))))
 }
 
 /// Step 2: the solar binary (`SOLAR`, else this checkout's `target/debug/solar`, built unless
@@ -356,10 +322,17 @@ pub fn run_prepare(
     let examples = env.get("CERTIFY_EXAMPLES").unwrap_or("Certified");
 
     let _ = writeln!(out, "== 1. the pinned solidity-lean checkout");
-    let pin = pinned_commit(root)?;
-    let (lean_dir, caveat) = checkout(env, &pin)?;
-    caveats.extend(caveat);
     let run_rel = format!("{examples}/{name}");
+    let co = pins::checkout(root, Some(&run_rel), &pins::Env::new(env.0.clone()))?;
+    for note in &co.notes {
+        let _ = writeln!(err, "{note}");
+    }
+    if let Some(line) = co.provenance_line(&run_rel) {
+        let _ = writeln!(out, "{line}");
+    }
+    caveats.extend(co.caveat());
+    let lean_dir = co.dir.clone();
+    let _ = writeln!(out, "solidity-lean {} at {}", co.head, lean_dir.display());
     let dir = lean_dir.join(&run_rel);
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {run_rel}"), e))?;
     let source_rel = format!("{run_rel}/{name}.sol");
@@ -426,6 +399,12 @@ pub fn run_prepare(
     let _ = write!(out, "{}", run::export_summary(&export.manifest));
     let source_bytes = util::read(&source)?;
     let source_in_run = format!("{name}.sol");
+    // The pins travel with the request, so Lean checks the same inputs the driver did.
+    let pins_path = root.join(pins::PINS_PATH);
+    let pins_text = util::read_to_string(&pins_path)?;
+    pins::check_agrees(&pins::read_pins(&pins_path)?, root)?;
+    util::write(&dir.join("pins.json"), &pins_text)?;
+    let pins_sha = util::sha256(pins_text.as_bytes());
     let request = run::request(
         &export,
         &run::RequestInputs {
@@ -433,7 +412,7 @@ pub fn run_prepare(
             module: format!("{examples}.{name}"),
             tier: args.tier.into(),
             source: &source_in_run,
-            pins: None,
+            pins: Some(("pins.json", pins_sha)),
             heartbeats,
             max_rec_depth,
         },
@@ -480,6 +459,102 @@ CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI
         assert_eq!(
             check_env(&env(&[("CERTIFY_WRAP", "slot 4")])).unwrap(),
             ["provenance: the builds ran through CERTIFY_WRAP=slot 4"]
+        );
+    }
+
+    fn g(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=certify", "-c", "user.email=certify@localhost"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Step 1 of a run of `file` in the solar checkout `root` with `env`: what it printed before
+    /// step 2 refused the missing solar binary, or the refusal before that.
+    fn step_one(
+        root: &Path,
+        file: &Path,
+        env: &[(&str, &str)],
+    ) -> std::result::Result<String, String> {
+        let mut vars = vec![("SOLAR", "/nonexistent-solar")];
+        vars.extend_from_slice(env);
+        let cli =
+            Cli::parse_from(["solar-certify", "run", file.to_str().unwrap(), "--name", "foo"]);
+        let Cmd::Run(args) = cli.command;
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let e = run_prepare(root, &self::env(&vars), &args, &mut out, &mut err).unwrap_err();
+        let printed = format!("{}{}", String::from_utf8_lossy(&err), String::from_utf8_lossy(&out));
+        match e.to_string().as_str() {
+            "no solar binary at /nonexistent-solar" => Ok(printed),
+            e => Err(e.to_string()),
+        }
+    }
+
+    #[test]
+    fn the_checkout_comes_from_pins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_path = tmp.path().canonicalize().unwrap();
+        let (root, upstream) = (tmp_path.join("root"), tmp_path.join("upstream"));
+        std::fs::create_dir_all(&upstream).unwrap();
+        g(&upstream, &["init", "-q"]);
+        std::fs::write(upstream.join("lakefile.lean"), "base\n").unwrap();
+        g(&upstream, &["add", "-A"]);
+        g(&upstream, &["commit", "-q", "-m", "base"]);
+        let pin = g(&upstream, &["rev-parse", "HEAD"]);
+        std::fs::create_dir_all(root.join("tools/certify")).unwrap();
+        std::fs::write(root.join(pins::REV_PATH), format!("{pin}\n")).unwrap();
+        let file = tmp_path.join("foo.sol");
+        std::fs::write(&file, "contract Foo {}\n").unwrap();
+        let redact =
+            |s: String| s.replace(&pin, "<pin>").replace(tmp_path.to_str().unwrap(), "<tmp>");
+
+        // Without SOLIDITY_LEAN_DIR, the driver's own checkout of the pin (here already holding
+        // it, so nothing is fetched).
+        let owned = root.join(pins::OWNED_CHECKOUT);
+        std::fs::create_dir_all(owned.parent().unwrap()).unwrap();
+        g(&tmp_path, &["clone", "-q", upstream.to_str().unwrap(), owned.to_str().unwrap()]);
+        let mut lines = vec![redact(step_one(&root, &file, &[]).unwrap())];
+
+        // CERTIFY_PIN_BASE: one clean inputs commit on the pin, under Certified/foo only.
+        std::fs::create_dir_all(upstream.join("Certified/foo")).unwrap();
+        std::fs::write(upstream.join("Certified/foo/foo.sol"), "contract Foo {}\n").unwrap();
+        g(&upstream, &["add", "-A"]);
+        g(&upstream, &["commit", "-q", "-m", "inputs"]);
+        let head = g(&upstream, &["rev-parse", "HEAD"]);
+        let tree = g(&upstream, &["rev-parse", "HEAD^{tree}"]);
+        let dir = upstream.to_str().unwrap();
+        let printed =
+            step_one(&root, &file, &[("SOLIDITY_LEAN_DIR", dir), ("CERTIFY_PIN_BASE", &pin)]);
+        lines.push(redact(printed.unwrap()).replace(&head, "<head>").replace(&tree, "<tree>"));
+        for env in [
+            &[("SOLIDITY_LEAN_DIR", dir), ("CERTIFY_PIN_BASE", "1")][..],
+            &[("CERTIFY_PIN_BASE", &pin)],
+            &[("SOLIDITY_LEAN_DIR", dir)],
+        ] {
+            lines.push(redact(step_one(&root, &file, env).unwrap_err()).replace(&head, "<head>"));
+        }
+        snapbox::assert_data_eq!(
+            lines.join("\n"),
+            snapbox::str![[r#"
+== 1. the pinned solidity-lean checkout
+solidity-lean <pin> at <tmp>/root/target/certify/solidity-lean
+== 2. solar
+
+certify: solidity-lean <pin> + inputs <head> (tree <tree>, Certified/foo only)
+== 1. the pinned solidity-lean checkout
+provenance: solidity-lean <pin> + inputs <head> (tree <tree>, Certified/foo only)
+solidity-lean <head> at <tmp>/upstream
+== 2. solar
+
+certify: error: CERTIFY_PIN_BASE 1 is not the pin <pin> of tools/certify/solidity-lean.rev
+certify: error: CERTIFY_PIN_BASE needs SOLIDITY_LEAN_DIR
+certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW_UNPINNED=1 accepts it)
+"#]]
         );
     }
 
