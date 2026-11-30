@@ -746,25 +746,28 @@ pub fn run_prepare(
     let examples = env.get("CERTIFY_EXAMPLES").unwrap_or("Certified");
 
     let _ = writeln!(out, "== 1. the pinned solidity-lean checkout");
-    let run_rel = format!("{examples}/{name}");
-    let co = pins::checkout(root, Some(&run_rel), &pins::Env::new(env.0.clone()))?;
+    let inputs_rel = format!("{examples}/{name}");
+    let co = pins::checkout(root, Some(&inputs_rel), &pins::Env::new(env.0.clone()))?;
     for note in &co.notes {
         let _ = writeln!(err, "{note}");
     }
-    if let Some(line) = co.provenance_line(&run_rel) {
+    if let Some(line) = co.provenance_line(&inputs_rel) {
         let _ = writeln!(out, "{line}");
     }
     caveats.extend(co.caveat());
     let lean_dir = co.dir.clone();
     let _ = writeln!(out, "solidity-lean {} at {}", co.head, lean_dir.display());
-    let dir = lean_dir.join(&run_rel);
-    std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {run_rel}"), e))?;
-    let source_rel = format!("{run_rel}/{name}.sol");
+    // The run's inputs (the source, its options, the bytecode pin) live in the checkout's
+    // `CERTIFY_EXAMPLES/NAME`, where an inputs commit puts them; everything the run writes goes to
+    // its own directory outside the checkout's source tree (`run::run_dir`).
+    let inputs = lean_dir.join(&inputs_rel);
+    std::fs::create_dir_all(&inputs).map_err(|e| Error::io(format!("creating {inputs_rel}"), e))?;
+    let source_rel = format!("{inputs_rel}/{name}.sol");
     let source = lean_dir.join(&source_rel);
     if source.canonicalize().ok().as_deref() != Some(file.as_path()) {
         std::fs::copy(&file, &source).map_err(|e| Error::io(format!("copying {source_rel}"), e))?;
     }
-    let options_file = dir.join("options");
+    let options_file = inputs.join("options");
     let mut options = args.options.clone();
     if options.is_empty() {
         if options_file.is_file() {
@@ -774,14 +777,14 @@ pub fn run_prepare(
             if text.ends_with('\n') || text.is_empty() {
                 options.pop();
             }
-            run::check_options(&format!("{run_rel}/options"), &options)?;
+            run::check_options(&format!("{inputs_rel}/options"), &options)?;
         } else {
             options = run::DEFAULT_OPTIONS.iter().map(|s| s.to_string()).collect();
         }
     }
     run::check_options("the solar options", &options)?;
     util::write(&options_file, options.iter().map(|o| format!("{o}\n")).collect::<String>())?;
-    let loops_file = dir.join("loops");
+    let loops_file = inputs.join("loops");
     match args.loops.as_deref() {
         Some("0") => {
             let _ = std::fs::remove_file(&loops_file);
@@ -791,17 +794,17 @@ pub fn run_prepare(
     }
     if loops_file.exists() {
         let l = util::read_to_string(&loops_file)?;
-        run::check_number(&format!("{run_rel}/loops"), l.strip_suffix('\n').unwrap_or(&l))?;
+        run::check_number(&format!("{inputs_rel}/loops"), l.strip_suffix('\n').unwrap_or(&l))?;
     }
-    let heartbeats = match std::fs::read_to_string(dir.join("heartbeats")) {
-        Ok(h) => run::check_number(&format!("{run_rel}/heartbeats"), h.trim_end())?,
+    let heartbeats = match std::fs::read_to_string(inputs.join("heartbeats")) {
+        Ok(h) => run::check_number(&format!("{inputs_rel}/heartbeats"), h.trim_end())?,
         Err(_) => run::DEFAULT_HEARTBEATS,
     };
     // An empty recdepth raises nothing, as the shell driver's `[[ -z $recdepth ]]` read it; an
     // empty heartbeats is refused, as it was there.
-    let max_rec_depth = match std::fs::read_to_string(dir.join("recdepth")) {
+    let max_rec_depth = match std::fs::read_to_string(inputs.join("recdepth")) {
         Ok(d) if d.trim().is_empty() => None,
-        Ok(d) => Some(run::check_number(&format!("{run_rel}/recdepth"), d.trim_end())?),
+        Ok(d) => Some(run::check_number(&format!("{inputs_rel}/recdepth"), d.trim_end())?),
         Err(_) => None,
     };
 
@@ -816,10 +819,20 @@ pub fn run_prepare(
     let _ =
         writeln!(out, "== 3. compile {source_rel} and export its stages ({})", options.join(" "));
     let layout = Layout::default();
+    // A fresh run directory: nothing an earlier run left (a report, a mutant) is read as this
+    // one's.
+    let run_rel = run::run_dir(&name);
+    let dir = lean_dir.join(&run_rel);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| Error::io(format!("removing {run_rel}"), e))?;
+    }
+    util::create_dir(&dir)?;
     let export = run::compile_and_export(
         &Solar { path: solar_path.clone() },
         &lean_dir,
+        &inputs_rel,
         &run_rel,
+        &name,
         &source_rel,
         args.contract.as_deref(),
         &options,
@@ -829,6 +842,8 @@ pub fn run_prepare(
     let _ = write!(out, "{}", run::export_summary(&export.manifest));
     let source_bytes = util::read(&source)?;
     let source_in_run = format!("{name}.sol");
+    // The request names the source beside it, as every other document.
+    util::write(&dir.join(&source_in_run), &source_bytes)?;
     // The generic route's envelope, before any build: a source outside the subset, or a runtime
     // bytecode with opcodes outside the fragment, ends the run BLOCKED (exit 3).
     let facts: SourceFacts = read_doc(&dir.join(layout.source_facts(&export.contract)))?;

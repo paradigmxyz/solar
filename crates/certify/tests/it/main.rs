@@ -143,8 +143,8 @@ impl Scratch {
 }
 
 impl Scratch {
-    /// Runs `run --prepare-only` on `counter.sol` with the escape hatches a scratch checkout needs
-    /// and `args`; returns the run's directory, its standard output and its standard error.
+    /// Runs `run --prepare-only` on `counter.sol` with the escape hatches a scratch checkout
+    /// needs and `args`; returns the run's directory, its standard output and its standard error.
     fn prepare(&self, args: &[&str]) -> (PathBuf, String, String) {
         let mut cmd = Command::new(DRIVER);
         for var in solar_certify::cli::ENV_VARS {
@@ -160,7 +160,9 @@ impl Scratch {
         let out = cmd.output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        (self.counter_dir(), stdout, stderr)
+        let name = self.counter_dir().file_name().unwrap().to_string_lossy().into_owned();
+        let dir = self.tmp.path().join("lean").join(solar_certify::run::run_dir(&name));
+        (dir, stdout, stderr)
     }
 }
 
@@ -469,6 +471,52 @@ heartbeats '4000000<LF>': 4000000 Some(4096)
 recdepth-malformed: certify: error: Examples/counter_1eb0f445/recdepth is not a number: 'deep' (exit 1)
 heartbeats-empty: certify: error: Examples/counter_1eb0f445/heartbeats is not a number: '''' (exit 1)
 heartbeats-blank: certify: error: Examples/counter_1eb0f445/heartbeats is not a number: '''' (exit 1)
+"#]]
+    );
+}
+
+/// A prepared run exports into its own directory outside the checkout's source tree, under its
+/// own namespace, and its request names every document there by its path and digest; the
+/// checkout's `Examples/NAME` keeps only the run's inputs.
+#[test]
+fn prepares_outside_the_lean_tree() {
+    use solar_certify_schema::{Body, manifest::StageManifest, request::CertifyRequest};
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    let (dir, stdout, stderr) = s.prepare(&["--tier", "compiled"]);
+    assert!(stdout.lines().any(|l| l.starts_with("PREPARED: ")), "{stdout}\n{stderr}");
+    let name = s.counter_dir().file_name().unwrap().to_string_lossy().into_owned();
+    let request =
+        CertifyRequest::read(&std::fs::read_to_string(dir.join("certify_request.json")).unwrap())
+            .unwrap();
+    for doc in &request.documents {
+        let bytes = std::fs::read(dir.join(&doc.path)).unwrap();
+        assert_eq!(solar_certify::util::sha256(&bytes), doc.sha256, "{}", doc.path);
+    }
+    assert!(dir.join(&request.source.path).is_file());
+    let manifest =
+        StageManifest::read(&std::fs::read_to_string(dir.join("gen/Counter/stages.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest.namespace, format!("SolarTV.Export.{name}.Counter"));
+    let mut inputs: Vec<String> = std::fs::read_dir(s.counter_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    inputs.sort();
+    assert_eq!(inputs, ["bytecode.hex", format!("{name}.sol").as_str(), "options"]);
+    let kinds: Vec<String> =
+        request.documents.iter().map(|d| format!("{} {}", d.kind, d.path)).collect();
+    assert_data_eq!(
+        kinds.join("\n"),
+        str![[r#"
+stage_manifest gen/Counter/stages.json
+interface facts/Counter/interface.json
+source_facts facts/Counter/source_facts.json
+pins pins.json
 "#]]
     );
 }

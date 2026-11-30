@@ -41,17 +41,24 @@ prints `certify: error: MESSAGE` and exits non-zero:
 3. The pinned solidity-lean checkout, as `tools/certify/checkout.sh` finds it (`pins::checkout`):
    `SOLIDITY_LEAN_DIR` at `tools/certify/solidity-lean.rev`, or with `CERTIFY_PIN_BASE` one clean
    inputs commit on the pin, else the driver's own checkout in `target/certify/solidity-lean`.
-4. The run's directory `CERTIFY_EXAMPLES/NAME` (default `Certified/NAME`): the source, the
+4. The run's inputs `CERTIFY_EXAMPLES/NAME` (default `Certified/NAME`): the source, the
    solar options (`options`, one per line, checked as `check_options` did), `loops`,
-   `heartbeats` and `recdepth`.
+   `heartbeats`, `recdepth` and the bytecode pin `bytecode.hex`. Everything the run writes goes
+   to its own directory `.lake/certify-runs/NAME` in the checkout, made afresh each run and outside
+   its source tree, so the exporter's files never meet the modules Lean writes for the run under
+   `Certified/NAME` or a committed export: the export, a copy of the source, the request and every
+   document it names, Lean's reports (each part writes `<module>.report.json` there), the record,
+   the verdict and the receipt manifest.
 5. solar: `SOLAR`, else this checkout's `target/debug/solar` (built with
    `SOLAR_BUILD_PROVENANCE=1` unless `CERTIFY_SKIP_BUILD`, since only such a build claims a clean
    tree); an ELF executable whose commit's compiler sources are this checkout's.
 6. The compile (`--emit=bin-runtime`) and the export (`-Zemit-lean-stages` and
-   `-Zemit-certify-facts`, under the namespace a `shape.json` names in `export_ns`, whose last
-   segment must be the contract): the export must leave the bytecode as it is, the bytecode must
-   be the pin `bytecode.hex` (written when missing), and the stage manifest must name the source
-   with its SHA-256, the bytecode with its SHA-256, and every stage file with its own.
+   `-Zemit-certify-facts` into the run's directory, under the run's own namespace
+   `-Zlean-stages-namespace=SolarTV.Export.NAME`, or under the one the inputs' `shape.json` names
+   in `export_ns`, whose last segment must be the contract): the export must leave the bytecode
+   as it is, the bytecode must be the pin `bytecode.hex` (written when missing), and the stage
+   manifest must name the source with its SHA-256, the bytecode with its SHA-256, the run's
+   namespace, and every stage file with its own.
 7. The generic route's envelope (`generic`): a source outside the subset, read from
    `source_facts`, or a runtime bytecode with opcodes outside the fragment ends the run `BLOCKED`
    (exit 3) before any build.
