@@ -41,7 +41,7 @@ fn is_positive(s: &str) -> bool {
 
 /// A file's contents with its trailing newlines removed, as a shell's `$(cat FILE)` reads it.
 fn read_value(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = util::read(path).ok()?;
     let mut s = String::from_utf8_lossy(&bytes).into_owned();
     while s.ends_with('\n') {
         s.pop();
@@ -126,7 +126,7 @@ impl fmt::Display for Receipts {
 impl Roots {
     /// The cgroup v2 path of a process: the `0::` line of its cgroup file.
     pub fn pid_cgroup(&self, pid: &str) -> Option<String> {
-        let text = std::fs::read(self.proc.join(pid).join("cgroup")).ok()?;
+        let text = util::read(&self.proc.join(pid).join("cgroup")).ok()?;
         String::from_utf8_lossy(&text)
             .lines()
             .find_map(|l| l.strip_prefix("0::").map(str::to_owned))
@@ -188,7 +188,7 @@ impl Roots {
             return Err(abort(format_args!("memory.swap.max is '{sm}', expected 0")));
         }
         let procs_path = dir.join("cgroup.procs");
-        let procs = std::fs::read(&procs_path)
+        let procs = util::read(&procs_path)
             .map_err(|_| abort(format_args!("cannot read {}", procs_path.display())))?;
         if !String::from_utf8_lossy(&procs).lines().any(|p| p == pid) {
             return Err(abort(format_args!("inner pid {pid} is not in {}", procs_path.display())));
@@ -236,7 +236,7 @@ impl Roots {
             if !pid.starts_with(|c: char| c.is_ascii_digit()) {
                 continue;
             }
-            let Ok(stat) = std::fs::read(entry.path().join("stat")) else { continue };
+            let Ok(stat) = util::read(&entry.path().join("stat")) else { continue };
             let stat = String::from_utf8_lossy(&stat);
             let rest = stat.rfind(") ").map_or(&*stat, |i| &stat[i + 2..]);
             let Some(ppid) = rest.split_whitespace().nth(1) else { continue };
@@ -503,8 +503,8 @@ pub fn check_receipts(run: &Path) -> Result<Receipts> {
         if !file.is_file() {
             return Err(abort(format_args!("receipt {path} listed in receipts.sha256 is missing")));
         }
-        let bytes = std::fs::read(&file)
-            .map_err(|_| abort(format_args!("cannot digest receipt {path}")))?;
+        let bytes =
+            util::read(&file).map_err(|_| abort(format_args!("cannot digest receipt {path}")))?;
         let got = util::sha256_hex(&bytes);
         if got != sum {
             return Err(abort(format_args!(
@@ -522,7 +522,7 @@ pub fn check_receipts(run: &Path) -> Result<Receipts> {
     }
     let negatives = util::read(&run.join("negative_any.out"))?;
     let negatives = String::from_utf8_lossy(&negatives);
-    let Some(summary) = negatives.lines().filter(|l| is_summary(l)).last() else {
+    let Some(summary) = negatives.lines().rfind(|l| is_summary(l)) else {
         return Err(abort("negative_any.out has no summary line"));
     };
     if !none_failed(summary) {
@@ -592,7 +592,7 @@ mod tests {
             let run = self.path("run");
             let mut s = String::new();
             for r in REQUIRED_RECEIPTS {
-                let sum = util::sha256_hex(&std::fs::read(run.join(r)).unwrap());
+                let sum = util::sha256_hex(&util::read(&run.join(r)).unwrap());
                 writeln!(s, "{sum}  {r}").unwrap();
             }
             std::fs::write(run.join(RECEIPTS_FILE), s).unwrap();
