@@ -149,9 +149,9 @@ resolve_toolchain() {
         die "cannot find the toolchain"
     # tools/certify/toolchain_digest.sh fails as "cannot digest toolchain" on any listing or hashing
     # error and names the added, missing and changed files on a mismatch. The computed file list,
-    # the toolchain's listing and the environment it ran in are kept in CERTIFY_RECEIPTS_DIR
-    # (default .lake/certify-toolchain of the checkout).
-    local receipts="${CERTIFY_RECEIPTS_DIR:-$lean_dir/.lake/certify-toolchain}" out
+    # the toolchain's listing and the environment it ran in are kept in .lake/certify-toolchain of
+    # the checkout.
+    local receipts="$lean_dir/.lake/certify-toolchain" out
     mkdir -p "$receipts" || die "cannot create $receipts"
     env | grep -E '^(LANG|LC_[A-Z]+|LANGUAGE|PATH|HOME|LEAN_[A-Z_]+|ELAN_[A-Z_]+|LAKE_[A-Z_]+)=' | sort > "$receipts/toolchain.env" || true
     (cd "$dir" && ls -laR --time-style=full-iso .) > "$receipts/toolchain.ls" 2>&1 || true
