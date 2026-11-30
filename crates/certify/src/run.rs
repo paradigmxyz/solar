@@ -348,7 +348,8 @@ pub struct Export {
 
 /// Step 3: in `root` (the solidity-lean checkout), compiles `source` (relative to `root`) with
 /// `options`, picks the contract, exports its stages and facts into the run's directory `run`
-/// (relative to `root`), refuses when the export flags change the bytecode or when it is not the
+/// (relative to `root`) under the namespace its `shape.json` names ([`export_namespace`]), refuses
+/// when the export flags change the bytecode or when it is not the
 /// pin `run/bytecode.hex` (written when missing), and checks the stage manifest against the source
 /// and the bytecode. `stderr` gets solar's diagnostics and the detail of a refusal.
 #[allow(clippy::too_many_arguments)]
@@ -402,10 +403,13 @@ pub fn compile_and_export(
                 .map_err(|e| Error::io(format!("removing {}", p.display()), e))?;
         }
     }
-    let flags = [
+    let mut flags = vec![
         format!("-Zemit-lean-stages={run}/{}", layout.stages_dir),
         format!("-Zemit-certify-facts={run}/{}", layout.facts_dir),
     ];
+    if let Some(prefix) = export_namespace(&dir.join("shape.json"), run, &contract)? {
+        flags.push(format!("-Zlean-stages-namespace={prefix}"));
+    }
     let exported = solar.compile(root, source, options, &flags)?;
     if exported.status != 0 {
         let errors: Vec<&str> =
@@ -478,6 +482,38 @@ pub fn compile_and_export(
         documents.push(DocumentRef { kind, path: rel, sha256: digest });
     }
     Ok(Export { contract, bytecode, manifest, manifest_sha256, exports, documents })
+}
+
+/// The prefix `-Zlean-stages-namespace` takes for a run whose `shape.json` (at `path`, named
+/// `run/shape.json` in messages) names its export's namespace (`export_ns`, such as
+/// `SolarTV.Export.NAME.C`): the namespace without its last segment, which must be `contract` or
+/// `«contract»`. `None` without a `shape.json`, an `export_ns` or with an empty one. Ports
+/// `scripts/certify`'s step 3: the run is exported under the namespace its statement names, so its
+/// modules never meet another export of a contract with the same name in one Lean environment.
+pub fn export_namespace(path: &Path, run: &str, contract: &str) -> Result<Option<String>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let unreadable = || Error::refused(format!("cannot read {run}/shape.json"));
+    let shape: serde_json::Value =
+        serde_json::from_slice(&util::read(path)?).map_err(|_| unreadable())?;
+    let ns = match shape.as_object().ok_or_else(unreadable)?.get("export_ns") {
+        None => return Ok(None),
+        Some(serde_json::Value::String(s)) => s.trim_end_matches('\n').to_string(),
+        Some(other) => other.to_string(),
+    };
+    if ns.is_empty() {
+        return Ok(None);
+    }
+    // NOTE: as the shell's `${ns##*.}` and `${ns%.*}` read it: a namespace without a dot is its own
+    // last segment and its own prefix.
+    let (prefix, last) = ns.rsplit_once('.').unwrap_or((&ns, &ns));
+    if last != contract && last != format!("«{contract}»") {
+        return Err(Error::refused(format!(
+            "shape.json: export_ns {ns} is not a namespace of {contract}"
+        )));
+    }
+    Ok(Some(prefix.to_string()))
 }
 
 /// The bytecode pin `dir/bytecode.hex` (named `run/bytecode.hex` in messages): the bytecode must

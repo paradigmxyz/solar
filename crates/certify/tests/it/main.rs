@@ -6,6 +6,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use snapbox::{assert_data_eq, str};
+use solar_certify_schema::{Body, Kind, manifest::StageManifest, request::CertifyRequest};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -69,6 +70,16 @@ impl Scratch {
         self.tmp.path().join(p).display().to_string()
     }
 
+    /// The escape hatches a scratch checkout needs.
+    fn allow(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("SOLIDITY_LEAN_DIR", self.path("lean")),
+            ("CERTIFY_ALLOW_UNPINNED", "1".into()),
+            ("CERTIFY_ALLOW_FOREIGN_SOLAR", "1".into()),
+            ("CERTIFY_EXAMPLES", "Examples".into()),
+        ]
+    }
+
     fn counter_dir(&self) -> PathBuf {
         self.tmp.path().join("lean/Examples/counter")
     }
@@ -98,6 +109,28 @@ impl Scratch {
         // malformed option, so backslashes are spelled out.
         line = line.replace('\\', "[BACKSLASH]");
         format!("{case}: {line} (exit {})", out.status.code().unwrap_or(-1))
+    }
+}
+
+impl Scratch {
+    /// Runs `run` on `counter.sol` with the escape hatches a scratch checkout needs and `args`;
+    /// returns the run's directory, its standard output and its standard error.
+    fn prepare(&self, args: &[&str]) -> (PathBuf, String, String) {
+        let mut cmd = Command::new(DRIVER);
+        for var in solar_certify::cli::ENV_VARS {
+            cmd.env_remove(var);
+        }
+        cmd.env("SOLAR", &self.solar)
+            .env("SOLIDITY_LEAN_DIR", self.path("lean"))
+            .env("CERTIFY_ALLOW_UNPINNED", "1")
+            .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
+            .env("CERTIFY_EXAMPLES", "Examples")
+            .args(["run", &self.path("counter.sol")])
+            .args(args);
+        let out = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (self.counter_dir(), stdout, stderr)
     }
 }
 
@@ -238,36 +271,64 @@ fn the_request_carries_the_pins() {
         return;
     };
     let s = Scratch::new(solar);
-    let mut cmd = Command::new(DRIVER);
-    for var in solar_certify::cli::ENV_VARS {
-        cmd.env_remove(var);
-    }
-    let out = cmd
-        .env("SOLAR", &s.solar)
-        .env("SOLIDITY_LEAN_DIR", s.path("lean"))
-        .env("CERTIFY_ALLOW_UNPINNED", "1")
-        .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
-        .env("CERTIFY_EXAMPLES", "Examples")
-        .args(["run", &s.path("counter.sol")])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let (dir, stdout, stderr) = s.prepare(&[]);
+    assert!(stdout.lines().any(|l| l.starts_with("request: ")), "{stdout}\n{stderr}");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let pins = std::fs::read(root.join("tools/certify/pins.json")).unwrap();
-    assert_eq!(std::fs::read(s.counter_dir().join("pins.json")).unwrap(), pins);
-    let request: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(s.counter_dir().join("certify_request.json")).unwrap(),
-    )
-    .unwrap();
-    let pinned: Vec<&serde_json::Value> = request["body"]["documents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|d| d["kind"] == "pins")
-        .collect();
-    let digest = solar_certify::util::sha256(&pins).to_string();
+    assert_eq!(std::fs::read(dir.join("pins.json")).unwrap(), pins);
+    let request =
+        CertifyRequest::read(&std::fs::read_to_string(dir.join("certify_request.json")).unwrap())
+            .unwrap();
+    let pinned: Vec<_> = request.documents.iter().filter(|d| d.kind == Kind::Pins).collect();
+    assert_eq!(pinned.len(), 1);
     assert_eq!(
-        pinned,
-        [&serde_json::json!({"kind": "pins", "path": "pins.json", "sha256": digest})]
+        (pinned[0].path.as_str(), pinned[0].sha256),
+        ("pins.json", solar_certify::util::sha256(&pins))
+    );
+}
+
+/// A run whose `shape.json` names its export's namespace is exported under it, and one whose
+/// namespace is not its contract's is refused, as `scripts/certify`'s step 3 did.
+#[test]
+fn the_export_takes_the_shape_s_namespace() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    std::fs::create_dir_all(s.counter_dir()).unwrap();
+    let shape = s.counter_dir().join("shape.json");
+    let mut lines = Vec::new();
+    for ns in ["SolarTV.Export.RunA.Counter", "SolarTV.Export.RunA.«Counter»", "Counter"] {
+        std::fs::write(&shape, serde_json::json!({ "export_ns": ns }).to_string()).unwrap();
+        let (dir, stdout, stderr) = s.prepare(&[]);
+        assert!(stdout.lines().any(|l| l.starts_with("request: ")), "{stdout}\n{stderr}");
+        let manifest = StageManifest::read(
+            &std::fs::read_to_string(dir.join("gen/Counter/stages.json")).unwrap(),
+        )
+        .unwrap();
+        lines.push(format!("{ns}: {}", manifest.namespace));
+    }
+    for (case, text) in [
+        ("export-ns-wrong", r#"{"export_ns": "SolarTV.Export.RunA.Wrong"}"#),
+        ("export-ns-not-a-string", r#"{"export_ns": 5}"#),
+        ("export-ns-malformed", "{"),
+        ("export-ns-not-an-object", "[]"),
+    ] {
+        std::fs::write(&shape, text).unwrap();
+        lines.push(s.expect(case, &s.allow(), &[&s.path("counter.sol")]));
+    }
+    assert_data_eq!(
+        lines.join("\n"),
+        str![[r#"
+SolarTV.Export.RunA.Counter: SolarTV.Export.RunA.Counter
+SolarTV.Export.RunA.«Counter»: SolarTV.Export.RunA.Counter
+Counter: Counter.Counter
+export-ns-wrong: certify: error: shape.json: export_ns SolarTV.Export.RunA.Wrong is not a namespace of Counter (exit 1)
+export-ns-not-a-string: certify: error: shape.json: export_ns 5 is not a namespace of Counter (exit 1)
+export-ns-malformed: certify: error: cannot read Examples/counter/shape.json (exit 1)
+export-ns-not-an-object: certify: error: cannot read Examples/counter/shape.json (exit 1)
+"#]]
     );
 }
