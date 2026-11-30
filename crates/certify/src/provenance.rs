@@ -602,6 +602,49 @@ pub fn check_toolchain(dir: &Path, record: &Path, save: Option<&Path>) -> Result
     check_toolchain_digest(dir, &want, &shown, &recorded, &files.display().to_string(), save)
 }
 
+/// The toolchain of a run's Lean steps, as `scripts/certify`'s `resolve_toolchain` found it: the
+/// directory above the directory of the `lean` that `lake env which lean` names in the checkout
+/// `lean_dir`, which must be the toolchain `record` (`tools/certify/toolchain.sha256`) records
+/// ([`check_toolchain`], the computed list kept in `receipts`), with executable `bin/lean` and
+/// `bin/leanchecker`. The driver runs them, and gives them to the checker, by absolute path from
+/// it, never as lake env finds them: lake env puts each package's `.lake/build/bin` first on
+/// `PATH`, where a build could plant either.
+pub fn resolve_toolchain(
+    lake: &Path,
+    lean_dir: &Path,
+    record: &Path,
+    receipts: &Path,
+) -> Result<PathBuf> {
+    let out = Command::new(lake)
+        .args(["env", "which", "lean"])
+        .current_dir(lean_dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| die(format!("cannot find the toolchain: running {}: {e}", lake.display())))?;
+    let named = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let lean = (out.status.success() && !named.is_empty())
+        .then(|| realpath(&named).ok())
+        .flatten()
+        .ok_or_else(|| die("cannot find the toolchain"))?;
+    let dir = lean
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| die("cannot find the toolchain"))?;
+    check_toolchain(&dir, record, Some(&receipts.join("toolchain.computed.files")))?;
+    let executable = |b: &str| {
+        std::fs::metadata(dir.join("bin").join(b))
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if !executable("lean") || !executable("leanchecker") {
+        return Err(die(format!(
+            "the toolchain at {} has no bin/lean and bin/leanchecker",
+            dir.display()
+        )));
+    }
+    Ok(dir)
+}
+
 /// The spec exporter's binary and tree, as `tools/certify/solar-verify.pin` names them.
 ///
 /// NOTE: the `pins` document's `BinaryPin` has no fields for them yet, so they are read from
@@ -1058,6 +1101,55 @@ certify: error: the recorded toolchain list <tmp>/bad.files does not hash to <tm
         std::fs::write(&bin, b"other").unwrap();
         let err = check_solar_verify(root, &Env::new::<&str, &str>([])).unwrap_err().to_string();
         assert!(err.ends_with(&format!("not the pinned {sha}")), "{err}");
+    }
+
+    #[test]
+    fn the_toolchain_is_resolved_and_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = realpath(tmp.path()).unwrap();
+        let tc = t.join("toolchain");
+        copy_tree(&fixtures().join("toolchain"), &tc);
+        for b in ["lean", "leanchecker"] {
+            put(&tc.join("bin").join(b), b"#!/bin/sh\n");
+            chmod(&tc.join("bin").join(b), 0o755);
+        }
+        let record = |dir: &Path| {
+            let list = toolchain_list(dir).unwrap();
+            put(&t.join("record/toolchain.files"), &list);
+            put(
+                &t.join("record/toolchain.sha256"),
+                format!("{}\n", crate::util::sha256_hex(&list)).as_bytes(),
+            );
+            t.join("record/toolchain.sha256")
+        };
+        // A stand-in lake whose `env which lean` names the toolchain's lean through a link.
+        std::os::unix::fs::symlink(tc.join("bin/lean"), t.join("lean-link")).unwrap();
+        let lake = t.join("lake");
+        put(&lake, format!("#!/bin/sh\necho '{}'\n", t.join("lean-link").display()).as_bytes());
+        chmod(&lake, 0o755);
+        let receipts = t.join("receipts");
+        let rec = record(&tc);
+        assert_eq!(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap(), tc);
+        assert!(receipts.join("toolchain.computed.files").is_file());
+        let mut out = Vec::new();
+        put(&tc.join("bin/lean"), b"#!/bin/sh\necho planted\n");
+        out.push(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap_err().to_string());
+        std::fs::remove_file(tc.join("bin/leanchecker")).unwrap();
+        let rec = record(&tc);
+        out.push(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap_err().to_string());
+        put(&lake, b"#!/bin/sh\nexit 1\n");
+        out.push(resolve_toolchain(&lake, &t, &rec, &receipts).unwrap_err().to_string());
+        let out = out.join("\n").replace(t.to_str().unwrap(), "<tmp>");
+        snapbox::assert_data_eq!(
+            out,
+            snapbox::str![[r#"
+certify: error: the toolchain at <tmp>/toolchain is not the one <tmp>/record/toolchain.sha256 records (digest [..], 0 added, 0 missing, 1 changed):
+changed: ./bin/lean
+computed list saved to <tmp>/receipts/toolchain.computed.files
+certify: error: the toolchain at <tmp>/toolchain has no bin/lean and bin/leanchecker
+certify: error: cannot find the toolchain
+"#]]
+        );
     }
 
     #[test]

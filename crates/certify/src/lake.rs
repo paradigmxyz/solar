@@ -10,6 +10,14 @@
 //! - `lake exe certify replay REQUEST`: writes a `replay_receipt`;
 //! - `lake exe certify check-final REQUEST`: writes the final check's `lean_report`.
 //!
+//! The certify executable is never the one in the package's build directory, which a proof's
+//! build can write: [`LakeLean::freeze_checker`] builds it from the pinned checkout before any
+//! module of the run, keeps a copy outside the build directory and fingerprints it with the
+//! digest-checked toolchain and the driver, and the steps run that copy by absolute path under
+//! `lake env` (`scripts/certify`'s `build_certify_tool` and `resolve_toolchain`). The replay
+//! gets the toolchain by `--toolchain`; after the builds the fingerprint must be unchanged and
+//! no package may have a `.lake/build/bin` lake env would put first on `PATH`.
+//!
 //! [`Lean`] is that interface; [`LakeLean`] runs it, and [`prove`] runs the whole sequence and
 //! checks what came back.
 //!
@@ -231,6 +239,107 @@ pub struct LakeLean {
     pub replay_receipt: Option<PathBuf>,
     /// Where the final check writes its report; by default `check_final.json` beside the request.
     pub check_final_report: Option<PathBuf>,
+    /// The frozen checker every certify step runs; none refuses them.
+    pub checker: Option<Checker>,
+}
+
+/// The certify executable a run's steps run, frozen before any module of the run is built
+/// ([`LakeLean::freeze_checker`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checker {
+    /// The copy of the executable, outside the package's build directory.
+    pub certify: PathBuf,
+    /// The digest-checked toolchain ([`crate::provenance::resolve_toolchain`]).
+    pub toolchain: PathBuf,
+    /// Further files the fingerprint covers (the driver).
+    pub watched: Vec<PathBuf>,
+    /// The fingerprint taken when it was frozen ([`fingerprint`]).
+    pub fingerprint: String,
+}
+
+/// Where the frozen certify executable of the Lean project `project` is kept.
+pub fn frozen_certify(project: &Path) -> PathBuf {
+    project.join(".lake/certify-tool/certify")
+}
+
+/// What must not change while a run's modules build: every file of the toolchain, the frozen
+/// executable, the `watched` files, the project's lakefile, manifest and toolchain file and lake's
+/// compiled configuration, as one SHA-256 of their `sha256sum` lines (a missing optional file
+/// is left out, so one that appears changes it too).
+pub fn fingerprint(
+    project: &Path,
+    toolchain: &Path,
+    certify: &Path,
+    watched: &[PathBuf],
+) -> Result<String> {
+    let mut text = crate::provenance::toolchain_list(toolchain)?;
+    let mut files: Vec<PathBuf> = vec![certify.to_path_buf()];
+    files.extend(watched.iter().cloned());
+    for f in ["lakefile.lean", "lakefile.toml", "lake-manifest.json", "lean-toolchain"] {
+        let path = project.join(f);
+        if path.exists() {
+            files.push(path);
+        }
+    }
+    fn config(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let path = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                config(&path, out);
+            } else if name.starts_with("lakefile.olean") && !name.ends_with(".lock") {
+                out.push(path);
+            }
+        }
+    }
+    let mut cfg = Vec::new();
+    config(&project.join(".lake/config"), &mut cfg);
+    cfg.sort();
+    files.extend(cfg);
+    for f in &files {
+        let hash = crate::provenance::sha256_file_streaming(f)?;
+        text.extend(format!("{hash}  {}\n", f.display()).into_bytes());
+    }
+    Ok(util::sha256_hex(&text))
+}
+
+/// Refuses a checkout `project` where a package outside `.lake/packages` has a
+/// `.lake/build/bin` (a directory or anything else there), whose executables lake env would run
+/// before the toolchain's (`scripts/certify`'s `no_planted_bins`).
+pub fn no_planted_bins(project: &Path) -> Result<()> {
+    fn walk(dir: &Path, packages: &Path, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.ends_with(".lake/build/bin") {
+                found.push(path);
+            } else if e.file_type().is_ok_and(|t| t.is_dir()) && path != packages {
+                walk(&path, packages, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(project, &project.join(".lake/packages"), &mut found);
+    if found.is_empty() {
+        return Ok(());
+    }
+    found.sort();
+    let named: Vec<String> = found.iter().take(3).map(|p| p.display().to_string()).collect();
+    Err(Error::refused(format!(
+        "the checkout has executables lake env would run before the toolchain's: {}",
+        named.join(" ")
+    )))
+}
+
+fn remove_tree(path: &Path) -> Result<()> {
+    let removed = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    removed.map_err(|e| Error::io(format!("removing {}", path.display()), e))
 }
 
 impl LakeLean {
@@ -244,16 +353,82 @@ impl LakeLean {
             log,
             replay_receipt: None,
             check_final_report: None,
+            checker: None,
         }
+    }
+
+    /// Builds the package's certify executable (`lake build certify`, through `CERTIFY_WRAP`)
+    /// from the pinned checkout, before any module of the run exists, keeps a copy at
+    /// [`frozen_certify`], outside the build directory, and removes the package's
+    /// `.lake/build/bin`; then fingerprints the copy, the digest-checked `toolchain` and the
+    /// `watched` files ([`fingerprint`]). Every certify step runs that copy from then on.
+    pub fn freeze_checker(&mut self, toolchain: &Path, watched: Vec<PathBuf>) -> Result<()> {
+        let bin = self.project.join(".lake/build/bin");
+        let certify = frozen_certify(&self.project);
+        let tool = certify.parent().expect("a file has a parent");
+        remove_tree(tool)?;
+        remove_tree(&bin)?;
+        let s = &self.settings;
+        let mut argv = s.wrap.clone();
+        argv.extend([
+            self.lake(),
+            format!("-KleanMemory={}", s.memory_mb),
+            "build".into(),
+            "certify".into(),
+        ]);
+        let inv = Invocation { argv, env: s.env(), dir: self.project.clone() };
+        let status = inv.run(&self.log)?;
+        if status != Some(0) {
+            return Err(Error::refused(format!(
+                "solidity-lean's certify executable does not build ({}; see {})",
+                exit_words(status),
+                self.log.display()
+            )));
+        }
+        util::create_dir(tool)?;
+        std::fs::copy(bin.join("certify"), &certify)
+            .map_err(|e| Error::io("copying the certify executable", e))?;
+        remove_tree(&bin)?;
+        let fingerprint = fingerprint(&self.project, toolchain, &certify, &watched)?;
+        self.checker =
+            Some(Checker { certify, toolchain: toolchain.to_path_buf(), watched, fingerprint });
+        Ok(())
+    }
+
+    /// Refuses unless the checker is frozen, no package has a `.lake/build/bin`
+    /// ([`no_planted_bins`]) and the fingerprint is the one taken when it was frozen.
+    pub fn check_frozen(&self) -> Result<()> {
+        let c = self.frozen()?;
+        no_planted_bins(&self.project)?;
+        let now = fingerprint(&self.project, &c.toolchain, &c.certify, &c.watched)?;
+        if now != c.fingerprint {
+            return Err(Error::refused(
+                "building the proof changed the toolchain, the frozen checker or the driver",
+            ));
+        }
+        Ok(())
+    }
+
+    fn frozen(&self) -> Result<&Checker> {
+        self.checker.as_ref().ok_or_else(|| {
+            Error::refused(
+                "the certify executable is not frozen: the steps never run the one in the package's build directory",
+            )
+        })
     }
 
     fn lake(&self) -> String {
         self.lake.display().to_string()
     }
 
+    /// `lake env CERTIFY VERB REQUEST`, CERTIFY the frozen executable by absolute path.
     fn certify(&self, wrapped: bool, verb: &str, request: &Path) -> Vec<String> {
         let mut argv = if wrapped { self.settings.wrap.clone() } else { Vec::new() };
-        argv.extend([self.lake(), "exe".into(), "certify".into(), verb.into()]);
+        let certify = self
+            .checker
+            .as_ref()
+            .map_or_else(|| frozen_certify(&self.project), |c| c.certify.clone());
+        argv.extend([self.lake(), "env".into(), certify.display().to_string(), verb.into()]);
         argv.push(request.display().to_string());
         argv
     }
@@ -284,14 +459,19 @@ impl LakeLean {
         Invocation { argv, env: s.env(), dir: self.project.clone() }
     }
 
-    /// `lake exe certify replay REQUEST`, never through `CERTIFY_WRAP`, with the replay's cap
-    /// and shard count.
+    /// `lake exe certify replay REQUEST --toolchain DIR`, never through `CERTIFY_WRAP`, with the
+    /// replay's cap and shard count: DIR is the frozen checker's toolchain, whose `bin/lean` the
+    /// replay checks its kernel against.
     pub fn replay_invocation(&self, request: &Path) -> Invocation {
         let s = &self.settings;
         let mut env = s.env();
         env.push(("CERTIFY_REPLAY_MEMORY".into(), s.replay_memory_mb.to_string()));
         env.push(("CERTIFY_REPLAY_SHARDS".into(), s.replay_shards.to_string()));
-        Invocation { argv: self.certify(false, "replay", request), env, dir: self.project.clone() }
+        let mut argv = self.certify(false, "replay", request);
+        if let Some(c) = &self.checker {
+            argv.extend(["--toolchain".into(), c.toolchain.display().to_string()]);
+        }
+        Invocation { argv, env, dir: self.project.clone() }
     }
 
     /// `lake exe certify check-final REQUEST`, never through `CERTIFY_WRAP`.
@@ -345,6 +525,7 @@ impl LakeLean {
 
 impl Lean for LakeLean {
     fn modules(&mut self, request: &Path) -> Result<LeanReport> {
+        self.frozen()?;
         let out = Self::report_path(request)?;
         self.answer(&self.modules_invocation(request), &out, "lake exe certify modules")
     }
@@ -364,11 +545,15 @@ impl Lean for LakeLean {
     }
 
     fn replay(&mut self, request: &Path) -> Result<ReplayReceipt> {
+        self.frozen()?;
+        no_planted_bins(&self.project)?;
         let out = self.replay_receipt_path(request);
         self.answer(&self.replay_invocation(request), &out, "lake exe certify replay")
     }
 
     fn check_final(&mut self, request: &Path) -> Result<LeanReport> {
+        self.frozen()?;
+        no_planted_bins(&self.project)?;
         let out = self.check_final_path(request);
         self.answer(&self.check_final_invocation(request), &out, "lake exe certify check-final")
     }
@@ -616,6 +801,12 @@ mod tests {
             "/work/lean/.lake/certify-r.log".into(),
         );
         l.build_prefix = vec!["sandbox".into(), "/work/lean/.lake/build".into()];
+        l.checker = Some(Checker {
+            certify: frozen_certify(Path::new("/work/lean")),
+            toolchain: "/opt/lean".into(),
+            watched: Vec::new(),
+            fingerprint: String::new(),
+        });
         l
     }
 
@@ -639,7 +830,7 @@ LEAN_NUM_THREADS=2
 CERTIFY_LAKE_JOBS=3
 CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
-slot -n 1 /opt/lean/bin/lake exe certify modules /work/run/request.json
+slot -n 1 /opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify modules /work/run/request.json
 
 cd /work/lean
 LEAN_NUM_THREADS=2
@@ -655,14 +846,14 @@ CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
 CERTIFY_REPLAY_MEMORY=8000
 CERTIFY_REPLAY_SHARDS=1
-/opt/lean/bin/lake exe certify replay /work/run/request.json
+/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify replay /work/run/request.json --toolchain /opt/lean
 
 cd /work/lean
 LEAN_NUM_THREADS=2
 CERTIFY_LAKE_JOBS=3
 CERTIFY_LEAN_THREADS=2
 LEAN_MEMORY=4000
-/opt/lean/bin/lake exe certify check-final /work/run/request.json
+/opt/lean/bin/lake env /work/lean/.lake/certify-tool/certify check-final /work/run/request.json
 "#]]
         );
     }
@@ -870,6 +1061,83 @@ no shard: the kernel replay of the closure of Certified.r.Final.final is not acc
     }
 
     #[test]
+    fn the_checker_is_frozen_outside_the_build() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let exec = |path: &Path, text: String| {
+            util::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let ran = root.join("ran");
+        // A stand-in lake: `build certify` makes the package's certify, which writes the replay's
+        // receipt; `env PROG ARGS` runs PROG; `exe certify ARGS` the package's certify.
+        let certify = format!(
+            "#!/bin/sh\necho \"built $*\" >> {ran}\n[ \"$1\" = replay ] && cp {receipt} \"$(dirname \"$2\")/replay_receipt.json\"\nexit 0\n",
+            ran = ran.display(),
+            receipt = fixture("replay_receipt.json").display()
+        );
+        let lake = root.join("lake");
+        exec(
+            &lake,
+            format!(
+                "#!/bin/sh\ncase $1 in -K*) shift;; esac\ncase $1 in\n build) mkdir -p .lake/build/bin && printf '%s' '{certify}' > .lake/build/bin/certify && chmod +x .lake/build/bin/certify;;\n env) shift; exec \"$@\";;\n exe) shift 2; exec .lake/build/bin/certify \"$@\";;\nesac\n"
+            ),
+        );
+        let project = root.join("lean");
+        util::write(&project.join("lakefile.lean"), "import Lake\n").unwrap();
+        let request = project.join("run/request.json");
+        util::write(&request, util::read_to_string(&fixture("request.json")).unwrap()).unwrap();
+        let toolchain =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/provenance/toolchain");
+        let driver = root.join("driver");
+        exec(&driver, "#!/bin/sh\n".into());
+        let mut l =
+            LakeLean::new(lake, project.clone(), LakeSettings::default(), root.join("lake.log"));
+        let not_frozen = refusal(l.replay(&request));
+        l.freeze_checker(&toolchain, vec![driver.clone()]).unwrap();
+        let frozen = frozen_certify(&project);
+        let mut out = vec![
+            format!("not frozen: {not_frozen}"),
+            format!("frozen: {} {}", frozen.is_file(), project.join(".lake/build/bin").exists()),
+        ];
+        // A build that plants another certify where lake exe and lake env's PATH find it.
+        let planted = project.join(".lake/build/bin/certify");
+        exec(&planted, format!("#!/bin/sh\necho \"planted $*\" >> {}\n", ran.display()));
+        out.push(format!("planted, check: {}", refusal(l.check_frozen())));
+        out.push(format!("planted, replay: {}", refusal(l.replay(&request))));
+        out.push(format!("planted, check-final: {}", refusal(l.check_final(&request))));
+        std::fs::remove_dir_all(project.join(".lake/build/bin")).unwrap();
+        l.check_frozen().unwrap();
+        l.replay(&request).unwrap();
+        // The frozen copy, the driver or the toolchain changed since the freeze.
+        for changed in [&frozen, &driver, &project.join("lakefile.lean")] {
+            let before = util::read(changed).unwrap();
+            exec(changed, "#!/bin/sh\necho changed\n".into());
+            out.push(format!("changed {}: {}", changed.display(), refusal(l.check_frozen())));
+            util::write(changed, before).unwrap();
+        }
+        l.check_frozen().unwrap();
+        out.push(util::read_to_string(&ran).unwrap());
+        let out = out.join("\n").replace(root.to_str().unwrap(), "<tmp>");
+        assert_data_eq!(
+            out,
+            str![[r#"
+not frozen: the certify executable is not frozen: the steps never run the one in the package's build directory
+frozen: true false
+planted, check: the checkout has executables lake env would run before the toolchain's: <tmp>/lean/.lake/build/bin
+planted, replay: the checkout has executables lake env would run before the toolchain's: <tmp>/lean/.lake/build/bin
+planted, check-final: the checkout has executables lake env would run before the toolchain's: <tmp>/lean/.lake/build/bin
+changed <tmp>/lean/.lake/certify-tool/certify: building the proof changed the toolchain, the frozen checker or the driver
+changed <tmp>/driver: building the proof changed the toolchain, the frozen checker or the driver
+changed <tmp>/lean/lakefile.lean: building the proof changed the toolchain, the frozen checker or the driver
+built replay <tmp>/lean/run/request.json --toolchain [..]/tests/fixtures/provenance/toolchain
+
+"#]]
+        );
+    }
+
+    #[test]
     fn runs_lake() {
         let t = tempfile::tempdir().unwrap();
         let run = t.path().join("run");
@@ -883,12 +1151,21 @@ no shard: the kernel replay of the closure of Certified.r.Final.final is not acc
         let mut ok =
             LakeLean::new("true".into(), t.path().into(), LakeSettings::default(), log.clone());
         let e = refusal(ok.modules(&request));
+        assert!(e.starts_with("the certify executable is not frozen"), "{e}");
+        ok.checker = Some(Checker {
+            certify: frozen_certify(t.path()),
+            toolchain: "/opt/lean".into(),
+            watched: Vec::new(),
+            fingerprint: String::new(),
+        });
+        let e = refusal(ok.modules(&request));
         assert!(e.starts_with("lake exe certify modules wrote no lean_report at "), "{e}");
         assert!(!run.join("lean_report.json").exists());
         ok.build(&["A".into()]).unwrap();
 
         let mut fail =
             LakeLean::new("false".into(), t.path().into(), LakeSettings::default(), log.clone());
+        fail.checker = ok.checker.clone();
         let e = refusal(fail.build(&["A".into(), "B".into()]));
         assert!(e.starts_with("A does not check (exit status 1; see "), "{e}");
         let e = refusal(fail.replay(&request));

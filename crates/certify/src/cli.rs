@@ -598,6 +598,18 @@ pub fn run_prepare(
         step_prefix(&exe, &step)
     };
     let mut lean = run_lake(&args.lake, &lean_dir, &settings, log);
+    // The checker: the toolchain tools/certify/toolchain.sha256 records, and the package's certify
+    // executable frozen outside its build directory before any module of the run builds.
+    let receipts = env
+        .get("CERTIFY_RECEIPTS_DIR")
+        .map_or_else(|| lean_dir.join(".lake/certify-toolchain"), PathBuf::from);
+    let toolchain = provenance::resolve_toolchain(
+        &args.lake,
+        &lean_dir,
+        &root.join(pins::TOOLCHAIN_SHA256_PATH),
+        &receipts,
+    )?;
+    lean.freeze_checker(&toolchain, vec![exe.clone()])?;
     lean.replay_receipt = Some(dir.join(&layout.replay));
     let tier = tier_name(request.tier);
     let record_rel = format!("{run_rel}/{}", layout.record);
@@ -1006,6 +1018,12 @@ certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW
             run_lake(Path::new("lake"), &lean_dir, &settings, tmp.path().join("lake.log"));
         let step = Step { unit: "build-X".into(), ..Default::default() };
         lean.build_prefix = step_prefix(Path::new("/bin/solar-certify"), &step);
+        lean.checker = Some(crate::lake::Checker {
+            certify: "/frozen/certify".into(),
+            toolchain: "/toolchain".into(),
+            watched: Vec::new(),
+            fingerprint: String::new(),
+        });
         let request = tmp.path().join("run/certify_request.json");
         util::write(&request, include_str!("../tests/fixtures/lake/request.json")).unwrap();
         // Every lake process that builds, the modules step among them, runs through the wrap,
@@ -1021,7 +1039,7 @@ certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW
         snapbox::assert_data_eq!(
             logged,
             snapbox::str![[r#"
-lake exe certify modules <tmp>/run/certify_request.json
+lake env /frozen/certify modules <tmp>/run/certify_request.json
 /bin/solar-certify step --unit build-X -- env LEAN_NUM_THREADS=1 lake -KleanMemory=3000 build X
 
 "#]]
