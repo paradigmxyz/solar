@@ -358,6 +358,10 @@ pub(crate) struct Vc<'p, 'a> {
     failed_goals: Vec<(String, String)>,
     /// `type(C).creationCode` values of this VC: the term and `C`.
     creation_code: FxHashMap<String, String>,
+    /// Bytes terms that are `abi.encodePacked(P, ..)` with `P` a constant initcode prefix
+    /// that runs straight to a halt without calling out (`quiet_initcode`): creating a
+    /// contract from them runs no outside code.
+    quiet_initcode: FxHashSet<String>,
     /// Addresses this VC created with the code of a contract of the program (`new C`, or
     /// `create2` of `type(C).creationCode`), whose constructors run no outside code: each holds
     /// C's code or, where creation failed, none. Forgotten at any call that may run outside code.
@@ -521,6 +525,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             cur_func: None,
             failed_goals: vec![],
             creation_code: FxHashMap::default(),
+            quiet_initcode: FxHashSet::default(),
             known_code: vec![],
             quant_facts: vec![],
             unresolved: Default::default(),
@@ -568,6 +573,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.keccak_in.clear();
         self.raw_enums.clear();
         self.creation_code.clear();
+        self.quiet_initcode.clear();
         self.known_code.clear();
     }
 
@@ -585,10 +591,15 @@ impl<'p, 'a> Vc<'p, 'a> {
             return false;
         }
         let mut stmts: Vec<&'a Stmt<'a>> = item.body.iter().flat_map(|b| b.stmts.iter()).collect();
+        let mut hdr: Vec<&'a ast::VariableDefinition<'a>> =
+            item.header.parameters.iter().chain(item.header.returns()).collect();
         for m in item.header.modifiers.iter() {
             let name = m.name.last().as_str();
             match c.modifiers.get(name) {
-                Some(md) => stmts.extend(md.body.iter().flat_map(|b| b.stmts.iter())),
+                Some(md) => {
+                    stmts.extend(md.body.iter().flat_map(|b| b.stmts.iter()));
+                    hdr.extend(md.header.parameters.iter());
+                }
                 // a base constructor's arguments (its body is checked with the base constructors)
                 None if self.prog.contract(name).is_some() => {}
                 None => return true,
@@ -602,15 +613,21 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         let mut out = false;
+        let quiet = self.quiet_initcode_locals(c, &stmts, &hdr);
         for s in stmts {
             walk::all_stmts(s, &mut |s| {
                 match &s.kind {
                     StmtKind::Assembly(a) => {
                         let mut w = BTreeSet::new();
                         let mut all = false;
-                        yul::asm_effects(&a.block, &mut w, &mut all, false, &|i| {
-                            i.as_str().to_string()
-                        });
+                        yul::asm_effects(
+                            &a.block,
+                            &mut w,
+                            &mut all,
+                            false,
+                            &|i| i.as_str().to_string(),
+                            &quiet,
+                        );
                         out |= all;
                     }
                     StmtKind::Try(_) => out = true,
@@ -3996,6 +4013,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     &mut all_state,
                     self.lock_modset.get(),
                     &|i| self.akey(i),
+                    &FxHashSet::default(),
                 );
                 if out.contains("__raw") {
                     out.extend(self.slot_taken.iter().cloned());
@@ -4564,9 +4582,12 @@ impl<'p, 'a> Vc<'p, 'a> {
         }
         // calls in these bodies see their pointers, not the caller's
         let mut names = Self::fn_ptr_names(f.item);
+        let mut hdr: Vec<&'a ast::VariableDefinition<'a>> =
+            f.item.header.parameters.iter().chain(f.item.header.returns()).collect();
         for m in f.item.header.modifiers.iter() {
             if let Some(md) = self.prog.mod_scope(self.c, f).modifiers.get(m.name.last().as_str()) {
                 names.extend(Self::fn_ptr_names(md));
+                hdr.extend(md.header.parameters.iter());
             }
         }
         self.effect_frames.borrow_mut().push(names);
@@ -4574,6 +4595,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         for a in &mod_args {
             walk::sub_exprs(a, &mut |x| self.effects(x, &mut out, &mut all, seen));
         }
+        let quiet = match self.prog.contract(&f.contract) {
+            Some(owner) => self.quiet_initcode_locals(owner, &stmts, &hdr),
+            None => FxHashSet::default(),
+        };
         for s in &stmts {
             walk::all_stmts(s, &mut |s| {
                 walk::stmt_exprs(s, &mut |e| {
@@ -4584,9 +4609,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                     walk::sub_exprs(g.expr, &mut |x| self.effects(x, &mut out, &mut all, seen));
                 }
                 if let StmtKind::Assembly(a) = &s.kind {
-                    yul::asm_effects(&a.block, &mut out, &mut all, self.lock_modset.get(), &|i| {
-                        self.akey(i)
-                    });
+                    yul::asm_effects(
+                        &a.block,
+                        &mut out,
+                        &mut all,
+                        self.lock_modset.get(),
+                        &|i| self.akey(i),
+                        &quiet,
+                    );
                     if out.contains("__raw") {
                         out.extend(self.slot_taken.iter().cloned());
                     }
@@ -4872,6 +4902,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if b.ty == Ty::Opaque {
                     // bytes written in place (see `bytes_store`)
                     self.creation_code.clear();
+                    self.quiet_initcode.clear();
                     let nb = self.bytes_store(&b, &i, v, idx.span);
                     return self.assign(base, nb);
                 }
@@ -5074,6 +5105,156 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.env = saved_env;
         let ty = sv.ty.clone();
         Some(v.map(|v| Var { ty, ..v }))
+    }
+
+    /// The bytes of a constant bytes expression: a string or hex literal, or a constant
+    /// initialized with one (`P`, `L.P`, a file-level constant). A constant's initializer
+    /// names what it names where the constant is declared, so an alias (`Q = P` in `L`)
+    /// resolves in the declaring contract, not in the running one.
+    fn const_bytes(&self, e: &'a Expr<'a>, depth: usize) -> Option<Vec<u8>> {
+        self.const_bytes_in(self.c, e, depth)
+    }
+
+    fn const_bytes_in(
+        &self,
+        owner: &'p Contract<'a>,
+        e: &'a Expr<'a>,
+        depth: usize,
+    ) -> Option<Vec<u8>> {
+        if depth > 8 {
+            return None;
+        }
+        // The initializer of the constant of `c` that `n` (key `k`) names: by its key, or by
+        // a name no other declaration of `c` shares.
+        let lookup = |c: &'p Contract<'a>, k: &str, n: &str| {
+            c.state
+                .iter()
+                .find(|s| s.constant && s.name == k)
+                .or_else(|| {
+                    if c.shared.iter().any(|x| x == n) {
+                        return None;
+                    }
+                    c.state.iter().find(|s| s.constant && s.name == n)
+                })
+                .and_then(|s| s.init)
+        };
+        let (owner, init) = match &e.peel_parens().kind {
+            ExprKind::Lit(l, _) => {
+                return match &l.kind {
+                    LitKind::Str(_, b, _) => Some(b.as_byte_str().to_vec()),
+                    _ => None,
+                };
+            }
+            ExprKind::Ident(i) if !self.env.contains_key(&self.key(i)) => {
+                let (k, n) = (self.key(i), i.as_str());
+                // A constant of the contract the expression is written in (its own, an
+                // inherited one or a file-level one), else a file-level one.
+                match lookup(owner, &k, n) {
+                    Some(init) => (owner, init),
+                    None => {
+                        let free = self.prog.contract(FREE)?;
+                        (free, lookup(free, &k, n)?)
+                    }
+                }
+            }
+            ExprKind::Member(b, m) => match &b.peel_parens().kind {
+                ExprKind::Ident(c) if !self.env.contains_key(&self.key(c)) => {
+                    let decl = self.prog.contract(c.as_str())?;
+                    (decl, lookup(decl, m.as_str(), m.as_str())?)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.const_bytes_in(owner, init, depth + 1)
+    }
+
+    /// The memory bytes locals of these statements that hold quiet initcode
+    /// (`bytes memory p = abi.encodePacked(P, ..)`, `P` passing `quiet_initcode`), whose
+    /// bytes nothing can change before an assembly `create` of `p`, which then runs no outside
+    /// code. By name, so the name must be declared once, by that declaration alone (no parameter,
+    /// return or assembly variable of the name), and no Solidity expression may mention it (an
+    /// assignment, a write into it, a call it is passed to, another name for it). Every assembly
+    /// block must leave memory outside the scratch space alone (`yul::asm_keeps_memory`) and
+    /// assign no candidate.
+    fn quiet_initcode_locals(
+        &self,
+        owner: &'p Contract<'a>,
+        stmts: &[&'a Stmt<'a>],
+        hdr: &[&'a ast::VariableDefinition<'a>],
+    ) -> FxHashSet<String> {
+        let mut quiet = FxHashSet::default();
+        // every Solidity declaration by name: how many, and whether one is in memory.
+        let mut decls: FxHashMap<String, (usize, bool)> = FxHashMap::default();
+        let mut note = |v: &ast::VariableDefinition<'_>| {
+            if let Some(n) = v.name {
+                let d = decls.entry(n.as_str().to_string()).or_default();
+                d.0 += 1;
+                d.1 |= v.data_location == Some(ast::DataLocation::Memory);
+            }
+        };
+        hdr.iter().for_each(|v| note(v));
+        for s in stmts {
+            walk::all_stmts(s, &mut |s| match &s.kind {
+                StmtKind::DeclSingle(v) => note(v),
+                StmtKind::DeclMulti(vs, _) => {
+                    vs.iter().filter_map(|v| v.as_ref().unspan()).for_each(&mut note)
+                }
+                StmtKind::Try(t) => {
+                    t.clauses.iter().flat_map(|c| c.args.iter()).for_each(&mut note)
+                }
+                _ => {}
+            });
+        }
+        let mut mentioned: FxHashSet<String> = FxHashSet::default();
+        let mut asm_ok = true;
+        for s in stmts {
+            walk::all_stmts(s, &mut |s| {
+                if let StmtKind::DeclSingle(v) = &s.kind
+                    && let Some(n) = v.name
+                    && v.data_location == Some(ast::DataLocation::Memory)
+                    && let Some(i) = v.initializer.as_deref()
+                    && let ExprKind::Call(callee, args) = &i.peel_parens().kind
+                    && let ExprKind::Member(b, m) = &callee.peel_parens().kind
+                    && matches!(&b.peel_parens().kind, ExprKind::Ident(a) if a.as_str() == "abi")
+                    && m.as_str() == "encodePacked"
+                    && let Some(first) = args.exprs().next()
+                    && !walk::root(first).iter().any(|r| decls.contains_key(r))
+                    && self.const_bytes_in(owner, first, 0).is_some_and(|p| quiet_initcode(&p))
+                {
+                    quiet.insert(n.as_str().to_string());
+                }
+                walk::stmt_exprs(s, &mut |e| {
+                    walk::sub_exprs(e, &mut |x| {
+                        if let ExprKind::Ident(i) = &x.kind {
+                            mentioned.insert(i.as_str().to_string());
+                        }
+                    })
+                });
+                if let StmtKind::Assembly(a) = &s.kind {
+                    let sol_var = |n: &str| decls.get(n).map(|d| d.1);
+                    asm_ok &= yul::asm_keeps_memory(&a.block, "", &sol_var);
+                    let mut w = BTreeSet::new();
+                    let mut all = false;
+                    let key = |i: &Ident| i.as_str().to_string();
+                    yul::asm_effects(
+                        &a.block,
+                        &mut w,
+                        &mut all,
+                        false,
+                        &key,
+                        &FxHashSet::default(),
+                    );
+                    mentioned.extend(w);
+                    mentioned.extend(yul::asm_decls(&a.block));
+                }
+            });
+        }
+        if !asm_ok {
+            return FxHashSet::default();
+        }
+        quiet.retain(|n| decls.get(n).is_some_and(|d| d.0 == 1) && !mentioned.contains(n));
+        quiet
     }
 
     /// A contract (or library, interface) named `n`.
@@ -6756,12 +6937,26 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let refs = vals
                             .iter()
                             .any(|v| matches!(v.ty, Ty::Opaque | Ty::Arr(..) | Ty::Struct(_)));
-                        if !(refs && self.encode_writes(e))
-                            && let Some(p) = self.packed_bytes(&vals)
+                        let mut t = match self.packed_bytes(&vals) {
+                            Some(p) if !(refs && self.encode_writes(e)) => p,
+                            _ => self.decl("abi", &Ty::Opaque),
+                        };
+                        // A constant initcode prefix that runs no outside code (`quiet_initcode`):
+                        // its bytes are named by a symbol, which a binding keeps.
+                        if !self.spec
+                            && self.bound.is_empty()
+                            && argv
+                                .first()
+                                .and_then(|a| self.const_bytes(a, 0))
+                                .is_some_and(|p| quiet_initcode(&p))
                         {
-                            return Ok(vec![Self::val(Ty::Opaque, p)]);
+                            if t.starts_with('(') {
+                                let s = self.decl("abi", &Ty::Opaque);
+                                self.assume(&format!("(= {s} {t})"));
+                                t = s;
+                            }
+                            self.quiet_initcode.insert(t.clone());
                         }
-                        let t = self.decl("abi", &Ty::Opaque);
                         return Ok(vec![Self::val(Ty::Opaque, t)]);
                     }
                     if bn == "abi" && self.prog.global(bn) {
@@ -10875,4 +11070,39 @@ enum Recursion {
     None,
     Direct,
     Mutual,
+}
+
+/// Whether EVM code whose first bytes are `code` (initcode, followed by data), run from its
+/// start, goes straight to a halt (STOP, RETURN, REVERT, INVALID) within those bytes through
+/// stack, arithmetic, environment-reading, memory and code-copying operations only: no jump,
+/// call, creation, log, storage write or self-destruct, so the creation runs no other code and
+/// writes nothing outside the new account. SSTORE2's prefix (`600b380380600b5f395ff3`:
+/// CODECOPY the data, RETURN it) is one.
+pub(crate) fn quiet_initcode(code: &[u8]) -> bool {
+    let mut pc = 0;
+    while pc < code.len() {
+        let op = code[pc];
+        match op {
+            0x00 | 0xf3 | 0xfd | 0xfe => return true,
+            // PUSH1..PUSH32: the immediate must lie within the prefix.
+            0x60..=0x7f => {
+                pc += 1 + (op - 0x5f) as usize;
+                continue;
+            }
+            0x01..=0x0b
+            | 0x10..=0x1e
+            | 0x20
+            | 0x30..=0x3a
+            | 0x3d
+            | 0x40..=0x4a
+            | 0x50..=0x53
+            | 0x58..=0x5a
+            | 0x5e
+            | 0x5f
+            | 0x80..=0x9f => {}
+            _ => return false,
+        }
+        pc += 1;
+    }
+    false
 }
