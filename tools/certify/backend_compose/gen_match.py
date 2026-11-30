@@ -7,6 +7,7 @@ module the certification driver exported (-Zemit-lean-stages, stage0) and proves
 modules give the same result view on every call. Nothing is trusted from the copy: the kernel
 rechecks every proof against stage0.
 """
+
 import pathlib
 import re
 import sys
@@ -15,7 +16,9 @@ paths, stage0, out = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.ar
 src = paths.read_text()
 head = src[: src.index("\ntheorem ")]
 head = head.replace("import ModelSteps", "import ModelAdapters\nimport " + sys.argv[4])
-body = src[src.index("noncomputable def sourceResult") : src.index("\ntheorem eth_adapter")]
+body = src[
+    src.index("noncomputable def sourceResult") : src.index("\ntheorem eth_adapter")
+]
 renames = {
     r"\bsourceResult\b": "sourceResultS0",
     r"\bresult_of_checked\b": "resultOfCheckedS0",
