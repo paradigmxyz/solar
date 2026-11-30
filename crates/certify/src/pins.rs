@@ -999,7 +999,8 @@ tools/certify/solar-verify.pin: no string commit
             refuse_hatches_in_ci(&env).unwrap_err().to_string(),
             "certify: error: CERTIFY_ALLOW_UNPINNED is refused in CI"
         );
-        let env = Env::from_vars_os([os("CI", b"tru\xff"), os("CERTIFY_ALLOW_UNPINNED", b"\xff")]);
+        let env =
+            Env::from_vars_os([os("CI", b"tr\x75\xff"), os("CERTIFY_ALLOW_UNPINNED", b"\xff")]);
         assert!(!env.is_ci());
         assert!(!env.is_one("CERTIFY_ALLOW_UNPINNED"));
         assert!(env.get("CERTIFY_ALLOW_UNPINNED").is_some());
