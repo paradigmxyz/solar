@@ -2809,3 +2809,8 @@ fn emit_lean_spec_succeeds_to_here() {
         assert!(!written, "{flag}: {}", run.stderr);
     }
 }
+
+#[test]
+fn memalias_writes() {
+    check("tests/cases/memalias_writes.sol")
+}

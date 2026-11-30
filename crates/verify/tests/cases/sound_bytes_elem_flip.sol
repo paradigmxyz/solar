@@ -127,7 +127,9 @@ contract BytesElemFlip {
         return a.length == 1 && a[0] == 7;
     }
 
-    // The encoding reads the object b named when evaluated, not c.
+    // The encoding reads the object b named when evaluated, not c. Rebinding b writes no
+    // object, so this is no alias; telling the two hashes apart needs the hash model.
+    // expect: solver returned unknown
     /// @custom:ensures result
     function bad_encode_rebind(bytes memory b, bytes memory c) external pure returns (bool) {
         bytes32 h = keccak256(abi.encode(b, (b = c).length));
