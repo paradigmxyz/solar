@@ -94,6 +94,44 @@
           "$ref": "#/$defs/Cert",
           "description": "The certificate."
         },
+        "ctxs": {
+          "default": null,
+          "description": "For the contexts checker, each block's contexts: with `cert` as its `base`, the\n`AssembleCtx.CtxCert` (since 1.5).",
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Ctx"
+            },
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "frames": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Frames"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For the recursive checker, the frames (since 1.5)."
+        },
+        "gas_bound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Int"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The gas bound the certificate gives: 22100 times the final EVM IR's block fuel times the\nhighest cost, plus memory (since 1.5)."
+        },
         "knowns": {
           "description": "For the known-constants checker, the constants each block is entered with, by stack word.",
           "items": {
@@ -127,6 +165,16 @@
           "$ref": "#/$defs/AsmRoute",
           "description": "The checker it is for."
         },
+        "skipped": {
+          "default": [],
+          "description": "The blocks the certificate skips (made unreachable from the selector slice it covers), as\nthe contexts gas inference chose them (since 1.5).",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
         "stage": {
           "description": "The stage document it is for (`Evm6.json`).",
           "type": "string"
@@ -157,6 +205,16 @@
         {
           "const": "known",
           "description": "`AssembleLoop.checkK`, with the constants each block is entered with.",
+          "type": "string"
+        },
+        {
+          "const": "contexts",
+          "description": "The checker with contexts (`AssembleCtx.checkC`), on `ctxs` (since 1.5).",
+          "type": "string"
+        },
+        {
+          "const": "recursive",
+          "description": "The checker of recursive code (`AssembleRec`), on `frames` (since 1.5).",
           "type": "string"
         }
       ]
@@ -1199,6 +1257,85 @@
       ],
       "type": "object"
     },
+    "Ctx": {
+      "additionalProperties": false,
+      "description": "solidity-lean's `AssembleCtx.Ctx`: one context a block is entered in.",
+      "properties": {
+        "labs": {
+          "description": "What each word is known to be: the blocks a label may name, or `none`.",
+          "items": {
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "type": "array"
+        },
+        "max": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "need": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rets": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "succ": {
+          "description": "Each successor and the context it enters in.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "types": {
+          "description": "`some false` data, `some true` a return label, `none` unread.",
+          "items": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "need",
+        "max",
+        "types",
+        "labs",
+        "succ",
+        "rets"
+      ],
+      "type": "object"
+    },
     "DataEntry": {
       "additionalProperties": false,
       "description": "Program data after the code, such as creation code the runtime code copies.",
@@ -1799,6 +1936,59 @@
         "ensures",
         "succeedsIf",
         "ghostSets"
+      ],
+      "type": "object"
+    },
+    "Frames": {
+      "additionalProperties": false,
+      "description": "solidity-lean's `AssembleRec.Frames`.",
+      "properties": {
+        "blocks": {
+          "description": "`blocks`.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "calls": {
+          "description": "`calls`: each call's return block, the words it keeps and its frame position.",
+          "items": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "items": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "blocks",
+        "calls"
       ],
       "type": "object"
     },
@@ -6705,7 +6895,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.4. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.5. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,

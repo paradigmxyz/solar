@@ -34,6 +34,38 @@ pub enum AsmRoute {
     Loop,
     /// `AssembleLoop.checkK`, with the constants each block is entered with.
     Known,
+    /// The checker with contexts (`AssembleCtx.checkC`), on `ctxs` (since 1.5).
+    Contexts,
+    /// The checker of recursive code (`AssembleRec`), on `frames` (since 1.5).
+    Recursive,
+}
+
+/// solidity-lean's `AssembleCtx.Ctx`: one context a block is entered in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct Ctx {
+    pub need: u32,
+    pub max: u32,
+    /// `some false` data, `some true` a return label, `none` unread.
+    pub types: Vec<Option<bool>>,
+    /// What each word is known to be: the blocks a label may name, or `none`.
+    pub labs: Vec<Option<Vec<u32>>>,
+    /// Each successor and the context it enters in.
+    pub succ: Vec<(u32, u32)>,
+    pub rets: Vec<u32>,
+}
+
+/// solidity-lean's `AssembleRec.Frames`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Frames {
+    /// `blocks`.
+    pub blocks: Vec<u32>,
+    /// `calls`: each call's return block, the words it keeps and its frame position.
+    pub calls: Vec<(u32, Vec<Option<bool>>, Option<u32>)>,
 }
 
 /// An assembly certificate for one final EVM IR stage and its bytecode.
@@ -55,6 +87,21 @@ pub struct AsmCert {
     pub maxs: Vec<u32>,
     /// For the known-constants checker, the constants each block is entered with, by stack word.
     pub knowns: Option<Vec<Vec<Option<Int>>>>,
+    /// For the contexts checker, each block's contexts: with `cert` as its `base`, the
+    /// `AssembleCtx.CtxCert` (since 1.5).
+    #[serde(default)]
+    pub ctxs: Option<Vec<Vec<Ctx>>>,
+    /// For the recursive checker, the frames (since 1.5).
+    #[serde(default)]
+    pub frames: Option<Frames>,
+    /// The blocks the certificate skips (made unreachable from the selector slice it covers), as
+    /// the contexts gas inference chose them (since 1.5).
+    #[serde(default)]
+    pub skipped: Vec<u32>,
+    /// The gas bound the certificate gives: 22100 times the final EVM IR's block fuel times the
+    /// highest cost, plus memory (since 1.5).
+    #[serde(default)]
+    pub gas_bound: Option<Int>,
 }
 
 /// How a loop's limit is read.

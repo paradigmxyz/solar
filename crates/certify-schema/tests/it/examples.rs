@@ -460,7 +460,7 @@ pub(crate) fn example(kind: Kind) -> Document {
             stage: "Evm6.json".into(),
             stage_sha256: sha(0xf9),
             bytecode_sha256: sha(0xb9),
-            route: AsmRoute::Loop,
+            route: AsmRoute::Contexts,
             cert: Cert {
                 offsets: vec![0, 49],
                 needs: vec![0, 0],
@@ -476,6 +476,27 @@ pub(crate) fn example(kind: Kind) -> Document {
             },
             maxs: vec![4, 2],
             knowns: None,
+            ctxs: Some(vec![
+                vec![solar_certify_schema::cert::Ctx {
+                    need: 0,
+                    max: 4,
+                    types: vec![],
+                    labs: vec![],
+                    succ: vec![(1, 0)],
+                    rets: vec![],
+                }],
+                vec![solar_certify_schema::cert::Ctx {
+                    need: 0,
+                    max: 2,
+                    types: vec![Some(true)],
+                    labs: vec![Some(vec![1])],
+                    succ: vec![],
+                    rets: vec![1],
+                }],
+            ]),
+            frames: None,
+            skipped: vec![],
+            gas_bound: Some(Int::from(1502803)),
         }
         .into(),
         Kind::FixedFuel => FixedFuel {
