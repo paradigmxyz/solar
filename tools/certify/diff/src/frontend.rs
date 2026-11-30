@@ -226,7 +226,9 @@ impl Walk<'_> {
             let (va, vb) = (get_path(a, &field), get_path(b, &field));
             // Lists of nodes are walked as children; ids inside type identifiers are numbers each
             // compiler picks, so they are compared by the declaration's name.
-            if is_nodes(va) || is_nodes(vb) {
+            // A user-defined operator's `function` is a declaration id, compared below by what
+            // it resolves to.
+            if is_nodes(va) || is_nodes(vb) || field == "function" {
                 continue;
             }
             let (na, nb) = (norm_ids(va), norm_ids(vb));
@@ -243,6 +245,7 @@ impl Walk<'_> {
         // What names resolve to, and the C3 linearization, compared by declaration.
         for field in [
             "referencedDeclaration",
+            "function",
             "linearizedBaseContracts",
             "baseFunctions",
             "overloadedDeclarations",
