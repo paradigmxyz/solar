@@ -17,24 +17,29 @@ use solar_sema::{
 };
 
 /// Every pragma of the compilation outside the certified subset, in source order, with why.
+///
+/// The version pragmas bind together: one release the compiler implements must meet every one of
+/// them, as one compiler compiles every source. Each pragma no such release meets is named; when
+/// each is met by some release but none meets them all, the first is named with the others.
 pub(super) fn blocks<'a>(cx: &Cx<'a>) -> Vec<(&'a Value, String)> {
     let mut units: Vec<&Value> =
         cx.by_id.values().copied().filter(|n| nt(n) == "SourceUnit").collect();
     units.sort_by_key(|n| int(n, "id"));
     let mut out = Vec::new();
+    let mut versions = Vec::new();
     for n in units.into_iter().flat_map(nodes).filter(|n| nt(n) == "PragmaDirective") {
         let tokens: Vec<&str> = arr(n, "literals").iter().filter_map(Value::as_str).collect();
         let text = cx.text(n).trim_end_matches(';').trim_end();
         match tokens.as_slice() {
             ["solidity", req @ ..] => match requirement(req) {
                 None => out.push((n, format!("the version pragma `{text}` cannot be read"))),
-                Some(dis) if !dis.iter().any(|con| semantics().any(|v| con.iter().all(|c| c.matches(&v)))) => out.push((
+                Some(dis) if !semantics().any(|v| admits(&dis, &v)) => out.push((
                     n,
                     format!(
                         "`{text}` excludes 0.8: the compiler gives the source 0.8's semantics (checked arithmetic, ABI coder v2), not those of the version it is written for"
                     ),
                 )),
-                Some(_) => {}
+                Some(dis) => versions.push((n, text, dis)),
             },
             ["abicoder", "v1"] => out.push((
                 n,
@@ -43,7 +48,25 @@ pub(super) fn blocks<'a>(cx: &Cx<'a>) -> Vec<(&'a Value, String)> {
             _ => {}
         }
     }
+    if out.is_empty()
+        && let Some(&(first, text, _)) = versions.first()
+        && !semantics().any(|v| versions.iter().all(|(_, _, dis)| admits(dis, &v)))
+    {
+        let others: Vec<String> = versions[1..].iter().map(|(_, t, _)| format!("`{t}`")).collect();
+        out.push((
+            first,
+            format!(
+                "`{text}` and {} admit no common 0.8 release: no one compiler version compiles every source of the compilation",
+                others.join(", ")
+            ),
+        ));
+    }
     out
+}
+
+/// Whether some conjunction of the requirement meets the version.
+fn admits(dis: &[Vec<SemverReqComponentKind>], version: &SemverVersion) -> bool {
+    dis.iter().any(|con| con.iter().all(|c| c.matches(version)))
 }
 
 /// The versions whose semantics the compiler implements: 0.8.0 to its own 0.8 release.
@@ -124,13 +147,28 @@ mod tests {
     use super::*;
 
     /// Whether some 0.8 release the compiler implements meets the requirement of the tokens.
-    fn admits(tokens: &[&str]) -> Option<bool> {
+    fn admits_0_8(tokens: &[&str]) -> Option<bool> {
         let dis = requirement(tokens)?;
-        Some(dis.iter().any(|con| semantics().any(|v| con.iter().all(|c| c.matches(&v)))))
+        Some(semantics().any(|v| admits(&dis, &v)))
+    }
+
+    /// Whether one release the compiler implements meets every requirement.
+    fn common(reqs: &[&[&str]]) -> bool {
+        let dis: Vec<_> = reqs.iter().map(|r| requirement(r).unwrap()).collect();
+        semantics().any(|v| dis.iter().all(|d| admits(d, &v)))
     }
 
     #[test]
-    fn admits_0_8() {
+    fn one_version_for_the_compilation() {
+        assert!(common(&[&["^", "0.8", ".0"], &["0.8", ".19"]]));
+        assert!(common(&[&[">=", "0.8", ".10"], &["<", "0.8", ".20"]]));
+        // Each meets some 0.8 release, but no release meets both.
+        assert!(!common(&[&["<", "0.8", ".10"], &[">=", "0.8", ".20"]]));
+        assert!(!common(&[&["0.8", ".19"], &["0.8", ".26"]]));
+    }
+
+    #[test]
+    fn admits_some_0_8() {
         for tokens in [
             &["^", "0.8", ".20"][..],
             &["0.8", ".19"],
@@ -144,7 +182,7 @@ mod tests {
             &["0.8", ".20", "-", "0.8", ".30"],
             &["0.6", ".0", "-", "0.8", ".0"],
         ] {
-            assert_eq!(admits(tokens), Some(true), "{tokens:?}");
+            assert_eq!(admits_0_8(tokens), Some(true), "{tokens:?}");
         }
     }
 
@@ -160,12 +198,12 @@ mod tests {
             &["0.6", ".", "x", "||", "0.7"],
             &["0.5", ".0", "-", "0.7", ".6"],
         ] {
-            assert_eq!(admits(tokens), Some(false), "{tokens:?}");
+            assert_eq!(admits_0_8(tokens), Some(false), "{tokens:?}");
         }
         // Past the compiler's own release: its semantics are not known to be the compiler's.
         let own = solc_semver_version();
         let next = format!(".{}", own.patch + 1);
-        assert_eq!(admits(&[">=", "0.8", &next]), Some(false));
+        assert_eq!(admits_0_8(&[">=", "0.8", &next]), Some(false));
     }
 
     #[test]
@@ -182,7 +220,7 @@ mod tests {
             &["0.8", ".0", "-"],
             &["-", "0.8", ".0"],
         ] {
-            assert_eq!(admits(tokens), None, "{tokens:?}");
+            assert_eq!(admits_0_8(tokens), None, "{tokens:?}");
         }
     }
 }

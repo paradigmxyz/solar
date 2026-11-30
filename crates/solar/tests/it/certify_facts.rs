@@ -39,6 +39,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("crates/solar/tests/it/certify_facts/library_struct.sol", "library_struct"),
     ("crates/solar/tests/it/certify_facts/legacy_pragma.sol", "legacy_pragma"),
     ("crates/solar/tests/it/certify_facts/abicoder_v1.sol", "abicoder_v1"),
+    ("crates/solar/tests/it/certify_facts/no_common_version.sol", "no_common_version"),
 ];
 
 fn solar(source: &str, extra: &[&str]) -> Vec<u8> {
