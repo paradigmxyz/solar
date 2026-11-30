@@ -219,6 +219,9 @@ fn run_passes_with(
                 crate::debugify::enabled(gcx).then(|| crate::debugify::Origins::mir(module));
             let key = pass.cache_key();
             let cached = key.is_some_and(|key| unchanged.contains(&key));
+            if let Err(error) = crate::lean_stages::mir_input(gcx, module) {
+                return (changed, Some(error));
+            }
             let tv = crate::solar_tv::MirSnapshot::capture(gcx, cached, module);
             let timer = PassTimer::new(gcx.sess.opts.unstable.time_passes);
             let pass_changed = if cached {
