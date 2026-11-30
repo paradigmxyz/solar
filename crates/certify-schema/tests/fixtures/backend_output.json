@@ -1,0 +1,15 @@
+{
+  "schema": "solar-certify",
+  "version": "1.8",
+  "kind": "backend_output",
+  "body": {
+    "fork": "fusaka",
+    "modules": [
+      {
+        "name": "Backend.ModelSteps",
+        "path": "backend/ModelSteps.lean",
+        "sha256": "5959595959595959595959595959595959595959595959595959595959595959"
+      }
+    ]
+  }
+}

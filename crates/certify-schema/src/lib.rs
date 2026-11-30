@@ -54,7 +54,7 @@ use std::{fmt, str::FromStr};
 pub const SCHEMA_ID: &str = "solar-certify";
 
 /// The schema's version, which every document this crate writes carries.
-pub const VERSION: Version = Version { major: 1, minor: 7 };
+pub const VERSION: Version = Version { major: 1, minor: 8 };
 
 /// A schema version, written `"major.minor"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -296,6 +296,8 @@ documents! {
     LoopFuel(cert::LoopFuel) = "loop_fuel",
     /// A loop function's invariant candidates (since 1.7) ([`invariant::LoopCandidate`]).
     LoopCandidate(invariant::LoopCandidate) = "loop_candidate",
+    /// The backend proof modules a run composes with (since 1.8) ([`request::BackendOutput`]).
+    BackendOutput(request::BackendOutput) = "backend_output",
 }
 
 impl fmt::Display for Kind {
@@ -479,4 +481,5 @@ bodies! {
     BindingReport(binding::BindingReport),
     LoopFuel(cert::LoopFuel),
     LoopCandidate(invariant::LoopCandidate),
+    BackendOutput(request::BackendOutput),
 }

@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.7",
+  "version": "1.8",
   "kind": "lean_report",
   "body": {
     "module": "entry_f4f02513.Final",

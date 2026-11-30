@@ -158,3 +158,28 @@ pub struct Negative {
     /// The class of refusal it must get (`TheoremResult::class`).
     pub expected_class: String,
 }
+
+/// A backend proof module the run composes with: its name, file and digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct BackendModule {
+    /// The Lean module name.
+    pub name: String,
+    /// Its file, relative to the document.
+    pub path: String,
+    /// Its SHA-256.
+    pub sha256: Sha256,
+}
+
+/// The backend proof modules a run composes with its stages, and the EVM fork they are stated
+/// for (since 1.8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct BackendOutput {
+    /// The EVM fork (`fusaka`...).
+    pub fork: String,
+    /// The modules, in build order.
+    pub modules: Vec<BackendModule>,
+}

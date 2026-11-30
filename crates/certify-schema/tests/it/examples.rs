@@ -539,6 +539,15 @@ pub(crate) fn example(kind: Kind) -> Document {
         Kind::CertifyRequest => request(),
         Kind::BindingInventory => inventory().into(),
         Kind::BindingReport => binding_report(),
+        Kind::BackendOutput => solar_certify_schema::request::BackendOutput {
+            fork: "fusaka".into(),
+            modules: vec![solar_certify_schema::request::BackendModule {
+                name: "Backend.ModelSteps".into(),
+                path: "backend/ModelSteps.lean".into(),
+                sha256: sha(0x59),
+            }],
+        }
+        .into(),
         Kind::LoopCandidate => {
             use solar_certify_schema::invariant::{CandidateSource, F, Invariant, LoopCandidate, WExpr};
             let k = || WExpr::Arg { i: 0 };
@@ -808,6 +817,7 @@ fn binding_report() -> Document {
         }],
         ok: true,
         exit: 0,
+        why: vec![],
     }
     .into()
 }

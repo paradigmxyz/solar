@@ -219,6 +219,52 @@
         }
       ]
     },
+    "BackendModule": {
+      "additionalProperties": false,
+      "description": "A backend proof module the run composes with: its name, file and digest.",
+      "properties": {
+        "name": {
+          "description": "The Lean module name.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its file, relative to the document.",
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256",
+          "description": "Its SHA-256."
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "BackendOutput": {
+      "additionalProperties": false,
+      "description": "The backend proof modules a run composes with its stages, and the EVM fork they are stated\nfor (since 1.8).",
+      "properties": {
+        "fork": {
+          "description": "The EVM fork (`fusaka`...).",
+          "type": "string"
+        },
+        "modules": {
+          "description": "The modules, in build order.",
+          "items": {
+            "$ref": "#/$defs/BackendModule"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "fork",
+        "modules"
+      ],
+      "type": "object"
+    },
     "Base": {
       "additionalProperties": false,
       "description": "A commit a run is based on.",
@@ -407,6 +453,14 @@
           "description": "Every pair's result, in inventory order.",
           "items": {
             "$ref": "#/$defs/PairResult"
+          },
+          "type": "array"
+        },
+        "why": {
+          "default": [],
+          "description": "Why the run failed outside any one job, pair or control: the inventory, the bases or the\nadmission (since 1.8).",
+          "items": {
+            "type": "string"
           },
           "type": "array"
         }
@@ -3775,6 +3829,11 @@
         {
           "const": "loop_candidate",
           "description": "A loop function's invariant candidates (since 1.7) ([`invariant::LoopCandidate`]).",
+          "type": "string"
+        },
+        {
+          "const": "backend_output",
+          "description": "The backend proof modules a run composes with (since 1.8) ([`request::BackendOutput`]).",
           "type": "string"
         }
       ]
@@ -7591,7 +7650,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.7. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.8. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -8105,6 +8164,30 @@
         },
         "kind": {
           "const": "loop_candidate"
+        },
+        "schema": {
+          "const": "solar-certify"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schema",
+        "version",
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/BackendOutput"
+        },
+        "kind": {
+          "const": "backend_output"
         },
         "schema": {
           "const": "solar-certify"

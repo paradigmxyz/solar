@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.7",
+  "version": "1.8",
   "kind": "binding_report",
   "body": {
     "admission": [
@@ -90,6 +90,7 @@
         "previous_sha256": "3232323232323232323232323232323232323232323232323232323232323232",
         "why": []
       }
-    ]
+    ],
+    "why": []
   }
 }

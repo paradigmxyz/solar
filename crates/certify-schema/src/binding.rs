@@ -265,4 +265,8 @@ pub struct BindingReport {
     pub ok: bool,
     /// The driver's exit status: 0 only when `ok`.
     pub exit: i32,
+    /// Why the run failed outside any one job, pair or control: the inventory, the bases or the
+    /// admission (since 1.8).
+    #[serde(default)]
+    pub why: Vec<String>,
 }
