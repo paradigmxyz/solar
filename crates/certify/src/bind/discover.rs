@@ -10,7 +10,7 @@
 //! The inventory is written in the directory the sources are relative to, so the gate reads it
 //! with the same paths; it is checked as the gate loads it before it is written.
 
-use super::{Compile, is_id, parallel, read_doc, source_path, validate};
+use super::{Compile, is_id, job_closure, parallel, read_doc, source_path, validate};
 use crate::{Error, Result, util};
 use solar_certify_schema::{
     Body,
@@ -18,7 +18,7 @@ use solar_certify_schema::{
         AllowedPatch, Base, BindingInventory, Checker, Expect, ExpectedCompiler, InputKind, Job,
         Pair,
     },
-    manifest::{StageKind, StageManifest},
+    manifest::{SourceFile, StageKind, StageManifest},
 };
 use std::path::{Path, PathBuf};
 
@@ -122,16 +122,17 @@ fn compile_one(
     dir: &Path,
 ) -> Result<Compiled> {
     util::create_dir(dir)?;
+    let source_sha256 = util::sha256_file(source)?;
     let job = Job {
         id: spec.id.clone(),
         source: spec.source.clone(),
-        source_sha256: util::sha256_file(source)?,
+        source_sha256,
         input: input_kind(&spec.source),
         contract: failed_contract(&spec.source),
         options: spec.options.clone(),
         expect: Expect::Compiles,
         source_closure_sha256: None,
-        sources: Vec::new(),
+        sources: vec![SourceFile { path: spec.source.clone(), sha256: source_sha256 }],
     };
     let gen_dir = dir.join("gen");
     let exit = compile.compile(&job, source, &gen_dir)?;
@@ -153,6 +154,22 @@ fn compile_one(
         }
     }
     Ok(Compiled { exit, contracts })
+}
+
+/// The sources an export read, relative to `base`, sorted by path.
+fn relative_sources(base: &Path, sources: &[SourceFile]) -> Result<Vec<SourceFile>> {
+    let mut out = Vec::new();
+    for s in sources {
+        let path = Path::new(&s.path);
+        let path = if path.is_absolute() { path.to_path_buf() } else { base.join(path) };
+        let real = path.canonicalize().unwrap_or(path);
+        let rel = real
+            .strip_prefix(base)
+            .map_err(|_| Error::refused(format!("the compile read {} outside the base", s.path)))?;
+        out.push(SourceFile { path: rel.display().to_string(), sha256: s.sha256 });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
 }
 
 /// The checkout's commits over `base`, oldest first, with their titles.
@@ -207,19 +224,24 @@ pub fn discover(opts: &Options, compile: &dyn Compile) -> Result<Discovered> {
     for (spec, compiled) in specs.iter().zip(compiled) {
         let compiled = compiled?;
         let source_sha256 = util::sha256_file(&base.join(&spec.source))?;
-        let job = |id: String, contract: String, expect: Expect| Job {
-            id,
-            source: spec.source.clone(),
-            source_sha256,
-            input: input_kind(&spec.source),
-            contract,
-            options: spec.options.clone(),
-            expect,
-            source_closure_sha256: None,
-            sources: Vec::new(),
+        let job = |id: String, contract: String, expect: Expect, sources: Vec<SourceFile>| {
+            let mut job = Job {
+                id,
+                source: spec.source.clone(),
+                source_sha256,
+                input: input_kind(&spec.source),
+                contract,
+                options: spec.options.clone(),
+                expect,
+                source_closure_sha256: None,
+                sources,
+            };
+            job.source_closure_sha256 = job_closure(&job).ok();
+            job
         };
+        let top = vec![SourceFile { path: spec.source.clone(), sha256: source_sha256 }];
         if compiled.exit != 0 {
-            jobs.push(job(spec.id.clone(), failed_contract(&spec.source), Expect::Fails));
+            jobs.push(job(spec.id.clone(), failed_contract(&spec.source), Expect::Fails, top));
             continue;
         }
         if compiled.contracts.is_empty() {
@@ -255,7 +277,8 @@ pub fn discover(opts: &Options, compile: &dyn Compile) -> Result<Discovered> {
                     theorem: THEOREM.to_string(),
                 });
             }
-            jobs.push(job(id, contract, Expect::Compiles));
+            let sources = relative_sources(&base, &manifest.sources)?;
+            jobs.push(job(id, contract, Expect::Compiles, sources));
         }
     }
     let Some(commit) = commit else {

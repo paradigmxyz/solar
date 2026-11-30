@@ -43,6 +43,7 @@ fn bind(dir: &Path, text: &str) -> (Option<i32>, String, Option<serde_json::Valu
         .arg(dir.join("inventory.json"))
         .arg("--report")
         .arg(dir.join("report.json"))
+        .args(["--inventory-sha256", &sha256(&dir.join("inventory.json"))])
         .args(["--solar", "/bin/true", "--no-sandbox", "--checkout"])
         .arg(dir.join("checkout"))
         .env_remove("CI")
@@ -73,9 +74,11 @@ fn refuses_a_changed_source() {
     let text = inventory(tmp.path(), &"0".repeat(64), false);
     let (code, stderr, report) = bind(tmp.path(), &text);
     assert_eq!(code, Some(1));
-    assert!(stderr.contains("source Counter.sol has SHA-256"), "{stderr}");
+    // NOTE: since 1.11 a job lists its source closure; one without it is refused before any
+    // compile.
+    assert!(stderr.contains("its sources omit its source Counter.sol"), "{stderr}");
     let body = &report.unwrap()["body"];
-    assert_eq!(body["jobs"][0]["outcome"], "fail");
+    assert_eq!(body["jobs"].as_array().map(Vec::len), Some(0));
     assert_eq!(body["exit"], 1);
 }
 
@@ -98,7 +101,12 @@ fn refuses_a_missing_inventory() {
     assert_data_eq!(
         stderr.replace(tmp.path().to_str().unwrap(), "[ROOT]"),
         str![[r#"
-certify: error: reading [ROOT]/missing.json: No such file or directory (os error 2)
+error: the following required arguments were not provided:
+  --inventory-sha256 <SHA256>
+
+Usage: solar-certify bind --report <PATH> --inventory-sha256 <SHA256> --solar <PATH> <INVENTORY>
+
+For more information, try '--help'.
 
 "#]]
     );
