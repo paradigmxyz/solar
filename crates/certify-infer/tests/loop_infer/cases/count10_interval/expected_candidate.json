@@ -1,0 +1,35 @@
+{
+  "I": [
+    [
+      "le",
+      [
+        "arg",
+        0
+      ],
+      [
+        "lit",
+        10
+      ]
+    ]
+  ],
+  "I_lean": "[(F.le (WExpr.arg 0) (WExpr.lit 10))]",
+  "I_math": [
+    "x0 <= 10"
+  ],
+  "format": "loop infer candidate 1",
+  "mu": [
+    "bin",
+    "sub",
+    [
+      "lit",
+      10
+    ],
+    [
+      "arg",
+      0
+    ]
+  ],
+  "mu_lean": "(WExpr.bin BinOp.sub (WExpr.lit 10) (WExpr.arg 0))",
+  "mu_math": "(10 - x0)",
+  "source": "interval"
+}
