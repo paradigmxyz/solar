@@ -434,8 +434,10 @@ impl Roots {
     /// MB` MiB plus [`REPLAY_HEADROOM_MB`] for the replay's coordinator and launcher (exactly `N ×
     /// MB` let one step-wide OOM kill the coordinator), `memory.swap.max` is 0, both read back
     /// exactly; the cgroup, its `cgroup.procs` and its `cgroup.subtree_control` belong to the
-    /// running user; the parent enables the memory controller in its subtree and the cgroup itself
-    /// does not (the replay moves the cgroup's processes into its coordinator leaf and enables it).
+    /// running user; the parent holds the driver's own cgroup (so that it may move the launcher in,
+    /// checked before anything is made) and enables the memory controller in its subtree, and the
+    /// cgroup itself does not (the replay moves the cgroup's processes into its coordinator leaf
+    /// and enables it).
     /// A cgroup of that name that holds a process or a child cgroup is not fresh and is refused.
     pub fn create_replay(
         &self,
@@ -449,6 +451,17 @@ impl Roots {
             return Err(Error::Other(format!("'{name}' is not a cgroup name")));
         }
         let parent_dir = self.scope_dir(parent)?;
+        let parent = parent.strip_suffix('/').unwrap_or(parent);
+        // NOTE: the driver moves the launcher into the cgroup, which it may only do from inside
+        // the parent, so a driver outside it is refused before anything is made or enabled.
+        let own = self.self_cgroup().ok_or_else(|| {
+            refuse(format!("no cgroup v2 entry in {}", self.proc.join("self/cgroup").display()))
+        })?;
+        if !own.starts_with(&format!("{parent}/")) {
+            return Err(refuse(format!(
+                "the driver's cgroup {own} is not inside CERTIFY_CGROUP_PARENT {parent}, so it cannot move the replay there"
+            )));
+        }
         let control = parent_dir.join("cgroup.subtree_control");
         let enables = |path: &Path| {
             read_value(path).is_some_and(|v| v.split_whitespace().any(|c| c == "memory"))
@@ -464,7 +477,7 @@ impl Roots {
                 )));
             }
         }
-        let cgroup = format!("{}/{name}", parent.strip_suffix('/').unwrap_or(parent));
+        let cgroup = format!("{parent}/{name}");
         let dir = self.cgroup_dir(&cgroup);
         let made = match std::fs::create_dir(&dir) {
             Ok(()) => true,
@@ -1346,6 +1359,7 @@ a step left populated: exit 1: cannot remove the step cgroup [ROOT]/cgroup/syste
     #[test]
     fn replay_cgroup_on_a_fixture() {
         let f = Fixture::new();
+        f.write("proc/self/cgroup", "0::/run.slice/driver\n");
         f.write("cgroup/run.slice/cgroup.subtree_control", "cpu memory\n");
         kernel_cgroup(&f, "/run.slice/r");
         let cg = f.roots.create_replay("/run.slice", "r", 2, 3000).unwrap();
@@ -1383,6 +1397,7 @@ a step left populated: exit 1: cannot remove the step cgroup [ROOT]/cgroup/syste
         let mut out = String::new();
         let case = |out: &mut String, name: &str, setup: &dyn Fn(&Fixture)| {
             let f = Fixture::new();
+            f.write("proc/self/cgroup", "0::/run.slice/driver\n");
             f.write("cgroup/run.slice/cgroup.subtree_control", "memory\n");
             kernel_cgroup(&f, "/run.slice/r");
             setup(&f);
@@ -1407,6 +1422,16 @@ a step left populated: exit 1: cannot remove the step cgroup [ROOT]/cgroup/syste
         case(&mut out, "no parent", &|f| {
             std::fs::remove_dir_all(f.path("cgroup/run.slice")).unwrap();
         });
+        case(&mut out, "the driver outside the parent", &|f| {
+            f.write("proc/self/cgroup", "0::/user.slice/u.scope\n")
+        });
+        case(&mut out, "the driver in the parent itself", &|f| {
+            f.write("proc/self/cgroup", "0::/run.slice\n")
+        });
+        case(&mut out, "the driver in a sibling of the parent", &|f| {
+            f.write("proc/self/cgroup", "0::/run.slice2/x\n")
+        });
+        case(&mut out, "no cgroup v2 entry", &|f| f.write("proc/self/cgroup", "1:name=x:/\n"));
         assert_data_eq!(
             out,
             str![[r#"
@@ -1417,6 +1442,10 @@ a child cgroup: exit 1: replay cgroup: /run.slice/r is not fresh: it holds a pro
 memory in its own subtree: exit 1: replay cgroup: [ROOT]/cgroup/run.slice/r/cgroup.subtree_control enables the memory controller, so /run.slice/r could hold no process
 memory.max does not read back: exit 1: replay cgroup: [ROOT]/cgroup/run.slice/r/memory.max reads back '', not 1178599424
 no parent: exit 1: box_admit: ABORT: scope cgroup [ROOT]/cgroup/run.slice does not exist
+the driver outside the parent: exit 1: replay cgroup: the driver's cgroup /user.slice/u.scope is not inside CERTIFY_CGROUP_PARENT /run.slice, so it cannot move the replay there
+the driver in the parent itself: exit 1: replay cgroup: the driver's cgroup /run.slice is not inside CERTIFY_CGROUP_PARENT /run.slice, so it cannot move the replay there
+the driver in a sibling of the parent: exit 1: replay cgroup: the driver's cgroup /run.slice2/x is not inside CERTIFY_CGROUP_PARENT /run.slice, so it cannot move the replay there
+no cgroup v2 entry: exit 1: replay cgroup: no cgroup v2 entry in [ROOT]/proc/self/cgroup
 
 "#]]
         );
@@ -1424,9 +1453,20 @@ no parent: exit 1: box_admit: ABORT: scope cgroup [ROOT]/cgroup/run.slice does n
         // A refusal once the replay cgroup is made removes it: one the kernel did not fill has no
         // cgroup.procs to read.
         let f = Fixture::new();
+        f.write("proc/self/cgroup", "0::/run.slice/driver\n");
         f.write("cgroup/run.slice/cgroup.subtree_control", "memory\n");
         assert!(f.roots.create_replay("/run.slice", "fresh", 1, 100).is_err());
         assert!(!f.path("cgroup/run.slice/fresh").exists());
+
+        // A driver outside the parent makes no cgroup and enables no controller.
+        let f = Fixture::new();
+        f.write("cgroup/run.slice/cgroup.subtree_control", "cpu\n");
+        assert!(f.roots.create_replay("/run.slice", "fresh", 1, 100).is_err());
+        assert!(!f.path("cgroup/run.slice/fresh").exists());
+        assert_eq!(
+            util::read_to_string(&f.path("cgroup/run.slice/cgroup.subtree_control")).unwrap(),
+            "cpu\n"
+        );
     }
 
     #[test]

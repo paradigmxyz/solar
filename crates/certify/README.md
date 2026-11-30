@@ -233,11 +233,12 @@ is still admitted.
   `CERTIFY_CGROUP_PARENT`, as the Lean side's `Certify/README.md` requires: C's `memory.max` is
   `N x MB` MiB plus 1024 MiB for the replay's coordinator and launcher (exactly `N x MB` let one
   step-wide OOM kill the coordinator), its `memory.swap.max` 0, both read back exactly; C, its
-  `cgroup.procs` and its `cgroup.subtree_control` belong to the running user; the parent enables
-  the memory controller in its subtree and C does not (the replay moves C's processes into its
-  coordinator leaf and enables it there). Only lake, held until C admits it, and the replay it
-  starts enter C. After it exits, C's admission and each shard's (from the result's
-  `admission`: cgroup, cap and `memory.peak`) go to `admission/`, the result's `admission`
+  `cgroup.procs` and its `cgroup.subtree_control` belong to the running user; the parent holds
+  the driver's own cgroup, so that the driver may move lake into C (checked before anything is
+  made), enables the memory controller in its subtree and C does not (the replay moves C's
+  processes into its coordinator leaf and enables it there). Only lake, held until C admits it,
+  and the replay it starts enter C. After it exits, C's admission and each shard's (from the
+  result's `admission`: cgroup, cap and `memory.peak`) go to `admission/`, the result's `admission`
   object (with each shard's `oom_kill` and the shard cgroups it left) to
   `replay_admission.json`, and whatever is left in C is killed (`cgroup.kill`) and C is removed with
   the coordinator leaf, as a build step's cgroup is; a refusal once C is made removes it; a shard
