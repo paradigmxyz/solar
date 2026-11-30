@@ -2783,3 +2783,29 @@ fn real_bind_interface() {
     check(file);
     check_name_mode(file);
 }
+
+#[test]
+fn succeeds_to_here() {
+    check("tests/cases/succeeds_to_here.sol")
+}
+
+/// `--emit-lean-spec` and `--emit-spec-json` refuse a function whose succeeds-if holds only up to
+/// its `@custom:succeeds-to-here` statement: an exported `succeedsIf` says that the call returns.
+#[test]
+fn emit_lean_spec_succeeds_to_here() {
+    for (flag, ext) in [("--emit-lean-spec", "lean"), ("--emit-spec-json", "json")] {
+        let out = std::env::temp_dir()
+            .join(format!("solar-verify-lean-partial-{}.{ext}", std::process::id()));
+        let run =
+            run_verifier(&[flag, out.to_str().unwrap(), "tests/cases/succeeds_to_here_lean.sol"]);
+        let written = out.exists();
+        let _ = std::fs::remove_file(&out);
+        assert_ne!(run.code, Some(0), "{flag}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("the succeeds-if holds only up to this statement"),
+            "{flag}: {}",
+            run.stderr
+        );
+        assert!(!written, "{flag}: {}", run.stderr);
+    }
+}

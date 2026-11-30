@@ -105,6 +105,7 @@ NatSpec tag names are lowercase letters and `-`.
 | statement | `@custom:use L(args)` | proves lemma `L`'s requires here and assumes its ensures; `L` is a pure function verified on its own |
 | statement | `@custom:reveal f(args)` | unfolds opaque `f` once at that application |
 | statement | `@custom:broadcast-use L G` | as on a function, from this statement on along its path |
+| statement | `@custom:succeeds-to-here` | the function's `succeeds-if` promises only that this statement is reached without a revert (see Liveness up to a statement) |
 
 A statement spec attaches to the statement after it. An `@custom:assert` or `@custom:assume` after
 the last statement of a block runs when the block ends; any other spec that no statement carries
@@ -164,6 +165,35 @@ verifies nothing in a file that breaks a rule:
 A lemma must also return normally wherever its requires hold, since its ensures are assumed at each
 use: that is one more obligation of the lemma and of the functions it runs. `@custom:broadcast-use`,
 `@custom:group` and `@custom:trigger` are spec-only: they name lemmas or are spec expressions.
+
+## Liveness up to a statement
+
+A function that ends with a call that may revert (a token transfer through a low-level call, a
+callback) can still promise that nothing before it reverts: `@custom:succeeds-to-here` on a
+statement of its body makes its `@custom:succeeds-if` say that every pre-state satisfying it (and
+the requires) reaches that statement without a revert:
+
+```solidity
+/// @custom:succeeds-if balance >= a
+function withdraw(uint256 a) public {
+    balance -= a;
+    /// @custom:succeeds-to-here
+    (bool ok,) = token.call(abi.encodeCall(IERC20.transfer, (msg.sender, a)));
+    require(ok);
+}
+```
+
+What runs from the statement on (the rest of the body, a modifier's code after its `_`) may revert;
+a modifier's code before its `_` runs before it and may not. A normal return that never passed the
+statement breaks the promise as a revert does. Loops before the statement need a `decreases` as
+usual; loops after it need none. The statement must be in the function's own body, outside any
+loop, at most one per function, in a function with a `succeeds-if` that no `@custom:use` runs;
+otherwise the function is not verified. Since the promise covers only part of the call, no caller of
+such a function takes its `succeeds-if` as a promise that the call returns (an internal call,
+`this.f()`, or an external call to an instance of its contract, passed in, pinned or created): the
+call may revert. `--emit-lean-spec` and `--emit-spec-json` refuse such a function, whose exported
+`succeedsIf` would say that it returns. In a modifier, or in a function run inline by another, the
+statement is ignored, so the other function's own promise covers all of that code.
 
 ## Real ghosts
 
