@@ -27,6 +27,7 @@ use crate::{
     sources::{ImportOpts, Loader},
     walk,
 };
+use serde::{Deserialize, Serialize};
 use solar_parse::{
     ast::{
         self, BinOpKind, ContractKind, Expr, ExprKind, IndexKind, ItemKind, LitKind, Stmt,
@@ -42,6 +43,7 @@ use solar_parse::{
     },
 };
 use std::{
+    collections::BTreeMap,
     fmt::Write as _,
     io::Write as _,
     ops::ControlFlow,
@@ -268,17 +270,17 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ! {
         for m in &plan {
             let f = &funcs[m.func].name;
             println!("{f} {} line {}: `{}` -> `{}`", m.op.name(), m.line, m.orig, m.rep);
-            rows.push(serde_json::json!({
-                "fn": f,
-                "op": m.op.name(),
-                "line": m.line,
-                "orig": m.orig,
-                "rep": m.rep,
-                "affected": m.affected,
-            }));
+            rows.push(ListRow {
+                func: f,
+                op: m.op.name(),
+                line: m.line,
+                orig: &m.orig,
+                rep: &m.rep,
+                affected: &m.affected,
+            });
         }
         if o.json {
-            println!("JSON {}", serde_json::Value::Array(rows));
+            println!("JSON {}", serde_json::to_string(&rows).expect("rows serialize"));
         }
         println!(
             "{} mutants in {} functions; {uncovered} mutation sites in trusted code or code no spec reaches",
@@ -639,14 +641,135 @@ fn draw(
     (plan, uncovered)
 }
 
-/// `(fn, status)` of each row of a `--json` run.
+/// One row of a verification run's `--json` output, as `main`'s `JsonRow` writes it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifyRow {
+    #[serde(rename = "file")]
+    _file: String,
+    #[serde(rename = "fn")]
+    func: String,
+    status: String,
+    #[serde(rename = "ms")]
+    _ms: u64,
+    #[serde(rename = "checks")]
+    _checks: u64,
+    #[serde(rename = "msgs")]
+    _msgs: Vec<String>,
+}
+
+/// One row of `mutate --list --json`.
+#[derive(Serialize)]
+struct ListRow<'r> {
+    #[serde(rename = "fn")]
+    func: &'r str,
+    op: &'r str,
+    line: usize,
+    orig: &'r str,
+    rep: &'r str,
+    affected: &'r [String],
+}
+
+/// One row of `mutate --json`.
+#[derive(Serialize)]
+struct ResultRow<'r> {
+    #[serde(rename = "fn")]
+    func: &'r str,
+    op: &'r str,
+    line: usize,
+    orig: &'r str,
+    rep: &'r str,
+    result: &'r str,
+    by: Option<&'r str>,
+    tce: Option<&'r str>,
+}
+
+/// The rows of a `--json` run's JSON line, or an error when the line is there but is not
+/// rows the verifier writes.
+fn parse_rows(json: &str) -> Result<Vec<VerifyRow>, serde_json::Error> {
+    serde_json::from_str(json)
+}
+
+/// `(fn, status)` of each row of a `--json` run: none when it printed no rows, and none, with
+/// an error on stderr, when it printed rows that do not decode.
 fn json_rows(stdout: &[u8]) -> Vec<(String, String)> {
     let out = String::from_utf8_lossy(stdout);
     let Some(json) = out.lines().find_map(|l| l.strip_prefix("JSON ")) else { return vec![] };
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
-    rows.iter()
-        .filter_map(|r| Some((r["fn"].as_str()?.to_string(), r["status"].as_str()?.to_string())))
-        .collect()
+    match parse_rows(json) {
+        Ok(rows) => rows.into_iter().map(|r| (r.func, r.status)).collect(),
+        Err(e) => {
+            eprintln!("error: the verifier's --json rows do not decode: {e}");
+            vec![]
+        }
+    }
+}
+
+/// solc's standard JSON input, as mutation testing writes it.
+#[derive(Serialize)]
+struct SolcInput<'r> {
+    language: &'static str,
+    sources: BTreeMap<String, SolcSource<'r>>,
+    settings: SolcSettings,
+}
+
+#[derive(Serialize)]
+struct SolcSource<'r> {
+    content: &'r str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SolcSettings {
+    optimizer: SolcOptimizer,
+    metadata: SolcMetadata,
+    #[serde(rename = "viaIR")]
+    via_ir: bool,
+    remappings: Vec<String>,
+    output_selection: BTreeMap<&'static str, BTreeMap<&'static str, [&'static str; 2]>>,
+}
+
+#[derive(Serialize)]
+struct SolcOptimizer {
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SolcMetadata {
+    bytecode_hash: &'static str,
+}
+
+/// What mutation testing reads of solc's standard JSON output (an open schema).
+#[derive(Deserialize)]
+struct SolcOutput {
+    #[serde(default)]
+    errors: Vec<SolcError>,
+    #[serde(default)]
+    contracts: BTreeMap<String, BTreeMap<String, SolcContract>>,
+}
+
+#[derive(Deserialize)]
+struct SolcError {
+    severity: String,
+    message: Option<String>,
+}
+
+/// A contract's code: TCE compares these, re-serialized, between compilations.
+#[derive(Serialize, Deserialize)]
+struct SolcContract {
+    evm: SolcEvm,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SolcEvm {
+    bytecode: SolcBytecode,
+    deployed_bytecode: SolcBytecode,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SolcBytecode {
+    object: String,
 }
 
 /// Verifies every mutant, `--jobs` at a time.
@@ -715,19 +838,24 @@ impl Solc<'_> {
     fn compile(&self, src: &str, via_ir: bool) -> Result<String, String> {
         let unit = self.unit.display().to_string();
         let remappings = self.imports.remappings.clone();
-        let input = serde_json::json!({
-            "language": "Solidity",
-            "sources": { unit: { "content": src } },
-            "settings": {
-                "optimizer": { "enabled": true },
-                "metadata": { "bytecodeHash": "none" },
-                "viaIR": via_ir,
-                "remappings": remappings,
-                "outputSelection": {
-                    "*": { "*": ["evm.bytecode.object", "evm.deployedBytecode.object"] }
-                },
+        let input = SolcInput {
+            language: "Solidity",
+            sources: [(unit, SolcSource { content: src })].into_iter().collect(),
+            settings: SolcSettings {
+                optimizer: SolcOptimizer { enabled: true },
+                metadata: SolcMetadata { bytecode_hash: "none" },
+                via_ir,
+                remappings,
+                output_selection: [(
+                    "*",
+                    [("*", ["evm.bytecode.object", "evm.deployedBytecode.object"])]
+                        .into_iter()
+                        .collect(),
+                )]
+                .into_iter()
+                .collect(),
             },
-        });
+        };
         let mut cmd = Command::new(self.path);
         cmd.arg("--standard-json");
         if let Some(base) = &self.imports.base_path {
@@ -757,17 +885,16 @@ impl Solc<'_> {
             .spawn()
             .map_err(|e| e.to_string())?;
         let mut stdin = child.stdin.take().unwrap();
-        let input = input.to_string();
+        let input = serde_json::to_string(&input).expect("solc input serializes");
         let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
         let _ = writer.join();
-        let output: serde_json::Value = serde_json::from_slice(&out.stdout)
+        let output: SolcOutput = serde_json::from_slice(&out.stdout)
             .map_err(|_| String::from_utf8_lossy(&out.stderr).trim().to_string())?;
-        let errors = output["errors"].as_array().into_iter().flatten();
-        if let Some(error) = errors.into_iter().find(|e| e["severity"] == "error") {
-            return Err(error["message"].as_str().unwrap_or("solc failed").to_string());
+        if let Some(error) = output.errors.into_iter().find(|e| e.severity == "error") {
+            return Err(error.message.unwrap_or_else(|| "solc failed".into()));
         }
-        Ok(output["contracts"].to_string())
+        serde_json::to_string(&output.contracts).map_err(|e| e.to_string())
     }
 }
 
@@ -861,22 +988,22 @@ fn report(
             };
             d.emit();
         }
-        rows.push(serde_json::json!({
-            "fn": f,
-            "op": m.op.name(),
-            "line": m.line,
-            "orig": m.orig,
-            "rep": m.rep,
-            "result": out.result,
-            "by": out.by,
-            "tce": out.tce,
-        }));
+        rows.push(ResultRow {
+            func: f,
+            op: m.op.name(),
+            line: m.line,
+            orig: &m.orig,
+            rep: &m.rep,
+            result: out.result,
+            by: out.by.as_deref(),
+            tce: out.tce,
+        });
     }
     if let Some(n) = tce_note {
         sess.dcx.note(n).emit();
     }
     if o.json {
-        println!("JSON {}", serde_json::Value::Array(rows));
+        println!("JSON {}", serde_json::to_string(&rows).expect("rows serialize"));
     }
     let (k, s) = (count("killed"), count("survived"));
     let score = if k + s > 0 {
@@ -891,4 +1018,24 @@ fn report(
         count("stillborn")
     );
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_rows_decode_closed() {
+        let ok = r#"[{"file":"a.sol","fn":"C.f","status":"verified","ms":3,"checks":2,"msgs":[]}]"#;
+        let rows = parse_rows(ok).unwrap();
+        assert_eq!((rows[0].func.as_str(), rows[0].status.as_str()), ("C.f", "verified"));
+        // refused: a field the verifier does not write, a missing one, a wrongly typed one
+        for bad in [
+            r#"[{"file":"a.sol","fn":"C.f","status":"verified","ms":3,"checks":2,"msgs":[],"x":1}]"#,
+            r#"[{"file":"a.sol","fn":"C.f","ms":3,"checks":2,"msgs":[]}]"#,
+            r#"[{"file":"a.sol","fn":"C.f","status":"verified","ms":"3","checks":2,"msgs":[]}]"#,
+        ] {
+            assert!(parse_rows(bad).is_err(), "{bad}");
+        }
+    }
 }
