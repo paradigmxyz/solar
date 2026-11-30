@@ -176,8 +176,9 @@ never evidence.
 solidity-lean checkout and a compiler built from this checkout's committed sources, compiles the
 contract, checks that exporting the stages leaves the bytes unchanged and that the bytes equal the
 committed `bytecode.hex` when one exists, writes and builds the proofs, and audits every theorem's
-axioms. It then writes the published statement (`Final.lean`) from `shape.json` and this run's
-bytes, and builds it.
+axioms. When the contract's directory has a `shape.json`, it then writes the published statement
+(`Statement.lean`) from `shape.json` and this run's bytes, and `Final.lean`, whose theorem
+`Certified.<name>.Final.final` proves it, and builds both.
 
 The published statement then passes `certify check-final`
 ([CheckFinal.lean:169-247](https://github.com/paradigmxyz/solidity-lean/blob/58b02fcf6c63576c8fcc5338ee5e0421d55c3cc8/Certify/Audit/CheckFinal.lean#L169-L247)), which reads the
@@ -196,7 +197,7 @@ Negative controls run unless a run passes `--no-negatives`, which records the ca
 `negative tests skipped` in the record.
 [negative.sh](../tools/certify/negative.sh) edits the bytes and each stage artifact, and each must
 fail by a mismatch, not a timeout.
-[final_neg.sh](../tools/certify/final_neg.sh) checks that stale or substituted bytes, the strongest
+When there is a published statement, [final_neg.sh](../tools/certify/final_neg.sh) checks that stale or substituted bytes, the strongest
 status without resources or with a wrong gas bound, a wrong postcondition, no allowed status, a
 `sorry` proof and a vacuous specification each fail the published statement.
 
