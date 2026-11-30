@@ -50,25 +50,17 @@ class Admitted(unittest.TestCase):
         self.assertIn("not 0.6.12", why)
 
 
-class Reasons(unittest.TestCase):
-    TEXT = "pragma solidity ^0.8.0;\npragma abicoder v1;\n"
-
+class Reads(unittest.TestCase):
     def test_abicoder_v1(self):
-        ast = {
-            "nodes": [
-                pragma("0:24:0", "solidity", "^", "0.8", ".0"),
-                pragma("24:19:0", "abicoder", "v1"),
-            ]
-        }
+        v1 = pragma("24:19:0", "abicoder", "v1")
+        ast = {"nodes": [pragma("0:24:0", "solidity", "^", "0.8", ".0"), v1]}
+        self.assertEqual(language.reads([ast]), [(v1, language.ABICODER_V1)])
+
+    def test_every_unit(self):
+        v1 = pragma("0:19:1", "abicoder", "v1")
+        entry = {"nodes": [pragma("0:24:0", "solidity", "^", "0.8", ".0")]}
         self.assertEqual(
-            language.reasons(ast, self.TEXT),
-            [
-                {
-                    "feature": "language version",
-                    "where": "line 2",
-                    "detail": language.ABICODER_V1,
-                }
-            ],
+            language.reads([entry, {"nodes": [v1]}]), [(v1, language.ABICODER_V1)]
         )
 
     def test_admitted(self):
@@ -79,15 +71,7 @@ class Reasons(unittest.TestCase):
                 pragma("43:34:0", "experimental", "ABIEncoderV2"),
             ]
         }
-        self.assertEqual(language.reasons(ast, self.TEXT), [])
-
-    def test_line_after_multibyte_text(self):
-        head = "// " + "\u00e9" * 40 + "\n"
-        text = head + "pragma abicoder v1;\n" + "\n" * 30
-        start = len(head.encode())
-        ast = {"nodes": [pragma(f"{start}:19:0", "abicoder", "v1")]}
-        [r] = language.reasons(ast, text)
-        self.assertEqual(r["where"], "line 2")
+        self.assertEqual(language.reads([ast]), [])
 
     def test_unreadable_refused(self):
         for ast in [
@@ -107,13 +91,13 @@ class Reasons(unittest.TestCase):
             },
             {
                 "nodes": [
-                    {"nodeType": "PragmaDirective", "src": "x:1:0", "literals": []}
+                    {"nodeType": "PragmaDirective", "src": "x:1:0", "literals": ["x"]}
                 ]
             },
         ]:
-            [r] = language.reasons(ast, self.TEXT)
-            self.assertEqual(r["feature"], "language version", ast)
-            self.assertIn("cannot be read", r["detail"], ast)
+            [(node, why)] = language.reads([ast])
+            self.assertIsNone(node, ast)
+            self.assertIn("cannot be read", why, ast)
 
 
 class Pin(unittest.TestCase):
@@ -134,15 +118,23 @@ class Pin(unittest.TestCase):
 @unittest.skipUnless(SOLC.exists(), f"needs {SOLC}")
 class Envelope(unittest.TestCase):
     def reasons(self, head):
+        return [r["feature"] for r in self.where(head)]
+
+    def where(self, head, files=None, raw=None):
+        """The envelope's reasons for C.sol, `head` + BODY (or the bytes `raw`), with `files`."""
         with tempfile.TemporaryDirectory() as d:
+            for name, text in (files or {}).items():
+                (pathlib.Path(d) / name).write_text(text)
             src = pathlib.Path(d) / "C.sol"
-            src.write_text("// SPDX-License-Identifier: MIT\n" + head + BODY)
+            if raw is None:
+                src.write_text("// SPDX-License-Identifier: MIT\n" + head + BODY)
+            else:
+                src.write_bytes(raw)
             ast, contracts = generic.solc_ast(str(SOLC), src)
-            text = src.read_text()
             try:
-                generic.envelope(text, ast, contracts, "C", None)
+                generic.envelope(language.read_source(src), ast, contracts, "C", None)
             except generic.Blocked as b:
-                return [r["feature"] for r in b.reasons]
+                return b.reasons
             return []
 
     def test_abicoder_v1_blocked(self):
@@ -188,14 +180,34 @@ class Envelope(unittest.TestCase):
                 os.environ["SOLC"] = old
 
     def test_crlf_line(self):
-        with tempfile.TemporaryDirectory() as d:
-            src = pathlib.Path(d) / "C.sol"
-            lines = ["// SPDX-License-Identifier: MIT"] + ["//"] * 40
-            lines += ["pragma solidity ^0.8.0;", "pragma abicoder v1;", BODY]
-            src.write_bytes("\r\n".join(lines).encode())
-            ast, _ = generic.solc_ast(str(SOLC), src)
-            [r] = language.reasons(ast, language.read_source(src))
-            self.assertEqual(r["where"], "line 43")
+        lines = ["// SPDX-License-Identifier: MIT"] + ["//"] * 40
+        lines += ["pragma solidity ^0.8.0;", "pragma abicoder v1;", BODY]
+        rs = self.where("", raw="\r\n".join(lines).encode())
+        self.assertEqual(
+            [r["where"] for r in rs if r["feature"] == "language version"], ["line 43"]
+        )
+
+    def test_line_after_multibyte_text(self):
+        head = (
+            "// "
+            + "\u00e9" * 40
+            + "\npragma solidity ^0.8.0;\npragma abicoder v1;\n"
+            + "//\n" * 30
+        )
+        rs = self.where(head)
+        self.assertEqual(
+            [r["where"] for r in rs if r["feature"] == "language version"], ["line 4"]
+        )
+
+    def test_imported_abicoder_v1(self):
+        lib = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\npragma abicoder v1;\nlibrary L {}\n"
+        rs = self.where(
+            'pragma solidity ^0.8.0;\nimport "./L.sol";\n', files={"L.sol": lib}
+        )
+        self.assertEqual(
+            [r["where"] for r in rs if r["feature"] == "language version"],
+            ["L.sol line 3"],
+        )
 
     def test_pre_0_8_rejected_by_solc(self):
         with tempfile.TemporaryDirectory() as d:

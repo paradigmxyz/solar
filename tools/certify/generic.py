@@ -1213,7 +1213,8 @@ def envelope(
 
     import language
 
-    reasons.extend(language.reasons(ast, text))
+    for n, why in language.reads(closure_units(ast)):
+        block("language version", n, why)
     for n in ast.get("nodes", []):
         if n.get("nodeType") == "ImportDirective":
             block(
@@ -1372,7 +1373,8 @@ def envelope(
         *(m for c in lin for m in walk(c)),
         *(m for node in inline_defs for m in walk(node)),
     ]
-    reasons.extend(environment.reasons(code, text))
+    for n, why in environment.reads(code):
+        block("environment", n, why)
     for n in [
         *(m for c in lin for m in walk(c)),
         *(m for node in inline_defs for m in walk(node)),
