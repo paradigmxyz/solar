@@ -39,8 +39,10 @@ prints `certify: error: MESSAGE` and exits non-zero:
    parses must be UTF-8, `CERTIFY_LAKE_JOBS`, `LEAN_MEMORY` and `CERTIFY_REPLAY_MEMORY` are positive
    integers, and the escape hatches `CERTIFY_ALLOW_UNPINNED` and `CERTIFY_ALLOW_FOREIGN_SOLAR` are
    refused when `CI=true` or `GITHUB_ACTIONS` is set (to any value).
-2. The arguments: the source exists, the name is lowercase letters, digits and `_`, the contract
-   an identifier, `--loops` a number.
+2. The arguments: the source exists, the name is `[a-z][a-z0-9_]*_` and 8 hex digits (the rule
+   the library stanza and the inputs commits read too; by default the source's stem and the first
+   8 hex digits of its SHA-256, as `generic.py`'s `run_name`), the contract an identifier, `--loops`
+   a number.
 3. The pinned solidity-lean checkout, as `tools/certify/checkout.sh` finds it (`pins::checkout`):
    `SOLIDITY_LEAN_DIR` at `tools/certify/solidity-lean.rev`, or with `CERTIFY_PIN_BASE` one clean
    inputs commit on the pin, else the driver's own checkout in `target/certify/solidity-lean`.

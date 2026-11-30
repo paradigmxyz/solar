@@ -139,8 +139,10 @@ impl Scratch {
         path.display().to_string()
     }
 
+    /// The inputs directory of `counter.sol`'s run under its default name.
     fn counter_dir(&self) -> PathBuf {
-        self.tmp.path().join("lean/Examples/counter")
+        let name = solar_certify::run::default_name(&self.tmp.path().join("counter.sol")).unwrap();
+        self.tmp.path().join("lean/Examples").join(name)
     }
 
     /// Runs the driver with `envs` and `args`; returns `case: LAST ERROR LINE (exit N)` with the
@@ -340,24 +342,24 @@ ci-foreign-solar: certify: error: CERTIFY_ALLOW_FOREIGN_SOLAR is refused in CI (
 pin-base-not-pin: certify: error: CERTIFY_PIN_BASE [HEX] is not the pin [PIN] of tools/certify/solidity-lean.rev (exit 1)
 pin-base-without-dir: certify: error: CERTIFY_PIN_BASE needs SOLIDITY_LEAN_DIR (exit 1)
 pin-base-unpinned: certify: error: CERTIFY_ALLOW_UNPINNED is refused with CERTIFY_PIN_BASE (exit 1)
-bad-name: certify: error: the name Bad-Name is not lowercase letters, digits and _ (exit 1)
+bad-name: certify: error: 'Bad-Name' is not a name the driver gives a run ([a-z][a-z0-9_]*_ + 8 hex) (exit 1)
 no-source: certify: error: no such file [TMP]/missing.sol (exit 1)
 replay-memory: certify: error: CERTIFY_REPLAY_MEMORY must be a positive integer (exit 1)
 foreign-solar: certify: error: [TMP]/foreign-solar reports commit [HEX], whose compiler sources are not this checkout's committed ones (touch crates/config/build.rs and rebuild, or CERTIFY_ALLOW_FOREIGN_SOLAR=1) (exit 1)
-two-contracts: certify: error: Examples/two/two.sol has no single contract with runtime code; name one with --contract (exit 1)
-no-such-contract: certify: error: Examples/counter/counter.sol has no contract Nope with runtime bytecode (above) (exit 1)
-bytecode-pin: certify: error: the bytecode is not the pinned Examples/counter/bytecode.hex: [HEX] (exit 1)
-not-compiling: certify: error: solar does not compile Examples/broken/broken.sol (exit 1) (exit 1)
-options-empty-line: certify: error: Examples/counter/options: '''' is not one word of visible characters (exit 1)
-options-trailing-space: certify: error: Examples/counter/options: 'osaka[BACKSLASH] ' is not one word of visible characters (exit 1)
-options-crlf: certify: error: Examples/counter/options: '$'-Ogas[BACKSLASH]r'' is not one word of visible characters (exit 1)
-options-empty-file: certify: error: Examples/counter/options: no solar options (the defaults are -Ogas --evm-version osaka) (exit 1)
+two-contracts: certify: error: Examples/two_fbbb47ad/two_fbbb47ad.sol has no single contract with runtime code; name one with --contract (exit 1)
+no-such-contract: certify: error: Examples/counter_1eb0f445/counter_1eb0f445.sol has no contract Nope with runtime bytecode (above) (exit 1)
+bytecode-pin: certify: error: the bytecode is not the pinned Examples/counter_1eb0f445/bytecode.hex: [HEX] (exit 1)
+not-compiling: certify: error: solar does not compile Examples/broken_9c05d8a0/broken_9c05d8a0.sol (exit 1) (exit 1)
+options-empty-line: certify: error: Examples/counter_1eb0f445/options: '''' is not one word of visible characters (exit 1)
+options-trailing-space: certify: error: Examples/counter_1eb0f445/options: 'osaka[BACKSLASH] ' is not one word of visible characters (exit 1)
+options-crlf: certify: error: Examples/counter_1eb0f445/options: '$'-Ogas[BACKSLASH]r'' is not one word of visible characters (exit 1)
+options-empty-file: certify: error: Examples/counter_1eb0f445/options: no solar options (the defaults are -Ogas --evm-version osaka) (exit 1)
 options-driver-flag: certify: error: the solar options: --emit=asm is set by the driver, not an option of the run (exit 1)
 options-second-source: certify: error: the solar options: extra.sol names a file, not an option value (exit 1)
 options-stray-value: certify: error: the solar options: osaka is neither a flag nor the value of one (exit 1)
 options-empty-word: certify: error: the solar options: '''' is not one word of visible characters (exit 1)
-loops-malformed: certify: error: Examples/counter/loops is not a number: 'many' (exit 1)
-bytecode-pin-empty: certify: error: the pinned Examples/counter/bytecode.hex is empty (exit 1)
+loops-malformed: certify: error: Examples/counter_1eb0f445/loops is not a number: 'many' (exit 1)
+bytecode-pin-empty: certify: error: the pinned Examples/counter_1eb0f445/bytecode.hex is empty (exit 1)
 certify_cgroup_root: certify: error: CERTIFY_CGROUP_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh (exit 1)
 certify_proc_root: certify: error: CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh (exit 1)
 certify_test_cgroup_root: certify: error: CERTIFY_TEST_CGROUP_ROOT is set: the driver reads only the system's cgroups, and fixture roots are for tools/certify/admit_test.sh (exit 1)
@@ -436,8 +438,8 @@ SolarTV.Export.RunA.«Counter»: SolarTV.Export.RunA.Counter
 Counter: Counter.Counter
 export-ns-wrong: certify: error: shape.json: export_ns SolarTV.Export.RunA.Wrong is not a namespace of Counter (exit 1)
 export-ns-not-a-string: certify: error: shape.json: export_ns 5 is not a namespace of Counter (exit 1)
-export-ns-malformed: certify: error: cannot read Examples/counter/shape.json (exit 1)
-export-ns-not-an-object: certify: error: cannot read Examples/counter/shape.json (exit 1)
+export-ns-malformed: certify: error: cannot read Examples/counter_1eb0f445/shape.json (exit 1)
+export-ns-not-an-object: certify: error: cannot read Examples/counter_1eb0f445/shape.json (exit 1)
 "#]]
     );
 }
@@ -536,9 +538,9 @@ recdepth '<LF>': 2000000 None
 recdepth '  <LF>': 2000000 None
 recdepth '4096<LF>': 2000000 Some(4096)
 heartbeats '4000000<LF>': 4000000 Some(4096)
-recdepth-malformed: certify: error: Examples/counter/recdepth is not a number: 'deep' (exit 1)
-heartbeats-empty: certify: error: Examples/counter/heartbeats is not a number: '''' (exit 1)
-heartbeats-blank: certify: error: Examples/counter/heartbeats is not a number: '''' (exit 1)
+recdepth-malformed: certify: error: Examples/counter_1eb0f445/recdepth is not a number: 'deep' (exit 1)
+heartbeats-empty: certify: error: Examples/counter_1eb0f445/heartbeats is not a number: '''' (exit 1)
+heartbeats-blank: certify: error: Examples/counter_1eb0f445/heartbeats is not a number: '''' (exit 1)
 "#]]
     );
 }
@@ -567,7 +569,7 @@ fn no_run_reaches_the_request_without_the_pinned_solc() {
         ("another", other.display().to_string()),
     ];
     // A name of this test's own, whose runs no other test makes.
-    let name = format!("no_solc_{}", std::process::id());
+    let name = format!("no_solc_{:08x}", std::process::id());
     for (case, solc) in cases {
         let mut envs = s.allow();
         envs.extend([("SOLC", solc), ("HOME", s.path("home"))]);

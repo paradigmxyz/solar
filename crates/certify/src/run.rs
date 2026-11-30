@@ -141,16 +141,12 @@ pub fn check_hex(what: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// A run's name: lowercase letters, digits and `_`, starting with a letter.
+/// A run's name: lowercase letters, digits and `_`, starting with a letter and ending with `_` and
+/// 8 hex digits, the one rule the library stanza and the inputs commits read too
+/// ([`crate::pins::check_name`]). The run's Lean library, modules and export namespace are named
+/// after it, so the suffix keeps them apart from every other run's and committed export's.
 pub fn check_name(name: &str) -> Result<()> {
-    let mut bytes = name.bytes();
-    let ok = bytes.next().is_some_and(|b| b.is_ascii_lowercase())
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if ok {
-        Ok(())
-    } else {
-        Err(Error::refused(format!("the name {name} is not lowercase letters, digits and _")))
-    }
+    crate::pins::check_name(name).map_err(Error::refused)
 }
 
 /// A contract name: an identifier.
@@ -165,18 +161,29 @@ pub fn check_contract(contract: &str) -> Result<()> {
     }
 }
 
-/// The default name of a run of `file`: its base name without `.sol`, upper case letters lowered
-/// and `-` as `_` (`tr 'A-Z-' 'a-z_'`).
-pub fn default_name(file: &Path) -> String {
-    let base = file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let base = base.strip_suffix(".sol").unwrap_or(&base);
-    base.chars()
-        .map(|c| match c {
-            'A'..='Z' => c.to_ascii_lowercase(),
-            '-' => '_',
-            c => c,
-        })
-        .collect()
+/// The default name of a run of `file` (`tools/certify/generic.py`'s `run_name`): its stem
+/// lowered, every character but `a-z`, `0-9` and `_` as `_`, without leading or trailing `_`
+/// (`c` when nothing is left, `c_` before one that does not start with a letter), then `_` and
+/// the first 8 hex digits of the SHA-256 of its text with universal newlines.
+pub fn default_name(file: &Path) -> Result<String> {
+    let bytes = util::read(file)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Error::refused(format!("{} is not UTF-8 text", file.display())))?;
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let digest = sha256(text.as_bytes()).to_string();
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let base: String = stem
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' { c } else { '_' })
+        .collect();
+    let base = base.trim_matches('_');
+    let base = match base.chars().next() {
+        None => "c".to_string(),
+        Some(c) if !c.is_ascii_lowercase() => format!("c_{base}"),
+        Some(_) => base.to_string(),
+    };
+    Ok(format!("{base}_{}", &digest[..8]))
 }
 
 /// The capitalized form of a name (`my_token` -> `MyToken`), as the run's Lean namespace uses it.
@@ -1311,12 +1318,15 @@ the solar options: Other.sol names a file, not an option value
     #[test]
     fn names_numbers_hex() {
         check_name("entry_f4f02513").unwrap();
+        // The library stanza takes every name `run` takes: one rule.
+        crate::pins::lakefile_lib("entry_f4f02513", "Entry").unwrap();
         check_contract("_Entry1").unwrap();
         assert_eq!(check_number("loops", "12").unwrap(), 12);
         check_hex("code", "60ff").unwrap();
         let lines = [
             refusal(check_name("Entry")),
             refusal(check_name("1x")),
+            refusal(check_name("counter")),
             refusal(check_contract("A-B")),
             refusal(check_number("Certified/x/loops", "1x2")),
             refusal(check_hex("the pinned bytecode.hex", "")),
@@ -1325,15 +1335,40 @@ the solar options: Other.sol names a file, not an option value
         assert_data_eq!(
             lines.join("\n").raw(),
             str![[r#"
-the name Entry is not lowercase letters, digits and _
-the name 1x is not lowercase letters, digits and _
+'Entry' is not a name the driver gives a run ([a-z][a-z0-9_]*_ + 8 hex)
+'1x' is not a name the driver gives a run ([a-z][a-z0-9_]*_ + 8 hex)
+'counter' is not a name the driver gives a run ([a-z][a-z0-9_]*_ + 8 hex)
 the contract A-B is not an identifier
 Certified/x/loops is not a number: '1x2'
 the pinned bytecode.hex is empty
 the pinned bytecode.hex is not hex bytes: '60F'
 "#]]
         );
-        assert_eq!(default_name(Path::new("dir/My-Token.sol")), "my_token");
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> = [
+            ("My-Token.sol", "contract T {}\n"),
+            ("crlf.sol", "contract T {}\r\n"),
+            ("9lives.sol", "contract T {}\n"),
+            ("--.sol", "contract T {}\n"),
+        ]
+        .iter()
+        .map(|(file, text)| {
+            let path = dir.path().join(file);
+            std::fs::write(&path, text).unwrap();
+            let name = default_name(&path).unwrap();
+            check_name(&name).unwrap();
+            name
+        })
+        .collect();
+        assert_data_eq!(
+            names.join("\n"),
+            str![[r#"
+my_token_2ba3285c
+crlf_2ba3285c
+c_9lives_2ba3285c
+c_2ba3285c
+"#]]
+        );
         assert_eq!(capitalize("my_token2"), "MyToken2");
     }
 

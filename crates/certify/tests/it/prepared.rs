@@ -12,7 +12,7 @@ use std::{
 
 impl Scratch {
     /// Runs `run --prepare-only` on `counter.sol` with the escape hatches a scratch checkout
-    /// needs, its run in `Certified/counter`.
+    /// needs, its run in `Certified` under its default name.
     fn prepare_certified(&self) -> Output {
         let mut cmd = self.driver();
         cmd.env("SOLIDITY_LEAN_DIR", self.path("lean"))
@@ -65,8 +65,11 @@ impl Scratch {
 }
 
 /// The name [Scratch::act_on_the_request] gives a run named `name`.
+/// The name of a run of `counter.sol` that names itself, in the driver's run name grammar.
+const COUNTER: &str = "counter_0000abcd";
+
 fn run_name(name: &str) -> String {
-    format!("{name}_{}", std::process::id())
+    format!("{name}_{:08x}", std::process::id())
 }
 
 /// Whether any private directory of the run named `name`, or one it was moved to, holds a
@@ -115,9 +118,9 @@ fn names(dir: &Path) -> String {
     names.join(" ")
 }
 
-/// What a prepared run writes in `Certified/counter`, its copy of the source and the bytecode pin
-/// among them, is the driver's own output, which the checkout's provenance does not count; a file
-/// the driver does not write there still counts.
+/// What a prepared run writes in its directory under `Certified`, its copy of the source and the
+/// bytecode pin among them, is the driver's own output, which the checkout's provenance does not
+/// count; a file the driver does not write there still counts.
 #[test]
 fn a_prepared_run_leaves_the_checkout_clean() {
     let Some(solar) = solar() else {
@@ -138,16 +141,17 @@ fn a_prepared_run_leaves_the_checkout_clean() {
     let (stdout, stderr) =
         (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(stdout.lines().any(|l| l.starts_with("PREPARED: ")), "{stdout}\n{stderr}");
-    let run = lean.join("Certified/counter");
-    assert!(run.join("counter.sol").is_file() && run.join("bytecode.hex").is_file());
+    let name = solar_certify::run::default_name(&s.tmp.path().join("counter.sol")).unwrap();
+    let run = lean.join("Certified").join(&name);
+    assert!(run.join(format!("{name}.sol")).is_file() && run.join("bytecode.hex").is_file());
     let mut lines = vec![format!("prepared: {:?}", dirty())];
     std::fs::write(run.join("extra.sol"), "contract Extra {}\n").unwrap();
     lines.push(format!("an extra file: {:?}", dirty()));
     assert_data_eq!(
-        lines.join("\n"),
+        lines.join("\n").replace(&name, "<name>"),
         str![[r#"
 prepared: []
-an extra file: ["untracked or ignored: Certified/counter/extra.sol"]
+an extra file: ["untracked or ignored: Certified/<name>/extra.sol"]
 "#]]
     );
 }
@@ -189,15 +193,15 @@ fn a_run_directory_swapped_for_a_link_keeps_its_writes() {
         return;
     }
     let lean = s.tmp.path().join("lean");
-    let run = lean.join("Certified/counter");
+    let run = lean.join(format!("Certified/{COUNTER}"));
     let moved = lean.join("Certified/moved");
     let outside = s.tmp.path().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     // The first git the driver starts once the source is copied into the run, which reads the
     // checkout's state before solar compiles, moves the run's directory and puts a link to
     // `outside`, holding the same source, in its place.
-    let out = s.prepare_with_git("counter", &format!(
-        "if [ -f '{run}/counter.sol' ] && [ ! -L '{run}' ]; then\n  /bin/mv '{run}' '{moved}' && /bin/cp '{moved}/counter.sol' '{outside}/' && /bin/ln -s '{outside}' '{run}' || exit 99\nfi",
+    let out = s.prepare_with_git(COUNTER, &format!(
+        "if [ -f '{run}/{COUNTER}.sol' ] && [ ! -L '{run}' ]; then\n  /bin/mv '{run}' '{moved}' && /bin/cp '{moved}/{COUNTER}.sol' '{outside}/' && /bin/ln -s '{outside}' '{run}' || exit 99\nfi",
         run = run.display(),
         moved = moved.display(),
         outside = outside.display(),
@@ -215,8 +219,8 @@ fn a_run_directory_swapped_for_a_link_keeps_its_writes() {
             stdout.lines().any(|l| l.starts_with("PREPARED: "))
         ),
         str![[r#"
-outside: counter.sol
-kept in the opened directory: bytecode.hex counter.sol options
+outside: counter_0000abcd.sol
+kept in the opened directory: bytecode.hex counter_0000abcd.sol options
 usable request in the run's own directory: true
 prepared: true
 "#]]

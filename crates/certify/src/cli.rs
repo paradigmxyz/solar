@@ -320,7 +320,8 @@ pub struct RunArgs {
     /// The contract; default: the one contract of FILE with runtime code.
     #[arg(long)]
     pub contract: Option<String>,
-    /// The run's name; default: FILE's base name in lowercase letters, digits and _.
+    /// The run's name, `[a-z][a-z0-9_]*_` and 8 hex digits; default: FILE's stem in lowercase
+    /// letters, digits and _, then _ and the first 8 hex digits of its SHA-256.
     #[arg(long)]
     pub name: Option<String>,
     /// Claims that the run's loops make at most N iterations in all (0 removes the claim).
@@ -754,7 +755,10 @@ pub fn run_prepare(
         return Err(Error::refused(format!("no such file {}", args.file.display())));
     }
     let file = args.file.canonicalize().map_err(|e| Error::io("reading the source", e))?;
-    let name = args.name.clone().unwrap_or_else(|| run::default_name(&file));
+    let name = match &args.name {
+        Some(name) => name.clone(),
+        None => run::default_name(&file)?,
+    };
     run::check_name(&name)?;
     if let Some(c) = &args.contract {
         run::check_contract(c)?;
@@ -1381,8 +1385,13 @@ CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixtur
     ) -> std::result::Result<String, String> {
         let mut vars = vec![("SOLAR", "/nonexistent-solar")];
         vars.extend_from_slice(env);
-        let cli =
-            Cli::parse_from(["solar-certify", "run", file.to_str().unwrap(), "--name", "foo"]);
+        let cli = Cli::parse_from([
+            "solar-certify",
+            "run",
+            file.to_str().unwrap(),
+            "--name",
+            "foo_0000abcd",
+        ]);
         let Cmd::Run(args) = cli.command else { unreachable!("a run") };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let e = run_prepare(root, &self::env(&vars), &args, &[], &mut out, &mut err).unwrap_err();
@@ -1434,9 +1443,13 @@ CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixtur
         g(&tmp_path, &["clone", "-q", upstream.to_str().unwrap(), owned.to_str().unwrap()]);
         let mut lines = vec![redact(step_one(&root, &file, &[]).unwrap())];
 
-        // CERTIFY_PIN_BASE: one clean inputs commit on the pin, under Certified/foo only.
-        std::fs::create_dir_all(upstream.join("Certified/foo")).unwrap();
-        std::fs::write(upstream.join("Certified/foo/foo.sol"), "contract Foo {}\n").unwrap();
+        // CERTIFY_PIN_BASE: one clean inputs commit on the pin, under Certified/foo_0000abcd only.
+        std::fs::create_dir_all(upstream.join("Certified/foo_0000abcd")).unwrap();
+        std::fs::write(
+            upstream.join("Certified/foo_0000abcd/foo_0000abcd.sol"),
+            "contract Foo {}\n",
+        )
+        .unwrap();
         g(&upstream, &["add", "-A"]);
         g(&upstream, &["commit", "-q", "-m", "inputs"]);
         let head = g(&upstream, &["rev-parse", "HEAD"]);
@@ -1459,9 +1472,9 @@ CERTIFY_PROC_ROOT is set: the driver reads only the system's cgroups, and fixtur
 solidity-lean <pin> at <tmp>/root/target/certify/solidity-lean
 == 2. solar
 
-certify: solidity-lean <pin> + inputs <head> (tree <tree>, Certified/foo only)
+certify: solidity-lean <pin> + inputs <head> (tree <tree>, Certified/foo_0000abcd only)
 == 1. the pinned solidity-lean checkout
-provenance: solidity-lean <pin> + inputs <head> (tree <tree>, Certified/foo only)
+provenance: solidity-lean <pin> + inputs <head> (tree <tree>, Certified/foo_0000abcd only)
 solidity-lean <head> at <tmp>/upstream
 == 2. solar
 
@@ -1476,7 +1489,7 @@ certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW
     /// anything is written, the source copy first.
     #[test]
     fn a_run_directory_linked_outside_the_checkout_is_refused() {
-        for link in ["Certified", "Certified/foo"] {
+        for link in ["Certified", "Certified/foo_0000abcd"] {
             let tmp = tempfile::tempdir().unwrap();
             let tmp_path = tmp.path().canonicalize().unwrap();
             let (root, upstream, outside) =
