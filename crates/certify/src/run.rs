@@ -184,9 +184,10 @@ pub fn capitalize(name: &str) -> String {
 }
 
 /// The contracts of solar's `--emit=bin-runtime` JSON that have runtime code, by name.
-pub fn contracts_with_runtime(json: &str) -> Result<Vec<String>> {
-    let out: serde_json::Value = serde_json::from_str(json)
-        .map_err(|e| Error::refused(format!("cannot read solar's output as its JSON: {e}")))?;
+pub fn contracts_with_runtime(source: &str, json: &str) -> Result<Vec<String>> {
+    let out: serde_json::Value = serde_json::from_str(json).map_err(|_| {
+        Error::refused(format!("cannot read solar's output for {source} as its JSON"))
+    })?;
     let Some(contracts) = out.get("contracts").and_then(|c| c.as_object()) else {
         return Ok(Vec::new());
     };
@@ -339,20 +340,24 @@ pub struct Export {
     pub documents: Vec<DocumentRef>,
 }
 
-/// Step 3: compiles `source` (relative to `dir`) with `options`, picks the contract, exports its
-/// stages and facts, refuses when the export flags change the bytecode or when it is not the pin
-/// `dir/bytecode.hex` (written when missing), and checks the stage manifest against the source and
-/// the bytecode. `stderr` gets solar's diagnostics on a failure.
+/// Step 3: in `root` (the solidity-lean checkout), compiles `source` (relative to `root`) with
+/// `options`, picks the contract, exports its stages and facts into the run's directory `run`
+/// (relative to `root`), refuses when the export flags change the bytecode or when it is not the
+/// pin `run/bytecode.hex` (written when missing), and checks the stage manifest against the source
+/// and the bytecode. `stderr` gets solar's diagnostics and the detail of a refusal.
+#[allow(clippy::too_many_arguments)]
 pub fn compile_and_export(
     solar: &Solar,
-    dir: &Path,
+    root: &Path,
+    run: &str,
     source: &str,
     contract: Option<&str>,
     options: &[String],
     layout: &Layout,
     stderr: &mut dyn std::io::Write,
 ) -> Result<Export> {
-    let plain = solar.compile(dir, source, options, &[])?;
+    let dir = root.join(run);
+    let plain = solar.compile(root, source, options, &[])?;
     if plain.status != 0 {
         let _ = stderr.write_all(plain.stderr.as_bytes());
         return Err(Error::refused(format!(
@@ -362,7 +367,7 @@ pub fn compile_and_export(
     }
     let contract = match contract {
         Some(c) => c.to_string(),
-        None => match <[String; 1]>::try_from(contracts_with_runtime(&plain.stdout)?) {
+        None => match <[String; 1]>::try_from(contracts_with_runtime(source, &plain.stdout)?) {
             Ok([c]) => c,
             Err(_) => {
                 return Err(Error::refused(format!(
@@ -372,7 +377,10 @@ pub fn compile_and_export(
         },
     };
     let key = format!("{source}:{contract}");
-    let bytecode = bin_runtime("solar's output", &plain.stdout, &key)?;
+    let bytecode = bin_runtime("solar's output", &plain.stdout, &key).map_err(|e| {
+        let _ = writeln!(stderr, "certify: error: {e}");
+        Error::refused(format!("{source} has no contract {contract} with runtime bytecode (above)"))
+    })?;
     check_hex(&format!("the runtime bytecode solar emits for {contract}"), &bytecode)?;
 
     for d in [&layout.stages_dir, &layout.facts_dir] {
@@ -383,10 +391,10 @@ pub fn compile_and_export(
         }
     }
     let flags = [
-        format!("-Zemit-lean-stages={}", layout.stages_dir),
-        format!("-Zemit-certify-facts={}", layout.facts_dir),
+        format!("-Zemit-lean-stages={run}/{}", layout.stages_dir),
+        format!("-Zemit-certify-facts={run}/{}", layout.facts_dir),
     ];
-    let exported = solar.compile(dir, source, options, &flags)?;
+    let exported = solar.compile(root, source, options, &flags)?;
     if exported.status != 0 {
         let errors: Vec<&str> =
             exported.stderr.lines().filter(|l| l.starts_with("error")).collect();
@@ -402,7 +410,11 @@ pub fn compile_and_export(
             exported.status
         )));
     }
-    let with_flags = bin_runtime("solar's output with -Zemit-lean-stages", &exported.stdout, &key)?;
+    let with_flags = bin_runtime("solar's output with -Zemit-lean-stages", &exported.stdout, &key)
+        .map_err(|e| {
+            let _ = writeln!(stderr, "certify: error: {e}");
+            Error::refused(format!("the export of {contract} has no runtime bytecode (above)"))
+        })?;
     check_hex(
         &format!("the runtime bytecode solar emits for {contract} with -Zemit-lean-stages"),
         &with_flags,
@@ -410,13 +422,13 @@ pub fn compile_and_export(
     if with_flags != bytecode {
         return Err(Error::refused("-Zemit-lean-stages changed the bytecode"));
     }
-    check_pin(dir, &bytecode)?;
+    check_pin(&dir, run, &bytecode)?;
 
-    let source_bytes = util::read(&dir.join(source))?;
+    let source_bytes = util::read(&root.join(source))?;
     let manifest_rel = layout.stage_manifest(&contract);
     let manifest_path = dir.join(&manifest_rel);
     if !manifest_path.is_file() {
-        return Err(Error::refused(format!("the exporter wrote no {manifest_rel}")));
+        return Err(Error::refused(format!("the exporter wrote no {run}/{manifest_rel}")));
     }
     let manifest_bytes = util::read(&manifest_path)?;
     let manifest = check_stage_manifest(&manifest_path, source, &source_bytes, &bytecode)?;
@@ -438,7 +450,7 @@ pub fn compile_and_export(
     ] {
         let path = dir.join(&rel);
         if !path.is_file() {
-            return Err(Error::refused(format!("the exporter wrote no {rel}")));
+            return Err(Error::refused(format!("the exporter wrote no {run}/{rel}")));
         }
         let text = util::read_to_string(&path)?;
         let envelope = solar_certify_schema::Envelope::from_json(&text)
@@ -454,10 +466,11 @@ pub fn compile_and_export(
     Ok(Export { contract, bytecode, manifest, manifest_sha256, exports, documents })
 }
 
-/// The bytecode pin `dir/bytecode.hex`: the bytecode must be it; it is written when missing.
-pub fn check_pin(dir: &Path, bytecode: &str) -> Result<()> {
+/// The bytecode pin `dir/bytecode.hex` (named `run/bytecode.hex` in messages): the bytecode must
+/// be it; it is written when missing.
+pub fn check_pin(dir: &Path, run: &str, bytecode: &str) -> Result<()> {
     let pin = dir.join("bytecode.hex");
-    let rel = "bytecode.hex";
+    let rel = format!("{run}/bytecode.hex");
     if !pin.exists() {
         return util::write(&pin, format!("{bytecode}\n"));
     }
@@ -864,7 +877,11 @@ the pinned bytecode.hex is not hex bytes: '60F'
     #[test]
     fn solar_json() {
         let json = r#"{"contracts":{"a.sol:A":{"bin-runtime":"60ff"},"a.sol:L":{"bin-runtime":""},"a.sol:B":{"abi":[]}}}"#;
-        assert_eq!(contracts_with_runtime(json).unwrap(), ["A"]);
+        assert_eq!(contracts_with_runtime("a.sol", json).unwrap(), ["A"]);
+        assert_eq!(
+            refusal(contracts_with_runtime("a.sol", "{")),
+            "cannot read solar's output for a.sol as its JSON"
+        );
         assert_eq!(bin_runtime("out", json, "a.sol:A").unwrap(), "60ff");
         let lines = [
             refusal(bin_runtime("out", "nope", "a.sol:A")),
@@ -890,12 +907,20 @@ out has a bin-runtime for a.sol:A that is not a string
     #[test]
     fn pin() {
         let dir = tempfile::tempdir().unwrap();
-        check_pin(dir.path(), "60ff").unwrap();
+        let run = "Examples/counter";
+        check_pin(dir.path(), run, "60ff").unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("bytecode.hex")).unwrap(), "60ff\n");
-        check_pin(dir.path(), "60ff").unwrap();
+        check_pin(dir.path(), run, "60ff").unwrap();
+        std::fs::write(dir.path().join("bytecode.hex"), "6080\n").unwrap();
+        let mismatch = refusal(check_pin(dir.path(), run, "60ff"));
+        std::fs::write(dir.path().join("bytecode.hex"), "").unwrap();
+        let empty = refusal(check_pin(dir.path(), run, "60ff"));
         assert_data_eq!(
-            refusal(check_pin(dir.path(), "6000")),
-            str!["the bytecode is not the pinned bytecode.hex: 6000"]
+            format!("{mismatch}\n{empty}"),
+            str![[r#"
+the bytecode is not the pinned Examples/counter/bytecode.hex: 60ff
+the pinned Examples/counter/bytecode.hex is empty
+"#]]
         );
     }
 
