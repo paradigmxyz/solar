@@ -8,6 +8,12 @@ obligation is valid in Lean exactly when the query solar-verify sent is unsatisf
 how a kernel-checked proof can take the place of the solver for any obligation, and how other
 tools can read what solar-verify claims.
 
+The specs themselves are exported separately, as a Lean module over solidity-lean's
+`SolidCore.Spec` (`--emit-lean-spec`) and as a `spec_export` document of the certification
+schema (`--emit-spec-json`), and the loop heads as a manifest (`--emit-loop-heads`) and a
+`loop_heads` document (`--emit-loop-heads-doc`): see the [README](README.md#spec-export-to-lean)
+and [`crates/certify-schema`](../certify-schema).
+
 This document describes format version 2. A change to the embedding, the file layout or the
 meaning of a manifest field is a new version; consumers check `manifest.json`'s `version`.
 
