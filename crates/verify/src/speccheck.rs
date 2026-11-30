@@ -46,7 +46,7 @@ use evm2::{
     evm::{AccountInfo, InMemoryDB},
 };
 use num_bigint::{BigInt, Sign};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use solar_parse::{
     ast::{self, ElementaryType, ItemKind, TypeKind, Visibility},
     interface::{Session, Span, data_structures::map::FxHashMap},
@@ -85,7 +85,51 @@ pub(crate) struct Totals {
     pub violated: usize,
     pub untested: usize,
     /// One row per tested function, for `--json`.
-    pub rows: Vec<serde_json::Value>,
+    pub rows: Vec<CheckRow>,
+}
+
+/// One row of `--spec-check --json`: what the check found for one target.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckRow {
+    /// The function as the verifier names it: `Host.name`.
+    #[serde(rename = "fn")]
+    pub func: String,
+    /// `Contract.name` of the contract that declares it.
+    pub declared: String,
+    pub label: String,
+    pub kind: Kind,
+    pub status: CheckStatus,
+    /// Why it was not tested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_held: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undetermined: Option<usize>,
+    #[serde(default)]
+    pub violations: Vec<CheckViolation>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum CheckStatus {
+    Held,
+    Violated,
+    Untested,
+}
+
+/// A violated spec (empty for a panic) and the first counterexample.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckViolation {
+    pub what: String,
+    pub spec: String,
+    pub cex: String,
 }
 
 /// The ABI encoding of a value type.
@@ -128,8 +172,10 @@ enum Call {
     Ctor,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+/// What a target's specs are: the kinds of the trusted base, or a proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kind {
     Trusted,
     Summary,
     Interface,
@@ -173,20 +219,20 @@ impl Target<'_, '_> {
     }
 
     /// A row for `--json`.
-    fn row(&self, label: &str, status: &str) -> serde_json::Value {
-        let kind = match self.kind {
-            Kind::Trusted => "trusted",
-            Kind::Summary => "summary",
-            Kind::Interface => "interface",
-            Kind::Proved => "proved",
-        };
-        serde_json::json!({
-            "fn": format!("{}.{}", self.host.name, self.spec_fn.name),
-            "declared": format!("{}.{}", self.spec_fn.contract, self.spec_fn.name),
-            "label": label,
-            "kind": kind,
-            "status": status,
-        })
+    fn row(&self, label: &str, status: CheckStatus) -> CheckRow {
+        CheckRow {
+            func: format!("{}.{}", self.host.name, self.spec_fn.name),
+            declared: format!("{}.{}", self.spec_fn.contract, self.spec_fn.name),
+            label: label.to_string(),
+            kind: self.kind,
+            status,
+            why: None,
+            samples: None,
+            requires_held: None,
+            returned: None,
+            undetermined: None,
+            violations: vec![],
+        }
     }
 }
 
@@ -223,8 +269,8 @@ pub(crate) fn run<'a>(
             sess.dcx.err(format!("spec check: the harness does not compile: {e}")).emit();
             totals.untested += targets.len();
             for t in &targets {
-                let mut row = t.row(&t.label(false), "untested");
-                row["why"] = format!("the harness does not compile: {e}").into();
+                let mut row = t.row(&t.label(false), CheckStatus::Untested);
+                row.why = Some(format!("the harness does not compile: {e}"));
                 totals.rows.push(row);
             }
             return totals;
@@ -245,8 +291,8 @@ pub(crate) fn run<'a>(
         if let Some(why) = why {
             println!("- {label}: not tested: {why}");
             totals.untested += 1;
-            let mut row = t.row(&label, "untested");
-            row["why"] = why.into();
+            let mut row = t.row(&label, CheckStatus::Untested);
+            row.why = Some(why);
             totals.rows.push(row);
             continue;
         }
@@ -257,27 +303,34 @@ pub(crate) fn run<'a>(
             Err(why) => {
                 println!("- {label}: not tested: {why}");
                 totals.untested += 1;
-                let mut row = t.row(&label, "untested");
-                row["why"] = why.into();
+                let mut row = t.row(&label, CheckStatus::Untested);
+                row.why = Some(why);
                 totals.rows.push(row);
                 continue;
             }
         };
         let failed = !st.violations.is_empty() || st.panic.is_some();
-        let mut row = t.row(&label, if failed { "violated" } else { "held" });
-        row["samples"] = st.samples.into();
-        row["requires_held"] = st.held.into();
-        row["returned"] = st.returned.into();
-        row["undetermined"] = st.undetermined.into();
-        let mut vs: Vec<serde_json::Value> = st
+        let mut row = t.row(&label, if failed { CheckStatus::Violated } else { CheckStatus::Held });
+        row.samples = Some(st.samples);
+        row.requires_held = Some(st.held);
+        row.returned = Some(st.returned);
+        row.undetermined = Some(st.undetermined);
+        row.violations = st
             .violations
             .iter()
-            .map(|v| serde_json::json!({ "what": v.what, "spec": v.spec.text, "cex": v.cex }))
+            .map(|v| CheckViolation {
+                what: v.what.into(),
+                spec: v.spec.text.clone(),
+                cex: v.cex.clone(),
+            })
             .collect();
         if let Some(cex) = &st.panic {
-            vs.push(serde_json::json!({ "what": PANICS, "spec": "", "cex": cex }));
+            row.violations.push(CheckViolation {
+                what: PANICS.into(),
+                spec: String::new(),
+                cex: cex.clone(),
+            });
         }
-        row["violations"] = vs.into();
         totals.rows.push(row);
         let mut summary = format!(
             "{} samples, requires held in {}, returned in {}",
