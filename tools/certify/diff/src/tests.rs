@@ -158,3 +158,65 @@ fn writes_nothing_under_the_lean_checkout() {
     newer(&lean, since, &mut changed);
     assert!(changed.is_empty(), "the harness wrote under --lean-dir: {changed:?}");
 }
+
+fn done(word: u8) -> Outcome {
+    Outcome::Done(obs::Obs {
+        success: true,
+        output: vec![word; 32],
+        logs: vec![],
+        storage: Default::default(),
+    })
+}
+
+fn out_of_gas() -> Outcome {
+    Outcome::Resource("OutOfGas(Basic)".into())
+}
+
+/// Without a completed solc result, solar and SolidCore agreeing is not agreement: the call is
+/// left uncounted, never `Agree`.
+#[test]
+fn solc_resource_limit_is_not_agreement() {
+    let (x, y) = (done(1), done(2));
+    assert_eq!(compare_call(&out_of_gas(), &x, &x, &x, true), CallCheck::SolcResource);
+    assert_eq!(compare_call(&out_of_gas(), &x, &x, &y, false), CallCheck::SolcResource);
+    // A completed solc result agreeing is agreement.
+    assert_eq!(compare_call(&x, &x, &x, &x, true), CallCheck::Agree);
+}
+
+/// With solc stopped, solar and SolidCore still diverge on their own.
+#[test]
+fn solc_resource_limit_keeps_other_divergences() {
+    let (x, y) = (done(1), done(2));
+    assert_eq!(
+        compare_call(&out_of_gas(), &x, &y, &y, false),
+        CallCheck::Diverge(vec![Kind::SolarVsSolidcore])
+    );
+    assert_eq!(
+        compare_call(&out_of_gas(), &x, &Outcome::NoResult, &x, false),
+        CallCheck::Diverge(vec![Kind::SolidcoreNoResult])
+    );
+    assert_eq!(
+        compare_call(&out_of_gas(), &x, &x, &y, true),
+        CallCheck::Diverge(vec![Kind::SolidcoreRuntimeVsSolidcore])
+    );
+}
+
+/// solar's bytes stopped on a resource limit leave the call out, whatever the other legs say.
+#[test]
+fn solar_resource_limit_is_skipped() {
+    let (x, y) = (done(1), done(2));
+    assert_eq!(compare_call(&x, &out_of_gas(), &y, &y, true), CallCheck::SolarResource);
+}
+
+#[test]
+fn every_leg_difference_is_named() {
+    let (x, y, z) = (done(1), done(2), done(3));
+    assert_eq!(
+        compare_call(&x, &y, &z, &z, true),
+        CallCheck::Diverge(vec![Kind::SolcVsSolidcore, Kind::SolarVsSolidcore, Kind::SolcVsSolar])
+    );
+    assert_eq!(
+        compare_call(&x, &x, &y, &y, false),
+        CallCheck::Diverge(vec![Kind::SolcVsSolidcore, Kind::SolarVsSolidcore])
+    );
+}

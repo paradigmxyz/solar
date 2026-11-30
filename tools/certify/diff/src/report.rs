@@ -149,6 +149,9 @@ pub struct Report {
     pub calls: usize,
     pub compared: usize,
     pub skipped_resource_limit: usize,
+    /// Calls left uncounted because solc's bytecode stopped on a resource limit while the other
+    /// legs agreed: no completed solc result, so no agreement.
+    pub skipped_solc_resource_limit: usize,
     pub solc_resource_limited: usize,
     pub functions: Vec<FunctionDoc>,
     pub incomplete_functions: Vec<String>,

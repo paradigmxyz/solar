@@ -158,6 +158,58 @@ struct FrontendEntry {
     report: frontend::FrontendReport,
 }
 
+/// How one call's legs compare.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CallCheck {
+    /// solar's bytes stopped on a resource limit: not compared, as the statement allows.
+    SolarResource,
+    /// solc's bytecode stopped on a resource limit while solar's bytes and SolidCore agree: with no
+    /// completed solc result this is not agreement, so the call is neither compared nor counted.
+    SolcResource,
+    /// All three legs completed with the same observable (and the runtime-only route too, where
+    /// it is compared).
+    Agree,
+    /// The legs differ, as these kinds say.
+    Diverge(Vec<Kind>),
+}
+
+/// Compares one call's legs: solc on an EVM, solar on an EVM, SolidCore's statement route and,
+/// with `runtime_route`, SolidCore's runtime-only route.
+pub(crate) fn compare_call(
+    solc: &Outcome,
+    solar: &Outcome,
+    solidcore: &Outcome,
+    runtime: &Outcome,
+    runtime_route: bool,
+) -> CallCheck {
+    if matches!(solar, Outcome::Resource(_)) {
+        return CallCheck::SolarResource;
+    }
+    let solc_done = !matches!(solc, Outcome::Resource(_));
+    let mut kinds = vec![];
+    if matches!(solidcore, Outcome::NoResult) {
+        kinds.push(Kind::SolidcoreNoResult);
+    } else {
+        if solc_done && solc != solidcore {
+            kinds.push(Kind::SolcVsSolidcore);
+        }
+        if solar != solidcore {
+            kinds.push(Kind::SolarVsSolidcore);
+        }
+    }
+    if solc_done && solc != solar {
+        kinds.push(Kind::SolcVsSolar);
+    }
+    if runtime_route && runtime != solidcore {
+        kinds.push(Kind::SolidcoreRuntimeVsSolidcore);
+    }
+    match (kinds.is_empty(), solc_done) {
+        (false, _) => CallCheck::Diverge(kinds),
+        (true, true) => CallCheck::Agree,
+        (true, false) => CallCheck::SolcResource,
+    }
+}
+
 fn storage_pairs(m: &std::collections::BTreeMap<U256, U256>) -> Vec<(U256, U256)> {
     m.iter().map(|(k, v)| (*k, *v)).collect()
 }
@@ -370,6 +422,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
     let mut compared = 0usize;
     let mut skipped_resource = 0usize;
     let mut solc_resource = 0usize;
+    let mut skipped_solc = 0usize;
     let mut per_fn: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
     for (i, (sig, c, _)) in calls.iter().enumerate() {
         let (a, b, l) = (&legs_solc[i], &legs_solar[i], &lrun.results[i]);
@@ -377,39 +430,31 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         let key = sig.trim_end_matches(" (sequence)").to_string();
         let e = per_fn.entry(key).or_default();
         e.0 += 1;
-        if matches!(b, Outcome::Resource(_)) {
-            skipped_resource += 1;
-            continue;
-        }
-        let solc_out = matches!(a, Outcome::Resource(_));
-        if solc_out {
+        if matches!(a, Outcome::Resource(_)) {
             solc_resource += 1;
         }
-        compared += 1;
-        e.1 += 1;
         // The runtime code alone (the loop route's source side) is compared where the contract
         // has no constructor parameters: with them, it lacks the deployment's other state.
-        let rt_differs = ctor.is_empty() && rt != l;
-        if (solc_out || a == l) && b == l && !rt_differs {
-            continue;
-        }
-        let mut kinds = vec![];
-        if matches!(l, Outcome::NoResult) {
-            kinds.push(Kind::SolidcoreNoResult);
-        } else {
-            if !solc_out && a != l {
-                kinds.push(Kind::SolcVsSolidcore);
+        let kinds = match compare_call(a, b, l, rt, ctor.is_empty()) {
+            CallCheck::SolarResource => {
+                skipped_resource += 1;
+                continue;
             }
-            if b != l {
-                kinds.push(Kind::SolarVsSolidcore);
+            CallCheck::SolcResource => {
+                skipped_solc += 1;
+                continue;
             }
-        }
-        if !solc_out && a != b {
-            kinds.push(Kind::SolcVsSolar);
-        }
-        if rt_differs {
-            kinds.push(Kind::SolidcoreRuntimeVsSolidcore);
-        }
+            CallCheck::Agree => {
+                compared += 1;
+                e.1 += 1;
+                continue;
+            }
+            CallCheck::Diverge(kinds) => {
+                compared += 1;
+                e.1 += 1;
+                kinds
+            }
+        };
         divergences.push(Divergence {
             index: i,
             function: sig.clone(),
@@ -509,6 +554,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         calls: calls.len(),
         compared,
         skipped_resource_limit: skipped_resource,
+        skipped_solc_resource_limit: skipped_solc,
         solc_resource_limited: solc_resource,
         functions: fn_reports,
         incomplete_functions: incomplete,

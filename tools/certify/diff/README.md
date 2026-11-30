@@ -45,7 +45,9 @@ reproducible.
 Comparison rules:
 - A call on which solar's bytes stop on a resource limit (out of gas, 1024 stack items or 1024 call
   frames) is not compared. The statement lets the bytecode fail that way below its gas bound.
-  When only solc's bytecode stops so, its leg is left out of that call. The report counts both.
+  When only solc's bytecode stops so, there is no completed solc result. A difference between
+  solar and SolidCore on that call is still a divergence, but agreement is not counted: the call is
+  neither compared nor agreeing (`skipped_solc_resource_limit`).
 - Any other difference is a divergence, labeled `solc-vs-solidcore`, `solar-vs-solidcore`,
   `solc-vs-solar` or `solidcore-no-result`. A valid call on which `Source.run` gives no result
   refutes the published statement. A difference between the two SolidCore routes is labeled
