@@ -1,0 +1,88 @@
+{
+  "contract": "Bump",
+  "concrete": true,
+  "constructor": null,
+  "events": [],
+  "fallback": null,
+  "receive": false,
+  "immutables": [],
+  "storage": [],
+  "linearization": [
+    "Bump"
+  ],
+  "natspec": [],
+  "functions": [
+    {
+      "name": "bump",
+      "signature": "bump(uint256)",
+      "selector": 1,
+      "kind": "function",
+      "inputs": [
+        {
+          "name": "n",
+          "abi_type": "uint256",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "outputs": [],
+      "mutability": "nonpayable",
+      "declared_in": "Bump",
+      "natspec": [],
+      "span": {
+        "file": "Bump.sol",
+        "start": 100,
+        "end": 200,
+        "line": 6,
+        "column": 5
+      }
+    },
+    {
+      "name": "sum",
+      "signature": "sum(uint256)",
+      "selector": 2,
+      "kind": "function",
+      "inputs": [
+        {
+          "name": "n",
+          "abi_type": "uint256",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "abi_type": "uint256",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "mutability": "pure",
+      "declared_in": "Bump",
+      "natspec": [],
+      "span": {
+        "file": "Bump.sol",
+        "start": 290,
+        "end": 400,
+        "line": 14,
+        "column": 5
+      }
+    }
+  ]
+}
