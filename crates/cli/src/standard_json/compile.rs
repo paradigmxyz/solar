@@ -348,6 +348,8 @@ fn compile(
     }
     opts.input = sources.keys().map(ToString::to_string).collect();
     opts.unstable.keep_asts = output_selection.requests_ast();
+    // NOTE: the certification facts are read from the AST JSON, which needs the ASTs.
+    opts.unstable.keep_asts |= opts.unstable.emit_certify_facts.is_some();
 
     let sess = solar_interface::Session::builder()
         .source_map(Arc::clone(&source_map))

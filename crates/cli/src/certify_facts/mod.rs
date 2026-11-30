@@ -48,6 +48,9 @@ const UNROLL_BUDGET: u64 = 256;
 /// Writes the facts of every contract to the directory `-Zemit-certify-facts` names.
 pub(crate) fn emit(gcx: Gcx<'_>) -> Result {
     let Some(dir) = gcx.sess.opts.unstable.emit_certify_facts.as_deref() else { return Ok(()) };
+    if !gcx.sess.opts.unstable.keep_asts {
+        return Err(gcx.dcx().err("-Zemit-certify-facts: the ASTs were not kept").emit());
+    }
     let ast_json = gcx.ast_json(false);
     let mut asts = BTreeMap::new();
     let mut files = FxHashMap::default();
