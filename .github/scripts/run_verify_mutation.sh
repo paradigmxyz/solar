@@ -2,8 +2,9 @@
 # Sampled mutation testing of solar-verify's soundness (see crates/verify/README.md, Soundness
 # mutation testing). Draws seed files from the verifier's examples and cases in an order fixed by
 # MUTATION_SEED, and runs MUTATION_PER_FILE mutants of each until MUTATION_FILES files have
-# completed; a file the verifier refuses as a whole does not count. Fails on a false proof, a run
-# without an oracle result, a timeout, or too few completed files. The log names only the file and
+# completed; a file the verifier rejects as a whole, or one where the oracle can test none of the
+# proofs, does not count. Fails on a false proof, a verifier crash, a run without an oracle
+# result, a timeout, any other status, or too few completed files. The log names only the file and
 # the seed: rerun it locally to see the mutant and the counterexample.
 set -euo pipefail
 
@@ -38,8 +39,8 @@ for f in "${order[@]}"; do
             fail=1
             ;;
         2)
-            if grep -q 'the file does not verify' "$log"; then
-                echo "skipped $f: the verifier refuses the whole file"
+            if grep -q '^error: the file does not verify' "$log"; then
+                echo "skipped $f: the verifier rejects the whole file"
                 continue
             fi
             echo "::error file=crates/verify/$f::mutate --soundness could not run"
@@ -47,6 +48,14 @@ for f in "${order[@]}"; do
             ;;
         3)
             echo "::error file=crates/verify/$f::runs without an oracle result"
+            fail=1
+            ;;
+        4)
+            echo "skipped $f: the oracle can test none of its proofs (not counted)"
+            continue
+            ;;
+        5)
+            echo "::error file=crates/verify/$f::the verifier crashed"
             fail=1
             ;;
         124)
