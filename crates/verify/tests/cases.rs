@@ -2895,3 +2895,8 @@ fn create_quiet_writes() {
 fn create_quiet_name_mode() {
     name_mode_bad("tests/cases/create_quiet.sol");
 }
+
+#[test]
+fn shl_spec() {
+    check("tests/cases/shl_spec.sol")
+}
