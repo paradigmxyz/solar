@@ -1486,7 +1486,10 @@ fn write_state(
     let mut pool: Vec<BigInt> = if correlate { args.to_vec() } else { vec![] };
     for (j, s) in slots.iter().enumerate() {
         let (val, mut keys) = (&s.val, vec![]);
-        if written.as_ref().is_some_and(|w| !w.contains(&s.name)) {
+        // An instance of a contract is code the contract deployed or was given: a random address
+        // in its place runs nothing the proofs speak of.
+        let instance = matches!(s.val.ty, Ty::Contract(_));
+        if correlate && instance || written.as_ref().is_some_and(|w| !w.contains(&s.name)) {
             // Only the constructor writes it: read it at the keys the specs may name.
             if let Some(k) = &s.key {
                 keys.extend(
