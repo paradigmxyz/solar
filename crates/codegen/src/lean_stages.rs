@@ -186,8 +186,7 @@ pub fn reserve(dir: &Path) -> std::result::Result<PathBuf, String> {
         return Err(format!("`{}` does not name a directory", dir.display()));
     };
     let parent = parent_of(dir);
-    fs::create_dir_all(parent)
-        .map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
+    fs::create_dir_all(parent).map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
     let pid = std::process::id();
     for n in 0u32.. {
         let staging = parent.join(format!(".{name}.tmp-{pid}-{n}"));
@@ -2013,10 +2012,13 @@ pub fn write_manifest(
     write(gcx, &dir.join("Manifest.lean"), lean.as_bytes())?;
 
     // The thread count is the host's (zero resolves to its cores) and changes no output: the
-    // options leave it out, so that the manifest is the same on every host.
+    // options leave it out, so that the manifest is the same on every host. So is the temporary
+    // directory the stages are written to, which is the process's own.
     let threads = format!("language: {:?}, threads: {:?},", opts.language, opts.threads);
+    let mut shown = opts.clone();
+    shown.unstable.lean_stages_staging = None;
     let options =
-        format!("{opts:?}").replacen(&threads, &format!("language: {:?},", opts.language), 1);
+        format!("{shown:?}").replacen(&threads, &format!("language: {:?},", opts.language), 1);
     let mut json = serde_json::json!({
         "contract": contract,
         "namespace": ns,
