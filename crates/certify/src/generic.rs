@@ -347,13 +347,19 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
     }
 
     // Recursion (generic.py 1213-1248): one function calling itself with a measure has cut
-    // points; any other cycle blocks.
+    // points, but the driver has no route that proves it (generic.py's recursion route proves
+    // one pinned program and still ends BLOCKED), so it blocks too; any other cycle blocks as
+    // unsupported.
     for r in &facts.recursion {
-        if r.functions.len() == 1 && r.decreases.as_deref().is_some_and(|d| !d.trim().is_empty()) {
-            continue;
-        }
         let names: Vec<&str> = r.functions.iter().map(|f| bare(f)).collect();
-        let detail = if names.len() > 1 {
+        let detail = if r.functions.len() == 1
+            && r.decreases.as_deref().is_some_and(|d| !d.trim().is_empty())
+        {
+            format!(
+                "{}: one function calling itself, with @custom:decreases: the driver has no route that proves recursion",
+                names[0]
+            )
+        } else if names.len() > 1 {
             format!(
                 "unsupported: {} can call each other (only one function calling itself, with @custom:decreases, has cut points)",
                 names.join(" and ")
@@ -926,6 +932,13 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    /// Drops the fixture's measured recursion (its cycle and the feature at its span), for tests
+    /// of an envelope it would otherwise block.
+    fn without_recursion(v: &mut Value) {
+        v["recursion"] = json!([]);
+        v["features"].as_array_mut().unwrap().retain(|f| f["feature"] != "recursion");
+    }
+
     fn line(facts: &SourceFacts, opts: &Options) -> String {
         match blocked(facts, &iface(), opts) {
             Some(b) => Outcome::Blocked(b).line(),
@@ -934,15 +947,15 @@ mod tests {
     }
 
     #[test]
-    fn measured_recursion_is_admitted_and_the_counted_loop_blocks() {
+    fn measured_recursion_and_the_counted_loop_block() {
         assert_data_eq!(
             line(&facts(), &Options::default()),
             str![
-                "BLOCKED: loop (1x, first line 7: bump: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet)"
+                "BLOCKED: loop (1x, first line 7: bump: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet); recursion (1x, first line 15: sum: one function calling itself, with @custom:decreases: the driver has no route that proves recursion)"
             ]
         );
         let opts = Options { invariants: true, ..Options::default() };
-        assert!(line(&facts(), &opts).ends_with("; the supplied invariants file is not consumed)"));
+        assert!(line(&facts(), &opts).contains("; the supplied invariants file is not consumed)"));
     }
 
     #[test]
@@ -1066,7 +1079,10 @@ bump: outside the source erasure's counted loop: a nested loop: the erasure cove
 
     #[test]
     fn closed_trip_counts_unroll() {
-        let f = with(|v| v["loops"][0]["trip_count"] = json!("4"));
+        let f = with(|v| {
+            v["loops"][0]["trip_count"] = json!("4");
+            without_recursion(v);
+        });
         let env = envelope(&f, &iface(), &Options::default());
         assert!(env.reasons.is_empty());
         assert_eq!(env.unrolled.len(), 1);
@@ -1109,6 +1125,7 @@ bump: outside the source erasure's counted loop: a nested loop: the erasure cove
         let f = with(|v| {
             v["loops"][0]["creation_only"] = json!(true);
             v["features"] = json!([feature("value transfer", 3, "constructor  is payable", true)]);
+            without_recursion(v);
         });
         let env = envelope(&f, &iface(), &Options::default());
         assert!(env.blocked().is_none());
@@ -1129,7 +1146,10 @@ bump: outside the source erasure's counted loop: a nested loop: the erasure cove
     fn no_functions() {
         let mut i = iface();
         i.functions.clear();
-        let f = with(|v| v["loops"] = json!([]));
+        let f = with(|v| {
+            v["loops"] = json!([]);
+            without_recursion(v);
+        });
         assert_data_eq!(
             Outcome::Blocked(blocked(&f, &i, &Options::default()).unwrap()).line(),
             str!["BLOCKED: no functions (1x, first the contract has no external functions)"]
@@ -1185,7 +1205,10 @@ parameter e of type uint8: only uintN and address words are bound for every argu
             }))
             .unwrap(),
         );
-        let f = with(|v| v["loops"] = json!([]));
+        let f = with(|v| {
+            v["loops"] = json!([]);
+            without_recursion(v);
+        });
         let env = envelope(&f, &i, &Options::default());
         assert!(env.blocked().is_none());
         assert_eq!(constructor_widths(&env), vec![64]);
