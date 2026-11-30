@@ -560,7 +560,8 @@ impl<'p, 'a> Cx<'p, 'a> {
                 let m = m.as_str();
                 if let ExprKind::Ident(l) = &b.peel_parens().kind {
                     let l = l.as_str();
-                    if matches!(l, "abi" | "bytes" | "string" | "block" | "msg" | "tx")
+                    if matches!(l, "bytes" | "string")
+                        || (matches!(l, "abi" | "block" | "msg" | "tx") && self.prog.global(l))
                         || self.prog.udvt_named(b.peel_parens()).is_some()
                     {
                         return Callees::Builtin;

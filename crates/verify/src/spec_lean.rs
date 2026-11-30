@@ -960,7 +960,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                     }
                     return Ok(Val::Term(t));
                 }
-                if n == "keccak256" && !self.quants.is_empty() && !self.in_fn {
+                if n == "keccak256" && self.p.global(n) && !self.quants.is_empty() && !self.in_fn {
                     // The binders the hashed bytes encode directly: `abi.encode(..)` whose every
                     // argument that reads a binder is that binder itself, each once. Distinct
                     // values of those binders are then distinct inputs, so their domain counts.
@@ -971,7 +971,7 @@ impl<'p, 'a> Cx<'p, 'a> {
                             return None;
                         };
                         let ExprKind::Member(b, m) = &enc.kind else { return None };
-                        if !matches!(&b.kind, ExprKind::Ident(i) if i.as_str() == "abi")
+                        if !matches!(&b.kind, ExprKind::Ident(i) if i.as_str() == "abi" && self.p.global("abi"))
                             || m.as_str() != "encode"
                         {
                             return None;
@@ -2068,10 +2068,14 @@ fn call_kind(p: &Program<'_>, c: &Contract<'_>, callee: &Expr<'_>) -> CallKind {
         ExprKind::Type(_) | ExprKind::TypeCall(_) => CallKind::Builtin,
         ExprKind::New(_) => CallKind::External,
         ExprKind::Ident(i) => match i.as_str() {
-            "selfdestruct" | "suicide" => CallKind::SelfDestruct,
+            "selfdestruct" | "suicide" if p.global(i.as_str()) => CallKind::SelfDestruct,
+            "payable" | "type" => CallKind::Builtin,
             "require" | "assert" | "revert" | "keccak256" | "sha256" | "ripemd160"
             | "ecrecover" | "addmod" | "mulmod" | "blockhash" | "blobhash" | "gasleft"
-            | "payable" | "type" => CallKind::Builtin,
+                if p.global(i.as_str()) =>
+            {
+                CallKind::Builtin
+            }
             n if is_fn(n) => CallKind::Internal(n.to_string()),
             n if is_type(n) => CallKind::Builtin,
             _ => CallKind::Unknown,
@@ -2083,7 +2087,7 @@ fn call_kind(p: &Program<'_>, c: &Contract<'_>, callee: &Expr<'_>) -> CallKind {
                 if b == "super" {
                     return CallKind::Internal(m.to_string());
                 }
-                if matches!(b, "abi" | "bytes" | "string") {
+                if matches!(b, "bytes" | "string") || (b == "abi" && p.global(b)) {
                     return CallKind::Builtin;
                 }
                 if let Some(d) = p.contract(b) {

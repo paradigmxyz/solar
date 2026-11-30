@@ -273,6 +273,16 @@ impl<'a> Program<'a> {
         self.declared.contains(n)
     }
 
+    /// Whether a use of `n`, the name of one of Solidity's globals (`abi`, `keccak256`,
+    /// `require`, `msg`, ..), means that global: only where the program's code declares nothing
+    /// named `n`. Solidity lets a function, a variable, a parameter, a type or an import alias
+    /// shadow a global, and a declaration anywhere may be what a use means, so then no use of the
+    /// name is taken for the global: it is resolved as code, or refused. Every recognizer of a
+    /// global by its name asks this first, so a shadowed name never gets the global's meaning.
+    pub(crate) fn global(&self, n: &str) -> bool {
+        !self.declares(n)
+    }
+
     /// The `@custom:succeeds-to-here` statement of `f`'s own body, if it has one: its
     /// succeeds-if then promises only that the statement is reached without a revert, so no
     /// caller (nor the Lean export) may take it as a promise that the call returns.
