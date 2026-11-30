@@ -184,7 +184,7 @@ fn emit_lean_manifests(
         })
         .collect();
     let binary = running_executable(gcx)?;
-    let info = lean_manifest_info(&arguments, sources, &binary);
+    let info = lean_manifest_info(gcx, &arguments, sources, &binary);
     let mut written = BTreeMap::new();
     for (&id, artifact) in artifacts {
         let name = gcx.hir.contract(id).name.as_str();
@@ -227,14 +227,23 @@ fn running_executable(gcx: Gcx<'_>) -> Result<Vec<u8>> {
 
 /// What a stage manifest binds besides a contract's own outputs.
 fn lean_manifest_info<'a>(
+    gcx: Gcx<'_>,
     arguments: &'a [String],
     sources: Vec<(String, &'a [u8])>,
     binary: &[u8],
 ) -> solar_codegen::lean_stages::ManifestInfo<'a> {
+    let remappings = gcx
+        .sess
+        .opts
+        .import_remappings
+        .iter()
+        .map(|r| (r.context.clone(), r.prefix.clone(), r.path.clone()))
+        .collect();
     solar_codegen::lean_stages::ManifestInfo {
         compiler: solar_config::version::solc_compat_version(),
         arguments,
         sources,
+        remappings,
         build: solar_codegen::lean_stages::BuildInfo {
             commit: solar_config::version::commit_sha(),
             tree_clean: solar_config::version::tree_clean(),
@@ -263,7 +272,7 @@ fn emit_mir_input_manifest(
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let sources = vec![(file.name.display().to_string(), file.src.as_bytes())];
     let binary = running_executable(gcx)?;
-    let info = lean_manifest_info(&arguments, sources, &binary);
+    let info = lean_manifest_info(gcx, &arguments, sources, &binary);
     let name = module.name.as_str();
     solar_codegen::lean_stages::write_manifest(gcx, name, runtime, libraries, &[], &[], &info)
 }

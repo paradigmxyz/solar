@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 use solar_certify_schema::{
     self as schema, Envelope, Hex, Word,
     manifest::{
-        Bytecode, Compiler, DataEntry, ImmutablePlaceholder, Schedule, ScheduledBlock,
+        Bytecode, Compiler, DataEntry, ImmutablePlaceholder, Remapping, Schedule, ScheduledBlock,
         ScheduledCall, ScheduledFunction, Slot, SourceFile, StageEntry, StageKind, StageManifest,
+        closure_sha256,
     },
     stage::{
         Program, Stage,
@@ -1190,14 +1191,28 @@ pub(super) fn documents(
         .collect::<Vec<_>>();
     data.sort_by(|a, b| (a.offset, a.size, &a.key).cmp(&(b.offset, b.size, &b.key)));
     let build = &info.build;
+    let sources = info
+        .sources
+        .iter()
+        .map(|(path, bytes)| SourceFile { path: path.clone(), sha256: digest(bytes) })
+        .collect::<Vec<_>>();
+    let remappings = info
+        .remappings
+        .iter()
+        .map(|(context, prefix, path)| Remapping {
+            context: context.clone(),
+            prefix: prefix.clone(),
+            path: path.clone(),
+        })
+        .collect::<Vec<_>>();
+    // NOTE: a closure that names a path twice has no digest, so the manifest records none.
+    let source_closure_sha256 = closure_sha256(&sources, &remappings).ok();
     let manifest = StageManifest {
         contract: binding.contract.to_string(),
         namespace: binding.namespace.clone(),
-        sources: info
-            .sources
-            .iter()
-            .map(|(path, bytes)| SourceFile { path: path.clone(), sha256: digest(bytes) })
-            .collect(),
+        sources,
+        remappings,
+        source_closure_sha256,
         compiler: Compiler {
             version: info.compiler.to_string(),
             commit: build.commit.map(ToOwned::to_owned),
@@ -1209,8 +1224,6 @@ pub(super) fn documents(
         evm_version: binding.evm_version.clone(),
         optimization: binding.optimization.clone(),
         stages: entries,
-        remappings: Vec::new(),
-        source_closure_sha256: None,
         bytecode: Bytecode {
             hex: Hex(binding.runtime.to_vec()),
             sha256: digest(binding.runtime),
