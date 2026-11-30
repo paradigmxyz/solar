@@ -132,6 +132,13 @@ pub enum Cmd {
     /// Runs one step of a run in its own cgroup and sandbox (the driver's own wrapper).
     #[command(hide = true)]
     Step(StepArgs),
+    /// Waits for an admitted step's admission, then runs it (the step wrapper's own).
+    #[command(hide = true)]
+    Hold {
+        /// The command.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
     Pins {
         /// Regenerate the file from this solidity-lean checkout instead of checking it.
         #[arg(long, value_name = "DIR")]
@@ -272,6 +279,7 @@ pub fn main() -> ExitCode {
     let result = match cli.command {
         Cmd::Run(args) => run_prepare(&root, &env, &args, &command, &mut stdout, &mut stderr),
         Cmd::Step(s) => step_command(&s),
+        Cmd::Hold { argv } => step::hold(&argv),
         Cmd::Pins { write } => pins_command(&root, write.as_deref(), &mut stdout),
         Cmd::Bind(args) => bind_command(&root, &env, &args, &mut stderr),
     };
