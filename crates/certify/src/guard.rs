@@ -301,12 +301,15 @@ mod tests {
             c(None).line(),
         ];
         assert!(c(Some(&["mismatch"])).passed() && !c(Some(&["timeout"])).passed());
-        assert_data_eq!(lines.join("\n"), str![[r#"
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
 negative evm-add-sub: refused as mismatch
 negative evm-add-sub: NOT refused (expected mismatch)
 negative evm-add-sub: refused as timeout (expected mismatch)
 negative evm-add-sub: Lean wrote no report (expected mismatch)
-"#]]);
+"#]]
+        );
         let mut report: LeanReport = fixture("lean_report.json");
         report.theorems[0].status = TheoremStatus::Failed;
         report.theorems[0].class = Some("mismatch".into());
@@ -340,7 +343,9 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
         ] {
             left.push(format!("{d}: {}", root.join(d).exists()));
         }
-        assert_data_eq!(left.join("\n"), str![[r#"
+        assert_data_eq!(
+            left.join("\n"),
+            str![[r#"
 .lake/build: true
 .lake/build/lib: false
 .lake/config: false
@@ -348,7 +353,8 @@ negative evm-add-sub: Lean wrote no report (expected mismatch)
 .lake/certify-x.log: false
 .lake/packages/mathlib/.lake/build: true
 vendor/evm/.lake/build: false
-"#]]);
+"#]]
+        );
     }
 
     #[test]
