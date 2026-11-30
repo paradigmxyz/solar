@@ -310,8 +310,13 @@ class SolcOutput:
             ):
                 raise Failed(f"solc --standard-json has no index and AST for {name}")
             decoded[name] = (v["id"], v["ast"])
-        contracts = (raw.get("contracts") or {}).get(entry, {})
-        if not isinstance(contracts, dict):
+        by_source = raw.get("contracts", {})
+        if not isinstance(by_source, dict):
+            raise Failed("solc --standard-json has malformed contracts")
+        contracts = by_source.get(entry, {})
+        if not isinstance(contracts, dict) or not all(
+            isinstance(v, dict) for v in contracts.values()
+        ):
             raise Failed(f"solc --standard-json has malformed contracts for {entry}")
         return SolcOutput(errors, decoded, contracts)
 
@@ -424,7 +429,10 @@ def line_of(text, node, closure=None):
         # Not a source of this compile: no line of any file it read is the node's.
         return f"source {src.index} byte {src.offset}"
     if source.name == closure.entry:
-        return f"line {text.encode()[: src.offset].count(NL) + 1}"
+        # The entry's bytes as solc read them: TEXT may have had its line endings translated
+        # (CRLF read as LF), which would shift every byte offset after the first.
+        data = source.data if source.data is not None else text.encode()
+        return f"line {data[: src.offset].count(NL) + 1}"
     if source.data is None:
         # An imported file that cannot be read back: its byte offset, never a line of TEXT.
         return f"{source.name} byte {src.offset}"

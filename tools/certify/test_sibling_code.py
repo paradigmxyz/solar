@@ -380,6 +380,33 @@ class ClosureCode(unittest.TestCase):
             f"source 99 byte {offset}",
         )
 
+    def test_crlf_entry_lines(self):
+        """An entry with CRLF line endings is placed by the bytes solc read, not by its text with
+        the line endings translated (which would shift every offset by one byte a line)."""
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            src = (
+                "// SPDX-License-Identifier: MIT\r\npragma solidity ^0.8.20;\r\n"
+                + "\r\n" * 40
+                + "contract C {\r\n    function f() external view returns (uint256 r) {\r\n"
+                + "assembly { r := gas() }\r\n    }\r\n}\r\n"
+            )
+            (d / "C.sol").write_bytes(src.encode())
+            ast, _ = generic.solc_ast(str(SOLC), d / "C.sol")
+            asm = next(
+                n for n in generic.walk(ast) if n.get("nodeType") == "InlineAssembly"
+            )
+            self.assertEqual(
+                generic.line_of((d / "C.sol").read_text(), asm, ast.closure), "line 45"
+            )
+
+    def test_malformed_contracts_fail(self):
+        """A contracts field of solc's output that is not a map of maps fails the run."""
+        ok = {"sources": {"T.sol": {"id": 0, "ast": {"nodes": []}}}}
+        for contracts in ([], {"T.sol": []}, {"T.sol": {"T": 7}}):
+            with self.assertRaises(generic.Failed):
+                generic.SolcOutput.parse({**ok, "contracts": contracts}, "T.sol")
+
 
 if __name__ == "__main__":
     unittest.main()
