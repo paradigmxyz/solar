@@ -46,6 +46,28 @@ prints `certify: error: MESSAGE` and exits non-zero:
    its SHA-256, the bytecode with its SHA-256, and every stage file with its own.
 7. The `certify_request`, naming every document with its SHA-256.
 
+## Around Lean
+
+- `CERTIFY_CLEAN_BUILD=1` removes every build directory of the checkout and its path dependencies
+  (not `.lake/packages`), lake's configuration cache and the driver's `.lake/certify*` files
+  first; without it the run records the trusted-build caveat.
+- Every module builds through the hidden `solar-certify step` wrapper (after `CERTIFY_WRAP`): a
+  mount namespace whose home is read-only but the package's `.lake/build` (`sandbox.sh`), and,
+  when `CERTIFY_CGROUP_PARENT` names a delegated cgroup, a child cgroup capped at
+  `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MB without swap, whose admission goes to
+  `admission/<step>.json` and into the manifest. Without a delegated subtree the run is admitted
+  against its own cgroup (`admit.sh`). The package's oleans are snapshotted before the builds and
+  any change outside the module list Lean's report names fails the run (`guard_build.py`).
+- The negative controls (`--no-negatives` skips them): the expected classes come from the pinned
+  checkout's `Certify/Negative/negatives-table.json`. For each mutation, the first stage with a
+  site for it is edited, written beside the original with a copy of the stage manifest, and
+  named by `certify_request.<id>.json`, whose `negative` carries the id and expected class; the
+  mutant passes when Lean's report refuses a theorem with that class. Without the table no
+  control runs, the run records a caveat and cannot reach `CERTIFIED`.
+- solar-verify: the `pins` document's `BinaryPin` has no fields for `solar-verify.pin`'s
+  `binary` and `tree`, so `provenance::check_solar_verify` reads them (and checks the binary's
+  SHA-256) from `tools/certify/solar-verify.pin` until a schema minor version adds them.
+
 ## Files of a run
 
 Relative to the run's directory (`run::Layout`):
