@@ -87,7 +87,7 @@
 //! They are built from the compiler's data structures, never from the Lean text. Until every late
 //! value is known, each stage is kept pending in a serde-typed file of the hidden `.pending`
 //! directory of the contract's stage directory, its late values a typed list of patches by
-//! function, block and instruction; [`backend_words`] and [`write_manifest`] place them, and
+//! function, block and instruction; `backend_words` and [`write_manifest`] place them, and
 //! [`write_manifest`] writes the documents, `stages.json` last, and removes `.pending`.
 //! `stages.json` also lists every source the compilation read, imports included, with its digest,
 //! the import remappings, and the digest of that closure. Each source's path is the one solar
