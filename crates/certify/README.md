@@ -56,9 +56,9 @@ prints `certify: error: MESSAGE` and exits non-zero:
    `-Zemit-certify-facts` into the run's directory, under the run's own namespace
    `-Zlean-stages-namespace=SolarTV.Export.NAME`, or under the one the inputs' `shape.json` names
    in `export_ns`, whose last segment must be the contract): the export must leave the bytecode
-   as it is, the bytecode must be the pin `bytecode.hex` (written when missing), and the stage
-   manifest must name the source with its SHA-256, the bytecode with its SHA-256, the run's
-   namespace, and every stage file with its own.
+   as it is, the bytecode must be the pin `bytecode.hex` (written when missing), the stage
+   manifest must name the run's namespace, and it must pass the provenance check every route
+   passes (below, [Provenance on every route](#provenance-on-every-route)).
 7. The generic route's envelope (`generic`): a `source_facts` document without what the statement
    reads (each feature's name, line and detail, each loop's function and line) is refused; a source
    outside the subset, a runtime bytecode with opcodes outside the fragment, or a final EVM IR
@@ -82,6 +82,42 @@ prints `certify: error: MESSAGE` and exits non-zero:
    without succeeds-if conditions is recorded as a caveat); `loop_fuel` and `loop_candidate`,
    since the loop routes that need them are `BLOCKED` before the request; and `backend_output`,
    since the driver runs no backend.
+
+## Provenance on every route
+
+Every route of a run, the loop routes included, starts from one export, and
+`run::compile_and_export` checks it once, in `run::check_provenance`, before anything reads it.
+The stage manifest must name:
+
+- the run's source with its SHA-256, the bytecode solar printed with its SHA-256, and every stage
+  document with the digest of the file beside it;
+- the solar that ran: `compiler.commit` is the commit its `--version` reports,
+  `compiler.binary_sha256` the SHA-256 the driver hashed before the compile, and
+  `compiler.tree_clean` is true (only a scratch run, `--prepare-only` with
+  `CERTIFY_ALLOW_FOREIGN_SOLAR=1`, accepts an unclean tree);
+- exactly the `arguments` the driver ran solar with: the source, the run's options,
+  `--emit=bin-runtime` and the export flags;
+- the `evm_version` and `optimization` the options state (`--evm-version`, `-O` or `--optimize`;
+  an option the run leaves out leaves solar's default, which the `arguments` check already binds);
+- no remapping, and a `source_closure_sha256` that is `manifest::closure_sha256` of its sources.
+
+Only that check makes a `run::Provenance`, every `run::Export` carries one, and `run::finish`, the
+one writer of a record, refuses a record whose commit, solar digest or options are not the ones
+the check passed. A loop the generic route does not unroll (`Route::LoopErasure`,
+`Route::While`) is exported and checked as any other source and then ends `BLOCKED` at the
+envelope (step 7), before any request, so no loop route writes a record yet; when one is enabled,
+it starts from the same checked export. `tests/it/provenance.rs` edits each field after solar
+writes it, on a plain source and on a counted loop, and every edit is refused.
+
+`tools/certify`'s loop route (`generic.py`'s loop branch, then `loop_final.py`) did not run
+through `scripts/certify`: it published a `CERTIFIED` verdict at the bounded loop tier after
+comparing the source's digest, the runtime bytes with a fresh compile and the shape of the stage
+list, and only the presence of a compiler name. No stage digest, compiler commit, tree state or
+binary digest from the manifest, option, EVM version, optimization or bytecode pin was compared
+(its gate's own comment says so), the solar digest was checked only when `CERTIFY_SOLAR_SHA256`
+was set, and `CERTIFY_ALLOW_FOREIGN_SOLAR=1` waived the foreign-solar check with no CI refusal and
+no caveat. `scripts/certify` itself checked the stage digests, the sources and the bytecode, but
+not the manifest's compiler, arguments, EVM version or optimization against the run.
 
 ## The binding gate
 
