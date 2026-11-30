@@ -11,6 +11,8 @@ use std::{
     process::Command,
 };
 
+mod bind;
+
 const DRIVER: &str = env!("CARGO_BIN_EXE_solar-certify");
 
 fn solar() -> Option<PathBuf> {
