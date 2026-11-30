@@ -24,10 +24,11 @@
 //! (solar-verify encodes them through a table that differs from `2 ^ k` past 255), `~`, strings and
 //! dynamic bytes, mappings with `bytesN` keys (left-aligned in the hashed word, which
 //! solar-verify's `uintN` model of `bytesN` does not show), arrays of structs, `@custom:check`
-//! (enforced only by `--instrument`, which changes the bytecode), spec functions whose body is
-//! neither a single return nor straight-line code (see `Cx::straight_line`), and ensures that read
-//! a reference parameter the body writes (a memory struct or array, whose final contents no
-//! observable shows). An ensures that reads a value parameter the body reassigns reads the
+//! (enforced only by `--instrument`, which changes the bytecode), a function with a
+//! `@custom:succeeds-to-here` statement (its succeeds-if holds only up to it), spec functions whose
+//! body is neither a single return nor straight-line code (see `Cx::straight_line`), and ensures
+//! that read a reference parameter the body writes (a memory struct or array, whose final contents
+//! no observable shows). An ensures that reads a value parameter the body reassigns reads the
 //! argument as the caller passed it, as solar-verify's postconditions do (`Vc::spec_exit_env`):
 //! it is exported as `.arg`.
 //!
@@ -1804,11 +1805,18 @@ impl<'p, 'a> Cx<'p, 'a> {
     }
 }
 
+/// Why a function with a `@custom:succeeds-to-here` statement is not exported: its succeeds-if
+/// promises only that the statement is reached, and `succeedsIf` says that the call returns.
+const MARKED: &str = "@custom:succeeds-to-here: the succeeds-if holds only up to this statement, and an exported succeedsIf says that the call returns: not exported";
+
 /// The constructor `f`'s spec `(params, requires, ensures, succeedsIf)`: as a function's, over its
 /// arguments, the deployment's environment and the storage it leaves. `old` would read the state
 /// before the constructor runs, which no observable shows: refused.
 fn ctor_spec<'p, 'a>(cx: &mut Cx<'p, 'a>, program: &'p Program<'a>, f: &'p Func<'a>) -> R<CtorOut> {
     let sp = f.item.header.span;
+    if let Some(mark) = program.succeeds_mark(f) {
+        return Err((mark, MARKED.into()));
+    }
     for s in f.requires.iter().chain(&f.ensures).chain(&f.succeeds) {
         let mut old = false;
         walk::sub_exprs(s.expr, &mut |x| {
@@ -2643,6 +2651,9 @@ pub(crate) fn export(program: &Program<'_>, unit: &SourceUnit<'_>, opts: &Opts) 
                 && invs.is_empty()
             {
                 continue;
+            }
+            if let Some(sp) = program.succeeds_mark(f) {
+                return Err((sp, MARKED.into()));
             }
             let mut params = vec![];
             for (i, v) in f.item.header.parameters.vars.iter().enumerate() {

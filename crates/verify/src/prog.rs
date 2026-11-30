@@ -215,6 +215,8 @@ pub(crate) struct Program<'a> {
     pub udvt_bytes: FxHashSet<String>,
     /// spans of variable-declaration statements that carry specs (--instrument keeps their scope)
     pub decl_stmts: FxHashSet<Span>,
+    /// Statements that carry `@custom:succeeds-to-here` (see `Vc::live_marks`).
+    pub succeeds_marks: FxHashSet<Span>,
     /// `@custom:invariant` on a struct declaration, over its field names
     pub struct_invs: FxHashMap<String, Vec<Spec<'a>>>,
     /// constants with a literal integer value (to size fixed arrays)
@@ -269,6 +271,24 @@ impl<'a> Program<'a> {
     /// Whether the Solidity code declares something named `n` anywhere in the program.
     pub(crate) fn declares(&self, n: &str) -> bool {
         self.declared.contains(n)
+    }
+
+    /// The `@custom:succeeds-to-here` statement of `f`'s own body, if it has one: its
+    /// succeeds-if then promises only that the statement is reached without a revert, so no
+    /// caller (nor the Lean export) may take it as a promise that the call returns.
+    pub(crate) fn succeeds_mark(&self, f: &Func<'_>) -> Option<Span> {
+        if self.succeeds_marks.is_empty() {
+            return None;
+        }
+        let mut found = None;
+        for s in f.item.body.iter().flat_map(|b| b.stmts.iter()) {
+            crate::walk::all_stmts(s, &mut |x| {
+                if found.is_none() && self.succeeds_marks.contains(&x.span) {
+                    found = Some(x.span);
+                }
+            });
+        }
+        found
     }
 
     /// Why `f` is not verified, when it reaches an ambiguous struct name.
@@ -586,6 +606,8 @@ struct Builder<'s, 'a> {
     hook_refused: Vec<(Span, String)>,
     /// Whether the code declares something named `real` (see `Program::declared`).
     real_declared: bool,
+    /// See `Program::succeeds_marks`.
+    succeeds_marks: FxHashSet<Span>,
     decl_stmts: FxHashSet<Span>,
     contract_names: Vec<String>,
     stmt_specs: FxHashMap<Span, Vec<(String, Spec<'a>)>>,
@@ -1013,6 +1035,13 @@ impl<'s, 'a> Builder<'s, 'a> {
         let tags = custom_tags(&s.docs);
         let mut v = vec![];
         for (tag, content, span) in tags {
+            if tag == "succeeds-to-here" || tag == "succeeds_to_here" {
+                if !content.trim().is_empty() {
+                    self.errors.push((span, "@custom:succeeds-to-here takes no expression".into()));
+                }
+                self.succeeds_marks.insert(s.span);
+                continue;
+            }
             if tag == "broadcast-use" {
                 // Names, one spec each, resolved by the verifier.
                 for (n, _) in self.names(&content, span) {
@@ -1275,6 +1304,7 @@ pub(crate) fn build<'s, 'a>(
         unknown_sizes: vec![],
         hook_refused: vec![],
         real_declared: declared.contains("real"),
+        succeeds_marks: FxHashSet::default(),
         decl_stmts: Default::default(),
         contract_names: vec![],
         stmt_specs: FxHashMap::default(),
@@ -2288,6 +2318,7 @@ pub(crate) fn build<'s, 'a>(
         udvt_bytes,
         struct_invs,
         decl_stmts: b.decl_stmts.clone(),
+        succeeds_marks: std::mem::take(&mut b.succeeds_marks),
         const_sizes: b.const_sizes.clone(),
         errors: b.errors,
         ghost_errors: vec![],
