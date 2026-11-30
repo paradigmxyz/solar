@@ -271,6 +271,34 @@ fn chain_digests() {
     assert_eq!(files, ["Stage0.json", "Sched.json", "Evm1.json", "Evm2.json"]);
     let manifest = fixtures().join("exports/counter/gen/Counter/stages.json");
     assert_eq!(chain.stage_manifest_sha256, util::sha256_file(&manifest).unwrap());
+    // The chain's closure is the one the export observed.
+    assert_eq!(chain.sources, s.inventory().jobs[0].sources);
+    assert_eq!(chain.source_closure_sha256, s.inventory().jobs[0].source_closure_sha256);
+}
+
+/// A declared input that disagrees with the source's own kind is refused, whichever way.
+#[test]
+fn refuses_a_declared_input_the_source_contradicts() {
+    let s = Scratch::new();
+    let inventory = s.inventory();
+    for (index, export) in [(0, "counter/gen/Counter"), (1, "input/gen/Input")] {
+        let mut job = inventory.jobs[index].clone();
+        job.input = match job.input {
+            InputKind::Sol => InputKind::Mir,
+            InputKind::Mir => InputKind::Sol,
+        };
+        let dir = fixtures().join("exports").join(export);
+        let why = check_export(&job, &fixtures(), &dir, &inventory, sha(BINARY)).err().unwrap();
+        assert!(why.iter().any(|w| w.contains("but its source")), "{why:#?}");
+        assert!(!why.iter().any(|w| w.starts_with("Stage0 mislabelled")), "{why:#?}");
+    }
+    let mut job = inventory.jobs[0].clone();
+    job.input = InputKind::Mir;
+    assert!(
+        validate(&BindingInventory { jobs: vec![job], ..inventory }, &fixtures())
+            .iter()
+            .any(|w| w.contains("is not a .mir file"))
+    );
 }
 
 #[test]
