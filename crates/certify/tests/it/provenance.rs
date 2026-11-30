@@ -182,18 +182,38 @@ fn redact(s: &str) -> String {
 /// request: no loop route reaches Lean, so none writes a record.
 #[test]
 fn a_loop_source_is_blocked_after_the_provenance_check() {
+    blocked_after_the_provenance_check(
+        "sum.sol",
+        LOOP,
+        "a counted for loop, the source erasure's shape",
+    );
+}
+
+/// So does one function calling itself with its measure: the driver has no recursion route.
+#[test]
+fn measured_recursion_is_blocked_after_the_provenance_check() {
+    blocked_after_the_provenance_check(
+        "rec_sum.sol",
+        include_str!("../../../../tools/certify/testdata/rec_cuts/RecSum.sol"),
+        "recursion (1x, first line 8: sum: one function calling itself, with @custom:decreases: the driver has no route that proves recursion)",
+    );
+}
+
+/// Runs `text` as `file` with --prepare-only, which must export it, pass the provenance check
+/// and end BLOCKED with `want` in its line, writing no request, verdict, record or manifest.
+fn blocked_after_the_provenance_check(file: &str, text: &str, want: &str) {
     let Some(solar) = solar() else {
         assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
         eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
         return;
     };
     let s = Scratch::new(solar);
-    std::fs::write(s.tmp.path().join("sum.sol"), LOOP).unwrap();
+    std::fs::write(s.tmp.path().join(file), text).unwrap();
     let mut cmd = Command::new(DRIVER);
     for var in solar_certify::cli::ENV_VARS {
         cmd.env_remove(var);
     }
-    cmd.env("SOLAR", &s.solar).args(["run", &s.path("sum.sol"), "--prepare-only"]);
+    cmd.env("SOLAR", &s.solar).args(["run", &s.path(file), "--prepare-only"]);
     for (k, v) in s.allow() {
         cmd.env(k, v);
     }
@@ -204,8 +224,8 @@ fn a_loop_source_is_blocked_after_the_provenance_check() {
     assert!(stdout.lines().any(|l| l.starts_with("stages: ")), "{stdout}");
     let last = stdout.lines().last().unwrap_or_default();
     assert!(last.starts_with("BLOCKED: "), "{stdout}");
-    assert!(last.contains("a counted for loop, the source erasure's shape"), "{last}");
-    let name = solar_certify::run::default_name(&s.tmp.path().join("sum.sol")).unwrap();
+    assert!(last.contains(want), "{last}");
+    let name = solar_certify::run::default_name(&s.tmp.path().join(file)).unwrap();
     let dir = s.tmp.path().join("lean").join(solar_certify::run::run_dir(&name));
     // A scratch run writes no verdict either.
     for file in ["certify_request.json", "verdict.json", "record.json", "MANIFEST.json"] {
