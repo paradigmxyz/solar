@@ -1,0 +1,76 @@
+# solar-certify
+
+The certification driver: it compiles a contract with solar, exports its backend stages and
+source facts as [`solar-certify-schema`](../certify-schema) documents, checks the provenance of
+every input against the pins, asks Lean to prove the requested tier through a `certify_request`,
+and writes the run's record, verdict and receipt manifest. It replaces the orchestration of
+`scripts/certify` and `tools/certify`'s shell and Python helpers; until the Lean side reads the
+schema documents, those stay and the Lean-text outputs keep working.
+
+Lean and the driver talk through files only: the driver reads Lean's answers from `lean_report`
+and `replay_receipt` documents, never from Lean's output.
+
+## Usage
+
+```bash
+cargo run -p solar-certify -- run FILE.sol [--contract C] [--name NAME] [--loops N] \
+    [--tier compiled|functional|open-functional|certified|lifecycle] [-- SOLAR_OPTIONS...]
+```
+
+`run` takes the steps of `scripts/certify` in its order and with its messages; every refusal
+prints `certify: error: MESSAGE` and exits non-zero:
+
+1. The environment: `CERTIFY_LAKE_JOBS`, `LEAN_MEMORY` and `CERTIFY_REPLAY_MEMORY` are positive
+   integers, and the escape hatches `CERTIFY_ALLOW_UNPINNED` and `CERTIFY_ALLOW_FOREIGN_SOLAR`
+   are refused when `CI=true` or `GITHUB_ACTIONS` is set.
+2. The arguments: the source exists, the name is lowercase letters, digits and `_`, the contract
+   an identifier, `--loops` a number.
+3. The pinned solidity-lean checkout (`SOLIDITY_LEAN_DIR` at `tools/certify/solidity-lean.rev`).
+4. The run's directory `CERTIFY_EXAMPLES/NAME` (default `Certified/NAME`): the source, the
+   solar options (`options`, one per line, checked as `check_options` did), `loops`,
+   `heartbeats` and `recdepth`.
+5. solar: `SOLAR`, else this checkout's `target/debug/solar` (built unless
+   `CERTIFY_SKIP_BUILD`); an ELF executable whose commit's compiler sources are this checkout's.
+6. The compile (`--emit=bin-runtime`) and the export (`-Zemit-lean-stages` and
+   `-Zemit-certify-facts`): the export must leave the bytecode as it is, the bytecode must be the
+   pin `bytecode.hex` (written when missing), and the stage manifest must name the source with
+   its SHA-256, the bytecode with its SHA-256, and every stage file with its own.
+7. The `certify_request`, naming every document with its SHA-256.
+
+## Files of a run
+
+Relative to the run's directory (`run::Layout`):
+
+| file | kind | written by |
+|---|---|---|
+| `gen/<Contract>/stages.json` and its stages | `stage_manifest`, `stage` | solar `-Zemit-lean-stages` |
+| `facts/<Contract>/interface.json`, `source_facts.json` | `interface`, `source_facts` | solar `-Zemit-certify-facts` |
+| `certify_request.json` | `certify_request` | the driver |
+| `lean_report.json`, `replay_receipt.json` | `lean_report`, `replay_receipt` | Lean |
+| `record.json`, `verdict.json`, `MANIFEST.json` | `record`, `verdict`, `run_manifest` | the driver |
+| `receipts.sha256` | one `<sha256>  <path>` line per receipt | the driver |
+
+## Modules
+
+- `run`: the argument and option checks, the compile and export, the manifest checks, the
+  request, the decision from Lean's report and replay, and the record, verdict and manifest.
+- `cli`: the command line.
+- `pins`, `provenance`: `tools/certify/pins.json`, the pinned checkout, the solar binary's
+  provenance, the clean-tree check and the toolchain digest.
+- `resources`, `sandbox`: cgroup v2 admission, per-step child cgroups and the read-only-home
+  mount namespace for Lean steps, and the olean guard.
+- `lake`: `lake build` of the module list Lean's report names, behind a trait tests fake.
+- `scan`: the export checks and the code scan.
+- `verdict`: the driver's last line and exit status.
+- `negatives`: typed edits of stage documents for the negative controls; the expected refusal
+  classes are data, in `negatives.json`.
+
+## Tests
+
+```bash
+cargo nextest run -p solar-certify
+```
+
+`tests/it` ports `tools/certify/test.sh`'s refusals that come before any Lean runs; it uses the
+workspace's solar (`SOLAR`, else `target/debug/solar`; build it with `cargo build --bin solar`)
+and is skipped without one outside CI. Snapshots are blessed with `SNAPSHOTS=overwrite`.
