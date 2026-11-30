@@ -123,8 +123,9 @@ Weaker shapes exist, and a run reports which one it reached:
   specification: any status is allowed, and its equivalence admits an inert failure only below
   the gas bound (`EquivG`).
 - `OpenFunctional` ([ShapeOpen.lean:121-132](https://github.com/paradigmxyz/solidity-lean/blob/58b02fcf6c63576c8fcc5338ee5e0421d55c3cc8/Verify/ShapeOpen.lean#L121-L132)) quantifies
-  over admitted outside worlds for contracts that read other accounts. It admits an unadmitted
-  result and has no `Resources`, so it is never the strongest status.
+  over admitted outside worlds for contracts that read other accounts. Its equivalence also lets the bytes
+  give a result from a world outside the admitted ones, and it has no `Resources`, so it is never
+  the strongest status.
 
 A statement whose specification solar-verify exports also carries `NonVacuous`, generated per contract
 (for example [events/Statement.lean:40-45](https://github.com/paradigmxyz/solidity-lean/blob/58b02fcf6c63576c8fcc5338ee5e0421d55c3cc8/Certified/events/Statement.lean#L40-L45)): some
@@ -202,14 +203,15 @@ The kernel checks the theorem, not the record's prose.
 
 ## Results
 
-Each row is a run of [scripts/certify](../scripts/certify) at the pins: this repository at
+No contract has a result that meets this page's rule yet: a theorem at a pinned commit and a
+receipt of a run that checked it. The rows below say how close each one is. Each row is a run of [scripts/certify](../scripts/certify) at the pins: this repository at
 `6cd28f94e` and solidity-lean at `58b02fcf`. Every run built the compiler from this checkout and
 set neither provenance escape hatch. The counter run also rebuilt its Lean package from source
 (`CERTIFY_CLEAN_BUILD=1`): without that, a run prints `CHECKED`, never `CERTIFIED`.
 
 | Contract | Result at the pins | Theorem |
 |---|---|---|
-| counter | **CERTIFIED**: equivalence, termination, specification and resources, with `NonVacuous`; regenerated tree not committed yet | `Certified.counter.Final.final`, as regenerated |
+| counter | pending commit: a run at the pins printed `CERTIFIED`, but the statement it proved is not the one committed at `58b02fcf` | `Certified.counter.Final.final` of the regenerated tree, not yet committed |
 | events | refused before any proof: the bytes the compiler emits are not the pinned `bytecode.hex` | none at the pins |
 | verify_counter | refused before any proof, as events | none at the pins |
 | verify_token | refused before any proof, as events | none at the pins |
@@ -233,15 +235,16 @@ takes no assumptions. The kernel replayed all 31,612 constants of the theorem's 
 sha256 `61243c87…`), with only the three axioms. All nine stage and assembly negatives and every
 `final_neg.sh` variant were refused. The run took 22.5 minutes and peaked at 6.0 GB of RAM.
 
-The run regenerates `Certified/counter`, writing a separate `Statement.lean` and binding the
-specification to the export. The tree committed at `58b02fcf` still holds the earlier statement of the same theorem name,
-without `NonVacuous`. So this is the one result that is not yet at a pinned commit: the run's
-`record.json` and the regenerated tree are pending commit to solidity-lean, and this row
-will cite that commit when they land.
+The statement above is the one the run regenerated: the run writes a new `Certified/counter`,
+with a separate `Statement.lean` and the specification bound to the export. The tree committed
+at `58b02fcf` holds an earlier statement under the same theorem name, without `NonVacuous`, and
+this run did not check that one. Counter becomes a result when the regenerated tree and its
+`record.json` are committed to solidity-lean; this row will then cite that commit.
 
 **events, verify_counter, verify_token.** The compiler at the pins emits shorter bytes for all
 three: 77 bytes instead of 130, 248 instead of 496, and 409 instead of 685. The driver therefore
-stops at the pinned `bytecode.hex`. With the pin removed, it certifies this run's bytes, but the
+stops at the pinned `bytecode.hex`. A second run with that file removed, so that the driver
+takes this run's bytes, did not certify either: it stopped before writing a statement, because the
 committed proof modules fail to build: they import stage modules the export no longer writes
 (`gen/Events/Evm5`, `gen/Counter/Evm11`, `gen/Token/Evm12`) and the earlier spec modules. Their
 committed records describe bytes from an earlier compiler build, recorded at commits that aren't
@@ -302,24 +305,24 @@ A result is only as good as these, link by link:
 ## Open work
 
 Each item has one owning workstream. It moves to the results only with a theorem and a receipt.
+G1 to G7 are checks to add; C1 to C7 widen the subset.
 
-Checks a passing run does not make yet:
+Checks the driver and checker do not make yet:
 
-- **G1, premises.** `check-final` does not check that a statement's runner premises are
-  discharged, or that its named assumptions (such as storage-hash premises) can hold together.
-  A statement with unsatisfiable premises would pass.
-- **G2 and G3, provenance and toolchain.** The loop route checks the source and runtime digests but
-  not each stage's digest, the compiler, options, EVM version or optimization level. The two
-  provenance escape hatches (`CERTIFY_ALLOW_UNPINNED`, `CERTIFY_ALLOW_FOREIGN_SOLAR`) are refused
-  only in CI, not for every run that writes a record. The default path can build dependencies
-  before it checks the installed toolchain's digest.
-- **G4, the front end.** No step checks that SolidCore, solc and the compiler agree on a certified
-  contract's calls.
-- **G5, the EVM model.** Ethereum's execution tests do not run against the model.
-- **G6, termination and gas.** No statement proves that the bytes do not run out of gas: only that
-  from the bound on they give the source's result.
-- **G7, the verifier.** solar-verify's mutation run can exit zero with surviving mutants, so it is
-  not a gate yet.
+- **G1, premises.** `check-final` checks the statement's identity and axioms. It does not yet
+  check that the statement's runner premises are discharged, or that its named assumptions (such
+  as storage-hash premises) can hold together; review of each `shape.json` covers both today.
+- **G2 and G3, provenance and toolchain.** The loop route checks the source and runtime digests;
+  checking each stage's digest, the compiler, options, EVM version and optimization level is next.
+  Every run that writes a record is to require the pinned solidity-lean commit and a compiler built
+  from this checkout, as CI runs do now. The toolchain's digest is to be checked before any
+  dependency builds.
+- **G4, the front end.** A differential run of every certified contract's valid calls through
+  SolidCore, solc and the compiler's bytes, which must agree.
+- **G5, the EVM model.** Ethereum's execution tests run against the model in CI.
+- **G6, termination and gas.** A statement that the bytes do not run out of gas from the bound on;
+  today `Resources` says they give the source's result there.
+- **G7, the verifier.** solar-verify's mutation run as a gate that fails on any surviving mutant.
 
 Coverage, in the order the corpus measurement ranks it:
 
@@ -331,8 +334,7 @@ Coverage, in the order the corpus measurement ranks it:
 - **C5** general loops with real loop specifications.
 - **C6** inline assembly, by proving common libraries once.
 - **C7** account and environment reads, constructor parameters and immutables, recursion, and
-  the language-version refusal: a run must refuse any pragma that excludes 0.8 and `abicoder v1`.
-  Until it lands, such a source can be exported under 0.8 rules.
+  the language-version check that refuses any pragma excluding 0.8 and `abicoder v1`.
 
 ## Reproducing a result
 
