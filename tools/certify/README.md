@@ -24,9 +24,11 @@ What a run does:
    checkout's compiler sources).
 3. Compiles `Certified/NAME/NAME.sol` with `-Zemit-lean-stages`, which exports every
    backend stage as Lean and as a `solar-certify-schema` document (`stages.json` binds them to
-   the compiler build and the bytecode; see `crates/codegen/src/lean_stages.rs`), and checks that the flag does not change the bytecode, that the
-   bytecode is the pinned `Certified/NAME/bytecode.hex` when there is one, and the manifest's
-   hashes.
+   the compiler build, every source file read with its digest, the import remappings and the
+   bytecode; see `crates/codegen/src/lean_stages.rs`), and checks that the flag does not change
+   the bytecode, that the bytecode is the pinned `Certified/NAME/bytecode.hex` when there is
+   one, and the manifest's hashes. The export directory must be missing or empty; solar writes
+   it in one step, only when the whole compilation succeeds.
 4. [certify.py](certify.py) writes `Certified/NAME/Proofs`: a `sym_exec` proof per pair of
    consecutive stages, their composition from the first lowered MIR to the final EVM IR, and the
    assembly walk of the bytecode against the final EVM IR.
