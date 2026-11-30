@@ -11,9 +11,16 @@ evaluation that AssembleCtxGas.checkXL accepts the exact bytecode against the fi
 every other block checked in each of its calling contexts with memory below the inferred top.
 That the statement's calls never reach a skipped block is a stage (guard_run), proved apart by
 symbolic execution.
+
+What it reads is parsed once into the dataclasses below, closed and typed with gas_path's strict
+readers (a refusal names the key): the export's manifest.json (Manifest, as solar's
+codegen/src/lean_stages.rs writes it) and asm_ctxl.infer_ctx's result (CtxInference, the fields
+asm_ctxl hands out). What it returns is a CtxGasInfo.
 """
 
 import argparse
+import collections.abc
+import dataclasses
 import json
 import pathlib
 import re
@@ -23,18 +30,252 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import asm_cert
 import asm_ctxl
 import export_ns
+import gas_path
+from gas_path import (
+    SchemaError,
+    read_bool,
+    read_list,
+    read_optional,
+    read_record,
+    read_str,
+    read_u32,
+    read_u64,
+)
 
 
 class CtxGasError(Exception):
     """The inference cannot certify this program (its message is the CLI's error line)."""
 
 
+def read_hex(v, where):
+    """Bytes written as hex digits (no 0x), two per byte."""
+    s = read_str(v, where)
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{2})*", s):
+        raise SchemaError(f"error: {where}: not hex bytes")
+    return bytes.fromhex(s)
+
+
+def read_sha256(v, where):
+    """A SHA-256 digest: 64 lowercase hex digits."""
+    s = read_str(v, where)
+    if not re.fullmatch(r"[0-9a-f]{64}", s):
+        raise SchemaError(f"error: {where}: not a SHA-256 digest (64 lowercase hex digits)")
+    return s
+
+
+def read_stage_kind(v, where):
+    """The kinds solar's lean_stages.rs ranks a manifest's stages by."""
+    s = read_str(v, where)
+    if s not in ("mir", "sched", "evm", "bytecode"):
+        raise SchemaError(f"error: {where}: unknown stage kind {s!r}")
+    return s
+
+
+def read_seq(item):
+    """A Python list or tuple of asm_ctxl's (it hands out both), item by item, as a tuple."""
+
+    def read(v, where):
+        if not isinstance(v, (list, tuple)):
+            raise SchemaError(f"error: {where}: expected a list, got {type(v).__name__}")
+        return tuple(item(x, f"{where}[{i}]") for i, x in enumerate(v))
+
+    return read
+
+
+read_nat = gas_path.read_int(0)
+
+
+def read_pair(v, where):
+    t = read_seq(read_nat)(v, where)
+    if len(t) != 2:
+        raise SchemaError(f"error: {where}: expected a pair, got {len(t)} items")
+    return t
+
+
+@dataclasses.dataclass(frozen=True)
+class SourceFile:
+    path: str
+    sha256: str
+
+    @classmethod
+    def parse(cls, v, where):
+        return cls(**read_record(v, where, {"path": read_str, "sha256": read_sha256}))
+
+
+@dataclasses.dataclass(frozen=True)
+class ManifestStage:
+    """One stage the manifest lists: its Lean file, definition, kind, index, pass and digest."""
+
+    file: str
+    definition: str
+    kind: str
+    index: int
+    pass_: str
+    sha256: str
+
+    @classmethod
+    def parse(cls, v, where):
+        return cls(**read_record(v, where, {
+            "file": read_str, "definition": read_str, "kind": read_stage_kind, "index": read_u32,
+            "pass": read_str, "sha256": read_sha256,
+        }, rename={"pass": "pass_"}))
+
+
+@dataclasses.dataclass(frozen=True)
+class DataEntry:
+    key: str
+    offset: int
+    size: int
+
+    @classmethod
+    def parse(cls, v, where):
+        return cls(**read_record(v, where, {"key": read_str, "offset": read_u64, "size": read_u64}))
+
+
+@dataclasses.dataclass(frozen=True)
+class ImmutableEntry:
+    id: int
+    start: int
+    bytes: int
+
+    @classmethod
+    def parse(cls, v, where):
+        return cls(**read_record(v, where, {"id": read_u32, "start": read_u64, "bytes": read_u32}))
+
+
+@dataclasses.dataclass(frozen=True)
+class Manifest:
+    """An export's manifest.json. namespace is None in exports from before solar wrote it; data
+    and immutables are None when the runtime has none (solar leaves the keys out)."""
+
+    contract: str
+    sources: tuple[SourceFile, ...]
+    compiler: str
+    arguments: tuple[str, ...]
+    evm_version: str
+    optimization: str
+    options: str
+    stages: tuple[ManifestStage, ...]
+    bytecode: bytes
+    bytecode_sha256: str
+    namespace: str | None
+    data: tuple[DataEntry, ...] | None
+    immutables: tuple[ImmutableEntry, ...] | None
+
+    @classmethod
+    def parse(cls, v, where="manifest.json"):
+        return cls(**read_record(v, where, {
+            "contract": read_str, "sources": read_list(SourceFile.parse), "compiler": read_str,
+            "arguments": read_list(read_str), "evm_version": read_str, "optimization": read_str,
+            "options": read_str, "stages": read_list(ManifestStage.parse), "bytecode": read_hex,
+            "bytecode_sha256": read_sha256,
+        }, optional={
+            "namespace": read_str, "data": read_list(DataEntry.parse),
+            "immutables": read_list(ImmutableEntry.parse),
+        }))
+
+    @classmethod
+    def load(cls, gen):
+        return cls.parse(json.loads((pathlib.Path(gen) / "manifest.json").read_text()))
+
+
+@dataclasses.dataclass(frozen=True)
+class Ctx:
+    """One calling context of a block, as asm_ctxl infers it: the stack it needs and its most,
+    each entry word's type (None when unknown), each entry word's labels, its successors (target
+    block, context) and the return labels it may hold."""
+
+    need: int
+    max: int
+    types: tuple[bool | None, ...]
+    labs: tuple[tuple[int, ...] | None, ...]
+    succ: tuple[tuple[int, int], ...]
+    rets: tuple[int, ...]
+
+    @classmethod
+    def parse(cls, v, where):
+        return cls(**read_record(v, where, {
+            "need": read_nat, "max": read_nat, "types": read_seq(read_optional(read_bool)),
+            "labs": read_seq(read_optional(read_seq(read_nat))), "succ": read_seq(read_pair),
+            "rets": read_seq(read_nat),
+        }))
+
+    def for_asm_ctxl(self):
+        """This context in asm_ctxl's own shape, for lean_ctx_cert."""
+        return {"need": self.need, "max": self.max, "types": list(self.types),
+                "labs": list(self.labs), "succ": list(self.succ), "rets": list(self.rets)}
+
+
+@dataclasses.dataclass(frozen=True)
+class CtxInference:
+    """asm_ctxl.infer_ctx's result: each labelled block's offset, the turned blocks, each block's
+    items, the return labels, the base certificate's flags and each block's contexts."""
+
+    offsets: tuple[int, ...]
+    turned: tuple[int, ...]
+    costs: tuple[int, ...]
+    rets: tuple[int, ...]
+    env: bool
+    reads: bool
+    calls: bool
+    ctxs: tuple[tuple[Ctx, ...], ...]
+
+    @classmethod
+    def parse(cls, v, where="asm_ctxl.infer_ctx"):
+        return cls(**read_record(v, where, {
+            "offsets": read_seq(read_nat), "turned": read_seq(read_nat), "costs": read_seq(read_nat),
+            "rets": read_seq(read_nat), "env": read_bool, "reads": read_bool, "calls": read_bool,
+            "ctxs": read_seq(read_seq(Ctx.parse)),
+        }))
+
+    def for_asm_ctxl(self):
+        """This inference in asm_ctxl's own shape (lists, as infer_ctx built them), for
+        lean_ctx_cert, which takes a dict."""
+        return {"offsets": list(self.offsets), "turned": list(self.turned),
+                "costs": list(self.costs), "rets": list(self.rets), "env": self.env,
+                "reads": self.reads, "calls": self.calls,
+                "ctxs": [[x.for_asm_ctxl() for x in row] for row in self.ctxs]}
+
+
+@dataclasses.dataclass(frozen=True)
+class CtxGasInfo(collections.abc.Mapping):
+    """What generate found: the memory top, whether the checked blocks read the caller or hash
+    (env) or other environment words (reads), each block's items (0 for a block of F), the
+    unchecked blocks F and notes for the CLI.
+
+    Read it by attribute. It is also a read-only Mapping of its fields, transitionally, for the
+    callers outside this sweep that still treat it as a dict: generic.py's ctx_route and
+    shape_gen.py index it by the keys reads and F, and test_any_caller_emit.py copies it with
+    dict(info, reads=True)."""
+
+    top: int
+    env: bool
+    reads: bool
+    costs: list
+    F: list
+    notes: list
+
+    def __getitem__(self, key):
+        if key not in self._names():
+            raise KeyError(key)
+        return getattr(self, key)
+
+    def __iter__(self):
+        return iter(self._names())
+
+    def __len__(self):
+        return len(self._names())
+
+    def _names(self):
+        return tuple(f.name for f in dataclasses.fields(self))
+
+
 def gas_bound(info, fuel):
     """AssembleLoop.gasBoundL of the certificate's base for FUEL blocks: 22100 per item times the
     final EVM IR's block fuel times the largest checked block's items, plus memory to the top.
     Untrusted: the proof that uses it states it and the kernel checks it (gas_le)."""
-    bmax = max(info["costs"]) if info["costs"] else 0
-    words = info["top"] // 32
+    bmax = max(info.costs) if info.costs else 0
+    words = info.top // 32
     return 22100 * (fuel * bmax) + 3 * words + words * words // 512
 
 
@@ -46,8 +287,6 @@ def exact_bound(gen, final):
     (Verify.Gas.Path in solidity-lean; the kernel checks the numbers there). Raises CtxGasError
     when gas_path refuses the program (a loop, a slot or memory offset no push fixes, a slot
     written twice, a gas-dependent opcode)."""
-    import gas_path
-
     try:
         ps = gas_path.paths(gas_path.load(gen, final))
     except gas_path.PathError as e:
@@ -58,7 +297,7 @@ def exact_bound(gen, final):
 def generate(
     gen, module_prefix, contract, final, skip=None, slice_from=None, selector=None
 ):
-    """The module text and what the inference found: (text, {top, env, reads, costs, F, notes}).
+    """The module text and what the inference found: (text, CtxGasInfo).
     Raises CtxGasError when the program is outside what the checker can certify, including when
     asm_ctxl's or asm_cert's inference stops (they exit with the CLI's error line, such as a block
     entered in two contexts)."""
@@ -73,6 +312,8 @@ def generate(
             else f"error: the inference exits ({e.code})"
         )
         raise CtxGasError(why) from None
+    except SchemaError as e:
+        raise CtxGasError(str(e)) from None
 
 
 def _generate(gen, module_prefix, contract, final, skip, slice_from, selector):
@@ -88,7 +329,7 @@ def _generate(gen, module_prefix, contract, final, skip, slice_from, selector):
     notes = []
     final_mod = a.final[0].upper() + a.final[1:]
     text = (a.gen / f"{final_mod}.lean").read_text()
-    code = bytes.fromhex(json.loads((a.gen / "manifest.json").read_text())["bytecode"])
+    code = Manifest.load(a.gen).bytecode
     blocks = asm_cert.parse_program(text)
     n = len(blocks)
 
@@ -141,19 +382,19 @@ def _generate(gen, module_prefix, contract, final, skip, slice_from, selector):
             "error: --skip names the entry block or a block past the program"
         )
     turned, _offsets, _labelled = asm_cert.layout(blocks, code)
-    c = asm_ctxl.infer_ctx(text, code)
+    inf = CtxInference.parse(asm_ctxl.infer_ctx(text, code))
     # A block of F is never entered (the guard stage), so it needs no items: the bound's largest block
     # is the largest one a call of the statement runs.
-    c["costs"] = [0 if b in F else x for b, x in enumerate(c["costs"])]
+    costs = [0 if b in F else x for b, x in enumerate(inf.costs)]
     # Memory reached by the checked blocks, in every context: constant offsets only.
     top, bail = 0, []
     for b in range(n):
         if b in F:
             continue
-        for x in c["ctxs"][b]:
-            ty = [bool(v) if v is not None else False for v in x["types"]]
+        for x in inf.ctxs[b]:
+            ty = [bool(v) if v is not None else False for v in x.types]
             _, _, t = asm_cert.run_block(
-                blocks, turned, c["rets"], b, x["need"], ty, False, bail
+                blocks, turned, list(inf.rets), b, x.need, ty, False, bail
             )
             top = max(top, t)
     if bail:
@@ -168,7 +409,7 @@ def _generate(gen, module_prefix, contract, final, skip, slice_from, selector):
         for i in blocks[b]
     )
     reads = any(i[0] == "env" for b in range(n) if b not in F for i in blocks[b])
-    cert = asm_ctxl.lean_ctx_cert(c)
+    cert = asm_ctxl.lean_ctx_cert(dataclasses.replace(inf, costs=tuple(costs)).for_asm_ctxl())
     # One field per line: the base certificate's flags on one line do not parse after a list.
     cert = cert.replace("top := 2 ^ 140", f"top := {top}")
     cert = re.sub(
@@ -254,14 +495,7 @@ theorem guarded_eq : AssembleCtxGas.guard F (AssembleCtx.norm prog) = guarded :=
 
 end {ns}
 """
-    return out, {
-        "top": top,
-        "env": env,
-        "reads": reads,
-        "costs": c["costs"],
-        "F": F,
-        "notes": notes,
-    }
+    return out, CtxGasInfo(top=top, env=env, reads=reads, costs=costs, F=F, notes=notes)
 
 
 def main():
@@ -297,10 +531,10 @@ def main():
         )
     except CtxGasError as e:
         raise SystemExit(str(e)) from None
-    for n in info["notes"]:
+    for n in info.notes:
         print(n)
     a.out.write_text(out)
-    print(f"top={info['top']} env={info['env']} reads={info['reads']}")
+    print(f"top={info.top} env={info.env} reads={info.reads}")
 
 
 if __name__ == "__main__":
