@@ -27,6 +27,7 @@ AXIOMS = """
 #print axioms MIR.ScalarReuse.unsigned_flip
 #print axioms MIR.ScalarReuse.same_width
 #print axioms MIR.ScalarReuse.round_trip
+#print axioms MIR.ScalarReuse.sub_offsets
 #print axioms MIR.ScalarReuse.literal_cast
 #print axioms MIR.ScalarReuse.clean_mask
 #print axioms MIR.ScalarReuse.packed_low
@@ -238,9 +239,19 @@ def scalar_alias(inst, retained):
         ):
             return literal(int(operand["value"]) % (2 ** ty["bits"]), ty)
         if op["kind"] == "low_bits":
-            original = widened_input(definition(operand, retained), operand)
+            producer = definition(operand, retained)
+            original = widened_input(producer, operand)
             if original is not None and original["type"] == ty:
                 return original
+            if (
+                ty == WORD
+                and op["bits"] == 256
+                and operand["type"]["kind"] == "pointer"
+                and operand["type"]["bits"] == 256
+                and producer.get("kind") == "word"
+                and [arg["type"] for arg in producer["args"]] == [WORD]
+            ):
+                return producer["args"][0]
     if op.get("name") == "and":
         for operand, mask in (args, args[::-1]):
             if ty == operand["type"] and (part := low_part(operand, mask, retained)):
@@ -870,6 +881,21 @@ def normalize(body, definitions, fork, *, empty_targets=None):
                 if rewrite:
                     inst = {**inst, "operation": op}
                     stats[rewrite] += 1
+            if (
+                inst["type"] == WORD
+                and op.get("kind") == "opcode"
+                and op.get("name") == "sub"
+                and op["args"][1]["kind"] == "constant"
+            ):
+                source, offset = op["args"]
+                prior = definition(source, retained)
+                if prior.get("name") == "sub":
+                    base, earlier = prior["args"]
+                    if earlier["kind"] == "constant":
+                        amount = (int(earlier["value"]) + int(offset["value"])) % 2**256
+                        op = {**op, "args": [base, literal(amount, WORD)]}
+                        inst = {**inst, "operation": op}
+                        stats["combined_sub_offsets"] += 1
             if operand := scalar_alias(inst, retained):
                 aliases[result] = operand
                 stats["scalar_aliases"] += 1

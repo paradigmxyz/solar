@@ -29,6 +29,11 @@ theorem round_trip {narrow wide : Nat} (word : BitVec narrow) (fits : narrow ≤
     (word.setWidth wide).setWidth narrow = word := by
   rw [BitVec.setWidth_setWidth_of_le _ fits, BitVec.setWidth_eq]
 
+theorem sub_offsets {width : Nat} (word first second : BitVec width) :
+    MIR.eval .sub (MIR.eval .sub word first) second =
+      MIR.eval .sub word (MIR.eval .add first second) :=
+  BitVec.sub_sub word first second
+
 theorem literal_cast (source target number : Nat) (fits : number < 2^source) :
     (BitVec.ofNat source number).setWidth target =
       BitVec.ofNat target (number % 2^target) := by
