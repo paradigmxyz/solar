@@ -2913,3 +2913,21 @@ fn create_quiet_shadow() {
     check(file);
     check_name_mode(file);
 }
+
+/// A creation's initcode prefix is read in the creating contract: its state variable named like a
+/// library is that variable, so the prefix is no quiet constant, in both modes.
+#[test]
+fn create_quiet_owner() {
+    let file = "tests/cases/create_quiet_owner.sol";
+    check(file);
+    check_name_mode(file);
+}
+
+/// A creation's initcode prefix is the creating contract's own constant, not a file-level one of
+/// its name, in both modes.
+#[test]
+fn create_quiet_own_constant() {
+    let file = "tests/cases/create_quiet_own_constant.sol";
+    check(file);
+    check_name_mode(file);
+}

@@ -5124,19 +5124,24 @@ impl<'p, 'a> Vc<'p, 'a> {
         if depth > 8 {
             return None;
         }
-        // The initializer of the constant of `c` that `n` (key `k`) names: by its key, or by
-        // a name no other declaration of `c` shares.
-        let lookup = |c: &'p Contract<'a>, k: &str, n: &str| {
-            c.state
-                .iter()
-                .find(|s| s.constant && s.name == k)
-                .or_else(|| {
-                    if c.shared.iter().any(|x| x == n) {
-                        return None;
-                    }
-                    c.state.iter().find(|s| s.constant && s.name == n)
-                })
-                .and_then(|s| s.init)
+        let shown = |s: &crate::prog::StateVar<'_>| crate::hir::Names::display(&s.name).to_string();
+        // The initializer of the one declaration of `c` shown as `n`, when it is a constant: by
+        // the name as the scanned contract sees it, never by a key of the code that runs now
+        // (which may be another contract's), and none where `c` declares several of the name.
+        let lookup = |c: &'p Contract<'a>, n: &str| {
+            let mut found = c.state.iter().filter(|s| shown(s) == n);
+            match (found.next(), found.next()) {
+                (Some(s), None) if s.constant => s.init,
+                _ => None,
+            }
+        };
+        // Whether `i` names a variable where `e` is written, in `owner`: a variable of the code
+        // that runs now (its environment), a state variable of `owner` (which need not be the
+        // contract running, for a creation's initcode), or anything the compiler resolves to a
+        // variable. Such a name is no contract and no constant.
+        let var_of_owner = |i: &Ident, constants: bool| {
+            self.env.contains_key(&self.key(i))
+                || owner.state.iter().any(|s| (constants || !s.constant) && shown(s) == i.as_str())
         };
         let (owner, init) = match &e.peel_parens().kind {
             ExprKind::Lit(l, _) => {
@@ -5145,22 +5150,30 @@ impl<'p, 'a> Vc<'p, 'a> {
                     _ => None,
                 };
             }
-            ExprKind::Ident(i) if !self.env.contains_key(&self.key(i)) => {
-                let (k, n) = (self.key(i), i.as_str());
+            ExprKind::Ident(i) if !var_of_owner(i, false) => {
+                let n = i.as_str();
                 // A constant of the contract the expression is written in (its own, an
-                // inherited one or a file-level one), else a file-level one.
-                match lookup(owner, &k, n) {
-                    Some(init) => (owner, init),
-                    None => {
-                        let free = self.prog.contract(FREE)?;
-                        (free, lookup(free, &k, n)?)
-                    }
+                // inherited one or a file-level one it sees). Only where that contract declares
+                // nothing of the name, a file-level one: a declaration of the contract's that is
+                // no single constant hides any file-level one of its name.
+                if owner.state.iter().any(|s| shown(s) == n) {
+                    (owner, lookup(owner, n)?)
+                } else {
+                    let free = self.prog.contract(FREE)?;
+                    (free, lookup(free, n)?)
                 }
             }
             ExprKind::Member(b, m) => match &b.peel_parens().kind {
-                ExprKind::Ident(c) if !self.env.contains_key(&self.key(c)) => {
+                ExprKind::Ident(c)
+                    if !var_of_owner(c, true)
+                        && self
+                            .prog
+                            .names
+                            .as_ref()
+                            .is_none_or(|ns| ns.decl_of(c.span).is_none()) =>
+                {
                     let decl = self.prog.contract(c.as_str())?;
-                    (decl, lookup(decl, m.as_str(), m.as_str())?)
+                    (decl, lookup(decl, m.as_str())?)
                 }
                 _ => return None,
             },
