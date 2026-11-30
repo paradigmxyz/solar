@@ -1,6 +1,6 @@
 {
   "schema": "solar-certify",
-  "version": "1.9",
+  "version": "1.10",
   "kind": "record",
   "body": {
     "caveats": [],

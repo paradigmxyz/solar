@@ -1,0 +1,68 @@
+{
+  "schema": "solar-certify",
+  "version": "1.10",
+  "kind": "loop_leaves",
+  "body": {
+    "cases": [
+      [
+        {
+          "b": true,
+          "e": {
+            "arg": {
+              "i": 0
+            }
+          }
+        }
+      ]
+    ],
+    "entry": [
+      {
+        "facts": [],
+        "out": {
+          "back": {
+            "words": [
+              {
+                "lit": {
+                  "n": "0"
+                }
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "function": "Bump.bump",
+    "header": null,
+    "iteration": [
+      {
+        "facts": [
+          {
+            "b": false,
+            "e": {
+              "arg": {
+                "i": 0
+              }
+            }
+          }
+        ],
+        "out": {
+          "exit": {
+            "tree": {
+              "halt": {
+                "logs": 0,
+                "ok": true,
+                "out": [],
+                "writes": []
+              }
+            }
+          }
+        }
+      }
+    ],
+    "nargs": 1,
+    "nhw": 1,
+    "selector": 1807200729,
+    "tree": null,
+    "tree_source": "erasure"
+  }
+}

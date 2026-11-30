@@ -31,6 +31,7 @@ Every file is an envelope:
 | `loop_heads` | `solar-verify --emit-loop-heads` | driver | what each SSA term at every loop head denotes |
 | `pins` | committed (`tools/certify/pins.json`) | driver | solidity-lean, the spec exporter, solc, the Lean toolchain, the lake packages |
 | `backend_output` (1.8) | driver | Lean | the backend proof modules a run composes with its stages, with their digests and fork |
+| `loop_leaves` (1.10) | Lean | driver | a loop function's cut-point leaves, the input of the driver's invariant inference |
 | `loop_candidate` (1.7) | driver | Lean | a loop function's invariant candidates (untrusted; the kernel re-checks them) |
 | `asm_cert`, `loop_fuel` (1.6) | driver | Lean | untrusted certificates the kernel re-checks (`fixed_fuel` is deprecated since 1.6 and never written) |
 | `lean_report`, `replay_receipt` | Lean | driver | what Lean checked of a module; the kernel replay of a closure |

@@ -544,6 +544,26 @@ pub(crate) fn example(kind: Kind) -> Document {
         Kind::CertifyRequest => request(),
         Kind::BindingInventory => inventory().into(),
         Kind::BindingReport => binding_report(),
+        Kind::LoopLeaves => {
+            use solar_certify_schema::invariant::{Fact, Leaf, LoopLeaves, Out, Tree, WExpr};
+            let k = || WExpr::Arg { i: 0 };
+            LoopLeaves {
+                function: Some("Bump.bump".into()),
+                selector: 0x6bb7b1d9,
+                nargs: 1,
+                nhw: 1,
+                cases: vec![vec![Fact { e: k(), b: true }]],
+                entry: vec![Leaf { facts: vec![], out: Out::Back { words: vec![WExpr::Lit { n: Int::from(0) }] } }],
+                iteration: vec![Leaf {
+                    facts: vec![Fact { e: k(), b: false }],
+                    out: Out::Exit { tree: Tree::Halt { ok: true, out: vec![], writes: vec![], logs: 0 } },
+                }],
+                tree: None,
+                tree_source: Some("erasure".into()),
+                header: None,
+            }
+            .into()
+        }
         Kind::BackendOutput => solar_certify_schema::request::BackendOutput {
             fork: "fusaka".into(),
             modules: vec![solar_certify_schema::request::BackendModule {

@@ -1962,6 +1962,25 @@
         }
       ]
     },
+    "Fact": {
+      "additionalProperties": false,
+      "description": "A fact on a path: a word and whether it is not zero.",
+      "properties": {
+        "b": {
+          "description": "Whether it is not zero.",
+          "type": "boolean"
+        },
+        "e": {
+          "$ref": "#/$defs/WExpr",
+          "description": "The word."
+        }
+      },
+      "required": [
+        "e",
+        "b"
+      ],
+      "type": "object"
+    },
     "Feature": {
       "additionalProperties": false,
       "description": "A construct outside the certified subset.",
@@ -3875,8 +3894,35 @@
           "const": "backend_output",
           "description": "The backend proof modules a run composes with (since 1.8) ([`request::BackendOutput`]).",
           "type": "string"
+        },
+        {
+          "const": "loop_leaves",
+          "description": "A loop function's cut-point leaves, from Lean, for invariant inference (since 1.10)\n([`invariant::LoopLeaves`]).",
+          "type": "string"
         }
       ]
+    },
+    "Leaf": {
+      "additionalProperties": false,
+      "description": "One leaf of the cut-point check: its path facts and where it goes.",
+      "properties": {
+        "facts": {
+          "description": "The facts on its path.",
+          "items": {
+            "$ref": "#/$defs/Fact"
+          },
+          "type": "array"
+        },
+        "out": {
+          "$ref": "#/$defs/Out",
+          "description": "Where it goes."
+        }
+      },
+      "required": [
+        "facts",
+        "out"
+      ],
+      "type": "object"
     },
     "LeanError": {
       "additionalProperties": false,
@@ -4171,6 +4217,99 @@
       ],
       "type": "string"
     },
+    "LoopLeaves": {
+      "additionalProperties": false,
+      "description": "A loop function's cut-point leaves, which Lean computes (`GenInfer.exportLeaves`,\n`GenWhile`'s probe) for the driver's invariant inference (since 1.10).",
+      "properties": {
+        "cases": {
+          "description": "The cut certificate's cases.",
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Fact"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "entry": {
+          "description": "The leaves from the entry to the header.",
+          "items": {
+            "$ref": "#/$defs/Leaf"
+          },
+          "type": "array"
+        },
+        "function": {
+          "description": "The function (`Contract.f`), when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "header": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WhileHeader"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The while route's header."
+        },
+        "iteration": {
+          "description": "The leaves of one iteration.",
+          "items": {
+            "$ref": "#/$defs/Leaf"
+          },
+          "type": "array"
+        },
+        "nargs": {
+          "description": "Its argument words.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nhw": {
+          "description": "The header's words.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "selector": {
+          "description": "Its selector.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tree"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The source's outcomes, when the route states them."
+        },
+        "tree_source": {
+          "description": "Where they come from (`erasure`, `while source`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "selector",
+        "nargs",
+        "nhw",
+        "cases",
+        "entry",
+        "iteration"
+      ],
+      "type": "object"
+    },
     "MappingSlots": {
       "additionalProperties": false,
       "description": "The storage slots a function's spec terms hash keys into: the base slots of the mappings it\nreads, flat (`m[k]`) and nested (`m[k1][k2]`).",
@@ -4285,6 +4424,62 @@
         "expected_class"
       ],
       "type": "object"
+    },
+    "OByte": {
+      "description": "`OByte`: an output byte.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "lit": {
+              "additionalProperties": false,
+              "properties": {
+                "b": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "b"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "lit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "byteOf": {
+              "additionalProperties": false,
+              "properties": {
+                "e": {
+                  "$ref": "#/$defs/WExpr"
+                },
+                "i": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "e",
+                "i"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "byteOf"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Op": {
       "description": "`EVM.Op`.",
@@ -4475,6 +4670,60 @@
           },
           "required": [
             "const"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Out": {
+      "description": "`Out`: where a leaf goes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Out of the loop, into these outcomes.",
+          "properties": {
+            "exit": {
+              "additionalProperties": false,
+              "properties": {
+                "tree": {
+                  "$ref": "#/$defs/Tree",
+                  "description": "The outcomes."
+                }
+              },
+              "required": [
+                "tree"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "exit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Back to the header, with these words.",
+          "properties": {
+            "back": {
+              "additionalProperties": false,
+              "properties": {
+                "words": {
+                  "description": "The header's words.",
+                  "items": {
+                    "$ref": "#/$defs/WExpr"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "words"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "back"
           ],
           "type": "object"
         }
@@ -7191,6 +7440,100 @@
       ],
       "type": "object"
     },
+    "Tree": {
+      "description": "`Tree`: the outcomes after a loop exits.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A halt: whether it succeeds, its output bytes, its storage writes and its log count.",
+          "properties": {
+            "halt": {
+              "additionalProperties": false,
+              "properties": {
+                "logs": {
+                  "description": "How many logs it emits.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "ok": {
+                  "description": "Whether it succeeds.",
+                  "type": "boolean"
+                },
+                "out": {
+                  "description": "Its output.",
+                  "items": {
+                    "$ref": "#/$defs/OByte"
+                  },
+                  "type": "array"
+                },
+                "writes": {
+                  "description": "Its writes, key and value.",
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/WExpr"
+                      },
+                      {
+                        "$ref": "#/$defs/WExpr"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "ok",
+                "out",
+                "writes",
+                "logs"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "halt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A branch.",
+          "properties": {
+            "ite": {
+              "additionalProperties": false,
+              "properties": {
+                "c": {
+                  "$ref": "#/$defs/WExpr",
+                  "description": "The condition."
+                },
+                "e": {
+                  "$ref": "#/$defs/Tree",
+                  "description": "When it is zero."
+                },
+                "t": {
+                  "$ref": "#/$defs/Tree",
+                  "description": "When it is not zero."
+                }
+              },
+              "required": [
+                "c",
+                "t",
+                "e"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ite"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Ty": {
       "description": "`Ty`.",
       "oneOf": [
@@ -7612,6 +7955,47 @@
         }
       ]
     },
+    "WhileHeader": {
+      "additionalProperties": false,
+      "description": "The while route's header: its variables, parameters, exit condition, steps and initial values.",
+      "properties": {
+        "exit": {
+          "$ref": "#/$defs/WExpr"
+        },
+        "inits": {
+          "items": {
+            "$ref": "#/$defs/WExpr"
+          },
+          "type": "array"
+        },
+        "names": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "params": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/WExpr"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "names",
+        "params",
+        "exit",
+        "steps",
+        "inits"
+      ],
+      "type": "object"
+    },
     "Word": {
       "description": "A 256-bit word: 0x and lowercase hex without leading zeros.",
       "pattern": "^0x(0|[1-9a-f][0-9a-f]{0,63})$",
@@ -7734,7 +8118,7 @@
   },
   "$id": "https://github.com/paradigmxyz/solar/blob/main/crates/certify-schema/schema/solar-certify.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The JSON interchange of solar's certification, version 1.9. Generated from crates/certify-schema; do not edit.",
+  "description": "The JSON interchange of solar's certification, version 1.10. Generated from crates/certify-schema; do not edit.",
   "oneOf": [
     {
       "additionalProperties": false,
@@ -8272,6 +8656,30 @@
         },
         "kind": {
           "const": "backend_output"
+        },
+        "schema": {
+          "const": "solar-certify"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "schema",
+        "version",
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/LoopLeaves"
+        },
+        "kind": {
+          "const": "loop_leaves"
         },
         "schema": {
           "const": "solar-certify"
