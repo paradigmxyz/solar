@@ -1,7 +1,7 @@
 == Grid/interface.json
 {
   "schema": "solar-certify",
-  "version": "2.1",
+  "version": "2.2",
   "kind": "interface",
   "body": {
     "concrete": true,
@@ -49,7 +49,7 @@
 == Grid/source_facts.json
 {
   "schema": "solar-certify",
-  "version": "2.1",
+  "version": "2.2",
   "kind": "source_facts",
   "body": {
     "contract": "Grid",
