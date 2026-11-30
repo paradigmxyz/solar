@@ -29,7 +29,7 @@ Terms used below:
 
 | What | Pin |
 |---|---|
-| Compiler (this repository) | `6cd28f94e76e25c7355f4f90e9db86f73c38bc4c`; later commits change only documentation until this row moves |
+| Compiler (this repository) | `6cd28f94e76e25c7355f4f90e9db86f73c38bc4c`, the revision used for the reported runs |
 | solidity-lean, the Lean side | `58b02fcf6c63576c8fcc5338ee5e0421d55c3cc8`, from [solidity-lean.rev](../tools/certify/solidity-lean.rev) |
 | Lean | `leanprover/lean4:v4.35.0` ([lean-toolchain](https://github.com/paradigmxyz/solidity-lean/blob/58b02fcf6c63576c8fcc5338ee5e0421d55c3cc8/lean-toolchain)) |
 | Mathlib | `v4.35.0`, `56a005855ea17e0b0958f73ec801ae140b0a1679` |
