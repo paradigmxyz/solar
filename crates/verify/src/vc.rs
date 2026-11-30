@@ -2143,9 +2143,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.reveal = None;
         let b = b?;
         // The application lies in its return type's range while the body is evaluated over the
-        // integers: they are equal only where the body lies in that range.
+        // integers: they are equal only where the body lies in that range. An unbounded
+        // function's application is an integer, equal to the body everywhere.
         let eq = format!("(= {} {})", a.t, b.t);
-        match a.ty.range(&b.t) {
+        match a.ty.range(&b.t).filter(|_| !f.unbounded) {
             Some(r) => self.assume(&format!("(=> {r} {eq})")),
             None => self.assume(&eq),
         }
@@ -7767,6 +7768,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         let target =
                             self.external_target(cn, m, argv.len(), callee.span, e.span)?;
+                        // An unbounded spec function's applications are mathematical integers,
+                        // which no call of code returns, external calls included.
+                        if !self.spec && target.is_some_and(|f| f.unbounded) {
+                            return Err((
+                                e.span,
+                                "a @custom:unbounded spec function is for specs only: code may not call it".into(),
+                            ));
+                        }
                         // `this.f(..)`: this contract's own code answers
                         if let Some(f) =
                             self.self_call_target(base, m, &avals, opts, callee.span, e.span)
@@ -10227,6 +10236,14 @@ impl<'p, 'a> Vc<'p, 'a> {
         span: Span,
         library: bool,
     ) -> R<Vec<Val>> {
+        // An unbounded spec function's applications are mathematical integers: code that calls
+        // it, however the call resolves, would compute a machine word instead.
+        if !self.spec && f.unbounded {
+            return Err((
+                span,
+                "a @custom:unbounded spec function is for specs only: code may not call it".into(),
+            ));
+        }
         // A recursive call of a function with a termination measure, made from its own body:
         // the measure, at the function's entry, is >= 0 and greater than at the call's arguments
         // (with the state as it is at the call, where the callee starts).
@@ -10317,7 +10334,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     a.join(" "),
                     ret.sort()
                 ));
-                self.ret_bound(&fname, &ret);
+                if !f.unbounded {
+                    self.ret_bound(&fname, &ret);
+                }
             }
             let t = if args.is_empty() {
                 fname
@@ -10328,6 +10347,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 )
             };
             if self.bound.is_empty()
+                && !f.unbounded
                 && let Some(r) = ret.range(&t)
             {
                 self.smt.send(&format!(
@@ -10335,6 +10355,8 @@ impl<'p, 'a> Vc<'p, 'a> {
 "
                 ));
             }
+            // an unbounded application is a mathematical integer, of no machine type
+            let ret = if f.unbounded && ret.sort() == "Int" { Ty::Lit } else { ret };
             return Ok(vec![Self::val(ret, t)]);
         }
         if self.spec && f.opaque {
