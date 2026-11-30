@@ -1,0 +1,121 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "dead_allocation_length.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 415,
+      "hex": "346062575f3560e01c8063132e4f3c146101795780635ed7ca5b146062578063624fbfdc1460665780638f0d6f171460d057365f5a600483106062576004909203906004016080828282375f9290305f9395f43d60a0815f823e911561019c5790f35b5f5ffd5b60806040526024361060625760925b600435600481019060243603108135602083013603101760625790565b803590602001601f8201601f1916602081016080908101849091526020810160208252602081015f8483015285909152918201929093913781900390f35b60a06040526024361060625760e26075565b8035906020015a60a063624fbfdc60e01b60c0526024016020810160208252601f8501601f1916602082015f8284015286909252810194919390379103600401603f8101601f191681811061018a5760405190810180604052828252906020015f92905f305f9496f13d601f8101601f191681845260208401825f823e921560625791015f90526020909103602081529060400190f35b602436106062576004355f5260205ffd5b6041602052634e487b715f526024601cfd5b90fd",
+      "sha256": "6b92c46d7523e54d9b9d15b841a31637ea0dddd38895d8fc2f9aab3992fd5974"
+    },
+    "compiler": {
+      "binary_sha256": "493802e87fa06764eeaf497fbbd0c6cb9640fbedcdb7ac5653a5953ce451a508",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "DeadAllocationLength",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.DeadAllocationLength",
+    "optimization": "gas",
+    "sources": [
+      {
+        "path": "dead_allocation_length.sol",
+        "sha256": "a50bc89dcdb36609961809664a9ebe3acdb47b4c86a64d44a9eacc1c5ffd267b"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "a5671d69eaec9ddde4b428639729eb9a69bedea9d29c549586e544cceacc5f99"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "b6685f7d7dad7e9a591c0dbf6792c6c9a8c8b9223b5cf9d2e7d2fe7829e28ab3"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "peephole-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "2f0e03a26a00e44c836d2732c24dd3384b4f2bd8a5858905c567fbe07441369d"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "c8145696671b97cee688a7cdebd4d0781e8c22699e3afd45282d9b38883ac9cd"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "compact-pushes",
+        "pass_run": 0,
+        "previous": "Evm2.json",
+        "sha256": "6f682f0b63ca5331967da56416ce1d7d3aa040b9f5cca0e6ae33522ae8929ce4"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "block-layout",
+        "pass_run": 0,
+        "previous": "Evm3.json",
+        "sha256": "2d747fe39666a1adf9ee8072f253f75446302a14f67d2b2f38f2bca170141c7b"
+      },
+      {
+        "definition": "evm5",
+        "file": "Evm5.json",
+        "index": 5,
+        "kind": "evm",
+        "pass": "terminal-dedup",
+        "pass_run": 0,
+        "previous": "Evm4.json",
+        "sha256": "69441918eaa89ebb3a017bfe5fcd4a44a49f0cff420962b04b113bf9734fe727"
+      },
+      {
+        "definition": "evm6",
+        "file": "Evm6.json",
+        "index": 6,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm5.json",
+        "sha256": "908483da29aaa2b6c38399e96058ffb758fc66f72657f9499d06204cc78537b3"
+      }
+    ]
+  }
+}

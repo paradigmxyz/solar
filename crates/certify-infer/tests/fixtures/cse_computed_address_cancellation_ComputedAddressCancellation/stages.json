@@ -1,0 +1,101 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "computed_address_cancellation.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 49,
+      "hex": "34602d575f3560e01c806340e58ee503602d57608060405260243610602d57602a60405152602a5f5260205ff35b5f5ffd",
+      "sha256": "22d9f10ec314c662f53b23ccbc93eb5e858a2cce8e4be68358d1fed51e0c8ca3"
+    },
+    "compiler": {
+      "binary_sha256": "493802e87fa06764eeaf497fbbd0c6cb9640fbedcdb7ac5653a5953ce451a508",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "ComputedAddressCancellation",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.ComputedAddressCancellation",
+    "optimization": "gas",
+    "sources": [
+      {
+        "path": "computed_address_cancellation.sol",
+        "sha256": "99935a1cfdf17dd34f271e56069eb8bda7a712dab6bf0b295fd5d7d6060e78ca"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "ae307230473f929f3caac16f0bb0797d39167443bf1dc01eb4347bd96efe7f52"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "fe3e23efe7fbb8416baa24d97039ff4cdd11b73f583dd54b998235f313208e72"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "555df89acfa6f355a4c2ca5ac456d9b964bb8df07cd64fc38ea1d1c716be08dc"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "share-reverts",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "848d3eb4a306d8e062b1513941d3212578fd5f964b25fb5f1993b0df8e3da2a6"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "terminal-dedup",
+        "pass_run": 0,
+        "previous": "Evm2.json",
+        "sha256": "714a4e4dd550a6f02f30e8c4fc691e398b3336f8193a67a25d17f6c2120585d6"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm3.json",
+        "sha256": "3cb0fb09627667cb14f88117b6e9912ffc93ee23213493f64cf6feb5855648f4"
+      }
+    ]
+  }
+}

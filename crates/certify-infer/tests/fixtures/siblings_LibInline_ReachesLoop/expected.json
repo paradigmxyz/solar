@@ -1,0 +1,138 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "23",
+          "11",
+          "11",
+          "3",
+          "9"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "4",
+          "4",
+          "1",
+          "4"
+        ],
+        "needs": [
+          "0",
+          "4",
+          "4",
+          "0",
+          "4"
+        ],
+        "offsets": [
+          "0",
+          "34",
+          "47",
+          "61",
+          "65"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false,
+            false,
+            false,
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "ok": {
+      "B": "2",
+      "E": "1",
+      "F": "24",
+      "X": "3",
+      "header": "2"
+    }
+  },
+  "outside": false,
+  "outside_dyn": false,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "23",
+          "11",
+          "11",
+          "3",
+          "9"
+        ],
+        "env": false,
+        "maxs": [
+          "0",
+          "4",
+          "4",
+          "1",
+          "4"
+        ],
+        "needs": [
+          "0",
+          "4",
+          "4",
+          "0",
+          "4"
+        ],
+        "offsets": [
+          "0",
+          "34",
+          "47",
+          "61",
+          "65"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "64",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false,
+            false,
+            false,
+            false
+          ]
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm6.json"
+}

@@ -1,0 +1,91 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "VacuousSecondR2b.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 71,
+      "hex": "346027575f3560e01c80630c55699c14602b578063901717d1146034578063cf2a861214603a575b5f5ffd5b5f545f5260205ff35b60015f55005b602436106027576004355f55",
+      "sha256": "92d4f02095ffaf8240e8b87b65e3ed4138ed935b9a1608848f6dcc68f9290939"
+    },
+    "compiler": {
+      "binary_sha256": "b368662c3ac92c5dc705346e885e8b2c359cce392a487f85380e6d81c84c652c",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "VacuousSecondR2b",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.VacuousSecondR2b",
+    "optimization": "gas",
+    "sources": [
+      {
+        "path": "VacuousSecondR2b.sol",
+        "sha256": "da70b37f3fcc42ac0cb268ea468c7ec2c58afdda700e96cb677c16df81cd4420"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "392386fddad846c427dc1abb386b6703397cd15a2f63fbf10008a7b8d57ae5ee"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "21248dcb8519f42f3d1a0eada40a969040cb5f5069291f2cf047b758da8bc636"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "e35fc3658727e4d28c0752c5750ab04db96a4313497c567d85556f12cd59ed4d"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "terminal-dedup",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "3983d750145e394ec7174bfbfeba50273e717ed0902fe4212e5e0e731bcf0b1e"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm2.json",
+        "sha256": "ec199d6a47fac84916fe6f464aa60fc1a45ab5286d1a0025d586fcd36b822baa"
+      }
+    ]
+  }
+}
