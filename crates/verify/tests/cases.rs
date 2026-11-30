@@ -3453,3 +3453,28 @@ fn delegatecall_varname() {
         check_name_mode(file);
     }
 }
+
+/// A file with a spec that does not parse verifies nothing: every --json row is unsupported and
+/// names the error, and the file fails, in both modes.
+#[test]
+fn spec_unparsed_rows() {
+    for file in ["tests/cases/spec_unparsed.sol", "tests/snapshots/spec_errors.sol"] {
+        for no_hir in [false, true] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+            cmd.args(["--json", "--dry-run", file]).env("NO_COLOR", "1");
+            if no_hir {
+                cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+            }
+            let out = cmd.output().expect("run solar-verify");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(out.status.code(), Some(1), "{file}: {stdout}");
+            let json = stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
+            let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
+            assert!(!rows.is_empty(), "{file}: {stdout}");
+            for r in &rows {
+                assert_eq!(r.status, "unsupported", "{file}: {}", r.func);
+                assert!(!r.msgs.is_empty(), "{file}: {}", r.func);
+            }
+        }
+    }
+}

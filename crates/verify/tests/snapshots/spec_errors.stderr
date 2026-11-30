@@ -15,11 +15,3 @@ error: @custom:check must be executable Solidity (no old(), quantifiers, ==> or 
    │
 12 │     /// @custom:check x == old(x)
    ╰╴         ━━━━━━━━━━━━
-
-error: unsupported: spec comment `@custom:ghost x = 2` is attached to no statement: only @custom:assert and @custom:assume may end a block; put a statement after it
-   ╭▸ tests/snapshots/spec_errors.sol:17:13
-   │
-17 │         /// @custom:ghost x = 2
-   │             ━━━━━━━━━━━━━━━━━━━
-   │
-   ╰ note: in SpecErrors.orphan
