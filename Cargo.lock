@@ -4435,6 +4435,7 @@ name = "solar-certify"
 version = "0.3.1"
 dependencies = [
  "alloy-primitives",
+ "clap",
  "libc",
  "serde",
  "serde_json",

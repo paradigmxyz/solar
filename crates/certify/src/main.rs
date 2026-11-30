@@ -2,8 +2,6 @@
 
 use std::process::ExitCode;
 
-use solar_certify as _;
-
 fn main() -> ExitCode {
-    ExitCode::SUCCESS
+    solar_certify::cli::main()
 }
