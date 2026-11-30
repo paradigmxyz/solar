@@ -25,6 +25,27 @@ def pragma(*literals):
     return {"nodeType": "PragmaDirective", "literals": list(literals)}
 
 
+class Admitted(unittest.TestCase):
+    def test_other_bytes_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            other = pathlib.Path(d) / "solc"
+            other.write_bytes(b"#!/bin/sh\necho solc\n")
+            other.chmod(0o755)
+            solc, why = language.admitted_solc(str(other), generic.SOLC_VERSION)
+            self.assertIsNone(solc)
+            self.assertIn("is not the pinned solc", why)
+
+    def test_missing_refused(self):
+        solc, why = language.admitted_solc("/nonexistent/solc", generic.SOLC_VERSION)
+        self.assertIsNone(solc)
+        self.assertIn("cannot read solc", why)
+
+    def test_other_version_refused(self):
+        solc, why = language.admitted_solc(str(SOLC), "0.6.12")
+        self.assertIsNone(solc)
+        self.assertIn("not 0.6.12", why)
+
+
 class Blocks(unittest.TestCase):
     def test_abicoder_v1(self):
         n = pragma("abicoder", "v1")
@@ -66,6 +87,14 @@ class Envelope(unittest.TestCase):
         self.assertNotIn(
             "language version",
             self.reasons("pragma solidity ^0.8.0;\npragma abicoder v2;\n"),
+        )
+
+    def test_pinned_solc_admitted(self):
+        solc, why = language.admitted_solc(str(SOLC), generic.SOLC_VERSION)
+        self.assertIsNone(why)
+        self.assertNotEqual(solc, str(SOLC))
+        self.assertEqual(
+            pathlib.Path(solc).read_bytes(), pathlib.Path(SOLC).read_bytes()
         )
 
     def test_pre_0_8_rejected_by_solc(self):

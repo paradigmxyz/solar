@@ -6957,7 +6957,12 @@ def main():
 
     try:
         log(f"== generic: {src} ({src_sha}) as {name}, requested tier {tier}")
-        ast, contracts = solc_ast(a.solc, src)
+        import language
+
+        solc, why = language.admitted_solc(a.solc, SOLC_VERSION)
+        if why:
+            raise Failed(why)
+        ast, contracts = solc_ast(solc, src)
         lifecycle_open = []
         try:
             contract, fns, events = envelope(
