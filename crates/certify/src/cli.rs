@@ -756,6 +756,7 @@ pub fn run_prepare(
         source_sha256: util::sha256_hex(&source_bytes),
         natspec: generic_opts.natspec,
         invariants: None,
+        options: options.clone(),
         // The path find_solc checked against the pin, the one solc_ast ran.
         solc: (
             pins_doc.solc.version.clone(),
