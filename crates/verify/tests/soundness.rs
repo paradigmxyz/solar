@@ -759,3 +759,72 @@ fn oracle_status_must_match_rows() {
         assert!(r.stdout.contains("unchecked"), "{name}\n{}", r.stdout);
     }
 }
+
+/// A succeeds-if that a succeeds-to-here statement limits is never evidence: no sample observes
+/// that the call reached the marker.
+#[test]
+fn succeeds_to_here_is_no_evidence() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/partial.sol", &[]);
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("PartialLive.stop ("), "{}", r.stderr);
+    assert!(!r.stderr.contains("PartialLive.g ("), "{}", r.stderr);
+}
+
+/// A trusted contract whose spec check held only vacuously discharges nothing: a proof resting
+/// on it is conditional, not a false proof.
+#[test]
+fn vacuous_trusted_check_discharges_nothing() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/trusted_vacuous.sol", &[]);
+    assert!(r.stdout.starts_with("conditional  original"), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("conditional in TrustedVacuous.f ("), "{}", r.stdout);
+    assert!(!r.stdout.contains("FALSE PROOF"), "{}", r.stdout);
+}
+
+/// A row that contradicts itself (violated, with no violation) gives no result, even when the
+/// oracle's status agrees with the rows taken together.
+#[cfg(unix)]
+#[test]
+fn self_contradicting_rows_are_unchecked() {
+    if z3_missing() {
+        return;
+    }
+    let lie = shim(
+        "oracle-row-lie",
+        "\"$SOLAR_VERIFY_REAL\" \"$@\" | sed -e '0,/\"status\":\"held\"/s//\"status\":\"violated\"/'; exit 1",
+    );
+    let r = original(
+        "examples/Counter.sol",
+        &[
+            ("SOLAR_VERIFY_MUTATE_ORACLE", lie.to_str().unwrap()),
+            ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify")),
+        ],
+    );
+    assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("contradicts itself"), "{}", r.stdout);
+}
+
+/// A spec that does not parse fails the spec check (exit 2) instead of leaving coverage.
+#[test]
+fn spec_check_fails_on_spec_errors() {
+    if z3_missing() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("solar-verify-spec-error-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("SpecError.sol");
+    std::fs::write(
+        &f,
+        "contract SpecError {\n    /// @custom:ensures result == x\n    function ok(uint8 x) public pure returns (uint256 result) { result = x; }\n    /// @custom:ensures result ==\n    function bad(uint8 x) public pure returns (uint256 result) { result = x; }\n}\n",
+    )
+    .unwrap();
+    let r = run(&["--spec-check-all", "--spec-check-runs", "16", f.to_str().unwrap()], &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("spec errors"), "{}", r.stderr);
+}
