@@ -473,11 +473,11 @@ fn check(
         out.note = Some("the mutant's specs do not parse".into());
         return out;
     }
+    // Exactly one report: a second, which may conflict with the first, leaves neither believable.
     let parsed: Option<Vec<CheckRow>> = res.as_ref().ok().filter(|_| finished).and_then(|res| {
-        String::from_utf8_lossy(&res.stdout)
-            .lines()
-            .find_map(|l| l.strip_prefix("JSON "))
-            .and_then(|j| crate::speccheck::parse_rows(j).ok())
+        let out = String::from_utf8_lossy(&res.stdout);
+        let json = super::one_json_line(&out).ok().flatten()?;
+        crate::speccheck::parse_rows(json).ok()
     });
     // No answer from the oracle is no evidence either way: the run must not pass on it.
     let Some(rows) = parsed else {
