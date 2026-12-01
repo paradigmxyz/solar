@@ -165,6 +165,7 @@ pub(crate) fn run<'a>(
     unit: &'a ast::SourceUnit<'a>,
     program: &Program<'a>,
     file: &Path,
+    src: &str,
     o: &Opts,
 ) -> Totals {
     let mut totals = Totals::default();
@@ -182,7 +183,9 @@ pub(crate) fn run<'a>(
         println!("{}: no trusted contract with code to test", file.display());
         return totals;
     }
-    let src = sess.source_map().load_file(file).map(|f| f.src.to_string()).unwrap_or_default();
+    // The harness is built from the very text the program was parsed from, never the path read
+    // again: the file may have changed since, or not be the one the loader read.
+    let src = src.to_string();
     let (harness, slots) = harness(sess, program, &items, &targets, src, &snippet);
     let name = file.file_name().map_or("spec.sol".into(), |n| n.to_string_lossy().to_string());
     let bins = match compile(&name, &harness) {
