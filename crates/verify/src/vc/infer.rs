@@ -127,10 +127,11 @@ pub(super) struct Snapshot<'p, 'a> {
     cex_terms: Vec<(String, String)>,
     zero_checked: FxHashSet<String>,
     aliases: FxHashMap<String, &'a Expr<'a>>,
-    slocals: FxHashSet<String>,
+    slocals: FxHashMap<String, Ty>,
     alias_env: FxHashMap<String, Env>,
-    ret_alias: Option<(&'a Expr<'a>, Env)>,
-    ret_alias_out: Option<(&'a Expr<'a>, Env)>,
+    alias_owner: FxHashMap<String, &'p super::Contract<'a>>,
+    ret_alias: Option<(&'a Expr<'a>, Env, Option<&'p super::Contract<'a>>)>,
+    ret_alias_out: Option<(&'a Expr<'a>, Env, Option<&'p super::Contract<'a>>)>,
     storage_param_out: Vec<Var>,
     call_value: Option<String>,
     broadcast_on: FxHashSet<crate::ghost::FnKey>,
@@ -977,6 +978,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             aliases: self.aliases.clone(),
             slocals: self.slocals.clone(),
             alias_env: self.alias_env.clone(),
+            alias_owner: self.alias_owner.clone(),
             ret_alias: self.ret_alias.clone(),
             ret_alias_out: self.ret_alias_out.clone(),
             storage_param_out: self.storage_param_out.clone(),
@@ -1007,6 +1009,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.aliases = s.aliases;
         self.slocals = s.slocals;
         self.alias_env = s.alias_env;
+        self.alias_owner = s.alias_owner;
         self.ret_alias = s.ret_alias;
         self.ret_alias_out = s.ret_alias_out;
         self.storage_param_out = s.storage_param_out;
