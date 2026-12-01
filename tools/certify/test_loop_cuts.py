@@ -786,5 +786,103 @@ class WhileRoute(Shapes):
         self.assertIn("summary? := none", text)
 
 
+class AbstractRoute(unittest.TestCase):
+    """The abstract-exit route (step 3a): the annotation's grammar (disjunctions, a + k == b), the
+    frame of header words the step leaves alone, the measure of the condition, the Lean terms and the
+    driver, and every refusal before any Lean runs."""
+
+    PROBE = {
+        "n": 1,
+        "names": ["i", "n", "s"],
+        "steps": [["bin", "add", ["arg", 1], ["lit", 1]], ["arg", 2], ["arg", 1]],
+        "inits": [["lit", 0], ["arg", 0], ["lit", 0]],
+    }
+
+    def test_candidate(self):
+        I = lc.abstract_candidate(
+            ["i <= n && (s + 1 == i || i == 0) && (s + 1 == i || s == 0)"], self.PROBE
+        )
+        self.assertEqual(
+            I,
+            [
+                ["le", ["arg", 1], ["arg", 2]],
+                ["or", ["lin", ["arg", 3], ["arg", 1], ["lit", 0], ["lit", 1]], ["eq", ["arg", 1], ["lit", 0]]],
+                ["or", ["lin", ["arg", 3], ["arg", 1], ["lit", 0], ["lit", 1]], ["eq", ["arg", 3], ["lit", 0]]],
+                # n is left alone by the step and starts as the call's word 0.
+                ["eq", ["arg", 2], ["arg", 0]],
+            ],
+        )
+        self.assertEqual(
+            lc.abstract_candidate(["i == s + 2"], self.PROBE)[0],
+            ["lin", ["arg", 3], ["arg", 1], ["lit", 0], ["lit", 2]],
+        )
+        for bad in ["i <= m", "(i <= n", "i <= n)", "s * 2 == i", "i <= n | i == 0", ""]:
+            with self.subTest(bad=bad):
+                self.assertIsNone(lc.abstract_candidate([bad], self.PROBE))
+
+    def test_frame_needs_a_plain_initial_word(self):
+        probe = dict(self.PROBE, inits=[["lit", 0], ["bin", "add", ["arg", 0], ["lit", 1]], ["lit", 0]])
+        self.assertEqual(lc.abstract_candidate(["i <= n"], probe), [["le", ["arg", 1], ["arg", 2]]])
+
+    def test_measure(self):
+        def cond(op, a, b):
+            return {
+                "condition": {
+                    "nodeType": "BinaryOperation",
+                    "operator": op,
+                    "leftExpression": a,
+                    "rightExpression": b,
+                }
+            }
+
+        i = {"nodeType": "Identifier", "name": "i"}
+        n = {"nodeType": "Identifier", "name": "n"}
+        ten = {"nodeType": "Literal", "kind": "number", "value": "10"}
+        names = self.PROBE["names"]
+        self.assertEqual(lc.abstract_measure(cond("<", i, n), names, 1), ["sub", ["arg", 2], ["arg", 1]])
+        self.assertEqual(lc.abstract_measure(cond(">", n, i), names, 1), ["sub", ["arg", 2], ["arg", 1]])
+        self.assertEqual(lc.abstract_measure(cond("<", i, ten), names, 1), ["sub", ["lit", 10], ["arg", 1]])
+        for c in [cond("!=", i, n), cond("<=", i, n), cond("<", i, {"nodeType": "Identifier", "name": "m"}), {}]:
+            with self.subTest(c=c):
+                self.assertIsNone(lc.abstract_measure(c, names, 1))
+
+    def test_lean_terms(self):
+        self.assertEqual(
+            lc.lean_formula(["or", ["lin", ["arg", 3], ["arg", 1], ["lit", 0], ["lit", 1]], ["eq", ["arg", 1], ["lit", 0]]]),
+            f"({lc.INVF}.or ({lc.INVF}.lin ({lc.WEXPR}.arg 3) ({lc.WEXPR}.arg 1) ({lc.WEXPR}.lit 0) "
+            f"({lc.WEXPR}.lit 1)) ({lc.INVF}.eq ({lc.WEXPR}.arg 1) ({lc.WEXPR}.lit 0)))",
+        )
+        for bad in [["not", ["lit", 0]], ["le", ["arg", -1], ["lit", 0]], ["le", ["lit", 2**256], ["lit", 0]]]:
+            with self.subTest(bad=bad):
+                with self.assertRaises(lc.Stop):
+                    lc.lean_formula(bad)
+        self.assertEqual(lc.lean_string('a "b"\\\n'), '"a \\"b\\"\\\\\\n"')
+
+    def test_driver(self):
+        text = lc.abs_driver("H", "Horn", "f", 0xFD0011A5, 1, "probe cfg")
+        self.assertIn(f"import {lc.ABS_MODULE}\n", text)
+        self.assertIn(f"def main : IO UInt32 :=\n  {lc.ABS_MODULE}.probe cfg", text)
+        self.assertIn("def cfg : Verify.LoopSource.Equiv.GenObl.Config :=\n  { stage0", text)
+
+    def test_refusals_before_lean(self):
+        def lean_run(f):
+            return 0, json.dumps({"format": "abstract probe 1", "base": 1, "names": ["i", "n", "s"]}), ""
+
+        loop = {"condition": {}}
+        with tempfile.TemporaryDirectory() as d:
+            for ann, part in [
+                ([], "no @custom:invariant"),
+                (["i <= m"], "outside the route's grammar"),
+                (["i <= n"], "no measure"),
+            ]:
+                with self.subTest(part=part):
+                    with self.assertRaises(lc.Stop) as e:
+                        lc.abstract_route(lean_run, d, "H", "Horn", "f", 1, 1, ann, loop)
+                    self.assertIn(part, e.exception.why)
+            with self.assertRaises(lc.Stop) as e:
+                lc.abstract_route(lambda f: (2, "", "refused: no while loop"), d, "H", "Horn", "f", 1, 1, ["i <= n"], loop)
+            self.assertIn("the abstract probe exits 2", e.exception.why)
+
+
 if __name__ == "__main__":
     unittest.main()
