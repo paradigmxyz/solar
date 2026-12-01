@@ -331,10 +331,8 @@ fn certify_facts_closure_inheritance() {
     };
     let uses = features("UsesTwin.sol", "UsesTwin");
     assert!(
-        uses.contains(
-            &"inheritance: two contracts share the name Twin, and the Lean frontend finds bases by name"
-                .to_string()
-        ),
+        uses.iter().any(|f| f
+            == "inheritance: two contracts share the name Twin, and the Lean frontend finds bases by name"),
         "{uses:#?}"
     );
     let mixed = features("Mixed.sol", "Mixed");
