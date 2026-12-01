@@ -79,8 +79,6 @@ pub struct Envelope {
     pub ctor_loops: Vec<CtorLoop>,
     /// Runtime loops the generic route unrolls.
     pub unrolled: Vec<Unrolled>,
-    /// Runtime loops left open on the lifecycle tier.
-    pub open: Vec<Reason>,
     /// The constructor's word parameters, when it has parameters that are all words.
     pub ctor: Option<Vec<CtorWord>>,
     /// The runtime-only tier's reasons, when every reason is about creation alone (generic.py
@@ -329,21 +327,20 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
     }
 
     // Loops (generic.py 1022-1124): creation-only loops ride with the constructor, runtime loops
-    // of a closed trip count are unrolled when every runtime loop is one, the lifecycle tier
-    // leaves runtime loops open, and every other loop blocks.
+    // of a closed trip count are unrolled when every runtime loop is one, and every other loop
+    // blocks, every loop on the lifecycle tier among them.
+    // NOTE: generic.py's lifecycle tier, which states the creation, left a loop creation cannot
+    // reach OPEN. The facts cannot show that: `creation_only` says that only creation runs a
+    // loop, and its absence not that creation never does, and they carry no call graph, so the
+    // constructor or a state variable's initializer may call the function that holds a runtime
+    // loop. The lifecycle tier blocks every loop.
     let runtime: Vec<&SourceLoop> =
         facts.loops.iter().filter(|l| opts.lifecycle || !l.creation_only).collect();
     let unroll_all =
         !opts.lifecycle && !runtime.is_empty() && runtime.iter().all(|l| l.trip_count.is_some());
     for (i, l) in facts.loops.iter().enumerate() {
         let location = line_of(&l.span);
-        if opts.lifecycle && !l.creation_only {
-            env.open.push(Reason::new(
-                "loop",
-                location,
-                "a runtime loop, outside the lifecycle tier's statement: its fixed-fuel resource obligation and loop proofs are OPEN, not required here",
-            ));
-        } else if !opts.lifecycle && l.creation_only {
+        if !opts.lifecycle && l.creation_only {
             env.ctor_loops.push(CtorLoop {
                 index: i,
                 location,
@@ -1106,11 +1103,31 @@ bump: outside the source erasure's counted loop: a nested loop: the erasure cove
                 r#"[{"function":"Bump.bump","selector":1,"route":{"unrolled":{"loop":0,"iterations":"4"}}}]"#
             ]]
         );
-        // The lifecycle tier unrolls nothing: runtime loops stay open.
+        // The lifecycle tier unrolls nothing: the loop blocks (`lifecycle_blocks_every_loop`).
         let env = envelope(&f, &iface(), &Options { lifecycle: true, ..Options::default() });
-        assert!(env.reasons.is_empty());
         assert!(env.unrolled.is_empty());
-        assert_eq!(env.open[0].location, "line 7");
+        assert_eq!(env.reasons[0].reason.location, "line 7");
+    }
+
+    /// The lifecycle tier states the creation, and nothing shows that creation does not run a loop
+    /// runtime runs (the constructor may call its function): every loop blocks there, never left
+    /// OPEN, the runtime one as the creation-only one.
+    #[test]
+    fn lifecycle_blocks_every_loop() {
+        let lifecycle = Options { lifecycle: true, ..Options::default() };
+        let mut f = facts();
+        f.recursion.clear();
+        f.features.retain(|x| x.feature != "recursion");
+        let runtime = line(&f, &lifecycle);
+        f.loops[0].creation_only = true;
+        let creation = line(&f, &lifecycle);
+        assert_data_eq!(
+            [runtime, creation].join("\n"),
+            str![[r#"
+BLOCKED: loop (1x, first line 7: bump: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet)
+BLOCKED: loop (1x, first line 7: bump: a counted for loop, the source erasure's shape (eraseLoopStmt; bodyRuns_of_eraseLoop): the loop cut hook generates its source premises and obligations, and the published statement does not apply them yet)
+"#]]
+        );
     }
 
     /// A spec clause that reads the environment blocks only a tier whose specification is the
