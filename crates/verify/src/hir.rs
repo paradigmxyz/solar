@@ -422,7 +422,7 @@ impl Names {
 pub(crate) fn read(
     sess: &Session,
     files: &[Arc<SourceFile>],
-    graph: &[(usize, usize)],
+    graph: &[(usize, usize, usize)],
     imports: &crate::sources::ImportOpts,
 ) -> Option<Names> {
     let before = sess.source_map().files().len();
@@ -452,11 +452,11 @@ pub(crate) fn read(
 fn graph_mismatch(
     sources: &solar_sema::Sources<'_>,
     files: &[Arc<SourceFile>],
-    graph: &[(usize, usize)],
+    graph: &[(usize, usize, usize)],
 ) -> Option<String> {
     let index = |f: &Arc<SourceFile>| files.iter().position(|g| g == f);
     let mut seen = FxHashSet::default();
-    let mut got = FxHashSet::default();
+    let mut got: Vec<(usize, usize, usize)> = vec![];
     for s in sources.iter() {
         let Some(i) = index(&s.file) else {
             return Some(format!(
@@ -465,22 +465,28 @@ fn graph_mismatch(
             ));
         };
         seen.insert(i);
-        for (_, id) in &s.imports {
+        for (item, id) in &s.imports {
             let Some(j) = sources.get(*id).and_then(|t| index(&t.file)) else {
                 return Some(format!(
                     "an import of {} resolves outside the checked program",
                     s.file.name.display()
                 ));
             };
-            got.insert((i, j));
+            got.push((i, item.index(), j));
         }
     }
     if seen.len() != files.len() {
         return Some(format!("it read {} of the {} checked files", seen.len(), files.len()));
     }
-    let want: FxHashSet<(usize, usize)> = graph.iter().copied().collect();
+    // Each directive, by its file and its place there, bound to the same file: the same pairs of
+    // files are not enough, since two directives of one file may trade targets.
+    let mut want = graph.to_vec();
+    got.sort_unstable();
+    want.sort_unstable();
     if got != want {
-        return Some(format!("its imports {got:?} are not the checked ones {want:?}"));
+        return Some(format!(
+            "its import bindings {got:?} are not the checked ones {want:?} (file, item, target)"
+        ));
     }
     None
 }
@@ -490,12 +496,12 @@ fn graph_mismatch(
 fn read_inner(
     sess: &Session,
     files: &[Arc<SourceFile>],
-    graph: &[(usize, usize)],
+    graph: &[(usize, usize, usize)],
     imports: &crate::sources::ImportOpts,
 ) -> Result<Names, Option<String>> {
     let source_map = sess.clone_source_map();
     let files = files.to_vec();
-    let graph = graph.to_vec();
+    let graph: Vec<(usize, usize, usize)> = graph.to_vec();
     let remappings = imports.parsed_remappings().map_err(|_| None)?;
     let base_path: Option<PathBuf> = imports.base_path.clone();
     let include_paths = imports.include_paths.clone();
