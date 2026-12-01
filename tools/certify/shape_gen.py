@@ -40,6 +40,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import asm_cert
 import export_ns
 import gen_ctxgas
+import shape_blocks
 import succeeds_witness
 
 
@@ -143,8 +144,102 @@ def ends_term(stages, X, o, indent, call="call"):
     )
 
 
-def any_caller_lean(name, contract, g, shape, stages, bound, K, export=None):
-    """NAME.AnyCaller for the caller route "any": AnyCaller.bytes_eq_source_from on Lowering's
+def any_spec_lean(name, contract, K, sc_text, code, valid, sns, se):
+    """NAME.AnyCaller's published_any_spec, on the caller route "any" when shape.json any_caller.spec
+    asks for it: in every real context, every result the exact bytes return on a valid call from the
+    bound K on meets the run's exported postcondition and allowed statuses (Shapes.bundlePost,
+    Shapes.bundleAllowed) read in that caller's context (AnyCaller.ctxOfCallFrom). It rewrites the
+    bytes' result (CODE, NAME.CtxGas's) to the source's with published_any, and the source's spec from that caller is
+    NAME.SpecConnect's _holds_from of each function (tools/certify/spec_connect.py --any-caller),
+    carried to the valid calls (AnyCaller.holdsFn_genericValid_of_valueScope) and to the result
+    (AnyCaller.post_allowed_of_holds). The statement's own copy of the type is final.py's; the
+    kernel checks this term at it. SE is shape.json's spec_export (shape_blocks.SpecExport).
+    Returns (imports, text)."""
+    S = "SolidCore.Refinement.Shapes"
+    B = f"Certified.{name}.gen.{contract}.Spec.{contract}"
+    step = se.step
+    if se.ctx != f"{S}.ctxOfCall" or step not in (f"{S}.idStep", f"{S}.exportStep {B}"):
+        fail(
+            f"any_caller.spec: spec_export must be ctx {S}.ctxOfCall and step {S}.idStep or {S}.exportStep {B}"
+        )
+    SC = f"{name}.SpecConnect"
+    if f"abbrev spec : Bundle := {B}" not in sc_text:
+        fail(f"{name}/SpecConnect.lean is not about this run's export {B}")
+    idx = {
+        m.group(1): int(m.group(2))
+        for m in re.finditer(
+            r"^def (\w+)_spec : FnSpec := spec\.spec\.specs\[(\d+)\]",
+            sc_text,
+            re.MULTILINE,
+        )
+    }
+    fnd = set(
+        re.findall(
+            r"^def fn_(\w+) : SolidCore\.Refinement\.Abi\.Fn :=", sc_text, re.MULTILINE
+        )
+    )
+    froms = set(re.findall(r"^theorem (\w+)_holds_from \{c ", sc_text, re.MULTILINE))
+    if not idx or set(idx) != fnd or set(idx) != froms:
+        fail(
+            f"{name}/SpecConnect.lean: every function needs its _holds_from (spec_connect.py --any-caller)"
+        )
+    if sorted(idx.values()) != list(range(len(idx))):
+        fail(
+            f"{name}/SpecConnect.lean does not connect every function of the spec from every caller"
+        )
+    hstep = (
+        f"(fun call _ g => SolidCore.Spec.Bundle.ghostStep_eq_of {B} {S}.ctxOfCall (by decide) call g)"
+        if step != f"{S}.idStep"
+        else "(fun _ _ _ => rfl)"
+    )
+    ctx = "(SolidCore.Verify.AnyCaller.ctxOfCallFrom ctx.caller)"
+    cases = [
+        f"    · exact SolidCore.Verify.AnyCaller.holdsFn_genericValid_of_valueScope (fn := {SC}.fn_{fid})\n"
+        f"        (by rfl) (by decide) ({SC}.{fid}_holds_from hc ({step}) {hstep} ctx.caller hctx.1 hctx.2)"
+        for fid, _ in sorted(idx.items(), key=lambda kv: kv[1])
+    ]
+    cases.append(f"    · simp [{B}] at hi <;> omega")
+    text = (
+        f"""
+set_option linter.unusedTactic false in
+set_option linter.unreachableTactic false in
+/-- **{contract}'s exported spec from every caller.** In every real context, on every valid call
+and at every gas from {K} on, every result the exact bytes return meets the run's exported
+postcondition and allowed statuses read in that caller's context (partial correctness). -/
+theorem published_any_spec : ∀ ctx : SolidCore.Verify.Generic.Context, ctx.Ok →
+    ∀ call, {valid} call → ∀ gas, (fun _ => {K}) call ≤ gas → ∀ obs,
+      SolidCore.Verify.Generic.runAt ctx gas {code} call = some obs →
+        {S}.bundlePost {B} {ctx} ({step}) call obs ∧
+          {S}.bundleAllowed {B} {ctx} call obs := by
+  intro ctx hctx call hv gas hg obs hrun
+  obtain ⟨c, hc, h⟩ := published_any ctx hctx
+  rw [h call hv gas hg] at hrun
+  have hholds : SolidCore.Spec.Holds (solidCoreFrom ctx.caller {sns}.fuel) c ({valid}) {B}
+      {ctx} ({step}) := by
+    refine {S}.holds_of_getElem ?_
+    intro i hi
+    rcases i with {" | ".join(["_"] * len(idx))} | i
+"""
+        + "\n".join(cases)
+        + f"""
+  exact SolidCore.Verify.AnyCaller.post_allowed_of_holds hholds hv hrun
+
+/-- info: 'Certified.{name}.AnyCaller.published_any_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms published_any_spec
+"""
+    )
+    return [
+        SC,
+        f"{name}.gen.{contract}.Spec",
+        "Verify.AnyCaller.Spec",
+        "Verify.Spec.GhostStep",
+    ], text
+
+
+def any_caller_lean(name, contract, g, shape, stages, bound, K, export=None, spec=None):
+    """NAME.AnyCaller for the caller route "any" (with SPEC, (SpecConnect.lean's text, spec_export),
+    also published_any_spec, any_spec_lean): AnyCaller.bytes_eq_source_from on Lowering's
     check for every caller (check_sym_stage0, checkValueSym_stage0), solar-tv's backend stages to
     the final EVM IR under every oracle, the final EVM IR's run within its fuel on every call and
     NAME.CtxGas's checker with contexts and gas on the exact bytes. The same text for every
@@ -165,6 +260,18 @@ def any_caller_lean(name, contract, g, shape, stages, bound, K, export=None):
         "Verify.AnyCaller.Theorem",
         "Verify.ShapeGeneric",
     ]
+    spec_imports, spec_text = [], ""
+    if spec is not None:
+        spec_imports, spec_text = any_spec_lean(
+            name, contract, K, spec[0], f"{C}.code", shape["valid"], sns, spec[1]
+        )
+    mods += spec_imports
+    about = (
+        "This is translation equality for every caller; the specification is not part of it."
+        if spec is None
+        else f"{q}published_any_spec{q} adds the run's exported specification from every caller, read in that\n"
+        f"caller's context, of every result the exact bytes return ({name}.SpecConnect's {q}_holds_from{q})."
+    )
     return (
         "\n".join(f"import {m}" for m in mods)
         + f"""
@@ -180,8 +287,7 @@ of the statement and every gas from {K} on, the exact bytecode run from the cont
 SolidCore's run of the source sent by it. It is {q}AnyCaller.bytes_eq_source_from{q} on the check for
 every caller ({q}{ns}.{g["check_sym"]}{q}, {q}{ns}.{g["check_value_sym"]}{q}), the backend stages
 {q}{M}.{stages["compose"]}{q} under every oracle, the run of {q}{stages["last"]}{q} within {N} blocks and
-{q}{C}.check_ok{q}. The gas bound of the checker with contexts is {bound}. This is translation
-equality for every caller; the specification is not part of it.
+{q}{C}.check_ok{q}. The gas bound of the checker with contexts is {bound}. {about}
 -/
 
 namespace Certified.{name}.AnyCaller
@@ -230,7 +336,7 @@ theorem published_any : ∀ ctx : SolidCore.Verify.Generic.Context, ctx.Ok →
 /-- info: 'Certified.{name}.AnyCaller.published_any' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms published_any
-
+{spec_text}
 end Certified.{name}.AnyCaller
 """
     )
@@ -242,9 +348,8 @@ def any_caller_route(name, shape, g, root, gen, contract, stages, value):
     driver only names it after the probe's check for every caller and the checker with contexts
     on its own export (generic.py's caller_route, ctx_route)."""
     caller = g.get("caller", "0x2000")
-    anyc = shape.get("any_caller")
     if caller == "0x2000":
-        if anyc is not None:
+        if shape.get("any_caller") is not None:
             fail(
                 "shape.json: any_caller is for generic.caller any; the fixed route claims one caller"
             )
@@ -258,16 +363,39 @@ def any_caller_route(name, shape, g, root, gen, contract, stages, value):
         fail("shape.json: generic.caller any needs check_sym and check_value_sym")
     if g.get("style") != "core" or not value:
         fail("shape.json: generic.caller any needs the core style with the value check")
-    if not isinstance(anyc, dict) or set(anyc) != {"module", "proof", "gas"}:
-        fail("shape.json: generic.caller any needs any_caller {module, proof, gas}")
+    try:
+        anyc = shape_blocks.AnyCaller.decode(shape.get("any_caller"))
+    except shape_blocks.Invalid:
+        fail(
+            "shape.json: generic.caller any needs any_caller {module, proof, gas} (and spec)"
+        )
     if (
-        anyc["module"] != f"{name}.AnyCaller"
-        or anyc["proof"] != f"Certified.{name}.AnyCaller.published_any"
+        anyc.module != f"{name}.AnyCaller"
+        or anyc.proof != f"Certified.{name}.AnyCaller.published_any"
     ):
         fail(f"shape.json: any_caller must name {name}.AnyCaller and its published_any")
-    m = re.fullmatch(
-        r"fun _ => (\d+)", anyc["gas"] if isinstance(anyc["gas"], str) else ""
-    )
+    spec = None
+    if anyc.spec is not None:
+        # The spec from every caller: NAME.SpecConnect's _holds_from (spec_connect.py --any-caller,
+        # which generic.spec_connect.any_caller asks for), composed into published_any_spec.
+        if anyc.spec != f"Certified.{name}.AnyCaller.published_any_spec":
+            fail(
+                f"shape.json: any_caller.spec must name {name}.AnyCaller's published_any_spec"
+            )
+        try:
+            sc = shape_blocks.SpecConnect.decode(g)
+            se = shape_blocks.SpecExport.decode(shape.get("spec_export"))
+        except shape_blocks.Invalid as e:
+            fail(f"shape.json: any_caller.spec: {e}")
+        if not sc.any_caller:
+            fail(
+                "shape.json: any_caller.spec needs generic.spec_connect.any_caller (the _holds_from theorems)"
+            )
+        sc_path = root / "SpecConnect.lean"
+        if not sc_path.exists():
+            fail(f"{sc_path} is missing: the driver writes it before this module")
+        spec = (sc_path.read_text(), se)
+    m = re.fullmatch(r"fun _ => (\d+)", anyc.gas)
     if m is None:
         fail("shape.json: any_caller.gas must be a constant bound, fun _ => K")
     K = int(m.group(1))  # ty: ignore[unresolved-attribute]
@@ -291,7 +419,7 @@ def any_caller_route(name, shape, g, root, gen, contract, stages, value):
             f"shape.json: any_caller gas bound {K} is below the checker's {bound} or not below 2^64"
         )
     return ctx_text, any_caller_lean(
-        name, contract, g, shape, stages, bound, K, export_ns.of_gen(gen)
+        name, contract, g, shape, stages, bound, K, export_ns.of_gen(gen), spec
     )
 
 

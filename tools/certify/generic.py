@@ -90,23 +90,66 @@ CALLS_FIXED = (
     "Target.message; no external calls, GAS reads or return data in the code (the loop "
     "checker's fragment)"
 )
+# On the caller route "any" with the spec from every caller (shape.json any_caller.spec): the
+# statement's two any-caller conjuncts, AnyCaller.published_any and published_any_spec.
 CALLS_ANY = (
-    "calls: one frame; the equivalence, the non-payable revert and the specification hold from "
-    "every caller below 2^160 other than the contract (ctx.Ok), with the contract address and "
-    "the block and transaction fixed; no external calls, GAS reads or return data in the code "
-    "(the loop checker's fragment)"
+    "calls: one frame; the equivalence and the specification hold from every caller below 2^160 "
+    "other than the contract (ctx.Ok), with the contract address and the block and transaction "
+    "fixed; no external calls, GAS reads or return data in the code (the loop checker's fragment)"
+)
+# On the caller route "any" without it: only the equivalence conjunct quantifies the caller.
+CALLS_ANY_EQ = (
+    "calls: one frame; the equivalence holds from every caller below 2^160 other than the "
+    "contract (ctx.Ok), with the contract address and the block and transaction fixed; the "
+    "specification holds in the Expected conjunct's fixed frame only (caller 0x2000, contract at "
+    "0x1000); no external calls, GAS reads or return data in the code (the loop checker's fragment)"
 )
 
 
-def callers_any(any_gas):
-    """The excluded "callers" entry on the caller route "any", at the checker's gas bound."""
-    return (
-        "callers: from every caller below 2^160 other than the contract, at the gas bound of the "
-        f"checker with contexts ({any_gas}): the exact bytecode runs as the source, a call with "
-        "a value other than 0 reverts with empty output, no logs and unchanged storage, and every "
-        "result meets the exported specification's allowed statuses and postcondition read in "
-        "that caller's context (partial correctness); the Expected conjunct keeps the fixed frame"
+def callers_any(any_gas, unstated=None):
+    """The excluded "callers" entry on the caller route "any", at the checker's gas bound: the
+    equivalence conjunct and the spec conjunct (AnyCaller.published_any, published_any_spec), or,
+    with UNSTATED (why the spec is not stated from every caller), the equivalence conjunct alone."""
+    head = (
+        "callers: from every caller below 2^160 other than the contract, at every gas from the "
+        f"bound of the checker with contexts ({any_gas}): on every valid call the exact bytecode's "
+        "result is the source's run sent by that caller"
     )
+    if unstated is not None:
+        return head + (
+            "; the exported specification is not stated from these callers, only in the Expected "
+            f"conjunct's fixed frame (caller 0x2000): {unstated}"
+        )
+    return head + (
+        ", and every result the bytecode returns meets the exported specification's postcondition "
+        "and allowed statuses read in that caller's context (AnyCaller.ctxOfCallFrom: msg.sender "
+        "the caller, the contract at 0x1000, block timestamp 1; partial correctness); the Expected "
+        "conjunct keeps the fixed frame"
+    )
+
+
+def any_caller_spec(ast, fns):
+    """Whether the caller route "any" also states the exported spec from every caller: (True, None),
+    or (False, why). tools/certify/spec_connect.py --any-caller proves each function's spec of
+    SolidCore's run from every caller (_holds_from, Verify/AnyCaller/Spec.lean) for a nonpayable
+    function that reads no mapping, outside the unrolled-loop route; a contract outside that keeps
+    the equivalence from every caller and the spec in the fixed frame. Only a refusal is decided
+    here: the kernel checks every _holds_from the run then states."""
+    if getattr(fns, "unrolled", ()):
+        return (
+            False,
+            "unrolled loops: their spec is connected for the fixed caller only",
+        )
+    maps = [
+        v.name
+        for n in walk(ast)
+        if (v := StateVariable.decode(n)) is not None and v.mapping
+    ]
+    if maps:
+        return False, (
+            f"mapping state ({', '.join(maps)}): the every-caller spec does not cover mapping reads"
+        )
+    return True, None
 
 
 OPTIONS = ["-Ogas", "--evm-version", "osaka"]
@@ -165,6 +208,29 @@ class AstTypeName:
             type_string=_opt_str(desc.get("typeString"))
             if isinstance(desc, dict)
             else None,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class StateVariable:
+    """A state variable of solc's AST JSON (a VariableDeclaration with stateVariable true): its name
+    and whether its type is a mapping (an open schema: other fields are ignored)."""
+
+    name: str
+    mapping: bool
+
+    @classmethod
+    def decode(cls, d):
+        if (
+            not isinstance(d, dict)
+            or d.get("nodeType") != "VariableDeclaration"
+            or d.get("stateVariable") is not True
+        ):
+            return None
+        tn = d.get("typeName")
+        return cls(
+            name=_str(d.get("name")),
+            mapping=isinstance(tn, dict) and tn.get("nodeType") == "Mapping",
         )
 
 
@@ -4892,7 +4958,12 @@ def shape_json(
     events=(),
     any_gas=None,
     succeeds_witness=None,
+    any_spec=None,
 ):
+    """shape.json of a generic-stage run. On the caller route "any" (ANY_GAS), ANY_SPEC is
+    any_caller_spec's verdict: (True, None) also states the exported spec from every caller
+    (spec_connect.py --any-caller, AnyCaller.published_any_spec), (False, why) only the
+    equivalence."""
     ns = f"Certified.{name}.Lowering"
     ctor = getattr(fns, "ctor", None)
     storage = f"{ns}.storageLit"
@@ -5109,9 +5180,23 @@ def shape_json(
             "proof": f"Certified.{name}.AnyCaller.published_any",
             "gas": f"fun _ => {any_gas}",
         }
+        stated, why = (
+            any_spec
+            if any_spec is not None
+            else (False, "the driver did not ask for it")
+        )
+        if stated:
+            # spec_connect.py --any-caller writes each function's _holds_from, and shape_gen.py
+            # composes them with published_any into published_any_spec, the statement's spec
+            # conjunct from every caller (final.py).
+            shape["generic"]["spec_connect"]["any_caller"] = True
+            shape["any_caller"]["spec"] = (
+                f"Certified.{name}.AnyCaller.published_any_spec"
+            )
+        calls = CALLS_ANY if stated else CALLS_ANY_EQ
         shape["excluded"] = [
-            CALLS_ANY if e == CALLS_FIXED else e for e in shape["excluded"]
-        ] + [callers_any(any_gas)]
+            calls if e == CALLS_FIXED else e for e in shape["excluded"]
+        ] + [callers_any(any_gas, None if stated else why)]
     return shape
 
 
@@ -7507,10 +7592,18 @@ def main():
             witness = succ["function"]
             record["succeeds_witness"] = succ
             log(f"succeeds witness (no succeeds-if): {witness} on the zero call")
+        any_spec = None
         if caller == "any":
             # Only on the any route: the fixed route's record is the fixed-frame record.
             record["caller"] = caller
             record["environment"] = ENVIRONMENT_ANY
+            any_spec = any_caller_spec(ast, fns)
+            record["caller_spec"] = (
+                "the exported spec is stated from every caller (AnyCaller.published_any_spec)"
+                if any_spec[0]
+                else f"the exported spec is stated in the fixed frame only: {any_spec[1]}"
+            )
+            log(f"caller route any: {record['caller_spec']}")
         if fresh_certified(lean_dir, name, contract):
             # The base already holds this source's record: regenerated here in full, never reused.
             record["base_held_record"] = True
@@ -7571,6 +7664,7 @@ def main():
                     events,
                     any_gas,
                     succeeds_witness=succ,
+                    any_spec=any_spec,
                 ),
                 indent=2,
             )

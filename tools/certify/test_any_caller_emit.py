@@ -67,8 +67,9 @@ def rename(text, name):
     return text.replace(NAME, name).replace("Simplestorage928cc159", camel)
 
 
-def emit(shape, name=NAME):
-    """shape_gen.py on the export with SHAPE as contract module NAME: (exit, log, {file: text})."""
+def emit(shape, name=NAME, sc_extra=""):
+    """shape_gen.py on the export with SHAPE as contract module NAME: (exit, log, {file: text}).
+    SC_EXTRA is appended to the run's SpecConnect.lean (spec_connect.py --any-caller's theorems)."""
     t = pathlib.Path(tempfile.mkdtemp())
     try:
         root = t / name
@@ -82,7 +83,7 @@ def emit(shape, name=NAME):
         st = root / "Proofs" / "Stages.lean"
         st.write_text(rename(st.read_text(), name))
         sc = (D / "SpecConnect.lean").read_text().replace(NAME, name)
-        (root / "SpecConnect.lean").write_text(sc)
+        (root / "SpecConnect.lean").write_text(sc + sc_extra.replace(NAME, name))
         (root / "shape.json").write_text(
             json.dumps(shape, indent=2).replace(NAME, name) + "\n"
         )
@@ -113,10 +114,26 @@ def emit(shape, name=NAME):
         shutil.rmtree(t)
 
 
-def any_shape():
+def any_shape(any_spec=None):
     return generic.shape_json(
-        NAME, CONTRACT, FNS, GAS, FIXED_SHAPE["spec"], "set", [], BOUND
+        NAME,
+        CONTRACT,
+        FNS,
+        GAS,
+        FIXED_SHAPE["spec"],
+        "set",
+        [],
+        BOUND,
+        any_spec=any_spec,
     )
+
+
+# The heads of spec_connect.py --any-caller's _holds_from theorems, as shape_gen.py reads them.
+HOLDS_FROM = "".join(
+    f"\ntheorem {fid}_holds_from {{c : SolidCore.Solidity.TypeCheck.CheckedContract}} "
+    f"(hc : Certified.{NAME}.Lowering.contract? = .ok c)\n"
+    for fid in ("set", "get")
+)
 
 
 class FixedRoute(unittest.TestCase):
@@ -195,6 +212,47 @@ class AnyRoute(unittest.TestCase):
             "SimpleStorage.get",
         ):
             self.assertNotIn(bad, a)
+
+    def test_emitter_writes_the_spec_from_every_caller(self):
+        rc, log, out = emit(any_shape((True, None)), sc_extra=HOLDS_FROM)
+        self.assertEqual(rc, 0, log)
+        a = out["AnyCaller.lean"]
+        B = f"Certified.{NAME}.gen.{CONTRACT}.Spec.{CONTRACT}"
+        step = f"SolidCore.Refinement.Shapes.exportStep {B}"
+        for want in (
+            f"import {NAME}.SpecConnect\n",
+            "import Verify.AnyCaller.Spec\n",
+            "theorem published_any_spec : ∀ ctx : SolidCore.Verify.Generic.Context, ctx.Ok →",
+            f"SolidCore.Verify.Generic.runAt ctx gas SolarTV.Export.{NAME}.{CONTRACT}.CtxGas.code call = some obs →",
+            f"SolidCore.Refinement.Shapes.bundlePost {B} (SolidCore.Verify.AnyCaller.ctxOfCallFrom ctx.caller) ({step}) call obs ∧",
+            "obtain ⟨c, hc, h⟩ := published_any ctx hctx",
+            "rcases i with _ | _ | i",
+            f"({NAME}.SpecConnect.set_holds_from hc ({step})",
+            f"({NAME}.SpecConnect.get_holds_from hc ({step})",
+            "ctx.caller hctx.1 hctx.2)",
+            "SolidCore.Verify.AnyCaller.post_allowed_of_holds hholds hv hrun",
+            f"'Certified.{NAME}.AnyCaller.published_any_spec' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        ):
+            self.assertIn(want, a)
+        self.assertNotIn("the specification is not part of it", a)
+        # The equivalence theorem is the equivalence-only route's, byte for byte.
+        _, _, eq = emit(any_shape())
+        head = (
+            eq["AnyCaller.lean"]
+            .split("theorem published_any :", 1)[1]
+            .split("end Certified", 1)[0]
+        )
+        self.assertIn(head.rstrip(), a)
+
+    def test_spec_from_every_caller_needs_every_holds_from(self):
+        rc, log, _ = emit(
+            any_shape((True, None)), sc_extra=HOLDS_FROM.split("\ntheorem get")[0]
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertIn("every function needs its _holds_from", log)
+        rc, log, _ = emit(any_shape((True, None)))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("every function needs its _holds_from", log)
 
     def test_same_text_for_every_contract(self):
         # No dispatch on the contract: AnyCaller.lean comes from the shape and the stage names only,

@@ -127,6 +127,7 @@ import re
 import sys
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+import shape_blocks
 import succeeds_witness
 
 NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.?'!]*$")
@@ -142,6 +143,17 @@ TRIVIAL = re.compile(r"^[(\s]*fun\s+[\w\s]*=>[(\s]*True[)\s]*$")
 def fail(msg):
     print(f"final.py: {msg}", file=sys.stderr)
     sys.exit(1)
+
+
+def term(v, key):
+    """V, a Lean term without tactics or commands, else fail naming KEY."""
+    if (
+        not isinstance(v, str)
+        or not EXPR.match(v)
+        or BANNED & set(re.split(r"[\s()]+", v))
+    ):
+        fail(f"shape.json: {key} must be a term without tactics or commands, not {v!r}")
+    return v
 
 
 def expr(shape, key):
@@ -256,14 +268,23 @@ def caller_route(shape):
           ∀ gas, GAS call ≤ gas → Generic.runAt ctx gas CODE call =
             (solidCoreFrom ctx.caller FUEL).run c call
 
-    (CODE the fresh export's bytes, GAS any_caller.gas). Nothing here is trusted: the kernel checks the proof at the
+    (CODE the fresh export's bytes, GAS any_caller.gas). With any_caller.spec (generic.py states it
+    when spec_connect.py --any-caller connects every function's spec from every caller) the
+    statement also adds the exported spec from every caller, proved by any_caller.spec, of type
+
+        ∀ ctx : Generic.Context, ctx.Ok → ∀ call, VALID call → ∀ gas, GAS call ≤ gas → ∀ obs,
+          Generic.runAt ctx gas CODE call = some obs →
+            Shapes.bundlePost B (AnyCaller.ctxOfCallFrom ctx.caller) STEP call obs ∧
+            Shapes.bundleAllowed B (AnyCaller.ctxOfCallFrom ctx.caller) call obs
+
+    (B the run's export, STEP spec_export.step). Nothing here is trusted: the kernel checks each proof at the
     statement's type. Every other combination fails closed, so a fixed-frame statement never
-    claims a caller it was not checked for, and a statement never omits a claim its shape names."""
+    claims a caller it was not checked for, and a statement never omits a claim its shape names.
+    Returns (module, proof, gas, spec proof or None), or None on the fixed route."""
     gen = shape.get("generic")
     caller = gen.get("caller", "0x2000") if isinstance(gen, dict) else "0x2000"
-    anyc = shape.get("any_caller")
     if caller == "0x2000":
-        if anyc is not None:
+        if shape.get("any_caller") is not None:
             fail(
                 "shape.json: any_caller is for generic.caller any; the fixed route claims one caller"
             )
@@ -277,12 +298,32 @@ def caller_route(shape):
         fail(
             "shape.json: generic.caller any needs the check for every caller (check_sym, check_value_sym)"
         )
-    if not (isinstance(anyc, dict) and set(anyc) == {"module", "proof", "gas"}):
-        fail("shape.json: generic.caller any needs any_caller {module, proof, gas}")
-    mod = anyc["module"]
-    if not isinstance(mod, str) or not NAME.match(mod):
+    try:
+        anyc = shape_blocks.AnyCaller.decode(shape.get("any_caller"))
+    except shape_blocks.Invalid:
+        fail(
+            "shape.json: generic.caller any needs any_caller {module, proof, gas} (and spec)"
+        )
+    if not NAME.match(anyc.module):
         fail("shape.json: any_caller.module must be a module name")
-    return mod, expr(anyc, "proof"), expr(anyc, "gas")
+    spec = None
+    if anyc.spec is not None:
+        try:
+            sc = shape_blocks.SpecConnect.decode(gen)
+        except shape_blocks.Invalid as e:
+            fail(f"shape.json: any_caller.spec: {e}")
+        if not sc.any_caller:
+            fail(
+                "shape.json: any_caller.spec needs generic.spec_connect.any_caller (each function's "
+                "spec from every caller)"
+            )
+        spec = term(anyc.spec, "any_caller.spec")
+    return (
+        anyc.module,
+        term(anyc.proof, "any_caller.proof"),
+        term(anyc.gas, "any_caller.gas"),
+        spec,
+    )
 
 
 def expected_mode(
@@ -373,7 +414,7 @@ def expected_mode(
     # The fixed route adds nothing, so its text is the fixed-frame statement byte for byte.
     any_doc = any_stmt = any_import = any_proof = ""
     if route is not None:
-        any_mod, any_term, any_gas = route
+        any_mod, any_term, any_gas, any_spec = route
         any_doc = (
             " With the check for every caller, also: in every real context\n"
             "(a caller below §2 ^ 160§ other than the contract), every valid call and every gas from the\n"
@@ -393,6 +434,35 @@ def expected_mode(
       refine ⟨c, hc, fun call hv gas hg => ?_⟩
       rw [{G}.runtimeCode_eq _root_.{ns}.bound]
       exact h call hv gas hg"""
+        if any_spec is not None:
+            # The exported spec from every caller, read in that caller's context, of every result
+            # the exact bytes return on a valid call from the same gas bound on.
+            try:
+                se = shape_blocks.SpecExport.decode(shape.get("spec_export"))
+            except shape_blocks.Invalid as e:
+                fail(f"shape.json: any_caller.spec: {e}")
+            B = f"_root_.Certified.{a.name}.gen.{a.contract}.Spec.{a.contract}"
+            step = term(se.step, "spec_export.step")
+            cx = "(_root_.SolidCore.Verify.AnyCaller.ctxOfCallFrom ctx.caller)"
+            S = "_root_.SolidCore.Refinement.Shapes"
+            any_doc += (
+                " Also, from the same bound on, every result the exact\n"
+                "bytes return on a valid call from that caller meets the run's exported postcondition and allowed\n"
+                "statuses read in that caller's context (§AnyCaller.ctxOfCallFrom§)."
+            )
+            # The equivalence conjunct's binders would take in what follows it: parenthesized.
+            any_stmt = " ∧\n    (" + any_stmt.removeprefix(" ∧\n    ") + ")"
+            any_stmt += (
+                f" ∧\n    ∀ ctx : {G}.Context, ctx.Ok →\n"
+                f"      ∀ call, _root_.{ns}.spec.Valid ctx call → ∀ gas, ({any_gas}) call ≤ gas → ∀ obs,\n"
+                f"        {G}.runAt ctx gas ({G}.runtimeCode _root_.{ns}.runtimeBytes) call = some obs →\n"
+                f"          {S}.bundlePost {B} {cx} ({step}) call obs ∧\n"
+                f"          {S}.bundleAllowed {B} {cx} call obs"
+            )
+            any_proof += f""",
+    fun ctx hctx call hv gas hg obs hrun => by
+      rw [{G}.runtimeCode_eq _root_.{ns}.bound] at hrun
+      exact ({any_spec}) ctx hctx call hv gas hg obs hrun"""
     imports = [
         "Verify.Generic.Expected",
         *(["Verify.Generic.ExpectedArgs"] if cvars else []),
@@ -401,6 +471,11 @@ def expected_mode(
         f"{a.name}.gen.{a.contract}.Spec",
         f"{a.name}.gen.{a.contract}.Bytecode",
         *spec_mods,
+        *(
+            ["Verify.AnyCaller.Context"]
+            if route is not None and route[3] is not None
+            else []
+        ),
     ]
     lines = [f"import {m}" for m in dict.fromkeys(imports)]
     ctor_claim = ctor_wit = ""
@@ -2270,6 +2345,16 @@ theorem {ns}.final : _root_.{ns}.Statement :=
         kind == "certified" and bound_spec and vacuity is None and allowed_vac is None
     )
     st_rec = statuses(kind, shape.get("spec"), bound_spec, vacuity)
+    route = caller_route(shape) if expected else None
+    if route is not None:
+        st_rec["spec"] += (
+            "; from every caller below 2^160 other than the contract too, read in that caller's "
+            "context, of every result the exact bytecode returns on a valid call from the checker "
+            "with contexts' gas bound on (the statement's any-caller spec conjunct, partial correctness)"
+            if route[3] is not None
+            else "; in the Expected conjunct's fixed frame only (caller 0x2000): the statement's "
+            "any-caller conjunct is the equivalence alone"
+        )
     sw = shape.get("succeeds_witness")
     if sw is not None:
         st_rec["spec"] += (

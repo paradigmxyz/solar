@@ -15,11 +15,19 @@ import generic
 CERTIFY = (HERE.parents[1] / "scripts" / "certify").read_text()
 FNS = [{"sig": "get()", "sel": 0x6D4CE63C, "params": []}]
 
+# The any route with the spec from every caller: exactly the statement's two any-caller conjuncts
+# (AnyCaller.published_any, published_any_spec).
 CALLS_ANY = (
-    "calls: one frame; the equivalence, the non-payable revert and the specification hold from "
-    "every caller below 2^160 other than the contract (ctx.Ok), with the contract address and the "
-    "block and transaction fixed; no external calls, GAS reads or return data in the code (the "
-    "loop checker's fragment)"
+    "calls: one frame; the equivalence and the specification hold from every caller below 2^160 "
+    "other than the contract (ctx.Ok), with the contract address and the block and transaction "
+    "fixed; no external calls, GAS reads or return data in the code (the loop checker's fragment)"
+)
+# The any route without it: the equivalence conjunct alone quantifies the caller.
+CALLS_ANY_EQ = (
+    "calls: one frame; the equivalence holds from every caller below 2^160 other than the "
+    "contract (ctx.Ok), with the contract address and the block and transaction fixed; the "
+    "specification holds in the Expected conjunct's fixed frame only (caller 0x2000, contract at "
+    "0x1000); no external calls, GAS reads or return data in the code (the loop checker's fragment)"
 )
 CALLS_FIXED = (
     "calls: one frame, caller 0x2000, contract at 0x1000, the block and transaction of "
@@ -27,11 +35,19 @@ CALLS_FIXED = (
     "fragment)"
 )
 CALLERS = (
-    "callers: from every caller below 2^160 other than the contract, at the gas bound of the "
-    "checker with contexts (3845403): the exact bytecode runs as the source, a call with a value "
-    "other than 0 reverts with empty output, no logs and unchanged storage, and every result meets "
-    "the exported specification's allowed statuses and postcondition read in that caller's "
-    "context (partial correctness); the Expected conjunct keeps the fixed frame"
+    "callers: from every caller below 2^160 other than the contract, at every gas from the bound "
+    "of the checker with contexts (3845403): on every valid call the exact bytecode's result is the "
+    "source's run sent by that caller, and every result the bytecode returns meets the exported "
+    "specification's postcondition and allowed statuses read in that caller's context "
+    "(AnyCaller.ctxOfCallFrom: msg.sender the caller, the contract at 0x1000, block timestamp 1; "
+    "partial correctness); the Expected conjunct keeps the fixed frame"
+)
+WHY = "mapping state (m): the every-caller spec does not cover mapping reads"
+CALLERS_EQ = (
+    "callers: from every caller below 2^160 other than the contract, at every gas from the bound "
+    "of the checker with contexts (3845403): on every valid call the exact bytecode's result is the "
+    "source's run sent by that caller; the exported specification is not stated from these "
+    "callers, only in the Expected conjunct's fixed frame (caller 0x2000): " + WHY
 )
 ENV_ANY = (
     "caller quantified (every caller below 2^160 other than the contract) for the any-caller "
@@ -50,18 +66,94 @@ CAVEAT = (
 ASSUMED = "Expected (Generic.Expected src spec runtimeBytes) is driver-fixed and assumed: OPEN"
 
 
-def shape(any_gas=None):
+def shape(any_gas=None, any_spec=(True, None)):
     return generic.shape_json(
-        "n_0000abcd", "C", FNS, 3580203, "spec", "get", any_gas=any_gas
+        "n_0000abcd",
+        "C",
+        FNS,
+        3580203,
+        "spec",
+        "get",
+        any_gas=any_gas,
+        any_spec=any_spec,
     )
+
+
+def unit(*state):
+    """A source unit's AST with one contract whose state variables are STATE (name, type node)."""
+    return {
+        "nodeType": "SourceUnit",
+        "nodes": [
+            {
+                "nodeType": "ContractDefinition",
+                "id": 1,
+                "name": "C",
+                "nodes": [
+                    {
+                        "nodeType": "VariableDeclaration",
+                        "stateVariable": True,
+                        "name": n,
+                        "typeName": {"nodeType": t},
+                    }
+                    for n, t in state
+                ]
+                + [
+                    {
+                        "nodeType": "VariableDeclaration",
+                        "stateVariable": False,
+                        "name": "l",
+                        "typeName": {"nodeType": "Mapping"},
+                    }
+                ],
+            }
+        ],
+    }
 
 
 class Shape(unittest.TestCase):
     def test_any_caller_calls_and_callers(self):
-        ex = shape(3845403)["excluded"]
+        s = shape(3845403)
+        ex = s["excluded"]
         self.assertIn(CALLS_ANY, ex)
         self.assertNotIn(CALLS_FIXED, ex)
+        self.assertNotIn(CALLS_ANY_EQ, ex)
         self.assertEqual(ex[-1], CALLERS)
+        # The wording claims the spec from every caller only with the conjunct that states it.
+        self.assertIs(s["generic"]["spec_connect"]["any_caller"], True)
+        self.assertEqual(
+            s["any_caller"]["spec"], "Certified.n_0000abcd.AnyCaller.published_any_spec"
+        )
+
+    def test_any_caller_equivalence_only(self):
+        s = shape(3845403, (False, WHY))
+        ex = s["excluded"]
+        self.assertIn(CALLS_ANY_EQ, ex)
+        self.assertNotIn(CALLS_ANY, ex)
+        self.assertEqual(ex[-1], CALLERS_EQ)
+        self.assertNotIn("any_caller", s["generic"]["spec_connect"])
+        self.assertNotIn("spec", s["any_caller"])
+        # Without the driver's decision it never claims the spec from every caller.
+        s = shape(3845403, None)
+        self.assertIn(CALLS_ANY_EQ, s["excluded"])
+        self.assertNotIn("spec", s["any_caller"])
+
+    def test_any_caller_spec_decision(self):
+        self.assertEqual(
+            generic.any_caller_spec(unit(("x", "ElementaryTypeName")), generic.Fns()),
+            (True, None),
+        )
+        self.assertEqual(
+            generic.any_caller_spec(unit(("m", "Mapping")), generic.Fns()), (False, WHY)
+        )
+        fns = generic.Fns()
+        fns.unrolled = ({"where": "1:2", "function": "f", "iterations": 3},)
+        self.assertEqual(
+            generic.any_caller_spec(unit(), fns),
+            (
+                False,
+                "unrolled loops: their spec is connected for the fixed caller only",
+            ),
+        )
 
     def test_fixed_route_keeps_the_fixed_frame(self):
         ex = shape()["excluded"]
