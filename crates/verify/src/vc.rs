@@ -168,9 +168,11 @@ pub(crate) struct Vc<'p, 'a> {
     slocals: FxHashMap<String, Ty>,
     /// values of the callee's names a pointer returned by a function was built from
     alias_env: FxHashMap<String, Env>,
+    /// library contract scope in which a returned storage pointer's expression resolves
+    alias_owner: FxHashMap<String, &'p Contract<'a>>,
     /// the location a just-inlined function's storage return points at
-    ret_alias: Option<(&'a Expr<'a>, Env)>,
-    ret_alias_out: Option<(&'a Expr<'a>, Env)>,
+    ret_alias: Option<(&'a Expr<'a>, Env, Option<&'p Contract<'a>>)>,
+    ret_alias_out: Option<(&'a Expr<'a>, Env, Option<&'p Contract<'a>>)>,
     /// Defining contract of each function body being executed (empty inside a modifier), for
     /// `super`.
     cur: Vec<String>,
@@ -356,6 +358,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             cur: vec![],
             slocals: FxHashMap::default(),
             alias_env: Default::default(),
+            alias_owner: Default::default(),
             ret_alias: None,
             ret_alias_out: None,
             proved: FxHashMap::default(),
@@ -512,9 +515,16 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             ExprKind::Member(base, m) => {
                 let m = m.as_str();
+                if let ExprKind::Member(b2, un) = &base.peel_parens().kind
+                    && let ExprKind::Ident(owner) = &b2.peel_parens().kind
+                    && (m == "wrap" || m == "unwrap")
+                    && self.prog.resolve_udvt(Some(c), Some(owner.as_str()), un.as_str()).is_some()
+                {
+                    return false;
+                }
                 if let ExprKind::Ident(b) = &base.kind {
                     let b = b.as_str();
-                    if b == "abi" || self.prog.udvts.contains_key(b) {
+                    if b == "abi" || self.prog.resolve_udvt(Some(c), None, b).is_some() {
                         return false;
                     }
                     if b == "super" {
@@ -2459,6 +2469,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.aliases.clear();
         self.slocals.clear();
         self.alias_env.clear();
+        self.alias_owner.clear();
         self.ret_alias = None;
         self.cur.clear();
         let this = self.decl("this", &Ty::Addr);
@@ -2994,13 +3005,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // A storage pointer: reads and writes go to the aliased location, whose index
                 // values are fixed where the pointer is bound.
                 let cap;
+                let owner;
                 let init = match &init.peel_parens().kind {
                     ExprKind::Ident(i) => {
                         cap = self.alias_env.get(i.as_str()).cloned();
+                        owner = self.alias_owner.get(i.as_str()).copied();
                         self.aliases.get(i.as_str()).copied().unwrap_or(init)
                     }
                     _ => {
                         cap = self.index_capture(init)?;
+                        owner = None;
                         init
                     }
                 };
@@ -3010,6 +3024,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 match cap {
                     Some(c) => self.alias_env.insert(name.clone(), c),
                     None => self.alias_env.remove(&name),
+                };
+                match owner {
+                    Some(o) => self.alias_owner.insert(name.clone(), o),
+                    None => self.alias_owner.remove(&name),
                 };
                 self.aliases.insert(name, init);
             }
@@ -3024,7 +3042,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let name = v.name.map(|n| n.as_str().to_string()).unwrap_or_default();
                 self.ret_alias = None;
                 self.eval_multi(v.initializer.as_deref().unwrap())?;
-                let Some((t, env)) = self.ret_alias.take() else {
+                let Some((t, env, owner)) = self.ret_alias.take() else {
                     return Err((
                         s.span,
                         format!(
@@ -3036,6 +3054,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.env.remove(&name);
                 self.slocals.insert(name.clone(), ty);
                 self.alias_env.insert(name.clone(), env);
+                match owner {
+                    Some(o) => self.alias_owner.insert(name.clone(), o),
+                    None => self.alias_owner.remove(&name),
+                };
                 self.aliases.insert(name, t);
             }
             StmtKind::DeclSingle(v) if v.data_location == Some(ast::DataLocation::Storage) => {
@@ -3132,17 +3154,19 @@ impl<'p, 'a> Vc<'p, 'a> {
                         && self.slocals.contains_key(n)
                     {
                         let r = e.peel_parens();
-                        let (target, cap) = match &r.kind {
-                            ExprKind::Ident(j) if self.aliases.contains_key(j.as_str()) => {
-                                (self.aliases[j.as_str()], self.alias_env.get(j.as_str()).cloned())
-                            }
+                        let (target, cap, owner) = match &r.kind {
+                            ExprKind::Ident(j) if self.aliases.contains_key(j.as_str()) => (
+                                self.aliases[j.as_str()],
+                                self.alias_env.get(j.as_str()).cloned(),
+                                self.alias_owner.get(j.as_str()).copied(),
+                            ),
                             ExprKind::Ident(_) | ExprKind::Index(..) | ExprKind::Member(..) => {
-                                (r, self.index_capture(r)?)
+                                (r, self.index_capture(r)?, None)
                             }
                             ExprKind::Call(..) => {
                                 self.ret_alias = None;
                                 self.eval_multi(r)?;
-                                let Some((t, env)) = self.ret_alias.take() else {
+                                let Some((t, env, owner)) = self.ret_alias.take() else {
                                     return Err((
                                         s.span,
                                         format!(
@@ -3150,7 +3174,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                                         ),
                                     ));
                                 };
-                                (t, Some(env))
+                                (t, Some(env), owner)
                             }
                             _ => {
                                 return Err((
@@ -3163,6 +3187,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                         match cap {
                             Some(c) => self.alias_env.insert(n.clone(), c),
                             None => self.alias_env.remove(n),
+                        };
+                        match owner {
+                            Some(o) => self.alias_owner.insert(n.clone(), o),
+                            None => self.alias_owner.remove(n),
                         };
                     } else {
                         let vals = self.eval_multi(e)?;
@@ -3305,7 +3333,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     fn ty_of_decl(&self, t: &'a ast::Type<'a>) -> Ty {
-        ty_of(self.prog, t)
+        ty_of(self.prog, Some(self.c), t)
     }
 
     fn loop_targets(&self, body: &'a Stmt<'a>, next: Option<&'a Expr<'a>>) -> BTreeSet<String> {
@@ -3421,9 +3449,20 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if m == "transfer" || m == "send" {
                             out.insert("__balance".into());
                         }
+                        if let ExprKind::Member(b2, un) = &base.peel_parens().kind
+                            && let ExprKind::Ident(o) = &b2.peel_parens().kind
+                            && (m == "wrap" || m == "unwrap")
+                            && self
+                                .prog
+                                .resolve_udvt(Some(owner), Some(o.as_str()), un.as_str())
+                                .is_some()
+                        {
+                            return;
+                        }
                         if let ExprKind::Ident(b) = &base.kind {
                             let b = b.as_str();
-                            if b == "abi" || self.prog.udvts.contains_key(b) {
+                            if b == "abi" || self.prog.resolve_udvt(Some(owner), None, b).is_some()
+                            {
                                 return;
                             }
                             if b == "super" {
@@ -3449,6 +3488,22 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     .iter()
                                     .filter(|f| f.name == m && f.params.len() == argv.len())
                                 {
+                                    self.call_effects(f, &argv, owner, out, all, seen);
+                                }
+                                return;
+                            }
+                            // Explicit base-contract call (`Base.fn(...)`).
+                            let base_fns: Vec<&'p Func<'a>> = self
+                                .c
+                                .funcs
+                                .iter()
+                                .chain(self.c.overridden.iter())
+                                .filter(|f| {
+                                    f.contract == b && f.name == m && f.params.len() == argv.len()
+                                })
+                                .collect();
+                            if !base_fns.is_empty() {
+                                for f in base_fns {
                                     self.call_effects(f, &argv, owner, out, all, seen);
                                 }
                                 return;
@@ -3499,10 +3554,10 @@ impl<'p, 'a> Vc<'p, 'a> {
         ];
         BUILTINS.contains(&n)
             || n.starts_with("__q")
-            || self.prog.struct_fields(n).is_some()
+            || self.prog.resolve_struct(Some(self.c), None, n).is_some()
             || self.prog.contract(n).is_some()
-            || self.prog.enums.contains_key(n)
-            || self.prog.udvts.contains_key(n)
+            || self.prog.resolve_enum(Some(self.c), None, n).is_some()
+            || self.prog.resolve_udvt(Some(self.c), None, n).is_some()
             || self.prog.error_names.contains(n)
     }
 
@@ -3641,7 +3696,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 .iter()
                                 .filter(|f| f.name == m.as_str() && f.params.len() == argv.len())
                             {
-                                if let Some((pidx, _)) = crate::prog::extract_lib_slot_accessor(f)
+                                if let Some(sb) = f.spec_body {
+                                    out.extend(self.lval_roots(sb, lib, seen));
+                                } else if let Some((pidx, _)) =
+                                    crate::prog::extract_lib_slot_accessor(f)
                                     && let Some(arg) = argv.get(pidx)
                                     && let Some(val) = crate::prog::eval_const_slot(
                                         arg,
@@ -3973,6 +4031,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Ident(id) => {
                 let n = id.as_str();
                 let key = if self.in_library()
+                    && !self.env.contains_key(n)
                     && self.host.state.iter().any(|s| s.slot.is_some() && s.name == n)
                 {
                     format!("@host.{n}")
@@ -4066,10 +4125,17 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Call(..) => {
                 self.ret_alias = None;
                 self.eval_multi(l)?;
-                let Some((t, cap)) = self.ret_alias.take() else {
+                let Some((t, cap, owner)) = self.ret_alias.take() else {
                     return Err((l.span, "unsupported assignment target".into()));
                 };
-                self.with_env(cap, |vc| vc.assign(t, v))
+                self.with_env(cap, |vc| {
+                    let saved_c = owner.map(|o| std::mem::replace(&mut vc.c, o));
+                    let r = vc.assign(t, v);
+                    if let Some(c) = saved_c {
+                        vc.c = c;
+                    }
+                    r
+                })
             }
             ExprKind::Tuple(_) => {
                 Err((l.span, "tuple assignment must use a tuple right-hand side".into()))
@@ -4180,6 +4246,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let saved_aliases = std::mem::take(&mut self.aliases);
         let saved_slocals = std::mem::take(&mut self.slocals);
         let saved_alias_env = std::mem::take(&mut self.alias_env);
+        let saved_alias_owner = std::mem::take(&mut self.alias_owner);
         let saved_c = std::mem::replace(&mut self.c, c);
         let saved_bound = std::mem::take(&mut self.bound);
         let saved_spec = std::mem::replace(&mut self.spec, false);
@@ -4192,6 +4259,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.aliases = saved_aliases;
         self.slocals = saved_slocals;
         self.alias_env = saved_alias_env;
+        self.alias_owner = saved_alias_owner;
         self.env = saved_env;
         let ty = sv.ty.clone();
         Some(v.map(|v| Var { ty, ..v }))
@@ -4370,8 +4438,14 @@ impl<'p, 'a> Vc<'p, 'a> {
         f: impl FnOnce(&mut Self, &'a Expr<'a>) -> R<T>,
     ) -> R<T> {
         let t = self.aliases[name];
+        let owner = self.alias_owner.get(name).copied();
+        let saved_c = owner.map(|o| std::mem::replace(&mut self.c, o));
         let Some(cap) = self.alias_env.get(name).cloned() else {
-            return f(self, t);
+            let r = f(self, t);
+            if let Some(c) = saved_c {
+                self.c = c;
+            }
+            return r;
         };
         let mut saved = vec![];
         for (k, v) in cap {
@@ -4380,10 +4454,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.env.insert(k.clone(), v),
                 self.aliases.remove(&k),
                 self.alias_env.remove(&k),
+                self.alias_owner.remove(&k),
             ));
         }
         let r = f(self, t);
-        for (k, v, a, ae) in saved {
+        if let Some(c) = saved_c {
+            self.c = c;
+        }
+        for (k, v, a, ae, ao) in saved {
             match v {
                 Some(v) => self.env.insert(k.clone(), v),
                 None => self.env.remove(&k),
@@ -4392,7 +4470,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.aliases.insert(k.clone(), a);
             }
             if let Some(ae) = ae {
-                self.alias_env.insert(k, ae);
+                self.alias_env.insert(k.clone(), ae);
+            }
+            if let Some(ao) = ao {
+                self.alias_owner.insert(k, ao);
             }
         }
         r
@@ -4468,13 +4549,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let ExprKind::Ident(i) = &l.peel_parens().kind else { unreachable!() };
                 let name = i.as_str().to_string();
                 let cap;
+                let owner;
                 let target: &'a Expr<'a> = match &r.peel_parens().kind {
                     ExprKind::Ident(j) if self.aliases.contains_key(j.as_str()) => {
                         cap = self.alias_env.get(j.as_str()).cloned();
+                        owner = self.alias_owner.get(j.as_str()).copied();
                         self.aliases[j.as_str()]
                     }
                     ExprKind::Ident(_) | ExprKind::Index(..) | ExprKind::Member(..) => {
                         cap = self.index_capture(r)?;
+                        owner = None;
                         r
                     }
                     ExprKind::Call(..) => {
@@ -4482,8 +4566,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.ret_alias = None;
                         self.eval_multi(r)?;
                         match self.ret_alias.take() {
-                            Some((t, env)) => {
+                            Some((t, env, o)) => {
                                 cap = Some(env);
+                                owner = o;
                                 t
                             }
                             None => {
@@ -4518,6 +4603,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 match cap {
                     Some(c) => self.alias_env.insert(name.clone(), c),
                     None => self.alias_env.remove(&name),
+                };
+                match owner {
+                    Some(o) => self.alias_owner.insert(name.clone(), o),
+                    None => self.alias_owner.remove(&name),
                 };
                 self.with_alias(&name, |s, t| s.eval(t))
             }
@@ -5043,8 +5132,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             // `C.Enum.Variant`
             if let ExprKind::Ident(cn) = &b2.kind
                 && self.contract_named(cn.as_str()).is_some()
-                && self.prog.enums.contains_key(en.as_str())
-                && let Some(idx) = enum_index(self.prog, en.as_str(), m)
+                && let Some((canon, _)) =
+                    self.prog.resolve_enum(Some(self.c), Some(cn.as_str()), en.as_str())
+                && let Some(idx) = enum_index(self.prog, canon, m)
             {
                 return Ok(Self::val(Ty::Lit, idx.to_string()));
             }
@@ -5068,10 +5158,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     return Ok(v);
                 }
             }
-            if let Some(k) = self.prog.enums.get(b.as_str()) {
-                let _ = k;
+            if let Some((canon, _)) = self.prog.resolve_enum(Some(self.c), None, b.as_str()) {
                 // enum member: find index
-                let idx = enum_index(self.prog, b.as_str(), m).unwrap_or(0);
+                let idx = enum_index(self.prog, canon, m).unwrap_or(0);
                 return Ok(Self::val(Ty::Lit, idx.to_string()));
             }
         }
@@ -5319,16 +5408,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if let Some(idx) = n.strip_prefix("__q").and_then(|i| i.parse::<usize>().ok()) {
                     return Ok(vec![self.quant(e, idx, argv[0])?]);
                 }
-                if let Some(fields) = self.prog.struct_fields(n).cloned() {
-                    return Ok(vec![self.mk_struct(n, &fields, args, e.span)?]);
+                if let Some(sn) = self.prog.resolve_struct(Some(self.c), None, n)
+                    && let Some(fields) = self.prog.struct_fields(sn).cloned()
+                {
+                    return Ok(vec![self.mk_struct(sn, &fields, args, e.span)?]);
                 }
                 if self.prog.contract(n).is_some() {
                     let v = self.eval(argv[0])?;
                     return Ok(vec![Self::val(Ty::Contract(n.into()), v.t)]);
                 }
-                if let Some(k) = self.prog.enums.get(n) {
+                if let Some((canon, k)) = self.prog.resolve_enum(Some(self.c), None, n) {
                     let v = self.eval(argv[0])?;
-                    let ty = Ty::Enum(n.into(), *k);
+                    let ty = Ty::Enum(canon.into(), k);
                     self.panic_unless(
                         &ty.range(&v.t).unwrap(),
                         "enum conversion out of range",
@@ -5415,6 +5506,17 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
             ExprKind::Member(base, m) => {
                 let m = m.as_str();
+                // Qualified UDVT wrap/unwrap (`Owner.Udvt.wrap(x)` / `Owner.Udvt.unwrap(x)`).
+                if let ExprKind::Member(b2, un) = &base.peel_parens().kind
+                    && let ExprKind::Ident(owner) = &b2.peel_parens().kind
+                    && (m == "wrap" || m == "unwrap")
+                    && let Some((_, uty)) =
+                        self.prog.resolve_udvt(Some(self.c), Some(owner.as_str()), un.as_str())
+                {
+                    let uty = uty.clone();
+                    let v = self.eval(argv[0])?;
+                    return Ok(vec![Self::val(if m == "wrap" { uty } else { v.ty.clone() }, v.t)]);
+                }
                 if let ExprKind::Ident(b) = &base.kind {
                     let bn = b.as_str();
                     if bn == "super" {
@@ -5476,9 +5578,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                                 let ty = match &te.kind {
                                     ExprKind::Type(t) => self.ty_of_decl(t),
                                     ExprKind::Ident(i)
-                                        if self.prog.struct_fields(i.as_str()).is_some() =>
+                                        if self
+                                            .prog
+                                            .resolve_struct(Some(self.c), None, i.as_str())
+                                            .is_some() =>
                                     {
-                                        Ty::Struct(i.as_str().into())
+                                        let sn = self
+                                            .prog
+                                            .resolve_struct(Some(self.c), None, i.as_str())
+                                            .unwrap();
+                                        Ty::Struct(sn.into())
                                     }
                                     ExprKind::Ident(i)
                                         if self.contract_named(i.as_str()).is_some() =>
@@ -5486,9 +5595,55 @@ impl<'p, 'a> Vc<'p, 'a> {
                                         Ty::Contract(i.as_str().into())
                                     }
                                     ExprKind::Ident(i)
-                                        if self.prog.enums.contains_key(i.as_str()) =>
+                                        if self
+                                            .prog
+                                            .resolve_enum(Some(self.c), None, i.as_str())
+                                            .is_some() =>
                                     {
-                                        Ty::Enum(i.as_str().into(), self.prog.enums[i.as_str()])
+                                        let (en, k) = self
+                                            .prog
+                                            .resolve_enum(Some(self.c), None, i.as_str())
+                                            .unwrap();
+                                        Ty::Enum(en.into(), k)
+                                    }
+                                    ExprKind::Ident(i)
+                                        if self
+                                            .prog
+                                            .resolve_udvt(Some(self.c), None, i.as_str())
+                                            .is_some() =>
+                                    {
+                                        self.prog
+                                            .resolve_udvt(Some(self.c), None, i.as_str())
+                                            .unwrap()
+                                            .1
+                                            .clone()
+                                    }
+                                    ExprKind::Member(b, m)
+                                        if matches!(&b.peel_parens().kind, ExprKind::Ident(_)) =>
+                                    {
+                                        let ExprKind::Ident(q) = &b.peel_parens().kind else {
+                                            unreachable!()
+                                        };
+                                        let q = q.as_str();
+                                        let m = m.as_str();
+                                        if let Some(sn) =
+                                            self.prog.resolve_struct(Some(self.c), Some(q), m)
+                                        {
+                                            Ty::Struct(sn.into())
+                                        } else if let Some((en, k)) =
+                                            self.prog.resolve_enum(Some(self.c), Some(q), m)
+                                        {
+                                            Ty::Enum(en.into(), k)
+                                        } else if let Some((_, u)) =
+                                            self.prog.resolve_udvt(Some(self.c), Some(q), m)
+                                        {
+                                            u.clone()
+                                        } else {
+                                            return Err((
+                                                te.span,
+                                                "unsupported type in abi.decode".into(),
+                                            ));
+                                        }
                                     }
                                     _ => {
                                         return Err((
@@ -5547,14 +5702,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                         return Ok(vec![Self::val(Ty::Opaque, t)]);
                     }
-                    if let Some(fields) =
-                        self.contract_named(bn).and_then(|_| self.prog.struct_fields(m).cloned())
+                    if let Some(sn) = self
+                        .contract_named(bn)
+                        .and_then(|_| self.prog.resolve_struct(Some(self.c), Some(bn), m))
+                        && let Some(fields) = self.prog.struct_fields(sn).cloned()
                     {
-                        return Ok(vec![self.mk_struct(m, &fields, args, e.span)?]);
+                        return Ok(vec![self.mk_struct(sn, &fields, args, e.span)?]);
                     }
-                    if let Some(uty) = self.prog.udvts.get(bn).cloned()
+                    if let Some((_, uty)) = self.prog.resolve_udvt(Some(self.c), None, bn)
                         && (m == "wrap" || m == "unwrap")
                     {
+                        let uty = uty.clone();
                         let v = self.eval(argv[0])?;
                         return Ok(vec![Self::val(
                             if m == "wrap" { uty } else { v.ty.clone() },
@@ -5571,6 +5729,35 @@ impl<'p, 'a> Vc<'p, 'a> {
                         let rets = self.internal_call(lib, f, vals, e.span, true)?;
                         self.write_back_storage_params(f, &argv, &caps, e.span)?;
                         return Ok(rets);
+                    }
+                    // Explicit base-contract call (`Base.fn(...)`).
+                    if !self.env.contains_key(bn)
+                        && self.prog.contract(bn).is_some_and(|c| {
+                            matches!(
+                                c.kind,
+                                ast::ContractKind::Contract | ast::ContractKind::AbstractContract
+                            )
+                        })
+                    {
+                        let cands: Vec<&'p Func<'a>> = self
+                            .c
+                            .funcs
+                            .iter()
+                            .chain(self.c.overridden.iter())
+                            .filter(|f| {
+                                f.contract == bn && f.name == m && f.params.len() == argv.len()
+                            })
+                            .collect();
+                        if !cands.is_empty() {
+                            let vals = argv.iter().map(|a| self.eval(a)).collect::<R<Vec<_>>>()?;
+                            let f = pick_in(cands, &vals)
+                                .ok_or((e.span, format!("cannot resolve `{bn}.{m}` here")))?;
+                            let c = self.c;
+                            let caps = self.storage_arg_caps(f, &argv, e.span)?;
+                            let rets = self.internal_call(c, f, vals, e.span, false)?;
+                            self.write_back_storage_params(f, &argv, &caps, e.span)?;
+                            return Ok(rets);
+                        }
                     }
                 }
                 if let Some((lib, f, vals, all)) = self.pick_using(base, m, &argv)? {
@@ -5953,6 +6140,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 outs.get(k).cloned().ok_or((span, "internal: storage parameter".to_string()))?;
             k += 1;
             if p.data_location == Some(ast::DataLocation::Storage) {
+                if f.is_static() {
+                    continue;
+                }
                 // Back to the location the argument named when the call was made.
                 match caps.get(i).cloned().flatten() {
                     Some(cap) => self.with_env(cap, |s| s.assign(args[i], v))?,
@@ -5966,7 +6156,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                     self.assign(args[i], v)?
                 }
                 // a fresh object: nothing of the caller names it
-                ExprKind::New(_) | ExprKind::Array(_) => {}
+                ExprKind::New(_) | ExprKind::Array(_) | ExprKind::Lit(..) => {}
+                ExprKind::Call(callee, _)
+                    if matches!(&callee.peel_parens().kind, ExprKind::Member(b, _)
+                        if matches!(&b.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == "abi")) =>
+                    {}
                 _ if !self.mem_param_written(f, &f.params[i].0) => {}
                 _ => {
                     return Err((
@@ -6008,7 +6202,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && v.data_location == Some(ast::DataLocation::Memory)
                     && let Some(n) = v.name
                 {
-                    mem.insert(n.as_str().to_string(), ty_of(self.prog, &v.ty));
+                    mem.insert(n.as_str().to_string(), ty_of(self.prog, Some(self.c), &v.ty));
                 }
             });
         }
@@ -6059,7 +6253,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // a struct constructor or an array literal holds references to its members' objects
                 ExprKind::Call(callee, args)
                     if matches!(&callee.peel_parens().kind, ExprKind::Ident(i)
-                        if vc.prog.struct_fields(i.as_str()).is_some()) =>
+                        if vc.prog.resolve_struct(Some(vc.c), None, i.as_str()).is_some())
+                        || matches!(&callee.peel_parens().kind, ExprKind::Member(b, m)
+                            if matches!(&b.peel_parens().kind, ExprKind::Ident(q)
+                                if vc.prog.resolve_struct(Some(vc.c), Some(q.as_str()), m.as_str()).is_some())) =>
                 {
                     args.exprs().flat_map(|a| sources(vc, mem, a)).collect()
                 }
@@ -6220,7 +6417,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         match &callee.peel_parens().kind {
             ExprKind::Ident(i) => {
                 let n = i.as_str();
-                if self.prog.struct_fields(n).is_some() {
+                if self.prog.resolve_struct(Some(self.c), None, n).is_some() {
                     return true;
                 }
                 let named: Vec<&Func<'a>> = self
@@ -6458,28 +6655,247 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     /// Whether these statements mention one of `names`, directly or through modifiers and the
     /// internal functions (and `super` targets) they call.
-    fn reaches_names(
+    /// Storage access paths `(root_var, top_level_field)` an lvalue or storage-pointer expression
+    /// may refer to. Preserves the first struct field after a root (e.g.
+    /// `_getStorage().marketsData[s][d]` -> `("__erc7201_...", Some("marketsData"))`) so disjoint
+    /// fields of an ERC-7201 storage struct do not falsely alias in `storage_arg_caps`.
+    fn lval_storage_paths(
+        &self,
+        e: &'a Expr<'a>,
+        owner: &'p Contract<'a>,
+        seen: &mut FxHashSet<String>,
+    ) -> Vec<(String, Option<String>)> {
+        match &e.peel_parens().kind {
+            ExprKind::Ident(i) => vec![(i.as_str().to_string(), None)],
+            ExprKind::Index(b, _) => self.lval_storage_paths(b, owner, seen),
+            ExprKind::Member(b, m) => self
+                .lval_storage_paths(b, owner, seen)
+                .into_iter()
+                .map(|(r, f)| (r, Some(f.unwrap_or_else(|| m.as_str().to_string()))))
+                .collect(),
+            ExprKind::Ternary(_, a, b) => {
+                let mut v = self.lval_storage_paths(a, owner, seen);
+                v.extend(self.lval_storage_paths(b, owner, seen));
+                v
+            }
+            ExprKind::Call(callee, args) => {
+                let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+                let lookup_owner =
+                    if owner.kind == ast::ContractKind::Library { owner } else { self.host };
+                if let ExprKind::Ident(id) = &callee.peel_parens().kind {
+                    let n = id.as_str();
+                    let key = format!("{}.{n}/{}", lookup_owner.name, argv.len());
+                    if !seen.insert(key) {
+                        return vec![("*".into(), None)];
+                    }
+                    let mut out = vec![];
+                    for f in lookup_owner
+                        .funcs
+                        .iter()
+                        .filter(|f| f.name == n && f.params.len() == argv.len())
+                    {
+                        if let Some(sb) = f.spec_body {
+                            out.extend(self.lval_storage_paths(sb, lookup_owner, seen));
+                        } else if f
+                            .item
+                            .header
+                            .returns()
+                            .iter()
+                            .any(|p| p.data_location == Some(ast::DataLocation::Storage))
+                            && let Some(body) = &f.item.body
+                        {
+                            let mut ret_paths = vec![];
+                            for s in body.stmts.iter() {
+                                walk::all_stmts(s, &mut |st| {
+                                    if let StmtKind::Return(Some(re)) = &st.kind {
+                                        ret_paths.extend(self.lval_storage_paths(
+                                            re,
+                                            lookup_owner,
+                                            seen,
+                                        ));
+                                    }
+                                });
+                            }
+                            if ret_paths.is_empty() {
+                                out.extend(
+                                    self.lval_roots(e, owner, &mut FxHashSet::default())
+                                        .into_iter()
+                                        .map(|r| (r, None)),
+                                );
+                            } else {
+                                out.extend(ret_paths);
+                            }
+                        } else {
+                            out.push(("*".into(), None));
+                        }
+                    }
+                    if !out.is_empty() {
+                        return out;
+                    }
+                }
+                self.lval_roots(e, owner, seen).into_iter().map(|r| (r, None)).collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    fn storage_paths_overlap(a: &(String, Option<String>), b: &(String, Option<String>)) -> bool {
+        if a.0 == "*" || b.0 == "*" {
+            return true;
+        }
+        a.0 == b.0 && (a.1.is_none() || b.1.is_none() || a.1 == b.1)
+    }
+
+    /// Whether `stmts` (or functions they call) may access any storage location overlapping
+    /// `targets` (`(root_name, top_field)`).
+    fn reaches_storage_paths(
         &self,
         stmts: Vec<&'a Stmt<'a>>,
-        names: &FxHashSet<String>,
+        targets: &[(String, Option<String>)],
         seen: &mut FxHashSet<String>,
     ) -> bool {
+        let overlaps_any = |p: &(String, Option<String>)| -> bool {
+            targets.iter().any(|t| Self::storage_paths_overlap(p, t))
+        };
+        // Local storage aliases declared in `stmts` (e.g. `S storage $ = _getStorage();`).
+        let mut local_aliases: FxHashMap<String, Vec<(String, Option<String>)>> =
+            FxHashMap::default();
+        for s in &stmts {
+            walk::all_stmts(s, &mut |st| {
+                if let StmtKind::DeclSingle(v) = &st.kind
+                    && v.data_location == Some(ast::DataLocation::Storage)
+                    && let Some(n) = v.name
+                    && let Some(init) = &v.initializer
+                {
+                    let ps = self.lval_storage_paths(init, self.c, &mut FxHashSet::default());
+                    local_aliases.entry(n.as_str().to_string()).or_default().extend(ps);
+                }
+            });
+        }
+        let getter_root = |e: &'a Expr<'a>| -> Option<String> {
+            let ExprKind::Call(callee, args) = &e.peel_parens().kind else { return None };
+            if !args.is_empty() {
+                return None;
+            }
+            let ExprKind::Ident(id) = &callee.peel_parens().kind else { return None };
+            let g = self.c.funcs.iter().find(|f| f.name == id.as_str() && f.params.is_empty())?;
+            let ExprKind::Ident(root) = &g.spec_body?.peel_parens().kind else { return None };
+            Some(root.as_str().to_string())
+        };
         let mut hit = false;
         let mut calls: Vec<String> = vec![];
-        for s in &stmts {
-            walk::all_stmts(s, &mut |s| {
-                walk::stmt_exprs(s, &mut |e| {
-                    walk::sub_exprs(e, &mut |x| match &x.kind {
-                        ExprKind::Ident(i) if names.contains(i.as_str()) => hit = true,
-                        ExprKind::Call(c, _) => match &c.kind {
-                            ExprKind::Ident(i) => calls.push(i.as_str().to_string()),
-                            ExprKind::Member(b, m) if matches!(&b.kind, ExprKind::Ident(i) if i.name == sym::super_) => {
-                                calls.push(m.as_str().to_string())
+        fn visit<'p, 'a>(
+            vc: &Vc<'p, 'a>,
+            x: &'a Expr<'a>,
+            local_aliases: &FxHashMap<String, Vec<(String, Option<String>)>>,
+            overlaps_any: &impl Fn(&(String, Option<String>)) -> bool,
+            getter_root: &impl Fn(&'a Expr<'a>) -> Option<String>,
+            hit: &mut bool,
+            calls: &mut Vec<String>,
+        ) {
+            if *hit {
+                return;
+            }
+            match &x.peel_parens().kind {
+                ExprKind::Member(base, m) => {
+                    let field = m.as_str().to_string();
+                    if let Some(root) = getter_root(base) {
+                        if overlaps_any(&(root, Some(field))) {
+                            *hit = true;
+                        }
+                        return;
+                    }
+                    if let ExprKind::Ident(id) = &base.peel_parens().kind {
+                        if let Some(ps) = local_aliases.get(id.as_str()) {
+                            for (r, f) in ps {
+                                if overlaps_any(&(
+                                    r.clone(),
+                                    Some(f.clone().unwrap_or_else(|| field.clone())),
+                                )) {
+                                    *hit = true;
+                                }
                             }
-                            _ => {}
-                        },
+                            return;
+                        }
+                        if vc.c.state.iter().any(|s| s.name == id.as_str()) {
+                            if overlaps_any(&(id.as_str().to_string(), Some(field))) {
+                                *hit = true;
+                            }
+                            return;
+                        }
+                    }
+                    visit(vc, base, local_aliases, overlaps_any, getter_root, hit, calls);
+                }
+                ExprKind::Ident(i) => {
+                    if let Some(ps) = local_aliases.get(i.as_str()) {
+                        if ps.iter().any(overlaps_any) {
+                            *hit = true;
+                        }
+                    } else if overlaps_any(&(i.as_str().to_string(), None)) {
+                        *hit = true;
+                    }
+                }
+                ExprKind::Call(callee, args) => {
+                    for a in args.exprs() {
+                        visit(vc, a, local_aliases, overlaps_any, getter_root, hit, calls);
+                    }
+                    if let Some(root) = getter_root(x) {
+                        if overlaps_any(&(root, None)) {
+                            *hit = true;
+                        }
+                        return;
+                    }
+                    match &callee.peel_parens().kind {
+                        ExprKind::Ident(i) => calls.push(i.as_str().to_string()),
+                        ExprKind::Member(b, m) if matches!(&b.kind, ExprKind::Ident(i) if i.name == sym::super_) =>
+                        {
+                            calls.push(m.as_str().to_string());
+                        }
+                        ExprKind::Member(b, m) => {
+                            visit(vc, b, local_aliases, overlaps_any, getter_root, hit, calls);
+                            if let ExprKind::Ident(i) = &b.kind
+                                && vc.prog.contract(i.as_str()).is_some_and(|c| {
+                                    matches!(
+                                        c.kind,
+                                        ast::ContractKind::Contract
+                                            | ast::ContractKind::AbstractContract
+                                    )
+                                })
+                            {
+                                calls.push(m.as_str().to_string());
+                            }
+                        }
                         _ => {}
-                    })
+                    }
+                }
+                _ => {
+                    walk::sub_exprs_direct(x, &mut |sub| {
+                        visit(vc, sub, local_aliases, overlaps_any, getter_root, hit, calls);
+                    });
+                }
+            }
+        }
+        for s in &stmts {
+            walk::all_stmts(s, &mut |st| {
+                // Initializer of a storage-pointer local only binds the alias; accesses through it
+                // are checked where the local is used.
+                if let StmtKind::DeclSingle(v) = &st.kind
+                    && v.data_location == Some(ast::DataLocation::Storage)
+                    && let Some(n) = v.name
+                    && local_aliases.contains_key(n.as_str())
+                {
+                    return;
+                }
+                walk::stmt_exprs(st, &mut |e| {
+                    visit(
+                        self,
+                        e,
+                        &local_aliases,
+                        &overlaps_any,
+                        &getter_root,
+                        &mut hit,
+                        &mut calls,
+                    );
                 });
             });
         }
@@ -6495,16 +6911,27 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
                 if let Some(sb) = g.spec_body
                     && let ExprKind::Ident(id) = &sb.peel_parens().kind
-                    && names.contains(id.as_str())
+                    && overlaps_any(&(id.as_str().to_string(), None))
                 {
                     return true;
                 }
-                if self.reaches_names(self.fn_stmts(g), names, seen) {
+                if self.reaches_storage_paths(self.fn_stmts(g), targets, seen) {
                     return true;
                 }
             }
         }
         false
+    }
+
+    fn reaches_names(
+        &self,
+        stmts: Vec<&'a Stmt<'a>>,
+        names: &FxHashSet<String>,
+        seen: &mut FxHashSet<String>,
+    ) -> bool {
+        let targets: Vec<(String, Option<String>)> =
+            names.iter().map(|n| (n.clone(), None)).collect();
+        self.reaches_storage_paths(stmts, &targets, seen)
     }
 
     /// A function's body statements followed by its modifiers' bodies.
@@ -6769,6 +7196,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         let saved_aliases = std::mem::take(&mut self.aliases);
         let saved_slocals = std::mem::take(&mut self.slocals);
         let saved_alias_env = std::mem::take(&mut self.alias_env);
+        let saved_alias_owner = std::mem::take(&mut self.alias_owner);
         for (k, v) in &saved {
             if let Some(n) = k.strip_prefix("@host.") {
                 self.env.insert(n.to_string(), v.clone());
@@ -6789,6 +7217,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.aliases = saved_aliases;
         self.slocals = saved_slocals;
         self.alias_env = saved_alias_env;
+        self.alias_owner = saved_alias_owner;
         self.c = saved_c;
         r
     }
@@ -7065,9 +7494,19 @@ impl<'p, 'a> Vc<'p, 'a> {
         match &callee.peel_parens().kind {
             ExprKind::Member(b, m) => {
                 let m = m.as_str();
+                if let ExprKind::Member(b2, un) = &b.peel_parens().kind
+                    && let ExprKind::Ident(owner) = &b2.peel_parens().kind
+                    && m == "wrap"
+                    && self
+                        .prog
+                        .resolve_udvt(Some(self.c), Some(owner.as_str()), un.as_str())
+                        .is_some()
+                {
+                    return Some(un.as_str().to_string());
+                }
                 if let ExprKind::Ident(bn) = &b.peel_parens().kind
                     && m == "wrap"
-                    && self.prog.udvts.contains_key(bn.as_str())
+                    && self.prog.resolve_udvt(Some(self.c), None, bn.as_str()).is_some()
                 {
                     return Some(bn.as_str().to_string());
                 }
@@ -7341,16 +7780,20 @@ impl<'p, 'a> Vc<'p, 'a> {
         let saved_aliases = std::mem::take(&mut self.aliases);
         let saved_slocals = std::mem::take(&mut self.slocals);
         let saved_alias_env = std::mem::take(&mut self.alias_env);
+        let saved_alias_owner = std::mem::take(&mut self.alias_owner);
         let saved_raw_enums = std::mem::take(&mut self.raw_enums);
         let saved_old = self.old.take();
         let saved_c = std::mem::replace(&mut self.c, c);
-        let caller_lib = saved_c.kind == ast::ContractKind::Library;
+        let host_state = &self.host.state;
         for (k, v) in &saved_env {
             if k.contains('.') || k == "this" || (!library && c.state.iter().any(|s| &s.name == k))
             {
                 self.env.insert(k.clone(), v.clone());
-            } else if library && !caller_lib && saved_c.state.iter().any(|s| &s.name == k) {
-                // the caller's state stays live, out of reach of the library's names
+            } else if library
+                && host_state.iter().any(|s| &s.name == k)
+                && !saved_env.contains_key(&format!("@host.{k}"))
+            {
+                // the host contract's state stays live, out of reach of the library's names
                 self.env.insert(format!("@host.{k}"), v.clone());
             }
         }
@@ -7611,13 +8054,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                             cap.insert(i, v.clone());
                         }
                     }
-                    let host_slot = matches!(
-                        &t.peel_parens().kind,
-                        ExprKind::Ident(id)
-                            if self.host.state.iter().any(|s| s.slot.is_some() && s.name == id.as_str())
-                    );
+                    let roots = self.lval_roots(t, c, &mut FxHashSet::default());
+                    let host_slot = !roots.is_empty()
+                        && roots.iter().all(|r| {
+                            self.host.state.iter().any(|s| s.slot.is_some() && s.name == *r)
+                        });
                     if ok && (!library || host_slot) {
-                        ra = Some((t, cap));
+                        let owner = self.alias_owner.get(n).copied().or(if library {
+                            Some(c)
+                        } else {
+                            None
+                        });
+                        ra = Some((t, cap, owner));
                     }
                 }
                 break;
@@ -7628,7 +8076,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             for (n, _) in &f.rets {
                 match self.aliases.get(n).copied() {
                     // a storage return variable pointed somewhere: its current value
-                    Some(t) => out.push(self.eval(t)?),
+                    Some(_) => out.push(self.with_alias(n, |s, t| s.eval(t))?),
                     None => out.push(
                         self.env
                             .get(n)
@@ -7652,6 +8100,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         self.aliases = saved_aliases;
         self.slocals = saved_slocals;
         self.alias_env = saved_alias_env;
+        self.alias_owner = saved_alias_owner;
         self.old = saved_old;
         self.c = saved_c;
         let mut rets = result?;
@@ -7671,10 +8120,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             self.assume(&format!("(= {} {uf})", rets[0].t));
         }
         for (k, v) in callee_env {
-            if let Some(n) = k.strip_prefix("@host.").filter(|_| !caller_lib) {
-                if self.env.contains_key(n) {
-                    self.env.insert(n.to_string(), v);
-                }
+            if let Some(n) = k.strip_prefix("@host.")
+                && self.env.contains_key(n)
+            {
+                self.env.insert(n.to_string(), v);
             } else if self.env.contains_key(&k)
                 && (k.contains('.') || (!library && c.state.iter().any(|s| s.name == k)))
             {
@@ -8017,7 +8466,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                                         _ => None,
                                     };
                                     let abi = matches!(&b.peel_parens().kind, ExprKind::Ident(l) if l.as_str() == "abi");
-                                    let udvt = matches!(&b.peel_parens().kind, ExprKind::Ident(l) if self.prog.udvts.contains_key(l.as_str()))
+                                    let udvt = (matches!(&b.peel_parens().kind, ExprKind::Ident(l)
+                                        if self.prog.resolve_udvt(Some(self.c), None, l.as_str()).is_some())
+                                        || matches!(&b.peel_parens().kind, ExprKind::Member(b2, un)
+                                            if matches!(&b2.peel_parens().kind, ExprKind::Ident(o)
+                                                if self.prog.resolve_udvt(Some(self.c), Some(o.as_str()), un.as_str()).is_some())))
                                         && matches!(m.as_str(), "wrap" | "unwrap");
                                     if let Some(lib) = lib {
                                         callees.extend(lib.funcs.iter().filter(|g| {
@@ -8272,7 +8725,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         span: Span,
     ) -> R<Vec<Option<Env>>> {
         let mut caps = vec![];
-        let mut roots: Vec<String> = vec![];
+        let mut paths: Vec<(String, Option<String>)> = vec![];
         // Memory arguments are written back too: one object passed twice would be written back
         // twice, the later copy winning, while the callee's writes through either name were
         // visible through the other.
@@ -8299,15 +8752,26 @@ impl<'p, 'a> Vc<'p, 'a> {
                 caps.push(None);
                 continue;
             }
+            // A `view`/`pure` function cannot write storage, so a copy of a storage argument is
+            // exact without write-back or aliasing restrictions.
+            if f.is_static() {
+                caps.push(None);
+                continue;
+            }
             let a = args[i];
-            let mut r = self.lval_roots(a, self.c, &mut FxHashSet::default());
-            if let [n] = &r[..]
+            let mut ps = self.lval_storage_paths(a, self.c, &mut FxHashSet::default());
+            if let [(n, fld)] = &ps[..]
                 && let Some(t) = self.aliases.get(n)
             {
-                r = self.lval_roots(t, self.c, &mut FxHashSet::default());
+                let fld = fld.clone();
+                ps = self
+                    .lval_storage_paths(t, self.c, &mut FxHashSet::default())
+                    .into_iter()
+                    .map(|(r, f)| (r, f.or_else(|| fld.clone())))
+                    .collect();
             }
-            for n in &r {
-                if roots.contains(n) {
+            for pth in &ps {
+                if paths.iter().any(|o| Self::storage_paths_overlap(o, pth)) {
                     return Err((
                         span,
                         format!("two storage arguments of `{}` may name the same storage", f.name),
@@ -8315,14 +8779,24 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
             }
             // A library reaches the caller's storage only through its storage arguments.
+            // Filter to contract state variables so a caller's storage parameter name (e.g.
+            // `marketData`) is not confused with a callee parameter of the same name.
             let library = self
                 .prog
                 .contract(&f.contract)
                 .is_some_and(|c| c.kind == ast::ContractKind::Library);
-            let names: FxHashSet<String> = r.iter().cloned().collect();
+            let state_ps: Vec<(String, Option<String>)> = ps
+                .iter()
+                .filter(|(r, _)| self.host.state.iter().any(|s| s.name == *r) || r == "*")
+                .cloned()
+                .collect();
             if !library
-                && !names.is_empty()
-                && self.reaches_names(self.fn_stmts(f), &names, &mut FxHashSet::default())
+                && !state_ps.is_empty()
+                && self.reaches_storage_paths(
+                    self.fn_stmts(f),
+                    &state_ps,
+                    &mut FxHashSet::default(),
+                )
             {
                 return Err((
                     span,
@@ -8347,7 +8821,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ),
                 ));
             }
-            roots.extend(r);
+            paths.extend(ps);
             caps.push(self.index_capture(a)?);
         }
         Ok(caps)
@@ -8367,7 +8841,7 @@ fn enum_index(p: &Program<'_>, e: &str, m: &str) -> Option<usize> {
     p.enum_variants.get(&format!("{e}.{m}")).copied()
 }
 
-pub(crate) fn ty_of<'a>(p: &Program<'a>, t: &'a ast::Type<'a>) -> Ty {
+pub(crate) fn ty_of<'a>(p: &Program<'a>, scope: Option<&Contract<'a>>, t: &'a ast::Type<'a>) -> Ty {
     use ast::{ElementaryType as E, TypeKind as K};
     match &t.kind {
         K::Elementary(e) => match e {
@@ -8378,25 +8852,32 @@ pub(crate) fn ty_of<'a>(p: &Program<'a>, t: &'a ast::Type<'a>) -> Ty {
             E::FixedBytes(n) => Ty::Bytes(n.bytes() as u16 * 8),
             _ => Ty::Opaque,
         },
-        K::Mapping(m) => Ty::Map(Box::new(ty_of(p, &m.key)), Box::new(ty_of(p, &m.value))),
+        K::Mapping(m) => {
+            Ty::Map(Box::new(ty_of(p, scope, &m.key)), Box::new(ty_of(p, scope, &m.value)))
+        }
         K::Array(a) => Ty::Arr(
-            Box::new(ty_of(p, &a.element)),
+            Box::new(ty_of(p, scope, &a.element)),
             a.size.as_deref().and_then(|e| crate::prog::array_size(&p.const_sizes, e)),
         ),
         K::Function(f) if f.visibility() != Some(ast::Visibility::External) => {
-            let params = f.parameters.iter().map(|v| ty_of(p, &v.ty)).collect();
-            let rets = f.returns().iter().map(|v| ty_of(p, &v.ty)).collect();
+            let params = f.parameters.iter().map(|v| ty_of(p, scope, &v.ty)).collect();
+            let rets = f.returns().iter().map(|v| ty_of(p, scope, &v.ty)).collect();
             Ty::Fn(Box::new((params, rets)))
         }
         K::Custom(path) => {
-            let n = path.last().as_str();
-            if let Some(k) = p.enums.get(n) {
-                Ty::Enum(n.into(), *k)
-            } else if p.contract(n).is_some() {
+            let segs: Vec<&str> = path.segments().iter().map(|s| s.as_str()).collect();
+            let (qual, n) = match segs.as_slice() {
+                [.., q, n] => (Some(*q), *n),
+                [n] => (None, *n),
+                [] => (None, ""),
+            };
+            if let Some((canon, k)) = p.resolve_enum(scope, qual, n) {
+                Ty::Enum(canon.into(), k)
+            } else if qual.is_none() && p.contract(n).is_some() {
                 Ty::Contract(n.into())
-            } else if p.struct_fields(n).is_some() {
-                Ty::Struct(n.into())
-            } else if let Some(u) = p.udvts.get(n) {
+            } else if let Some(canon) = p.resolve_struct(scope, qual, n) {
+                Ty::Struct(canon.into())
+            } else if let Some((_, u)) = p.resolve_udvt(scope, qual, n) {
                 u.clone()
             } else {
                 Ty::Opaque

@@ -506,10 +506,17 @@ impl<'p, 'a> Cx<'p, 'a> {
             }
             ExprKind::Member(b, m) => {
                 let m = m.as_str();
+                if let ExprKind::Member(b2, un) = &b.peel_parens().kind
+                    && let ExprKind::Ident(o) = &b2.peel_parens().kind
+                    && matches!(m, "wrap" | "unwrap")
+                    && self.prog.resolve_udvt(Some(c), Some(o.as_str()), un.as_str()).is_some()
+                {
+                    return Callees::Builtin;
+                }
                 if let ExprKind::Ident(l) = &b.peel_parens().kind {
                     let l = l.as_str();
                     if matches!(l, "abi" | "bytes" | "string" | "block" | "msg" | "tx")
-                        || self.prog.udvts.contains_key(l)
+                        || self.prog.resolve_udvt(Some(c), None, l).is_some()
                     {
                         return Callees::Builtin;
                     }
