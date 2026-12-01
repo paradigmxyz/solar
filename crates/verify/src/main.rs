@@ -352,6 +352,9 @@ fn run_parallel(cli: &Cli) -> ! {
     if ok.is_err() {
         std::process::exit(2);
     }
+    if names.is_empty() && fe_errors == 0 {
+        fe_errors += no_function_selected(cli);
+    }
     let exe = std::env::current_exe().expect("current exe");
     let next = std::sync::atomic::AtomicUsize::new(0);
     let outs: Vec<std::sync::Mutex<Option<String>>> =
@@ -487,6 +490,8 @@ fn run() {
     let sess = session();
     let mut total_ok = 0;
     let mut total_err = 0;
+    // Functions the run selected for verification: eligible and matching `--only`.
+    let mut selected = 0usize;
     let mut smt_log = String::new();
     let mut json_rows: Vec<String> = vec![];
     let mut statuses = lean::Statuses::new();
@@ -559,6 +564,7 @@ fn run() {
                         if cli.only.as_ref().is_some_and(|o| o != &name && o != &c.name) {
                             continue;
                         }
+                        selected += 1;
                         statuses.insert(name.clone(), "unsupported".into());
                         if cli.json {
                             json_rows.push(json_row(&JsonRow {
@@ -621,6 +627,7 @@ fn run() {
                     if cli.only.as_ref().is_some_and(|o| o != &name && o != &c.name) {
                         continue;
                     }
+                    selected += 1;
                     let t0 = std::time::Instant::now();
                     lean::set_unit(name.clone());
                     let smt = if cli.dry_run {
@@ -904,8 +911,21 @@ fn run() {
     if ok.is_err() {
         std::process::exit(2);
     }
+    // A run that selects nothing proves nothing: it must not pass.
+    if selected == 0 && total_err == 0 && !child {
+        total_err += no_function_selected(&cli);
+    }
     println!("verification results:: {total_ok} verified, {total_err} errors");
     std::process::exit(if total_err == 0 { 0 } else { 1 });
+}
+
+/// Reports that no function was selected for verification and returns the error count.
+fn no_function_selected(cli: &Cli) -> usize {
+    match &cli.only {
+        Some(o) => eprintln!("error: no function was verified: `--only {o}` matched no function"),
+        None => eprintln!("error: no function was verified: the input has no function to verify"),
+    }
+    1
 }
 
 /// --spec-check: test the trusted contracts of each file against their code (see `speccheck`).

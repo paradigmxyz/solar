@@ -40,7 +40,8 @@ Flags:
 - `--strict`: overflow, division by zero, out-of-bounds access and `pop` on an empty array are
   errors instead of reverting paths.
 - `--timeout MS`: per obligation, default 10000.
-- `--only Contract[.fn]`: verify one contract or function.
+- `--only Contract[.fn]`: verify one contract or function. A run that selects no function to
+  verify, such as an `--only` that matches none, fails.
 - `--jobs N`: verify functions in N processes. A run that writes or checks a file of its own (the
   dumps, the Lean and spec exports, `--instrument`, the loop heads) runs in one process.
 - `--json`: also print one JSON row per function.

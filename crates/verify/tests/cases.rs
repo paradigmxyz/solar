@@ -3733,3 +3733,32 @@ fn spec_unparsed_rows() {
         }
     }
 }
+
+/// A run that selects no function proves nothing, so it fails: an input with no function to
+/// verify, and an `--only` that matches none, in both modes and with `--jobs`.
+#[test]
+fn nothing_selected_fails() {
+    let cases: [&[&str]; 4] = [
+        &["tests/cases/no_functions.sol"],
+        &["--jobs", "2", "tests/cases/no_functions.sol"],
+        &["--only", "C.noSuchFunction", "tests/cases/arith.sol"],
+        &["--only", "NoSuchContract", "tests/cases/arith.sol"],
+    ];
+    for args in cases {
+        for no_hir in [false, true] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+            cmd.args(["--json", "--dry-run"]).args(args).env("NO_COLOR", "1");
+            if no_hir {
+                cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+            }
+            let out = cmd.output().expect("run solar-verify");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {stdout}{stderr}");
+            assert!(stderr.contains("error: no function was verified"), "{args:?}: {stderr}");
+            let json = stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
+            let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
+            assert!(rows.is_empty(), "{args:?}: {stdout}");
+        }
+    }
+}
