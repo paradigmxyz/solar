@@ -115,7 +115,7 @@ fn source_errors_fail_the_spec_check() {
         &[],
     );
     assert_eq!(code, Some(2), "{out}\n{err}");
-    assert!(err.contains("errors in the files' sources or specs"), "{err}");
+    assert!(err.contains("has parse errors"), "{err}");
     assert!(!out.contains('\u{2714}') && !out.contains('\u{2718}'), "{out}");
 }
 
@@ -415,4 +415,52 @@ fn several_files_with_include_paths_agree() {
     let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
     assert!(out.contains("verification results:: 4 verified, 0 errors"), "{out}");
+}
+
+/// The parser may report an error and still return a tree: a source with a stray token the lexer
+/// rejects is refused (exit 2), not verified from the recovered tree.
+#[test]
+fn parse_errors_refuse_the_file() {
+    let dir = std::env::temp_dir().join(format!("solar-verify-parse-err-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("P.sol");
+    std::fs::write(
+        &f,
+        "contract P {\n    /// @custom:ensures result == x\n    function f(uint8 x) external pure returns (uint256 result) {\n        result = x; #\n    }\n}\n",
+    )
+    .unwrap();
+    let (code, out, err) = vrun(&["--json", "--dry-run", f.to_str().unwrap()], &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(2), "{out}\n{err}");
+    assert!(err.contains("has parse errors"), "{err}");
+    assert!(!out.contains("\"status\":\"verified\""), "{out}");
+}
+
+/// Semantic analysis must read exactly the checked root's import graph. A source already in the
+/// shared source map, another root's, standing in as one the analysis reads (a test knob), does
+/// not grow the map but is refused (exit 2). Control: the same two roots verify without it.
+#[test]
+fn analysis_reads_only_this_roots_graph() {
+    if z3_missing() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("solar-verify-graph-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in ["A", "B"] {
+        std::fs::write(
+            dir.join(format!("{n}.sol")),
+            format!("contract {n} {{\n    /// @custom:ensures result == x\n    function f(uint8 x) external pure returns (uint256 result) {{\n        result = x;\n    }}\n}}\n"),
+        )
+        .unwrap();
+    }
+    let (a, b) = (dir.join("A.sol"), dir.join("B.sol"));
+    let args = ["--json", b.to_str().unwrap(), a.to_str().unwrap()];
+    let (code, out, err) = vrun(&args, &[("SOLAR_VERIFY_HIR_EXTRA", b.to_str().unwrap())]);
+    assert_eq!(code, Some(2), "{out}\n{err}");
+    assert!(err.contains("did not read the checked sources"), "{err}");
+    let (code, out, err) = vrun(&args, &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(0), "{out}\n{err}");
 }
