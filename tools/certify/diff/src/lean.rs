@@ -682,41 +682,50 @@ pub(crate) fn parse_output(
             _ => Deploy::Returned(storage(d.strip_prefix("returned st=").ok_or("bad DEPLOY")?)?),
         })
     };
+    // The records, in the one order the file prints them: DEPLOY, each requested DEPLOYW in
+    // the order asked, R 0 .. R n-1, then END and nothing after it. Any other line, a blank
+    // one included, is refused (the run's diagnostics go to standard error).
     let mut ended = false;
+    let mut next_ctor = 0;
+    let mut next_call = 0;
     for line in out.lines() {
-        // END is the last record: nothing at all may follow it.
         if ended {
-            if line.trim().is_empty() {
-                continue;
-            }
-            return Err(format!("Lean printed after END: {line}"));
+            return Err(format!("Lean printed after END: {line:?}"));
         }
         if line == "CONTRACT refused" {
             return Err("SolidCore's type checker refuses the imported contract".into());
         }
         if let Some(d) = line.strip_prefix("DEPLOYW ") {
             let (w, d) = d.split_once(' ').ok_or("bad DEPLOYW")?;
-            if !ctors.iter().any(|c| c == w) {
-                return Err(format!("Lean printed a deployment with words {w} not asked for"));
+            if deploy.is_none()
+                || next_call > 0
+                || ctors.get(next_ctor).map(String::as_str) != Some(w)
+            {
+                return Err(format!("Lean printed DEPLOYW {w} out of order or not asked for"));
             }
-            if deploy_args.insert(w.to_string(), parse_deploy(d)?).is_some() {
-                return Err(format!("Lean printed the deployment with words {w} twice"));
-            }
+            next_ctor += 1;
+            deploy_args.insert(w.to_string(), parse_deploy(d)?);
         } else if let Some(d) = line.strip_prefix("DEPLOY ") {
-            if deploy.replace(parse_deploy(d)?).is_some() {
+            if deploy.is_some() {
                 return Err("Lean printed the deployment twice".into());
             }
+            deploy = Some(parse_deploy(d)?);
         } else if let Some(r) = line.strip_prefix("R ") {
             let (i, rest) = r.split_once(' ').ok_or("bad R line")?;
-            let i: usize = i.parse().map_err(|_| "bad index")?;
-            let (main, rt) = rest.split_once(" ## ").ok_or("bad R line: no runtime result")?;
-            if i >= calls.len() || results[i].is_some() {
-                return Err(format!("Lean printed result {i} out of range or twice"));
+            if deploy.is_none() || next_ctor != ctors.len() || i != next_call.to_string() {
+                return Err(format!("Lean printed result {i:?} out of order"));
             }
-            results[i] = Some(result(main, &calls[i])?);
-            runtime[i] = Some(result(rt, &calls[i])?);
+            if next_call >= calls.len() {
+                return Err(format!("Lean printed result {i} for a call that does not exist"));
+            }
+            let (main, rt) = rest.split_once(" ## ").ok_or("bad R line: no runtime result")?;
+            results[next_call] = Some(result(main, &calls[next_call])?);
+            runtime[next_call] = Some(result(rt, &calls[next_call])?);
+            next_call += 1;
         } else if line == "END" {
             ended = true;
+        } else {
+            return Err(format!("Lean printed a line that is no record: {line:?}"));
         }
     }
     if !ended {

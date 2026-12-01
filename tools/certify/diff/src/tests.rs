@@ -468,45 +468,33 @@ fn stopped_report_writes_functions() {
 #[test]
 fn lean_run_refuses_stray_deployments() {
     let w = || vec!["1,0".to_string()];
-    let ok = RUN_OUT.replace("END", "DEPLOYW 1,0 returned st=0:1\nEND");
+    let with = |rows: &str| {
+        RUN_OUT.replacen("DEPLOY returned st=\n", &format!("DEPLOY returned st=\n{rows}"), 1)
+    };
+    let ok = with("DEPLOYW 1,0 returned st=0:1\n");
     assert!(lean::parse_output(&ok, true, "", &one_call(), &w()).is_ok());
     assert!(lean::parse_output(RUN_OUT, true, "", &one_call(), &w()).is_err(), "a missing row");
-    let twice = ok.replace("END", "DEPLOYW 1,0 returned st=0:2\nEND");
+    let twice = with("DEPLOYW 1,0 returned st=0:1\nDEPLOYW 1,0 returned st=0:2\n");
     assert!(lean::parse_output(&twice, true, "", &one_call(), &w()).is_err(), "a row twice");
-    let stray = ok.replace("END", "DEPLOYW 2,0 returned st=\nEND");
+    let stray = with("DEPLOYW 1,0 returned st=0:1\nDEPLOYW 2,0 returned st=\n");
     assert!(
         lean::parse_output(&stray, true, "", &one_call(), &w()).is_err(),
         "a row not asked for"
     );
-    let deploy2 = ok.replace("END", "DEPLOY returned st=0:9\nEND");
+    let deploy2 = with("DEPLOYW 1,0 returned st=0:1\nDEPLOY returned st=0:9\n");
     assert!(lean::parse_output(&deploy2, true, "", &one_call(), &w()).is_err(), "DEPLOY twice");
     for after in [
         "R 0 ok 1 out=00 logs= st= ## ok 1 out=00 logs= st=",
         "DEPLOYW 1,0 returned st=",
         "END",
         "x",
+        "",
     ] {
         let late = format!("{ok}{after}\n");
         assert!(
             lean::parse_output(&late, true, "", &one_call(), &w()).is_err(),
-            "after END: {after}"
+            "after END: {after:?}"
         );
-    }
-}
-
-/// The module's source unit holds exactly its declared contracts, and the selected declaration is
-/// the contract under test.
-#[test]
-fn importer_refuses_inconsistent_module() {
-    let cases = [
-        (BODY.replace("SourceItem.contract importedContractDecl0", "SourceItem.pragma \"x\" \"y\""), "C", "a source unit without the contract"),
-        (BODY.replace("SourceItem.contract importedContractDecl0]", "SourceItem.contract importedContractDecl0, SourceItem.contract importedContractDecl0]"), "C", "the contract twice"),
-        (BODY.replace("SourceItem.contract importedContractDecl0]", "SourceItem.contract importedContractDecl0, SourceItem.contract importedContractDecl1]"), "C", "an undeclared contract"),
-        (BODY.to_string(), "D", "another contract selected"),
-        (BODY.replace("{ items := [SourceItem.contract importedContractDecl0] }", "{ items := [SourceItem.contract importedContractDecl0] } ++ []"), "C", "a source unit that is not a literal"),
-    ];
-    for (bad, contract, why) in &cases {
-        assert!(lean::importer_body(bad, contract).is_err(), "{why}");
     }
 }
 
@@ -605,6 +593,76 @@ fn lean_run_refuses_noncanonical_hex() {
     }
     for bad in ["\u{e9}\u{e9}", "+f", " 0", "0g"] {
         assert!(obs::unhex(bad).is_err(), "{bad:?}");
+    }
+}
+
+/// The module's source unit holds exactly its declared contracts, and the selected declaration is
+/// the contract under test.
+#[test]
+fn importer_refuses_inconsistent_module() {
+    let cases = [
+        (BODY.replace("SourceItem.contract importedContractDecl0", "SourceItem.pragma \"x\" \"y\""), "C", "a source unit without the contract"),
+        (BODY.replace("SourceItem.contract importedContractDecl0]", "SourceItem.contract importedContractDecl0, SourceItem.contract importedContractDecl0]"), "C", "the contract twice"),
+        (BODY.replace("SourceItem.contract importedContractDecl0]", "SourceItem.contract importedContractDecl0, SourceItem.contract importedContractDecl1]"), "C", "an undeclared contract"),
+        (BODY.to_string(), "D", "another contract selected"),
+        (BODY.replace("{ items := [SourceItem.contract importedContractDecl0] }", "{ items := [SourceItem.contract importedContractDecl0] } ++ []"), "C", "a source unit that is not a literal"),
+    ];
+    for (bad, contract, why) in &cases {
+        assert!(lean::importer_body(bad, contract).is_err(), "{why}");
+    }
+}
+
+fn two_calls() -> Vec<Call> {
+    vec![one_call().remove(0), one_call().remove(0)]
+}
+
+/// Lean prints its records in one order, and nothing else: an unrecognized or blank line, a
+/// record out of order, or a noncanonical index is refused.
+#[test]
+fn lean_run_refuses_unrecognized_lines() {
+    let r = |i: &str| format!("R {i} ok 1 out=00 logs= st= ## ok 1 out=00 logs= st=\n");
+    let w = || vec!["1".to_string()];
+    let ok = format!("DEPLOY returned st=\nDEPLOYW 1 returned st=\n{}{}END\n", r("0"), r("1"));
+    assert!(lean::parse_output(&ok, true, "", &two_calls(), &w()).is_ok());
+    let bad = [
+        (ok.replace("END", "hello\nEND"), "an unrecognized line before END"),
+        (ok.replace("END", "\nEND"), "a blank line"),
+        (
+            ok.replacen("DEPLOY returned st=\n", "warning: x\nDEPLOY returned st=\n", 1),
+            "a line before DEPLOY",
+        ),
+        (
+            format!("DEPLOY returned st=\nDEPLOYW 1 returned st=\n{}{}END\n", r("1"), r("0")),
+            "results out of order",
+        ),
+        (
+            format!("DEPLOY returned st=\n{}DEPLOYW 1 returned st=\n{}END\n", r("0"), r("1")),
+            "a deployment row after a result",
+        ),
+        (
+            format!("DEPLOYW 1 returned st=\nDEPLOY returned st=\n{}{}END\n", r("0"), r("1")),
+            "a deployment row before DEPLOY",
+        ),
+        (
+            format!("DEPLOY returned st=\nDEPLOYW 1 returned st=\n{}{}END\n", r("+0"), r("1")),
+            "a signed index",
+        ),
+        (
+            format!("DEPLOY returned st=\nDEPLOYW 1 returned st=\n{}{}END\n", r("00"), r("1")),
+            "a padded index",
+        ),
+        (
+            format!(
+                "DEPLOY returned st=\nDEPLOYW 1 returned st=\n{}{}{}END\n",
+                r("0"),
+                r("1"),
+                r("2")
+            ),
+            "a result for no call",
+        ),
+    ];
+    for (out, why) in &bad {
+        assert!(lean::parse_output(out, true, "", &two_calls(), &w()).is_err(), "{why}");
     }
 }
 
