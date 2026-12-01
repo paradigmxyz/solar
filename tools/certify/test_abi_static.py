@@ -51,7 +51,9 @@ class StaticWords(unittest.TestCase):
             ws, why = generic.param_words(comp(t), ENUMS)
             self.assertIsNone(why)
             self.assertEqual(ws, [".uint 256"])
-        self.assertEqual(generic.param_words(comp("bytes32"), ENUMS), ([".uint 256"], None))
+        self.assertEqual(
+            generic.param_words(comp("bytes32"), ENUMS), ([".uint 256"], None)
+        )
         for p in (
             comp("bytes4[2]"),
             comp("tuple", internalType="struct S", components=[comp("bytes4", "a")]),

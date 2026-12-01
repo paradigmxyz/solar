@@ -178,8 +178,10 @@ def any_spec_lean(name, contract, K, sc_text, code, valid, sns, se):
             r"^def fn_(\w+) : SolidCore\.Refinement\.Abi\.Fn :=", sc_text, re.MULTILINE
         )
     )
-    froms = set(re.findall(r"^theorem (\w+)_holds_from \{c ", sc_text, re.MULTILINE))
-    if not idx or set(idx) != fnd or set(idx) != froms:
+    from_names = set(
+        re.findall(r"^theorem (\w+)_holds_from \{c ", sc_text, re.MULTILINE)
+    )
+    if not idx or set(idx) != fnd or set(idx) != from_names:
         fail(
             f"{name}/SpecConnect.lean: every function needs its _holds_from (spec_connect.py --any-caller)"
         )
