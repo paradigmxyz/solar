@@ -1271,10 +1271,118 @@ def lean_term(t):
 
 
 def lean_formula(f):
-    """An annotated_candidate formula (["le" | "lt" | "eq", a, b]) as a Lean Inv.F."""
+    """An abstract_candidate formula (["le" | "lt" | "eq", a, b], ["lin", a, b, c, d] for
+    a + d = b + c, or ["or", f, g]) as a Lean Inv.F."""
     if f[0] in ("le", "lt", "eq") and len(f) == 3:
         return f"({INVF}.{f[0]} {lean_term(f[1])} {lean_term(f[2])})"
+    if f[0] == "lin" and len(f) == 5:
+        return f"({INVF}.lin {' '.join(lean_term(t) for t in f[1:])})"
+    if f[0] == "or" and len(f) == 3:
+        return f"({INVF}.or {lean_formula(f[1])} {lean_formula(f[2])})"
     raise Stop("while", f"a formula outside the abstract-exit route's grammar: {f!r}")
+
+
+def _split_top(text, sep):
+    """TEXT split at each SEP outside parentheses; None when the parentheses do not balance."""
+    out, depth, cur, i = [], 0, "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        if depth == 0 and text.startswith(sep, i):
+            out.append(cur)
+            cur, i = "", i + len(sep)
+            continue
+        cur += c
+        i += 1
+    if depth != 0:
+        return None
+    out.append(cur)
+    return out
+
+
+def _unwrap(text):
+    """TEXT without the parentheses that enclose all of it."""
+    t = text.strip()
+    while t.startswith("(") and t.endswith(")"):
+        inner = _split_top(t[1:-1], "\x00")
+        if inner is None:
+            break
+        t = t[1:-1].strip()
+    return t
+
+
+OPERAND = r"([A-Za-z_][A-Za-z0-9_]*|\d+)"
+LIN_L = re.compile(rf"^\s*{OPERAND}\s*\+\s*(\d+)\s*==\s*{OPERAND}\s*$")
+LIN_R = re.compile(rf"^\s*{OPERAND}\s*==\s*{OPERAND}\s*\+\s*(\d+)\s*$")
+
+
+def abstract_candidate(texts, probe):
+    """The source invariant of the annotations TEXTS over the source header's words for the
+    abstract-exit route (PROBE: GenA.probe's base, names, steps and initial words): each conjunct
+    (split at && outside parentheses) a disjunction (||) of atoms a op b (op one of <=, <, >=, >, ==)
+    or a + k == b, of header locals or literals; then, for every header word the step leaves alone
+    and whose initial word is a call word or a literal, its equality with that word (the frame the
+    annotation omits). None when a conjunct is outside this grammar or names no header word."""
+    base, names = probe["n"], probe["names"]
+
+    def term(t):
+        if t.isdigit():
+            return ["lit", int(t)]
+        if t in names:
+            return ["arg", base + names.index(t)]
+        return None
+
+    def atom(text):
+        m = ATOM.match(text)
+        if m:
+            a, op, b = term(m.group(1)), m.group(2), term(m.group(3))
+            if a is None or b is None:
+                return None
+            return {
+                "<=": ["le", a, b],
+                "<": ["lt", a, b],
+                ">=": ["le", b, a],
+                ">": ["lt", b, a],
+                "==": ["eq", a, b],
+            }[op]
+        m = LIN_L.match(text)
+        if m:
+            a, k, b = term(m.group(1)), int(m.group(2)), term(m.group(3))
+        else:
+            m = LIN_R.match(text)
+            if not m:
+                return None
+            b, a, k = term(m.group(1)), term(m.group(2)), int(m.group(3))
+        if a is None or b is None or k >= 2**256:
+            return None
+        return ["lin", a, b, ["lit", 0], ["lit", k]]
+
+    I = []
+    for text in texts:
+        conj = _split_top(text, "&&")
+        if conj is None:
+            return None
+        for c in conj:
+            disj = _split_top(_unwrap(c), "||")
+            if disj is None:
+                return None
+            fs = [atom(_unwrap(d)) for d in disj]
+            if any(f is None for f in fs):
+                return None
+            f = fs[-1]
+            for g in reversed(fs[:-1]):
+                f = ["or", g, f]
+            I.append(f)
+    for j, (st, w0) in enumerate(zip(probe.get("steps", []), probe.get("inits", []))):
+        simple = isinstance(w0, list) and len(w0) == 2 and w0[0] in ("arg", "lit")
+        if st == ["arg", base + j] and simple and w0 != ["arg", base + j]:
+            I.append(["eq", ["arg", base + j], w0])
+    return I or None
 
 
 def _operand(node, names, base):
@@ -1334,14 +1442,21 @@ def abstract_route(lean_run, fd, name, contract, fname, sel, nargs, annotations,
             "the loop has no @custom:invariant: the abstract-exit route takes the source "
             "invariant from the annotation",
         )
-    I = annotated_candidate(
-        list(annotations), {"n": base, "names": names, "steps": [], "inits": []}
+    I = abstract_candidate(
+        list(annotations),
+        {
+            "n": base,
+            "names": names,
+            "steps": probe.get("steps") or [],
+            "inits": probe.get("inits") or [],
+        },
     )
     if I is None:
         raise Stop(
             "while",
-            "the loop's @custom:invariant is outside the route's grammar (conjuncts a op b "
-            "of header locals or literals, op one of <=, <, >=, >, ==)",
+            "the loop's @custom:invariant is outside the route's grammar (conjuncts of "
+            "disjunctions of a op b or a + k == b, of header locals or literals, op one of "
+            "<=, <, >=, >, ==)",
         )
     mu = abstract_measure(loop, names, base)
     if mu is None:

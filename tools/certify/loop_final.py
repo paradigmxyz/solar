@@ -110,13 +110,19 @@ JOIN_W = "Verify.Phase3.Route.final_of_generatedW"
 JOIN_OBL_SPEC = "Verify.Phase3.Route.final_of_obl_spec"
 JOIN_W_SPEC = "Verify.Phase3.Route.final_of_generatedW_spec"
 OBL_OF_SEQS = "Verify.LoopSource.Equiv.Inv.obl_of_seqs"
-ROUTES = ("erasure", "erasure-inferred", "while-inferred")
+ROUTES = ("erasure", "erasure-inferred", "while-inferred", "while-abstract")
 # The while route (loop_cuts step 3w): eraseWhile with the loop's data, the source invariant's
 # sequents and the MIR invariant's allSeqsW (Verify/LoopSource/Invariant/Final.lean).
 WHILE_MODULE = "Verify.LoopSource.Invariant.Final"
 JOIN_WHILE = f"{WHILE_MODULE}.final_of_whileW"
 # With the exported spec: the bridge's WhileSpec (spec_connect.py --loops --while).
 JOIN_WHILE_SPEC = f"{WHILE_MODULE}.final_of_whileW_spec"
+# The abstract-exit route ("while-abstract", loop_cuts.py step 3a): the join applies
+# Verify.LoopSource.Multi.GenA.final_of_absV_spec to the obligation module's kernel equations (NS.Abs)
+# and the bridge's _while_eq and _loop_spec (spec_connect.py --abstract).
+ABS_MODULE = "Verify.LoopSource.Multi.FinalSpecA"
+JOIN_ABS = "Verify.LoopSource.Multi.GenA.final_of_absV"
+JOIN_ABS_SPEC = "Verify.LoopSource.Multi.GenA.final_of_absV_spec"
 # The fixed frame of the loop route's spec: sender 0x2000, value 0, timestamp 1, self 0x1000.
 FRAME = "SolidCore.Spec.TreeLoop.ctx0"
 FRAME_MODULE = "Verify.Spec.TreeLoopFrame"
@@ -190,12 +196,6 @@ def loop_functions(record):
     if not cuts:
         raise Refused("functions", "no loop function has obligations")
     for fname, entry in cuts.items():
-        if entry.get("route") == "while-abstract":
-            raise Refused(
-                "route",
-                f"{fname}: obligations on the abstract-exit route; the final does not apply its "
-                "join (Verify.LoopSource.Multi.GenA.final_of_absV) or a spec bridge for it yet",
-            )
         if entry.get("route") not in ROUTES:
             raise Refused(
                 "route",
@@ -433,6 +433,12 @@ def join_module(
     if route == "while-inferred":
         lemma, route_import = JOIN_WHILE, f"import {WHILE_MODULE}\n"
         src_args = f"whileOf_eq\n    sigOf_eq Certified.{name}.Loops.{fname}.src_seqs Certified.{name}.Loops.{fname}.src_valid"
+    if route == "while-abstract":
+        raise Refused(
+            "spec",
+            f"{fname}: the abstract-exit route publishes only with the exported spec "
+            "(final_of_absV_spec); a loop function's statement is never True",
+        )
     O = f"Certified.{name}.Loops.{fname}"
     R = f"Certified.{m['resources']}"
     V = f"Certified.{m['valid']}.valid"
@@ -532,6 +538,10 @@ def spec_join_module(
         hspec = f"(by rw [← core_eq]; exact {spec['loop_spec']})"
         route_import = f"import {WHILE_MODULE}\n"
     ct = contract_term(name, contract)
+    if route == "while-abstract":
+        return abs_spec_join_module(
+            name, contract, fname, sel, nargs, stages, facts, spec, nonvac, m
+        )
     nv_import = f"import {m['nonvac']}\n" if nonvac else ""
     return f"""import {JOIN_MODULE}
 import {ROUTE_MODULE}
@@ -588,6 +598,94 @@ theorem join{binder} :
         (fun _ => {kt} * {pi} + {ex}) ∧ SolidCore.Spec.TreeLoop.ExportedFor c {B} {sel} :=
     {lemma} (bd := {B}) (by decide) {src} {O}.leaves {obl} {O}.same
       {hspec}
+      ({stages["ns"]}.{stages["compose"]} {ORACLE}) (fun _ => trivial) {R}.check_ok
+      {hsub_proof(nargs, facts["bounded"])}
+      ({R}.inhabited{kapp})
+      (fun call hv => {R}.loops {ORACLE}{kapp} call hv) (by decide) (by decide) {fit}
+  obtain ⟨c, hc, h, -⟩ := h0
+  exact ⟨c, hc, SolidCore.Spec.TreeLoop.certified_ctx0 {value_proof(nargs, facts["bounded"])} h⟩
+
+/-- info: 'Certified.{m["join"]}.join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms join
+
+end Certified.{m["join"]}
+"""
+
+
+def abs_spec_join_module(
+    name, contract, fname, sel, nargs, stages, facts, spec, nonvac, m=None
+):
+    """NAME.LoopJoin on the abstract-exit route with the exported spec: final_of_absV_spec on the
+    obligation module's kernel equations (NS.Abs: the sequents, the body's shape, the data's facts, the
+    MIR side's facts, the widths and the exit's parts), the bridge's _while_eq (the export's names, of
+    NAME.LoopCore's contract, the same AST as NAME.Source's by core_eq) and _loop_spec (TreeMeetsA of
+    every spec of the selector at the loop's exit), the backend stage and the fixed-fuel premises; the
+    conclusion restated in the fixed frame (certified_ctx0)."""
+    m = m or modules(name)
+    O = f"Certified.{name}.Loops.{fname}.Abs"
+    R = f"Certified.{m['resources']}"
+    V = f"Certified.{m['valid']}.valid"
+    C = f"Certified.{name}.LoopCore"
+    pi, ex = facts["per_iteration_gas"], facts["exit_gas"]
+    if facts["bounded"]:
+        binder, kt, kapp = f" {{K : Nat}} (hK : K ≤ {facts['Kmax']})", "K", " K"
+        fit = "(by omega)"
+    else:
+        binder, kt, kapp = "", str(facts["M"]), ""
+        fit = "(by decide)"
+    B, allowed, post = spec_terms(name, contract)
+    ct = contract_term(name, contract)
+    loop_spec = spec["loop_spec"]
+    while_eq = loop_spec[: -len("_loop_spec")] + "_while_eq"
+    nv_import = f"import {m['nonvac']}\n" if nonvac else ""
+    return f"""import {ABS_MODULE}
+import {FRAME_MODULE}
+import {name}.Loops.{fname}.Obl
+import {m["resources"]}
+import {m["valid"]}
+import {name}.LoopSpec
+{nv_import}import {name}.Proofs.Stages
+import {name}.Source
+import {name}.gen.{contract}.Spec
+import SolidCore.Refinement.KernelRfl
+
+-- Generated by solar's tools/certify/loop_final.py from this run's generated modules; do not edit.
+-- Untrusted composition: the kernel re-derives every claim.
+
+/-!
+# {contract}.{fname}: the loop's published theorem, with the exported spec
+
+`join` applies `{JOIN_ABS_SPEC}` to the abstract-exit route's obligations (`{O}`), the
+backend stage of this run's export (`{stages["ns"]}.{stages["compose"]}`, `{stages["first"]}` to
+`{stages["last"]}`), the fixed-fuel premises on this run's bytes (`{R}`) and the spec bridge's
+`{loop_spec}`: solar-verify's export `{B}` (this run's export of the source bytes,
+`Certified.{name}.LoopSpec.spec_is_fresh`) as the allowed statuses and the postcondition at the
+loop's own exit, in the fixed frame `{FRAME}` (sender 0x2000, value 0, timestamp 1, self 0x1000).
+-/
+
+namespace Certified.{m["join"]}
+
+/-- The bridge's core module checks the same AST as the statement's source module: both are the
+front end's translation of this run's bytes (the bridge's own copy: `source_is_fresh`). -/
+theorem core_eq : {C}.contract? = {ct} := rfl
+
+theorem join{binder} :
+    ∃ c, {ct} = .ok c ∧
+      SolidCore.Refinement.Shapes.Certified ({SOURCE_SEM} ({FUEL})) c
+        {R}.code ({V}{kapp}) ({allowed})
+        ({post})
+        (fun _ => {kt} * {pi} + {ex}) := by
+  have hex : Verify.LoopSource.Invariant.Final.whileSpecCheck {O}.cfg.contract? {O}.cfg.sel {B} {spec["index"]} = true := by
+    rw [show {O}.cfg.contract? = {C}.contract? from core_eq.symm]
+    exact {while_eq}
+  have h0 : ∃ c, {O}.cfg.contract? = .ok c ∧
+      SolidCore.Refinement.Shapes.Certified ({SOURCE_SEM} {O}.cfg.fuel) c
+        {R}.code ({V}{kapp}) (SolidCore.Refinement.Shapes.bundleAllowed {B} SolidCore.Refinement.Shapes.ctxOfCall)
+        (SolidCore.Refinement.Shapes.bundlePost {B} SolidCore.Refinement.Shapes.ctxOfCall SolidCore.Refinement.Shapes.idStep)
+        (fun _ => {kt} * {pi} + {ex}) ∧ SolidCore.Spec.TreeLoop.ExportedFor c {B} {O}.cfg.sel :=
+    {JOIN_ABS_SPEC} (bd := {B}) {O}.all_eq {O}.valid (by decide) {O}.body_eq {O}.rebuild_eq
+      {O}.facts_eq {O}.mir_eq {O}.ws_eq {O}.parts_eq hex {loop_spec}
       ({stages["ns"]}.{stages["compose"]} {ORACLE}) (fun _ => trivial) {R}.check_ok
       {hsub_proof(nargs, facts["bounded"])}
       ({R}.inhabited{kapp})
@@ -892,6 +990,7 @@ def spec_step(
     env=None,
     fnames=None,
     whiles=(),
+    abstracts=(),
 ):
     """The exported spec of the loop functions on their erased trees (the O6 bridge), in the clone
     LEAN_DIR: the source's bytes as Certified/NAME/NAME.sol, solar-verify's export of them
@@ -998,6 +1097,11 @@ def spec_step(
             if f in whiles:
                 cmd += [
                     "--while",
+                    f"{contract}.{f}={name}.Loops.{f}.Obl:Certified.{name}.Loops.{f}",
+                ]
+            elif f in abstracts:
+                cmd += [
+                    "--abstract",
                     f"{contract}.{f}={name}.Loops.{f}.Obl:Certified.{name}.Loops.{f}",
                 ]
         (d / "LoopSpec.lean.receipt.json").unlink(missing_ok=True)
@@ -1150,6 +1254,7 @@ def shape(
                 "erasure": JOIN_LEMMA,
                 "erasure-inferred": JOIN_W,
                 "while-inferred": JOIN_WHILE,
+                "while-abstract": JOIN_ABS_SPEC,
             }.get(route, JOIN_LEMMA),
             "route": route,
             "E": facts["E"],
@@ -1441,7 +1546,9 @@ def write(
             d["fname"]
             for d in dparts
             if d.get("kind") != "plain"
-            and (d["spec"] is not None or d["route"] == "while-inferred")
+            and (
+                d["spec"] is not None or d["route"] in ("while-inferred", "while-abstract")
+            )
         ]
         if bad:
             raise Refused(
@@ -2199,6 +2306,7 @@ def attach(
             contract=contract,
             fnames=fnames,
             whiles={f for f in fnames if loop_route(record, f) == "while-inferred"},
+            abstracts={f for f in fnames if loop_route(record, f) == "while-abstract"},
             ast=ast,
             src=src,
             verify=verify,
