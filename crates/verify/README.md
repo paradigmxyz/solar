@@ -685,6 +685,26 @@ Flags:
 - `--solc PATH`, `--no-tce`: with solc (from `--solc`, `$SOLC` or `PATH`), a survivor whose
   optimized bytecode equals the original's is equivalent and leaves the score; one in a function
   no bytecode contains, or in an internal function or modifier, stays a survivor with a note.
+- `--test-command CMD`, `--test-dir DIR`, `--test-timeout SECS`: also run a project's tests
+  against each mutant the proofs leave alive (see below).
+
+A mutant the specs miss may still be caught by the project's tests. With `--test-command`, each
+surviving or undecided mutant is written over the file, one at a time, and `CMD` runs with `sh -c`
+(`cmd /C` on Windows) in `--test-dir` (default the current directory); a command that exits
+non-zero kills the mutant, and one that runs past `--test-timeout` seconds (default 600) leaves it
+undecided. The file's original bytes are written back after each run. The command must pass on the
+unmutated file, or `mutate` stops before running any mutant. A kill shows `(by the test command)`,
+and each `--json` row gains `killed_by` (`proof` or `test`) and `test` (`passed`, `failed` or
+`timeout`, or null when the command did not run). Interrupting the run can leave a mutant in the
+file, so run it in a clean working tree.
+
+```text
+$ solar-verify mutate --per-fn 3 --test-command 'forge test' --test-dir . src/Counter.sol
+...
+survived   Counter.bump AOR line 23: `++` -> `--`
+killed     Counter.max ROR line 31: `>=` -> `>` (by the test command)
+mutation results:: 7 killed (1 by the test command), 1 survived, 0 equivalent, 0 undecided, 0 stillborn; score 7/8 = 88%
+```
 
 ## Soundness mutation testing
 

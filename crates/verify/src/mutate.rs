@@ -17,6 +17,11 @@
 //! Each mutant is verified by a child process of this binary (`--json --only C.f`), as `--jobs`
 //! does, so a solver that hangs on one mutant cannot stall the others.
 //!
+//! With `--test-command`, each mutant the proofs leave alive is also put in place of the file, one
+//! at a time, while the command runs; it is killed when the command fails, and the file's original
+//! bytes are written back after each run, whether the command passed, failed or timed out. The
+//! command must pass on the unmutated file.
+//!
 //! With solc (from `--solc`, `$SOLC` or `PATH`), survivors get a trivial compiler equivalence
 //! check: a survivor whose optimized bytecode equals the original's is equivalent and leaves the
 //! score. It stays a survivor, with a note, when the mutated function is in no bytecode (a revert
@@ -55,7 +60,11 @@ use std::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 
 /// A mutation operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -106,11 +115,17 @@ struct Opts {
     solc: Option<PathBuf>,
     no_tce: bool,
     imports: ImportOpts,
+    /// A shell command that must pass on the file and fail on a mutant to kill it.
+    test_command: Option<String>,
+    /// Where the test command runs (default the current directory).
+    test_dir: Option<PathBuf>,
+    /// Seconds a test command may run per mutant.
+    test_timeout: u64,
 }
 
 const USAGE: &str = "usage: solar-verify mutate [--list] [--json] [--ops ROR,AOR,LCR,BOOL,CRP,SDL,GDL] \
 [--per-fn N] [--max-affected N] [--only Contract[.fn]] [--seed N] [--jobs N] [--timeout MS] \
-[--strict] [--solc PATH | --no-tce] [PREFIX=PATH...] [--base-path PATH] [--include-path PATH] FILE.sol";
+[--strict] [--solc PATH | --no-tce] [--test-command CMD [--test-dir DIR] [--test-timeout SECS]] [PREFIX=PATH...] [--base-path PATH] [--include-path PATH] FILE.sol";
 
 fn parse_opts(args: impl Iterator<Item = String>) -> Opts {
     let mut o = Opts {
@@ -128,6 +143,9 @@ fn parse_opts(args: impl Iterator<Item = String>) -> Opts {
         solc: None,
         no_tce: false,
         imports: ImportOpts::default(),
+        test_command: None,
+        test_dir: None,
+        test_timeout: 600,
     };
     let mut files = vec![];
     let mut it = args;
@@ -163,6 +181,9 @@ fn parse_opts(args: impl Iterator<Item = String>) -> Opts {
             "--strict" => o.strict = true,
             "--solc" => o.solc = it.next().map(PathBuf::from),
             "--no-tce" => o.no_tce = true,
+            "--test-command" => o.test_command = it.next(),
+            "--test-dir" => o.test_dir = it.next().map(PathBuf::from),
+            "--test-timeout" => o.test_timeout = num(it.next(), "--test-timeout"),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0)
@@ -223,6 +244,8 @@ struct Outcome {
     result: &'static str,
     by: Option<String>,
     tce: Option<&'static str>,
+    /// How the test command ended with the mutant in place: `passed`, `failed` or `timeout`.
+    test: Option<&'static str>,
 }
 
 /// Runs `solar-verify mutate` with the arguments after `mutate`.
@@ -250,6 +273,13 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ! {
         std::process::exit(2);
     }
     let exe = std::env::current_exe().expect("current exe");
+    if !o.list
+        && let Some(cmd) = &o.test_command
+        && run_test(&o, cmd) != Some(true)
+    {
+        eprintln!("error: the test command does not pass on the unmutated file");
+        std::process::exit(2);
+    }
 
     // Which functions verify on the unmodified file.
     let verified = if o.list {
@@ -300,6 +330,9 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ! {
     std::fs::create_dir_all(&dir).expect("create a temporary directory");
     let base = o.file.file_name().unwrap().to_string_lossy().into_owned();
     let mut outcomes = run(&o, &exe, &dir, &base, &src, &plan);
+    if let Some(cmd) = &o.test_command {
+        run_tests(&o, cmd, &src, &plan, &mut outcomes);
+    }
 
     let solc = if o.no_tce {
         None
@@ -717,6 +750,9 @@ struct ResultRow<'r> {
     result: &'r str,
     by: Option<&'r str>,
     tce: Option<&'r str>,
+    /// `proof` or `test`, for a killed mutant.
+    killed_by: Option<&'r str>,
+    test: Option<&'r str>,
 }
 
 /// The rows of a `--json` run's JSON line, or an error when the line is there but is not
@@ -843,7 +879,7 @@ fn run(o: &Opts, exe: &Path, dir: &Path, base: &str, src: &str, plan: &[Mutant])
                     let file = dir.join(format!("{i}-{base}"));
                     let msrc = format!("{}{}{}", &src[..m.lo], m.rep, &src[m.hi..]);
                     std::fs::write(&file, msrc).expect("write a mutant");
-                    let mut out = Outcome { result: "survived", by: None, tce: None };
+                    let mut out = Outcome { result: "survived", by: None, tce: None, test: None };
                     for f in &m.affected {
                         let mut cmd = Command::new(exe);
                         cmd.args(["--json", "--timeout", &o.timeout.to_string(), "--only", f]);
@@ -855,7 +891,7 @@ fn run(o: &Opts, exe: &Path, dir: &Path, base: &str, src: &str, plan: &[Mutant])
                         cmd.args(o.imports.args()).arg("--mutant-of").arg(&o.file);
                         let res = cmd.arg(&file).output().expect("run solar-verify");
                         if res.status.code() == Some(2) {
-                            out = Outcome { result: "stillborn", by: None, tce: None };
+                            out = Outcome { result: "stillborn", by: None, tce: None, test: None };
                             break;
                         }
                         let rows = json_rows(&res.stdout);
@@ -877,6 +913,68 @@ fn run(o: &Opts, exe: &Path, dir: &Path, base: &str, src: &str, plan: &[Mutant])
         }
     });
     outs.into_iter().map(|o| o.into_inner().unwrap().unwrap()).collect()
+}
+
+/// Runs the test command with each mutant the proofs leave alive in place of the file, one at a
+/// time, and writes the file's original bytes back after each run.
+fn run_tests(o: &Opts, cmd: &str, src: &str, plan: &[Mutant], outcomes: &mut [Outcome]) {
+    #[allow(clippy::disallowed_methods)] // The exact bytes to restore.
+    let orig = std::fs::read(&o.file).expect("read the file");
+    for (m, out) in plan.iter().zip(outcomes) {
+        if !matches!(out.result, "survived" | "undecided") {
+            continue;
+        }
+        let msrc = format!("{}{}{}", &src[..m.lo], m.rep, &src[m.hi..]);
+        let passed = std::fs::write(&o.file, msrc).ok().and_then(|()| run_test(o, cmd));
+        if let Err(e) = std::fs::write(&o.file, &orig) {
+            eprintln!("error: cannot restore {}: {e}", o.file.display());
+            std::process::exit(2);
+        }
+        match passed {
+            Some(true) => out.test = Some("passed"),
+            Some(false) => {
+                *out = Outcome { result: "killed", by: None, tce: None, test: Some("failed") }
+            }
+            None => {
+                out.result = "undecided";
+                out.test = Some("timeout");
+            }
+        }
+    }
+}
+
+/// Runs the test command within `--test-timeout`: whether it passed, or none when it timed out
+/// or could not start.
+fn run_test(o: &Opts, cmd: &str) -> Option<bool> {
+    #[cfg(unix)]
+    let mut command = Command::new("sh");
+    #[cfg(not(unix))]
+    let mut command = Command::new("cmd");
+    command.arg(if cfg!(unix) { "-c" } else { "/C" }).arg(cmd);
+    // Its own process group, so a timeout stops what it started too.
+    #[cfg(unix)]
+    command.process_group(0);
+    if let Some(dir) = &o.test_dir {
+        command.current_dir(dir);
+    }
+    let mut child =
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(o.test_timeout);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status.success()),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => break,
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: kill(2) on the process group of a child this function owns and has not reaped.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
 }
 
 fn find_on_path(bin: &str) -> Option<PathBuf> {
@@ -1027,6 +1125,11 @@ fn report(
         if let Some(by) = &out.by {
             let _ = write!(line, " (by {by})");
         }
+        match out.test {
+            Some("failed") => line.push_str(" (by the test command)"),
+            Some("timeout") => line.push_str(" (the test command timed out)"),
+            _ => {}
+        }
         if let Some(tce) = out.tce {
             let _ = write!(line, " (bytecode: {tce})");
         }
@@ -1037,6 +1140,9 @@ fn report(
                 .warn(format!("mutant survives: `{}` -> `{}`", m.orig, m.rep))
                 .span(m.span)
                 .note(format!("in {f}; verified by {}", m.affected.join(", ")));
+            if out.test == Some("passed") {
+                d = d.note("the test command passes with it too");
+            }
             d = match out.tce {
                 Some("dead") => d.note("the function is in no deployed bytecode"),
                 Some("equivalent-in-context") => {
@@ -1055,6 +1161,12 @@ fn report(
             result: out.result,
             by: out.by.as_deref(),
             tce: out.tce,
+            killed_by: (out.result == "killed").then_some(if out.test == Some("failed") {
+                "test"
+            } else {
+                "proof"
+            }),
+            test: out.test,
         });
     }
     if let Some(n) = tce_note {
@@ -1064,13 +1176,19 @@ fn report(
         println!("JSON {}", serde_json::to_string(&rows).expect("rows serialize"));
     }
     let (k, s) = (count("killed"), count("survived"));
+    let by_tests = if o.test_command.is_some() {
+        let t = outcomes.iter().filter(|x| x.test == Some("failed")).count();
+        format!(" ({t} by the test command)")
+    } else {
+        String::new()
+    };
     let score = if k + s > 0 {
         format!("{k}/{} = {}%", k + s, (200 * k + k + s) / (2 * (k + s)))
     } else {
         "-".into()
     };
     println!(
-        "mutation results:: {k} killed, {s} survived, {} equivalent, {} undecided, {} stillborn; score {score}",
+        "mutation results:: {k} killed{by_tests}, {s} survived, {} equivalent, {} undecided, {} stillborn; score {score}",
         count("equivalent"),
         count("undecided"),
         count("stillborn")

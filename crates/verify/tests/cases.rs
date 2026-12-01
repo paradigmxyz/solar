@@ -14,7 +14,7 @@
 #![allow(unused_crate_dependencies)]
 #![allow(clippy::disallowed_methods)] // The tests read their Solidity sources directly.
 
-use snapbox::{assert_data_eq, file};
+use snapbox::{assert_data_eq, file, str};
 use std::{collections::BTreeMap, path::Path, process::Command};
 
 /// Per-query solver timeout in milliseconds.
@@ -273,6 +273,73 @@ fn mutate_counter() {
     }
     let run = run_verifier(&["mutate", "--per-fn", "3", "--no-tce", "examples/Counter.sol"]);
     assert_data_eq!(tidy(&run.stdout), file!["snapshots/counter.mutate.stdout"]);
+}
+
+/// `--test-command` runs on the mutants Counter's specs miss, with each in place of a copy of the
+/// file: the test kills `>=` -> `>` in `max` and times out on `i++` -> `i--` in `bump`, and
+/// the file holds its original bytes afterwards.
+#[cfg(unix)]
+#[test]
+fn mutate_test_command() {
+    if z3_missing() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("solar-verify-mutate-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Counter.sol");
+    std::fs::copy("examples/Counter.sol", &file).unwrap();
+    let test = "grep -qF 'if (a >= b)' Counter.sol && { grep -qF 'i++' Counter.sol || sleep 30; }";
+    let run = run_verifier(&[
+        "mutate",
+        "--per-fn",
+        "3",
+        "--no-tce",
+        "--json",
+        "--test-command",
+        test,
+        "--test-dir",
+        dir.to_str().unwrap(),
+        "--test-timeout",
+        "2",
+        file.to_str().unwrap(),
+    ]);
+    let after = std::fs::read_to_string(&file).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(after, std::fs::read_to_string("examples/Counter.sol").unwrap());
+    let (json, text): (Vec<&str>, Vec<&str>) =
+        run.stdout.lines().partition(|l| l.starts_with("JSON "));
+    assert_data_eq!(tidy(&text.join("\n")), file!["snapshots/counter.mutate-test.stdout"]);
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json[0]["JSON ".len()..]).unwrap();
+    let tested: Vec<String> = rows
+        .iter()
+        .filter(|r| !r["test"].is_null())
+        .map(|r| {
+            format!("{} {} {} {} {}", r["fn"], r["op"], r["result"], r["killed_by"], r["test"])
+        })
+        .collect();
+    assert_data_eq!(
+        tidy(&tested.join("\n")),
+        str![[r#"
+"Counter.bump" "AOR" "undecided" null "timeout"
+"Counter.max" "ROR" "killed" "test" "failed"
+
+"#]]
+    );
+}
+
+/// A test command that fails on the unmutated file stops `mutate` before any mutant runs.
+#[cfg(unix)]
+#[test]
+fn mutate_test_command_baseline() {
+    let run = run_verifier(&["mutate", "--test-command", "false", "examples/Counter.sol"]);
+    assert_eq!(run.code, Some(2));
+    assert_data_eq!(
+        tidy(&run.stderr),
+        str![[r#"
+error: the test command does not pass on the unmutated file
+
+"#]]
+    );
 }
 
 /// `--spec-check`: every tested target named `ok_*` holds and every `bad_*` is violated, with
