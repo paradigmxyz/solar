@@ -593,24 +593,29 @@ fn proved<'p, 'a>(
     snippet: &dyn Fn(Span) -> String,
     out: &mut Vec<Target<'p, 'a>>,
 ) {
+    // Every function verification reports on gets a row, tested or not, so that each proof has
+    // exactly one: the same functions as verification's, of the same contracts.
     for c in program.contracts.iter().filter(|c| !c.kind.is_interface() && !c.imported) {
         let lib = c.kind.is_library();
-        if !deployable(c) && !lib {
-            continue;
-        }
         for f in &c.funcs {
+            if f.item.body.is_none() && !f.synthetic || f.trusted {
+                continue;
+            }
             let ctor = f.item.kind.is_constructor();
             // A contract without a constructor gets a synthetic one, whose proof is that
             // deployment establishes the invariants: deploying the contract tests it.
             let implicit = f.synthetic && ctor;
-            if f.trusted
-                || f.synthetic && !implicit
-                || f.item.body.is_none() && !implicit
-                || f.item.kind.is_modifier()
-                || ctor && (lib || f.contract != c.name)
-            {
-                continue;
-            }
+            let skip = if !deployable(c) && !lib {
+                Some(format!("`{}` is abstract: nothing deploys it", c.name))
+            } else if f.item.kind.is_modifier() {
+                Some("a modifier runs only inside the functions that use it".to_string())
+            } else if f.synthetic && !implicit {
+                Some("it has no code of its own".to_string())
+            } else if ctor && (lib || f.contract != c.name) {
+                Some("a base constructor runs only inside the deploying contract's".to_string())
+            } else {
+                None
+            };
             // Every function: one without specs still owes that its `assert`s hold.
             let entry = f.is_entry() && !lib;
             let sp = f.item.header.span;
@@ -619,6 +624,9 @@ fn proved<'p, 'a>(
             }
             let i = out.len();
             let (params, rets, mut untestable) = signature(program, f, snippet);
+            if let Some(why) = skip {
+                untestable = Some(why);
+            }
             let vis = f.item.header.visibility();
             let external = matches!(vis, None | Some(Visibility::Public | Visibility::External));
             if lib && external {

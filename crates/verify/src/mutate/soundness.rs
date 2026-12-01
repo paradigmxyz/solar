@@ -523,6 +523,24 @@ fn check(
         ));
         return out;
     }
+    // Exactly one row per proof: the oracle writes one for every function verification reports
+    // on, tested or not, so a proof without a row, or with two, means the rows are not the
+    // oracle's account of this file.
+    let mut per_key: FxHashMap<String, usize> = FxHashMap::default();
+    for r in rows.iter().filter(|r| r.kind == Kind::Proved) {
+        *per_key.entry(key(&r.func, &r.decl)).or_default() += 1;
+    }
+    let mismatch = out
+        .verified
+        .iter()
+        .find(|k| per_key.get(*k) != Some(&1))
+        .map(|k| (k.clone(), per_key.get(k).copied().unwrap_or(0)))
+        .or_else(|| per_key.iter().find(|(_, n)| **n > 1).map(|(k, n)| (k.clone(), *n)));
+    if let Some((k, n)) = mismatch {
+        out.result = "unchecked";
+        out.note = Some(format!("the spec check gave {n} rows for {k}, which needs exactly one"));
+        return out;
+    }
     // A proof is exercised when the oracle exercised that very declaration.
     for k in &out.verified {
         let row = rows.iter().find(|r| r.kind == Kind::Proved && key(&r.func, &r.decl) == *k);
