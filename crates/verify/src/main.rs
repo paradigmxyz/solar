@@ -400,8 +400,9 @@ fn run_parallel(cli: &Cli) -> ! {
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
             let digest = sources_digest(&loaded.files);
-            let hnames =
-                hir_enabled().then(|| hir::read(&sess, &loaded.files, &cli.imports)).flatten();
+            let hnames = hir_enabled()
+                .then(|| hir::read(&sess, &loaded.files, &loaded.imports, &cli.imports))
+                .flatten();
             let program = prog::build(&sess, &arena, &loaded.units, hnames.as_ref());
             for (sp, msg) in &program.errors {
                 report(&sess, msg, *sp, &[]);
@@ -707,7 +708,7 @@ fn run() {
                 println!("SOURCES {got}");
             }
             let names = (cli.instrument.is_none() && hir_enabled())
-                .then(|| hir::read(&sess, &loaded.files, &cli.imports))
+                .then(|| hir::read(&sess, &loaded.files, &loaded.imports, &cli.imports))
                 .flatten();
             if std::env::var_os("SOLAR_VERIFY_HIR_TRACE").is_some() {
                 eprintln!("hir: names {}", if names.is_some() { "read" } else { "unavailable" });
@@ -1221,7 +1222,9 @@ fn proof_program<'a>(
     cli: &Cli,
     loaded: &sources::Loaded<'a>,
 ) -> prog::Program<'a> {
-    let names = hir_enabled().then(|| hir::read(sess, &loaded.files, &cli.imports)).flatten();
+    let names = hir_enabled()
+        .then(|| hir::read(sess, &loaded.files, &loaded.imports, &cli.imports))
+        .flatten();
     let mut program = prog::build(sess, arena, &loaded.units, names.as_ref());
     if let Some(mut names) = names {
         names.attach(&program);
