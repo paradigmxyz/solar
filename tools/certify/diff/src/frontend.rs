@@ -470,13 +470,14 @@ impl Walk<'_> {
     }
 }
 
-/// The importer's Lean text of `contract` from `compiler`'s AST.
+/// The importer's Lean module of `contract` from `compiler`'s AST, and the same text without the
+/// source-name line (what is compared: each compiler names the source its own way).
 fn lean_text(
     lean_dir: &Path,
     compiler: &Path,
     sol: &Path,
     contract: &str,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let out = Command::new("python3")
         .args(["-I", "-B"])
         .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -497,11 +498,12 @@ fn lean_text(
             .to_string());
     }
     let body = crate::lean::importer_body(&String::from_utf8_lossy(&out.stdout), contract)?;
-    Ok(body
+    let compared = body
         .lines()
         .filter(|l| !l.starts_with("def importedSourceName"))
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n");
+    Ok((body, compared))
 }
 
 /// One mismatch as the report shows it.
@@ -537,6 +539,21 @@ pub struct ImporterDiff {
     pub solc_refusal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solar_refusal: Option<String>,
+    /// When both front ends gave the same module: whether SolidCore's type checker accepts it,
+    /// once Lean elaborated it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_accepted: Option<bool>,
+    /// Why Lean does not elaborate that module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_error: Option<String>,
+}
+
+/// How the frontend check runs Lean.
+pub struct LeanCfg<'a> {
+    pub lake: &'a Path,
+    pub work: PathBuf,
+    pub mem_mb: u64,
+    pub timeout: std::time::Duration,
 }
 
 /// The frontend report of one source.
@@ -582,8 +599,13 @@ pub fn verdict(r: &FrontendReport) -> crate::report::Verdict {
     }
     match &r.importer {
         None => Verdict::Incomplete,
+        // The same module from both: it agrees only once Lean elaborated it.
         Some(i) if i.same && i.solc_refusal.is_none() && i.solar_refusal.is_none() => {
-            Verdict::Agree
+            if i.module_accepted.is_some() && i.module_error.is_none() {
+                Verdict::Agree
+            } else {
+                Verdict::Incomplete
+            }
         }
         Some(i) if i.solc_refusal.is_some() && i.solar_refusal.is_some() => Verdict::Incomplete,
         Some(_) => Verdict::Diverge,
@@ -596,6 +618,7 @@ pub fn check(
     solar: &Path,
     sol: &Path,
     contract: &str,
+    cfg: &LeanCfg<'_>,
 ) -> FrontendReport {
     let mut report = FrontendReport {
         source: sol.to_path_buf(),
@@ -661,10 +684,26 @@ pub fn check(
         solar: None,
         solc_refusal: None,
         solar_refusal: None,
+        module_accepted: None,
+        module_error: None,
     };
     report.importer = Some(match (&la, &lb) {
-        (Ok(x), Ok(y)) if x == y => ImporterDiff { same: true, ..none },
-        (Ok(x), Ok(y)) => {
+        (Ok((full, x)), Ok((_, y))) if x == y => {
+            match crate::lean::elaborate_module(
+                lean_dir,
+                cfg.lake,
+                &cfg.work,
+                full,
+                cfg.mem_mb,
+                cfg.timeout,
+            ) {
+                Ok(accepted) => {
+                    ImporterDiff { same: true, module_accepted: Some(accepted), ..none }
+                }
+                Err(e) => ImporterDiff { same: true, module_error: Some(e), ..none },
+            }
+        }
+        (Ok((_, x)), Ok((_, y))) => {
             let xs: Vec<&str> = x.lines().collect();
             let ys: Vec<&str> = y.lines().collect();
             let first = xs

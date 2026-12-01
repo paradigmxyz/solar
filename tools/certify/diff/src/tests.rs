@@ -237,6 +237,8 @@ fn fe_report() -> frontend::FrontendReport {
             solar: None,
             solc_refusal: None,
             solar_refusal: None,
+            module_accepted: Some(true),
+            module_error: None,
         }),
         verdict: Verdict::Agree,
     }
@@ -604,4 +606,40 @@ fn lean_run_refuses_noncanonical_hex() {
     for bad in ["\u{e9}\u{e9}", "+f", " 0", "0g"] {
         assert!(obs::unhex(bad).is_err(), "{bad:?}");
     }
+}
+
+/// The module run's output is exactly one MODULE line after a successful exit.
+#[test]
+fn module_check_reads_one_line() {
+    assert_eq!(lean::module_output("MODULE true\n", true, ""), Ok(true));
+    assert_eq!(lean::module_output("MODULE false\n", true, ""), Ok(false));
+    for (out, ok, why) in [
+        ("MODULE true\n", false, "a failed exit"),
+        ("", true, "no output"),
+        ("x.lean:3:0: error: unknown constant\nMODULE true\n", true, "an error before the line"),
+        ("MODULE true\nMODULE true\n", true, "the line twice"),
+        ("MODULE yes\n", true, "another value"),
+    ] {
+        assert!(lean::module_output(out, ok, "").is_err(), "{why}");
+    }
+}
+
+/// The same module from both front ends agrees only once Lean elaborated it.
+#[test]
+fn frontend_needs_an_elaborated_module() {
+    let mut r = fe_report();
+    let i = r.importer.as_mut().unwrap();
+    i.module_accepted = None;
+    i.module_error = Some("Lean does not elaborate the importer's module".into());
+    assert_eq!(frontend::verdict(&r), Verdict::Incomplete);
+    let mut r = fe_report();
+    r.importer.as_mut().unwrap().module_accepted = None;
+    assert_eq!(frontend::verdict(&r), Verdict::Incomplete, "never elaborated");
+    let mut r = fe_report();
+    r.importer.as_mut().unwrap().module_accepted = Some(false);
+    assert_eq!(
+        frontend::verdict(&r),
+        Verdict::Agree,
+        "the checker refusing it is not a front-end difference"
+    );
 }

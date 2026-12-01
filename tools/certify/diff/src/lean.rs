@@ -522,9 +522,59 @@ pub fn run(
     mem_mb: u64,
     timeout: Duration,
 ) -> Result<Run, String> {
+    let LeanExit { ok, out, err, secs } =
+        run_lean(lean_dir, lake, work, "Diff", src, mem_mb, timeout)?;
+    let peak_rss_kb = err
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Maximum resident set size (kbytes): "))
+        .and_then(|v| v.trim().parse().ok());
+    let tail: String = format!("{out}\n{err}")
+        .lines()
+        .filter(|l| {
+            !l.trim_start().starts_with("R ")
+                && !l.contains("Maximum resident")
+                && !l.trim().is_empty()
+        })
+        .take(12)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let keys: Vec<String> = ctors.iter().map(|w| ctor_key(w)).collect();
+    let parsed = parse_output(&out, ok, &tail, calls, &keys)?;
+    Ok(Run {
+        deploy: parsed.deploy,
+        deploy_args: parsed.deploy_args,
+        results: parsed.results,
+        runtime: parsed.runtime,
+        secs,
+        peak_rss_kb,
+        log_tail: tail,
+    })
+}
+
+/// A finished Lean run: whether it exited successfully, its standard output and error, and its
+/// wall time.
+struct LeanExit {
+    ok: bool,
+    out: String,
+    err: String,
+    secs: f64,
+}
+
+/// Writes `src` to `work/NAME.lean` and runs `lake env lean -M mem_mb` on it in `lean_dir`, in its
+/// own process group, killed whole at `timeout`.
+fn run_lean(
+    lean_dir: &Path,
+    lake: &Path,
+    work: &Path,
+    name: &str,
+    src: &str,
+    mem_mb: u64,
+    timeout: Duration,
+) -> Result<LeanExit, String> {
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
-    let path = work.join("Diff.lean");
+    let path = work.join(format!("{name}.lean"));
     std::fs::write(&path, src).map_err(|e| e.to_string())?;
+    let (out_file, err_file) = (work.join(format!("{name}.out")), work.join(format!("{name}.err")));
     let time = Path::new("/usr/bin/time");
     let mut cmd = if time.exists() {
         let mut c = Command::new(time);
@@ -537,12 +587,8 @@ pub fn run(
         .arg(&path)
         .current_dir(lean_dir)
         .env("LEAN_NUM_THREADS", "1")
-        .stdout(Stdio::from(
-            std::fs::File::create(work.join("lean.out")).map_err(|e| e.to_string())?,
-        ))
-        .stderr(Stdio::from(
-            std::fs::File::create(work.join("lean.err")).map_err(|e| e.to_string())?,
-        ));
+        .stdout(Stdio::from(std::fs::File::create(&out_file).map_err(|e| e.to_string())?))
+        .stderr(Stdio::from(std::fs::File::create(&err_file).map_err(|e| e.to_string())?));
     // Its own process group, so a timeout stops lake and every Lean process it started.
     cmd.process_group(0);
     let start = Instant::now();
@@ -561,33 +607,49 @@ pub fn run(
         std::thread::sleep(Duration::from_millis(200));
     };
     let secs = start.elapsed().as_secs_f64();
-    let out = std::fs::read_to_string(work.join("lean.out")).unwrap_or_default();
-    let err = std::fs::read_to_string(work.join("lean.err")).unwrap_or_default();
-    let peak_rss_kb = err
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("Maximum resident set size (kbytes): "))
-        .and_then(|v| v.trim().parse().ok());
-    let tail: String = format!("{out}\n{err}")
-        .lines()
-        .filter(|l| {
-            !l.trim_start().starts_with("R ")
-                && !l.contains("Maximum resident")
-                && !l.trim().is_empty()
-        })
-        .take(12)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let keys: Vec<String> = ctors.iter().map(|w| ctor_key(w)).collect();
-    let parsed = parse_output(&out, status.success(), &tail, calls, &keys)?;
-    Ok(Run {
-        deploy: parsed.deploy,
-        deploy_args: parsed.deploy_args,
-        results: parsed.results,
-        runtime: parsed.runtime,
-        secs,
-        peak_rss_kb,
-        log_tail: tail,
-    })
+    let out = std::fs::read_to_string(&out_file).unwrap_or_default();
+    let err = std::fs::read_to_string(&err_file).unwrap_or_default();
+    Ok(LeanExit { ok: status.success(), out, err, secs })
+}
+
+/// Has Lean elaborate the importer's module (`importer_body`'s text) against SolidCore and evaluate
+/// `importedContractAccepted`: every item's payload must elaborate, so text that merely looks like
+/// a module is refused. Returns whether SolidCore's type checker accepts the source unit. The run
+/// must exit successfully and print exactly one `MODULE true` or `MODULE false` line.
+pub fn elaborate_module(
+    lean_dir: &Path,
+    lake: &Path,
+    work: &Path,
+    module: &str,
+    mem_mb: u64,
+    timeout: Duration,
+) -> Result<bool, String> {
+    let src = format!(
+        "import SolidCore.Solidity.Checked\n\nopen SolidCore.Solidity\n\n{module}\n\n#eval IO.println (\"MODULE \" ++ toString DiffHarness.Src.importedContractAccepted)\n"
+    );
+    let run = run_lean(lean_dir, lake, work, "Module", &src, mem_mb, timeout)?;
+    module_output(&run.out, run.ok, &run.err)
+}
+
+/// Reads the module run's output: a successful exit and exactly the one line `MODULE true` or
+/// `MODULE false`, nothing else.
+pub(crate) fn module_output(out: &str, exited_ok: bool, err: &str) -> Result<bool, String> {
+    let lines: Vec<&str> = out.lines().collect();
+    let accepted = match lines[..] {
+        ["MODULE true"] => true,
+        ["MODULE false"] => false,
+        _ => {
+            let first = out.lines().chain(err.lines()).find(|l| !l.trim().is_empty());
+            return Err(format!(
+                "Lean does not elaborate the importer's module: {}",
+                first.unwrap_or("no output")
+            ));
+        }
+    };
+    if !exited_ok {
+        return Err(format!("Lean exited with an error elaborating the module: {err}"));
+    }
+    Ok(accepted)
 }
 
 /// What the Lean run printed, parsed.

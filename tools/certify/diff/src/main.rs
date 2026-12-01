@@ -792,27 +792,53 @@ fn main() {
             let list = get("--list").unwrap_or_else(|| usage());
             let out_dir = PathBuf::from(get("--out-dir").unwrap_or_else(|| usage()));
             std::fs::create_dir_all(&out_dir).unwrap();
-            let mut all = vec![];
-            let mut verdicts = vec![];
-            for row in read_list(&list) {
-                let c = [row.id.as_str(), row.source.as_str(), row.contract.as_str()];
-                let r = frontend::check(&o.lean_dir, &o.solc, &o.solar, Path::new(c[1]), c[2]);
-                let v = frontend::verdict(&r);
-                verdicts.push(v);
-                eprintln!(
-                    "{}: {} ast {} importer same={}",
-                    c[0],
-                    v.as_str(),
-                    r.ast_mismatches.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
-                    r.importer.as_ref().is_some_and(|i| i.same)
-                );
-                std::fs::write(
-                    out_dir.join(report_file(c[0])),
-                    serde_json::to_string_pretty(&r).unwrap(),
-                )
-                .unwrap();
-                all.push(FrontendEntry { id: c[0].to_string(), report: r });
-            }
+            let jobs: usize = get("--jobs").and_then(|j| j.parse().ok()).unwrap_or(4);
+            let rows: Vec<(usize, Row)> = read_list(&list).into_iter().enumerate().collect();
+            let queue = std::sync::Mutex::new(rows);
+            let done = std::sync::Mutex::new(vec![]);
+            std::thread::scope(|s| {
+                for _ in 0..jobs {
+                    s.spawn(|| {
+                        loop {
+                            let next = queue.lock().unwrap().pop();
+                            let Some((n, row)) = next else { break };
+                            let cfg = frontend::LeanCfg {
+                                lake: &o.lake,
+                                work: o.work.join(format!("fe-{n:03}")),
+                                mem_mb: o.lean_mem_mb,
+                                timeout: Duration::from_secs(o.lean_timeout),
+                            };
+                            let r = frontend::check(
+                                &o.lean_dir,
+                                &o.solc,
+                                &o.solar,
+                                Path::new(&row.source),
+                                &row.contract,
+                                &cfg,
+                            );
+                            eprintln!(
+                                "{}: {} ast {} importer same={}",
+                                row.id,
+                                r.verdict.as_str(),
+                                r.ast_mismatches
+                                    .map(|n| n.to_string())
+                                    .unwrap_or_else(|| "-".into()),
+                                r.importer.as_ref().is_some_and(|i| i.same)
+                            );
+                            std::fs::write(
+                                out_dir.join(report_file(&row.id)),
+                                serde_json::to_string_pretty(&r).unwrap(),
+                            )
+                            .unwrap();
+                            done.lock().unwrap().push((n, FrontendEntry { id: row.id, report: r }));
+                        }
+                    });
+                }
+            });
+            let mut done = done.into_inner().unwrap();
+            done.sort_by_key(|d| d.0);
+            let verdicts: Vec<Verdict> = done.iter().map(|d| d.1.report.verdict).collect();
+            let all: Vec<FrontendEntry> = done.into_iter().map(|d| d.1).collect();
             std::fs::write(out_dir.join("all.json"), serde_json::to_string_pretty(&all).unwrap())
                 .unwrap();
             std::process::exit(exit_status(&verdicts));
