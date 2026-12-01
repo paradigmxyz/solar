@@ -646,8 +646,8 @@ fn draw(
     (plan, uncovered)
 }
 
-/// One row of a verification run's `--json` output.
-#[derive(Deserialize)]
+/// One row of a verification run's `--json` output; `--jobs` merges its workers' rows.
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VerifyRow {
     #[serde(rename = "file")]
