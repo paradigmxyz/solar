@@ -113,6 +113,13 @@ pub(crate) fn importer_body(stdout: &str, contract: &str) -> Result<String, Stri
             want.iter().map(|w| &w.0).collect::<Vec<_>>()
         ));
     }
+    // The source name is the one definition the frontend comparison leaves out (each compiler
+    // names the source its own way), so it must be nothing but a string literal on its line.
+    if let Some((_, _, v)) = defs.iter().find(|d| d.0 == "importedSourceName")
+        && !is_string_literal(v.trim())
+    {
+        return refuse("importedSourceName is not one string literal".into());
+    }
     for (name, _, value) in &defs {
         if value.trim().is_empty() {
             return refuse(format!("{name} has no value"));
@@ -205,6 +212,25 @@ fn top_level_items(text: &str) -> Result<Vec<&str>, String> {
         ));
     }
     Ok(out)
+}
+
+/// Whether `s` is exactly one Lean string literal: a quote, characters with backslash
+/// escapes and no raw newline, and the closing quote as its last character.
+pub(crate) fn is_string_literal(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 2 || b[0] != b'"' {
+        return false;
+    }
+    let mut i = 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'\n' | b'\r' => return false,
+            b'"' => return i == b.len() - 1,
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 /// A Lean string literal of `s`, escaped as the importer escapes names.
@@ -612,10 +638,19 @@ fn run_lean(
     Ok(LeanExit { ok: status.success(), out, err, secs })
 }
 
-/// Has Lean elaborate the importer's module (`importer_body`'s text) against SolidCore and evaluate
-/// `importedContractAccepted`: every item's payload must elaborate, so text that merely looks like
-/// a module is refused. Returns whether SolidCore's type checker accepts the source unit. The run
-/// must exit successfully and print exactly one `MODULE true` or `MODULE false` line.
+/// Has Lean elaborate the importer's module (`importer_body`'s text) against SolidCore: every
+/// item's payload must elaborate, so text that merely looks like a module is refused. Returns
+/// whether SolidCore's type checker accepts the module's source unit, computed by this file's
+/// own `#eval` of `TypeCheck.TypecheckedInput.checkedSourceUnit`, not read from the module's
+/// `importedContractAccepted`. The run must exit successfully and print exactly one
+/// `MODULE true` or `MODULE false` line.
+/// The Lean file [elaborate_module] runs.
+pub(crate) fn module_file(module: &str) -> String {
+    format!(
+        "import SolidCore.Solidity.Checked\n\nopen SolidCore.Solidity\n\n{module}\n\n#eval IO.println (\"MODULE \" ++ toString (SolidCore.Solidity.TypeCheck.Result.isOk (SolidCore.Solidity.TypeCheck.TypecheckedInput.checkedSourceUnit DiffHarness.Src.importedSourceUnit)))\n"
+    )
+}
+
 pub fn elaborate_module(
     lean_dir: &Path,
     lake: &Path,
@@ -624,10 +659,7 @@ pub fn elaborate_module(
     mem_mb: u64,
     timeout: Duration,
 ) -> Result<bool, String> {
-    let src = format!(
-        "import SolidCore.Solidity.Checked\n\nopen SolidCore.Solidity\n\n{module}\n\n#eval IO.println (\"MODULE \" ++ toString DiffHarness.Src.importedContractAccepted)\n"
-    );
-    let run = run_lean(lean_dir, lake, work, "Module", &src, mem_mb, timeout)?;
+    let run = run_lean(lean_dir, lake, work, "Module", &module_file(module), mem_mb, timeout)?;
     module_output(&run.out, run.ok, &run.err)
 }
 

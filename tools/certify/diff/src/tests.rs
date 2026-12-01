@@ -701,3 +701,43 @@ fn frontend_needs_an_elaborated_module() {
         "the checker refusing it is not a front-end difference"
     );
 }
+
+/// The source-name line the comparison leaves out must be nothing but a string literal.
+#[test]
+fn importer_source_name_is_one_literal() {
+    let name = |v: &str| BODY.replace("\"/x/C.sol\"", v);
+    assert!(lean::importer_body(&name("\"/a \\\" b.sol\""), "C").is_ok());
+    for (v, why) in [
+        ("\"a\" ++ \"b\"", "an expression"),
+        ("x", "a name"),
+        ("\"a\"\n  (sorry : String)", "a literal and a continuation line"),
+        ("\"a", "an unterminated literal"),
+        ("\"a\" \"b\"", "two literals"),
+    ] {
+        assert!(lean::importer_body(&name(v), "C").is_err(), "{why}");
+    }
+}
+
+/// The module check computes SolidCore's verdict itself, not from the module's own Boolean.
+#[test]
+fn module_check_computes_the_verdict() {
+    let f = lean::module_file(BODY);
+    let eval = f.lines().find(|l| l.starts_with("#eval")).expect("one #eval");
+    assert!(
+        eval.contains("TypecheckedInput.checkedSourceUnit DiffHarness.Src.importedSourceUnit"),
+        "{eval}"
+    );
+    assert!(!eval.contains("importedContractAccepted"), "{eval}");
+    assert_eq!(f.lines().filter(|l| l.starts_with("#eval")).count(), 1);
+}
+
+/// Both front ends' modules are elaborated, and their verdicts must agree.
+#[test]
+fn module_agreement_needs_both() {
+    use frontend::module_agreement as m;
+    assert_eq!(m(Ok(true), Ok(true)), Ok(true));
+    assert_eq!(m(Ok(false), Ok(false)), Ok(false));
+    assert!(m(Ok(true), Ok(false)).is_err());
+    assert!(m(Ok(true), Err("x".into())).is_err(), "solar's module fails to elaborate");
+    assert!(m(Err("x".into()), Ok(true)).is_err(), "solc's module fails to elaborate");
+}

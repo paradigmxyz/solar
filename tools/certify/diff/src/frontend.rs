@@ -548,6 +548,19 @@ pub struct ImporterDiff {
     pub module_error: Option<String>,
 }
 
+/// Both front ends' modules elaborated: their verdicts must agree.
+pub(crate) fn module_agreement(
+    solc: Result<bool, String>,
+    solar: Result<bool, String>,
+) -> Result<bool, String> {
+    match (solc, solar) {
+        (Ok(a), Ok(b)) if a == b => Ok(a),
+        (Ok(a), Ok(b)) => Err(format!("SolidCore accepts solc's module: {a}, solar's: {b}")),
+        (Err(e), _) => Err(format!("solc's module: {e}")),
+        (_, Err(e)) => Err(format!("solar's module: {e}")),
+    }
+}
+
 /// How the frontend check runs Lean.
 pub struct LeanCfg<'a> {
     pub lake: &'a Path,
@@ -688,15 +701,20 @@ pub fn check(
         module_error: None,
     };
     report.importer = Some(match (&la, &lb) {
-        (Ok((full, x)), Ok((_, y))) if x == y => {
-            match crate::lean::elaborate_module(
-                lean_dir,
-                cfg.lake,
-                &cfg.work,
-                full,
-                cfg.mem_mb,
-                cfg.timeout,
-            ) {
+        // The same module from both: Lean elaborates each compiler's original (source-name line
+        // included), and both must give the same verdict.
+        (Ok((full_a, x)), Ok((full_b, y))) if x == y => {
+            let run = |name: &str, full: &str| {
+                crate::lean::elaborate_module(
+                    lean_dir,
+                    cfg.lake,
+                    &cfg.work.join(name),
+                    full,
+                    cfg.mem_mb,
+                    cfg.timeout,
+                )
+            };
+            match module_agreement(run("solc", full_a), run("solar", full_b)) {
                 Ok(accepted) => {
                     ImporterDiff { same: true, module_accepted: Some(accepted), ..none }
                 }
