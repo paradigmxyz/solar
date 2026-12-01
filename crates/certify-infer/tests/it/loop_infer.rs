@@ -893,10 +893,13 @@ struct Case {
 
 impl Case {
     /// The document as an object only: serde reads a struct from a JSON array by position too, so
-    /// the text is read as a map first.
+    /// anything but an object is refused before the struct is read. The struct is read from the
+    /// text itself, so a repeated key stays an error (`duplicate field`).
     fn parse(text: &str) -> serde_json::Result<Self> {
-        let map: serde_json::Map<String, Value> = serde_json::from_str(text)?;
-        serde_json::from_value(Value::Object(map))
+        if !text.trim_start().starts_with('{') {
+            return Err(serde::de::Error::custom("case.json must be a JSON object"));
+        }
+        serde_json::from_str(text)
     }
 }
 
@@ -908,6 +911,10 @@ fn case_documents_are_objects() {
     assert!(Case::parse(r#"["SRC", ["horn"]]"#).is_err());
     assert!(Case::parse(r#"{"target": "SRC", "extra": 1}"#).is_err());
     assert!(Case::parse(r#"{"engines": "horn"}"#).is_err());
+    assert!(Case::parse(r#"{"target": "SRC", "target": "MIR"}"#).is_err());
+    assert!(Case::parse(r#"{"engines": ["horn"], "engines": []}"#).is_err());
+    assert!(Case::parse(r#"  "SRC""#).is_err());
+    assert!(Case::parse("null").is_err());
     let c = Case::parse("{}").unwrap();
     assert!(c.target.is_none() && c.engines.is_none());
     let c = Case::parse(r#"{"engines": ["horn"]}"#).unwrap();
