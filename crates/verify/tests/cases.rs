@@ -1167,6 +1167,16 @@ fn narrow_cast() {
     check("tests/cases/narrow_cast.sol")
 }
 
+#[test]
+fn erc7201() {
+    check("tests/cases/erc7201.sol")
+}
+
+#[test]
+fn udvt_pure_link() {
+    check("tests/cases/udvt_pure_link.sol")
+}
+
 /// The encoding narrow_cast.sol relies on: a narrowing conversion the interval analysis cannot
 /// settle is named, with its in-range equation.
 #[test]

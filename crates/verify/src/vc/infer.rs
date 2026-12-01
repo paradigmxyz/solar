@@ -127,7 +127,7 @@ pub(super) struct Snapshot<'p, 'a> {
     cex_terms: Vec<(String, String)>,
     zero_checked: FxHashSet<String>,
     aliases: FxHashMap<String, &'a Expr<'a>>,
-    slocals: FxHashSet<String>,
+    slocals: FxHashMap<String, Ty>,
     alias_env: FxHashMap<String, Env>,
     ret_alias: Option<(&'a Expr<'a>, Env)>,
     ret_alias_out: Option<(&'a Expr<'a>, Env)>,

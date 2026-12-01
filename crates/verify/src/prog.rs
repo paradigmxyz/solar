@@ -1,18 +1,20 @@
 //! Frontend: collect contracts, flatten inheritance and parse NatSpec specs with Solar's parser.
 use crate::{
     spec::{QInfo, preprocess},
-    ty::{Ty, parse_ty_text},
+    ty::{Ty, parse_ty_text, pow2},
 };
+use num_bigint::BigInt;
 use solar_parse::{
     Parser,
     ast::{
-        self, ContractKind, ElementaryType, Expr, ItemFunction, ItemKind, NatSpecKind, SourceUnit,
-        Stmt, StmtKind, Type, TypeKind,
+        self, ContractKind, ElementaryType, Expr, ExprKind, ItemFunction, ItemKind, LitKind,
+        NatSpecKind, SourceUnit, Stmt, StmtKind, Type, TypeKind, yul,
     },
     interface::{
-        Session, Span,
+        Session, Span, Symbol,
         data_structures::map::{FxHashMap, FxHashSet},
         source_map::FileName,
+        sym,
     },
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -105,6 +107,9 @@ pub(crate) struct StateVar<'a> {
     /// EIP-1153 transient storage (`transient` variables, and the ghost `__traw` behind
     /// tload/tstore): cleared at the end of every transaction.
     pub transient: bool,
+    /// Fixed storage slot for ERC-7201 / constant-slot storage structs (`$.slot := CONST`).
+    /// `None` for ordinary sequential state variables.
+    pub slot: Option<BigInt>,
 }
 
 pub(crate) struct Contract<'a> {
@@ -144,6 +149,9 @@ pub(crate) struct Contract<'a> {
     /// A contract in the hierarchy gives a custom storage layout (`layout at S`): the declared
     /// state variables do not start at slot 0.
     pub custom_layout: bool,
+    /// Synthetic ERC-7201 / constant-slot storage variables indexed by their constant slot:
+    /// `slot -> (state_var_name, struct_ty, ident_expr)`.
+    pub slot_vars: FxHashMap<BigInt, (String, Ty, &'a Expr<'a>)>,
 }
 
 /// `@custom:group G L1 L2 ...` on a contract.
@@ -798,6 +806,7 @@ pub(crate) fn build<'a>(
             imported: imported.contains(name),
             base_args: FxHashMap::default(),
             custom_layout: lin.iter().any(|cn| items[cn].1.layout.is_some()),
+            slot_vars: FxHashMap::default(),
         };
         let mut has_asm = false;
         // whether the contract's code creates contracts (`new C`; assembly may too)
@@ -881,6 +890,7 @@ pub(crate) fn build<'a>(
                                 ghost: true,
                                 ghost_decl: Some(span),
                                 transient: false,
+                                slot: None,
                             }),
                             None => {
                                 b.errors.push((span, format!("bad ghost declaration `{content}`")))
@@ -908,6 +918,7 @@ pub(crate) fn build<'a>(
                             ghost: false,
                             ghost_decl: None,
                             transient: v.data_location == Some(ast::DataLocation::Transient),
+                            slot: None,
                         });
                     }
                     ItemKind::Function(f) if f.kind.is_modifier() => {
@@ -962,6 +973,7 @@ pub(crate) fn build<'a>(
                     ghost: false,
                     ghost_decl: None,
                     transient: false,
+                    slot: None,
                 });
             }
         }
@@ -979,6 +991,7 @@ pub(crate) fn build<'a>(
                 ghost: true,
                 ghost_decl: None,
                 transient: true,
+                slot: None,
             });
             // raw storage slots that inline assembly reaches with sload/sstore (assumed disjoint
             // from the declared state variables)
@@ -991,6 +1004,7 @@ pub(crate) fn build<'a>(
                 ghost: true,
                 ghost_decl: None,
                 transient: false,
+                slot: None,
             });
         }
         // Built-in call counters, frame ghosts the verifier updates at every call this frame
@@ -1017,6 +1031,7 @@ pub(crate) fn build<'a>(
                     ghost: true,
                     ghost_decl: None,
                     transient: false,
+                    slot: None,
                 });
             }
         }
@@ -1052,6 +1067,7 @@ pub(crate) fn build<'a>(
                 ghost: true,
                 ghost_decl: None,
                 transient: false,
+                slot: None,
             });
         }
         if con.kind == ContractKind::Contract || con.kind == ContractKind::AbstractContract {
@@ -1065,6 +1081,7 @@ pub(crate) fn build<'a>(
                 ghost: true,
                 ghost_decl: None,
                 transient: false,
+                slot: None,
             });
             // which code each address holds: a value of this epoch, which every external call and
             // contract creation moves on (code changes only through outside code), so code read
@@ -1078,6 +1095,7 @@ pub(crate) fn build<'a>(
                 ghost: true,
                 ghost_decl: None,
                 transient: false,
+                slot: None,
             });
             if creates || has_asm || lib_asm {
                 // the addresses this contract deployed with code that can never be removed
@@ -1091,6 +1109,7 @@ pub(crate) fn build<'a>(
                     ghost: true,
                     ghost_decl: None,
                     transient: false,
+                    slot: None,
                 });
             }
             if con.kind == ContractKind::Contract
@@ -1210,6 +1229,7 @@ pub(crate) fn build<'a>(
             imported: free_fns.iter().all(|(_, _, imp)| *imp),
             base_args: FxHashMap::default(),
             custom_layout: false,
+            slot_vars: FxHashMap::default(),
         };
         for (it, f, _) in &free_fns {
             con.funcs.push(b.func(FREE, it, f));
@@ -1226,6 +1246,7 @@ pub(crate) fn build<'a>(
                     ghost: false,
                     ghost_decl: None,
                     transient: false,
+                    slot: None,
                 });
             }
         }
@@ -1289,6 +1310,7 @@ pub(crate) fn build<'a>(
             }
         }
     }
+    collect_constant_slot_vars(&mut contracts, arena, &mut b.errors);
     let mut program = Program {
         contracts,
         quants: b.quants,
@@ -1372,3 +1394,333 @@ fn builtin_summary(cname: &str, f: &ItemFunction<'_>) -> Option<(&'static str, &
 
 /// Specs parsed in this process, which names each one's source file.
 static SPECS: AtomicUsize = AtomicUsize::new(0);
+
+/// Evaluates a compile-time integer/bytes32 constant expression for ERC-7201 / fixed-slot storage.
+pub(crate) fn eval_const_slot<'a>(
+    e: &'a Expr<'a>,
+    con: &Contract<'a>,
+    all: &[Contract<'a>],
+    depth: usize,
+) -> Option<BigInt> {
+    if depth > 16 {
+        return None;
+    }
+    let e = e.peel_parens();
+    match &e.kind {
+        ExprKind::Lit(l, None) => match &l.kind {
+            LitKind::Number(n) => n.to_string().parse::<BigInt>().ok(),
+            _ => None,
+        },
+        ExprKind::Ident(id) => {
+            let sv = con.state.iter().find(|s| s.constant && s.name == id.as_str())?;
+            eval_const_slot(sv.init?, con, all, depth + 1)
+        }
+        ExprKind::Member(base, m) => {
+            let ExprKind::Ident(lib_id) = &base.peel_parens().kind else { return None };
+            let lib = all.iter().find(|c| c.name == lib_id.as_str())?;
+            let sv = lib.state.iter().find(|s| s.constant && s.name == m.as_str())?;
+            eval_const_slot(sv.init?, lib, all, depth + 1)
+        }
+        ExprKind::Call(callee, args) => {
+            let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+            match &callee.peel_parens().kind {
+                // Type cast such as `bytes32(x)` or `uint256(x)`.
+                ExprKind::Type(_) if argv.len() == 1 => {
+                    eval_const_slot(argv[0], con, all, depth + 1)
+                }
+                // Zero-arg pure helper returning a constant slot (e.g. `_initializableStorageSlot()`).
+                ExprKind::Ident(id) if argv.is_empty() => {
+                    let f = con
+                        .funcs
+                        .iter()
+                        .find(|f| f.name == id.as_str() && f.params.is_empty() && f.is_static())?;
+                    eval_const_slot(f.spec_body?, con, all, depth + 1)
+                }
+                _ => None,
+            }
+        }
+        ExprKind::Binary(l, op, r) => {
+            let a = eval_const_slot(l, con, all, depth + 1)?;
+            let b = eval_const_slot(r, con, all, depth + 1)?;
+            let mask256 = pow2(256) - BigInt::from(1);
+            match op.kind {
+                ast::BinOpKind::Add => Some((a + b) & mask256),
+                ast::BinOpKind::Sub => Some((a - b) & mask256),
+                ast::BinOpKind::BitAnd => Some(a & b),
+                ast::BinOpKind::BitOr => Some(a | b),
+                ast::BinOpKind::BitXor => Some(a ^ b),
+                _ => None,
+            }
+        }
+        ExprKind::Unary(op, x) if matches!(op.kind, ast::UnOpKind::BitNot) => {
+            let a = eval_const_slot(x, con, all, depth + 1)?;
+            let mask256 = pow2(256) - BigInt::from(1);
+            Some(&mask256 - (a & &mask256))
+        }
+        _ => None,
+    }
+}
+
+/// If `f` is a pure ERC-7201 storage getter returning `Struct storage $` whose body only binds
+/// constant locals and assigns `$.slot := CONST`, returns `(slot_val, struct_ty, span)`.
+fn extract_erc7201_getter<'a>(
+    f: &Func<'a>,
+    con: &Contract<'a>,
+    all: &[Contract<'a>],
+) -> Option<(BigInt, Ty, Span)> {
+    if !f.params.is_empty() {
+        return None;
+    }
+    let body = f.item.body.as_ref()?;
+    let ret_params = f.item.header.returns();
+    if ret_params.len() != 1 || ret_params[0].data_location != Some(ast::DataLocation::Storage) {
+        return None;
+    }
+    let ret_name = ret_params[0].name?.name;
+    let ret_ty = f.rets.first()?.1.clone();
+    let Ty::Struct(_) = &ret_ty else { return None };
+
+    let mut local_consts: FxHashMap<Symbol, BigInt> = FxHashMap::default();
+    let mut found: Option<(BigInt, Span)> = None;
+    for st in body.stmts.iter() {
+        match &st.kind {
+            StmtKind::DeclSingle(v) => {
+                let n = v.name?.name;
+                let init = v.initializer.as_deref()?;
+                let val = eval_const_slot(init, con, all, 0)?;
+                local_consts.insert(n, val);
+            }
+            StmtKind::Assembly(a) if a.block.stmts.len() == 1 => {
+                let yul::StmtKind::AssignSingle(p, e) = &a.block.stmts[0].kind else {
+                    return None;
+                };
+                let [v, field] = p.segments() else { return None };
+                if v.name != ret_name || field.name != sym::slot {
+                    return None;
+                }
+                let val = match &e.kind {
+                    yul::ExprKind::Lit(l) => match &l.kind {
+                        LitKind::Number(n) => n.to_string().parse::<BigInt>().ok()?,
+                        _ => return None,
+                    },
+                    yul::ExprKind::Path(rp) => {
+                        let [id] = rp.segments() else { return None };
+                        if let Some(val) = local_consts.get(&id.name) {
+                            val.clone()
+                        } else {
+                            let sv =
+                                con.state.iter().find(|s| s.constant && s.name == id.as_str())?;
+                            eval_const_slot(sv.init?, con, all, 0)?
+                        }
+                    }
+                    _ => return None,
+                };
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((val, st.span));
+            }
+            _ => return None,
+        }
+    }
+    let (val, sp) = found?;
+    Some((val, ret_ty, sp))
+}
+
+/// If library function `f` has a single `Struct storage r` return and its body is `assembly { r.slot := param_i }`,
+/// returns `(param_index, struct_ty)`. Covers OZ `StorageSlot.get*Slot(bytes32 slot)`.
+pub(crate) fn extract_lib_slot_accessor<'a>(f: &Func<'a>) -> Option<(usize, Ty)> {
+    let body = f.item.body.as_ref()?;
+    let ret_params = f.item.header.returns();
+    if ret_params.len() != 1 || ret_params[0].data_location != Some(ast::DataLocation::Storage) {
+        return None;
+    }
+    let ret_name = ret_params[0].name?.name;
+    let ret_ty = f.rets.first()?.1.clone();
+    let Ty::Struct(_) = &ret_ty else { return None };
+    if body.stmts.len() != 1 {
+        return None;
+    }
+    let StmtKind::Assembly(a) = &body.stmts[0].kind else { return None };
+    if a.block.stmts.len() != 1 {
+        return None;
+    }
+    let yul::StmtKind::AssignSingle(p, e) = &a.block.stmts[0].kind else { return None };
+    let [v, field] = p.segments() else { return None };
+    if v.name != ret_name || field.name != sym::slot {
+        return None;
+    }
+    let yul::ExprKind::Path(rp) = &e.kind else { return None };
+    let [param_id] = rp.segments() else { return None };
+    let idx = f.params.iter().position(|(n, _)| n == param_id.as_str())?;
+    Some((idx, ret_ty))
+}
+
+/// Discovers ERC-7201 and constant-slot storage structs (`$.slot := CONST`) across contracts and
+/// libraries, registers a synthetic state variable for each constant slot on every contract that
+/// uses it, and sets `spec_body` on pure ERC-7201 getters so specs can call them directly.
+fn collect_constant_slot_vars<'a>(
+    contracts: &mut [Contract<'a>],
+    arena: &'a ast::Arena,
+    errors: &mut Vec<(Span, String)>,
+) {
+    // 1. Catalog library slot accessors such as `StorageSlot.getAddressSlot(slot)`.
+    let mut lib_accessors: FxHashMap<(String, String, usize), (usize, Ty)> = FxHashMap::default();
+    for c in contracts.iter().filter(|c| c.kind == ContractKind::Library) {
+        for f in &c.funcs {
+            if let Some((pidx, ty)) = extract_lib_slot_accessor(f) {
+                lib_accessors.insert((c.name.clone(), f.name.clone(), f.params.len()), (pidx, ty));
+            }
+        }
+    }
+
+    // 2. Discover constant slots used inside library functions (e.g. `ERC1967Utils` calling
+    //    `StorageSlot.getAddressSlot(IMPLEMENTATION_SLOT)`), so contracts calling those libraries
+    //    inherit the slot variables.
+    let mut lib_slots: FxHashMap<String, Vec<(BigInt, Ty, Span)>> = FxHashMap::default();
+    for c in contracts.iter().filter(|c| c.kind == ContractKind::Library) {
+        let mut found = vec![];
+        for f in &c.funcs {
+            for st in f.item.body.iter().flat_map(|b| b.stmts.iter()) {
+                crate::walk::all_stmts(st, &mut |s| {
+                    crate::walk::stmt_exprs(s, &mut |e| {
+                        crate::walk::sub_exprs(e, &mut |x| {
+                            let ExprKind::Call(callee, args) = &x.kind else { return };
+                            let ExprKind::Member(base, m) = &callee.peel_parens().kind else {
+                                return;
+                            };
+                            let ExprKind::Ident(lib_id) = &base.peel_parens().kind else { return };
+                            let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+                            let key =
+                                (lib_id.as_str().to_string(), m.as_str().to_string(), argv.len());
+                            if let Some((pidx, ty)) = lib_accessors.get(&key)
+                                && let Some(arg) = argv.get(*pidx)
+                                && let Some(val) = eval_const_slot(arg, c, contracts, 0)
+                            {
+                                found.push((val, ty.clone(), x.span));
+                            }
+                        })
+                    })
+                });
+            }
+        }
+        if !found.is_empty() {
+            lib_slots.insert(c.name.clone(), found);
+        }
+    }
+
+    let min_slot = pow2(128);
+    // 3. For each contract, collect direct ERC-7201 getters and constant-slot library calls.
+    //    Compute discoveries first while holding an immutable view of `contracts`.
+    struct Discovered {
+        ci: usize,
+        slots: Vec<(BigInt, Ty, Span)>,
+        getters: Vec<(usize, BigInt)>,
+    }
+    let mut all_disc = vec![];
+    for (ci, c) in contracts.iter().enumerate() {
+        if c.kind != ContractKind::Contract && c.kind != ContractKind::AbstractContract {
+            continue;
+        }
+        let mut slots = vec![];
+        let mut getters = vec![];
+        for (fi, f) in c.funcs.iter().enumerate() {
+            if let Some((val, ty, sp)) = extract_erc7201_getter(f, c, contracts) {
+                slots.push((val.clone(), ty, sp));
+                getters.push((fi, val));
+            }
+            for st in f.item.body.iter().flat_map(|b| b.stmts.iter()) {
+                crate::walk::all_stmts(st, &mut |s| {
+                    crate::walk::stmt_exprs(s, &mut |e| {
+                        crate::walk::sub_exprs(e, &mut |x| {
+                            let ExprKind::Call(callee, args) = &x.kind else { return };
+                            let ExprKind::Member(base, m) = &callee.peel_parens().kind else {
+                                return;
+                            };
+                            let ExprKind::Ident(lib_id) = &base.peel_parens().kind else { return };
+                            let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+                            let key =
+                                (lib_id.as_str().to_string(), m.as_str().to_string(), argv.len());
+                            if let Some((pidx, ty)) = lib_accessors.get(&key)
+                                && let Some(arg) = argv.get(*pidx)
+                                && let Some(val) = eval_const_slot(arg, c, contracts, 0)
+                            {
+                                slots.push((val, ty.clone(), x.span));
+                            }
+                            if let Some(ls) = lib_slots.get(lib_id.as_str()) {
+                                slots.extend(ls.iter().cloned());
+                            }
+                        })
+                    })
+                });
+            }
+        }
+        // Also scan modifiers for library calls.
+        for md in c.modifiers.values() {
+            for st in md.body.iter().flat_map(|b| b.stmts.iter()) {
+                crate::walk::all_stmts(st, &mut |s| {
+                    crate::walk::stmt_exprs(s, &mut |e| {
+                        crate::walk::sub_exprs(e, &mut |x| {
+                            let ExprKind::Call(callee, _) = &x.kind else { return };
+                            let ExprKind::Member(base, _) = &callee.peel_parens().kind else {
+                                return;
+                            };
+                            let ExprKind::Ident(lib_id) = &base.peel_parens().kind else { return };
+                            if let Some(ls) = lib_slots.get(lib_id.as_str()) {
+                                slots.extend(ls.iter().cloned());
+                            }
+                        })
+                    })
+                });
+            }
+        }
+        if !slots.is_empty() {
+            all_disc.push(Discovered { ci, slots, getters });
+        }
+    }
+
+    // 4. Register synthetic StateVars and attach `spec_body` to pure ERC-7201 getters.
+    for d in all_disc {
+        let c = &mut contracts[d.ci];
+        for (val, ty, sp) in d.slots {
+            if val < min_slot {
+                continue;
+            }
+            if let Some((_, existing_ty, _)) = c.slot_vars.get(&val) {
+                if existing_ty != &ty {
+                    errors.push((
+                        sp,
+                        format!(
+                            "storage slot 0x{val:x} used with incompatible types `{}` and `{}`",
+                            existing_ty.name(),
+                            ty.name()
+                        ),
+                    ));
+                }
+                continue;
+            }
+            let sv_name = format!("__erc7201_{val:x}");
+            let ident_expr: &'a Expr<'a> = arena.alloc(Expr {
+                span: Span::DUMMY,
+                kind: ExprKind::Ident(ast::Ident::new(Symbol::intern(&sv_name), Span::DUMMY)),
+            });
+            c.state.push(StateVar {
+                name: sv_name.clone(),
+                ty: ty.clone(),
+                init: None,
+                constant: false,
+                immutable: false,
+                ghost: false,
+                ghost_decl: None,
+                transient: false,
+                slot: Some(val.clone()),
+            });
+            c.slot_vars.insert(val, (sv_name, ty, ident_expr));
+        }
+        for (fi, val) in d.getters {
+            if let Some((_, _, expr)) = c.slot_vars.get(&val) {
+                c.funcs[fi].spec_body = Some(*expr);
+            }
+        }
+    }
+}

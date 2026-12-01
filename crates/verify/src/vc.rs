@@ -163,8 +163,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// The contract being verified: its state stays live (as `@host.<name>`) while library code
     /// runs, so external calls made from libraries havoc it and check its invariants.
     host: &'p Contract<'a>,
-    /// storage-pointer locals (and storage return variables) of the running function
-    slocals: FxHashSet<String>,
+    /// Storage-pointer locals (and storage return variables) of the running function, mapped to
+    /// their declared type.
+    slocals: FxHashMap<String, Ty>,
     /// values of the callee's names a pointer returned by a function was built from
     alias_env: FxHashMap<String, Env>,
     /// the location a just-inlined function's storage return points at
@@ -228,48 +229,81 @@ fn is_atom(t: &str) -> bool {
 impl<'p, 'a> Vc<'p, 'a> {
     pub(crate) fn new(prog: &'p Program<'a>, c: &'p Contract<'a>, mut smt: Smt, o: &Opts) -> Self {
         if !prog.structs.is_empty() {
-            let heads: Vec<String> =
-                prog.structs.iter().map(|(n, _)| format!("(|S.{n}| 0)")).collect();
-            let ctors: Vec<String> = prog
-                .structs
-                .iter()
-                .map(|(n, fs)| {
-                    let mut fields: Vec<String> =
-                        fs.iter().map(|(f, t)| format!("(|{n}.{f}| {})", t.sort())).collect();
-                    // a dynamic array field's length is part of the value too (hidden fields
-                    // after the declared ones), so equal struct values have equal lengths
-                    for f in dyn_fields(fs) {
-                        fields.push(format!("(|{n}.{f}.length| Int)"));
+            // Emit structs in topological order as separate datatype declarations so that
+            // structs containing mappings/arrays of other structs (e.g. ERC-7201 storage
+            // structs) do not trigger Z3's "datatype is not co-variant" check on mutually
+            // recursive blocks.
+            fn collect_struct_deps(t: &Ty, out: &mut Vec<String>) {
+                match t {
+                    Ty::Struct(s) => out.push(s.clone()),
+                    Ty::Map(k, v) => {
+                        collect_struct_deps(k, out);
+                        collect_struct_deps(v, out);
                     }
-                    format!("((|mk.{n}| {}))", fields.join(" "))
-                })
-                .collect();
-            let mut pre = format!(
-                "(declare-datatypes ({}) ({}))
-",
-                heads.join(" "),
-                ctors.join(" ")
-            );
-            // every zero value first: a field's zero may be another struct's (in an array)
-            for (n, _) in &prog.structs {
+                    Ty::Arr(e, _) => collect_struct_deps(e, out),
+                    _ => {}
+                }
+            }
+            let by_name: FxHashMap<&str, usize> =
+                prog.structs.iter().enumerate().map(|(i, (n, _))| (n.as_str(), i)).collect();
+            let mut order: Vec<usize> = Vec::with_capacity(prog.structs.len());
+            let mut visited: FxHashSet<usize> = FxHashSet::default();
+            let mut visiting: FxHashSet<usize> = FxHashSet::default();
+            fn topo_visit(
+                idx: usize,
+                structs: &[(String, Vec<(String, Ty)>)],
+                by_name: &FxHashMap<&str, usize>,
+                visited: &mut FxHashSet<usize>,
+                visiting: &mut FxHashSet<usize>,
+                order: &mut Vec<usize>,
+            ) {
+                if visited.contains(&idx) || visiting.contains(&idx) {
+                    return;
+                }
+                visiting.insert(idx);
+                let mut deps = Vec::new();
+                for (_, t) in &structs[idx].1 {
+                    collect_struct_deps(t, &mut deps);
+                }
+                for d in deps {
+                    if let Some(&di) = by_name.get(d.as_str()) {
+                        topo_visit(di, structs, by_name, visited, visiting, order);
+                    }
+                }
+                visiting.remove(&idx);
+                visited.insert(idx);
+                order.push(idx);
+            }
+            for i in 0..prog.structs.len() {
+                topo_visit(i, &prog.structs, &by_name, &mut visited, &mut visiting, &mut order);
+            }
+            let mut pre = String::new();
+            for &i in &order {
+                let (n, fs) = &prog.structs[i];
+                let mut fields: Vec<String> =
+                    fs.iter().map(|(f, t)| format!("(|{n}.{f}| {})", t.sort())).collect();
+                // a dynamic array field's length is part of the value too (hidden fields
+                // after the declared ones), so equal struct values have equal lengths
+                for f in dyn_fields(fs) {
+                    fields.push(format!("(|{n}.{f}.length| Int)"));
+                }
                 pre.push_str(&format!(
-                    "(declare-const |S.{n}.zero| |S.{n}|)
-"
+                    "(declare-datatypes ((|S.{n}| 0)) (((|mk.{n}| {}))))\n",
+                    fields.join(" ")
                 ));
             }
-            for (n, fs) in &prog.structs {
+            // every zero value first: a field's zero may be another struct's (in an array)
+            for &i in &order {
+                let (n, _) = &prog.structs[i];
+                pre.push_str(&format!("(declare-const |S.{n}.zero| |S.{n}|)\n"));
+            }
+            for &i in &order {
+                let (n, fs) = &prog.structs[i];
                 for f in dyn_fields(fs) {
-                    pre.push_str(&format!(
-                        "(assert (= (|{n}.{f}.length| |S.{n}.zero|) 0))
-"
-                    ));
+                    pre.push_str(&format!("(assert (= (|{n}.{f}.length| |S.{n}.zero|) 0))\n"));
                 }
                 for (f, t) in fs {
-                    pre.push_str(&format!(
-                        "(assert (= (|{n}.{f}| |S.{n}.zero|) {}))
-",
-                        t.zero()
-                    ));
+                    pre.push_str(&format!("(assert (= (|{n}.{f}| |S.{n}.zero|) {}))\n", t.zero()));
                 }
             }
             smt.send(&pre);
@@ -320,7 +354,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             storage_param_out: vec![],
             host: c,
             cur: vec![],
-            slocals: FxHashSet::default(),
+            slocals: FxHashMap::default(),
             alias_env: Default::default(),
             ret_alias: None,
             ret_alias_out: None,
@@ -2517,9 +2551,9 @@ impl<'p, 'a> Vc<'p, 'a> {
             let z = self.zero_var(ty);
             self.env.insert(n.clone(), z);
         }
-        for (p, (n, _)) in f.item.header.returns().iter().zip(&f.rets) {
+        for (p, (n, ty)) in f.item.header.returns().iter().zip(&f.rets) {
             if p.data_location == Some(ast::DataLocation::Storage) {
-                self.slocals.insert(n.clone());
+                self.slocals.insert(n.clone(), ty.clone());
             }
         }
         let c = self.c;
@@ -2970,8 +3004,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                         init
                     }
                 };
+                let ty = self.ty_of_decl(&v.ty);
                 self.env.remove(&name);
-                self.slocals.insert(name.clone());
+                self.slocals.insert(name.clone(), ty);
                 match cap {
                     Some(c) => self.alias_env.insert(name.clone(), c),
                     None => self.alias_env.remove(&name),
@@ -2997,8 +3032,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ),
                     ));
                 };
+                let ty = self.ty_of_decl(&v.ty);
                 self.env.remove(&name);
-                self.slocals.insert(name.clone());
+                self.slocals.insert(name.clone(), ty);
                 self.alias_env.insert(name.clone(), env);
                 self.aliases.insert(name, t);
             }
@@ -3012,8 +3048,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                         ),
                     ));
                 }
+                let ty = self.ty_of_decl(&v.ty);
                 self.env.remove(&name);
-                self.slocals.insert(name);
+                self.slocals.insert(name, ty);
             }
             StmtKind::DeclMulti(vars, _)
                 if vars.iter().any(|v| {
@@ -3091,10 +3128,48 @@ impl<'p, 'a> Vc<'p, 'a> {
             StmtKind::Return(e) => {
                 let rets = self.frames.last().map(|f| f.rets.clone()).unwrap_or_default();
                 if let Some(e) = e {
-                    let vals = self.eval_multi(e)?;
-                    for ((n, ty), v) in rets.iter().zip(vals) {
-                        let v = Self::coerce(ty, v);
-                        self.env.insert(n.clone(), Var { ty: ty.clone(), t: v.t, len: v.len });
+                    if let [(n, _)] = &rets[..]
+                        && self.slocals.contains_key(n)
+                    {
+                        let r = e.peel_parens();
+                        let (target, cap) = match &r.kind {
+                            ExprKind::Ident(j) if self.aliases.contains_key(j.as_str()) => {
+                                (self.aliases[j.as_str()], self.alias_env.get(j.as_str()).cloned())
+                            }
+                            ExprKind::Ident(_) | ExprKind::Index(..) | ExprKind::Member(..) => {
+                                (r, self.index_capture(r)?)
+                            }
+                            ExprKind::Call(..) => {
+                                self.ret_alias = None;
+                                self.eval_multi(r)?;
+                                let Some((t, env)) = self.ret_alias.take() else {
+                                    return Err((
+                                        s.span,
+                                        format!(
+                                            "storage return `{n}` from a call whose result we cannot follow"
+                                        ),
+                                    ));
+                                };
+                                (t, Some(env))
+                            }
+                            _ => {
+                                return Err((
+                                    s.span,
+                                    format!("storage return `{n}` from an unsupported expression"),
+                                ));
+                            }
+                        };
+                        self.aliases.insert(n.clone(), target);
+                        match cap {
+                            Some(c) => self.alias_env.insert(n.clone(), c),
+                            None => self.alias_env.remove(n),
+                        };
+                    } else {
+                        let vals = self.eval_multi(e)?;
+                        for ((n, ty), v) in rets.iter().zip(vals) {
+                            let v = Self::coerce(ty, v);
+                            self.env.insert(n.clone(), Var { ty: ty.clone(), t: v.t, len: v.len });
+                        }
                     }
                 }
                 let st = (self.guard.clone(), self.env.clone());
@@ -3237,7 +3312,9 @@ impl<'p, 'a> Vc<'p, 'a> {
         let mut out = BTreeSet::new();
         let mut all_state = false;
         let visit = |e: &'a Expr<'a>, out: &mut BTreeSet<String>, all: &mut bool| {
-            walk::sub_exprs(e, &mut |x| self.effects(x, out, all, &mut FxHashSet::default()));
+            walk::sub_exprs(e, &mut |x| {
+                self.effects(x, self.c, out, all, &mut FxHashSet::default())
+            });
         };
         if let Some(n) = next {
             visit(n, &mut out, &mut all_state);
@@ -3264,9 +3341,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
             }
         });
-        let mut al = Self::alias_roots(&[body], &[]);
+        let mut al = self.alias_roots(&[body], &[], self.c);
         for (k, v) in &self.aliases {
-            al.entry(k.clone()).or_insert_with(|| walk::root(v));
+            al.entry(k.clone())
+                .or_insert_with(|| self.lval_roots(v, self.c, &mut FxHashSet::default()));
         }
         let mut out = Self::expand(out, &al);
         if out.remove("*") {
@@ -3285,14 +3363,19 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn effects(
         &self,
         e: &'a Expr<'a>,
+        owner: &'p Contract<'a>,
         out: &mut BTreeSet<String>,
         all: &mut bool,
         seen: &mut FxHashSet<String>,
     ) {
         match &e.kind {
-            ExprKind::Assign(l, ..) => out.extend(walk::root(l)),
-            ExprKind::Unary(op, x) if op.kind.has_side_effects() => out.extend(walk::root(x)),
-            ExprKind::Delete(x) => out.extend(walk::root(x)),
+            ExprKind::Assign(l, ..) => {
+                out.extend(self.lval_roots(l, owner, &mut FxHashSet::default()))
+            }
+            ExprKind::Unary(op, x) if op.kind.has_side_effects() => {
+                out.extend(self.lval_roots(x, owner, &mut FxHashSet::default()))
+            }
+            ExprKind::Delete(x) => out.extend(self.lval_roots(x, owner, &mut FxHashSet::default())),
             ExprKind::Call(callee, args) => {
                 let callee = match &callee.kind {
                     ExprKind::CallOptions(c, opts) => {
@@ -3315,8 +3398,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ExprKind::Ident(id) => {
                         let n = id.as_str();
                         let free = self.prog.contract(FREE).map(|l| &l.funcs[..]).unwrap_or(&[]);
-                        let named: Vec<&'p Func<'a>> = self
-                            .c
+                        let named: Vec<&'p Func<'a>> = owner
                             .funcs
                             .iter()
                             .chain(free)
@@ -3324,16 +3406,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                             .collect();
                         if named.is_empty() && !self.names_no_pointer(n) {
                             // a function pointer: any function it may hold
-                            self.ptr_call_effects(&argv, out, all, seen);
+                            self.ptr_call_effects(&argv, owner, out, all, seen);
                         }
                         for f in named {
-                            self.call_effects(f, &argv, out, all, seen);
+                            self.call_effects(f, &argv, owner, out, all, seen);
                         }
                     }
                     ExprKind::Member(base, m) => {
                         let m = m.as_str();
                         if m == "push" || m == "pop" {
-                            out.extend(walk::root(base));
+                            out.extend(self.lval_roots(base, owner, &mut FxHashSet::default()));
                             return;
                         }
                         if m == "transfer" || m == "send" {
@@ -3353,7 +3435,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     .chain(self.c.overridden.iter())
                                     .filter(|f| f.name == m && f.params.len() == argv.len())
                                 {
-                                    self.call_effects(f, &argv, out, all, seen);
+                                    self.call_effects(f, &argv, owner, out, all, seen);
                                 }
                                 return;
                             }
@@ -3367,7 +3449,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     .iter()
                                     .filter(|f| f.name == m && f.params.len() == argv.len())
                                 {
-                                    self.call_effects(f, &argv, out, all, seen);
+                                    self.call_effects(f, &argv, owner, out, all, seen);
                                 }
                                 return;
                             }
@@ -3375,7 +3457,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if let Some((_, f)) = self.prog.using_fn(m, argv.len()) {
                             let mut a2: Vec<&'a Expr<'a>> = vec![&**base];
                             a2.extend(argv.iter().copied());
-                            self.call_effects(f, &a2, out, all, seen);
+                            self.call_effects(f, &a2, owner, out, all, seen);
                             return;
                         }
                         if !self.static_member(m) && !self.lock_modset.get() {
@@ -3386,7 +3468,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ExprKind::Call(..)
                     | ExprKind::Index(..)
                     | ExprKind::Ternary(..)
-                    | ExprKind::Tuple(..) => self.ptr_call_effects(&argv, out, all, seen),
+                    | ExprKind::Tuple(..) => self.ptr_call_effects(&argv, owner, out, all, seen),
                     _ => {}
                 }
             }
@@ -3429,6 +3511,7 @@ impl<'p, 'a> Vc<'p, 'a> {
     fn ptr_call_effects(
         &self,
         argv: &[&'a Expr<'a>],
+        owner: &'p Contract<'a>,
         out: &mut BTreeSet<String>,
         all: &mut bool,
         seen: &mut FxHashSet<String>,
@@ -3442,7 +3525,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             .filter(|f| f.params.len() == argv.len() && !f.item.kind.is_modifier())
             .collect();
         for f in fs {
-            self.call_effects(f, argv, out, all, seen);
+            self.call_effects(f, argv, owner, out, all, seen);
         }
     }
 
@@ -3450,6 +3533,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         &self,
         f: &'p Func<'a>,
         args: &[&'a Expr<'a>],
+        owner: &'p Contract<'a>,
         out: &mut BTreeSet<String>,
         all: &mut bool,
         seen: &mut FxHashSet<String>,
@@ -3477,32 +3561,178 @@ impl<'p, 'a> Vc<'p, 'a> {
                         && raw.contains(&f.params[i].0)
                         && let Some(a) = args.get(i)
                     {
-                        out.extend(walk::root(a));
+                        out.extend(self.lval_roots(a, owner, &mut FxHashSet::default()));
                     }
                 }
-                let state: FxHashSet<&str> = self.c.state.iter().map(|s| s.name.as_str()).collect();
+                let state: FxHashSet<&str> =
+                    self.host.state.iter().map(|s| s.name.as_str()).collect();
                 out.extend(raw.into_iter().filter(|n| state.contains(n.as_str())));
             }
+        }
+    }
+
+    /// Root state/local names an lvalue or storage-pointer expression may refer to, following
+    /// ERC-7201 getters, storage-returning helpers, and library slot accessors.
+    /// Returns `["*"]` when a call's storage target cannot be resolved statically.
+    fn lval_roots(
+        &self,
+        e: &'a Expr<'a>,
+        owner: &'p Contract<'a>,
+        seen: &mut FxHashSet<String>,
+    ) -> Vec<String> {
+        match &e.peel_parens().kind {
+            ExprKind::Ident(i) => vec![i.as_str().to_string()],
+            ExprKind::Index(b, _) | ExprKind::Member(b, _) => self.lval_roots(b, owner, seen),
+            ExprKind::Tuple(xs) => xs
+                .iter()
+                .filter_map(|x| x.as_ref().unspan())
+                .flat_map(|x| self.lval_roots(x, owner, seen))
+                .collect(),
+            ExprKind::Ternary(_, a, b) => {
+                let mut v = self.lval_roots(a, owner, seen);
+                v.extend(self.lval_roots(b, owner, seen));
+                v
+            }
+            ExprKind::Call(callee, args) => {
+                let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
+                let lookup_owner =
+                    if owner.kind == ast::ContractKind::Library { owner } else { self.host };
+                match &callee.peel_parens().kind {
+                    ExprKind::Ident(id) => {
+                        let n = id.as_str();
+                        let key = format!("{}.{n}/{}", lookup_owner.name, argv.len());
+                        if !seen.insert(key) {
+                            return vec!["*".into()];
+                        }
+                        let mut out = vec![];
+                        let mut found = false;
+                        for f in lookup_owner
+                            .funcs
+                            .iter()
+                            .filter(|f| f.name == n && f.params.len() == argv.len())
+                        {
+                            found = true;
+                            if let Some(sb) = f.spec_body {
+                                out.extend(self.lval_roots(sb, lookup_owner, seen));
+                            } else if f
+                                .item
+                                .header
+                                .returns()
+                                .iter()
+                                .any(|p| p.data_location == Some(ast::DataLocation::Storage))
+                            {
+                                out.extend(self.storage_return_roots(f, lookup_owner, seen));
+                            } else {
+                                out.push("*".into());
+                            }
+                        }
+                        if !found || out.is_empty() { vec!["*".into()] } else { out }
+                    }
+                    ExprKind::Member(base, m) => {
+                        if let ExprKind::Ident(lib_id) = &base.peel_parens().kind
+                            && let Some(lib) = self
+                                .prog
+                                .contract(lib_id.as_str())
+                                .filter(|c| c.kind == ast::ContractKind::Library)
+                        {
+                            let mut out = vec![];
+                            for f in lib
+                                .funcs
+                                .iter()
+                                .filter(|f| f.name == m.as_str() && f.params.len() == argv.len())
+                            {
+                                if let Some((pidx, _)) = crate::prog::extract_lib_slot_accessor(f)
+                                    && let Some(arg) = argv.get(pidx)
+                                    && let Some(val) = crate::prog::eval_const_slot(
+                                        arg,
+                                        owner,
+                                        &self.prog.contracts,
+                                        0,
+                                    )
+                                    && let Some((sv_name, _, _)) = self.host.slot_vars.get(&val)
+                                {
+                                    out.push(sv_name.clone());
+                                } else {
+                                    out.push("*".into());
+                                }
+                            }
+                            if !out.is_empty() {
+                                return out;
+                            }
+                        }
+                        vec!["*".into()]
+                    }
+                    _ => vec!["*".into()],
+                }
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Resolves the storage state variable roots returned by a function with a storage return.
+    fn storage_return_roots(
+        &self,
+        f: &'p Func<'a>,
+        owner: &'p Contract<'a>,
+        seen: &mut FxHashSet<String>,
+    ) -> Vec<String> {
+        let Some(body) = &f.item.body else {
+            return vec!["*".into()];
+        };
+        let stmts: Vec<&'a Stmt<'a>> = body.stmts.iter().collect();
+        let sret: Vec<String> = f
+            .item
+            .header
+            .returns()
+            .iter()
+            .zip(&f.rets)
+            .filter(|(p, _)| p.data_location == Some(ast::DataLocation::Storage))
+            .map(|(_, (n, _))| n.clone())
+            .collect();
+        let al = self.alias_roots(&stmts, &sret, owner);
+        let mut raw = BTreeSet::new();
+        for n in &sret {
+            if al.contains_key(n) {
+                raw.insert(n.clone());
+            }
+        }
+        for s in &stmts {
+            walk::all_stmts(s, &mut |st| {
+                if let StmtKind::Return(Some(e)) = &st.kind {
+                    let rs = self.lval_roots(e, owner, seen);
+                    if rs.is_empty() {
+                        raw.insert("*".into());
+                    } else {
+                        raw.extend(rs);
+                    }
+                }
+            });
+        }
+        let expanded = Self::expand(raw, &al);
+        if expanded.is_empty() {
+            return vec!["*".into()];
+        }
+        let state: FxHashSet<&str> = self.host.state.iter().map(|s| s.name.as_str()).collect();
+        if expanded.iter().any(|n| n == "*" || !state.contains(n.as_str())) {
+            vec!["*".into()]
+        } else {
+            expanded.into_iter().collect()
         }
     }
 
     /// Storage-pointer locals declared in these statements: name -> roots it points into.
     /// `extra`: storage-located return variables. A pointer from something we cannot trace (a
     /// call's result) points at "*": anything.
-    fn alias_roots(stmts: &[&'a Stmt<'a>], extra: &[String]) -> FxHashMap<String, Vec<String>> {
-        fn roots<'a>(e: &'a Expr<'a>) -> Vec<String> {
-            match &e.peel_parens().kind {
-                ExprKind::Ternary(_, a, b) => {
-                    let mut v = roots(a);
-                    v.extend(roots(b));
-                    v
-                }
-                _ => {
-                    let r = walk::root(e);
-                    if r.is_empty() { vec!["*".to_string()] } else { r }
-                }
-            }
-        }
+    fn alias_roots(
+        &self,
+        stmts: &[&'a Stmt<'a>],
+        extra: &[String],
+        owner: &'p Contract<'a>,
+    ) -> FxHashMap<String, Vec<String>> {
+        let roots = |e: &'a Expr<'a>| -> Vec<String> {
+            let r = self.lval_roots(e, owner, &mut FxHashSet::default());
+            if r.is_empty() { vec!["*".to_string()] } else { r }
+        };
         let mut m: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut names: FxHashSet<String> = extra.iter().cloned().collect();
         for s in stmts {
@@ -3512,7 +3742,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && let Some(n) = v.name
                 {
                     names.insert(n.as_str().to_string());
-                    let r = v.initializer.as_ref().map(|i| roots(i)).unwrap_or_default();
+                    let r = v.initializer.as_deref().map(&roots).unwrap_or_default();
                     m.entry(n.as_str().to_string()).or_default().extend(r);
                 }
             });
@@ -3529,6 +3759,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                         }
                     })
                 });
+                if let StmtKind::Assembly(a) = &s.kind {
+                    for st in a.block.stmts.iter() {
+                        if let solar_parse::ast::yul::StmtKind::AssignSingle(p, _) = &st.kind
+                            && let [v, field] = p.segments()
+                            && field.name == sym::slot
+                            && names.contains(v.as_str())
+                        {
+                            m.entry(v.as_str().to_string()).or_default().push("*".to_string());
+                        }
+                    }
+                }
             });
         }
         m
@@ -3682,18 +3923,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 stmts.extend(b.stmts.iter());
             }
         }
-        let quiet = match self.prog.contract(&f.contract) {
-            Some(owner) => self.quiet_initcode_locals(owner, &stmts),
-            None => FxHashSet::default(),
-        };
+        let owner = self.prog.contract(&f.contract).unwrap_or(self.c);
+        let quiet = self.quiet_initcode_locals(owner, &stmts);
         for s in &stmts {
             walk::all_stmts(s, &mut |s| {
                 walk::stmt_exprs(s, &mut |e| {
-                    walk::sub_exprs(e, &mut |x| self.effects(x, &mut out, &mut all, seen))
+                    walk::sub_exprs(e, &mut |x| self.effects(x, owner, &mut out, &mut all, seen))
                 });
                 // `@custom:ghost x = e` updates write x
                 for g in self.stmt_specs(s, "ghost") {
-                    walk::sub_exprs(g.expr, &mut |x| self.effects(x, &mut out, &mut all, seen));
+                    walk::sub_exprs(g.expr, &mut |x| {
+                        self.effects(x, owner, &mut out, &mut all, seen)
+                    });
                 }
                 if let StmtKind::Assembly(a) = &s.kind {
                     yul::asm_effects(&a.block, &mut out, &mut all, self.lock_modset.get(), &quiet);
@@ -3715,7 +3956,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             .filter(|(p, _)| p.data_location == Some(ast::DataLocation::Storage))
             .map(|(_, (n, _))| n.clone())
             .collect();
-        let al = Self::alias_roots(&stmts, &sret);
+        let al = self.alias_roots(&stmts, &sret, owner);
         let out = Self::expand(out, &al);
         if out.contains("*") {
             return None;
@@ -3730,14 +3971,21 @@ impl<'p, 'a> Vc<'p, 'a> {
                 self.with_alias(id.as_str(), |s, t| s.assign(t, v))
             }
             ExprKind::Ident(id) => {
-                let n = id.as_str().to_string();
+                let n = id.as_str();
+                let key = if self.in_library()
+                    && self.host.state.iter().any(|s| s.slot.is_some() && s.name == n)
+                {
+                    format!("@host.{n}")
+                } else {
+                    n.to_string()
+                };
                 let ty = self
                     .env
-                    .get(&n)
+                    .get(&key)
                     .map(|x| x.ty.clone())
                     .ok_or((l.span, format!("assignment to unknown `{n}`")))?;
                 self.check_stored_struct(l, &v, l.span)?;
-                self.bind(&n, ty, v);
+                self.bind(&key, ty, v);
                 Ok(())
             }
             ExprKind::Index(base, IndexKind::Index(Some(idx))) => {
@@ -3815,6 +4063,14 @@ impl<'p, 'a> Vc<'p, 'a> {
                 };
                 self.assign(base, nb)
             }
+            ExprKind::Call(..) => {
+                self.ret_alias = None;
+                self.eval_multi(l)?;
+                let Some((t, cap)) = self.ret_alias.take() else {
+                    return Err((l.span, "unsupported assignment target".into()));
+                };
+                self.with_env(cap, |vc| vc.assign(t, v))
+            }
             ExprKind::Tuple(_) => {
                 Err((l.span, "tuple assignment must use a tuple right-hand side".into()))
             }
@@ -3887,7 +4143,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             ExprKind::Assign(l, None, r) if matches!(l.peel_parens().kind, ExprKind::Tuple(_)) => {
                 if let ExprKind::Tuple(ls) = &l.peel_parens().kind {
                     for x in ls.iter().filter_map(|x| x.as_ref().unspan()) {
-                        if matches!(&x.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains(i.as_str()))
+                        if matches!(&x.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains_key(i.as_str()))
                         {
                             return Err((
                                 e.span,
@@ -4180,6 +4436,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if let Some(v) = self.fn_ref(None, n, e.span)? {
                     return Ok(v);
                 }
+                // A fixed-slot (ERC-7201 / StorageSlot) state variable belongs to the host
+                // contract and is reached from library helpers via `@host.<name>`.
+                if self.in_library()
+                    && self.host.state.iter().any(|s| s.slot.is_some() && s.name == n)
+                    && let Some(v) = self.env.get(&format!("@host.{n}"))
+                {
+                    let v = v.clone();
+                    if matches!(v.ty, Ty::Struct(_)) {
+                        self.assume_stored_struct(e, &v, e.span)?;
+                    }
+                    return Ok(v);
+                }
                 // a spec of a library function inlined into a contract (a loop invariant of
                 // the library's loop) may name the host contract's state
                 if self.spec
@@ -4195,7 +4463,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             },
             ExprKind::Unary(op, x) => self.unary(e, op.kind, x),
             ExprKind::Binary(l, op, r) => self.binary(e, op.kind, l, r),
-            ExprKind::Assign(l, None, r) if matches!(&l.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains(i.as_str())) =>
+            ExprKind::Assign(l, None, r) if matches!(&l.peel_parens().kind, ExprKind::Ident(i) if self.slocals.contains_key(i.as_str())) =>
             {
                 let ExprKind::Ident(i) = &l.peel_parens().kind else { unreachable!() };
                 let name = i.as_str().to_string();
@@ -5904,7 +6172,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             // the memory arguments a callee writes through its parameter
                             let saved = std::mem::take(&mut *self.mem_call_writes.borrow_mut());
                             let (mut out, mut all) = (BTreeSet::new(), false);
-                            self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
+                            self.effects(x, self.c, &mut out, &mut all, &mut FxHashSet::default());
                             let w =
                                 std::mem::replace(&mut *self.mem_call_writes.borrow_mut(), saved);
                             hit |= w.iter().any(|(_, r)| r == n);
@@ -6057,7 +6325,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                     walk::sub_exprs(e, &mut |x| {
                         // what a callee writes through the parameter `n` is passed as lands in
                         // `out` (`call_effects`)
-                        self.effects(x, &mut out, &mut all, &mut FxHashSet::default());
+                        let owner = self.prog.contract(&f.contract).unwrap_or(self.c);
+                        self.effects(x, owner, &mut out, &mut all, &mut FxHashSet::default());
                         match &x.kind {
                             ExprKind::Call(callee, args) => {
                                 let mut passed = args.exprs().any(is_n);
@@ -6239,6 +6508,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                 let key = format!("{}.{}/{}", g.contract, g.name, g.params.len());
                 if !seen.insert(key) {
                     continue;
+                }
+                if let Some(sb) = g.spec_body
+                    && let ExprKind::Ident(id) = &sb.peel_parens().kind
+                    && names.contains(id.as_str())
+                {
+                    return true;
                 }
                 if self.reaches_names(self.fn_stmts(g), names, seen) {
                     return true;
@@ -7299,9 +7574,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let z = self.zero_var(ty);
                     self.env.insert(n.clone(), z);
                 }
-                for (p, (n, _)) in f.item.header.returns().iter().zip(&f.rets) {
+                for (p, (n, ty)) in f.item.header.returns().iter().zip(&f.rets) {
                     if p.data_location == Some(ast::DataLocation::Storage) {
-                        self.slocals.insert(n.clone());
+                        self.slocals.insert(n.clone(), ty.clone());
                     }
                 }
                 self.frames.push(Frame { rets: f.rets.clone(), exits: vec![] });
@@ -7340,7 +7615,10 @@ impl<'p, 'a> Vc<'p, 'a> {
                     });
                     let mut ok = true;
                     for i in ids {
-                        if cap.contains_key(&i) || c.state.iter().any(|s| s.name == i) {
+                        if cap.contains_key(&i)
+                            || c.state.iter().any(|s| s.name == i)
+                            || self.host.state.iter().any(|s| s.slot.is_some() && s.name == i)
+                        {
                             continue;
                         }
                         if self.aliases.contains_key(&i) {
@@ -7349,13 +7627,17 @@ impl<'p, 'a> Vc<'p, 'a> {
                             cap.insert(i, v.clone());
                         }
                     }
-                    if ok && !library {
+                    let host_slot = matches!(
+                        &t.peel_parens().kind,
+                        ExprKind::Ident(id)
+                            if self.host.state.iter().any(|s| s.slot.is_some() && s.name == id.as_str())
+                    );
+                    if ok && (!library || host_slot) {
                         ra = Some((t, cap));
                     }
                 }
                 break;
             }
-            self.ret_alias_out = ra;
             for (n, _) in &f.rets {
                 self.check_raw_enum(n, span)?;
             }
@@ -7371,6 +7653,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ),
                 }
             }
+            // Set after `self.eval(t)` above: evaluating `t` may itself call a
+            // storage-returning helper and overwrite `ret_alias_out`.
+            self.ret_alias_out = ra;
             for (i, p) in f.item.header.parameters.iter().enumerate() {
                 if Self::writes_back(p, &f.params[i].1) {
                     out.push(self.env[&f.params[i].0].clone());
@@ -7748,11 +8033,13 @@ impl<'p, 'a> Vc<'p, 'a> {
                                         _ => None,
                                     };
                                     let abi = matches!(&b.peel_parens().kind, ExprKind::Ident(l) if l.as_str() == "abi");
+                                    let udvt = matches!(&b.peel_parens().kind, ExprKind::Ident(l) if self.prog.udvts.contains_key(l.as_str()))
+                                        && matches!(m.as_str(), "wrap" | "unwrap");
                                     if let Some(lib) = lib {
                                         callees.extend(lib.funcs.iter().filter(|g| {
                                             g.name == m.as_str() && g.params.len() == n
                                         }));
-                                    } else if !abi {
+                                    } else if !abi && !udvt {
                                         let using = self.prog.using_fns(m.as_str(), n);
                                         if using.is_empty() {
                                             ok = false;
@@ -7981,11 +8268,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 continue;
             }
             let a = args[i];
-            let mut r = walk::root(a);
+            let mut r = self.lval_roots(a, self.c, &mut FxHashSet::default());
             if let [n] = &r[..]
                 && let Some(t) = self.aliases.get(n)
             {
-                r = walk::root(t);
+                r = self.lval_roots(t, self.c, &mut FxHashSet::default());
             }
             for n in &r {
                 if roots.contains(n) {
