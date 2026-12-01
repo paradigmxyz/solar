@@ -122,3 +122,35 @@ fn unobserved_post_state_is_undecided() {
     assert!(!out.contains('\u{2718}'), "{out}");
     assert!(err.contains("UnobservedTrusted.bump"), "{err}");
 }
+
+/// A spec that does not parse fails the check (exit 2): checking only the rest would hide it.
+#[test]
+fn spec_errors_fail() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) = run(&[
+        "--spec-check",
+        "--spec-check-runs",
+        "32",
+        "tests/spec_check_gate/spec_error_trusted.sol",
+    ]);
+    assert_eq!(code, Some(2), "{out}\n{err}");
+    assert!(err.contains("spec errors"), "{err}");
+}
+
+/// A succeeds-if limited by succeeds-to-here is neither violated by a revert nor evidence.
+#[test]
+fn succeeds_to_here_is_no_evidence() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) = run(&[
+        "--spec-check",
+        "--spec-check-runs",
+        "32",
+        "tests/spec_check_gate/partial_trusted.sol",
+    ]);
+    assert_eq!(code, Some(4), "{out}\n{err}");
+    assert!(!out.contains('\u{2718}'), "{out}");
+}
