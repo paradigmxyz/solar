@@ -657,13 +657,40 @@ pub(crate) struct VerifyRow {
     pub func: String,
     /// The declaration (see `crate::decl_key`).
     pub decl: String,
-    pub status: String,
+    pub status: VerifyStatus,
     #[serde(rename = "ms")]
     _ms: u64,
     #[serde(rename = "checks")]
     _checks: u64,
     #[serde(rename = "msgs")]
     _msgs: Vec<String>,
+}
+
+/// What verification concluded about a function: the four statuses its rows use, and no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum VerifyStatus {
+    Verified,
+    Failed,
+    Unknown,
+    Unsupported,
+}
+
+impl VerifyStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
+impl PartialEq<&str> for VerifyStatus {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
 }
 
 /// One row of `mutate --list --json`.
@@ -701,7 +728,7 @@ fn parse_rows(json: &str) -> Result<Vec<VerifyRow>, serde_json::Error> {
 /// `(fn, status)` of each row of a `--json` run: none when it printed no rows, and none, with
 /// an error on stderr, when it printed rows that do not decode.
 fn json_rows(stdout: &[u8]) -> Vec<(String, String)> {
-    verify_rows(stdout).into_iter().map(|r| (r.func, r.status)).collect()
+    verify_rows(stdout).into_iter().map(|r| (r.func, r.status.as_str().to_string())).collect()
 }
 
 /// The rows of a verification run's `--json` line, none when it printed none; an error when
