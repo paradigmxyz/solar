@@ -1151,6 +1151,9 @@ struct Stats<'p, 'a> {
     /// The target has postconditions (ensures or invariants), and a `succeeds-if`.
     post: bool,
     succ: bool,
+    /// A `@custom:succeeds-to-here` statement limits the `succeeds-if` to reaching it, which a
+    /// sample does not observe: it is never evidence, and a revert is no violation of it.
+    partial: bool,
     violations: Vec<Violation<'p, 'a>>,
     /// With `--spec-check-all`, the first sample whose requires hold and that panics where
     /// the proof says it cannot: an `assert` (and, with `--strict`, an overflow, a division by
@@ -1169,7 +1172,7 @@ impl Stats<'_, '_> {
             return true;
         }
         let post = !self.post || self.decided > 0;
-        let succ = !self.succ || self.succeeds > 0;
+        let succ = !self.succ || !self.partial && self.succeeds > 0;
         let any = self.post || self.succ || proved && self.held > 0 && self.returned > 0;
         post && succ && any
     }
@@ -1241,8 +1244,12 @@ fn check_target<'p, 'a>(
         v.eval_sample(f, s, specs).map_err(|(_, m)| format!("spec not evaluated: {m}"))
     };
     let mut rng = Rng(seed);
-    let mut st =
-        Stats { post: !post_specs.is_empty(), succ: !succ_specs.is_empty(), ..Stats::default() };
+    let mut st = Stats {
+        post: !post_specs.is_empty(),
+        succ: !succ_specs.is_empty(),
+        partial: program.succeeds_mark(f).is_some(),
+        ..Stats::default()
+    };
     let nctor = t
         .host
         .funcs
@@ -1458,8 +1465,12 @@ fn check_ctor<'p, 'a>(
     // A fresh chain's first transaction creates the contract at the sender's first address.
     let at = CALLER.create(0);
     let mut rng = Rng(seed);
-    let mut st =
-        Stats { post: !post_specs.is_empty(), succ: !succ_specs.is_empty(), ..Stats::default() };
+    let mut st = Stats {
+        post: !post_specs.is_empty(),
+        succ: !succ_specs.is_empty(),
+        partial: program.succeeds_mark(f).is_some(),
+        ..Stats::default()
+    };
     for i in 0..o.runs {
         let mut args: Vec<BigInt> = vec![];
         for (j, p) in t.params.iter().enumerate() {
@@ -1545,7 +1556,7 @@ fn check_ctor<'p, 'a>(
         };
         if !succ_specs.is_empty() && all(&eval(&mut v, &sample, &succ_specs)?) == Some(true) {
             st.succeeds += 1;
-            if !ok && !st.violations.iter().any(|x| x.what == REVERTS) {
+            if !ok && !st.partial && !st.violations.iter().any(|x| x.what == REVERTS) {
                 let cex = format!("{}; deployment reverted with 0x{}", inputs(), hex::encode(&out));
                 st.violations.push(Violation { what: REVERTS, spec: succ_specs[0], cex });
             }
