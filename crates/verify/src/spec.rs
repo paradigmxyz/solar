@@ -99,7 +99,8 @@ pub(crate) fn split_top<'s>(s: &'s str, sep: &str) -> Vec<&'s str> {
             b')' | b']' | b'}' => depth -= 1,
             _ => {}
         }
-        if depth == 0 && s[i..].starts_with(sep) {
+        // bytes, not a str slice: `i` steps a byte at a time and may be inside a character
+        if depth == 0 && b[i..].starts_with(sep.as_bytes()) {
             parts.push(&s[last..i]);
             i += sep.len();
             last = i;

@@ -3704,11 +3704,16 @@ fn delegatecall_varname() {
     }
 }
 
-/// A file with a spec that does not parse verifies nothing: every --json row is unsupported and
-/// names the error, and the file fails, in both modes.
+/// A file with a spec that does not parse, or holds a token the lexer rejects, verifies nothing:
+/// every --json row is unsupported and names the error, and the file fails, in both modes.
 #[test]
 fn spec_unparsed_rows() {
-    for file in ["tests/cases/spec_unparsed.sol", "tests/snapshots/spec_errors.sol"] {
+    for file in [
+        "tests/cases/spec_unparsed.sol",
+        "tests/snapshots/spec_errors.sol",
+        "tests/cases/spec_lex_token.sol",
+        "tests/cases/spec_lex_nonascii.sol",
+    ] {
         for no_hir in [false, true] {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
             cmd.args(["--json", "--dry-run", file]).env("NO_COLOR", "1");

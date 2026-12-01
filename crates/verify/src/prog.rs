@@ -826,14 +826,25 @@ impl<'s, 'a> Builder<'s, 'a> {
         // unique across every program the session builds, not only this one: reusing `spec#1`
         // for a second input file would parse the first file's spec in its place.
         let n = SPECS.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut p = Parser::from_source_code(
+        // The lexer reports a token it rejects and skips it, and the parser then reads the rest
+        // as a whole expression: any error reported while reading the spec makes it a spec error,
+        // or a spec other than the one written would be what is proved.
+        let errors_before = self.sess.dcx.err_count();
+        let Ok(mut p) = Parser::from_source_code(
             self.sess,
             self.arena,
             FileName::Custom(format!("spec#{n}")),
             pre,
-        )
-        .ok()?;
-        match p.parse_expr() {
+        ) else {
+            self.errors.push((span, format!("could not read spec `{text}`")));
+            return None;
+        };
+        let parsed = p.parse_expr();
+        if parsed.is_ok() && self.sess.dcx.err_count() > errors_before {
+            self.errors.push((span, format!("could not read spec `{text}`: a token is not valid")));
+            return None;
+        }
+        match parsed {
             Ok(_) if p.token.kind != solar_parse::token::TokenKind::Eof => {
                 // never check a prefix of what was written: `a == b c` must not verify as `a == b`
                 self.errors.push((
