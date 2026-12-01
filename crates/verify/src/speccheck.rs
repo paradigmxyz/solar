@@ -238,8 +238,8 @@ pub(crate) fn run<'a>(
         }
         if st.violations.is_empty() {
             totals.held += 1;
-            // Exercised: some sample returned with every postcondition decided.
-            if st.decided == 0 {
+            // Exercised: each kind of spec the target has got a decided sample.
+            if !st.evidence() {
                 totals.idle.push(label.clone());
             }
             println!("{} {label}: {summary}", crate::mark(true));
@@ -862,7 +862,24 @@ struct Stats<'p, 'a> {
     /// Samples that returned with every postcondition (ensures and invariants) decided: a
     /// return whose postconditions the solver left open says nothing about them.
     decided: usize,
+    /// The target has postconditions (ensures or invariants), and a `succeeds-if`.
+    post: bool,
+    succ: bool,
     violations: Vec<Violation<'p, 'a>>,
+}
+
+impl Stats<'_, '_> {
+    /// Whether the samples gave the target a verdict: a violation, or, for each kind of spec it
+    /// has, a sample that decided it (postconditions decided on a return; a `succeeds-if` that
+    /// held, so the call had to return). A target with neither kind has nothing to test.
+    fn evidence(&self) -> bool {
+        if !self.violations.is_empty() {
+            return true;
+        }
+        (self.post || self.succ)
+            && (!self.post || self.decided > 0)
+            && (!self.succ || self.succeeds > 0)
+    }
 }
 
 /// The value of a conjunction: false when a conjunct is false, else undetermined when one is.
@@ -912,7 +929,8 @@ fn check_target<'p, 'a>(
         v.eval_sample(f, s, specs).map_err(|(_, m)| format!("spec not evaluated: {m}"))
     };
     let mut rng = Rng(seed);
-    let mut st = Stats::default();
+    let mut st =
+        Stats { post: !post_specs.is_empty(), succ: !succ_specs.is_empty(), ..Stats::default() };
     let nctor = t
         .host
         .funcs
@@ -1010,7 +1028,7 @@ fn check_target<'p, 'a>(
         let post_c = concrete(slots, &post);
         let sample = Sample { post: Some(&post_c), rets: &ret_terms, ..sample };
         let ens = eval(&mut v, &sample, &post_only)?;
-        if ens.iter().all(Option::is_some) {
+        if !post_only.is_empty() && ens.iter().all(Option::is_some) {
             st.decided += 1;
         }
         for ((sp, what), r) in post_specs.iter().zip(&ens) {
