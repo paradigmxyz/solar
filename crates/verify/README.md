@@ -456,6 +456,14 @@ obligations are checked the same way; a loop without one is verified for partial
   (file, byte range, 1-based line and column), each function's failures (empty when it verified)
   and the SHA-256 of the solar-verify binary that wrote it.
 
+  A file that imports others gets both records with the closure it was read from (every file
+  with its SHA-256 and the remappings, as `--emit-spec-json` names it; `null`, or no field in the
+  manifest, for one file). The slots are the compiler's layout of the whole closure, so state an
+  imported base declares has the slot the deployed contract gives it, and a loop of a function
+  inherited from an imported file names that file. The layout reads the closure by the files'
+  names and the remappings only: an import found through `--base-path` or `--include-path` is
+  refused, with the compiler's error.
+
 ## Limits
 
 Supported: value types, enums, structs, nested mappings, storage and memory dynamic arrays,

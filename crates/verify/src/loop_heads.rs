@@ -13,7 +13,10 @@
 //! The manifest binds one source file, the compiler build (its version names the commit, with
 //! `-dev` for a build from a modified tree) and the options that change the terms (SSA numbers
 //! depend on what the run declares, so on `--strict` and on inference). A file that imports
-//! others is refused: its storage layout would need them.
+//! others is bound with the closure it was read from (every file with its SHA-256 and the
+//! remappings, as the spec export binds one), and its storage layout is the compiler's layout of
+//! the whole closure, so state that an imported base declares keeps the slot the deployed contract
+//! gives it. A loop of a function inherited from an imported file names that file.
 
 use crate::vc::LoopHead;
 use serde::{Deserialize, Serialize};
@@ -22,9 +25,10 @@ use solar_certify_schema::{
     interface::Span as DocSpan,
     loops::{self, HeadOptions, HeadTerm, VarKind},
     manifest::SourceFile,
+    spec::SpecClosure,
 };
-use solar_parse::interface::{Session, Span};
-use std::collections::BTreeMap;
+use solar_parse::interface::{Session, Span, source_map::SourceFile as LoadedFile};
+use std::{collections::BTreeMap, sync::Arc};
 
 /// The manifest format, which a reader checks first.
 pub(crate) const FORMAT: &str = "solar-verify loop heads 1";
@@ -53,7 +57,9 @@ pub(crate) struct ManifestOptions {
 }
 
 /// The loop-head manifest of one run (`--emit-loop-heads`, see the module docs), a closed schema
-/// read back by `--check-loop-heads`. Fields are in the manifest's (sorted) key order.
+/// read back by `--check-loop-heads`. Fields are in the manifest's (sorted) key order, but for
+/// `closure`, which only a file that imports others has: it comes last, so a manifest of one file
+/// reads (and is refused in any other form) as before it was added.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
@@ -62,6 +68,9 @@ pub(crate) struct Manifest {
     pub functions: Vec<ManifestFn>,
     pub options: ManifestOptions,
     pub source: ManifestSource,
+    /// The import closure the run read, for a file that imports others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure: Option<SpecClosure>,
 }
 
 /// The source file a manifest binds.
@@ -82,7 +91,7 @@ pub(crate) struct ManifestFn {
 }
 
 /// One loop, by where its head is (and which occurrence of that position, for loops the
-/// verification reaches more than once).
+/// verification reaches more than once). `file` comes last, as `Manifest::closure` does.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ManifestLoop {
@@ -90,6 +99,9 @@ pub(crate) struct ManifestLoop {
     pub line: usize,
     pub occurrence: usize,
     pub vars: Vec<ManifestVar>,
+    /// The file the loop is in, when it is not the source (a function inherited from an import).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// A variable at a loop's head: what its SSA terms denote, and for state its storage slot.
@@ -163,31 +175,77 @@ pub(crate) struct StorageEntry {
     ty: String,
 }
 
-/// The storage layout of each contract of `src` (at `path`), label to entry, from the compiler's
-/// Standard JSON output.
+/// What a run read: the file it verified and, for a file that imports others, every file it was
+/// read from.
+pub(crate) struct Sources<'a> {
+    /// The file as the outputs name it (the path it was given by).
+    pub path: &'a str,
+    /// The file the run verified.
+    pub entry: &'a Arc<LoadedFile>,
+    /// Every file the run read (the file and its imports), each by the name the loader gave it.
+    pub files: &'a [Arc<LoadedFile>],
+    /// The import remappings, as written.
+    pub remappings: &'a [String],
+    /// The closure the run read (`closure_of`), or None for a file that imports none.
+    pub closure: Option<SpecClosure>,
+}
+
+impl Sources<'_> {
+    /// The file `sp` starts in, and `sp`'s start as a byte offset in it: None for the file the
+    /// run verified, else that file's name. A position in no file the run read is an error.
+    fn file_of(&self, sess: &Session, sp: Span) -> Result<(Option<String>, u32), String> {
+        let at = sess.source_map().lookup_byte_offset(sp.lo());
+        if Arc::ptr_eq(&at.sf, self.entry) {
+            return Ok((None, at.pos.0));
+        }
+        if self.files.iter().any(|f| Arc::ptr_eq(f, &at.sf)) {
+            return Ok((Some(at.sf.name.display().to_string()), at.pos.0));
+        }
+        Err(format!("a loop at a position in {}, which the run did not read", at.sf.name.display()))
+    }
+}
+
+/// The storage layout of each contract of the file `sources` verified, label to entry, from the
+/// compiler's Standard JSON output for every file the run read. Each file is given by the name
+/// the loader gave it, so its imports resolve to the files the run read: the compiler reads no
+/// other file (it is given no import callback), and an import it cannot resolve among them is an
+/// error, never a layout of some other file. A contract's layout lists the state its bases
+/// declare, in the files that declare them, at the slots the deployed contract gives them.
 pub(crate) fn storage_layouts(
-    path: &str,
-    src: &str,
+    sources: &Sources<'_>,
 ) -> Result<BTreeMap<String, BTreeMap<String, StorageEntry>>, String> {
     #[derive(Serialize)]
     struct Input<'s> {
         language: &'static str,
-        sources: BTreeMap<&'s str, Content<'s>>,
-        settings: Settings,
+        sources: BTreeMap<String, Content<'s>>,
+        settings: Settings<'s>,
     }
     #[derive(Serialize)]
     struct Content<'s> {
         content: &'s str,
     }
     #[derive(Serialize)]
-    struct Settings {
+    struct Settings<'s> {
+        remappings: &'s [String],
         #[serde(rename = "outputSelection")]
         output_selection: BTreeMap<&'static str, BTreeMap<&'static str, [&'static str; 1]>>,
     }
+    let mut files = BTreeMap::new();
+    for f in sources.files {
+        let name = f.name.display().to_string();
+        if files.insert(name.clone(), Content { content: f.src.as_str() }).is_some() {
+            return Err(format!("two files are named {name}"));
+        }
+    }
+    let path = sources.entry.name.display().to_string();
+    if !files.contains_key(&path) {
+        return Err(format!("{path} is not among the files the run read"));
+    }
     let input = serde_json::to_string(&Input {
         language: "Solidity",
-        sources: BTreeMap::from([(path, Content { content: src })]),
+        sources: files,
         settings: Settings {
+            remappings: sources.remappings,
             output_selection: BTreeMap::from([("*", BTreeMap::from([("*", ["storageLayout"])]))]),
         },
     })
@@ -209,10 +267,19 @@ pub(crate) fn storage_layouts(
     let mut out: SolcOutput = serde_json::from_slice(&out).map_err(|e| e.to_string())?;
     if let Some(e) = out.errors.iter().find(|e| e.severity == "error") {
         let message = serde_json::to_string(&e.message).map_err(|e| e.to_string())?;
+        if sources.closure.is_some() {
+            // The compiler reads the closure by the loader's names and the remappings only, so an
+            // import the loader found through `--base-path` or `--include-path` does not resolve.
+            return Err(format!(
+                "the compiler rejects the closure, read by the names the run gave its files and the \
+                 remappings (an import found through --base-path or --include-path is not \
+                 resolved: give it as a remapping): {message}"
+            ));
+        }
         return Err(format!("the compiler rejects the file: {message}"));
     }
     let mut layouts = BTreeMap::new();
-    for (name, c) in out.contracts.remove(path).unwrap_or_default() {
+    for (name, c) in out.contracts.remove(&path).unwrap_or_default() {
         let mut vars = BTreeMap::new();
         for e in c.storage_layout.storage {
             let label = e.label.clone();
@@ -248,22 +315,24 @@ fn line_col(sess: &Session, sp: Span) -> (usize, usize) {
 /// The manifest of one run.
 pub(crate) fn manifest(
     sess: &Session,
-    path: &str,
-    src: &str,
+    sources: &Sources<'_>,
     options: ManifestOptions,
     fns: &[FnHeads],
 ) -> Result<Manifest, String> {
     use sha2::Digest;
-    let layouts = storage_layouts(path, src)?;
-    let digest: String =
-        sha2::Sha256::digest(src.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let layouts = storage_layouts(sources)?;
+    let digest: String = sha2::Sha256::digest(sources.entry.src.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let mut functions = vec![];
     for f in fns {
         let mut loops = vec![];
-        let mut seen = BTreeMap::<(usize, usize), usize>::new();
+        let mut seen = BTreeMap::<(Option<String>, usize, usize), usize>::new();
         for h in &f.heads {
+            let (file, _) = sources.file_of(sess, h.span)?;
             let (line, col) = line_col(sess, h.span);
-            let occurrence = seen.entry((line, col)).or_insert(0);
+            let occurrence = seen.entry((file.clone(), line, col)).or_insert(0);
             let mut vars = vec![];
             for v in &h.vars {
                 let mut o = ManifestVar {
@@ -296,7 +365,7 @@ pub(crate) fn manifest(
                 }
                 vars.push(o);
             }
-            loops.push(ManifestLoop { column: col, line, occurrence: *occurrence, vars });
+            loops.push(ManifestLoop { column: col, line, occurrence: *occurrence, vars, file });
             *occurrence += 1;
         }
         functions.push(ManifestFn { function: f.name.clone(), loops, status: f.status.clone() });
@@ -306,7 +375,8 @@ pub(crate) fn manifest(
         format: FORMAT.to_string(),
         functions,
         options,
-        source: ManifestSource { path: path.to_string(), sha256: digest },
+        source: ManifestSource { path: sources.path.to_string(), sha256: digest },
+        closure: sources.closure.clone(),
     })
 }
 
@@ -331,16 +401,17 @@ fn var_kind(kind: &str) -> Result<VarKind, String> {
     })
 }
 
-/// Where `sp` is in its file: byte offsets, and the 1-based line and column of its start.
-fn doc_span(sess: &Session, path: &str, sp: Span) -> Result<DocSpan, String> {
-    let sm = sess.source_map();
-    let offset = |p| sm.lookup_byte_offset(p).pos.0;
+/// Where `sp` is in its file (the source, or the imported file it is in): byte offsets, and the
+/// 1-based line and column of its start.
+fn doc_span(sess: &Session, sources: &Sources<'_>, sp: Span) -> Result<DocSpan, String> {
+    let (file, start) = sources.file_of(sess, sp)?;
+    let end = start + (sp.hi().0 - sp.lo().0);
     let (line, column) = line_col(sess, sp);
     let n = |x: usize| u32::try_from(x).map_err(|e| e.to_string());
     Ok(DocSpan {
-        file: path.to_string(),
-        start: offset(sp.lo()),
-        end: offset(sp.hi()),
+        file: file.unwrap_or_else(|| sources.path.to_string()),
+        start,
+        end,
         line: n(line)?,
         column: n(column)?,
     })
@@ -360,19 +431,19 @@ fn exporter_sha256() -> Option<Sha256> {
 /// each loop's span and each function's failures.
 pub(crate) fn document(
     sess: &Session,
-    path: &str,
-    src: &str,
+    sources: &Sources<'_>,
     options: HeadOptions,
     fns: &[FnHeads],
 ) -> Result<loops::LoopHeads, String> {
     use sha2::Digest;
-    let layouts = storage_layouts(path, src)?;
+    let layouts = storage_layouts(sources)?;
     let mut functions = vec![];
     for f in fns {
         let mut out = vec![];
-        let mut seen = BTreeMap::<(usize, usize), u32>::new();
+        let mut seen = BTreeMap::<(Option<String>, (usize, usize)), u32>::new();
         for h in &f.heads {
-            let occurrence = seen.entry(line_col(sess, h.span)).or_insert(0);
+            let (file, _) = sources.file_of(sess, h.span)?;
+            let occurrence = seen.entry((file, line_col(sess, h.span))).or_insert(0);
             let mut vars = vec![];
             for v in &h.vars {
                 let mut var = loops::HeadVar {
@@ -408,7 +479,7 @@ pub(crate) fn document(
                 vars.push(var);
             }
             out.push(loops::Loop {
-                span: doc_span(sess, path, h.span)?,
+                span: doc_span(sess, sources, h.span)?,
                 occurrence: *occurrence,
                 vars,
             });
@@ -423,16 +494,14 @@ pub(crate) fn document(
     }
     Ok(loops::LoopHeads {
         source: SourceFile {
-            path: path.to_string(),
-            sha256: Sha256(sha2::Sha256::digest(src.as_bytes()).into()),
+            path: sources.path.to_string(),
+            sha256: Sha256(sha2::Sha256::digest(sources.entry.src.as_bytes()).into()),
         },
         compiler: solar_cli::version::solc_compat_version().to_string(),
         options,
         functions,
         exporter_sha256: exporter_sha256(),
-        // NOTE: the heads do not report the files they were read from yet, so they name no
-        // closure.
-        closure: None,
+        closure: sources.closure.clone(),
     })
 }
 
@@ -487,9 +556,10 @@ pub(crate) fn check(given: &Manifest, built: &Manifest) -> Option<String> {
     fn json(v: &impl Serialize) -> serde_json::Value {
         serde_json::to_value(v).expect("a manifest field is JSON")
     }
-    let fields: [(&str, serde_json::Value, serde_json::Value); 5] = [
+    let fields: [(&str, serde_json::Value, serde_json::Value); 6] = [
         ("format", json(&given.format), json(&built.format)),
         ("source", json(&given.source), json(&built.source)),
+        ("closure", json(&given.closure), json(&built.closure)),
         ("compiler", json(&given.compiler), json(&built.compiler)),
         ("options", json(&given.options), json(&built.options)),
         ("functions", json(&given.functions), json(&built.functions)),

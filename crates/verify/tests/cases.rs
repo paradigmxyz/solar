@@ -4039,3 +4039,206 @@ fn spec_lean_closure_unicode_path() {
     assert!(lean.contains(&format!("(\"{bounds}/Clamp.sol\", ")), "{lean}");
     assert!(!lean.contains("\\u{"), "{lean}");
 }
+
+/// The loop-head manifest of a file that imports others: `HeadsManifest` with the closure the
+/// run read, and the file of each loop outside the source.
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct ClosureHeadsManifest {
+    compiler: String,
+    format: String,
+    functions: Vec<ClosureHeadsFn>,
+    options: HeadsOptions,
+    source: HeadsSource,
+    closure: solar_certify_schema::spec::SpecClosure,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct ClosureHeadsFn {
+    function: String,
+    loops: Vec<ClosureHeadsLoop>,
+    status: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct ClosureHeadsLoop {
+    column: usize,
+    line: usize,
+    occurrence: usize,
+    vars: Vec<HeadsVar>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+}
+
+/// The loop heads of a file that imports a base with state (by a relative path) and a library
+/// (through a remapping) name the closure the spec export names, and the base's state has the
+/// slots the compiler lays out for the derived contract, not none. The loop of the inherited
+/// function names the base's file. The manifest checks against itself and is stale for an edited
+/// base; a one-file document names no closure; a closure whose imports resolve only through
+/// `--include-path` is refused with the reason, and nothing is written.
+#[test]
+fn loop_heads_closure() {
+    use sha2::Digest;
+    use solar_certify_schema::{
+        Body, Sha256,
+        loops::LoopHeads,
+        manifest::{Remapping, SourceFile, closure_sha256},
+        spec::SpecExport,
+    };
+    let dir = "tests/snapshots/imports/loop_closure";
+    let remap = format!("bounds/={dir}/bounds/");
+    let entry = format!("{dir}/Entry.sol");
+    let tmp = std::env::temp_dir()
+        .join(format!("solar-verify-loop-heads-closure-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let (manifest, doc, spec) =
+        (tmp.join("heads.json"), tmp.join("heads.doc.json"), tmp.join("spec.json"));
+    let run = |root: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .current_dir(root)
+            .args(["--dry-run", "--no-infer"])
+            .args(args)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run solar-verify")
+    };
+    let here = Path::new(".");
+    let o = run(
+        here,
+        &[
+            "--emit-loop-heads",
+            manifest.to_str().unwrap(),
+            "--emit-loop-heads-doc",
+            doc.to_str().unwrap(),
+            &remap,
+            &entry,
+        ],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = run(here, &["--emit-spec-json", spec.to_str().unwrap(), &remap, &entry]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let heads = LoopHeads::read(&std::fs::read_to_string(&doc).unwrap()).unwrap();
+    let spec = SpecExport::read(&std::fs::read_to_string(&spec).unwrap()).unwrap();
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let read: ClosureHeadsManifest = serde_json::from_str(&text).unwrap();
+
+    // The closure is the spec export's, and the one its files and remappings state.
+    let file = |p: &str| SourceFile {
+        path: p.to_string(),
+        sha256: Sha256(sha2::Sha256::digest(std::fs::read(p).unwrap()).into()),
+    };
+    let base_path = format!("{dir}/lib/Base.sol");
+    let sources = vec![file(&base_path), file(&format!("{dir}/bounds/Clamp.sol")), file(&entry)];
+    let remappings = vec![Remapping {
+        context: String::new(),
+        prefix: "bounds/".into(),
+        path: format!("{dir}/bounds/"),
+    }];
+    let closure = heads.closure.clone().expect("loop heads with imports name their closure");
+    assert_eq!(Some(&closure), spec.closure.as_ref());
+    assert_eq!(closure.sources, sources);
+    assert_eq!(closure.remappings, remappings);
+    assert_eq!(closure.source_closure_sha256, closure_sha256(&sources, &remappings).unwrap());
+    assert_eq!(read.closure, closure);
+    assert_eq!(heads.source, file(&entry));
+
+    // The base's state keeps its slots in the derived layout: `count` and `limit` share slot 0,
+    // the derived `total` is slot 1.
+    let slot = |f: &str, var: &str| {
+        let f = heads.functions.iter().find(|x| x.function == f).unwrap();
+        let v = f.loops[0].vars.iter().find(|v| v.name == var).unwrap();
+        (v.slot.as_ref().map(|s| s.to_string()), v.offset, v.ty.clone())
+    };
+    let uint = |n: &str| Some(format!("t_uint{n}"));
+    assert_eq!(slot("Entry.sum", "count"), (Some("0".into()), Some(0), uint("128")));
+    assert_eq!(slot("Entry.sum", "total"), (Some("1".into()), Some(0), uint("256")));
+    assert_eq!(slot("Entry.tick", "count"), (Some("0".into()), Some(0), uint("128")));
+    let mfn = |f: &str| read.functions.iter().find(|x| x.function == f).unwrap().loops[0].clone();
+    let total = mfn("Entry.sum").vars.into_iter().find(|v| v.name == "total").unwrap();
+    assert_eq!((total.slot.as_deref(), total.offset), (Some("1"), Some(0)));
+
+    // The inherited loop is in the base's file, where its span says.
+    let span = &heads.functions.iter().find(|f| f.function == "Entry.tick").unwrap().loops[0].span;
+    assert_eq!(span.file, base_path);
+    let base = std::fs::read_to_string(&base_path).unwrap();
+    assert!(base[span.start as usize..span.end as usize].starts_with("for ("), "{span:?}");
+    assert_eq!(mfn("Entry.tick").file.as_deref(), Some(base_path.as_str()));
+    let span = &heads.functions.iter().find(|f| f.function == "Entry.sum").unwrap().loops[0].span;
+    assert_eq!(span.file, entry);
+    assert_eq!(mfn("Entry.sum").file, None);
+
+    // The manifest checks against its run; without its closure it is stale.
+    let check = |root: &Path, m: &Path| {
+        run(root, &["--check-loop-heads", m.to_str().unwrap(), &remap, &entry])
+    };
+    let o = check(here, &manifest);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // The same manifest without its closure (and without its functions, which are checked after).
+    let value = {
+        let ClosureHeadsManifest { compiler, format, options, source, .. } = read.clone();
+        HeadsManifest { compiler, format, functions: vec![], options, source }
+    };
+    let unbound = tmp.join("unbound.json");
+    std::fs::write(&unbound, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    let o = check(here, &unbound);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains("stale loop-head manifest: closure is null in the manifest"), "{err}");
+
+    // An edited base is another closure, and moves the derived contract's slots.
+    let copy = tmp.join("copy");
+    for f in ["Entry.sol", "lib/Base.sol", "bounds/Clamp.sol"] {
+        let to = copy.join(dir).join(f);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(Path::new(dir).join(f), to).unwrap();
+    }
+    std::fs::write(
+        copy.join(&base_path),
+        base.replace(
+            "uint128 internal count;",
+            "uint256 internal pad;\n    uint128 internal count;",
+        ),
+    )
+    .unwrap();
+    let o = check(&copy, &manifest);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains("stale loop-head manifest: closure.source_closure_sha256"), "{err}");
+    let edited = copy.join("edited.doc.json");
+    let o = run(&copy, &["--emit-loop-heads-doc", edited.to_str().unwrap(), &remap, &entry]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let edited = LoopHeads::read(&std::fs::read_to_string(&edited).unwrap()).unwrap();
+    let sum = edited.functions.iter().find(|f| f.function == "Entry.sum").unwrap();
+    let total = sum.loops[0].vars.iter().find(|v| v.name == "total").unwrap();
+    assert_eq!(total.slot.as_ref().map(|s| s.to_string()).as_deref(), Some("2"));
+
+    // Imports found through an include path are not resolved by the layout: refused, not written.
+    let refused = tmp.join("refused.doc.json");
+    let o = run(
+        here,
+        &["--emit-loop-heads-doc", refused.to_str().unwrap(), "--include-path", dir, &entry],
+    );
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("the compiler rejects the closure")
+            && err
+                .contains("an import found through --base-path or --include-path is not resolved")
+            && err.contains("bounds/Clamp.sol"),
+        "{err}"
+    );
+    assert!(!refused.exists());
+
+    // One file names no closure (its dry run leaves some specs unknown, which the heads record).
+    let one = tmp.join("one.doc.json");
+    let o = run(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/loop_heads"),
+        &["--emit-loop-heads-doc", one.to_str().unwrap(), "Counter.sol"],
+    );
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("loop-heads document"));
+    let one = LoopHeads::read(&std::fs::read_to_string(&one).unwrap()).unwrap();
+    assert_eq!(one.closure, None);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

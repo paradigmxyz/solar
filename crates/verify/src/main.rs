@@ -969,9 +969,17 @@ fn run() {
                 }
             }
             if want_heads {
-                heads_manifest = Some(if loaded.units.len() != 1 {
-                    Err("the file imports other files: its storage layout would need them".into())
-                } else {
+                // A file that imports others is bound with the closure it was read from, as the
+                // spec export binds one, and its slots are the compiler's for the whole closure.
+                let path = path.display().to_string();
+                let sources = closure_of(&loaded.files, &cli.imports).map(|closure| loop_heads::Sources {
+                    path: &path,
+                    entry: &loaded.file,
+                    files: &loaded.files,
+                    remappings: &cli.imports.remappings,
+                    closure,
+                });
+                heads_manifest = Some(sources.as_ref().map_err(Clone::clone).and_then(|sources| {
                     let options = loop_heads::ManifestOptions {
                         dry_run: cli.dry_run,
                         infer: !cli.no_infer,
@@ -980,12 +988,10 @@ fn run() {
                         only: cli.only.clone(),
                         strict: cli.strict,
                     };
-                    loop_heads::manifest(&sess, &path.display().to_string(), &loaded.file.src, options, &heads)
-                });
+                    loop_heads::manifest(&sess, sources, options, &heads)
+                }));
                 if cli.emit_loop_heads_doc.is_some() {
-                    heads_doc = Some(if loaded.units.len() != 1 {
-                        Err("the file imports other files: its storage layout would need them".into())
-                    } else {
+                    heads_doc = Some(sources.as_ref().map_err(Clone::clone).and_then(|sources| {
                         let options = solar_certify_schema::loops::HeadOptions {
                             strict: cli.strict,
                             infer: !cli.no_infer,
@@ -994,8 +1000,8 @@ fn run() {
                             only: cli.only.clone(),
                             dry_run: cli.dry_run,
                         };
-                        loop_heads::document(&sess, &path.display().to_string(), &loaded.file.src, options, &heads)
-                    });
+                        loop_heads::document(&sess, sources, options, &heads)
+                    }));
                 }
             }
         }
