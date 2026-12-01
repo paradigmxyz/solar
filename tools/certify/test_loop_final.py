@@ -230,12 +230,20 @@ class SpecBridge(unittest.TestCase):
         self.assertIn("⟨true, [], [], fun _ => 1⟩", w)
         # The same witness call succeeds in SolidCore, by the kernel's evaluation.
         self.assertIn("kernel_rfl wit_ok_eq wit_ok? true using Certified.n.LoopCore.selector_eq", w)
-        self.assertIn("theorem succeeds {K : Nat} (_hK : K ≤ 13042098468400) :", w)
+        # The success witness iterates: every argument 2, at the largest iteration bound, and its
+        # statement is a definition the driver's replay can root at.
+        self.assertIn("theorem succeeds : Succeeds := by", w)
         self.assertIn(
-            "(SolidCore.Refinement.Generic.Loop.runtimeRun Certified.n.LoopCore.fuel c "
-            "{ calldata := Abi.calldata 2987307204 [0], callvalue := 0, storage := [(1, 0)] })",
+            "(Certified.n.LoopValid.valid 13042098468400) "
+            "{ calldata := Abi.calldata 2987307204 [2], callvalue := 0, storage := [(1, 0)] }",
             w,
         )
+        self.assertIn(
+            "(SolidCore.Refinement.Generic.Loop.runtimeRun Certified.n.LoopCore.fuel c "
+            "{ calldata := Abi.calldata 2987307204 [2], callvalue := 0, storage := [(1, 0)] })",
+            w,
+        )
+        self.assertIn("import n.Source\n", w)
         for bad in ("sorry", "native_decide", "axiom "):
             self.assertNotIn(bad, w)
         c = loop_final.nonvac_module("n", "C", 1, 0, facts(CONST), 0)

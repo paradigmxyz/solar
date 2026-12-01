@@ -144,6 +144,9 @@ WITNESS_STORAGE = "[(1, 0)]"
 # The witness's return words a function with returns tries, in order (each decodes as any uint,
 # int, bool or address).
 NONVAC_WORDS = (1, 0, 2)
+# The success witness's argument word: the valid call with every argument 2 (at the largest iteration
+# bound, when there is one), so that a loop bounded by its argument runs, not only its exit.
+SUCCEEDS_WORD = 2
 FUEL = loop_cuts.LOOP_FUEL
 SOURCE_SEM = "SolidCore.Refinement.Generic.Loop.solidCoreRuntime"
 ORACLE = "SolidCore.Refinement.Shapes.oracle"
@@ -714,9 +717,9 @@ end Certified.{m["join"]}
 """
 
 
-def witness_call(valid_body, nargs):
-    """The non-vacuity witness's call: the valid calls' literal with zero arguments and the storage
-    WITNESS_STORAGE."""
+def witness_call(valid_body, nargs, word=0):
+    """The non-vacuity witness's call: the valid calls' literal with every argument WORD (zero by
+    default) and the storage WITNESS_STORAGE."""
     m = re.search(r"call = (\{ calldata := .* \})$", valid_body)
     if not m or "storage := σ" not in m.group(1):
         raise Refused(
@@ -724,7 +727,7 @@ def witness_call(valid_body, nargs):
         )
     lit = m.group(1)
     for i in range(nargs):
-        lit = re.sub(rf"\ba{i}\b", "0", lit)
+        lit = re.sub(rf"\ba{i}\b", str(word), lit)
     return lit.replace("storage := σ", f"storage := {WITNESS_STORAGE}")
 
 
@@ -749,11 +752,16 @@ def nonvac_module(name, contract, sel, nargs, facts, index, m=None, nrets=0, wor
     V = f"Certified.{m['valid']}.valid"
     call = witness_call(facts["valid_body"], nargs)
     zeros = ", ".join(["0"] * nargs)
+    scall = witness_call(facts["valid_body"], nargs, SUCCEEDS_WORD)
+    swords = ", ".join([str(SUCCEEDS_WORD)] * nargs)
+    ct = contract_term(name, contract)
     if facts["bounded"]:
         binder, kapp = f" {{K : Nat}} (_hK : K ≤ {facts['Kmax']})", " K"
         doc = "every iteration bound `K`"
+        skapp, sdoc = f" {facts['Kmax']}", f"at the largest iteration bound {facts['Kmax']}"
     else:
         binder, kapp, doc = "", "", "the loop's valid calls"
+        skapp, sdoc = "", "a valid call"
     unfold = (
         f"Bundle.satAll, Bundle.sat, {B}, eval, slotOf, mkEnv, Env.cur, BinOp.apply, "
         "Ty.ofBits, SolidCore.Refinement.slotValue"
@@ -761,6 +769,7 @@ def nonvac_module(name, contract, sel, nargs, facts, index, m=None, nrets=0, wor
     return f"""import {name}.gen.{contract}.Spec
 import {m["valid"]}
 import {name}.LoopCore
+import {name}.Source
 import Verify.Spec.TreeLoop
 import Verify.ShapeBundle
 import SolidCore.Refinement.Generic.LoopRun
@@ -817,28 +826,33 @@ theorem post_rejects{binder} :
 #guard_msgs (whitespace := lax) in
 #print axioms post_rejects
 
-/-- Whether SolidCore's runtime run of the witness call succeeds: evaluated by the kernel below. -/
+/-- Whether SolidCore's runtime run of the success witness {scall} succeeds: evaluated by the kernel
+below. -/
 def wit_ok? : Bool :=
   match Certified.{name}.LoopCore.contract? with
-  | .ok c => (SolidCore.Refinement.Generic.Loop.runtimeRun Certified.{name}.LoopCore.fuel c {call}).any (·.success)
+  | .ok c => (SolidCore.Refinement.Generic.Loop.runtimeRun Certified.{name}.LoopCore.fuel c {scall}).any (·.success)
   | .error _ => false
 
 set_option maxRecDepth 100000 in
 kernel_rfl wit_ok_eq wit_ok? true using Certified.{name}.LoopCore.selector_eq SolidCore.Verify.VC.mkIdx_eq
 
-/-- **A reachable success**: the witness call is valid for {doc} and SolidCore's runtime run of it
-succeeds, so the allowed statuses (every revert, with no succeeds-if) are not met by reverting
-alone: the source's half of NonVacuous, which the driver requires before it credits post_rejects. -/
-theorem succeeds{binder} :
-    ∃ c, Certified.{name}.LoopCore.contract? = .ok c ∧ ({V}{kapp}) {call} ∧
-      ∃ obs, (SolidCore.Refinement.Generic.Loop.solidCoreRuntime Certified.{name}.LoopCore.fuel).run c {call} = some obs ∧
-        obs.success = true := by
+/-- **A reachable success**: the call with every argument {SUCCEEDS_WORD} is valid ({sdoc}) and SolidCore's runtime
+run of the statement's contract on it succeeds, so the allowed statuses (every revert, with no
+succeeds-if) are not met by reverting alone. The driver credits post_rejects only with it, and
+replays this theorem's closure beside the final's. -/
+def Succeeds : Prop :=
+  ∃ c, {ct} = .ok c ∧ ({V}{skapp}) {scall} ∧
+    ∃ obs, ({SOURCE_SEM} Certified.{name}.LoopCore.fuel).run c {scall} = some obs ∧
+      obs.success = true
+
+theorem succeeds : Succeeds := by
   have h := wit_ok_eq
   unfold wit_ok? at h
   split at h
   · rename_i c hc
-    refine ⟨c, hc, ⟨{WITNESS_STORAGE}, {zeros}, by and_intros <;> first | decide | exact Nat.zero_le _ | rfl⟩, ?_⟩
-    cases hr : SolidCore.Refinement.Generic.Loop.runtimeRun Certified.{name}.LoopCore.fuel c {call} with
+    have hc' : {ct} = .ok c := hc
+    refine ⟨c, hc', ⟨{WITNESS_STORAGE}, {swords}, by and_intros <;> first | decide | exact Nat.zero_le _ | rfl⟩, ?_⟩
+    cases hr : SolidCore.Refinement.Generic.Loop.runtimeRun Certified.{name}.LoopCore.fuel c {scall} with
     | none => rw [hr] at h; simp [Option.any] at h
     | some o => rw [hr] at h; exact ⟨o, hr, h⟩
   · cases h
@@ -1753,7 +1767,7 @@ def stray_modules(d, name, check_out):
     return out
 
 
-def replay_closure(run, lean_dir, name, env):
+def replay_closure(run, lean_dir, name, env, root=None):
     """The kernel replay of NAME.Final's constant closure (solidity-lean's `certify replay`), as
     scripts/certify's step 6b runs it: an olean records declarations the kernel need not have
     checked, so check-final's reading of the built environment is only as good as this replay.
@@ -1782,8 +1796,15 @@ def replay_closure(run, lean_dir, name, env):
         raise Refused(
             "replay", f"cannot find the toolchain's lean: {(out + err).strip()[-200:]}"
         )
-    thm, stmt = f"Certified.{name}.Final.final", f"Certified.{name}.Final.Statement"
-    prefix = lean_dir / ".lake" / f"certify-{name}.loop-closure"
+    # ROOT, when given, is (module, theorem, statement, tag): another theorem's closure, such as
+    # the success witness's, replayed the same way with its own receipt.
+    mod, thm, stmt, tag = root or (
+        f"{name}.Final",
+        f"Certified.{name}.Final.final",
+        f"Certified.{name}.Final.Statement",
+        "loop-closure",
+    )
+    prefix = lean_dir / ".lake" / f"certify-{name}.{tag}"
     prefix.parent.mkdir(parents=True, exist_ok=True)
     for f in prefix.parent.glob(prefix.name + ".*"):
         f.unlink()
@@ -1791,7 +1812,7 @@ def replay_closure(run, lean_dir, name, env):
     admit = pathlib.Path(__file__).resolve().parent / "admit.sh"
     rc, out, err = run(
         ["bash", str(admit), "replay", str(n), mb, "--"]
-        + [*loop_cuts.LAKE, "exe", "certify", "replay", f"{name}.Final", thm, stmt]
+        + [*loop_cuts.LAKE, "exe", "certify", "replay", mod, thm, stmt]
         + [str(prefix), "--receipt", str(receipt), "--toolchain", str(toolchain)]
         + ["--shards", str(n), "--memory", mb],
         cwd=lean_dir,
@@ -1802,7 +1823,7 @@ def replay_closure(run, lean_dir, name, env):
         why = loop_cuts.certify_result(out).get("error") or (err or out).strip()[-300:]
         raise Refused(
             "replay",
-            f"the kernel replay of {name}.Final's closure is not accounted for: {why[-300:]}",
+            f"the kernel replay of {mod}'s closure is not accounted for: {why[-300:]}",
         )
     r = json.loads(receipt.read_text())
     return {
@@ -2570,6 +2591,28 @@ def attach(
         log(
             f"loop final: kernel replay of the closure: {replayed['closure']} constants"
         )
+        # Each credited success witness is outside the final's closure (the statement names only
+        # post_rejects), so its closure is replayed on its own, with its own receipt.
+        succ_replays = {}
+        for p in parts:
+            if p.get("nonvac") is True:
+                mnv = modules(name, p["fname"] if multi else None)["nonvac"]
+                succ_replays[p["fname"]] = replay_closure(
+                    run,
+                    lean_dir,
+                    name,
+                    lake_env,
+                    root=(
+                        mnv,
+                        f"Certified.{mnv}.succeeds",
+                        f"Certified.{mnv}.Succeeds",
+                        f"succeeds-{p['fname']}",
+                    ),
+                )
+                log(
+                    f"loop final: kernel replay of {p['fname']}'s success witness: "
+                    f"{succ_replays[p['fname']]['closure']} constants"
+                )
         # Acceptance: a final that states the exported spec needs its receipt, of this run's source
         # bytes (the digest the run recorded, the file now and the copy the export read), of the
         # pinned exporter, and of the spec module as it is now.
@@ -2603,6 +2646,7 @@ def attach(
             "spec_exporter": verify_pin,
             "receipt": accepted,
             "replay": replayed,
+            "replay_succeeds": succ_replays,
             "nonvacuous": one("nonvac"),
             "files": files,
             "final": fin,
