@@ -6419,6 +6419,8 @@ REPLAY_KEYS = [
     ("options",),
     ("functions",),
     ("environment",),
+    # On the caller route "any": whether the statement also states the spec from every caller.
+    ("caller_spec",),
     ("bytecode_sha256",),
     ("gas_bound",),
     ("requested_tier",),
