@@ -32,7 +32,9 @@
 
 use crate::prog::Program;
 use solar_parse::interface::{
-    Session, Span, data_structures::map::FxHashMap, source_map::SourceFile,
+    Session, Span,
+    data_structures::map::{FxHashMap, FxHashSet},
+    source_map::SourceFile,
 };
 use solar_sema::hir::{self, Visit};
 use std::{ops::ControlFlow, path::PathBuf, sync::Arc};
@@ -420,10 +422,11 @@ impl Names {
 pub(crate) fn read(
     sess: &Session,
     files: &[Arc<SourceFile>],
+    graph: &[(usize, usize)],
     imports: &crate::sources::ImportOpts,
 ) -> Option<Names> {
     let before = sess.source_map().files().len();
-    let names = read_inner(sess, files, imports);
+    let names = read_inner(sess, files, graph, imports);
     let after = sess.source_map().files().len();
     if after != before {
         eprintln!(
@@ -432,17 +435,68 @@ pub(crate) fn read(
         );
         std::process::exit(2);
     }
-    names
+    match names {
+        Ok(names) => Some(names),
+        Err(Some(why)) => {
+            eprintln!(
+                "error: semantic analysis did not read the checked sources: {why}; nothing is verified"
+            );
+            std::process::exit(2);
+        }
+        Err(None) => None,
+    }
 }
 
+/// Why the sources the analysis parsed are not exactly `files` with the import graph
+/// `graph` (by index in `files`), if they are not.
+fn graph_mismatch(
+    sources: &solar_sema::Sources<'_>,
+    files: &[Arc<SourceFile>],
+    graph: &[(usize, usize)],
+) -> Option<String> {
+    let index = |f: &Arc<SourceFile>| files.iter().position(|g| g == f);
+    let mut seen = FxHashSet::default();
+    let mut got = FxHashSet::default();
+    for s in sources.iter() {
+        let Some(i) = index(&s.file) else {
+            return Some(format!(
+                "it read {}, which the checked program does not hold",
+                s.file.name.display()
+            ));
+        };
+        seen.insert(i);
+        for (_, id) in &s.imports {
+            let Some(j) = sources.get(*id).and_then(|t| index(&t.file)) else {
+                return Some(format!(
+                    "an import of {} resolves outside the checked program",
+                    s.file.name.display()
+                ));
+            };
+            got.insert((i, j));
+        }
+    }
+    if seen.len() != files.len() {
+        return Some(format!("it read {} of the {} checked files", seen.len(), files.len()));
+    }
+    let want: FxHashSet<(usize, usize)> = graph.iter().copied().collect();
+    if got != want {
+        return Some(format!("its imports {got:?} are not the checked ones {want:?}"));
+    }
+    None
+}
+
+/// The analysis's names: Err(None) when the compiler reports an error, Err(Some(why)) when
+/// it parsed other sources or another import graph than the checked ones.
 fn read_inner(
     sess: &Session,
     files: &[Arc<SourceFile>],
+    graph: &[(usize, usize)],
     imports: &crate::sources::ImportOpts,
-) -> Option<Names> {
+) -> Result<Names, Option<String>> {
     let source_map = sess.clone_source_map();
     let files = files.to_vec();
-    let remappings = imports.parsed_remappings().ok()?;
+    let graph = graph.to_vec();
+    let remappings = imports.parsed_remappings().map_err(|_| None)?;
     let base_path: Option<PathBuf> = imports.base_path.clone();
     let include_paths = imports.include_paths.clone();
     // The compiler gets a session (and thread) of its own over the shared source map: its
@@ -467,27 +521,32 @@ fn read_inner(
                 .single_threaded()
                 .build();
             let mut compiler = solar_sema::Compiler::new(sess);
-            compiler.enter_mut(|c| -> Option<Names> {
+            compiler.enter_mut(|c| -> Result<Names, Option<String>> {
+                let checked = files.clone();
                 let mut pcx = c.parse();
                 pcx.add_files(files.into_iter().chain(extra));
                 pcx.parse();
+                // Exactly the checked files, with exactly the checked imports between them.
+                if let Some(why) = graph_mismatch(c.sources(), &checked, &graph) {
+                    return Err(Some(why));
+                }
                 if c.dcx().has_errors().is_err() {
-                    return None;
+                    return Err(None);
                 }
                 let lowered = c.lower_asts();
                 if lowered.is_err() || c.dcx().has_errors().is_err() {
-                    return None;
+                    return Err(None);
                 }
                 let analysed = c.analysis();
                 if analysed.is_err() || c.dcx().has_errors().is_err() {
-                    return None;
+                    return Err(None);
                 }
-                Some(collect(c.gcx()))
+                Ok(collect(c.gcx()))
             })
         })
-        .ok()?
+        .map_err(|_| None)?
         .join()
-        .ok()?
+        .map_err(|_| None)?
 }
 
 fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
