@@ -33,7 +33,7 @@ pub fn import(lean_dir: &Path, solc: &Path, sol: &Path, contract: &str) -> Resul
             String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("")
         ));
     }
-    importer_body(&String::from_utf8_lossy(&out.stdout))
+    importer_body(&String::from_utf8_lossy(&out.stdout), contract)
 }
 
 /// The importer's Lean output, checked as the whole module the importer renders
@@ -55,10 +55,12 @@ pub fn import(lean_dir: &Path, solc: &Path, sol: &Path, contract: &str) -> Resul
 ///
 /// Every definition must be there, in that order and once, with a nonempty value whose
 /// brackets balance outside string and character literals; the declarations' list and the
-/// selected contract must name declarations the module defines; and nothing may follow the
+/// selected contract must name declarations the module defines, the selected one being
+/// `contract`; the source unit must hold `SourceItem.contract` of exactly those declarations, each
+/// once and in order; and nothing may follow the
 /// closing `end`s. Truncated, partial or empty output is refused, so two importer runs
 /// that print the same incomplete text never compare equal.
-pub(crate) fn importer_body(stdout: &str) -> Result<String, String> {
+pub(crate) fn importer_body(stdout: &str, contract: &str) -> Result<String, String> {
     let refuse = |why: String| Err(format!("the front end printed no complete Lean module: {why}"));
     let lines: Vec<&str> = stdout.lines().collect();
     let first = lines.iter().position(|l| !l.trim().is_empty());
@@ -132,10 +134,39 @@ pub(crate) fn importer_body(stdout: &str) -> Result<String, String> {
             return refuse(format!("{n} is not a contract declaration"));
         }
     }
-    if !value("importedSourceUnit").starts_with("{ items := [") {
+    let unit = value("importedSourceUnit");
+    if !unit.starts_with("{ items := [") || !unit.ends_with("] }") {
         return refuse("importedSourceUnit is not a source unit".into());
     }
+    // The contracts the source unit holds: every `SourceItem.contract NAME`, in order.
+    let held: Vec<&str> = unit
+        .split("SourceItem.contract ")
+        .skip(1)
+        .map(|s| s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or(""))
+        .collect();
+    if held != names.iter().map(String::as_str).collect::<Vec<_>>() {
+        return refuse(format!("importedSourceUnit holds the contracts {held:?}, not {names:?}"));
+    }
+    let selected = value(value("importedContract"));
+    let named = format!("name := {}", lean_string(contract));
+    if selected.lines().nth(1).map(str::trim) != Some(named.as_str()) {
+        return refuse(format!("importedContract is not the declaration of {contract}"));
+    }
     Ok(stdout.to_string())
+}
+
+/// A Lean string literal of `s`, escaped as the importer escapes names.
+fn lean_string(s: &str) -> String {
+    let mut out = String::from('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Checks that `()`, `[]` and `{}` balance and nest in Lean text, outside string

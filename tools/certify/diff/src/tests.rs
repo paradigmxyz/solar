@@ -381,7 +381,7 @@ end DiffHarness
 /// module is refused, even when two runs print the same text.
 #[test]
 fn importer_refuses_empty_output() {
-    assert!(lean::importer_body(BODY).is_ok());
+    assert!(lean::importer_body(BODY, "C").is_ok());
     let truncated = &BODY[..BODY.find("items := [(ContractItem").unwrap() + 30];
     let cases: Vec<(String, &str)> = vec![
         (String::new(), "empty output"),
@@ -397,7 +397,7 @@ fn importer_refuses_empty_output() {
         (format!("{BODY}junk\n"), "text after the module"),
     ];
     for (bad, why) in &cases {
-        assert!(lean::importer_body(bad).is_err(), "{why}");
+        assert!(lean::importer_body(bad, "C").is_err(), "{why}");
     }
     // Brackets inside string and character literals do not count.
     assert!(lean::balanced("f \"(]\" '(' '\\n' [x]").is_ok());
@@ -489,5 +489,21 @@ fn lean_run_refuses_stray_deployments() {
             lean::parse_output(&late, true, "", &one_call(), &w()).is_err(),
             "after END: {after}"
         );
+    }
+}
+
+/// The module's source unit holds exactly its declared contracts, and the selected declaration is
+/// the contract under test.
+#[test]
+fn importer_refuses_inconsistent_module() {
+    let cases = [
+        (BODY.replace("SourceItem.contract importedContractDecl0", "SourceItem.pragma \"x\" \"y\""), "C", "a source unit without the contract"),
+        (BODY.replace("SourceItem.contract importedContractDecl0]", "SourceItem.contract importedContractDecl0, SourceItem.contract importedContractDecl0]"), "C", "the contract twice"),
+        (BODY.replace("SourceItem.contract importedContractDecl0]", "SourceItem.contract importedContractDecl0, SourceItem.contract importedContractDecl1]"), "C", "an undeclared contract"),
+        (BODY.to_string(), "D", "another contract selected"),
+        (BODY.replace("{ items := [SourceItem.contract importedContractDecl0] }", "{ items := [SourceItem.contract importedContractDecl0] } ++ []"), "C", "a source unit that is not a literal"),
+    ];
+    for (bad, contract, why) in &cases {
+        assert!(lean::importer_body(bad, contract).is_err(), "{why}");
     }
 }

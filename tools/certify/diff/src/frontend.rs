@@ -496,7 +496,7 @@ fn lean_text(
             .unwrap_or("")
             .to_string());
     }
-    let body = crate::lean::importer_body(&String::from_utf8_lossy(&out.stdout))?;
+    let body = crate::lean::importer_body(&String::from_utf8_lossy(&out.stdout), contract)?;
     Ok(body
         .lines()
         .filter(|l| !l.starts_with("def importedSourceName"))
