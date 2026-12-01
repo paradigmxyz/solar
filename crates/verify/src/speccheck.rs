@@ -116,6 +116,8 @@ pub(crate) struct CheckRow {
     /// Samples that returned with every postcondition decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided: Option<usize>,
+    /// The samples gave the target a verdict (see `Stats::evidence`).
+    pub evidence: bool,
     #[serde(default, deserialize_with = "map_only_vec")]
     pub violations: Vec<CheckViolation>,
 }
@@ -159,12 +161,10 @@ pub(crate) fn parse_rows(json: &str) -> Result<Vec<CheckRow>, serde_json::Error>
 }
 
 impl CheckRow {
-    /// Whether some sample exercised the target: one showed a violation, or one satisfied the
-    /// requires and returned with every postcondition decided. A target every sample skipped
-    /// (its requires never held), that always reverted, or whose postconditions the solver left
-    /// open in every return tested nothing.
+    /// Whether some sample exercised the target: it gave every kind of spec the target has a
+    /// verdict (see `Stats::evidence`).
     pub(crate) fn exercised(&self) -> bool {
-        !self.violations.is_empty() || self.decided.unwrap_or(0) > 0
+        self.evidence
     }
 }
 
@@ -286,6 +286,7 @@ impl Target<'_, '_> {
             returned: None,
             undetermined: None,
             decided: None,
+            evidence: false,
             violations: vec![],
         }
     }
@@ -387,6 +388,7 @@ pub(crate) fn run<'a>(
         row.returned = Some(st.returned);
         row.undetermined = Some(st.undetermined);
         row.decided = Some(st.decided);
+        row.evidence = st.evidence(t.kind == Kind::Proved);
         row.violations = st
             .violations
             .iter()
@@ -1149,11 +1151,31 @@ struct Stats<'p, 'a> {
     /// Samples that returned with every postcondition (ensures and invariants) decided: a
     /// return whose postconditions the solver left open says nothing about them.
     decided: usize,
+    /// The target has postconditions (ensures or invariants), and a `succeeds-if`.
+    post: bool,
+    succ: bool,
     violations: Vec<Violation<'p, 'a>>,
     /// With `--spec-check-all`, the first sample whose requires hold and that panics where
     /// the proof says it cannot: an `assert` (and, with `--strict`, an overflow, a division by
     /// zero, an out-of-bounds access or a `pop` on an empty array).
     panic: Option<String>,
+}
+
+impl Stats<'_, '_> {
+    /// Whether the samples gave the target a verdict: a violation or a panic, or, for each kind
+    /// of spec it has, a sample that decided it (postconditions decided on a return; a
+    /// `succeeds-if` that held, so the call had to return). A proof with neither kind owes only
+    /// its `assert`s, which a sample whose requires held and that returned ran. A trusted or
+    /// interface target with neither kind has nothing to test.
+    fn evidence(&self, proved: bool) -> bool {
+        if !self.violations.is_empty() || self.panic.is_some() {
+            return true;
+        }
+        let post = !self.post || self.decided > 0;
+        let succ = !self.succ || self.succeeds > 0;
+        let any = self.post || self.succ || proved && self.held > 0 && self.returned > 0;
+        post && succ && any
+    }
 }
 
 /// The code of a `Panic(uint256)` revert.
@@ -1222,7 +1244,8 @@ fn check_target<'p, 'a>(
         v.eval_sample(f, s, specs).map_err(|(_, m)| format!("spec not evaluated: {m}"))
     };
     let mut rng = Rng(seed);
-    let mut st = Stats::default();
+    let mut st =
+        Stats { post: !post_specs.is_empty(), succ: !succ_specs.is_empty(), ..Stats::default() };
     let nctor = t
         .host
         .funcs
@@ -1370,7 +1393,7 @@ fn check_target<'p, 'a>(
         let post_c = concrete(slots, &post);
         let sample = Sample { post: Some(&post_c), rets: &ret_terms, ..sample };
         let ens = eval(&mut v, &sample, &post_only)?;
-        if ens.iter().all(Option::is_some) {
+        if !post_only.is_empty() && ens.iter().all(Option::is_some) {
             st.decided += 1;
         }
         for ((sp, what), r) in post_specs.iter().zip(&ens) {
@@ -1438,7 +1461,8 @@ fn check_ctor<'p, 'a>(
     // A fresh chain's first transaction creates the contract at the sender's first address.
     let at = CALLER.create(0);
     let mut rng = Rng(seed);
-    let mut st = Stats::default();
+    let mut st =
+        Stats { post: !post_specs.is_empty(), succ: !succ_specs.is_empty(), ..Stats::default() };
     for i in 0..o.runs {
         let mut args: Vec<BigInt> = vec![];
         for (j, p) in t.params.iter().enumerate() {
@@ -1543,7 +1567,7 @@ fn check_ctor<'p, 'a>(
         let post_c = concrete(slots, &post);
         let sample = Sample { post: Some(&post_c), ..sample };
         let ens = eval(&mut v, &sample, &post_only)?;
-        if ens.iter().all(Option::is_some) {
+        if !post_only.is_empty() && ens.iter().all(Option::is_some) {
             st.decided += 1;
         }
         for ((sp, what), r) in post_specs.iter().zip(&ens) {
@@ -1728,7 +1752,7 @@ fn show_state(slots: &[Slot], obs: &Observed, texts: &[&str]) -> String {
 mod tests {
     use super::*;
 
-    const ROW: &str = r#"{"fn":"C.f","declared":"C.f","decl":"a.sol:1:1","label":"C.f (proved)","kind":"proved","status":"violated","violations":[{"what":"w","spec":"s","cex":"c"}]}"#;
+    const ROW: &str = r#"{"fn":"C.f","declared":"C.f","decl":"a.sol:1:1","label":"C.f (proved)","kind":"proved","status":"violated","evidence":true,"violations":[{"what":"w","spec":"s","cex":"c"}]}"#;
 
     #[test]
     fn check_rows_decode_only_objects() {
