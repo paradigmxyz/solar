@@ -1036,3 +1036,85 @@ fn source_errors_fail_the_spec_check() {
     assert!(r.stderr.contains("errors in the files' sources or specs"), "{}", r.stderr);
     assert!(!r.stdout.contains('\u{2714}') && !r.stdout.contains('\u{2718}'), "{}", r.stdout);
 }
+
+/// Worker reports that contradict themselves, name another source, or miss or double a
+/// declaration fail the run (exit 3); control: the real workers pass.
+#[cfg(unix)]
+#[test]
+fn worker_report_must_tell_one_story() {
+    if z3_missing() {
+        return;
+    }
+    let real = ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify"));
+    let cases: [(&str, &str, &str); 5] = [
+        (
+            "status",
+            r#""$SOLAR_VERIFY_REAL" "$@" | sed -e 's/"status":"verified"/"status":"failed"/'"#,
+            "verified of",
+        ),
+        (
+            "file",
+            r#""$SOLAR_VERIFY_REAL" "$@" | sed -e 's/"file":"[^"]*"/"file":"other.sol"/'"#,
+            "in other.sol",
+        ),
+        ("empty", r#""$SOLAR_VERIFY_REAL" "$@" | sed -e 's/^JSON .*/JSON []/'"#, "rows for"),
+        (
+            "double",
+            r#""$SOLAR_VERIFY_REAL" "$@" | sed -E 's/^JSON \[(.*)\]$/JSON [\1,\1]/'"#,
+            "rows for",
+        ),
+        ("exit", r#""$SOLAR_VERIFY_REAL" "$@"; exit 1"#, "exited Some(1) with 0 errors"),
+    ];
+    for (name, body, what) in cases {
+        let worker = shim(&format!("worker-story-{name}"), body);
+        let (code, out, err) = jobs(&[("SOLAR_VERIFY_WORKER", worker.to_str().unwrap()), real]);
+        assert_eq!(code, Some(3), "{name}\n{out}\n{err}");
+        assert!(err.contains(what), "{name}: want {what:?}\n{err}");
+    }
+    let (code, out, err) = jobs(&[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+}
+
+/// The spec check samples the text it parsed, never the path read again: a mutant served
+/// through a pipe gives a body that keeps its ensures the first time and one that breaks it
+/// after. Reading it again would test the second.
+#[cfg(unix)]
+#[test]
+fn spec_check_samples_what_it_parsed() {
+    if z3_missing() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("solar-verify-snapshot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\ncontract Snap {\n    /// @custom:trusted\n    /// @custom:ensures result == x\n    function f(uint8 x) public pure returns (uint256 result) {\n        result = x;\n    }\n}\n";
+    let (a, b, pipe) = (dir.join("A.sol"), dir.join("B.sol"), dir.join("M.sol"));
+    std::fs::write(&a, good).unwrap();
+    std::fs::write(&b, good.replace("result = x;", "result = 7;")).unwrap();
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    // the good text once, then the bad one on every later open
+    let mut writer = Command::new("sh")
+        .arg("-c")
+        .arg(r#"cat "$1" > "$3"; while :; do cat "$2" > "$3"; done"#)
+        .args(["sh", a.to_str().unwrap(), b.to_str().unwrap(), pipe.to_str().unwrap()])
+        .spawn()
+        .unwrap();
+    let (code, out, err) = spec_check_mutant(a.to_str().unwrap(), pipe.to_str().unwrap());
+    let _ = writer.kill();
+    let _ = writer.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!out.contains('\u{2718}'), "{out}\n{err}");
+    assert!(out.contains("Snap.f"), "{out}\n{err}");
+    assert_ne!(code, Some(1), "{out}\n{err}");
+}
+
+fn jobs(env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let r = run(&["--jobs", "2", "--json", "examples/Counter.sol"], env);
+    (r.code, r.stdout, r.stderr)
+}
+
+fn spec_check_mutant(original: &str, mutant: &str) -> (Option<i32>, String, String) {
+    let r =
+        run(&["--spec-check-all", "--spec-check-runs", "16", "--mutant-of", original, mutant], &[]);
+    (r.code, r.stdout, r.stderr)
+}
