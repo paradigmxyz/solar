@@ -1339,30 +1339,86 @@ fn salted_news(all: &[&Value]) -> FxHashSet<i64> {
 /// Why the Lean frontend cannot flatten `cdef` over its linearization `lin`, the order solc gives
 /// as far as the closure holds it: a base the closure does not declare (`C: a base outside the
 /// source unit`), else a contract of the order whose name another contract of the closure shares.
+/// Every contract definition is decoded once ([`ContractDefinition`]); one that does not decode
+/// is a base outside what the closure declares.
 fn linearization_why(cx: &Cx<'_>, cdef: &Value, lin: &[&Value]) -> Option<String> {
-    let solc = arr(cdef, "linearizedBaseContracts");
-    if solc.iter().any(|id| id.as_i64().is_none_or(|id| !cx.by_id.contains_key(&id))) {
-        return Some(format!("{}: a base outside the source unit", s(cdef, "name")));
+    let outside = |name: &str| Some(format!("{name}: a base outside the source unit"));
+    let Some(target) = ContractDefinition::decode(cdef) else { return outside("the contract") };
+    let defs: FxHashMap<i64, ContractDefinition> = cx
+        .by_id
+        .values()
+        .filter_map(|n| ContractDefinition::decode(n))
+        .map(|d| (d.id, d))
+        .collect();
+    if target.linearized_base_contracts.iter().any(|id| !defs.contains_key(id)) {
+        return outside(&target.name);
     }
-    for c in lin {
-        for spec in arr(c, "baseContracts") {
-            let base = obj(spec, "baseName").and_then(|b| int(b, "referencedDeclaration"));
-            if base.is_none_or(|id| !cx.by_id.contains_key(&id)) {
-                return Some(format!("{}: a base outside the source unit", s(c, "name")));
-            }
+    let order: Vec<&ContractDefinition> = lin
+        .iter()
+        .filter_map(|c| ContractDefinition::decode(c))
+        .filter_map(|c| defs.get(&c.id))
+        .collect();
+    if order.len() != lin.len() {
+        return outside(&target.name);
+    }
+    for c in &order {
+        if c.base_contracts
+            .iter()
+            .any(|b| b.base_name.referenced_declaration.is_none_or(|id| !defs.contains_key(&id)))
+        {
+            return outside(&c.name);
         }
     }
     let mut count: FxHashMap<&str, usize> = FxHashMap::default();
-    for &n in cx.by_id.values().filter(|n| nt(n) == "ContractDefinition") {
-        *count.entry(s(n, "name")).or_default() += 1;
+    for d in defs.values() {
+        *count.entry(d.name.as_str()).or_default() += 1;
     }
-    let mut shared: Vec<&str> = lin
-        .iter()
-        .map(|c| s(c, "name"))
-        .filter(|name| count.get(name).is_some_and(|&n| n > 1))
-        .collect();
+    let mut shared: Vec<&str> =
+        order.iter().map(|c| c.name.as_str()).filter(|name| count[name] > 1).collect();
     shared.sort_unstable();
     shared.first().map(|name| {
         format!("two contracts share the name {name}, and the Lean frontend finds bases by name")
     })
+}
+
+/// What the linearization check reads of a `ContractDefinition` of the solc AST JSON, decoded
+/// once. The AST is an open schema (solc adds fields), so unknown fields are ignored; a node of
+/// another type does not decode.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContractDefinition {
+    node_type: ContractDefinitionTag,
+    id: i64,
+    name: String,
+    #[serde(default)]
+    linearized_base_contracts: Vec<i64>,
+    #[serde(default)]
+    base_contracts: Vec<InheritanceSpecifier>,
+}
+
+/// The `nodeType` `ContractDefinition`, and only it.
+#[derive(serde::Deserialize)]
+enum ContractDefinitionTag {
+    ContractDefinition,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InheritanceSpecifier {
+    base_name: BaseName,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BaseName {
+    #[serde(default)]
+    referenced_declaration: Option<i64>,
+}
+
+impl ContractDefinition {
+    fn decode(n: &Value) -> Option<Self> {
+        let d: Self = serde::Deserialize::deserialize(n).ok()?;
+        let ContractDefinitionTag::ContractDefinition = d.node_type;
+        Some(d)
+    }
 }
