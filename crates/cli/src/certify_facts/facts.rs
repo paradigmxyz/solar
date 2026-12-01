@@ -675,6 +675,17 @@ impl<'c, 'a> Facts<'c, 'a> {
         for n in nodes(self.ast).filter(|n| nt(n) == "ImportDirective") {
             block("imports", n, "the source imports other files; the driver takes one self-contained file and never flattens (a frozen import closure is not supported yet)".into(), false);
         }
+        // The order the Lean frontend flattens the contract by, which finds bases by name: a base
+        // the closure does not hold, or a contract of the order whose name another contract of the
+        // closure shares, is refused as the driver's envelope refuses it (generic.py
+        // linearization), and only the contract's own code is read after it.
+        let lin = match linearization_why(cx, self.cdef, &lin) {
+            Some(why) => {
+                block("inheritance", self.cdef, why, false);
+                vec![self.cdef]
+            }
+            None => lin,
+        };
         let lin_ids: FxHashSet<i64> = lin.iter().filter_map(|c| int(c, "id")).collect();
         for c in &lin {
             for spec in arr(c, "baseContracts") {
@@ -1323,4 +1334,35 @@ fn salted_news(all: &[&Value]) -> FxHashSet<i64> {
         })
         .map(|o| o.expression.id)
         .collect()
+}
+
+/// Why the Lean frontend cannot flatten `cdef` over its linearization `lin`, the order solc gives
+/// as far as the closure holds it: a base the closure does not declare (`C: a base outside the
+/// source unit`), else a contract of the order whose name another contract of the closure shares.
+fn linearization_why(cx: &Cx<'_>, cdef: &Value, lin: &[&Value]) -> Option<String> {
+    let solc = arr(cdef, "linearizedBaseContracts");
+    if solc.iter().any(|id| id.as_i64().is_none_or(|id| !cx.by_id.contains_key(&id))) {
+        return Some(format!("{}: a base outside the source unit", s(cdef, "name")));
+    }
+    for c in lin {
+        for spec in arr(c, "baseContracts") {
+            let base = obj(spec, "baseName").and_then(|b| int(b, "referencedDeclaration"));
+            if base.is_none_or(|id| !cx.by_id.contains_key(&id)) {
+                return Some(format!("{}: a base outside the source unit", s(c, "name")));
+            }
+        }
+    }
+    let mut count: FxHashMap<&str, usize> = FxHashMap::default();
+    for &n in cx.by_id.values().filter(|n| nt(n) == "ContractDefinition") {
+        *count.entry(s(n, "name")).or_default() += 1;
+    }
+    let mut shared: Vec<&str> = lin
+        .iter()
+        .map(|c| s(c, "name"))
+        .filter(|name| count.get(name).is_some_and(|&n| n > 1))
+        .collect();
+    shared.sort_unstable();
+    shared.first().map(|name| {
+        format!("two contracts share the name {name}, and the Lean frontend finds bases by name")
+    })
 }

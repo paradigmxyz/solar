@@ -309,3 +309,36 @@ fn certify_facts_staging_not_recorded() {
     }
     assert_eq!(first, second, "two runs of the same input wrote different stage manifests");
 }
+
+/// A contract whose linearization holds a name the closure shares is refused by name
+/// ("inheritance"), as the driver's envelope refuses it; a shared name outside its linearization is
+/// not its code, and its imported base is still read.
+#[test]
+fn certify_facts_closure_inheritance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let features = |source: &str, contract: &str| -> Vec<String> {
+        let dir = tmp.path().join(source);
+        let out = Command::new(SOLAR)
+            .current_dir(Path::new(ROOT).join("tools/certify/testdata/closure"))
+            .args(["--threads", "1", source])
+            .arg(format!("-Zemit-certify-facts={}", dir.display()))
+            .output()
+            .expect("run compiler");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = RealFileLoader.load_file(&dir.join(contract).join("source_facts.json")).unwrap();
+        let facts = SourceFacts::read(&text).unwrap();
+        facts.features.iter().map(|f| format!("{}: {}", f.feature, f.detail)).collect()
+    };
+    let uses = features("UsesTwin.sol", "UsesTwin");
+    assert!(
+        uses.contains(
+            &"inheritance: two contracts share the name Twin, and the Lean frontend finds bases by name"
+                .to_string()
+        ),
+        "{uses:#?}"
+    );
+    let mixed = features("Mixed.sol", "Mixed");
+    assert!(!mixed.iter().any(|f| f.starts_with("inheritance: ")), "{mixed:#?}");
+    assert!(mixed.iter().any(|f| f.starts_with("external call: ")), "{mixed:#?}");
+    assert!(mixed.iter().any(|f| f.starts_with("inline assembly: ")), "{mixed:#?}");
+}
