@@ -717,7 +717,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
 /// printed rows that do not decode.
 fn try_json_rows(stdout: &[u8]) -> Result<Vec<(String, String)>, serde_json::Error> {
     let out = String::from_utf8_lossy(stdout);
-    let Some(json) = out.lines().find_map(|l| l.strip_prefix("JSON ")) else { return Ok(vec![]) };
+    // Exactly one report: a second, which may conflict with the first, leaves neither believable.
+    let mut lines = out.lines().filter_map(|l| l.strip_prefix("JSON "));
+    let Some(json) = lines.next() else { return Ok(vec![]) };
+    if lines.next().is_some() {
+        return Err(<serde_json::Error as serde::de::Error>::custom(
+            "more than one JSON report in the output",
+        ));
+    }
     Ok(parse_rows(json)?.into_iter().map(|r| (r.func, r.status)).collect())
 }
 
@@ -1068,5 +1075,8 @@ mod tests {
             assert!(try_json_rows(line.as_bytes()).is_err(), "{bad}");
         }
         assert!(try_json_rows(b"no rows\n").unwrap().is_empty());
+        // two reports, even well-formed ones, are refused
+        let two = b"JSON []\nJSON []\n";
+        assert!(try_json_rows(two).is_err());
     }
 }
