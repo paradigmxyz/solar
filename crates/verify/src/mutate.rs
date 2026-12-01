@@ -699,9 +699,22 @@ fn json_rows(stdout: &[u8]) -> Vec<(String, String)> {
 
 /// The rows of a verification run's `--json` line, none when it printed none; an error when
 /// it printed rows that do not decode.
+/// The one `JSON ` line of a run's output, none when it printed none; an error when it printed
+/// more than one, which would leave which report to believe open.
+pub(crate) fn one_json_line(out: &str) -> Result<Option<&str>, serde_json::Error> {
+    let mut lines = out.lines().filter_map(|l| l.strip_prefix("JSON "));
+    let first = lines.next();
+    if lines.next().is_some() {
+        return Err(<serde_json::Error as serde::de::Error>::custom(
+            "more than one JSON report in the output",
+        ));
+    }
+    Ok(first)
+}
+
 pub(crate) fn try_verify_rows(stdout: &[u8]) -> Result<Vec<VerifyRow>, serde_json::Error> {
     let out = String::from_utf8_lossy(stdout);
-    let Some(json) = out.lines().find_map(|l| l.strip_prefix("JSON ")) else { return Ok(vec![]) };
+    let Some(json) = one_json_line(&out)? else { return Ok(vec![]) };
     let rows: Vec<crate::speccheck::MapOnly<VerifyRow>> = serde_json::from_str(json)?;
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
@@ -1051,5 +1064,9 @@ mod tests {
             assert!(try_verify_rows(bad).is_err(), "{}", String::from_utf8_lossy(bad));
         }
         assert!(try_verify_rows(b"no rows").unwrap().is_empty());
+        // two reports, even well-formed ones, are refused
+        let two = br#"JSON []
+JSON [{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[]}]"#;
+        assert!(try_verify_rows(two).is_err());
     }
 }
