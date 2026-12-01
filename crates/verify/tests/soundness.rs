@@ -1218,3 +1218,60 @@ fn vrun(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
     let r = run(args, env);
     (r.code, r.stdout, r.stderr)
 }
+
+/// Each --jobs worker verifies the bytes its parent checked, dependencies included: a file or
+/// an import changed after the parent read it fails the run (exit 3), as does a worker that does
+/// not report what it loaded. Control: unchanged sources pass.
+#[cfg(unix)]
+#[test]
+fn workers_verify_the_parents_bytes() {
+    if z3_missing() {
+        return;
+    }
+    let real = ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify"));
+    let lib = "library L {\n    /// @custom:ensures result == x\n    function id(uint8 x) internal pure returns (uint256 result) {\n        result = x;\n    }\n}\n";
+    let root = "import \"./L.sol\";\n\ncontract C {\n    /// @custom:ensures result == x\n    function f(uint8 x) external pure returns (uint256 result) {\n        result = L.id(x);\n    }\n}\n";
+    let cases = [
+        (
+            "edit-root",
+            r#"sed -i 's/result = L.id(x);/result = L.id(x) ;/' "$PROBE_DIR/C.sol"; exec "$SOLAR_VERIFY_REAL" "$@""#,
+            "the sources changed",
+        ),
+        (
+            "edit-dep",
+            r#"sed -i 's/result = x;/result = x ;/' "$PROBE_DIR/L.sol"; exec "$SOLAR_VERIFY_REAL" "$@""#,
+            "the sources changed",
+        ),
+        (
+            "no-sources",
+            r#""$SOLAR_VERIFY_REAL" "$@" | grep -v '^SOURCES '"#,
+            "but the parent checked",
+        ),
+        ("control", r#"exec "$SOLAR_VERIFY_REAL" "$@""#, ""),
+    ];
+    for (name, body, what) in cases {
+        let dir =
+            std::env::temp_dir().join(format!("solar-verify-bytes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("L.sol"), lib).unwrap();
+        std::fs::write(dir.join("C.sol"), root).unwrap();
+        let worker = shim(&format!("worker-bytes-{name}"), body);
+        let c = dir.join("C.sol");
+        let (code, out, err) = vrun(
+            &["--jobs", "2", "--json", c.to_str().unwrap()],
+            &[
+                ("SOLAR_VERIFY_WORKER", worker.to_str().unwrap()),
+                ("PROBE_DIR", dir.to_str().unwrap()),
+                real,
+            ],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        if name == "control" {
+            assert_eq!(code, Some(0), "{name}\n{out}\n{err}");
+        } else {
+            assert_eq!(code, Some(3), "{name}\n{out}\n{err}");
+            assert!(err.contains(what), "{name}: want {what:?}\n{err}");
+        }
+    }
+}
