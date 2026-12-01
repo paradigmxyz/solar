@@ -54,6 +54,10 @@ struct Cli {
     /// `--mutant-of ORIGINAL`, internal to mutation testing: each file holds a mutant of
     /// `ORIGINAL`, verified as if it stood at `ORIGINAL`, so its imports resolve from there.
     mutant_of: Option<PathBuf>,
+    /// `--source-digest HEX`, internal to `--jobs`: the digest of the sources the parent
+    /// checked (see `sources_digest`). The worker refuses to verify other bytes, and prints the
+    /// digest of what it loaded on a `SOURCES` line.
+    source_digest: Option<String>,
     spec_check: bool,
     /// `--spec-check-all`: test the proved functions too (see `speccheck`).
     spec_check_all: bool,
@@ -147,6 +151,7 @@ fn parse_cli() -> Cli {
         dry_run: false,
         imports: ImportOpts::default(),
         mutant_of: None,
+        source_digest: None,
         spec_check: false,
         spec_check_all: false,
         spec_check_runs: 256,
@@ -205,6 +210,7 @@ fn parse_cli() -> Cli {
             }
             "--jobs" | "-j" => c.jobs = it.next().and_then(|x| x.parse().ok()).unwrap_or(1),
             "--mutant-of" => c.mutant_of = it.next().map(PathBuf::from),
+            "--source-digest" => c.source_digest = it.next(),
             "-h" | "--help" => {
                 println!(
                     "usage: solar-verify [--strict] [--timeout MS] [--only Contract.fn] [--jobs N] [--dump-smt FILE] [--instrument OUT.sol] [IMPORT OPTIONS] FILE.sol...\n\n\
@@ -332,6 +338,23 @@ fn session() -> Session {
 
 /// --jobs N: verify each function in its own child process, N at a time. Children re-parse the
 /// file (Solar is fast) and run one `--only Contract.fn` each; the parent merges their output.
+/// The digest of a file and everything it imports, as loaded: each file's name and bytes, in
+/// load order. A `--jobs` worker must verify exactly these bytes.
+fn sources_digest(
+    files: &[std::sync::Arc<solar_parse::interface::source_map::SourceFile>],
+) -> String {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    for f in files {
+        let name = f.name.display().to_string();
+        h.update((name.len() as u64).to_le_bytes());
+        h.update(name.as_bytes());
+        h.update((f.src.len() as u64).to_le_bytes());
+        h.update(f.src.as_bytes());
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The counts of a results line, which must read exactly as a verification run writes it:
 /// `verification results:: N verified, M errors`, with plain decimal numbers.
 fn parse_results(line: &str) -> Option<(usize, usize)> {
@@ -350,6 +373,8 @@ fn parse_results(line: &str) -> Option<(usize, usize)> {
 struct Worker {
     /// The file the worker is given.
     file: PathBuf,
+    /// The digest of the sources the parent checked (see `sources_digest`).
+    digest: String,
     /// The path it stands at, as its rows name it.
     path: String,
     /// `Contract.name`.
@@ -372,6 +397,7 @@ fn run_parallel(cli: &Cli) -> ! {
         let loader = cli.loader(&sess, &arena);
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
+            let digest = sources_digest(&loaded.files);
             let hnames =
                 hir_enabled().then(|| hir::read(&sess, &loaded.files, &cli.imports)).flatten();
             let program = prog::build(&sess, &arena, &loaded.units, hnames.as_ref());
@@ -409,6 +435,7 @@ fn run_parallel(cli: &Cli) -> ! {
                         None => {
                             names.push(Worker {
                                 file: file.clone(),
+                                digest: digest.clone(),
                                 path: path.display().to_string(),
                                 name: n,
                                 decls: vec![],
@@ -441,7 +468,7 @@ fn run_parallel(cli: &Cli) -> ! {
             sc.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let Some(Worker { file, name: n, .. }) = names.get(i) else { break };
+                    let Some(Worker { file, name: n, digest, .. }) = names.get(i) else { break };
                     let mut cmd = std::process::Command::new(&exe);
                     cmd.env("SOLAR_VERIFY_CHILD", "1").args([
                         "--timeout",
@@ -469,7 +496,7 @@ fn run_parallel(cli: &Cli) -> ! {
                     }
                     // Always --json: the rows are checked against the counts and the expected
                     // declarations, and merged only when asked for.
-                    cmd.arg("--json");
+                    cmd.arg("--json").arg("--source-digest").arg(digest);
                     cmd.args(cli.imports.args());
                     if let Some(original) = &cli.mutant_of {
                         cmd.arg("--mutant-of").arg(original);
@@ -502,18 +529,25 @@ fn run_parallel(cli: &Cli) -> ! {
         };
         let out = String::from_utf8_lossy(&o.stdout);
         let mut counts: Vec<(usize, usize)> = vec![];
+        let mut digests: Vec<String> = vec![];
         for line in out.lines() {
             if line.starts_with("verification results::") {
                 match parse_results(line) {
                     Some(c) => counts.push(c),
                     None => broken.push(format!("{n}: unreadable results line {line:?}")),
                 }
+            } else if let Some(d) = line.strip_prefix("SOURCES ") {
+                digests.push(d.to_string());
             } else if !line.starts_with("JSON ") {
                 println!("{line}");
             }
         }
         for line in String::from_utf8_lossy(&o.stderr).lines() {
             eprintln!("{line}");
+        }
+        // The worker verified the parent's bytes, and said so.
+        if digests != [w.digest.clone()] {
+            broken.push(format!("{n}: sources {digests:?}, but the parent checked {}", w.digest));
         }
         let [(ok, err)] = counts[..] else {
             broken.push(format!("{n}: {} results lines", counts.len()));
@@ -661,6 +695,15 @@ fn run() {
         let loader = cli.loader(&sess, &arena);
         for (path, mutant) in cli.inputs() {
             let loaded = loader.load(path, mutant)?;
+            // A --jobs worker verifies only the bytes its parent checked.
+            if let Some(want) = &cli.source_digest {
+                let got = sources_digest(&loaded.files);
+                if *want != got {
+                    eprintln!("error: the sources changed since the parent read them: digest {got}, expected {want}");
+                    std::process::exit(3);
+                }
+                println!("SOURCES {got}");
+            }
             let names = (cli.instrument.is_none() && hir_enabled())
                 .then(|| hir::read(&sess, &loaded.files, &cli.imports))
                 .flatten();
