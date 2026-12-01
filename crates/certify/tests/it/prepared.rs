@@ -1,21 +1,17 @@
 //! `run --prepare-only` in a scratch checkout whose runs are under `Certified/`, as the pinned
 //! checkout's are: what it leaves in the checkout and how it exits.
 
-use super::{DRIVER, Scratch, solar};
+use super::{Scratch, solar};
 use snapbox::{assert_data_eq, str};
 use solar_certify::provenance::{CleanTree, clean_tree};
-use std::process::{Command, Output};
+use std::process::Output;
 
 impl Scratch {
     /// Runs `run --prepare-only` on `counter.sol` with the escape hatches a scratch checkout
     /// needs, its run in `Certified/counter`.
     fn prepare_certified(&self) -> Output {
-        let mut cmd = Command::new(DRIVER);
-        for var in solar_certify::cli::ENV_VARS {
-            cmd.env_remove(var);
-        }
-        cmd.env("SOLAR", &self.solar)
-            .env("SOLIDITY_LEAN_DIR", self.path("lean"))
+        let mut cmd = self.driver();
+        cmd.env("SOLIDITY_LEAN_DIR", self.path("lean"))
             .env("CERTIFY_ALLOW_UNPINNED", "1")
             .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
             .args(["run", &self.path("counter.sol"), "--prepare-only"]);
@@ -34,6 +30,9 @@ fn a_prepared_run_leaves_the_checkout_clean() {
         return;
     };
     let s = Scratch::new(solar);
+    if !s.can_prepare() {
+        return;
+    }
     let lean = s.tmp.path().join("lean");
     let dirty = || {
         let allow: &dyn Fn(&str) -> bool = &solar_certify::cli::is_driver_output;
@@ -67,6 +66,9 @@ fn a_prepared_run_exits_zero() {
         return;
     };
     let s = Scratch::new(solar);
+    if !s.can_prepare() {
+        return;
+    }
     let out = s.prepare_certified();
     let (stdout, stderr) =
         (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

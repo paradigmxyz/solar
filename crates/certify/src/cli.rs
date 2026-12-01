@@ -602,29 +602,19 @@ pub fn run_prepare(
     // The routes and constructor widths, as the generic route decides them from the facts.
     request.routes = generic::routes(&facts, &iface, &envelope);
     request.constructor_widths = generic::constructor_widths(&envelope);
-    // solc's compact AST of the source, from the pinned solc, for Lean's source front end.
+    // solc's compact AST of the source, from the pinned solc, for Lean's source front end: a run
+    // without the pinned solc stops here, before its request.
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let solc_path = env.get("SOLC").map(PathBuf::from);
-    match solc::find_solc(
-        solc_path.as_deref(),
-        Some(&lean_dir),
-        home.as_deref(),
-        &pins_doc.solc.version,
-    ) {
-        Ok(solc_bin) => {
-            let out_path = dir.join("solc_ast.json");
-            solc::solc_ast(&solc_bin, &pins_doc.solc, &source, &source_in_run, &out_path)?;
-            request.documents.push(solar_certify_schema::request::DocumentRef {
-                kind: solar_certify_schema::Kind::SolcAst,
-                path: "solc_ast.json".into(),
-                sha256: util::sha256_file(&out_path)?,
-            });
-        }
-        Err(_) => caveats.push(format!(
-            "source: no pinned solc {} (set SOLC), so no solc_ast document",
-            pins_doc.solc.version
-        )),
-    }
+    let solc_bin =
+        solc::find_solc(solc_path.as_deref(), Some(&lean_dir), home.as_deref(), &pins_doc.solc)?;
+    let out_path = dir.join("solc_ast.json");
+    solc::solc_ast(&solc_bin, &pins_doc.solc, &source, &source_in_run, &out_path)?;
+    request.documents.push(solar_certify_schema::request::DocumentRef {
+        kind: solar_certify_schema::Kind::SolcAst,
+        path: "solc_ast.json".into(),
+        sha256: util::sha256_file(&out_path)?,
+    });
     let (request_path, _) = run::write_request(&dir, &layout, &request)?;
     let _ = writeln!(out, "request: {run_rel}/{}", layout.request);
     let (_, head) = git(&lean_dir, &["rev-parse", "HEAD"])?;
@@ -766,10 +756,11 @@ pub fn run_prepare(
         source_sha256: util::sha256_hex(&source_bytes),
         natspec: generic_opts.natspec,
         invariants: None,
+        // The path find_solc checked against the pin, the one solc_ast ran.
         solc: (
             pins_doc.solc.version.clone(),
-            String::new(),
-            Some(pins_doc.solc.sha256.to_string()),
+            solc_bin.display().to_string(),
+            pins_doc.solc.sha256.to_string(),
         ),
     }));
     let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));

@@ -16,6 +16,7 @@ use solar_certify_schema::{
 };
 use std::{
     io::Write as _,
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -50,36 +51,91 @@ impl From<Refusal> for Error {
 
 // --- the pinned solc -----------------------------------------------------------------------------
 
-/// The pinned solc: `solc` (the `SOLC` variable), else `<lean_dir>/.cache/solc-<version>`,
-/// else `~/.cache/solc/solc-<version>`, the first that exists (source_bind.sh lines 22-27).
+/// The pinned solc, as the one path that is both hashed and run: `solc` (the `SOLC` variable)
+/// when set, else the first of `<lean_dir>/.cache/solc-<version>` and
+/// `~/.cache/solc/solc-<version>` that is an executable file with the pin's SHA-256
+/// (source_bind.sh lines 22-29). The path is absolute and canonical ([`check_solc`]): `SOLC`
+/// must name an existing file, never a bare name that running it would look up on `PATH`, and
+/// is refused unless it is executable and pinned. A cache copy that is not is passed over for
+/// the next.
 pub fn find_solc(
     solc: Option<&Path>,
     lean_dir: Option<&Path>,
     home: Option<&Path>,
-    version: &str,
+    pin: &SolcPin,
 ) -> Result<PathBuf> {
     if let Some(s) = solc.filter(|s| !s.as_os_str().is_empty()) {
-        return Ok(s.to_path_buf());
+        return check_solc(s, pin);
     }
-    let name = format!("solc-{version}");
+    let name = format!("solc-{}", pin.version);
     let candidates = [
         lean_dir.map(|d| d.join(".cache").join(&name)),
         home.map(|h| h.join(".cache").join("solc").join(&name)),
     ];
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|c| c.is_file())
-        .ok_or_else(|| Error::refused(format!("no solc {version} (set SOLC)")))
+    let mut why = Vec::new();
+    for c in candidates.into_iter().flatten() {
+        match pinned(&c, pin)? {
+            Ok(path) => return Ok(path),
+            Err(Unpinned::Missing) => {}
+            Err(e) => why.push(format!("{}: {}", c.display(), e.why(pin))),
+        }
+    }
+    let none = format!("no solc {} (set SOLC)", pin.version);
+    Err(Error::refused(if why.is_empty() { none } else { format!("{none}: {}", why.join("; ")) }))
 }
 
-/// Refuses unless `solc` is a file whose SHA-256 is the pin's (source_bind.sh lines 28-29).
-pub fn check_solc(solc: &Path, pin: &SolcPin) -> Result<()> {
-    if !solc.is_file() {
-        return Err(Error::refused(format!("no solc {} (set SOLC)", pin.version)));
+/// The absolute canonical path of `solc` when it is an executable file whose SHA-256 is the
+/// pin's (source_bind.sh lines 28-29), refused otherwise: the path returned is the file hashed,
+/// and the one to run, so a relative path or a symbolic link is never looked up again.
+pub fn check_solc(solc: &Path, pin: &SolcPin) -> Result<PathBuf> {
+    match pinned(solc, pin)? {
+        Ok(path) => Ok(path),
+        Err(Unpinned::Missing) => Err(Error::refused(format!(
+            "no solc {} at {} (set SOLC to an existing file)",
+            pin.version,
+            solc.display()
+        ))),
+        Err(e) => Err(Error::refused(format!("{} {}", solc.display(), e.why(pin)))),
     }
-    let got = util::sha256_file(solc)?;
-    check_digest(solc, &got, pin)
+}
+
+/// Why a path is not the pinned solc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unpinned {
+    /// It names no file.
+    Missing,
+    /// It is a file nobody may execute.
+    NotExecutable,
+    /// Its SHA-256 is not the pin's.
+    Digest,
+}
+
+impl Unpinned {
+    /// The words after the path.
+    fn why(self, pin: &SolcPin) -> String {
+        match self {
+            Self::Missing => "is not a file".into(),
+            Self::NotExecutable => "is not executable".into(),
+            Self::Digest => format!("is not the pinned solc {}", pin.version),
+        }
+    }
+}
+
+/// `path`'s absolute canonical form when it is an executable file with the pin's SHA-256, or why
+/// it is not; an error only when a file that exists cannot be read.
+fn pinned(path: &Path, pin: &SolcPin) -> Result<std::result::Result<PathBuf, Unpinned>> {
+    let Ok(canonical) = path.canonicalize() else { return Ok(Err(Unpinned::Missing)) };
+    let Ok(meta) = canonical.metadata() else { return Ok(Err(Unpinned::Missing)) };
+    if !meta.is_file() {
+        return Ok(Err(Unpinned::Missing));
+    }
+    if meta.permissions().mode() & 0o111 == 0 {
+        return Ok(Err(Unpinned::NotExecutable));
+    }
+    if util::sha256_file(&canonical)? != pin.sha256 {
+        return Ok(Err(Unpinned::Digest));
+    }
+    Ok(Ok(canonical))
 }
 
 /// Refuses unless `got`, the digest of `solc`, is the pin's.
@@ -213,9 +269,9 @@ pub fn document(compiled: &Compiled, path: &str, source_sha256: Sha256, solc: &S
     }
 }
 
-/// Checks that `solc` is the pinned one, runs it on `source`, and writes the `solc_ast`
-/// document to `out` canonically, naming the source as `path`. Returns what solc gave and the
-/// document.
+/// Checks that `solc` is the pinned one, runs the path it checked ([`check_solc`]) on `source`,
+/// and writes the `solc_ast` document to `out` canonically, naming the source as `path`. Returns
+/// what solc gave and the document.
 pub fn solc_ast(
     solc: &Path,
     pin: &SolcPin,
@@ -223,9 +279,9 @@ pub fn solc_ast(
     path: &str,
     out: &Path,
 ) -> Result<(Compiled, SolcAst)> {
-    check_solc(solc, pin)?;
+    let solc = check_solc(solc, pin)?;
     let source_sha256 = util::sha256_file(source)?;
-    let compiled = compile(solc, source)?;
+    let compiled = compile(&solc, source)?;
     let doc = document(&compiled, path, source_sha256, pin);
     util::write(out, doc.clone().write())?;
     Ok((compiled, doc))
@@ -329,8 +385,7 @@ pub fn check_source_binding(b: &Binding<'_>) -> Result<String> {
     let pin = crate::pins::parse_solc(&util::read_to_string(&gen_sh)?).map_err(|_| {
         Error::refused(format!("cannot read the pinned solc from {}", gen_sh.display()))
     })?;
-    let solc = find_solc(b.solc, Some(b.lean_dir), b.home, &pin.version)?;
-    check_solc(&solc, &pin)?;
+    let solc = find_solc(b.solc, Some(b.lean_dir), b.home, &pin)?;
     let module = b.lean_dir.join(b.file);
     if !module.is_file() {
         return Err(Error::refused(format!("{} is not in {}", b.file, b.lean_dir.display())));
@@ -591,35 +646,127 @@ mod tests {
         );
     }
 
+    /// Writes `bytes` to `path` with `mode`.
+    fn file(path: &Path, bytes: &[u8], mode: u32) {
+        util::write(path, bytes).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
     #[test]
     fn only_the_pinned_solc() {
         let dir = tempfile::tempdir().unwrap();
         let solc = dir.path().join("solc-0.8.35");
-        util::write(&solc, b"not solc").unwrap();
+        file(&solc, b"not solc", 0o755);
         let ok = pin(util::sha256(b"not solc"));
-        check_solc(&solc, &ok).unwrap();
+        assert_eq!(check_solc(&solc, &ok).unwrap(), solc.canonicalize().unwrap());
         let other = pin(util::sha256(b"solc"));
         let e = check_solc(&solc, &other).unwrap_err().to_string();
         assert_eq!(e, format!("{} is not the pinned solc 0.8.35", solc.display()));
+        let strip = |e: Error| message(e).replace(&dir.path().display().to_string(), "[DIR]");
         let e = check_solc(&dir.path().join("none"), &ok).unwrap_err();
-        assert_data_eq!(message(e), str!["no solc 0.8.35 (set SOLC) (exit 1)"]);
+        assert_data_eq!(
+            strip(e),
+            str!["no solc 0.8.35 at [DIR]/none (set SOLC to an existing file) (exit 1)"]
+        );
     }
 
     #[test]
     fn solc_is_found_where_the_script_looks() {
         let dir = tempfile::tempdir().unwrap();
-        let given = Path::new("/given/solc");
-        assert_eq!(find_solc(Some(given), None, Some(dir.path()), "0.8.35").unwrap(), given);
-        let e = find_solc(None, Some(dir.path()), Some(dir.path()), "0.8.35").unwrap_err();
+        let ok = pin(util::sha256(b"solc"));
+        let given = dir.path().join("given");
+        file(&given, b"solc", 0o755);
+        let canonical = |p: &Path| p.canonicalize().unwrap();
+        assert_eq!(
+            find_solc(Some(&given), None, Some(dir.path()), &ok).unwrap(),
+            canonical(&given)
+        );
+        let e = find_solc(None, Some(dir.path()), Some(dir.path()), &ok).unwrap_err();
         assert_data_eq!(message(e), str!["no solc 0.8.35 (set SOLC) (exit 1)"]);
         let cached = dir.path().join(".cache/solc/solc-0.8.35");
-        util::write(&cached, b"").unwrap();
-        assert_eq!(find_solc(None, None, Some(dir.path()), "0.8.35").unwrap(), cached);
+        file(&cached, b"solc", 0o755);
+        assert_eq!(find_solc(None, None, Some(dir.path()), &ok).unwrap(), canonical(&cached));
         let local = dir.path().join(".cache/solc-0.8.35");
-        util::write(&local, b"").unwrap();
+        file(&local, b"solc", 0o755);
         assert_eq!(
-            find_solc(Some(Path::new("")), Some(dir.path()), Some(dir.path()), "0.8.35").unwrap(),
-            local
+            find_solc(Some(Path::new("")), Some(dir.path()), Some(dir.path()), &ok).unwrap(),
+            canonical(&local)
+        );
+    }
+
+    /// `SOLC` is the file that is hashed and run: a bare name that names no file here is refused
+    /// (running it would look it up on `PATH`, which nothing hashed), a symbolic link resolves to
+    /// its target, and a file nobody may execute or of another digest is refused.
+    #[test]
+    fn solc_is_one_canonical_executable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = pin(util::sha256(b"solc"));
+        let real = dir.path().join("real");
+        file(&real, b"solc", 0o755);
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(find_solc(Some(&link), None, None, &ok).unwrap(), real.canonicalize().unwrap());
+        let plain = dir.path().join("plain");
+        file(&plain, b"solc", 0o644);
+        let strip = |e: Error| message(e).replace(&dir.path().display().to_string(), "[DIR]");
+        let lines = [
+            message(find_solc(Some(Path::new("sh")), None, None, &ok).unwrap_err()),
+            strip(find_solc(Some(&plain), None, None, &ok).unwrap_err()),
+            strip(find_solc(Some(&link), None, None, &pin(util::sha256(b"other"))).unwrap_err()),
+        ];
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+no solc 0.8.35 at sh (set SOLC to an existing file) (exit 1)
+[DIR]/plain is not executable (exit 1)
+[DIR]/link is not the pinned solc 0.8.35 (exit 1)
+"#]]
+        );
+    }
+
+    /// Each cache copy must be an executable file with the pin's digest: one that is not is passed
+    /// over for the next, and the refusal names why each was.
+    #[test]
+    fn cache_discovery_takes_the_first_pinned_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lean, home) = (dir.path().join("lean"), dir.path().join("home"));
+        let ok = pin(util::sha256(b"solc"));
+        let local = lean.join(".cache/solc-0.8.35");
+        let cached = home.join(".cache/solc/solc-0.8.35");
+        file(&cached, b"solc", 0o755);
+        let found = || find_solc(None, Some(&lean), Some(&home), &ok);
+        file(&local, b"solc", 0o644);
+        assert_eq!(found().unwrap(), cached.canonicalize().unwrap());
+        file(&local, b"other", 0o755);
+        assert_eq!(found().unwrap(), cached.canonicalize().unwrap());
+        file(&cached, b"solc", 0o600);
+        let e = found().unwrap_err();
+        assert_data_eq!(
+            message(e).replace(&dir.path().display().to_string(), "[DIR]"),
+            str![
+                "no solc 0.8.35 (set SOLC): [DIR]/lean/.cache/solc-0.8.35: is not the pinned solc 0.8.35; [DIR]/home/.cache/solc/solc-0.8.35: is not executable (exit 1)"
+            ]
+        );
+    }
+
+    /// solc's AST comes from the path that was hashed: run through a symbolic link, the program
+    /// that runs is the link's target, as the fake solc's `$0` shows.
+    #[test]
+    fn solc_ast_runs_the_hashed_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = b"#!/bin/sh\necho \"ran $0\" >&2\nexit 1\n";
+        let real = dir.path().join("real");
+        file(&real, script, 0o755);
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let out = dir.path().join("solc_ast.json");
+        let e =
+            solc_ast(&link, &pin(util::sha256(script)), &fixture("Entry.sol"), "Entry.sol", &out)
+                .unwrap_err();
+        let canonical = real.canonicalize().unwrap();
+        assert_eq!(
+            e.to_string(),
+            format!("REJECTED: solc --standard-json exits 1: ran {}", canonical.display())
         );
     }
 
@@ -712,7 +859,7 @@ mod tests {
             str!["cannot read the pinned solc from [LEAN]/scripts/refinement/gen.sh (exit 1)"]
         );
         let solc = lean.join("solc");
-        util::write(&solc, b"fake").unwrap();
+        file(&solc, b"fake", 0o755);
         let sha = util::sha256_hex(b"fake");
         util::write(&gen_sh, format!("solc_version=0.8.35\nsolc_sha256={sha}\n")).unwrap();
         assert_data_eq!(
