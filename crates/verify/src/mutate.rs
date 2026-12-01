@@ -1064,16 +1064,16 @@ mod tests {
 
     #[test]
     fn verify_rows_decode_closed() {
-        let ok = r#"[{"file":"a.sol","fn":"C.f","status":"verified","ms":3,"checks":2,"msgs":[]}]"#;
+        let ok = r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[]}]"#;
         let rows = parse_rows(ok).unwrap();
         assert_eq!((rows[0].func.as_str(), rows[0].status.as_str()), ("C.f", "verified"));
         // refused: a field the verifier does not write, a missing one, a wrongly typed one, and
         // the row's values as a positional array
         for bad in [
             r#"[["a.sol","C.f","verified",3,2,[]]]"#,
-            r#"[{"file":"a.sol","fn":"C.f","status":"verified","ms":3,"checks":2,"msgs":[],"x":1}]"#,
-            r#"[{"file":"a.sol","fn":"C.f","ms":3,"checks":2,"msgs":[]}]"#,
-            r#"[{"file":"a.sol","fn":"C.f","status":"verified","ms":"3","checks":2,"msgs":[]}]"#,
+            r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[],"x":1}]"#,
+            r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","ms":3,"checks":2,"msgs":[]}]"#,
+            r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":"3","checks":2,"msgs":[]}]"#,
         ] {
             assert!(parse_rows(bad).is_err(), "{bad}");
             let line = format!("JSON {bad}\n");

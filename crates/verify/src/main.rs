@@ -256,6 +256,14 @@ fn parse_cli() -> Cli {
     c
 }
 
+/// Which declaration `sp` (a function header) is: its file, line and column. The `--json` rows
+/// of verification and of the spec check carry it, so overloads, which share a name, are told
+/// apart. `--instrument` inserts its checks within lines, so a header keeps its key.
+pub(crate) fn decl_key(sess: &Session, sp: Span) -> String {
+    let at = sess.source_map().lookup_char_pos(sp.lo());
+    format!("{}:{}:{}", at.file.name.display(), at.data.line, at.data.col.0 + 1)
+}
+
 /// The 1-based line of `sp`.
 fn line(sess: &Session, sp: Span) -> usize {
     sess.source_map().lookup_char_pos(sp.lo()).data.line
@@ -388,7 +396,7 @@ fn run_parallel(cli: &Cli) -> ! {
                         }
                     };
                     let w = &mut names[i];
-                    w.decls.push(String::new());
+                    w.decls.push(decl_key(&sess, f.item.header.span));
                 }
             }
         }
@@ -512,9 +520,13 @@ fn run_parallel(cli: &Cli) -> ! {
         if let Some(x) = r.iter().find(|x| x.func != *n || x.file != w.path) {
             broken.push(format!("{n}: a row for {} in {}", x.func, x.file));
         }
-        // One row per expected declaration (rows do not name the declaration here).
-        if r.len() != w.decls.len() {
-            broken.push(format!("{n}: {} rows for {} declarations", r.len(), w.decls.len()));
+        // Each expected declaration exactly once, and nothing else.
+        let mut got: Vec<&str> = r.iter().map(|x| x.decl.as_str()).collect();
+        let mut want: Vec<&str> = w.decls.iter().map(String::as_str).collect();
+        got.sort_unstable();
+        want.sort_unstable();
+        if got != want {
+            broken.push(format!("{n}: rows for {got:?}, but its declarations are {want:?}"));
         }
         let verified = r.iter().filter(|x| x.status == "verified").count();
         if w.spec_errors {
@@ -556,6 +568,8 @@ struct JsonRow<'r> {
     file: &'r str,
     #[serde(rename = "fn")]
     func: &'r str,
+    /// The declaration (see `decl_key`).
+    decl: &'r str,
     status: &'r str,
     ms: u128,
     checks: usize,
@@ -673,6 +687,7 @@ fn run() {
                             json_rows.push(json_row(&JsonRow {
                                 file: &path.display().to_string(),
                                 func: &name,
+                                decl: &decl_key(&sess, f.item.header.span),
                                 status: "unsupported",
                                 ms: 0,
                                 checks: 0,
@@ -799,6 +814,7 @@ fn run() {
                         json_rows.push(json_row(&JsonRow {
                             file: &path.display().to_string(),
                             func: &rep.name,
+                            decl: &decl_key(&sess, f.item.header.span),
                             status,
                             ms: t0.elapsed().as_millis(),
                             checks: rep.checks,
