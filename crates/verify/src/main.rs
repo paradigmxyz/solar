@@ -324,6 +324,20 @@ fn session() -> Session {
 
 /// --jobs N: verify each function in its own child process, N at a time. Children re-parse the
 /// file (Solar is fast) and run one `--only Contract.fn` each; the parent merges their output.
+/// The counts of a results line, which must read exactly as a verification run writes it:
+/// `verification results:: N verified, M errors`, with plain decimal numbers.
+fn parse_results(line: &str) -> Option<(usize, usize)> {
+    let rest = line.strip_prefix("verification results:: ")?;
+    let (ok, rest) = rest.split_once(" verified, ")?;
+    let err = rest.strip_suffix(" errors")?;
+    let num = |s: &str| -> Option<usize> {
+        let n: usize = s.parse().ok()?;
+        (n.to_string() == s).then_some(n)
+    };
+    let (ok, err) = (num(ok)?, num(err)?);
+    (line == format!("verification results:: {ok} verified, {err} errors")).then_some((ok, err))
+}
+
 /// What one `--jobs` worker verifies and must report.
 struct Worker {
     /// The file the worker is given.
@@ -481,14 +495,10 @@ fn run_parallel(cli: &Cli) -> ! {
         let out = String::from_utf8_lossy(&o.stdout);
         let mut counts: Vec<(usize, usize)> = vec![];
         for line in out.lines() {
-            if let Some(rest) = line.strip_prefix("verification results:: ") {
-                let nums: Vec<usize> = rest
-                    .split(|c: char| !c.is_ascii_digit())
-                    .filter_map(|x| x.parse().ok())
-                    .collect();
-                match nums[..] {
-                    [ok, err] => counts.push((ok, err)),
-                    _ => broken.push(format!("{n}: unreadable results line BT{line}BT")),
+            if line.starts_with("verification results::") {
+                match parse_results(line) {
+                    Some(c) => counts.push(c),
+                    None => broken.push(format!("{n}: unreadable results line {line:?}")),
                 }
             } else if !line.starts_with("JSON ") {
                 println!("{line}");
