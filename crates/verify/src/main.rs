@@ -339,9 +339,11 @@ fn session() -> Session {
 /// --jobs N: verify each function in its own child process, N at a time. Children re-parse the
 /// file (Solar is fast) and run one `--only Contract.fn` each; the parent merges their output.
 /// The digest of a file and everything it imports, as loaded: each file's name and bytes, in
-/// load order. A `--jobs` worker must verify exactly these bytes.
+/// load order, and each import directive's binding. A `--jobs` worker must verify exactly these
+/// bytes.
 fn sources_digest(
     files: &[std::sync::Arc<solar_parse::interface::source_map::SourceFile>],
+    graph: &[(usize, usize, usize)],
 ) -> String {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
@@ -353,6 +355,14 @@ fn sources_digest(
         h.update(name.as_bytes());
         h.update((f.src.len() as u64).to_le_bytes());
         h.update(f.src.as_bytes());
+    }
+    // And how every import directive binds: the same files with other bindings are another
+    // program.
+    h.update((graph.len() as u64).to_le_bytes());
+    for (from, item, to) in graph {
+        for n in [from, item, to] {
+            h.update((*n as u64).to_le_bytes());
+        }
     }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -399,7 +409,7 @@ fn run_parallel(cli: &Cli) -> ! {
         let loader = cli.loader(&sess, &arena);
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
-            let digest = sources_digest(&loaded.files);
+            let digest = sources_digest(&loaded.files, &loaded.imports);
             let hnames = hir_enabled()
                 .then(|| hir::read(&sess, &loaded.files, &loaded.imports, &cli.imports))
                 .flatten();
@@ -694,7 +704,7 @@ fn run() {
             let loaded = loader.load(path, mutant)?;
             // A --jobs worker verifies only the bytes its parent checked.
             if let Some(want) = &cli.source_digest {
-                let got = sources_digest(&loaded.files);
+                let got = sources_digest(&loaded.files, &loaded.imports);
                 if *want != got {
                     eprintln!("error: the sources changed since the parent read them: digest {got}, expected {want}");
                     std::process::exit(3);
