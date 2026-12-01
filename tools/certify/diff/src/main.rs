@@ -689,10 +689,34 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
     Ok((Doc::Ran(Box::new(report)), code))
 }
 
+/// A new directory under `root` that no other invocation uses: `create_dir` is atomic and fails on
+/// a name that exists, so two runs sharing a work root never share a scratch directory.
+pub(crate) fn fresh_dir(root: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(root).map_err(|e| format!("creating {}: {e}", root.display()))?;
+    let pid = std::process::id();
+    for n in 0..10_000u32 {
+        let d = root.join(format!("run-{pid}-{n}"));
+        match std::fs::create_dir(&d) {
+            Ok(()) => return Ok(d),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("creating {}: {e}", d.display())),
+        }
+    }
+    Err(format!("no free scratch directory under {}", root.display()))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { usage() };
-    let (o, extra) = parse(&args[1..]);
+    let (mut o, extra) = parse(&args[1..]);
+    // Every invocation works in its own scratch directory under --work.
+    o.work = match fresh_dir(&o.work) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("solar-certify-diff: {e}");
+            std::process::exit(2);
+        }
+    };
     match cmd.as_str() {
         "check" => {
             if o.source.as_os_str().is_empty() || o.contract.is_empty() {

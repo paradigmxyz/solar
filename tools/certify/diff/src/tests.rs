@@ -741,3 +741,15 @@ fn module_agreement_needs_both() {
     assert!(m(Ok(true), Err("x".into())).is_err(), "solar's module fails to elaborate");
     assert!(m(Err("x".into()), Ok(true)).is_err(), "solc's module fails to elaborate");
 }
+
+/// Two invocations sharing a work root get distinct scratch directories.
+#[test]
+fn each_invocation_gets_its_own_scratch() {
+    let root = work("fresh");
+    let a = fresh_dir(&root).unwrap();
+    let b = fresh_dir(&root).unwrap();
+    assert_ne!(a, b);
+    assert!(a.starts_with(&root) && b.starts_with(&root) && a != root);
+    assert!(a.is_dir() && b.is_dir());
+    let _ = std::fs::remove_dir_all(&root);
+}
