@@ -1,0 +1,120 @@
+//! Gates of `--jobs` and of `--mutant-of`: a worker whose report is broken, and inputs that
+//! would share one source, are refused.
+#![allow(unused_crate_dependencies)]
+
+use std::process::Command;
+
+fn run(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+    cmd.args(args).env("NO_COLOR", "1");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("run solar-verify");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn z3_missing() -> bool {
+    let z3 = std::env::var("SOLAR_VERIFY_Z3").unwrap_or_else(|_| "z3".into());
+    if Command::new(&z3).arg("-version").output().is_ok() {
+        return false;
+    }
+    assert!(
+        std::env::var_os("SOLAR_VERIFY_REQUIRE_Z3").is_none(),
+        "z3 not found and SOLAR_VERIFY_REQUIRE_Z3 is set"
+    );
+    eprintln!("skipped: z3 not found; set SOLAR_VERIFY_Z3 to run this test");
+    true
+}
+
+#[cfg(unix)]
+fn shim(name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("solar-verify-gate-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.sh"));
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Workers that crash (here, none can start z3) leave no report: exit 3, not "0 verified".
+#[test]
+fn crashed_workers_fail() {
+    let (code, out, err) = run(
+        &["--jobs", "2", "--json", "examples/Counter.sol"],
+        &[("SOLAR_VERIFY_Z3", "/nonexistent/z3")],
+    );
+    assert_eq!(code, Some(3), "{out}\n{err}");
+    assert!(err.contains("gave no usable report"), "{err}");
+    assert!(!out.contains("verification results::"), "{out}");
+}
+
+/// A worker report that is doubled or about another function is refused; control: the real
+/// workers' reports merge.
+#[cfg(unix)]
+#[test]
+fn broken_worker_reports_fail() {
+    if z3_missing() {
+        return;
+    }
+    let real = ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify"));
+    let twice = shim("twice", "\"$SOLAR_VERIFY_REAL\" \"$@\"; code=$?; echo 'JSON []'; exit $code");
+    let other = shim(
+        "other",
+        "\"$SOLAR_VERIFY_REAL\" \"$@\" | sed -e 's/\"fn\":\"Counter\\.[a-z]*\"/\"fn\":\"Counter.other\"/'",
+    );
+    for (name, worker) in [("twice", twice), ("other", other)] {
+        let (code, out, err) = run(
+            &["--jobs", "2", "--json", "examples/Counter.sol"],
+            &[("SOLAR_VERIFY_WORKER", worker.to_str().unwrap()), real],
+        );
+        assert_eq!(code, Some(3), "{name}\n{out}\n{err}");
+        assert!(err.contains("gave no usable report"), "{name}\n{err}");
+    }
+    let (code, out, err) = run(&["--jobs", "2", "--json", "examples/Counter.sol"], &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(out.contains("\"fn\":\"Counter.increment\""), "{out}");
+}
+
+/// Mutants are read as standing at the original's path: two would share one source.
+#[test]
+fn mutant_of_takes_one_file() {
+    let (code, out, err) = run(
+        &[
+            "--json",
+            "--mutant-of",
+            "examples/Counter.sol",
+            "examples/Counter.sol",
+            "examples/Token.sol",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(2), "{out}\n{err}");
+    assert!(err.contains("takes exactly one file"), "{err}");
+}
+
+/// An error in a file's source fails the spec check (exit 2), though the parser recovers past
+/// it, before any verdict.
+#[test]
+fn source_errors_fail_the_spec_check() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) = run(
+        &[
+            "--spec-check",
+            "--spec-check-runs",
+            "16",
+            "tests/spec_check_gate/source_lex_trusted.sol",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(2), "{out}\n{err}");
+    assert!(err.contains("errors in the files' sources or specs"), "{err}");
+    assert!(!out.contains('\u{2714}') && !out.contains('\u{2718}'), "{out}");
+}

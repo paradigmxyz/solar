@@ -136,7 +136,7 @@ fn spec_errors_fail() {
         "tests/spec_check_gate/spec_error_trusted.sol",
     ]);
     assert_eq!(code, Some(2), "{out}\n{err}");
-    assert!(err.contains("spec errors"), "{err}");
+    assert!(err.contains("errors in the files' sources or specs"), "{err}");
     // no verdict for the target whose spec parsed either: the run failed before sampling
     assert!(!out.contains('\u{2714}') && !out.contains('\u{2718}'), "{out}");
 }
@@ -171,7 +171,7 @@ fn lexer_errors_fail() {
         "tests/spec_check_gate/lexer_error_trusted.sol",
     ]);
     assert_eq!(code, Some(2), "{out}\n{err}");
-    assert!(err.contains("spec errors"), "{err}");
+    assert!(err.contains("errors in the files' sources or specs"), "{err}");
     assert!(!out.contains("spec-check results"), "{out}");
 }
 
