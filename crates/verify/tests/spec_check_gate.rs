@@ -137,6 +137,8 @@ fn spec_errors_fail() {
     ]);
     assert_eq!(code, Some(2), "{out}\n{err}");
     assert!(err.contains("spec errors"), "{err}");
+    // no verdict for the target whose spec parsed either: the run failed before sampling
+    assert!(!out.contains('\u{2714}') && !out.contains('\u{2718}'), "{out}");
 }
 
 /// A succeeds-if limited by succeeds-to-here is neither violated by a revert nor evidence.
@@ -171,4 +173,31 @@ fn lexer_errors_fail() {
     assert_eq!(code, Some(2), "{out}\n{err}");
     assert!(err.contains("spec errors"), "{err}");
     assert!(!out.contains("spec-check results"), "{out}");
+}
+
+/// Each file needs a target: one that passes doesn't stand in for one with nothing to test.
+#[test]
+fn every_file_needs_a_target() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) =
+        run(&["--spec-check", "tests/cases/speccheck_oz.sol", "examples/Counter.sol"]);
+    assert_eq!(code, Some(4), "{out}\n{err}");
+    assert!(err.contains("Counter.sol"), "{err}");
+}
+
+/// A spec error in a later file fails the check before an earlier file's verdicts are printed.
+#[test]
+fn spec_error_in_any_file_prints_no_verdict() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) = run(&[
+        "--spec-check",
+        "tests/cases/speccheck_oz.sol",
+        "tests/spec_check_gate/spec_error_trusted.sol",
+    ]);
+    assert_eq!(code, Some(2), "{out}\n{err}");
+    assert!(!out.contains('\u{2714}') && !out.contains('\u{2718}'), "{out}");
 }
