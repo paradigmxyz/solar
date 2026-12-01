@@ -121,6 +121,19 @@ JOIN_WHILE_SPEC = f"{WHILE_MODULE}.final_of_whileW_spec"
 # Verify.LoopSource.Multi.GenA.final_of_absV_spec to the obligation module's kernel equations (NS.Abs)
 # and the bridge's _while_eq and _loop_spec (spec_connect.py --abstract).
 ABS_MODULE = "Verify.LoopSource.Multi.FinalSpecA"
+# The modules spec_connect.py's loop module imports besides the run's (its fixed imports).
+BRIDGE_IMPORTS = (
+    "Verify.Spec.Tree",
+    "Verify.Spec.TreeMap",
+    "Verify.Spec.TreeMapNested",
+    "Verify.Spec.TreeIn",
+    "Verify.Spec.TreeSucceeds",
+    "Verify.Spec.TreeSucceedsTry",
+    "Verify.Spec.TreeLoopCheck",
+    "Verify.VC.KernelIdx",
+    "SolidCore.Refinement.KernelRfl",
+    "SolidCore.Solidity.Checked",
+)
 JOIN_ABS = "Verify.LoopSource.Multi.GenA.final_of_absV"
 JOIN_ABS_SPEC = "Verify.LoopSource.Multi.GenA.final_of_absV_spec"
 # The fixed frame of the loop route's spec: sender 0x2000, value 0, timestamp 1, self 0x1000.
@@ -1059,7 +1072,15 @@ def spec_step(
     (d / "LoopCore.lean").write_text(
         core_module(name, contract, body, rel, selector_entries(ast, contract))
     )
-    why = build([f"{name}.LoopCore", f"{name}.gen.{contract}.Spec"])
+    # spec_connect.py's module imports the tree tactics' modules and, on the while routes, the
+    # routes' own; lake env lean reads only built imports, so build them with the core and spec.
+    bridge = list(BRIDGE_IMPORTS)
+    if any(f in whiles for f in todo):
+        bridge.append("Verify.LoopSource.Invariant.Final")
+    if any(f in abstracts for f in todo):
+        bridge.append(ABS_MODULE)
+    bridge += [f"{name}.Loops.{f}.Obl" for f in todo if f in whiles or f in abstracts]
+    why = build([f"{name}.LoopCore", f"{name}.gen.{contract}.Spec", *bridge])
     if why:
         raise Refused("spec", f"the core or spec module does not build: {why}")
     vsha = hashlib.sha256(pathlib.Path(verify).read_bytes()).hexdigest()
