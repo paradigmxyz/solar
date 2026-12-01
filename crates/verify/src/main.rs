@@ -946,6 +946,7 @@ fn spec_check(cli: &Cli) -> ! {
         let loader = cli.loader(&sess, &arena);
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
+            let errors_before = sess.dcx.err_count();
             let program = if cli.spec_check_all {
                 proof_program(&sess, &arena, cli, &loaded)
             } else {
@@ -954,7 +955,9 @@ fn spec_check(cli: &Cli) -> ! {
             for (sp, msg) in &program.errors {
                 report(&sess, msg, *sp, &[]);
             }
-            spec_errors += program.errors.len();
+            // Errors the lexer and parser emitted while reading the specs count too, though the
+            // parser may recover an expression past them.
+            spec_errors += program.errors.len() + (sess.dcx.err_count() - errors_before);
             let unit = *loaded.units.last().expect("the file to verify is loaded");
             let r = speccheck::run(&sess, unit, &program, file, &o);
             t.held += r.held;
@@ -967,6 +970,12 @@ fn spec_check(cli: &Cli) -> ! {
     if ok.is_err() {
         std::process::exit(2);
     }
+    // A spec that does not parse leaves its target unchecked: the run fails, before any verdict
+    // or row is written, rather than check only the rest.
+    if spec_errors > 0 {
+        eprintln!("error: {spec_errors} spec errors: what they specify is not checked");
+        std::process::exit(2);
+    }
     if cli.json {
         println!("JSON {}", serde_json::to_string(&t.rows).expect("rows serialize"));
     }
@@ -976,12 +985,6 @@ fn spec_check(cli: &Cli) -> ! {
     );
     if t.violated > 0 {
         std::process::exit(1);
-    }
-    // A spec that does not parse leaves its target unchecked: the run fails rather than check
-    // only the rest.
-    if spec_errors > 0 {
-        eprintln!("error: {spec_errors} spec errors: what they specify is not checked");
-        std::process::exit(2);
     }
     // Every target needs a verdict from samples it was exercised on: a check with no target, or
     // with one untested or one whose requires no sample satisfied, did not test what it names.
