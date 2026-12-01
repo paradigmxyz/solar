@@ -88,3 +88,37 @@ fn undecided_postconditions_fail() {
     assert!(err.contains("UndecidedTrusted.bump"), "{err}");
     assert!(out.contains("returned undecided"), "{out}");
 }
+
+/// A target whose only spec is a succeeds-if no sample satisfies tested nothing: exit 4.
+#[test]
+fn unestablished_succeeds_if_fails() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) = run(&[
+        "--spec-check",
+        "--spec-check-runs",
+        "32",
+        "tests/spec_check_gate/succeeds_only_trusted.sol",
+    ]);
+    assert_eq!(code, Some(4), "{out}\n{err}");
+    assert!(err.contains("SucceedsOnly.pick"), "{err}");
+}
+
+/// Unobserved state after the call is unknown, so a spec relating it to its old value is
+/// undecided (exit 4), not violated.
+#[test]
+fn unobserved_post_state_is_undecided() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) = run(&[
+        "--spec-check",
+        "--spec-check-runs",
+        "32",
+        "tests/spec_check_gate/unobserved_trusted.sol",
+    ]);
+    assert_eq!(code, Some(4), "{out}\n{err}");
+    assert!(!out.contains('\u{2718}'), "{out}");
+    assert!(err.contains("UnobservedTrusted.bump"), "{err}");
+}
