@@ -85,6 +85,9 @@ pub(crate) struct Loaded<'a> {
     pub files: Vec<Arc<SourceFile>>,
     /// The parsed files, each after the files it imports, so the file to verify is last.
     pub units: Vec<&'a SourceUnit<'a>>,
+    /// The import graph: each import as the indices in `files` of the file it is in and the
+    /// file it resolves to. Semantic analysis must resolve exactly these (see `hir::read`).
+    pub imports: Vec<(usize, usize)>,
 }
 
 /// Parses files and the files they import.
@@ -153,7 +156,8 @@ impl<'s, 'a> Loader<'s, 'a> {
         }
         unique?;
         code?;
-        Ok(Loaded { file: root, files, units })
+        let imports = imports.iter().map(|&(from, _, to)| (from, to)).collect();
+        Ok(Loaded { file: root, files, units, imports })
     }
 
     /// Reports names that two files define: resolving names globally would pick one of them.
