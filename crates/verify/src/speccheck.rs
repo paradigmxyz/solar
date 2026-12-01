@@ -865,6 +865,9 @@ struct Stats<'p, 'a> {
     /// The target has postconditions (ensures or invariants), and a `succeeds-if`.
     post: bool,
     succ: bool,
+    /// A `@custom:succeeds-to-here` statement limits the `succeeds-if` to reaching it, which a
+    /// sample does not observe: it is never evidence, and a revert is no violation of it.
+    partial: bool,
     violations: Vec<Violation<'p, 'a>>,
 }
 
@@ -878,7 +881,7 @@ impl Stats<'_, '_> {
         }
         (self.post || self.succ)
             && (!self.post || self.decided > 0)
-            && (!self.succ || self.succeeds > 0)
+            && (!self.succ || !self.partial && self.succeeds > 0)
     }
 }
 
@@ -929,8 +932,12 @@ fn check_target<'p, 'a>(
         v.eval_sample(f, s, specs).map_err(|(_, m)| format!("spec not evaluated: {m}"))
     };
     let mut rng = Rng(seed);
-    let mut st =
-        Stats { post: !post_specs.is_empty(), succ: !succ_specs.is_empty(), ..Stats::default() };
+    let mut st = Stats {
+        post: !post_specs.is_empty(),
+        succ: !succ_specs.is_empty(),
+        partial: program.succeeds_mark(f).is_some(),
+        ..Stats::default()
+    };
     let nctor = t
         .host
         .funcs
@@ -1003,7 +1010,7 @@ fn check_target<'p, 'a>(
         };
         if !succ_specs.is_empty() && all(&eval(&mut v, &sample, &succ_specs)?) == Some(true) {
             st.succeeds += 1;
-            if !ok && !st.violations.iter().any(|x| x.what == REVERTS) {
+            if !ok && !st.partial && !st.violations.iter().any(|x| x.what == REVERTS) {
                 let data = if out.is_empty() {
                     String::new()
                 } else {
