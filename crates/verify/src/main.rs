@@ -917,50 +917,33 @@ fn spec_check(cli: &Cli) -> ! {
         timeout: cli.timeout,
         only: cli.only.clone(),
     };
-    // Every file's specs are read before any is sampled: a spec error anywhere fails the run
-    // before a single verdict is printed.
-    let pre = sess.enter_sequential(|| -> Result<usize, ()> {
-        let arena = ast::Arena::new();
-        let loader = cli.loader(&sess, &arena);
-        let mut n = 0;
-        for (path, mutant) in cli.inputs() {
-            let loaded = loader.load(path, mutant)?;
-            let before = sess.dcx.err_count();
-            let program = prog::build(&sess, &arena, &loaded.units, None);
-            for (sp, msg) in &program.errors {
-                report(&sess, msg, *sp, &[]);
-            }
-            n += program.errors.len() + (sess.dcx.err_count() - before);
-        }
-        Ok(n)
-    });
-    match pre {
-        Err(()) => std::process::exit(2),
-        Ok(n) if n > 0 => {
-            eprintln!("error: {n} spec errors: what they specify is not checked");
-            std::process::exit(2);
-        }
-        Ok(_) => {}
-    }
     let mut t = speccheck::Totals::default();
-    let mut spec_errors = 0;
     // Files that had no target: another file's targets must not stand in for them.
     let mut empty: Vec<String> = vec![];
     let ok = sess.enter_sequential(|| -> Result<(), ()> {
         let arena = ast::Arena::new();
         let loader = cli.loader(&sess, &arena);
+        // Every file is read and its program built, the very program the samples run against,
+        // before any is sampled. The session is fresh, so any error it holds then (in a source,
+        // a spec, or one the lexer or parser recovered past) fails the run before a single
+        // verdict is printed.
+        let mut built = vec![];
         for (file, (path, mutant)) in cli.files.iter().zip(cli.inputs()) {
             let loaded = loader.load(path, mutant)?;
-            let errors_before = sess.dcx.err_count();
             let program = prog::build(&sess, &arena, &loaded.units, None);
             for (sp, msg) in &program.errors {
                 report(&sess, msg, *sp, &[]);
             }
-            // Errors the lexer and parser emitted while reading the specs count too, though the
-            // parser may recover an expression past them.
-            spec_errors += program.errors.len() + (sess.dcx.err_count() - errors_before);
+            built.push((file, loaded, program));
+        }
+        let errors = sess.dcx.err_count();
+        if errors > 0 {
+            eprintln!("error: {errors} errors in the files' sources or specs: what they specify is not checked");
+            std::process::exit(2);
+        }
+        for (file, loaded, program) in &built {
             let unit = *loaded.units.last().expect("the file to verify is loaded");
-            let r = speccheck::run(&sess, unit, &program, file, &o);
+            let r = speccheck::run(&sess, unit, program, file, &o);
             if r.held + r.violated + r.untested == 0 {
                 empty.push(file.display().to_string());
             }
@@ -972,12 +955,6 @@ fn spec_check(cli: &Cli) -> ! {
         Ok(())
     });
     if ok.is_err() {
-        std::process::exit(2);
-    }
-    // A spec that does not parse leaves its target unchecked: the run fails, before any verdict
-    // is given, rather than check only the rest.
-    if spec_errors > 0 {
-        eprintln!("error: {spec_errors} spec errors: what they specify is not checked");
         std::process::exit(2);
     }
     println!(
