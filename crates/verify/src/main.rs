@@ -316,8 +316,25 @@ fn session() -> Session {
 
 /// --jobs N: verify each function in its own child process, N at a time. Children re-parse the
 /// file (Solar is fast) and run one `--only Contract.fn` each; the parent merges their output.
+/// What one `--jobs` worker verifies and must report.
+struct Worker {
+    /// The file the worker is given.
+    file: PathBuf,
+    /// The path it stands at, as its rows name it.
+    path: String,
+    /// `Contract.name`.
+    name: String,
+    /// The declarations it must report, one row each.
+    decls: Vec<String>,
+    /// The file's specs have errors: its rows are unsupported.
+    spec_errors: bool,
+}
+
 fn run_parallel(cli: &Cli) -> ! {
-    let mut names: Vec<(PathBuf, String)> = vec![];
+    // One worker per function name of each file, with the rows it must report: one per
+    // declaration of that name that verification reports on (every one, unsupported, when the
+    // file's specs have errors; else those that are not only inlined), at the path it stands at.
+    let mut names: Vec<Worker> = vec![];
     let mut fe_errors = 0;
     let sess = session();
     let ok = sess.enter_sequential(|| -> Result<(), ()> {
@@ -341,15 +358,37 @@ fn run_parallel(cli: &Cli) -> ! {
                 fe_errors += report_ghost(&sess, &program);
                 continue;
             }
+            let spec_errors = !program.errors.is_empty();
+            let opts = vc::Opts {
+                strict: cli.strict,
+                infer: !cli.no_infer,
+                bound_measures: cli.infer_bound_measures,
+            };
             for c in program.contracts.iter().filter(|c| !c.kind.is_interface() && !c.imported) {
+                let v = vc::Vc::new(&program, c, smt::Smt::dry(false), &opts);
                 for f in &c.funcs {
                     if (f.item.body.is_none() && !f.synthetic) || f.trusted {
                         continue;
                     }
-                    let n = format!("{}.{}", c.name, f.name);
-                    if !names.iter().any(|(p, m)| p == file && *m == n) {
-                        names.push((file.clone(), n));
+                    if !spec_errors && v.inlined_only(f) {
+                        continue;
                     }
+                    let n = format!("{}.{}", c.name, f.name);
+                    let i = match names.iter().position(|w| w.file == *file && w.name == n) {
+                        Some(i) => i,
+                        None => {
+                            names.push(Worker {
+                                file: file.clone(),
+                                path: path.display().to_string(),
+                                name: n,
+                                decls: vec![],
+                                spec_errors,
+                            });
+                            names.len() - 1
+                        }
+                    };
+                    let w = &mut names[i];
+                    w.decls.push(String::new());
                 }
             }
         }
@@ -358,6 +397,8 @@ fn run_parallel(cli: &Cli) -> ! {
     if ok.is_err() {
         std::process::exit(2);
     }
+    // A name whose declarations are all only inlined is verified in its callers: no worker.
+    names.retain(|w| !w.decls.is_empty());
     let exe = std::env::current_exe().expect("current exe");
     let next = std::sync::atomic::AtomicUsize::new(0);
     let outs: Vec<std::sync::Mutex<Option<std::io::Result<std::process::Output>>>> =
@@ -370,7 +411,7 @@ fn run_parallel(cli: &Cli) -> ! {
             sc.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let Some((file, n)) = names.get(i) else { break };
+                    let Some(Worker { file, name: n, .. }) = names.get(i) else { break };
                     let mut cmd = std::process::Command::new(&exe);
                     cmd.env("SOLAR_VERIFY_CHILD", "1").args([
                         "--timeout",
@@ -396,9 +437,9 @@ fn run_parallel(cli: &Cli) -> ! {
                     if cli.dry_run {
                         cmd.arg("--dry-run");
                     }
-                    if cli.json {
-                        cmd.arg("--json");
-                    }
+                    // Always --json: the rows are checked against the counts and the expected
+                    // declarations, and merged only when asked for.
+                    cmd.arg("--json");
                     cmd.args(cli.imports.args());
                     if let Some(original) = &cli.mutant_of {
                         cmd.arg("--mutant-of").arg(original);
@@ -411,12 +452,13 @@ fn run_parallel(cli: &Cli) -> ! {
     });
     let (mut ok_n, mut err_n) = (0usize, fe_errors);
     let mut rows: Vec<mutate::VerifyRow> = vec![];
-    // Each worker must have ended with a verdict (0 or 1) and printed exactly one results line,
-    // and with --json exactly one report whose rows are all its function's: a worker that
-    // crashed, or whose report is missing, doubled or about another function, would otherwise
-    // vanish into the merged report.
+    // A worker's exit status, results line and rows must tell one story about exactly the
+    // declarations it was given: a worker that crashed, or whose report is missing, doubled,
+    // about another source or function, or disagrees with its own counts or status, would
+    // otherwise vanish into the merged report.
     let mut broken: Vec<String> = vec![];
-    for ((_, n), o) in names.iter().zip(outs) {
+    for (w, o) in names.iter().zip(outs) {
+        let n = &w.name;
         let o = match o.into_inner().unwrap() {
             Some(Ok(o)) => o,
             Some(Err(e)) => {
@@ -428,21 +470,17 @@ fn run_parallel(cli: &Cli) -> ! {
                 continue;
             }
         };
-        if !matches!(o.status.code(), Some(0 | 1)) {
-            broken.push(format!("{n}: exited {:?}", o.status.code()));
-        }
         let out = String::from_utf8_lossy(&o.stdout);
-        let mut results = 0;
+        let mut counts: Vec<(usize, usize)> = vec![];
         for line in out.lines() {
             if let Some(rest) = line.strip_prefix("verification results:: ") {
-                results += 1;
                 let nums: Vec<usize> = rest
                     .split(|c: char| !c.is_ascii_digit())
                     .filter_map(|x| x.parse().ok())
                     .collect();
-                if nums.len() >= 2 {
-                    ok_n += nums[0];
-                    err_n += nums[1];
+                match nums[..] {
+                    [ok, err] => counts.push((ok, err)),
+                    _ => broken.push(format!("{n}: unreadable results line BT{line}BT")),
                 }
             } else if !line.starts_with("JSON ") {
                 println!("{line}");
@@ -451,24 +489,49 @@ fn run_parallel(cli: &Cli) -> ! {
         for line in String::from_utf8_lossy(&o.stderr).lines() {
             eprintln!("{line}");
         }
-        if results != 1 {
-            broken.push(format!("{n}: {results} results lines"));
+        let [(ok, err)] = counts[..] else {
+            broken.push(format!("{n}: {} results lines", counts.len()));
+            continue;
+        };
+        let want_code = if err == 0 { 0 } else { 1 };
+        if o.status.code() != Some(want_code) {
+            broken.push(format!("{n}: exited {:?} with {err} errors", o.status.code()));
         }
         let reports = out.lines().filter(|l| l.starts_with("JSON ")).count();
-        if cli.json {
-            match mutate::try_verify_rows(&o.stdout) {
-                Ok(r) if reports == 1 => {
-                    if let Some(x) = r.iter().find(|x| x.func != *n) {
-                        broken.push(format!("{n}: a row for {}", x.func));
-                    }
-                    rows.extend(r);
-                }
-                Ok(_) => broken.push(format!("{n}: {reports} JSON reports")),
-                Err(e) => broken.push(format!("{n}: {e}")),
+        let r = match mutate::try_verify_rows(&o.stdout) {
+            Ok(r) if reports == 1 => r,
+            Ok(_) => {
+                broken.push(format!("{n}: {reports} JSON reports"));
+                continue;
             }
-        } else if reports != 0 {
-            broken.push(format!("{n}: {reports} JSON reports"));
+            Err(e) => {
+                broken.push(format!("{n}: {e}"));
+                continue;
+            }
+        };
+        if let Some(x) = r.iter().find(|x| x.func != *n || x.file != w.path) {
+            broken.push(format!("{n}: a row for {} in {}", x.func, x.file));
         }
+        // One row per expected declaration (rows do not name the declaration here).
+        if r.len() != w.decls.len() {
+            broken.push(format!("{n}: {} rows for {} declarations", r.len(), w.decls.len()));
+        }
+        let verified = r.iter().filter(|x| x.status == "verified").count();
+        if w.spec_errors {
+            // The file's specs have errors: every row unsupported, and the worker counts nothing
+            // (the parent counted the errors).
+            if r.iter().any(|x| x.status != "unsupported") || (ok, err) != (0, 0) {
+                broken.push(format!("{n}: rows or counts for a file whose specs have errors"));
+            }
+        } else if verified != ok || r.len() - verified != err {
+            broken.push(format!(
+                "{n}: {verified} verified of {} rows, but it reports {ok} verified, {err} errors",
+                r.len()
+            ));
+        }
+        ok_n += ok;
+        err_n += err;
+        rows.extend(r);
     }
     if !broken.is_empty() {
         eprintln!(

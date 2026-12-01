@@ -646,11 +646,10 @@ fn draw(
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VerifyRow {
-    #[serde(rename = "file")]
-    _file: String,
+    pub(crate) file: String,
     #[serde(rename = "fn")]
     pub(crate) func: String,
-    status: String,
+    pub(crate) status: String,
     #[serde(rename = "ms")]
     _ms: u64,
     #[serde(rename = "checks")]
