@@ -190,6 +190,12 @@ def loop_functions(record):
     if not cuts:
         raise Refused("functions", "no loop function has obligations")
     for fname, entry in cuts.items():
+        if entry.get("route") == "while-abstract":
+            raise Refused(
+                "route",
+                f"{fname}: obligations on the abstract-exit route; the final does not apply its "
+                "join (Verify.LoopSource.Multi.GenA.final_of_absV) or a spec bridge for it yet",
+            )
         if entry.get("route") not in ROUTES:
             raise Refused(
                 "route",

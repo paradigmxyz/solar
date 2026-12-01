@@ -84,7 +84,16 @@ INFER_TRIGGERS = ("no accepted measure", "the source tree disagrees with the MIR
 # when it checks, else a discovered one.
 WHILE_MODULE = "Verify.LoopSource.Invariant.GenWhile"
 WHILE_FILE = WHILE_MODULE.replace(".", "/") + ".lean"
-ROUTES = ("erasure", "summary", "erasure-inferred", "while-inferred")
+# The abstract-exit route (step 3a): a while loop the while route refuses (its exit words are no
+# expression of the call's words, such as a sum's) is erased with its exit words left abstract
+# (solidity-lean's Verify/LoopSource/Multi: the source's own exit valuation, srcExit). GenA probes
+# the loop's data and fits the coupling of the source header to the MIR's on traced runs; the
+# source invariant is the loop's @custom:invariant and the measure is read from its condition
+# (abstract_measure); GenA.emit states the coupled and source sequents, the body's shape and the
+# MIR side's facts by kernel_rfl, and FinalA.final_of_absV joins them.
+ABS_MODULE = "Verify.LoopSource.Multi.GenA"
+ABS_FILE = ABS_MODULE.replace(".", "/") + ".lean"
+ROUTES = ("erasure", "summary", "erasure-inferred", "while-inferred", "while-abstract")
 REFUSED = 2
 # The loop cut hook's lake options: -R so the lakefile is elaborated with this -K, at the generated
 # library's cap (generic.GEN_LEAN_MEMORY; Counter's Obl fails the kernel at 6000).
@@ -410,10 +419,12 @@ def obligations(
     stage0,
     summary=None,
     annotations=None,
+    loop=None,
 ):
     """Step 3 for FNAME in the prepared clone LEAN_DIR: the obligation files, the measure and the
     generator's route. ANNOTATIONS, when not None, puts FNAME on the while route (step 3w), with
-    its loop's @custom:invariant texts."""
+    its loop's @custom:invariant texts; LOOP (its while loop's AST node) lets a refusal of the
+    while route fall back to the abstract-exit route (step 3a)."""
     for f in (CUT_FILE, GEN_FILE):
         if not (lean_dir / f).is_file():
             raise Stop("obligations", f"the solidity-lean base has no {f}")
@@ -450,20 +461,47 @@ def obligations(
                 f"lake cannot build {WHILE_MODULE}: {tail(out2 + err2)}",
                 kept(f"{name}.Loops.{fname}.GenWhile", out2 + err2),
             )
-        w = while_route(
-            run,
-            lambda f: run(
+        def lean_run(f):
+            return run(
                 [*LAKE, "env", "lean", "--run", str(f)], cwd=lean_dir, env=lake_env
-            ),
-            fd,
-            name,
-            contract,
-            fname,
-            sel,
-            nargs,
-            z3=lake_env.get("SOLAR_VERIFY_Z3") if lake_env else None,
-            annotations=annotations,
-        )
+            )
+
+        try:
+            w = while_route(
+                run,
+                lean_run,
+                fd,
+                name,
+                contract,
+                fname,
+                sel,
+                nargs,
+                z3=lake_env.get("SOLAR_VERIFY_Z3") if lake_env else None,
+                annotations=annotations,
+            )
+        except Stop as s:
+            if s.step != "while" or loop is None:
+                raise
+            if not (lean_dir / ABS_FILE).is_file():
+                raise Stop(
+                    "while",
+                    f"{s.why}; the solidity-lean base has no {ABS_FILE} for the abstract-exit route",
+                ) from None
+            rc3, out3, err3 = run([*LAKE, "build", ABS_MODULE], cwd=lean_dir, env=lake_env)
+            if rc3 != 0:
+                raise Stop(
+                    "while",
+                    f"{s.why}; lake cannot build {ABS_MODULE}: {tail(out3 + err3)}",
+                    kept(f"{name}.Loops.{fname}.GenA", out3 + err3),
+                ) from None
+            try:
+                w = abstract_route(
+                    lean_run, fd, name, contract, fname, sel, nargs, annotations, loop
+                )
+            except Stop as s2:
+                raise Stop(
+                    "while", f"{s.why}; the abstract-exit route refuses: {s2.why}"
+                ) from None
         rc, out, err = 0, w["out"], ""
         (fd / "while-route.json").write_text(
             json.dumps({k: v for k, v in w.items() if k != "out"})
@@ -646,6 +684,7 @@ def hook(
                     if fname in whiles
                     else None
                 ),
+                loop=whiles.get(fname),
             )
             cuts[fname] = {
                 "loop_heads": {"path": heads["path"], "sha256": heads["sha256"]},
@@ -655,7 +694,7 @@ def hook(
                 "route": route,
             }
             wr = clone / "Certified" / name / "Loops" / fname / "while-route.json"
-            if route == "while-inferred" and wr.is_file():
+            if route in ("while-inferred", "while-abstract") and wr.is_file():
                 cuts[fname]["while"] = json.loads(wr.read_text())
             log(
                 f"loop cut {fname}: obligations built ({route} route); measure {measure}"
@@ -688,6 +727,10 @@ def reasons(cuts, blocked):
                 "data, the source invariant's sequents whileSeqs, loop_infer.py's MIR invariant over "
                 "the while erasure's tree; Verify.LoopSource.Invariant.Final.final_of_whileW's premises)"
                 if cuts[fname].get("route") == "while-inferred"
+                else "loop cut and obligations checked on the abstract-exit route (the source's own "
+                "exit valuation, the loop's @custom:invariant and the measure of its condition, the "
+                "coupled MIR leaves; Verify.LoopSource.Multi.GenA.final_of_absV's premises)"
+                if cuts[fname].get("route") == "while-abstract"
                 else "loop cut and obligations checked from a body summary"
             )
             + "; the published statement does not apply the join yet: the loop's statement is OPEN",
@@ -1157,4 +1200,183 @@ def while_route(
             "mu": mc.get("mu_math"),
         },
         "probe": {"exit": probe.get("exit"), "names": probe.get("names")},
+    }
+
+
+# --- step 3a: the abstract-exit route -----------------------------------------------------------
+
+
+def abs_cfg_text(name, contract, fname, sel, nargs):
+    """gen_driver's Config literal for FNAME, indented as a definition's body."""
+    text = gen_driver(name, contract, fname, sel, nargs)
+    head, rest = text.split("def main : IO UInt32 :=\n", 1)
+    first, cfg = rest.split("\n", 1)
+    assert first.strip() == f"{GEN_MODULE}.run", first
+    return (
+        cfg.rstrip("\n")
+        .replace("\n    ", "\n  ")
+        .replace("    { stage0", "  { stage0", 1)
+    )
+
+
+def abs_driver(name, contract, fname, sel, nargs, call):
+    """A module that runs one ABS_MODULE step (CALL: probe cfg, or emit cfg Is mu cfgText where
+    cfgText is the configuration's own text for the emitted module) on gen_driver's Config."""
+    head = gen_driver(name, contract, fname, sel, nargs).split("def main : IO UInt32 :=\n", 1)[0]
+    head = head.replace(
+        f"import {GEN_MODULE}\n", f"import {GEN_MODULE}\nimport {ABS_MODULE}\n", 1
+    )
+    return (
+        head
+        + "def cfg : Verify.LoopSource.Equiv.GenObl.Config :=\n"
+        + abs_cfg_text(name, contract, fname, sel, nargs)
+        + "\n\n"
+        + f"def main : IO UInt32 :=\n  {ABS_MODULE}.{call}\n"
+    )
+
+
+def lean_string(s):
+    """S as a Lean string literal."""
+    out = ['"']
+    for ch in s:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\x{ord(ch):02x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+WEXPR = "SolidCore.Refinement.Generic.WExpr"
+INVF = "Verify.LoopSource.Equiv.Inv.F"
+
+
+def lean_term(t):
+    """A term (["arg", k], ["lit", n] or ["sub", a, b]) as a Lean WExpr."""
+    if t[0] == "arg" and isinstance(t[1], int) and t[1] >= 0:
+        return f"({WEXPR}.arg {t[1]})"
+    if t[0] == "lit" and isinstance(t[1], int) and 0 <= t[1] < 2**256:
+        return f"({WEXPR}.lit {t[1]})"
+    if t[0] == "sub" and len(t) == 3:
+        return f"({WEXPR}.bin SolidCore.Refinement.Generic.BinOp.sub {lean_term(t[1])} {lean_term(t[2])})"
+    raise Stop("while", f"a term outside the abstract-exit route's grammar: {t!r}")
+
+
+def lean_formula(f):
+    """An annotated_candidate formula (["le" | "lt" | "eq", a, b]) as a Lean Inv.F."""
+    if f[0] in ("le", "lt", "eq") and len(f) == 3:
+        return f"({INVF}.{f[0]} {lean_term(f[1])} {lean_term(f[2])})"
+    raise Stop("while", f"a formula outside the abstract-exit route's grammar: {f!r}")
+
+
+def _operand(node, names, base):
+    """A condition operand (an identifier of a header local, or a number literal) as a term."""
+    t = node.get("nodeType")
+    if t == "Identifier" and node.get("name") in names:
+        return ["arg", base + names.index(node["name"])]
+    if t == "Literal" and node.get("kind") == "number":
+        v = str(node.get("value", ""))
+        if v.isdigit() and not node.get("subdenomination"):
+            return ["lit", int(v)]
+    return None
+
+
+def abstract_measure(loop, names, base):
+    """The measure of the while loop LOOP (solc's AST) over the source header's words: b - a for
+    the condition a < b (a - b for a > b), each side a header local or a literal; None for any other
+    condition (the route then refuses: no measure)."""
+    c = (loop or {}).get("condition") or {}
+    if c.get("nodeType") != "BinaryOperation" or c.get("operator") not in ("<", ">"):
+        return None
+    a = _operand(c.get("leftExpression") or {}, names, base)
+    b = _operand(c.get("rightExpression") or {}, names, base)
+    if a is None or b is None:
+        return None
+    return ["sub", b, a] if c["operator"] == "<" else ["sub", a, b]
+
+
+def abstract_route(lean_run, fd, name, contract, fname, sel, nargs, annotations, loop):
+    """Step 3a in the function's directory FD: GenA.probe, the source invariant of the loop's
+    @custom:invariant (ANNOTATIONS) and the measure of its condition (LOOP), then GenA.emit, which
+    refuses a coupled or source sequent a traced call refutes. Returns {"out" (the emit step's
+    generator line), "route", "source_invariant", "probe"}; raises Stop("while", ...) with why."""
+    fd = pathlib.Path(fd)
+    (fd / "AbsProbe.lean").write_text(
+        abs_driver(name, contract, fname, sel, nargs, "probe cfg")
+    )
+    rc, out, err = lean_run(fd / "AbsProbe.lean")
+    lines = [l for l in (out or "").splitlines() if l.startswith("{")]
+    if rc != 0 or not lines:
+        raise Stop("while", f"the abstract probe exits {rc}: {tail(err or out)}")
+    try:
+        probe = json.loads(lines[-1])
+    except ValueError as e:
+        raise Stop("while", f"the abstract probe's line is not JSON: {e}") from None
+    base, names = probe.get("base"), probe.get("names")
+    if (
+        probe.get("format") != "abstract probe 1"
+        or not isinstance(base, int)
+        or not isinstance(names, list)
+        or not all(isinstance(n, str) for n in names)
+    ):
+        raise Stop("while", f"the abstract probe's line is malformed: {lines[-1][:200]}")
+    if not annotations:
+        raise Stop(
+            "while",
+            "the loop has no @custom:invariant: the abstract-exit route takes the source "
+            "invariant from the annotation",
+        )
+    I = annotated_candidate(
+        list(annotations), {"n": base, "names": names, "steps": [], "inits": []}
+    )
+    if I is None:
+        raise Stop(
+            "while",
+            "the loop's @custom:invariant is outside the route's grammar (conjuncts a op b "
+            "of header locals or literals, op one of <=, <, >=, >, ==)",
+        )
+    mu = abstract_measure(loop, names, base)
+    if mu is None:
+        raise Stop(
+            "while",
+            "no measure: the abstract-exit route reads it from a condition a < b or a > b "
+            "of header locals or literals",
+        )
+    Is = "[" + ", ".join(lean_formula(f) for f in I) + "]"
+    cfg_text = abs_cfg_text(name, contract, fname, sel, nargs)
+    (fd / "AbsEmit.lean").write_text(
+        abs_driver(
+            name,
+            contract,
+            fname,
+            sel,
+            nargs,
+            f"emit cfg {Is} {lean_term(mu)} {lean_string(cfg_text)}",
+        )
+    )
+    rc, out, err = lean_run(fd / "AbsEmit.lean")
+    if rc != 0:
+        raise Stop(
+            "while",
+            f"GenA refuses the invariant {I!r} and measure {mu!r}: {tail(err or out)}",
+        )
+    return {
+        "out": out,
+        "route": "while-abstract",
+        "source_invariant": {"source": "annotation", "I": I, "mu": mu},
+        "probe": {
+            "base": base,
+            "names": names,
+            "nested": probe.get("nested"),
+            "theta": probe.get("theta"),
+            "pairs": probe.get("pairs"),
+        },
     }
