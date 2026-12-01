@@ -832,16 +832,12 @@ if [[ -f "$dir/shape.json" ]]; then
     rm -f "$dir/SpecConnect.lean"
     if python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("generic", {}).get("spec_connect") else 1)' "$dir/shape.json"; then
         [[ -s "$dir/gen/$contract/Spec.lean" ]] || die "generic.spec_connect needs spec_export (solar-verify's export of the source)"
-        mapfile -t sc_args < <(python3 - "$dir/shape.json" <<'PYEOF'
-import json, sys
-s = json.load(open(sys.argv[1]))
-g = s["generic"]; c = g["spec_connect"]
-print(c.get("core", g["lowering"])); print(c.get("ns", g.get("source_ns", g["ns"])))
-if c.get("ghost_fixed"): print("--ghost-fixed")
-for u in c.get("using", []): print("--using"); print(u)
-for m in c.get("imports", []): print("--import"); print(m)
-PYEOF
-        ) || die "shape.json: cannot read generic.spec_connect"
+        # tools/certify/shape_blocks.py decodes the block (typed, fail closed): the core module, its
+        # namespace, then --ghost-fixed, --any-caller (each function's spec from every caller,
+        # _holds_from), --using and --import as it asks.
+        mapfile -t sc_args < <(python3 "$here/shape_blocks.py" spec-connect-args "$dir/shape.json"; echo "exit $?")
+        [[ ${#sc_args[@]} -ge 3 && "${sc_args[-1]}" == "exit 0" ]] || die "shape.json: cannot read generic.spec_connect"
+        unset 'sc_args[-1]'
         sc_core="${sc_args[0]}" sc_ns="${sc_args[1]}"
         sc_more=("${sc_args[@]:2}")
         # Every module spec_connect.py's probe and output import, built before its probe runs (a
