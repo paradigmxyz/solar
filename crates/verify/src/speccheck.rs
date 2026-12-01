@@ -166,6 +166,7 @@ pub(crate) fn run<'a>(
     program: &Program<'a>,
     file: &Path,
     src: &str,
+    imported: bool,
     o: &Opts,
 ) -> Totals {
     let mut totals = Totals::default();
@@ -181,6 +182,18 @@ pub(crate) fn run<'a>(
     });
     if targets.is_empty() {
         println!("{}: no trusted contract with code to test", file.display());
+        return totals;
+    }
+    // The harness is compiled from text, so files it imports would be read again from disk
+    // rather than taken from what was checked: such a file is not tested.
+    if imported {
+        let why = "it imports other files, which the harness would read from disk, not from what was checked";
+        for t in &targets {
+            let label = t.label(false);
+            println!("- {label}: not tested: {why}");
+            totals.untested += 1;
+            totals.idle.push(label);
+        }
         return totals;
     }
     // The harness is built from the very text the program was parsed from, never the path read
