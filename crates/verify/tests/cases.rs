@@ -3966,3 +3966,46 @@ fn spec_export_closure() {
     assert_eq!(code, Some(0));
     assert_eq!(one.unwrap().closure, None);
 }
+
+/// The Lean module of an export read from a closure states the closure as its document does; a
+/// one-file module states none.
+#[test]
+fn spec_lean_closure() {
+    let dir = "tests/snapshots/imports/spec_closure";
+    let tmp =
+        std::env::temp_dir().join(format!("solar-verify-spec-lean-closure-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let (lean, json) = (tmp.join("out.lean"), tmp.join("out.json"));
+    let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+        .args([
+            "--emit-lean-spec",
+            lean.to_str().unwrap(),
+            "--emit-spec-json",
+            json.to_str().unwrap(),
+        ])
+        .arg(format!("bounds/={dir}/bounds/"))
+        .arg(format!("{dir}/Entry.sol"))
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run solar-verify");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let lean = std::fs::read_to_string(&lean).unwrap();
+    let doc: solar_certify_schema::spec::SpecExport =
+        solar_certify_schema::Body::read(&std::fs::read_to_string(&json).unwrap()).unwrap();
+    let closure = doc.closure.unwrap();
+    assert!(
+        lean.contains(&format!(
+            "def closureSha256 : String := \"{}\"",
+            closure.source_closure_sha256
+        )),
+        "{lean}"
+    );
+    for s in &closure.sources {
+        assert!(lean.contains(&format!("(\"{}\", \"{}\")", s.path, s.sha256)), "{lean}");
+    }
+    assert!(lean.contains(&format!("(\"\", \"bounds/\", \"{dir}/bounds/\")")), "{lean}");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (one, _) =
+        emit_both(Path::new("tests/snapshots/lean_export.sol"), "SolidCore.Spec.Export.Test", true);
+    assert!(!one.contains("closureSha256"), "{one}");
+}

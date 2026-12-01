@@ -271,6 +271,29 @@ pub(crate) fn module(doc: &SpecExport, module: &str, lean_only: &[LeanOnly]) -> 
         options.join(", "),
         q(&m.bytecode_sha256)
     );
+    // A file that imports others was read from a closure: the module states it as the document
+    // does (every file with its SHA-256, the remappings in order, the digest). A one-file export
+    // states none, and its module is as before.
+    if let Some(cl) = &doc.closure {
+        let mut sources: Vec<_> = cl.sources.iter().collect();
+        sources.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+        let sources: Vec<String> = sources
+            .iter()
+            .map(|s| format!("({}, {})", q(&s.path), q(&s.sha256.to_string())))
+            .collect();
+        let remappings: Vec<String> = cl
+            .remappings
+            .iter()
+            .map(|r| format!("({}, {}, {})", q(&r.context), q(&r.prefix), q(&r.path)))
+            .collect();
+        let _ = writeln!(
+            out,
+            "/-- The import closure the specs were read from: `manifest::closure_sha256` of\n`closureSources` and `closureRemappings`. -/\ndef closureSha256 : String := {}\n\n/-- Every file of the closure with its SHA-256, by path. -/\ndef closureSources : List (String × String) := [{}]\n\n/-- The import remappings, in order: context, prefix, path. -/\ndef closureRemappings : List (String × String × String) := [{}]\n",
+            q(&cl.source_closure_sha256.to_string()),
+            sources.join(", "),
+            remappings.join(", ")
+        );
+    }
     for (i, c) in doc.contracts.iter().enumerate() {
         let none = LeanOnly::default();
         contract(&mut out, c, lean_only.get(i).unwrap_or(&none));
