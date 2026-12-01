@@ -2062,11 +2062,12 @@ pub fn write_manifest(
     write(gcx, &dir.join("Manifest.lean"), lean.as_bytes())?;
 
     // The thread count is the host's (zero resolves to its cores) and changes no output: the
-    // options leave it out, so that the manifest is the same on every host. So is the temporary
-    // directory the stages are written to, which is the process's own.
+    // options leave it out, so that the manifest is the same on every host. So are the temporary
+    // directories the stages and the certification facts are written to, the process's own.
     let threads = format!("language: {:?}, threads: {:?},", opts.language, opts.threads);
     let mut shown = opts.clone();
     shown.unstable.lean_stages_staging = None;
+    shown.unstable.certify_facts_staging = None;
     let options =
         format!("{shown:?}").replacen(&threads, &format!("language: {:?},", opts.language), 1);
     let mut json = serde_json::json!({

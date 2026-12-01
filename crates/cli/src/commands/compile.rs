@@ -27,7 +27,9 @@ pub fn run_compiler_args(mut opts: CompileOpts) -> Result {
     let staging = solar_codegen::lean_stages::reserve(&root).map_err(|message| {
         DiagCtxt::new_early().err(format!("-Zemit-certify-facts: {message}")).emit()
     })?;
-    opts.unstable.emit_certify_facts = Some(staging.clone());
+    // The requested directory stays the option the compilation records; only the facts' writer
+    // reads the temporary one.
+    opts.unstable.certify_facts_staging = Some(staging.clone());
     let result = run_compiler_args_reserved(opts, Some((&root, &staging)));
     // Published or not, the temporary directory never outlives the compilation.
     solar_codegen::lean_stages::discard(&staging);

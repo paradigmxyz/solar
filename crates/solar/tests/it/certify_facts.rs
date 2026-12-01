@@ -268,3 +268,44 @@ fn certify_facts_failed_codegen() {
     assert!(stdout.contains("recursive contract creation bytecode dependency"), "{stdout}");
     left("standard JSON");
 }
+
+/// The facts' temporary directory is the process's own and no recorded option names it: two runs
+/// of the same input, the facts requested at the same path, write the same stage manifests.
+#[test]
+fn certify_facts_staging_not_recorded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = Path::new(ROOT).join("tools/certify/testdata/closure/Derived.sol");
+    let run = || {
+        let (stages, facts) = (tmp.path().join("stages"), tmp.path().join("facts"));
+        let _ = fs::remove_dir_all(&stages);
+        let _ = fs::remove_dir_all(&facts);
+        let out = Command::new(SOLAR)
+            .current_dir(tmp.path())
+            .args(["--allow", "2264", "--threads", "1", "--emit=bin-runtime"])
+            .arg(&source)
+            .arg(format!("-Zemit-lean-stages={}", stages.display()))
+            .arg(format!("-Zemit-certify-facts={}", facts.display()))
+            .arg(format!("--out-dir={}", tmp.path().join("out").display()))
+            .output()
+            .expect("run compiler");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(facts.join("Derived/source_facts.json").is_file());
+        let mut docs: Vec<(String, String)> = fs::read_dir(&stages)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .flat_map(|d| ["stages.json", "manifest.json"].map(|f| d.join(f)))
+            .filter(|p| p.is_file())
+            .map(|p| (p.display().to_string(), fs::read_to_string(&p).unwrap()))
+            .collect();
+        docs.sort();
+        docs
+    };
+    fs::create_dir_all(tmp.path().join("out")).unwrap();
+    let first = run();
+    let second = run();
+    assert!(!first.is_empty(), "no stage manifest was written");
+    for (path, text) in &first {
+        assert!(!text.contains(".tmp-"), "{path} names a temporary directory");
+    }
+    assert_eq!(first, second, "two runs of the same input wrote different stage manifests");
+}

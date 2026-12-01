@@ -530,6 +530,13 @@ pub struct UnstableOpts {
     #[cfg_attr(feature = "clap", arg(skip))]
     pub lean_stages_staging: Option<PathBuf>,
 
+    /// The temporary directory `-Zemit-certify-facts` writes the facts to until the whole
+    /// compilation succeeded, a sibling of its directory, which the driver reserves before parsing
+    /// and publishes. Like `lean_stages_staging`, it is the process's own and is never part of a
+    /// recorded option.
+    #[cfg_attr(feature = "clap", arg(skip))]
+    pub certify_facts_staging: Option<PathBuf>,
+
     // ----------------------------------------
     // Please add new options above this point!
     // ----------------------------------------
@@ -600,6 +607,7 @@ impl UnstableOpts {
             lean_stages_namespace: _,
             emit_certify_facts: _,
             lean_stages_staging: _,
+            certify_facts_staging: _,
             validate_ir: _,
             time_passes: _,
             forget_gcx: _,

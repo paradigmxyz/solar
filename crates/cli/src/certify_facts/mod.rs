@@ -52,7 +52,15 @@ const UNROLL_BUDGET: u64 = 256;
 /// ([`publish`]) only when the whole compilation succeeded, so a failed export or compilation
 /// leaves no file and does not create the directory, as `-Zemit-lean-stages` publishes its stages.
 pub(crate) fn emit(gcx: Gcx<'_>) -> Result {
-    let Some(dir) = gcx.sess.opts.unstable.emit_certify_facts.as_deref() else { return Ok(()) };
+    if gcx.sess.opts.unstable.emit_certify_facts.is_none() {
+        return Ok(());
+    }
+    let Some(dir) = gcx.sess.opts.unstable.certify_facts_staging.as_deref() else {
+        return Err(gcx
+            .dcx()
+            .err("-Zemit-certify-facts: no temporary directory was reserved for the facts")
+            .emit());
+    };
     // A compilation that already failed writes no facts: a driver must not read documents of a
     // source the compiler rejects.
     if gcx.dcx().has_errors().is_err() {
