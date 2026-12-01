@@ -116,6 +116,21 @@ impl<'s, 'a> Loader<'s, 'a> {
     /// of what is on disk, and imports resolve from where `file` is: this is how mutation testing
     /// verifies a mutant. Diagnostics are emitted; `Err` means they were.
     pub(crate) fn load(&self, file: &Path, mutant: Option<&Path>) -> Result<Loaded<'a>, ()> {
+        // The parser may report an error and still return a tree it recovered: any error while
+        // loading refuses the file, never only a failed parse.
+        let errors = self.sess.dcx.err_count();
+        let loaded = self.load_inner(file, mutant)?;
+        if self.sess.dcx.err_count() > errors {
+            self.sess
+                .dcx
+                .err(format!("`{}` has parse errors: nothing in it is verified", file.display()))
+                .emit();
+            return Err(());
+        }
+        Ok(loaded)
+    }
+
+    fn load_inner(&self, file: &Path, mutant: Option<&Path>) -> Result<Loaded<'a>, ()> {
         let source_map = self.sess.source_map();
         let root = match mutant {
             Some(mutant) => source_map
