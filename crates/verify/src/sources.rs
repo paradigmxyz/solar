@@ -85,9 +85,11 @@ pub(crate) struct Loaded<'a> {
     pub files: Vec<Arc<SourceFile>>,
     /// The parsed files, each after the files it imports, so the file to verify is last.
     pub units: Vec<&'a SourceUnit<'a>>,
-    /// The import graph: each import as the indices in `files` of the file it is in and the
-    /// file it resolves to. Semantic analysis must resolve exactly these (see `hir::read`).
-    pub imports: Vec<(usize, usize)>,
+    /// The import graph, one record per import directive: the index in `files` of the file
+    /// it is in, its index among that file's items, and the index of the file it resolves to.
+    /// Semantic analysis must bind every directive alike (see `hir::read`), and a `--jobs`
+    /// worker must load the same graph (see `sources_digest`).
+    pub imports: Vec<(usize, usize, usize)>,
 }
 
 /// Parses files and the files they import.
@@ -148,10 +150,11 @@ impl<'s, 'a> Loader<'s, 'a> {
             seen: FxHashSet::default(),
             units: vec![],
             imports: vec![],
+            edges: vec![],
             ok: true,
         };
         load.visit(root.clone());
-        let Load { units, imports, ok, .. } = load;
+        let Load { units, imports, edges, ok, .. } = load;
         let index: FxHashMap<Arc<SourceFile>, usize> =
             units.iter().enumerate().map(|(i, (file, _))| (file.clone(), i)).collect();
         let imports: Vec<_> = imports
@@ -171,8 +174,19 @@ impl<'s, 'a> Loader<'s, 'a> {
         }
         unique?;
         code?;
-        let imports = imports.iter().map(|&(from, _, to)| (from, to)).collect();
-        Ok(Loaded { file: root, files, units, imports })
+        let mut graph: Vec<(usize, usize, usize)> = edges
+            .iter()
+            .filter_map(|(from, item, to)| Some((*index.get(from)?, *item, *index.get(to)?)))
+            .collect();
+        // A test stands in for a binding that changed: the first two directives of a file
+        // trade targets, which keeps every file and every pair of files the same.
+        if std::env::var_os("SOLAR_VERIFY_GRAPH_SWAP").is_some()
+            && let [a, b, ..] = &mut graph[..]
+            && a.0 == b.0
+        {
+            std::mem::swap(&mut a.2, &mut b.2);
+        }
+        Ok(Loaded { file: root, files, units, imports: graph })
     }
 
     /// Reports names that two files define: resolving names globally would pick one of them.
@@ -428,6 +442,9 @@ struct Load<'l, 's, 'a> {
     units: Vec<(Arc<SourceFile>, &'a SourceUnit<'a>)>,
     /// Each import: the file it is in, the directive, and the file it imports.
     imports: Vec<(Arc<SourceFile>, &'a ast::ImportDirective<'a>, Arc<SourceFile>)>,
+    /// Each import directive: the file it is in, its index among the file's items, and the file
+    /// it resolves to.
+    edges: Vec<(Arc<SourceFile>, usize, Arc<SourceFile>)>,
     ok: bool,
 }
 
@@ -450,7 +467,7 @@ impl<'s, 'a> Load<'_, 's, 'a> {
             FileName::Real(path) => path.as_path(),
             _ => Path::new(""),
         };
-        for item in unit.items.iter() {
+        for (item_index, item) in unit.items.iter().enumerate() {
             let ItemKind::Import(import) = &item.kind else { continue };
             if !self.check_flattenable(import, item.span) {
                 continue;
@@ -470,6 +487,7 @@ impl<'s, 'a> Load<'_, 's, 'a> {
             };
             if let Some(imported) = self.resolve(path, span, parent) {
                 self.imports.push((file.clone(), import, imported.clone()));
+                self.edges.push((file.clone(), item_index, imported.clone()));
                 self.visit(imported);
             }
         }
