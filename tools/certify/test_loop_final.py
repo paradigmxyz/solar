@@ -228,6 +228,14 @@ class SpecBridge(unittest.TestCase):
         )
         self.assertIn("(Certified.n.gen.C.Spec.C.spec.specs[1]'(by decide))", w)
         self.assertIn("⟨true, [], [], fun _ => 1⟩", w)
+        # The same witness call succeeds in SolidCore, by the kernel's evaluation.
+        self.assertIn("kernel_rfl wit_ok_eq wit_ok? true using Certified.n.LoopCore.selector_eq", w)
+        self.assertIn("theorem succeeds {K : Nat} (_hK : K ≤ 13042098468400) :", w)
+        self.assertIn(
+            "(SolidCore.Refinement.Generic.Loop.runtimeRun Certified.n.LoopCore.fuel c "
+            "{ calldata := Abi.calldata 2987307204 [0], callvalue := 0, storage := [(1, 0)] })",
+            w,
+        )
         for bad in ("sorry", "native_decide", "axiom "):
             self.assertNotIn(bad, w)
         c = loop_final.nonvac_module("n", "C", 1, 0, facts(CONST), 0)
