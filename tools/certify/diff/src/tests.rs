@@ -753,3 +753,47 @@ fn each_invocation_gets_its_own_scratch() {
     assert!(a.is_dir() && b.is_dir());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Relative paths are resolved against the harness's own directory, before any tool runs in
+/// another one.
+#[test]
+fn relative_paths_become_absolute() {
+    let cwd = std::env::current_dir().unwrap();
+    let a: Vec<String> = [
+        "--source",
+        "a/C.sol",
+        "--contract",
+        "C",
+        "--lean-dir",
+        "lean",
+        "--solc",
+        "./solc",
+        "--solar",
+        "bin/solar",
+        "--lake",
+        "lake",
+        "--work",
+        "w",
+        "--out",
+        "r.json",
+        "--lean-source",
+        "b/C.sol",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let (o, _) = parse(&a);
+    assert_eq!(o.work, cwd.join("w"));
+    assert_eq!(o.lean_dir, cwd.join("lean"));
+    assert_eq!(o.solc, cwd.join("solc"));
+    assert_eq!(o.solar, cwd.join("bin/solar"));
+    assert_eq!(o.source, cwd.join("a/C.sol"));
+    assert_eq!(o.lean_source, Some(cwd.join("b/C.sol")));
+    assert_eq!(o.out, Some(cwd.join("r.json")));
+    assert_eq!(o.lake, PathBuf::from("lake"), "a bare program name stays a PATH lookup");
+    // A scratch directory made from a relative root is absolute too.
+    let rel = PathBuf::from(format!("target/scratch-rel-{}", std::process::id()));
+    let d = fresh_dir(&absolute(&rel)).unwrap();
+    assert!(d.is_absolute(), "{d:?}");
+    let _ = std::fs::remove_dir_all(cwd.join(&rel));
+}

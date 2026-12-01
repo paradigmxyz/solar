@@ -125,7 +125,39 @@ fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
     if o.solar_options.is_empty() {
         o.solar_options = vec!["-Ogas".into(), "--evm-version".into(), "osaka".into()];
     }
+    // Every path is made absolute against the harness's own working directory: the tools run
+    // in other directories (Lean in --lean-dir, the compilers next to the source), where a
+    // relative path would name another file.
+    for p in [&mut o.source, &mut o.lean_dir, &mut o.work] {
+        *p = absolute(p);
+    }
+    for p in [&mut o.solc, &mut o.solar, &mut o.lake] {
+        *p = absolute_program(p);
+    }
+    if let Some(p) = &mut o.lean_source {
+        *p = absolute(p);
+    }
+    if let Some(p) = &mut o.out {
+        *p = absolute(p);
+    }
     (o, extra)
+}
+
+/// `p` made absolute against the current directory, without touching the filesystem.
+pub(crate) fn absolute(p: &Path) -> PathBuf {
+    if p.as_os_str().is_empty() || p.is_absolute() {
+        return p.to_path_buf();
+    }
+    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// A program path made absolute as [absolute] does, except a bare name with no separator (such
+/// as the default `lake`), which is kept to be found on PATH.
+pub(crate) fn absolute_program(p: &Path) -> PathBuf {
+    if !p.as_os_str().to_string_lossy().contains('/') {
+        return p.to_path_buf();
+    }
+    absolute(p)
 }
 
 /// The pinned solc's SHA-256, as solidity-lean's scripts/refinement/gen.sh names it.
