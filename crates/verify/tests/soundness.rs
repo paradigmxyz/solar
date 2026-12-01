@@ -78,6 +78,8 @@ struct Row {
     _undetermined: Option<usize>,
     #[serde(default, rename = "decided")]
     _decided: Option<usize>,
+    #[serde(rename = "evidence")]
+    _evidence: bool,
     #[serde(default)]
     violations: Vec<Violation>,
 }
@@ -715,5 +717,45 @@ fn rows_from_a_crashed_oracle_are_unchecked() {
         );
         assert_eq!(r.code, Some(3), "{name}\n{}\n{}", r.stdout, r.stderr);
         assert!(r.stdout.starts_with("unchecked    original"), "{name}\n{}", r.stdout);
+    }
+}
+
+/// A proof whose only spec is a succeeds-if no sample satisfies was not exercised: exit 4.
+#[test]
+fn unestablished_succeeds_if_is_no_evidence() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/succeeds_only.sol", &[]);
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("SucceedsOnly.pick ("), "{}", r.stderr);
+    assert!(!r.stderr.contains("SucceedsOnly.g ("), "{}", r.stderr);
+}
+
+/// An oracle whose exit status is not the verdict its rows show gives no result: rows that call
+/// for 0 with exit 1, and an empty report with exit 0, on the original or only on mutants.
+#[cfg(unix)]
+#[test]
+fn oracle_status_must_match_rows() {
+    if z3_missing() {
+        return;
+    }
+    let real = ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify"));
+    for (name, body) in [
+        ("claims-violation", "\"$SOLAR_VERIFY_REAL\" \"$@\"; exit 1".to_string()),
+        ("empty-success", "echo 'JSON []'; exit 0".to_string()),
+        (
+            "empty-success-mutants",
+            "case \"$*\" in *orig-*) exec \"$SOLAR_VERIFY_REAL\" \"$@\";; esac; echo 'JSON []'; exit 0"
+                .to_string(),
+        ),
+    ] {
+        let oracle = shim(&format!("oracle-{name}"), &body);
+        let r = original(
+            "examples/Counter.sol",
+            &[("SOLAR_VERIFY_MUTATE_ORACLE", oracle.to_str().unwrap()), real],
+        );
+        assert_eq!(r.code, Some(3), "{name}\n{}\n{}", r.stdout, r.stderr);
+        assert!(r.stdout.contains("unchecked"), "{name}\n{}", r.stdout);
     }
 }
