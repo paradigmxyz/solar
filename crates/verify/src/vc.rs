@@ -5498,24 +5498,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                                     }
                                 };
                                 if let Ty::Struct(sn) = &ty {
-                                    // struct fields get their ranges
-                                    let fields =
-                                        self.prog.struct_fields(sn).cloned().unwrap_or_default();
-                                    let mut ts = vec![];
-                                    let mut lens = vec![];
-                                    for (f, fty) in &fields {
-                                        let v = self.fresh_var(f, fty);
-                                        if matches!(fty, Ty::Arr(_, None)) {
-                                            lens.push(v.len.clone().unwrap_or_else(|| "0".into()));
-                                        }
-                                        ts.push(v.t);
-                                    }
-                                    ts.extend(lens);
-                                    let t = if ts.is_empty() {
-                                        format!("|S.{sn}.zero|")
-                                    } else {
-                                        format!("(|mk.{sn}| {})", ts.join(" "))
-                                    };
+                                    let prefix = format!("S_{sn}.{}.{n_tys}", out.len());
+                                    let t = self.decode_struct(sn, &prefix, decode_src.as_deref());
                                     out.push(Self::val(ty, t));
                                 } else if let (
                                     Some(src),
@@ -8214,6 +8198,54 @@ impl<'p, 'a> Vc<'p, 'a> {
     }
 
     /// Runs f with the variables of cap set to their captured values, then restores them.
+    /// Decodes a struct value from `abi.decode`, modelling scalar fields (and nested structs) as
+    /// deterministic uninterpreted functions of `decode_src` so specs and code agree on repeated
+    /// decodes of the same bytes.
+    fn decode_struct(&mut self, sn: &str, prefix: &str, decode_src: Option<&str>) -> String {
+        let fields = self.prog.struct_fields(sn).cloned().unwrap_or_default();
+        let mut ts = vec![];
+        let mut lens = vec![];
+        for (f, fty) in &fields {
+            if let Ty::Struct(inner) = fty {
+                ts.push(self.decode_struct(inner, &format!("{prefix}.{f}"), decode_src));
+            } else if let (
+                Some(src),
+                Ty::Bool
+                | Ty::Uint(_)
+                | Ty::Bytes(_)
+                | Ty::Int(_)
+                | Ty::Addr
+                | Ty::Contract(_)
+                | Ty::Enum(..),
+            ) = (decode_src, fty)
+            {
+                let fn_name = format!("|sv_decode.{prefix}.{f}|");
+                self.declare_fun(&fn_name, 1, &fty.sort());
+                let app = format!("({fn_name} {src})");
+                if let Some(r) = fty.range(&format!("({fn_name} sv_b)"))
+                    && self.declared_funs.insert(format!("{fn_name}/range"))
+                {
+                    self.smt.send(&format!(
+                        "(assert (forall ((sv_b Int)) (! {r} :pattern (({fn_name} sv_b)))))\n"
+                    ));
+                }
+                ts.push(app);
+            } else {
+                let v = self.fresh_var(f, fty);
+                if matches!(fty, Ty::Arr(_, None)) {
+                    lens.push(v.len.clone().unwrap_or_else(|| "0".into()));
+                }
+                ts.push(v.t);
+            }
+        }
+        ts.extend(lens);
+        if ts.is_empty() {
+            format!("|S.{sn}.zero|")
+        } else {
+            format!("(|mk.{sn}| {})", ts.join(" "))
+        }
+    }
+
     fn with_env<T>(&mut self, cap: Env, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let mut saved = vec![];
         for (k, v) in cap {
