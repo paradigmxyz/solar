@@ -826,7 +826,7 @@ fn spec_check_fails_on_spec_errors() {
     let r = run(&["--spec-check-all", "--spec-check-runs", "16", f.to_str().unwrap()], &[]);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
-    assert!(r.stderr.contains("spec errors"), "{}", r.stderr);
+    assert!(r.stderr.contains("errors in the files' sources or specs"), "{}", r.stderr);
 }
 
 /// A spec error fails the spec check before any verdict or row: exit 2, not the violation's 1.
@@ -963,5 +963,76 @@ fn spec_error_anywhere_prints_no_verdict() {
         &[],
     );
     assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    assert!(!r.stdout.contains('\u{2714}') && !r.stdout.contains('\u{2718}'), "{}", r.stdout);
+}
+
+/// Workers that crash (here, none can start z3) leave no report: exit 3, not "0 verified".
+#[test]
+fn crashed_workers_fail() {
+    let r = run(
+        &["--jobs", "2", "--json", "examples/Counter.sol"],
+        &[("SOLAR_VERIFY_Z3", "/nonexistent/z3")],
+    );
+    assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("gave no usable report"), "{}", r.stderr);
+}
+
+/// A worker report that is doubled or about another function is refused; control: the real
+/// workers' reports merge.
+#[cfg(unix)]
+#[test]
+fn broken_worker_reports_fail() {
+    if z3_missing() {
+        return;
+    }
+    let real = ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify"));
+    let twice =
+        shim("worker-twice", "\"$SOLAR_VERIFY_REAL\" \"$@\"; code=$?; echo 'JSON []'; exit $code");
+    let other = shim(
+        "worker-other",
+        "\"$SOLAR_VERIFY_REAL\" \"$@\" | sed -e 's/\"fn\":\"Counter\\.[a-z]*\"/\"fn\":\"Counter.other\"/'",
+    );
+    for (name, worker) in [("twice", twice), ("other", other)] {
+        let r = run(
+            &["--jobs", "2", "--json", "examples/Counter.sol"],
+            &[("SOLAR_VERIFY_WORKER", worker.to_str().unwrap()), real],
+        );
+        assert_eq!(r.code, Some(3), "{name}\n{}\n{}", r.stdout, r.stderr);
+    }
+    let r = run(&["--jobs", "2", "--json", "examples/Counter.sol"], &[]);
+    assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("\"fn\":\"Counter.increment\""), "{}", r.stdout);
+}
+
+/// Mutants are read as standing at the original's path: two would share one source.
+#[test]
+fn mutant_of_takes_one_file() {
+    let r = run(
+        &[
+            "--json",
+            "--mutant-of",
+            "examples/Counter.sol",
+            "examples/Counter.sol",
+            "examples/Token.sol",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("takes exactly one file"), "{}", r.stderr);
+}
+
+/// An error in a file's source fails the spec check (exit 2) before any verdict, though the
+/// parser recovers past it.
+#[test]
+fn source_errors_fail_the_spec_check() {
+    if z3_missing() {
+        return;
+    }
+    let r = run(
+        &["--spec-check-all", "--spec-check-runs", "16", "tests/soundness/source_lex.sol"],
+        &[],
+    );
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("errors in the files' sources or specs"), "{}", r.stderr);
     assert!(!r.stdout.contains('\u{2714}') && !r.stdout.contains('\u{2718}'), "{}", r.stdout);
 }
