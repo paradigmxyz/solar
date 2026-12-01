@@ -3793,3 +3793,58 @@ fn relative_base_path() {
         assert_eq!(run.stderr.trim(), format!("error: base path `{base}` {why}"), "{base}");
     }
 }
+
+/// A base path with `..` names source units as the compiler does, so a remapping in the context
+/// of the verified file still applies, in both modes and with `--jobs`.
+#[test]
+fn base_path_parent_segment() {
+    if z3_missing() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("solar-verify-base-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["sub", "good", "dep"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let lib = |v: u32| {
+        format!(
+            "library Lib {{\n    function value() internal pure returns (uint256) {{\n        return {v};\n    }}\n}}\n"
+        )
+    };
+    std::fs::write(dir.join("good/Lib.sol"), lib(7)).unwrap();
+    std::fs::write(dir.join("dep/Lib.sol"), lib(8)).unwrap();
+    std::fs::write(
+        dir.join("Main.sol"),
+        "import \"dep/Lib.sol\";\n\ncontract Main {\n    /// @custom:ensures result == 8\n    function f() external pure returns (uint256 result) {\n        result = Lib.value();\n    }\n}\n",
+    )
+    .unwrap();
+    let status = |args: &[&str], no_hir: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_solar-verify"));
+        cmd.args(["--json", "--timeout", TIMEOUT]).args(args).arg("Main.sol");
+        cmd.current_dir(&dir).env("NO_COLOR", "1");
+        if no_hir {
+            cmd.env("SOLAR_VERIFY_NO_HIR", "1");
+        }
+        let out = cmd.output().expect("run solar-verify");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let json = stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
+        let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
+        let row = rows.iter().find(|r| r.func == "Main.f").expect("no row for Main.f");
+        (row.status.clone(), out.status.code())
+    };
+    for no_hir in [false, true] {
+        for jobs in [&[][..], &["--jobs", "2"]] {
+            for base in [".", "sub/.."] {
+                let mut args = jobs.to_vec();
+                args.extend(["--base-path", base, "Main.sol:dep/=good/"]);
+                let got = status(&args, no_hir);
+                assert_eq!(got, ("failed".into(), Some(1)), "{args:?} no_hir={no_hir}");
+            }
+            // Without the remapping, the file imports dep/Lib.sol and verifies.
+            let mut args = jobs.to_vec();
+            args.extend(["--base-path", "sub/.."]);
+            assert_eq!(status(&args, no_hir), ("verified".into(), Some(0)), "{args:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

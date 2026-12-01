@@ -21,7 +21,7 @@ use solar_parse::{
             Never,
             map::{FxHashMap, FxHashSet},
         },
-        source_map::{FileName, FileResolver, SourceFile},
+        source_map::{FileName, FileResolver, SourceFile, absolute_path},
     },
     unescape::{self, StrKind},
 };
@@ -634,14 +634,21 @@ fn scopes(
     }
 }
 
-/// `--base-path` as the compiler takes it: relative to the current directory, and a directory
-/// that exists.
+/// `--base-path` as the compiler takes it: a directory that exists, joined with the current
+/// directory and normalized lexically, so that source unit names, and the remapping contexts that
+/// name them, are the same as for the compiler.
 fn base_path(base: &Path) -> Result<PathBuf, String> {
-    let why = match std::path::absolute(base) {
-        Ok(abs) if abs.is_dir() => return Ok(abs),
-        Ok(abs) if abs.exists() => "is not a directory".to_string(),
-        Ok(_) => "does not exist".to_string(),
-        Err(error) => error.to_string(),
+    let why = if !base.exists() {
+        "does not exist"
+    } else if !base.is_dir() {
+        "is not a directory"
+    } else {
+        let current_dir = std::env::current_dir().ok();
+        let abs = absolute_path(current_dir.as_deref(), base);
+        if abs.is_absolute() {
+            return Ok(abs);
+        }
+        "is relative and the current directory is unknown"
     };
     Err(format!("base path `{}` {why}", base.display()))
 }
