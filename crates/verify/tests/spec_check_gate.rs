@@ -154,3 +154,21 @@ fn succeeds_to_here_is_no_evidence() {
     assert_eq!(code, Some(4), "{out}\n{err}");
     assert!(!out.contains('\u{2718}'), "{out}");
 }
+
+/// A spec the lexer rejects part of fails the check (exit 2), though the parser recovers an
+/// expression past the error.
+#[test]
+fn lexer_errors_fail() {
+    if z3_missing() {
+        return;
+    }
+    let (code, out, err) = run(&[
+        "--spec-check",
+        "--spec-check-runs",
+        "16",
+        "tests/spec_check_gate/lexer_error_trusted.sol",
+    ]);
+    assert_eq!(code, Some(2), "{out}\n{err}");
+    assert!(err.contains("spec errors"), "{err}");
+    assert!(!out.contains("spec-check results"), "{out}");
+}
