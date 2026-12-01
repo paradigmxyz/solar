@@ -3213,7 +3213,10 @@ class SpecConnectAnyCaller(unittest.TestCase):
             )
             text = "\n".join(lines)
             self.assertIn("theorem f_holds_from", text)
-            self.assertIn("holdsFn_of_tree_from hdd", text)
+            # Typed parameter bounds (widthsOfT), so bytesN parameters get the spec too.
+            self.assertIn("SolidCore.Verify.AnyCaller.holdsFn_of_tree_fromT hdd", text)
+            self.assertIn("widthsOfT f.params f.paramAbiCleanups)", text)
+            self.assertNotIn("widthsOf f.params", text)
             self.assertIn("#print axioms f_holds_from", text)
             self.assertNotIn("0x2000", text)
             self.assertNotIn(" ctxOf ", text)

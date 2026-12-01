@@ -199,7 +199,7 @@ PROBE_SYM = """    for fs in ({bundle}).spec.specs do
         match eraseFnSym (envOf c.core) {ns}.fuel f with
         | none => IO.println s!"SPEC_CONNECT sym {{fs.name}} noerase"
         | some t =>
-          IO.println s!"SPEC_CONNECT sym {{fs.name}} {{f.payable}} {{(repr (widthsOf f.params f.paramAbiCleanups)).pretty 100000}} TREE {{(repr t).pretty 100000}}"
+          IO.println s!"SPEC_CONNECT sym {{fs.name}} {{f.payable}} {{(repr (widthsOfT f.params f.paramAbiCleanups)).pretty 100000}} TREE {{(repr t).pretty 100000}}"
 """
 
 
@@ -540,7 +540,7 @@ def any_caller_refusal(sym, slots, tree_only=False):
     if payable:
         return "payable: a call with value runs its tree, which holdsFn_of_tree_from does not cover"
     if ws is None:
-        return "its argument widths are not known (widthsOf)"
+        return "its argument widths are not known (widthsOfT)"
     if slots[0] or slots[1]:
         return "reads mappings, which the every-caller proof does not cover yet"
     return None
@@ -1151,7 +1151,8 @@ def from_block(
 ):
     """--any-caller: `fid`'s spec of SolidCore's run sent by every account `a < 2 ^ 160` other than the
     contract, each in its own context (`ctxOfCallFrom a`), at every value below `2 ^ 256`
-    (`SolidCore.Spec.holdsFn_of_tree_from`, Verify/Spec/TreeFrom.lean), from the symbolic-caller
+    (`SolidCore.Verify.AnyCaller.holdsFn_of_tree_fromT`, Verify/AnyCaller/Spec.lean: TreeFrom.lean's
+    `holdsFn_of_tree_from` with typed parameter bounds, `widthsOfT`), from the symbolic-caller
     tree `{fid}_tree_from`. No theorem of it names the fixed `ctx`, `ctxOf` or a literal caller;
     what each theorem proves is checked by the kernel when the module builds."""
     ds = f"{fid}_tree_from, {fid}_spec, {mod}.spec, {bundle}, SolidCore.Spec.ctxAt, hca"
@@ -1172,7 +1173,7 @@ def from_block(
         f"def {fid}_erase_from? : Option (Nat × Option Tree × Bool × Option (List Nat)) :=",
         f"  match {ns}.contract? with",
         f"  | .ok c => (c.core.findFunctionBySelector? (fn_{fid}).sel).map fun f =>",
-        f"      (f.params.length, eraseFnSym (envOf c.core) {ns}.fuel f, f.payable, widthsOf f.params f.paramAbiCleanups)",
+        f"      (f.params.length, eraseFnSym (envOf c.core) {ns}.fuel f, f.payable, widthsOfT f.params f.paramAbiCleanups)",
         "  | .error _ => none",
         "",
         f"kernel_rfl {fid}_erase_from_eq {fid}_erase_from? (some ({n}, some {fid}_tree_from, {payable}, {wsl})) using {usings}",
@@ -1233,7 +1234,7 @@ def from_block(
         f"  have hmap := {fid}_erase_from_eq",
         f"  simp only [{fid}_erase_from?, hc, Option.map_eq_some_iff, Prod.mk.injEq] at hmap",
         "  obtain ⟨f, hf, hlen, hT, hpay, hw⟩ := hmap",
-        f"  exact holdsFn_of_tree_from hdd (by decide) hf (by simpa [fn_{fid}] using hlen) hT hw hpay hstep",
+        f"  exact SolidCore.Verify.AnyCaller.holdsFn_of_tree_fromT hdd (by decide) hf (by simpa [fn_{fid}] using hlen) hT hw hpay hstep",
         f"    (by simpa [fn_{fid}] using {fid}_meets_from) {fid}_value_refuses",
         "",
         f"/-- info: '{mod}.{fid}_holds_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
@@ -2122,6 +2123,12 @@ def main():
                 ["import Verify.Spec.TreeFrom"]
                 if args.any_caller
                 or any(c[0] == "value" for v in attempt.values() for c in v)
+                else []
+            ),
+            # holdsFn_of_tree_fromT: the every-caller spec with typed parameter bounds (widthsOfT).
+            *(
+                ["import Verify.AnyCaller.Spec"]
+                if args.any_caller and not args.tree_only
                 else []
             ),
             *[f"import {m}" for m in args.imports],
