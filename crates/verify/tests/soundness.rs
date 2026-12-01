@@ -902,3 +902,66 @@ fn one_row_per_proof() {
         assert!(r.stdout.contains("which needs exactly one"), "{name}\n{}", r.stdout);
     }
 }
+
+/// A second JSON report, from the oracle or from verification, leaves neither believable.
+#[cfg(unix)]
+#[test]
+fn second_report_leaves_the_run_unchecked() {
+    if z3_missing() {
+        return;
+    }
+    let two =
+        shim("two-reports", "\"$SOLAR_VERIFY_REAL\" \"$@\"; code=$?; echo 'JSON []'; exit $code");
+    let real = ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify"));
+    let r = original(
+        "examples/Counter.sol",
+        &[("SOLAR_VERIFY_MUTATE_ORACLE", two.to_str().unwrap()), real],
+    );
+    assert_eq!(r.code, Some(3), "oracle\n{}\n{}", r.stdout, r.stderr);
+    let r = original(
+        "examples/Counter.sol",
+        &[("SOLAR_VERIFY_MUTATE_VERIFIER", two.to_str().unwrap()), real],
+    );
+    assert_eq!(r.code, Some(3), "verifier\n{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("more than one JSON report"), "{}", r.stderr);
+}
+
+/// Each file needs a target: one that passes doesn't stand in for one with nothing to test.
+#[test]
+fn every_file_needs_a_target() {
+    if z3_missing() {
+        return;
+    }
+    let r = run(
+        &[
+            "--spec-check-all",
+            "--spec-check-runs",
+            "16",
+            "examples/Counter.sol",
+            "tests/soundness/no_target.sol",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("no_target.sol"), "{}", r.stderr);
+}
+
+/// A spec error in any file fails the check before a single verdict is printed.
+#[test]
+fn spec_error_anywhere_prints_no_verdict() {
+    if z3_missing() {
+        return;
+    }
+    let r = run(
+        &[
+            "--spec-check-all",
+            "--spec-check-runs",
+            "16",
+            "examples/Counter.sol",
+            "tests/soundness/spec_error_violated.sol",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    assert!(!r.stdout.contains('\u{2714}') && !r.stdout.contains('\u{2718}'), "{}", r.stdout);
+}
