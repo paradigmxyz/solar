@@ -338,7 +338,9 @@ fn sources_digest(
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
     for f in files {
-        let name = f.name.display().to_string();
+        // The name as the source map keys it, not its display, which depends on the session's
+        // roots and so differs between a parent that loaded several files and a worker.
+        let name = format!("{:?}", f.name);
         h.update((name.len() as u64).to_le_bytes());
         h.update(name.as_bytes());
         h.update((f.src.len() as u64).to_le_bytes());
