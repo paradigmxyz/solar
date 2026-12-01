@@ -35,8 +35,8 @@ class ControlFlow(unittest.TestCase):
 
     def test_fuel(self):
         f = fixed_fuel.fuel(self.LOOP, 10)
-        self.assertEqual((f["header"], f["B"], f["E"], f["X"]), (2, 2, 1, 2))
-        self.assertEqual(f["F"], f["E"] + 10 * f["B"] + f["X"])
+        self.assertEqual((f.header, f.B, f.E, f.X), (2, 2, 1, 2))
+        self.assertEqual(f.F, f.E + 10 * f.B + f.X)
 
     def test_fuel_counts_a_revert_exit(self):
         # The body can revert (bb3): the exit path through it is longer and counts.
@@ -47,7 +47,7 @@ class ControlFlow(unittest.TestCase):
             [op("revert")],
         ]
         f = fixed_fuel.fuel(blocks, 4)
-        self.assertEqual((f["header"], f["B"], f["X"]), (1, 2, 3))
+        self.assertEqual((f.header, f.B, f.X), (1, 2, 3))
 
     def test_no_loop(self):
         with self.assertRaisesRegex(fixed_fuel.Unsupported, "0 loops"):
@@ -120,6 +120,237 @@ class Contracts(unittest.TestCase):
         code, ob, line = self.stage("nested.sol")
         self.assertEqual((code, ob["verdict"]), (3, "unsupported"))
         self.assertTrue(line.startswith("BLOCKED: loop: a nested loop"))
+
+
+class Documents(unittest.TestCase):
+    """The obligation record and the certificate's view are parsed strictly: an unknown key and a
+    wrongly typed field are refused, the message naming the key."""
+
+    OB: ClassVar = {
+        "kind": "fixed-fuel",
+        "loop": {"function": "run", "src": "1:2:0", "M": 10, "limit": "literal"},
+        "final_evm_ir": "Evm7",
+        "header": 5,
+        "B": 2,
+        "X": 3,
+        "E": 1,
+        "F": 24,
+        "M": 10,
+        "bmax": 22,
+        "memory": 6,
+        "per_iteration_gas": 972400,
+        "exit_gas": 1944806,
+        "G": 11668806,
+        "verdict": "bounded",
+        "lean": "Verify.Gas.FixedFuel.verdictOf (some 10) 972400 1944806",
+    }
+
+    def test_passes(self):
+        self.assertEqual(
+            fixed_fuel.verdict_line(self.OB),
+            (0, "BOUNDED 11668806: 10 iterations of at most 2 blocks, fuel 24"),
+        )
+
+    def test_unknown_key(self):
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError, r"fixed-fuel obligation: unknown key 'Kmax'"
+        ):
+            fixed_fuel.verdict_line({**self.OB, "Kmax": 1})
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError,
+            r"fixed-fuel obligation\.loop: unknown key 'fn'",
+        ):
+            fixed_fuel.verdict_line(
+                {**self.OB, "loop": {**self.OB["loop"], "fn": "run"}}
+            )
+
+    def test_wrong_type(self):
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError,
+            r"fixed-fuel obligation\.G: expected an integer, not a string",
+        ):
+            fixed_fuel.verdict_line({**self.OB, "G": "11668806"})
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError,
+            r"fixed-fuel obligation\.verdict: expected one of",
+        ):
+            fixed_fuel.verdict_line({**self.OB, "verdict": "fine"})
+
+    def test_certificate_view(self):
+        v = fixed_fuel.schema.parse(
+            fixed_fuel.CertFacts,
+            {"costs": [3, 9], "top": 128, "env": False},
+            "certificate",
+        )
+        self.assertEqual(fixed_fuel.gas_parts(v), (9, 12 + 16 // 512))
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError,
+            r"certificate\.top: expected an integer, not a string",
+        ):
+            fixed_fuel.schema.parse(
+                fixed_fuel.CertFacts, {"costs": [3], "top": "128"}, "certificate"
+            )
+
+
+class AstView(unittest.TestCase):
+    """The AST view validates every key the stage consumes when it is built: a wrongly typed
+    consumed key is refused, naming its path; a key the stage does not consume stays opaque."""
+
+    LIT: ClassVar = {
+        "nodeType": "Literal",
+        "kind": "number",
+        "value": "10",
+        "id": 5,
+        "src": "1:2:0",
+    }
+
+    def ast(self, cond):
+        loop = {
+            "nodeType": "ForStatement",
+            "id": 4,
+            "src": "0:9:0",
+            "initializationExpression": {
+                "nodeType": "VariableDeclarationStatement",
+                "id": 3,
+                "declarations": [
+                    {
+                        "nodeType": "VariableDeclaration",
+                        "id": 2,
+                        "name": "i",
+                        "typeDescriptions": {"typeString": "uint256"},
+                        # VariableDeclaration's own value (a node or null) is not consumed: opaque.
+                        "value": None,
+                    }
+                ],
+                "initialValue": {**self.LIT, "value": "0"},
+            },
+            "condition": cond,
+            "loopExpression": {
+                "nodeType": "ExpressionStatement",
+                "id": 7,
+                "expression": {
+                    "nodeType": "UnaryOperation",
+                    "id": 8,
+                    "operator": "++",
+                    "subExpression": {
+                        "nodeType": "Identifier",
+                        "id": 9,
+                        "referencedDeclaration": 2,
+                    },
+                },
+            },
+            "body": {"nodeType": "Block", "id": 10, "statements": []},
+        }
+        fn = {
+            "nodeType": "FunctionDefinition",
+            "id": 11,
+            "name": "run",
+            "kind": "function",
+            "body": {"nodeType": "Block", "id": 12, "statements": [loop]},
+        }
+        c = {
+            "nodeType": "ContractDefinition",
+            "id": 13,
+            "name": "C",
+            "contractKind": "contract",
+            "abstract": False,
+            "nodes": [fn],
+        }
+        return {"nodeType": "SourceUnit", "id": 14, "nodes": [c]}
+
+    def cond(self, **kw):
+        return {
+            "nodeType": "BinaryOperation",
+            "id": 6,
+            "operator": "<",
+            "leftExpression": {
+                "nodeType": "Identifier",
+                "id": 15,
+                "referencedDeclaration": 2,
+            },
+            "rightExpression": self.LIT,
+            **kw,
+        }
+
+    def test_passes(self):
+        (lp,) = fixed_fuel.source_loops(self.ast(self.cond()), "C")
+        self.assertEqual((lp.function, lp.M, lp.limit), ("run", 10, "literal"))
+
+    def test_wrong_literal_value(self):
+        bad = self.cond(rightExpression={**self.LIT, "value": 10})
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError,
+            r"^ast\.nodes\[0\]\.nodes\[0\]\.body\.statements\[0\]\.condition\.rightExpression\.value: "
+            r"expected a string or null, not an integer$",
+        ):
+            fixed_fuel.source_loops(self.ast(bad), "C")
+
+    def test_wrong_reference(self):
+        bad = self.cond(
+            leftExpression={
+                "nodeType": "Identifier",
+                "id": 15,
+                "referencedDeclaration": "2",
+            }
+        )
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError,
+            r"condition\.leftExpression\.referencedDeclaration: expected an integer or null, not a string$",
+        ):
+            fixed_fuel.source_loops(self.ast(bad), "C")
+
+    def test_wrong_child(self):
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError,
+            r"\.condition: expected an object or null, not a string$",
+        ):
+            fixed_fuel.source_loops(self.ast("i < 10"), "C")
+
+    def test_wrong_type_string(self):
+        ast = self.ast(self.cond())
+        decl = ast["nodes"][0]["nodes"][0]["body"]["statements"][0][
+            "initializationExpression"
+        ]
+        decl["declarations"][0]["typeDescriptions"]["typeString"] = 256
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError,
+            r"declarations\[0\]\.typeDescriptions\.typeString: expected a string or null",
+        ):
+            fixed_fuel.source_loops(ast, "C")
+
+    def test_missing_ids_refused(self):
+        """A counter declaration with no id and an Identifier with no referencedDeclaration would
+        compare equal (None == None); each is refused, naming its key."""
+        ast = self.ast(self.cond())
+        loop = ast["nodes"][0]["nodes"][0]["body"]["statements"][0]
+        del loop["initializationExpression"]["declarations"][0]["id"]
+        del loop["condition"]["leftExpression"]["referencedDeclaration"]
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError,
+            r"^ast\.nodes\[0\]\.nodes\[0\]\.body\.statements\[0\]\.initializationExpression"
+            r"\.declarations\[0\]: missing key 'id'$",
+        ):
+            fixed_fuel.source_loops(ast, "C")
+        ast = self.ast(self.cond())
+        loop = ast["nodes"][0]["nodes"][0]["body"]["statements"][0]
+        del loop["condition"]["leftExpression"]["referencedDeclaration"]
+        with self.assertRaisesRegex(
+            fixed_fuel.schema.SchemaError,
+            r"\.condition\.leftExpression: missing key 'referencedDeclaration'$",
+        ):
+            fixed_fuel.source_loops(ast, "C")
+
+    def test_value_opaque_off_literal(self):
+        ast = self.ast(self.cond())
+        decl = ast["nodes"][0]["nodes"][0]["body"]["statements"][0][
+            "initializationExpression"
+        ]
+        decl["declarations"][0]["value"] = {
+            "nodeType": "Literal",
+            "kind": "number",
+            "value": "1",
+        }
+        self.assertEqual(len(fixed_fuel.source_loops(ast, "C")), 1)
 
 
 class StackBound(unittest.TestCase):

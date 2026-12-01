@@ -14,6 +14,7 @@ side (the generated module building, and refusing mutated modules for their proo
 tools/certify/loop_resources_check.sh.
 """
 
+import json
 import os
 import pathlib
 import re
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from typing import ClassVar
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -118,7 +120,7 @@ class Words(unittest.TestCase):
         self.assertEqual(loop_resources.hyp(("var", "w"), True), "¬w = 0")
 
     def test_evaluate(self):
-        f = {"cv": 0, "cds": 36, "sel": 7}
+        f = loop_resources.CallFacts(cv=0, cds=36, sel=7)
         sel = ("op", "shr", loop_resources.lit(224), ("cdw", loop_resources.lit(0)))
         self.assertEqual(
             loop_resources.evaluate(("op", "eq", sel, loop_resources.lit(7)), f), 1
@@ -554,6 +556,156 @@ contract C {
                 generate(export(src, tmp))
         finally:
             shutil.rmtree(tmp)
+
+
+class GasTerm(unittest.TestCase):
+    """The obligation's per-call gas term: K * perIter + exit, from the same numbers."""
+
+    @staticmethod
+    def fuel(B, E, X):
+        return loop_resources.fixed_fuel.Fuel(header=8, B=B, X=X, E=E, F=E + B + X)
+
+    def test_term(self):
+        g = loop_resources.gas_term(self.fuel(2, 2, 3), 32, 12)
+        self.assertEqual(g.term, "K * 1414400 + 3536012")
+        self.assertEqual(g.lean, "Verify.Gas.Loop.callGas 1414400 3536012")
+        self.assertEqual(g.fits_up_to, 13042098468400)
+        self.assertLess(g.fits_up_to * 1414400 + 3536012, 2**64)
+        self.assertGreaterEqual((g.fits_up_to + 1) * 1414400 + 3536012, 2**64)
+        self.assertEqual(g.proof.certified, "Verify.Gas.Loop.certified_per_call")
+
+    def test_term_follows_the_numbers(self):
+        # One block more an iteration is one more per-iteration block cost in the term.
+        a = loop_resources.gas_term(self.fuel(2, 2, 3), 32, 12)
+        b = loop_resources.gas_term(self.fuel(3, 2, 3), 32, 12)
+        self.assertEqual(b.term, "K * 2121600 + 3536012")
+        self.assertLess(b.fits_up_to, a.fits_up_to)
+
+
+class Documents(unittest.TestCase):
+    """The obligation (with its gas term), the joint consumer, the source and the ABI functions are
+    parsed strictly where they enter: an unknown key and a wrongly typed field are refused, the
+    message naming the key, before any file is read."""
+
+    OB: ClassVar = {
+        "header": 8,
+        "B": 2,
+        "X": 3,
+        "E": 2,
+        "F": 7,
+        "M": "K",
+        "gas_term": {
+            "kind": "per-call",
+            "term": "K * 1414400 + 3536012",
+            "lean": "Verify.Gas.Loop.callGas 1414400 3536012",
+            "valid": "Verify.Gas.Loop.Fits Valid iters 1414400 3536012",
+            "fits_up_to": 13042098468400,
+            "tree": "Verify.Gas.Loop.LTree.seq (.leaf 2) (.loop K (.leaf 2) 3)",
+            "proof": {"certified": "a", "resources": "b", "tree": "c", "past": "d"},
+        },
+        "final_evm_ir": "Evm7",
+        "bmax": 32,
+        "memory": 12,
+        "per_iteration_gas": 1414400,
+        "exit_gas": 3536012,
+        "selector": "0xb20eb4c4",
+    }
+    S = loop_resources.schema
+
+    def gen(self, ob, **kw):
+        return loop_resources.generate(
+            ns="N",
+            contract="C",
+            last="evm7",
+            gen_dir=pathlib.Path("/nonexistent"),
+            ob=ob,
+            code_term="code",
+            code_import="M",
+            sel=1,
+            nargs=1,
+            **kw,
+        )
+
+    def test_round_trip(self):
+        ob = self.S.parse(loop_resources.Obligation, self.OB, "obligation")
+        self.assertEqual(ob.gas_term.fits_up_to, 13042098468400)
+        self.assertEqual(json.dumps(self.S.dump(ob)), json.dumps(self.OB))
+
+    def test_obligation_unknown_key(self):
+        with self.assertRaisesRegex(
+            self.S.SchemaError, r"^obligation: unknown key 'Kmax'$"
+        ):
+            self.gen({**self.OB, "Kmax": 1})
+        bad = {**self.OB, "gas_term": {**self.OB["gas_term"], "pi": 1}}
+        with self.assertRaisesRegex(
+            self.S.SchemaError, r"^obligation\.gas_term: unknown key 'pi'$"
+        ):
+            self.gen(bad)
+
+    def test_obligation_wrong_type(self):
+        with self.assertRaisesRegex(
+            self.S.SchemaError,
+            r"^obligation\.per_iteration_gas: expected an integer, not a string$",
+        ):
+            self.gen({**self.OB, "per_iteration_gas": "1414400"})
+        bad = {**self.OB, "gas_term": {**self.OB["gas_term"], "kind": "tiers"}}
+        with self.assertRaisesRegex(
+            self.S.SchemaError, r"^obligation\.gas_term\.kind: expected one of"
+        ):
+            self.gen(bad)
+
+    def test_joint_and_source(self):
+        joint = {
+            "composed": "a",
+            "bound": "5",
+            "code_same": "c",
+            "runtime": "r",
+            "import": "M",
+        }
+        with self.assertRaisesRegex(
+            self.S.SchemaError, r"^joint: unknown key 'extra'$"
+        ):
+            self.gen(self.OB, joint={**joint, "extra": 1})
+        with self.assertRaisesRegex(
+            self.S.SchemaError, r"^joint\.bound: expected a string, not an integer$"
+        ):
+            self.gen(self.OB, joint={**joint, "bound": 5})
+        with self.assertRaisesRegex(
+            self.S.SchemaError, r"^source: unknown key 'import'$"
+        ):
+            self.gen(self.OB, source={"import": ["M"]})
+        with self.assertRaisesRegex(
+            self.S.SchemaError, r"^source\.imports\[0\]: expected a string"
+        ):
+            self.gen(self.OB, source={"imports": [1]})
+
+    def test_functions(self):
+        def run(fs):
+            return loop_resources.for_run(
+                None,
+                None,
+                "C",
+                {},
+                fs,
+                "/nonexistent",
+                ns="N",
+                code_term="c",
+                code_import="M",
+            )
+
+        ok = {
+            "signature": "bump(uint256)",
+            "selector": "0xb20eb4c4",
+            "params": ["uint256"],
+        }
+        with self.assertRaisesRegex(
+            self.S.SchemaError, r"^functions\[0\]: unknown key 'sel'$"
+        ):
+            run([{**ok, "sel": 1}])
+        with self.assertRaisesRegex(
+            self.S.SchemaError, r"^functions\[0\]\.params: expected an array"
+        ):
+            run([{**ok, "params": "uint256"}])
 
 
 if __name__ == "__main__":

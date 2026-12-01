@@ -61,19 +61,107 @@ stage from the source to the final EVM IR; the erasure join (`eraseLoop_certifie
 this module's `premises` for its fixed-fuel part.
 """
 
+import dataclasses
 import pathlib
 import re
 import sys
+import typing
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import asm_cert
 import export_ns
 import fixed_fuel
+import loop_gas_schema as schema
 
 Unsupported = fixed_fuel.Unsupported
 
 WORD = 2**256
+
+
+# --- the documents: the obligation (with its gas term), the joint consumer, the source, the ABI ---
+
+
+@dataclasses.dataclass
+class GasProof:
+    """The theorems (solidity-lean Verify/Gas/Loop) a statement of the per-call gas term is proved
+    with. past names the theorem a statement would need to state equivalence on the calls past the
+    fit; no statement final.py writes states that, so it is a pointer, not a claim."""
+
+    certified: str
+    resources: str
+    tree: str
+    past: str
+
+
+@dataclasses.dataclass
+class GasTerm:
+    """The statement's gas at the call's own iteration count K (the obligation's gas_term)."""
+
+    kind: typing.Literal["per-call"]
+    term: str
+    lean: str
+    valid: str
+    fits_up_to: int | None
+    tree: str
+    proof: GasProof
+
+
+@dataclasses.dataclass
+class Obligation:
+    """The obligation's JSON document: fixed_fuel's numbers for the export's one loop (or the one
+    loop a selector's calls reach), with no iteration bound (M is the valid calls' K)."""
+
+    header: int
+    B: int
+    X: int
+    E: int
+    F: int
+    M: str
+    gas_term: GasTerm
+    final_evm_ir: str
+    bmax: int
+    memory: int
+    per_iteration_gas: int
+    exit_gas: int
+    selector: str | schema.Absent = schema.ABSENT
+
+
+@dataclasses.dataclass
+class Joint:
+    """The lifecycle run's composed theorem the joint consumer states (generic.py writes it)."""
+
+    composed: str
+    bound: str
+    code_same: str
+    runtime: str
+    import_: str = schema.field(json="import")
+
+
+@dataclasses.dataclass
+class Source:
+    """The modules the generated module imports beside the export's."""
+
+    imports: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
+class FunctionSig:
+    """One function of the run's ABI as generic.py gives it."""
+
+    signature: str
+    selector: str
+    params: list[str]
+
+
+@dataclasses.dataclass
+class CallFacts:
+    """What the call fixes for the symbolic run: its callvalue, calldata size and selector."""
+
+    cv: int | None = None
+    cds: int | None = None
+    sel: int | None = None
+
 
 # --- symbolic words ----------------------------------------------------------------------------
 
@@ -133,11 +221,11 @@ def evaluate(e, facts):
     if k == "lit":
         return e[1]
     if k == "cv":
-        return facts.get("cv")
+        return facts.cv
     if k == "cds":
-        return facts.get("cds")
+        return facts.cds
     if k == "op" and e[1] == "shr" and e[2] == lit(224) and e[3] == ("cdw", lit(0)):
-        return facts.get("sel")
+        return facts.sel
     if k == "op":
         vs = [evaluate(a, facts) for a in e[2:]]
         if None in vs:
@@ -325,7 +413,11 @@ class Module:
         fixes the rest."""
         abs_st, args = abstract(stack)
         js, end = run_path(
-            BLOCKS[b], abs_st, "s", {}, choices_for(BLOCKS[b], stack, facts, choices)
+            BLOCKS[b],
+            abs_st,
+            "s",
+            CallFacts(),
+            choices_for(BLOCKS[b], stack, facts, choices),
         )
         key = (b, repr(abs_st), repr([(repr(c), t) for c, t, _ in js]), end_kind)
         if key not in self.cache:
@@ -715,10 +807,49 @@ def generate(
     joint=None,
     source=None,
 ):
-    """The Lean module's text. OB is fixed_fuel.obligation's result for this export, and code_term
-    the run's fresh runtime bytes. The shapes are tried in order (shapes_of); the first whose every
-    path closes is the proof, and when none does every refusal is named."""
+    """The Lean module's text, for loop_final.py, which holds the JSON documents: OB (obligation's
+    JSON for this export), JOINT and SOURCE are parsed here, at the boundary, and generate_typed
+    writes the module."""
+    return generate_typed(
+        ns=ns,
+        contract=contract,
+        last=last,
+        gen_dir=gen_dir,
+        ob=schema.parse(Obligation, ob, "obligation"),
+        code_term=code_term,
+        code_import=code_import,
+        sel=sel,
+        nargs=nargs,
+        limit_arg=limit_arg,
+        K=K,
+        joint=schema.parse(Joint, joint, "joint") if joint is not None else None,
+        source=schema.parse(Source, source, "source")
+        if source is not None
+        else Source(),
+    )
+
+
+def generate_typed(
+    *,
+    ns,
+    contract,
+    last,
+    gen_dir,
+    ob,
+    code_term,
+    code_import,
+    sel,
+    nargs,
+    limit_arg=None,
+    K=None,
+    joint=None,
+    source=None,
+):
+    """The Lean module's text. OB is the export's Obligation, JOINT a Joint or None, SOURCE a
+    Source, and code_term the run's fresh runtime bytes. The shapes are tried in order (shapes_of);
+    the first whose every path closes is the proof, and when none does every refusal is named."""
     global BLOCKS
+    source = source if source is not None else Source()
     text = (gen_dir / f"{last[0].upper() + last[1:]}.lean").read_text()
     outside = asm_cert.outside(text)
     if outside:
@@ -726,10 +857,10 @@ def generate(
             f"the final EVM IR is outside the loop checker's fragment: {outside}"
         )
     BLOCKS = asm_cert.parse_program(text)
-    H, _B, X, E = ob["header"], ob["B"], ob["X"], ob["E"]
+    H, _B, X, E = ob.header, ob.B, ob.X, ob.E
     if X < 1:
         raise Unsupported("the exit takes no block")
-    facts = {"cv": 0, "cds": 4 + 32 * nargs, "sel": sel}
+    facts = CallFacts(cv=0, cds=4 + 32 * nargs, sel=sel)
 
     # The header: its depth from every entry path.
     arrivals = []
@@ -798,7 +929,7 @@ def emit(
 ):
     """The module for one shape, or Unsupported."""
     prog = f"{export_ns.of_gen(gen_dir)}.{last}"
-    H, B, X, E = ob["header"], ob["B"], ob["X"], ob["E"]
+    H, B, X, E = ob.header, ob.B, ob.X, ob.E
     mod = Module(prog)
     fact_names = ["hcv", "hsz", "hsel"]
     W = [("var", f"w{i}") for i in range(n)]
@@ -903,11 +1034,11 @@ def emit(
     hx = re.search(r'def bytecodeHex : String :=\n  "([0-9a-f]+)"', bt)
     code = bytes.fromhex(hx.group(1))
     inferred = fixed_fuel.infer(text, code)
-    cert, maxs = asm_cert.lean_cert(inferred)
-    bmax = max(inferred["costs"]) if inferred["costs"] else 0
-    if bmax != ob["bmax"]:
+    cert, maxs = asm_cert.lean_cert(schema.raw(inferred))
+    bmax = fixed_fuel.gas_parts(inferred)[0]
+    if bmax != ob.bmax:
         raise Unsupported("the certificate's block cost differs from the obligation's")
-    pi, ex = ob["per_iteration_gas"], ob["exit_gas"]
+    pi, ex = ob.per_iteration_gas, ob.exit_gas
     Kmax = (2**64 - 1 - ex) // pi if ex < 2**64 else -1
     if Kmax < 0:
         raise Unsupported(
@@ -1010,9 +1141,9 @@ abbrev M : Nat := {Mc}
 admits, that theorem; this run's runtime bytes are the bytes it names; and on the same bytes the
 final EVM IR's stage (to itself), totality, `Loops` from the entry, an inhabited `Valid K` and
 `Shapes.Resources` at `K * {pi} + {ex}` gas. -/
-theorem joint {{K : Nat}} (hK : K ≤ {joint["bound"]}) :
-    type_of% ({joint["composed"]} hK) ∧
-    code = SolidCore.Verify.Generic.runtimeCode {joint["runtime"]} ∧
+theorem joint {{K : Nat}} (hK : K ≤ {joint.bound}) :
+    type_of% ({joint.composed} hK) ∧
+    code = SolidCore.Verify.Generic.runtimeCode {joint.runtime} ∧
     (∃ call, Valid K call) ∧
     Stage (evmirSem Shapes.oracle) (evmirSem Shapes.oracle) {prog} {prog} (Valid K) ∧
     (∀ call, Valid K call → ∃ obs, (evmirSem Shapes.oracle).run {prog} call = some obs) ∧
@@ -1021,7 +1152,7 @@ theorem joint {{K : Nat}} (hK : K ≤ {joint["bound"]}) :
     SolidCore.Refinement.Shapes.Resources (evmirSem Shapes.oracle) {prog} code (Valid K)
       (fun _ => K * {pi} + {ex}) := by
   have hK' : K ≤ Kmax := Nat.le_trans hK (by decide)
-  exact ⟨{joint["composed"]} hK, {joint["code_same"]}, inhabited K, Stage.refl _ _ _,
+  exact ⟨{joint.composed} hK, {joint.code_same}, inhabited K, Stage.refl _ _ _,
     total hK', fun o call hv => loops o K call hv, resources_evmir hK'⟩
 
 /-- info: '{ns}.joint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1037,8 +1168,8 @@ theorem joint {{K : Nat}} (hK : K ≤ {joint["bound"]}) :
         code_import,
     ]
     if joint:
-        imports.append(joint["import"])
-    imports += (source or {}).get("imports", [])
+        imports.append(joint.import_)
+    imports += source.imports
     seen = []
     for m in imports:
         if m not in seen:
@@ -1214,7 +1345,7 @@ def restricted_fuel(blocks, facts):
     explore(0, [], 0)
     if len(heads) != 1:
         raise Unsupported(
-            f"calls of selector {facts.get('sel', 0):#x} reach {len(heads)} loop headers; "
+            f"calls of selector {facts.sel or 0:#x} reach {len(heads)} loop headers; "
             "the restriction takes exactly one"
         )
     h = heads.pop()
@@ -1245,15 +1376,44 @@ def restricted_fuel(blocks, facts):
         fixed_fuel.longest(inner, 0, lambda v: 1 + (B if v == h else 0)).values()
     )
     X = max(fixed_fuel.longest(inner, h, lambda v: 1).values())
-    return {"header": h, "B": B, "X": X, "E": total - B - X, "F": total}
+    return fixed_fuel.Fuel(header=h, B=B, X=X, E=total - B - X, F=total)
+
+
+def gas_term(f, bmax, mem):
+    """The statement's gas at the call's own iteration count K and the theorems that prove it
+    (solidity-lean Verify/Gas/Loop): K * perIter + exit on the calls whose own gas is below 2^64
+    (Fits), nothing stated past it; the loop's tree for composing it with other loops (GasTerm,
+    of the loop's numbers F: fixed_fuel.Fuel)."""
+    pi = fixed_fuel.ITEM * f.B * bmax
+    ex = fixed_fuel.ITEM * (f.E + f.X) * bmax + mem
+    return GasTerm(
+        kind="per-call",
+        term=f"K * {pi} + {ex}",
+        lean=f"Verify.Gas.Loop.callGas {pi} {ex}",
+        valid=f"Verify.Gas.Loop.Fits Valid iters {pi} {ex}",
+        fits_up_to=(2**64 - 1 - ex) // pi if pi else None,
+        tree=f"Verify.Gas.Loop.LTree.seq (.leaf {f.E}) (.loop K (.leaf {f.B}) {f.X})",
+        proof=GasProof(
+            certified="Verify.Gas.Loop.certified_per_call",
+            resources="Verify.Gas.Loop.resources_per_call",
+            tree="Verify.Gas.Loop.resources_of_tree",
+            past="Verify.Gas.Loop.equiv_past",
+        ),
+    )
 
 
 def obligation(gen_dir, plain, sel=None, nargs=None):
+    """The obligation's JSON, for loop_final.py and the driver, which hold it as JSON:
+    compute_obligation's Obligation, serialized here, at the boundary."""
+    return schema.dump(compute_obligation(gen_dir, plain, sel, nargs))
+
+
+def compute_obligation(gen_dir, plain, sel=None, nargs=None):
     """fixed_fuel's numbers for the export's one loop, with no iteration bound: the bound is the
     valid calls' (K), so the verdict is proved for every K up to Kmax. With SEL (and NARGS, the
     call's word arguments) the numbers are those of the one loop that calls of that selector
     reach (restricted_fuel), so a final EVM IR with a loop per function is taken one function at
-    a time; without it the final EVM IR must have exactly one loop."""
+    a time; without it the final EVM IR must have exactly one loop. Returns the Obligation."""
     final = fixed_fuel.last_evm(gen_dir)
     text = final.read_text()
     outside = asm_cert.outside(text)
@@ -1267,21 +1427,23 @@ def obligation(gen_dir, plain, sel=None, nargs=None):
     else:
         if nargs is None:
             raise Unsupported("a selector restriction needs the call's argument count")
-        f = restricted_fuel(blocks, {"cv": 0, "cds": 4 + 32 * nargs, "sel": sel})
-    inferred = fixed_fuel.infer(text, bytes.fromhex(plain))
-    bmax = max(inferred["costs"]) if inferred["costs"] else 0
-    words = inferred["top"] // 32
-    mem = 3 * words + words * words // 512
-    return {
-        **f,
-        "M": "K",
-        "final_evm_ir": final.stem,
-        "bmax": bmax,
-        "memory": mem,
-        "per_iteration_gas": fixed_fuel.ITEM * f["B"] * bmax,
-        "exit_gas": fixed_fuel.ITEM * (f["E"] + f["X"]) * bmax + mem,
-        **({"selector": f"{sel:#010x}"} if sel is not None else {}),
-    }
+        f = restricted_fuel(blocks, CallFacts(cv=0, cds=4 + 32 * nargs, sel=sel))
+    bmax, mem = fixed_fuel.gas_parts(fixed_fuel.infer(text, bytes.fromhex(plain)))
+    return Obligation(
+        header=f.header,
+        B=f.B,
+        X=f.X,
+        E=f.E,
+        F=f.F,
+        M="K",
+        gas_term=gas_term(f, bmax, mem),
+        final_evm_ir=final.stem,
+        bmax=bmax,
+        memory=mem,
+        per_iteration_gas=fixed_fuel.ITEM * f.B * bmax,
+        exit_gas=fixed_fuel.ITEM * (f.E + f.X) * bmax + mem,
+        selector=f"{sel:#010x}" if sel is not None else schema.ABSENT,
+    )
 
 
 def for_run(
@@ -1289,33 +1451,38 @@ def for_run(
 ):
     """The module for this run's source: the stage export of the run's own compiler, the loop's
     function from the source (fixed_fuel.source_loops) and its selector and arity from the run's
-    ABI. Returns (text, facts)."""
+    ABI (FUNCTIONS: FunctionSig documents) and JOINT (a Joint document or None), both parsed here,
+    at the boundary generic.py calls. Returns (text, facts): facts is the obligation's JSON with the
+    function's signature and selector and the runtime bytes."""
     import generic
 
+    functions = [
+        schema.parse(FunctionSig, f, f"functions[{i}]") for i, f in enumerate(functions)
+    ]
+    joint = schema.parse(Joint, joint, "joint") if joint is not None else None
     loops = fixed_fuel.source_loops(ast, contract)
     if len(loops) != 1:
         raise Unsupported(
             f"the source has {len(loops)} loops; this generator takes exactly one"
         )
-    fname = loops[0].get("function") or loops[0].get("fn") or loops[0].get("name")
-    fns = [f for f in functions if f["signature"].split("(")[0] == fname]
+    fname = loops[0].function
+    fns = [f for f in functions if f.signature.split("(")[0] == fname]
     if len(fns) != 1:
         raise Unsupported(
             f"the loop's function {fname} is not one external function of the ABI"
         )
     fn = fns[0]
-    if any(p != "uint256" for p in fn["params"]):
-        raise Unsupported(f"{fn['signature']}: only uint256 arguments are supported")
+    if any(p != "uint256" for p in fn.params):
+        raise Unsupported(f"{fn.signature}: only uint256 arguments are supported")
     plain, err = generic.export_stages(solar, src, contract, tmp)
     if plain is None:
         raise Unsupported(
             "the stage exporter rejects the contract: " + (err or "").strip()[:300]
         )
     gen = pathlib.Path(tmp) / "gen" / contract
-    ob = obligation(gen, plain)
-    last = ob["final_evm_ir"]
-    last = last[0].lower() + last[1:]
-    text = generate(
+    ob = compute_obligation(gen, plain)
+    last = ob.final_evm_ir[0].lower() + ob.final_evm_ir[1:]
+    text = generate_typed(
         ns=ns,
         contract=contract,
         last=last,
@@ -1323,14 +1490,14 @@ def for_run(
         ob=ob,
         code_term=code_term,
         code_import=code_import,
-        sel=int(fn["selector"], 16),
-        nargs=len(fn["params"]),
+        sel=int(fn.selector, 16),
+        nargs=len(fn.params),
         joint=joint,
     )
     return text, {
-        **ob,
-        "function": fn["signature"],
-        "selector": fn["selector"],
+        **schema.dump(ob),
+        "function": fn.signature,
+        "selector": fn.selector,
         "runtime": plain,
     }
 
@@ -1351,7 +1518,7 @@ def noloop(*, ns, contract, last, gen_dir, plain, sel, nargs, code_term, code_im
             f"the final EVM IR is outside the loop checker's fragment: {outside}"
         )
     BLOCKS = asm_cert.parse_program(text)
-    facts = {"cv": 0, "cds": 4 + 32 * nargs, "sel": sel}
+    facts = CallFacts(cv=0, cds=4 + 32 * nargs, sel=sel)
     depth = [0]
 
     def scan(b, st, d):
@@ -1380,10 +1547,7 @@ def noloop(*, ns, contract, last, gen_dir, plain, sel, nargs, code_term, code_im
 
     en = Tree(mod, H, facts, fact_names, ".next", entry_leaf)
     entry_text = "\n".join(en.walk(0, [], "(State.initial call)", 0, None, 2))
-    inferred = fixed_fuel.infer(text, bytes.fromhex(plain))
-    bmax = max(inferred["costs"]) if inferred["costs"] else 0
-    words = inferred["top"] // 32
-    mem = 3 * words + words * words // 512
+    bmax, mem = fixed_fuel.gas_parts(fixed_fuel.infer(text, bytes.fromhex(plain)))
     gas = fixed_fuel.ITEM * (E + 1) * bmax + mem
     if gas >= 2**64:
         raise Unsupported("the fixed fuel's gas is not below 2^64")
