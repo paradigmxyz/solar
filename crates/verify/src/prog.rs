@@ -195,6 +195,78 @@ impl<'a> Program<'a> {
     pub(crate) fn struct_fields(&self, name: &str) -> Option<&Vec<(String, Ty)>> {
         self.structs.iter().find(|(n, _)| n == name).map(|(_, f)| f)
     }
+
+    /// Resolves a struct name (optional `Owner.` qualifier plus bare `name`) in `scope`'s
+    /// linearization, returning its canonical key in `self.structs`.
+    pub(crate) fn resolve_struct(
+        &self,
+        scope: Option<&Contract<'a>>,
+        qual: Option<&str>,
+        name: &str,
+    ) -> Option<&str> {
+        if let Some(q) = qual {
+            let qualified = format!("{q}.{name}");
+            if let Some((k, _)) = self.structs.iter().find(|(n, _)| n == &qualified) {
+                return Some(k.as_str());
+            }
+        } else if let Some(c) = scope {
+            for s in c.lin.iter().rev() {
+                let qualified = format!("{s}.{name}");
+                if let Some((k, _)) = self.structs.iter().find(|(n, _)| n == &qualified) {
+                    return Some(k.as_str());
+                }
+            }
+        }
+        self.structs.iter().find(|(n, _)| n == name).map(|(k, _)| k.as_str())
+    }
+
+    /// Resolves an enum name (optional `Owner.` qualifier plus bare `name`) in `scope`'s
+    /// linearization, returning `(canonical_key, variant_count)`.
+    pub(crate) fn resolve_enum(
+        &self,
+        scope: Option<&Contract<'a>>,
+        qual: Option<&str>,
+        name: &str,
+    ) -> Option<(&str, usize)> {
+        if let Some(q) = qual {
+            let qualified = format!("{q}.{name}");
+            if let Some((k, &v)) = self.enums.get_key_value(&qualified) {
+                return Some((k.as_str(), v));
+            }
+        } else if let Some(c) = scope {
+            for s in c.lin.iter().rev() {
+                let qualified = format!("{s}.{name}");
+                if let Some((k, &v)) = self.enums.get_key_value(&qualified) {
+                    return Some((k.as_str(), v));
+                }
+            }
+        }
+        self.enums.get_key_value(name).map(|(k, &v)| (k.as_str(), v))
+    }
+
+    /// Resolves a user-defined value type (optional `Owner.` qualifier plus bare `name`) in
+    /// `scope`'s linearization, returning `(canonical_key, underlying_ty)`.
+    pub(crate) fn resolve_udvt(
+        &self,
+        scope: Option<&Contract<'a>>,
+        qual: Option<&str>,
+        name: &str,
+    ) -> Option<(&str, &Ty)> {
+        if let Some(q) = qual {
+            let qualified = format!("{q}.{name}");
+            if let Some((k, v)) = self.udvts.get_key_value(&qualified) {
+                return Some((k.as_str(), v));
+            }
+        } else if let Some(c) = scope {
+            for s in c.lin.iter().rev() {
+                let qualified = format!("{s}.{name}");
+                if let Some((k, v)) = self.udvts.get_key_value(&qualified) {
+                    return Some((k.as_str(), v));
+                }
+            }
+        }
+        self.udvts.get_key_value(name).map(|(k, v)| (k.as_str(), v))
+    }
     /// A library function callable as `x.f(args)` (`using L for T`), with `nargs` explicit args.
     /// Every library function callable as `x.f(args)`: overloads (such as OpenZeppelin
     /// TransientSlot's `tload` per slot type) are told apart by the caller.
@@ -231,9 +303,10 @@ struct Builder<'s, 'a> {
     error_names: FxHashSet<String>,
     enums: FxHashMap<String, usize>,
     enum_variants: FxHashMap<String, usize>,
-    udvts: FxHashMap<String, &'a Type<'a>>,
-    struct_items: Vec<&'a ast::ItemStruct<'a>>,
+    udvts: FxHashMap<String, (Option<String>, &'a Type<'a>)>,
+    struct_items: Vec<(String, Option<String>, &'a ast::ItemStruct<'a>)>,
     struct_docs: Vec<(String, &'a ast::DocComments<'a>)>,
+    cur_scopes: Vec<String>,
     decl_stmts: FxHashSet<Span>,
     contract_names: Vec<String>,
     stmt_specs: FxHashMap<Span, Vec<(String, Spec<'a>)>>,
@@ -322,15 +395,50 @@ impl<'s, 'a> Builder<'s, 'a> {
             }
             TypeKind::Function(_) => Ty::Opaque,
             TypeKind::Custom(p) => {
-                let n = p.last().as_str().to_string();
+                let segs: Vec<&str> = p.segments().iter().map(|s| s.as_str()).collect();
+                let (qual, n) = match segs.as_slice() {
+                    [.., q, n] => (Some(*q), *n),
+                    [n] => (None, *n),
+                    [] => (None, ""),
+                };
+                // Try scoped names first (qualified `Owner.Name`, or enclosing contracts in
+                // derived-to-base order), then fall back to bare names.
+                let mut candidates: Vec<String> = vec![];
+                if let Some(q) = qual {
+                    candidates.push(format!("{q}.{n}"));
+                } else {
+                    for s in &self.cur_scopes {
+                        candidates.push(format!("{s}.{n}"));
+                    }
+                }
+                for key in &candidates {
+                    if let Some(k) = self.enums.get(key) {
+                        return Ty::Enum(key.clone(), *k);
+                    }
+                    if self.struct_items.iter().any(|(cn, _, _)| cn == key) {
+                        return Ty::Struct(key.clone());
+                    }
+                    if let Some((owner, u)) = self.udvts.get(key).cloned() {
+                        let saved =
+                            std::mem::replace(&mut self.cur_scopes, owner.into_iter().collect());
+                        let res = self.ty(u);
+                        self.cur_scopes = saved;
+                        return res;
+                    }
+                }
+                let n = n.to_string();
                 if let Some(k) = self.enums.get(&n) {
                     Ty::Enum(n, *k)
-                } else if self.contract_names.contains(&n) {
+                } else if qual.is_none() && self.contract_names.contains(&n) {
                     Ty::Contract(n)
-                } else if self.struct_items.iter().any(|st| st.name.as_str() == n) {
+                } else if self.struct_items.iter().any(|(cn, _, _)| cn == &n) {
                     Ty::Struct(n)
-                } else if let Some(u) = self.udvts.get(&n).copied() {
-                    self.ty(u)
+                } else if let Some((owner, u)) = self.udvts.get(&n).cloned() {
+                    let saved =
+                        std::mem::replace(&mut self.cur_scopes, owner.into_iter().collect());
+                    let res = self.ty(u);
+                    self.cur_scopes = saved;
+                    res
                 } else {
                     self.errors.push((
                         t.span,
@@ -642,6 +750,7 @@ pub(crate) fn build<'a>(
         udvts: FxHashMap::default(),
         struct_items: vec![],
         struct_docs: vec![],
+        cur_scopes: vec![],
         decl_stmts: Default::default(),
         contract_names: vec![],
         stmt_specs: FxHashMap::default(),
@@ -661,42 +770,98 @@ pub(crate) fn build<'a>(
     let mut imported = FxHashSet::default();
     // file-level functions, and whether each comes from an imported file
     let mut free_fns: Vec<(&'a ast::Item<'a>, &'a ItemFunction<'a>, bool)> = vec![];
-    let collect_names = |b: &mut Builder<'_, 'a>, it: &'a ast::Item<'a>| match &it.kind {
-        ItemKind::Error(e) => {
-            b.error_names.insert(e.name.as_str().to_string());
-        }
-        ItemKind::Event(e) => {
-            b.error_names.insert(e.name.as_str().to_string());
-        }
-        ItemKind::Enum(e) => {
-            b.enums.insert(e.name.as_str().to_string(), e.variants.len());
-            for (i, v) in e.variants.iter().enumerate() {
-                b.enum_variants.insert(format!("{}.{}", e.name.as_str(), v.name.as_str()), i);
+    // Count bare type name definitions so nested types whose bare name collides across containers
+    // (such as `StorageSlot.AddressSlot` vs `TransientSlot.AddressSlot`, or `PositionSet.Set` vs
+    // `Uint32Set.Set`) get a qualified canonical key `Owner.Name`, while unique names stay bare.
+    let mut bare_type_counts: FxHashMap<String, usize> = FxHashMap::default();
+    for unit in units {
+        for it in unit.items.iter() {
+            match &it.kind {
+                ItemKind::Contract(c) => {
+                    *bare_type_counts.entry(c.name.as_str().to_string()).or_default() += 1;
+                    for sub in c.body.iter() {
+                        match &sub.kind {
+                            ItemKind::Enum(e) => {
+                                *bare_type_counts
+                                    .entry(e.name.as_str().to_string())
+                                    .or_default() += 1;
+                            }
+                            ItemKind::Udvt(u) => {
+                                *bare_type_counts
+                                    .entry(u.name.as_str().to_string())
+                                    .or_default() += 1;
+                            }
+                            ItemKind::Struct(st) => {
+                                *bare_type_counts
+                                    .entry(st.name.as_str().to_string())
+                                    .or_default() += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ItemKind::Enum(e) => {
+                    *bare_type_counts.entry(e.name.as_str().to_string()).or_default() += 1;
+                }
+                ItemKind::Udvt(u) => {
+                    *bare_type_counts.entry(u.name.as_str().to_string()).or_default() += 1;
+                }
+                ItemKind::Struct(st) => {
+                    *bare_type_counts.entry(st.name.as_str().to_string()).or_default() += 1;
+                }
+                _ => {}
             }
         }
-        ItemKind::Udvt(u) => {
-            b.udvts.insert(u.name.as_str().to_string(), &u.ty);
+    }
+    let canon_name = |owner: Option<&str>, name: &str| -> String {
+        if let Some(o) = owner
+            && bare_type_counts.get(name).copied().unwrap_or(0) > 1
+        {
+            format!("{o}.{name}")
+        } else {
+            name.to_string()
         }
-        ItemKind::Struct(st) => {
-            b.struct_items.push(st);
-            b.struct_docs.push((st.name.as_str().to_string(), &it.docs));
-        }
-        ItemKind::Variable(v) => {
-            if let (Some(n), Some(init)) = (v.name, v.initializer.as_deref())
-                && let Some(k) = array_size(&b.const_sizes, init)
-            {
-                b.const_sizes.insert(n.as_str().to_string(), k);
-            }
-        }
-        _ => {}
     };
+    let collect_names =
+        |b: &mut Builder<'_, 'a>, owner: Option<&str>, it: &'a ast::Item<'a>| match &it.kind {
+            ItemKind::Error(e) => {
+                b.error_names.insert(e.name.as_str().to_string());
+            }
+            ItemKind::Event(e) => {
+                b.error_names.insert(e.name.as_str().to_string());
+            }
+            ItemKind::Enum(e) => {
+                let cn = canon_name(owner, e.name.as_str());
+                b.enums.insert(cn.clone(), e.variants.len());
+                for (i, v) in e.variants.iter().enumerate() {
+                    b.enum_variants.insert(format!("{cn}.{}", v.name.as_str()), i);
+                }
+            }
+            ItemKind::Udvt(u) => {
+                let cn = canon_name(owner, u.name.as_str());
+                b.udvts.insert(cn, (owner.map(str::to_string), &u.ty));
+            }
+            ItemKind::Struct(st) => {
+                let cn = canon_name(owner, st.name.as_str());
+                b.struct_items.push((cn.clone(), owner.map(str::to_string), st));
+                b.struct_docs.push((cn, &it.docs));
+            }
+            ItemKind::Variable(v) => {
+                if let (Some(n), Some(init)) = (v.name, v.initializer.as_deref())
+                    && let Some(k) = array_size(&b.const_sizes, init)
+                {
+                    b.const_sizes.insert(n.as_str().to_string(), k);
+                }
+            }
+            _ => {}
+        };
     let last = units.len().saturating_sub(1);
     let items_of = units
         .iter()
         .enumerate()
         .flat_map(|(index, unit)| unit.items.iter().map(move |item| (item, index != last)));
     for (it, from_import) in items_of {
-        collect_names(&mut b, it);
+        collect_names(&mut b, None, it);
         if let ItemKind::Function(f) = &it.kind {
             free_fns.push((it, f, from_import));
             for st in f.body.iter().flat_map(|b| b.stmts.iter()) {
@@ -727,25 +892,55 @@ pub(crate) fn build<'a>(
         }
         if let ItemKind::Contract(c) = &it.kind {
             let n = c.name.as_str().to_string();
-            b.contract_names.push(n.clone());
-            items.insert(n.clone(), (it, c));
-            if from_import {
-                imported.insert(n.clone());
+            if !items.contains_key(&n) {
+                b.contract_names.push(n.clone());
+                items.insert(n.clone(), (it, c));
+                if from_import {
+                    imported.insert(n.clone());
+                }
+                order.push(n.clone());
             }
-            order.push(n);
             for sub in c.body.iter() {
-                collect_names(&mut b, sub);
+                collect_names(&mut b, Some(&n), sub);
             }
         }
     }
+    // Precompute contract linearizations (bases first) so scoped type resolution in struct fields,
+    // UDVTs, and contract members can search enclosing bases derived-first.
+    fn dfs_lin<'a>(
+        n: &str,
+        items: &FxHashMap<String, (&'a ast::Item<'a>, &'a ast::ItemContract<'a>)>,
+        lin: &mut Vec<String>,
+    ) {
+        if lin.iter().any(|x| x == n) {
+            return;
+        }
+        if let Some((_, c)) = items.get(n) {
+            for base in c.bases.iter() {
+                dfs_lin(base.name.last().as_str(), items, lin);
+            }
+            lin.push(n.to_string());
+        }
+    }
+    let mut lins: FxHashMap<String, Vec<String>> = FxHashMap::default();
+    for name in &order {
+        let mut lin = vec![];
+        dfs_lin(name, &items, &mut lin);
+        lins.insert(name.clone(), lin);
+    }
     let mut structs = vec![];
-    for st in b.struct_items.clone() {
+    for (cn, owner, st) in b.struct_items.clone() {
+        b.cur_scopes = owner
+            .as_deref()
+            .and_then(|o| lins.get(o))
+            .map(|l| l.iter().rev().cloned().collect())
+            .unwrap_or_default();
         let fields = st
             .fields
             .iter()
             .map(|f| (f.name.map(|n| n.as_str().to_string()).unwrap_or_default(), b.ty(&f.ty)))
             .collect();
-        structs.push((st.name.as_str().to_string(), fields));
+        structs.push((cn, fields));
     }
     let mut struct_invs: FxHashMap<String, Vec<Spec<'a>>> = FxHashMap::default();
     for (n, docs) in b.struct_docs.clone() {
@@ -759,32 +954,21 @@ pub(crate) fn build<'a>(
     }
     let mut udvts = FxHashMap::default();
     let mut udvt_bytes = FxHashSet::default();
-    for (n, t) in b.udvts.clone() {
+    for (n, (owner, t)) in b.udvts.clone() {
+        b.cur_scopes = owner
+            .as_deref()
+            .and_then(|o| lins.get(o))
+            .map(|l| l.iter().rev().cloned().collect())
+            .unwrap_or_default();
         if matches!(t.kind, TypeKind::Elementary(ElementaryType::FixedBytes(_))) {
             udvt_bytes.insert(n.clone());
         }
         udvts.insert(n, b.ty(t));
     }
+    b.cur_scopes.clear();
     let mut contracts = vec![];
     for name in &order {
-        // linearize bases (simple DFS, bases first)
-        let mut lin: Vec<String> = vec![];
-        fn dfs<'a>(
-            n: &str,
-            items: &FxHashMap<String, (&'a ast::Item<'a>, &'a ast::ItemContract<'a>)>,
-            lin: &mut Vec<String>,
-        ) {
-            if lin.iter().any(|x| x == n) {
-                return;
-            }
-            if let Some((_, c)) = items.get(n) {
-                for base in c.bases.iter() {
-                    dfs(base.name.last().as_str(), items, lin);
-                }
-                lin.push(n.to_string());
-            }
-        }
-        dfs(name, &items, &mut lin);
+        let lin = lins[name].clone();
         let (_, own) = items[name];
         let mut con = Contract {
             name: name.clone(),
@@ -828,6 +1012,7 @@ pub(crate) fn build<'a>(
             }
         }
         for cn in &lin {
+            b.cur_scopes = lins[cn].iter().rev().cloned().collect();
             let (item, c) = items[cn];
             for (tag, content, span) in custom_tags(&item.docs) {
                 match tag.as_str() {
@@ -961,6 +1146,7 @@ pub(crate) fn build<'a>(
                 }
             }
         }
+        b.cur_scopes.clear();
         for (n, v) in &file_consts {
             if v.mutability == Some(ast::VarMut::Constant) {
                 let ty = b.ty(&v.ty);
@@ -1234,6 +1420,7 @@ pub(crate) fn build<'a>(
         for (it, f, _) in &free_fns {
             con.funcs.push(b.func(FREE, it, f));
         }
+        b.cur_scopes.clear();
         for (n, v) in &file_consts {
             if v.mutability == Some(ast::VarMut::Constant) {
                 let ty = b.ty(&v.ty);
@@ -1576,13 +1763,25 @@ fn collect_constant_slot_vars<'a>(
         }
     }
 
-    // 2. Discover constant slots used inside library functions (e.g. `ERC1967Utils` calling
-    //    `StorageSlot.getAddressSlot(IMPLEMENTATION_SLOT)`), so contracts calling those libraries
+    // 2. Discover constant slots used inside library functions — both direct ERC-7201 getters (e.g.
+    //    `AcierAccessManagedLib._getAcierAccessManagedStorage`) and `StorageSlot` calls (e.g.
+    //    `ERC1967Utils` calling `StorageSlot.getAddressSlot(IMPLEMENTATION_SLOT)`) — and propagate
+    //    them transitively across library-to-library calls so contracts calling those libraries
     //    inherit the slot variables.
     let mut lib_slots: FxHashMap<String, Vec<(BigInt, Ty, Span)>> = FxHashMap::default();
-    for c in contracts.iter().filter(|c| c.kind == ContractKind::Library) {
+    let mut lib_getters: Vec<(usize, usize, BigInt)> = vec![];
+    let mut lib_deps: FxHashMap<String, Vec<String>> = FxHashMap::default();
+    for (ci, c) in contracts.iter().enumerate() {
+        if c.kind != ContractKind::Library {
+            continue;
+        }
         let mut found = vec![];
-        for f in &c.funcs {
+        let mut deps = vec![];
+        for (fi, f) in c.funcs.iter().enumerate() {
+            if let Some((val, ty, sp)) = extract_erc7201_getter(f, c, contracts) {
+                found.push((val.clone(), ty, sp));
+                lib_getters.push((ci, fi, val));
+            }
             for st in f.item.body.iter().flat_map(|b| b.stmts.iter()) {
                 crate::walk::all_stmts(st, &mut |s| {
                     crate::walk::stmt_exprs(s, &mut |e| {
@@ -1592,14 +1791,22 @@ fn collect_constant_slot_vars<'a>(
                                 return;
                             };
                             let ExprKind::Ident(lib_id) = &base.peel_parens().kind else { return };
+                            let lib_name = lib_id.as_str().to_string();
                             let argv: Vec<&'a Expr<'a>> = args.exprs().collect();
-                            let key =
-                                (lib_id.as_str().to_string(), m.as_str().to_string(), argv.len());
+                            let key = (lib_name.clone(), m.as_str().to_string(), argv.len());
                             if let Some((pidx, ty)) = lib_accessors.get(&key)
                                 && let Some(arg) = argv.get(*pidx)
                                 && let Some(val) = eval_const_slot(arg, c, contracts, 0)
                             {
                                 found.push((val, ty.clone(), x.span));
+                            }
+                            if lib_name != c.name
+                                && contracts
+                                    .iter()
+                                    .any(|o| o.kind == ContractKind::Library && o.name == lib_name)
+                                && !deps.contains(&lib_name)
+                            {
+                                deps.push(lib_name);
                             }
                         })
                     })
@@ -1608,6 +1815,34 @@ fn collect_constant_slot_vars<'a>(
         }
         if !found.is_empty() {
             lib_slots.insert(c.name.clone(), found);
+        }
+        if !deps.is_empty() {
+            lib_deps.insert(c.name.clone(), deps);
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (lib, deps) in &lib_deps {
+            let mut add = vec![];
+            for dep in deps {
+                if let Some(ds) = lib_slots.get(dep) {
+                    let cur = lib_slots.get(lib);
+                    for item in ds {
+                        if !cur.is_some_and(|v| v.iter().any(|(val, _, _)| val == &item.0))
+                            && !add.iter().any(|(val, _, _)| val == &item.0)
+                        {
+                            add.push(item.clone());
+                        }
+                    }
+                }
+            }
+            if !add.is_empty() {
+                lib_slots.entry(lib.clone()).or_default().extend(add);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
         }
     }
 
@@ -1724,5 +1959,16 @@ fn collect_constant_slot_vars<'a>(
                 c.funcs[fi].spec_body = Some(*expr);
             }
         }
+    }
+    for (ci, fi, val) in lib_getters {
+        if val < min_slot {
+            continue;
+        }
+        let sv_name = format!("__erc7201_{val:x}");
+        let ident_expr: &'a Expr<'a> = arena.alloc(Expr {
+            span: Span::DUMMY,
+            kind: ExprKind::Ident(ast::Ident::new(Symbol::intern(&sv_name), Span::DUMMY)),
+        });
+        contracts[ci].funcs[fi].spec_body = Some(ident_expr);
     }
 }
