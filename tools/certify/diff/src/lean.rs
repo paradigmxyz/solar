@@ -428,12 +428,25 @@ pub struct Run {
 }
 
 /// A word Lean printed: nonempty lowercase hex, as `hexNat` prints it.
-/// A word Lean printed: nonempty lowercase hex, as `hexNat` prints it.
+/// Exactly as `hexNat` prints a word: lowercase, no leading zero (`0` for zero), at most 64
+/// digits.
 fn lean_word(s: &str) -> Result<U256, String> {
-    if s.is_empty() || !s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+    let canonical = !s.is_empty()
+        && s.len() <= 64
+        && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        && (s == "0" || !s.starts_with('0'));
+    if !canonical {
         return Err(format!("bad word {s:?}"));
     }
     parse_word(s)
+}
+
+/// Bytes exactly as `hexBytes` prints them: two lowercase digits each, nothing else.
+fn lean_bytes(s: &str) -> Result<Vec<u8>, String> {
+    if s.len() % 2 != 0 || !s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(format!("bad bytes {s:?}"));
+    }
+    unhex(s)
 }
 
 /// A storage map as Lean prints it: `slot:value` pairs joined by `,`, each slot once and
@@ -478,7 +491,7 @@ fn result(rest: &str, call: &Call) -> Result<Outcome, String> {
             } else {
                 t.split(',').map(lean_word).collect::<Result<Vec<_>, _>>()?
             };
-            ls.push((topics, unhex(d)?));
+            ls.push((topics, lean_bytes(d)?));
         }
     }
     // A failed call keeps its initial storage and emits no logs (Source.observe).
@@ -495,7 +508,7 @@ fn result(rest: &str, call: &Call) -> Result<Outcome, String> {
             ));
         }
     };
-    Ok(Outcome::Done(Obs { success, output: unhex(out)?, logs: ls, storage }))
+    Ok(Outcome::Done(Obs { success, output: lean_bytes(out)?, logs: ls, storage }))
 }
 
 /// Runs the file with `lake env lean -M mem_mb` in `lean_dir`.

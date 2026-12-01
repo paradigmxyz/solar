@@ -576,3 +576,32 @@ fn importer_reads_top_level_items() {
         assert!(lean::importer_body(&unit(items), "C").is_err(), "{why}");
     }
 }
+
+/// Lean's hex is canonical, and malformed hex of any kind is refused, never a panic.
+#[test]
+fn lean_run_refuses_noncanonical_hex() {
+    let run = |main: &str| {
+        let out = format!("DEPLOY returned st=\nR 0 {main} ## ok 1 out=00 logs= st=\nEND\n");
+        lean::parse_output(&out, true, "", &one_call(), &[])
+    };
+    assert!(run("ok 1 out=00ff logs=0,a/ab st=0:1").is_ok());
+    for (bad, why) in [
+        ("ok 1 out=00FF logs= st=", "uppercase bytes"),
+        ("ok 1 out=0x00 logs= st=", "a 0x prefix"),
+        ("ok 1 out=+f logs= st=", "a sign"),
+        ("ok 1 out=\u{e9}\u{e9} logs= st=", "non-ASCII bytes"),
+        ("ok 1 out= 0 logs= st=", "a space"),
+        ("ok 1 out=00 logs=01/ab st=", "a topic with a leading zero"),
+        ("ok 1 out=00 logs=A/ab st=", "an uppercase topic"),
+        ("ok 1 out=00 logs=1/\u{e9}a st=", "non-ASCII log data"),
+        ("ok 1 out=00 logs= st=01:1", "a slot with a leading zero"),
+        ("ok 1 out=00 logs= st=1:0x1", "a 0x value"),
+        ("ok 1 out=00 logs= st=1:+1", "a signed value"),
+        (&format!("ok 1 out=00 logs= st=1{}:1", "0".repeat(64)), "a slot over 64 digits"),
+    ] {
+        assert!(run(bad).is_err(), "{why}");
+    }
+    for bad in ["\u{e9}\u{e9}", "+f", " 0", "0g"] {
+        assert!(obs::unhex(bad).is_err(), "{bad:?}");
+    }
+}

@@ -65,10 +65,13 @@ pub fn hex(bytes: &[u8]) -> String {
     s
 }
 
-/// Parses lowercase or uppercase hex, with or without 0x.
+/// Parses hex digits (either case), with or without 0x. Anything else, a sign or whitespace
+/// included, is refused before any slicing, so no input panics.
 pub fn unhex(s: &str) -> Result<Vec<u8>, String> {
-    let s = s.trim();
     let s = s.strip_prefix("0x").unwrap_or(s);
+    if let Some(bad) = s.chars().find(|c| !c.is_ascii_hexdigit()) {
+        return Err(format!("not a hex digit: {bad:?}"));
+    }
     if s.len() % 2 != 0 {
         return Err(format!("odd-length hex ({} digits)", s.len()));
     }
