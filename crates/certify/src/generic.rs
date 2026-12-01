@@ -110,7 +110,10 @@ fn bare(function: &str) -> &str {
 }
 
 /// The features the envelope derives itself rather than reading from `source_facts.features`.
-const DERIVED: &[&str] = &["loop", "recursion", "no functions", "constructor parameters"];
+const DERIVED: &[&str] = &["loop", "recursion", "no functions", CTOR_PARAMS];
+
+/// The feature of the constructor's parameters and of immutables beside them.
+const CTOR_PARAMS: &str = "constructor parameters";
 
 /// The detail with which the source facts name the one feature they take from the NatSpec alone:
 /// a spec clause that reads the environment (`environment`, generic.py lines 1249-1272).
@@ -294,17 +297,32 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
     }
 
     // Constructor parameters (generic.py 1139-1147): refused per parameter, off the lifecycle
-    // tier, at the constructor (whose place the interface does not give).
+    // tier, at the constructor (whose place the interface does not give). The interface reads
+    // them from the ABI, which erases what solc's types show (a contract type is `address`), so
+    // the facts' own refusal of a parameter, a creation-only `constructor parameters` feature,
+    // blocks too; their other feature of that name, an immutable beside accepted parameters, is
+    // derived below.
     let mut ctor_words = None;
     if let Some(c) = &iface.constructor
         && !c.inputs.is_empty()
         && !opts.lifecycle
     {
+        let typed: Vec<String> = facts
+            .features
+            .iter()
+            .filter(|f| f.feature == CTOR_PARAMS && f.creation_only)
+            .map(|f| f.detail.clone())
+            .collect();
         match ctor_word_params(&c.inputs) {
-            Ok(ps) => ctor_words = Some(ps),
+            Ok(ps) if typed.is_empty() => ctor_words = Some(ps),
+            Ok(_) => {
+                for w in typed {
+                    block(&mut env, CTOR_PARAMS, String::new(), w, true);
+                }
+            }
             Err(why) => {
                 for w in why {
-                    block(&mut env, "constructor parameters", String::new(), w, true);
+                    block(&mut env, CTOR_PARAMS, String::new(), w, true);
                 }
             }
         }
@@ -1128,6 +1146,56 @@ BLOCKED: environment (1x, first line 3: gasleft is outside the source semantics'
 BLOCKED: environment (2x, first line 3: a spec clause reads the environment (block.timestamp), which the statement fixes: /// @custom:requires block.timestamp > 0)
 "#]]
         );
+    }
+
+    /// The facts' refusal of a constructor parameter from solc's type holds even when the ABI's
+    /// word reads as one the interface accepts (`constructor(D value)` is an `address` there):
+    /// no word parameters are bound, and the refusal is a creation reason as the interface's own,
+    /// which takes the runtime tier and blocks a tier with a specification.
+    #[test]
+    fn the_facts_constructor_refusals_block() {
+        use solar_certify_schema::{
+            interface::{Constructor, Span},
+            source::Feature,
+        };
+        let mut i = iface();
+        i.constructor = Some(Constructor {
+            inputs: vec![Param {
+                name: "value".into(),
+                abi_type: "address".into(),
+                words: Some(vec![WordType::Uint { bits: 160 }]),
+            }],
+            payable: false,
+            natspec: vec![],
+        });
+        let mut f = facts();
+        f.loops.clear();
+        f.recursion.clear();
+        let span = Span { file: "Bump.sol".into(), start: 40, end: 70, line: 4, column: 5 };
+        f.features = vec![Feature {
+            feature: CTOR_PARAMS.into(),
+            span,
+            detail: "parameter value of type contract D: only uintN and address words are bound for every argument (Verify/Generic/CtorWords.lean, bindArgs_words); enums, contract and function types are not yet".into(),
+            creation_only: true,
+        }];
+        let env = envelope(&f, &i, &Options::default());
+        assert_eq!(env.ctor, None);
+        assert!(constructor_widths(&env).is_empty());
+        let spec = Options { natspec: true, ..Options::default() };
+        assert_data_eq!(
+            [env.runtime.unwrap_or_default().join("\n"), line_with(&f, &i, &spec)].join("\n"),
+            str![[r#"
+constructor parameters (): parameter value of type contract D: only uintN and address words are bound for every argument (Verify/Generic/CtorWords.lean, bindArgs_words); enums, contract and function types are not yet
+BLOCKED: constructor parameters (1x, first parameter value of type contract D: only uintN and address words are bound for every argument (Verify/Generic/CtorWords.lean, bindArgs_words); enums, contract and function types are not yet)
+"#]]
+        );
+    }
+
+    fn line_with(facts: &SourceFacts, iface: &Interface, opts: &Options) -> String {
+        match blocked(facts, iface, opts) {
+            Some(b) => Outcome::Blocked(b).line(),
+            None => "none".into(),
+        }
     }
 
     #[test]
