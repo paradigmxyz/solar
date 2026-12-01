@@ -198,3 +198,101 @@ fn jobs(env: &[(&str, &str)]) -> (Option<i32>, String, String) {
 fn spec_check_mutant(original: &str, mutant: &str) -> (Option<i32>, String, String) {
     run(&["--spec-check", "--spec-check-runs", "16", "--mutant-of", original, mutant], &[])
 }
+
+/// A worker's results line must read exactly as verification writes it, every row status must be
+/// one verification writes, and the rows must cover each overload once: each of these broken
+/// reports fails --jobs (exit 3).
+#[cfg(unix)]
+#[test]
+fn worker_reports_are_exact() {
+    if z3_missing() {
+        return;
+    }
+    let real = ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify"));
+    let summary = shim(
+        "worker-summary",
+        r#""$SOLAR_VERIFY_REAL" "$@" | sed -e 's/^verification results:: \([0-9]*\) verified, 0 errors$/verification results:: \1 verified, 0 errors (all)/'"#,
+    );
+    let maybe = shim(
+        "worker-maybe",
+        r#"out=$("$SOLAR_VERIFY_REAL" "$@"); printf '%s\n' "$out" | sed -e 's/"status":"verified"/"status":"maybe"/' -e 's/^verification results:: 1 verified, 0 errors$/verification results:: 0 verified, 1 errors/'; exit 1"#,
+    );
+    for (name, worker, what) in
+        [("summary", &summary, "unreadable results line"), ("maybe", &maybe, "unknown variant")]
+    {
+        let (code, out, err) = vrun(
+            &["--jobs", "2", "--json", "examples/Counter.sol"],
+            &[("SOLAR_VERIFY_WORKER", worker.to_str().unwrap()), real],
+        );
+        assert_eq!(code, Some(3), "{name}\n{out}\n{err}");
+        assert!(err.contains(what), "{name}: want {what:?}\n{err}");
+    }
+    // the first overload's row in place of every row: one overload doubled, the other missing
+    let same = shim(
+        "worker-same-overload",
+        r#"out=$("$SOLAR_VERIFY_REAL" "$@"); code=$?; printf '%s\n' "$out" | python3 -c '
+import json, sys
+for l in sys.stdin.read().splitlines():
+    if l.startswith("JSON "):
+        rows = json.loads(l[5:])
+        print("JSON " + json.dumps([rows[0] for _ in rows], separators=(",", ":")))
+    else:
+        print(l)'; exit $code"#,
+    );
+    let dir = std::env::temp_dir().join(format!("solar-verify-overload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ov = dir.join("Ov.sol");
+    std::fs::write(
+        &ov,
+        "contract Ov {\n    /// @custom:ensures result == x\n    function f(uint256 x) external pure returns (uint256 result) {\n        result = x;\n    }\n\n    /// @custom:ensures result == 1\n    function f(int256) external pure returns (uint256 result) {\n        result = 1;\n    }\n}\n",
+    )
+    .unwrap();
+    let ov = ov.to_str().unwrap();
+    let (code, out, err) = vrun(
+        &["--jobs", "2", "--json", ov],
+        &[("SOLAR_VERIFY_WORKER", same.to_str().unwrap()), real],
+    );
+    assert_eq!(code, Some(3), "{out}\n{err}");
+    assert!(err.contains("but its declarations are"), "{err}");
+    // control: both overloads, each reported once
+    let (code, out, err) = vrun(&["--jobs", "2", "--json", ov], &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+}
+
+/// The harness is compiled from text, so a file that imports others would have them read again
+/// from disk: such a file is not tested (exit 4).
+#[test]
+fn imported_files_are_not_tested() {
+    if z3_missing() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("solar-verify-imports-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = dir.join("Lib.sol");
+    std::fs::write(
+        &lib,
+        "library Lib {\n    function id(uint8 x) internal pure returns (uint256) {\n        return x;\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.join("Main.sol");
+    std::fs::write(
+        &main,
+        format!(
+            "import \"{}\";\n\ncontract Main {{\n    /// @custom:trusted\n    /// @custom:ensures result == x\n    function f(uint8 x) public pure returns (uint256 result) {{\n        result = Lib.id(x);\n    }}\n}}\n",
+            lib.display()
+        ),
+    )
+    .unwrap();
+    let (code, out, err) =
+        vrun(&["--spec-check", "--spec-check-runs", "16", main.to_str().unwrap()], &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(4), "{out}\n{err}");
+    assert!(out.contains("it imports other files"), "{out}");
+}
+
+fn vrun(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    run(args, env)
+}
