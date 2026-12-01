@@ -3734,15 +3734,17 @@ fn spec_unparsed_rows() {
     }
 }
 
-/// A run that selects no function proves nothing, so it fails: an input with no function to
-/// verify, and an `--only` that matches none, in both modes and with `--jobs`.
+/// A run that gives no verdict proves nothing, so it fails: an input with no function to verify,
+/// an `--only` that matches none or only a function that is only inlined, in both modes and with
+/// `--jobs`.
 #[test]
 fn nothing_selected_fails() {
-    let cases: [&[&str]; 4] = [
+    let cases: [&[&str]; 5] = [
         &["tests/cases/no_functions.sol"],
         &["--jobs", "2", "tests/cases/no_functions.sol"],
         &["--only", "C.noSuchFunction", "tests/cases/arith.sol"],
         &["--only", "NoSuchContract", "tests/cases/arith.sol"],
+        &["--only", "CalleeLocalScope.helper", "tests/cases/callee_local_scope.sol"],
     ];
     for args in cases {
         for no_hir in [false, true] {

@@ -352,9 +352,6 @@ fn run_parallel(cli: &Cli) -> ! {
     if ok.is_err() {
         std::process::exit(2);
     }
-    if names.is_empty() && fe_errors == 0 {
-        fe_errors += no_function_selected(cli);
-    }
     let exe = std::env::current_exe().expect("current exe");
     let next = std::sync::atomic::AtomicUsize::new(0);
     let outs: Vec<std::sync::Mutex<Option<String>>> =
@@ -438,6 +435,10 @@ fn run_parallel(cli: &Cli) -> ! {
     if cli.json {
         println!("JSON [{}]", rows.join(","));
     }
+    // Children of functions that are only inlined give no verdict.
+    if ok_n == 0 && err_n == 0 {
+        err_n += no_function_selected(cli);
+    }
     println!("verification results:: {ok_n} verified, {err_n} errors");
     std::process::exit(if err_n == 0 { 0 } else { 1 });
 }
@@ -490,7 +491,7 @@ fn run() {
     let sess = session();
     let mut total_ok = 0;
     let mut total_err = 0;
-    // Functions the run selected for verification: eligible and matching `--only`.
+    // Functions the run gives a verdict on: eligible, matching `--only` and not only inlined.
     let mut selected = 0usize;
     let mut smt_log = String::new();
     let mut json_rows: Vec<String> = vec![];
@@ -627,7 +628,6 @@ fn run() {
                     if cli.only.as_ref().is_some_and(|o| o != &name && o != &c.name) {
                         continue;
                     }
-                    selected += 1;
                     let t0 = std::time::Instant::now();
                     lean::set_unit(name.clone());
                     let smt = if cli.dry_run {
@@ -640,6 +640,7 @@ fn run() {
                     if v.inlined_only(f) {
                         continue;
                     }
+                    selected += 1;
                     let mut rep = v.verify_fn(f);
                     if c.lock.is_some() && f.is_entry() && !f.is_static() && f.name != "constructor" && rep.unsupported.is_none() {
                         let lr = v.verify_lock(f);
@@ -922,7 +923,9 @@ fn run() {
 /// Reports that no function was selected for verification and returns the error count.
 fn no_function_selected(cli: &Cli) -> usize {
     match &cli.only {
-        Some(o) => eprintln!("error: no function was verified: `--only {o}` matched no function"),
+        Some(o) => eprintln!(
+            "error: no function was verified: `--only {o}` selected no function to verify"
+        ),
         None => eprintln!("error: no function was verified: the input has no function to verify"),
     }
     1
