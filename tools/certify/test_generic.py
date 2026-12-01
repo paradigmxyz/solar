@@ -3222,6 +3222,50 @@ class SpecConnectAnyCaller(unittest.TestCase):
             self.assertNotIn(" ctxOf ", text)
             self.assertNotIn("sorry", text)
 
+    def test_bytes_words(self):
+        import spec_connect
+
+        G = "SolidCore.Refinement.Generic"
+        mask4 = (1 << 224) - 1
+        guard = (
+            f"{G}.Tree.ite ({G}.WExpr.bin ({G}.BinOp.and) ({G}.WExpr.arg 0) ({G}.WExpr.lit {mask4})) "
+            f"({G}.Tree.halt false [] [] []) ({G}.Tree.halt true [] [] [])"
+        )
+        W = "SolidCore.Refinement.Generic.BytesWords"
+        self.assertEqual(
+            spec_connect.bytes_words(guard),
+            [f"{W}.mask_4", f"{W}.ite01_mod", f"{W}.ite01_le", f"{W}.ite01_eq_zero"],
+        )
+        # A word parameter's guard (gt against 2 ^ 160 - 1) and a literal that is no mask: none.
+        plain = (
+            f"{G}.Tree.ite ({G}.WExpr.bin ({G}.BinOp.gt) ({G}.WExpr.arg 0) ({G}.WExpr.lit {(1 << 160) - 1})) "
+            f"({G}.Tree.halt false [] [] []) ({G}.Tree.halt true [] [] [])"
+        )
+        self.assertEqual(spec_connect.bytes_words(plain), [])
+        self.assertEqual(
+            spec_connect.bytes_words(guard.replace(str(mask4), "12345")), []
+        )
+        lines = spec_connect.with_words(
+            [
+                "  tree_meets_fixed [f_tree, f_spec]",
+                "  tree_meets_fixed [f_tree_from, f_spec]",
+                "  exact f_tree",
+            ],
+            "f",
+            ["L"],
+        )
+        self.assertEqual(
+            lines,
+            [
+                "  tree_meets_fixed [L, f_tree, f_spec]",
+                "  tree_meets_fixed [L, f_tree_from, f_spec]",
+                "  exact f_tree",
+            ],
+        )
+        self.assertEqual(
+            spec_connect.with_words(["[f_tree, x]"], "f", []), ["[f_tree, x]"]
+        )
+
     def test_tree_only_any_caller(self):
         import spec_connect
 

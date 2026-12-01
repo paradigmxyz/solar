@@ -527,6 +527,50 @@ def parse_sym(line):
     )
 
 
+# The bytesN guards' low masks, 2 ^ (8 * (32 - N)) - 1 for 0 < N < 32, as the erased tree spells them
+# (Generic.bnGuard: WExpr.bin .and (arg i) (lit MASK)).
+BYTES_MASKS = {(1 << (8 * (32 - n))) - 1: n for n in range(1, 32)}
+BYTES_WORDS = "SolidCore.Refinement.Generic.BytesWords"
+MASK_GUARD = re.compile(
+    r"WExpr\.bin \(SolidCore\.Refinement\.Generic\.BinOp\.and\) \(SolidCore\.Refinement\.Generic\.WExpr\.arg \d+\) "
+    r"\(SolidCore\.Refinement\.Generic\.WExpr\.lit (\d+)\)"
+)
+
+
+def bytes_words(*trees):
+    """The word lemmas (SolidCore/Refinement/Generic/BytesWords.lean) the tree tactics need for a
+    function whose erased trees TREES mask bytesN parameters: each mask's mask_N, as x % 2 ^ k, and
+    the bool result word's ite01_* lemmas. Empty for a function without bytesN parameters, whose
+    tactics stay as they were."""
+    ns = sorted(
+        {
+            BYTES_MASKS[int(m)]
+            for t in trees
+            for m in MASK_GUARD.findall(t)
+            if int(m) in BYTES_MASKS
+        }
+    )
+    if not ns:
+        return []
+    return [f"{BYTES_WORDS}.mask_{n}" for n in ns] + [
+        f"{BYTES_WORDS}.{w}" for w in ("ite01_mod", "ite01_le", "ite01_eq_zero")
+    ]
+
+
+def with_words(lines, fid, words):
+    """LINES with WORDS first in every tree tactic's lemma list of FID ([FID_tree, ...] and
+    [FID_tree_from, ...])."""
+    if not words:
+        return lines
+    w = ", ".join(words)
+    return [
+        x.replace(f"[{fid}_tree, ", f"[{w}, {fid}_tree, ").replace(
+            f"[{fid}_tree_from, ", f"[{w}, {fid}_tree_from, "
+        )
+        for x in lines
+    ]
+
+
 def any_caller_refusal(sym, slots, tree_only=False):
     """Why --any-caller cannot state a function's spec from every caller, or None. With
     --tree-only only the symbolic-caller tree is written, so only its absence refuses."""
@@ -2260,6 +2304,7 @@ def main():
         tactic = "tree_meets_fixed" if args.ghost_fixed else "tree_meets"
         holds = "holdsFn_of_tree_fixed" if args.ghost_fixed else "holdsFn_of_tree"
         hstep = " hstep" if args.ghost_fixed else ""
+        uses_words = False
         for i, name, fid, n, sel, tree, slots, nsi, ws in fns:
             if fid in while_fids:
                 out += while_block(
@@ -2351,6 +2396,10 @@ def main():
                 for c in attempt[fid]:
                     out += refutation_block(fid, n, nsi, c, mod, bundle_ref)
                 continue
+            # A function with bytesN parameters: the tree tactics read its masked guards and its
+            # bool result words with the BytesWords lemmas (from here to the function's end).
+            words = bytes_words(tree, syms[name][2] if args.any_caller else "")
+            start = len(out)
             if args.tree_only:
                 if args.any_caller:
                     payable, ws, ftree = syms[name]
@@ -2435,11 +2484,18 @@ def main():
                         fid, name, n, nsi, ns, mod, bundle_ref, ws, usings
                     )
                 ]
+            out[start:] = with_words(out[start:], fid, words)
+            uses_words = uses_words or bool(words)
         if ctor is not None:
             out += aggregate_block(
                 fns, ns, args.module_name, bundle_ref, args.ghost_fixed
             )
         out += [f"end {args.module_name}", ""]
+        if uses_words:
+            out.insert(
+                out.index("import SolidCore.Refinement.KernelRfl") + 1,
+                f"import {BYTES_WORDS}",
+            )
         args.out.write_text("\n".join(out).replace("`", chr(96)))
         if attempt:
             refutation_verdict(args, fns, attempt)
