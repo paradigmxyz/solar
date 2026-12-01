@@ -481,6 +481,15 @@ fn check(
         });
         return out;
     };
+    // The verdict the oracle exited with must be the one its rows show, or neither is to be
+    // believed: 1 exactly when a row is violated; otherwise 0 when every row was exercised and
+    // there is at least one, and 4 when there is none or one was not.
+    let code = res.as_ref().ok().and_then(|r| r.status.code());
+    if let Err(why) = oracle_agrees(code, &rows) {
+        out.result = "unchecked";
+        out.note = Some(why);
+        return out;
+    }
     // Trusted functions whose spec check did not pass: a proof that rests on one is conditional.
     let mut unproved = unproved;
     for r in &rows {
@@ -576,6 +585,23 @@ fn mention(x: &ast::Expr<'_>, refs: &mut FxHashSet<String>) {
         }
         _ => {}
     }
+}
+
+/// Whether the spec check's exit status `code` is the verdict its `rows` show.
+fn oracle_agrees(code: Option<i32>, rows: &[CheckRow]) -> Result<(), String> {
+    let violated = rows.iter().any(|r| r.status == CheckStatus::Violated);
+    let idle = rows.is_empty() || rows.iter().any(|r| !r.exercised());
+    let want = if violated {
+        1
+    } else if idle {
+        4
+    } else {
+        0
+    };
+    if code == Some(want) {
+        return Ok(());
+    }
+    Err(format!("the spec check exited {code:?} on {} rows that call for {want}", rows.len()))
 }
 
 /// A proof's key: its name and its declaration.
