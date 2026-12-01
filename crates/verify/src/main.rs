@@ -255,6 +255,12 @@ fn parse_cli() -> Cli {
     if c.infer_absint {
         absint::enable();
     }
+    // Each mutant is read as standing at the original's path, so two would share one source:
+    // the second would be checked as the first.
+    if c.mutant_of.is_some() && c.files.len() != 1 {
+        eprintln!("error: `--mutant-of` takes exactly one file");
+        std::process::exit(2);
+    }
     c
 }
 
