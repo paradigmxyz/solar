@@ -1694,7 +1694,7 @@ def shape_parts(name, shapes, expected=None):
 UNUSED_PROOF_FILES = ("Proofs.lean", "Proofs/Assembly.lean", "Proofs/Execution.lean")
 # Scripts the loop route runs with lean --run (loop_cuts: the obligation generator, the while
 # probe and emitter) under Loops/FNAME/; nothing imports them, and what they print is re-checked.
-LOOP_SCRIPTS = ("Gen.lean", "WhileProbe.lean", "WhileEmit.lean")
+LOOP_SCRIPTS = ("Gen.lean", "WhileProbe.lean", "WhileEmit.lean", "AbsProbe.lean", "AbsEmit.lean")
 
 
 def stray_modules(d, name, check_out):
