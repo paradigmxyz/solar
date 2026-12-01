@@ -56,8 +56,7 @@ fn transfer() -> LoopLeaves {
 fn read_case(dir: &Path) -> (LoopLeaves, Options) {
     let leaves =
         LoopLeaves::parse(&std::fs::read_to_string(dir.join("leaves.json")).unwrap()).unwrap();
-    let case: Case =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("case.json")).unwrap()).unwrap();
+    let case = Case::parse(&std::fs::read_to_string(dir.join("case.json")).unwrap()).unwrap();
     let mut opts = Options::default();
     if let Some(t) = &case.target {
         opts.target = Some(Target::parse(t).unwrap());
@@ -890,4 +889,27 @@ struct Case {
     target: Option<String>,
     #[serde(default)]
     engines: Option<Vec<String>>,
+}
+
+impl Case {
+    /// The document as an object only: serde reads a struct from a JSON array by position too, so
+    /// the text is read as a map first.
+    fn parse(text: &str) -> serde_json::Result<Self> {
+        let map: serde_json::Map<String, Value> = serde_json::from_str(text)?;
+        serde_json::from_value(Value::Object(map))
+    }
+}
+
+/// `case.json` is an object of the known options only: an array, an unknown key or a wrong type is
+/// refused, and an empty object is the defaults.
+#[test]
+fn case_documents_are_objects() {
+    assert!(Case::parse("[null, null]").is_err());
+    assert!(Case::parse(r#"["SRC", ["horn"]]"#).is_err());
+    assert!(Case::parse(r#"{"target": "SRC", "extra": 1}"#).is_err());
+    assert!(Case::parse(r#"{"engines": "horn"}"#).is_err());
+    let c = Case::parse("{}").unwrap();
+    assert!(c.target.is_none() && c.engines.is_none());
+    let c = Case::parse(r#"{"engines": ["horn"]}"#).unwrap();
+    assert_eq!(c.engines.as_deref(), Some(&["horn".to_string()][..]));
 }
