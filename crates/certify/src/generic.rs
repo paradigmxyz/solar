@@ -528,9 +528,6 @@ pub fn bytecode_blocked(hex: &str) -> Result<Option<Vec<Blocked>>, String> {
 /// The record's schema (generic.py line 6887).
 pub const RECORD_SCHEMA: &str = "solar-certify-generic/1";
 
-/// The solar options the generic route compiles with (generic.py `OPTIONS`, line 110).
-pub const OPTIONS: &[&str] = &["-Ogas", "--evm-version", "osaka"];
-
 /// A tier's name, as the record and the last line spell it (in lowercase).
 pub fn tier_name(tier: Tier) -> &'static str {
     match tier {
@@ -692,6 +689,9 @@ pub struct RunInputs {
     pub natspec: bool,
     /// The invariants file and its SHA-256, when one is supplied.
     pub invariants: Option<(String, String)>,
+    /// The solar options the run compiled with: its own, else the defaults
+    /// (`run::DEFAULT_OPTIONS`, generic.py's `OPTIONS`).
+    pub options: Vec<String>,
     /// The pinned solc's version, the absolute path that ran and its SHA-256.
     pub solc: (String, String, String),
 }
@@ -717,7 +717,7 @@ pub fn generic_record_fields(inputs: &RunInputs) -> BTreeMap<String, Value> {
             }),
         ),
         ("invariants".into(), json!({"file": inv_file, "sha256": inv_sha})),
-        ("options".into(), json!(OPTIONS)),
+        ("options".into(), json!(inputs.options)),
         ("solc".into(), json!({"version": version, "path": path, "sha256": sha})),
     ])
 }
@@ -1348,6 +1348,7 @@ parameter e of type uint8: only uintN and address words are bound for every argu
             source_sha256: "ab".into(),
             natspec: false,
             invariants: None,
+            options: ["-Ogas", "--evm-version", "osaka"].map(String::from).into(),
             solc: ("0.8.35".into(), "/opt/solc".into(), "cd".into()),
         };
         assert_data_eq!(
@@ -1355,6 +1356,25 @@ parameter e of type uint8: only uintN and address words are bound for every argu
             str![[
                 r#"{"invariants":{"file":null,"sha256":null},"options":["-Ogas","--evm-version","osaka"],"requested_tier":"compiled","schema":"solar-certify-generic/1","solc":{"path":"/opt/solc","sha256":"cd","version":"0.8.35"},"source":{"file":"/w/Meter.sol","sha256":"ab"},"spec":{"kind":"none","sha256":null}}"#
             ]]
+        );
+    }
+
+    /// The record states the options the run compiled with, not the defaults.
+    #[test]
+    fn the_record_states_the_options_used() {
+        let inputs = RunInputs {
+            name: NAME.into(),
+            tier: Tier::Compiled,
+            source: "/w/Meter.sol".into(),
+            source_sha256: "ab".into(),
+            natspec: false,
+            invariants: None,
+            options: ["-Osize", "--evm-version", "prague"].map(String::from).into(),
+            solc: ("0.8.35".into(), "/opt/solc".into(), "cd".into()),
+        };
+        assert_data_eq!(
+            serde_json::to_string(&generic_record_fields(&inputs)["options"]).unwrap(),
+            str![[r#"["-Osize","--evm-version","prague"]"#]]
         );
     }
 
