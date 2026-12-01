@@ -962,8 +962,35 @@ fn spec_check(cli: &Cli) -> ! {
         all: cli.spec_check_all,
         strict: cli.strict,
     };
+    // Every file's specs are read before any is sampled: a spec error anywhere fails the run
+    // before a single verdict is printed.
+    let pre = sess.enter_sequential(|| -> Result<usize, ()> {
+        let arena = ast::Arena::new();
+        let loader = cli.loader(&sess, &arena);
+        let mut n = 0;
+        for (path, mutant) in cli.inputs() {
+            let loaded = loader.load(path, mutant)?;
+            let before = sess.dcx.err_count();
+            let program = prog::build(&sess, &arena, &loaded.units, None);
+            for (sp, msg) in &program.errors {
+                report(&sess, msg, *sp, &[]);
+            }
+            n += program.errors.len() + (sess.dcx.err_count() - before);
+        }
+        Ok(n)
+    });
+    match pre {
+        Err(()) => std::process::exit(2),
+        Ok(n) if n > 0 => {
+            eprintln!("error: {n} spec errors: what they specify is not checked");
+            std::process::exit(2);
+        }
+        Ok(_) => {}
+    }
     let mut t = speccheck::Totals::default();
     let mut spec_errors = 0;
+    // Files that had no target: another file's targets must not stand in for them.
+    let mut empty: Vec<String> = vec![];
     let ok = sess.enter_sequential(|| -> Result<(), ()> {
         let arena = ast::Arena::new();
         let loader = cli.loader(&sess, &arena);
@@ -983,6 +1010,9 @@ fn spec_check(cli: &Cli) -> ! {
             spec_errors += program.errors.len() + (sess.dcx.err_count() - errors_before);
             let unit = *loaded.units.last().expect("the file to verify is loaded");
             let r = speccheck::run(&sess, unit, &program, file, &o);
+            if r.held + r.violated + r.untested == 0 {
+                empty.push(file.display().to_string());
+            }
             t.held += r.held;
             t.violated += r.violated;
             t.untested += r.untested;
@@ -1008,6 +1038,13 @@ fn spec_check(cli: &Cli) -> ! {
     );
     if t.violated > 0 {
         std::process::exit(1);
+    }
+    if !empty.is_empty() {
+        eprintln!(
+            "error: the spec check exercised nothing in {}: no target to test",
+            empty.join(", ")
+        );
+        std::process::exit(4);
     }
     // Every target needs a verdict from samples it was exercised on: a check with no target, or
     // with one untested or one whose requires no sample satisfied, did not test what it names.
