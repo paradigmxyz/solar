@@ -535,3 +535,44 @@ fn lean_run_refuses_malformed_results() {
         assert!(run(bad).is_err(), "{why}");
     }
 }
+
+/// The source unit's contracts are its top-level items, not contract-shaped text elsewhere.
+#[test]
+fn importer_reads_top_level_items() {
+    let unit = |items: &str| {
+        BODY.replace(
+            "{ items := [SourceItem.contract importedContractDecl0] }",
+            &format!("{{ items := [{items}] }}"),
+        )
+    };
+    let ok = [
+        "SourceItem.pragma \"solidity\" \"^0.8.28\", SourceItem.contract importedContractDecl0",
+        "SourceItem.freeConstant\n  { name := \"k\" }, SourceItem.contract importedContractDecl0",
+    ];
+    for items in ok {
+        assert!(lean::importer_body(&unit(items), "C").is_ok(), "{items}");
+    }
+    for (items, why) in [
+        (
+            "SourceItem.pragma \"SourceItem.contract importedContractDecl0\" \"x\"",
+            "the contract only inside a string",
+        ),
+        (
+            "SourceItem.freeFunction\n  { body := [SourceItem.contract importedContractDecl0] }",
+            "the contract only nested in another item",
+        ),
+        (
+            "SourceItem.contract importedContractDecl0 importedContractDecl0",
+            "a contract item with extra words",
+        ),
+        ("SourceItem.contract (importedContractDecl0)", "a contract item that is not a name"),
+        (
+            "SourceItem.importPath \"a.sol\" none, SourceItem.contract importedContractDecl0",
+            "an item the importer never renders",
+        ),
+        ("foo, SourceItem.contract importedContractDecl0", "an item that is not a SourceItem"),
+        ("SourceItem.contract importedContractDecl0,", "an empty item"),
+    ] {
+        assert!(lean::importer_body(&unit(items), "C").is_err(), "{why}");
+    }
+}

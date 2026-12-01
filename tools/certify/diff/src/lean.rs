@@ -138,12 +138,29 @@ pub(crate) fn importer_body(stdout: &str, contract: &str) -> Result<String, Stri
     if !unit.starts_with("{ items := [") || !unit.ends_with("] }") {
         return refuse("importedSourceUnit is not a source unit".into());
     }
-    // The contracts the source unit holds: every `SourceItem.contract NAME`, in order.
-    let held: Vec<&str> = unit
-        .split("SourceItem.contract ")
-        .skip(1)
-        .map(|s| s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or(""))
-        .collect();
+    // The source unit's items, split at top-level commas: each is one of the importer's
+    // `SourceItem`s, and the contracts it holds are the items `SourceItem.contract NAME`.
+    let inner = &unit["{ items := [".len()..unit.len() - "] }".len()];
+    let mut held = vec![];
+    for item in top_level_items(inner)? {
+        let words: Vec<&str> = item.split_whitespace().collect();
+        let Some(kind) = words.first().and_then(|w| w.strip_prefix("SourceItem.")) else {
+            return refuse(format!(
+                "importedSourceUnit has an item that is not a SourceItem: {item}"
+            ));
+        };
+        if !SOURCE_ITEMS.contains(&kind) {
+            return refuse(format!("importedSourceUnit has an unknown item SourceItem.{kind}"));
+        }
+        if kind == "contract" {
+            let [_, name] = words[..] else {
+                return refuse(format!(
+                    "importedSourceUnit has a contract item that is not a name: {item}"
+                ));
+            };
+            held.push(name);
+        }
+    }
     if held != names.iter().map(String::as_str).collect::<Vec<_>>() {
         return refuse(format!("importedSourceUnit holds the contracts {held:?}, not {names:?}"));
     }
@@ -153,6 +170,41 @@ pub(crate) fn importer_body(stdout: &str, contract: &str) -> Result<String, Stri
         return refuse(format!("importedContract is not the declaration of {contract}"));
     }
     Ok(stdout.to_string())
+}
+
+/// The `SourceItem` constructors the importer renders (scripts/solc_ast_to_lean_source.py's
+/// source_item_from_node and pragma_from_node).
+const SOURCE_ITEMS: &[&str] = &[
+    "pragma",
+    "contract",
+    "freeFunction",
+    "freeConstant",
+    "freeEvent",
+    "freeError",
+    "freeStruct",
+    "freeEnum",
+    "freeUserValueType",
+    "usingDecl",
+];
+
+/// The items of a list's text, split at its top-level commas (outside brackets and literals).
+fn top_level_items(text: &str) -> Result<Vec<&str>, String> {
+    let mut out = vec![];
+    let mut start = 0;
+    for at in scan(text)? {
+        out.push(text[start..at].trim());
+        start = at + 1;
+    }
+    let last = text[start..].trim();
+    if !(out.is_empty() && last.is_empty()) {
+        out.push(last);
+    }
+    if out.iter().any(|i| i.is_empty()) {
+        return Err(format!(
+            "the front end printed no complete Lean module: an empty list item in {text}"
+        ));
+    }
+    Ok(out)
 }
 
 /// A Lean string literal of `s`, escaped as the importer escapes names.
@@ -172,22 +224,29 @@ fn lean_string(s: &str) -> String {
 /// Checks that `()`, `[]` and `{}` balance and nest in Lean text, outside string
 /// (`"..."`, with backslash escapes) and character (`'x'`, `'\n'`) literals.
 pub(crate) fn balanced(text: &str) -> Result<(), String> {
-    let c: Vec<char> = text.chars().collect();
+    scan(text).map(|_| ())
+}
+
+/// Scans Lean text as [balanced] does, returning the byte offsets of its top-level commas.
+fn scan(text: &str) -> Result<Vec<usize>, String> {
+    let c: Vec<(usize, char)> = text.char_indices().collect();
+    let ch = |i: usize| c.get(i).map(|x| x.1);
     let mut stack = vec![];
+    let mut commas = vec![];
     let mut i = 0;
     while i < c.len() {
-        match c[i] {
+        match c[i].1 {
             '"' => {
                 i += 1;
-                while i < c.len() && c[i] != '"' {
-                    i += if c[i] == '\\' { 2 } else { 1 };
+                while i < c.len() && c[i].1 != '"' {
+                    i += if c[i].1 == '\\' { 2 } else { 1 };
                 }
                 if i >= c.len() {
                     return Err("an unterminated string".into());
                 }
             }
-            '\'' if i + 2 < c.len() && c[i + 1] != '\\' && c[i + 2] == '\'' => i += 2,
-            '\'' if i + 3 < c.len() && c[i + 1] == '\\' && c[i + 3] == '\'' => i += 3,
+            '\'' if ch(i + 1).is_some_and(|x| x != '\\') && ch(i + 2) == Some('\'') => i += 2,
+            '\'' if ch(i + 1) == Some('\\') && ch(i + 3) == Some('\'') => i += 3,
             o @ ('(' | '[' | '{') => stack.push(o),
             x @ (')' | ']' | '}') => {
                 let want = match x {
@@ -199,12 +258,13 @@ pub(crate) fn balanced(text: &str) -> Result<(), String> {
                     return Err(format!("an unmatched `{x}`"));
                 }
             }
+            ',' if stack.is_empty() => commas.push(c[i].0),
             _ => {}
         }
         i += 1;
     }
     match stack.last() {
-        None => Ok(()),
+        None => Ok(commas),
         Some(o) => Err(format!("an unclosed `{o}`")),
     }
 }
@@ -367,6 +427,7 @@ pub struct Run {
     pub log_tail: String,
 }
 
+/// A word Lean printed: nonempty lowercase hex, as `hexNat` prints it.
 /// A word Lean printed: nonempty lowercase hex, as `hexNat` prints it.
 fn lean_word(s: &str) -> Result<U256, String> {
     if s.is_empty() || !s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
