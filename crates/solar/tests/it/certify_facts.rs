@@ -295,7 +295,7 @@ fn certify_facts_staging_not_recorded() {
             .map(|e| e.unwrap().path())
             .flat_map(|d| ["stages.json", "manifest.json"].map(|f| d.join(f)))
             .filter(|p| p.is_file())
-            .map(|p| (p.display().to_string(), fs::read_to_string(&p).unwrap()))
+            .map(|p| (p.display().to_string(), RealFileLoader.load_file(&p).unwrap()))
             .collect();
         docs.sort();
         docs
