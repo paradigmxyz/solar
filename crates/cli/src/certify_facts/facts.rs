@@ -1362,9 +1362,7 @@ fn linearization_why(cx: &Cx<'_>, cdef: &Value, lin: &[&Value]) -> Option<String
         return outside(&target.name);
     }
     for c in &order {
-        if c.base_contracts
-            .iter()
-            .any(|b| b.base_name.referenced_declaration.is_none_or(|id| !defs.contains_key(&id)))
+        if c.base_contracts.iter().any(|b| !defs.contains_key(&b.base_name.referenced_declaration))
         {
             return outside(&c.name);
         }
@@ -1382,17 +1380,16 @@ fn linearization_why(cx: &Cx<'_>, cdef: &Value, lin: &[&Value]) -> Option<String
 }
 
 /// What the linearization check reads of a `ContractDefinition` of the solc AST JSON, decoded
-/// once. The AST is an open schema (solc adds fields), so unknown fields are ignored; a node of
-/// another type does not decode.
+/// once. The AST is an open schema (solc adds fields), so unknown fields are ignored, but every
+/// field read here is required: a node of another type, or one missing any of them, does not
+/// decode, and so counts as a base outside the closure.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ContractDefinition {
     node_type: ContractDefinitionTag,
     id: i64,
     name: String,
-    #[serde(default)]
     linearized_base_contracts: Vec<i64>,
-    #[serde(default)]
     base_contracts: Vec<InheritanceSpecifier>,
 }
 
@@ -1411,8 +1408,7 @@ struct InheritanceSpecifier {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BaseName {
-    #[serde(default)]
-    referenced_declaration: Option<i64>,
+    referenced_declaration: i64,
 }
 
 impl ContractDefinition {
@@ -1420,5 +1416,34 @@ impl ContractDefinition {
         let d: Self = serde::Deserialize::deserialize(n).ok()?;
         let ContractDefinitionTag::ContractDefinition = d.node_type;
         Some(d)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ContractDefinition decodes only with every field the linearization check reads; a
+    /// missing one is not read as empty.
+    #[test]
+    fn contract_definition_requires_its_fields() {
+        let full = serde_json::json!({
+            "nodeType": "ContractDefinition", "id": 7, "name": "C",
+            "linearizedBaseContracts": [7, 3],
+            "baseContracts": [{ "baseName": { "referencedDeclaration": 3 } }],
+        });
+        let d = ContractDefinition::decode(&full).unwrap();
+        assert_eq!((d.id, d.linearized_base_contracts.as_slice()), (7, &[7, 3][..]));
+        for missing in ["linearizedBaseContracts", "baseContracts", "name", "id"] {
+            let mut v = full.clone();
+            v.as_object_mut().unwrap().remove(missing);
+            assert!(ContractDefinition::decode(&v).is_none(), "{missing}");
+        }
+        let mut v = full.clone();
+        v["baseContracts"][0]["baseName"].as_object_mut().unwrap().remove("referencedDeclaration");
+        assert!(ContractDefinition::decode(&v).is_none());
+        let mut v = full;
+        v["nodeType"] = "FunctionDefinition".into();
+        assert!(ContractDefinition::decode(&v).is_none());
     }
 }
