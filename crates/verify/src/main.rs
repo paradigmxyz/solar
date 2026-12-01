@@ -1115,7 +1115,7 @@ fn spec_check(cli: &Cli) -> ! {
         }
         for (file, loaded, program) in &built {
             let unit = *loaded.units.last().expect("the file to verify is loaded");
-            let r = speccheck::run(&sess, unit, program, file, &loaded.file.src, &o);
+            let r = speccheck::run(&sess, unit, program, file, &loaded.file.src, loaded.files.len() > 1, &o);
             if r.held + r.violated + r.untested == 0 {
                 empty.push(file.display().to_string());
             }
