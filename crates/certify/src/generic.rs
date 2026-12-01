@@ -112,6 +112,12 @@ fn bare(function: &str) -> &str {
 /// The features the envelope derives itself rather than reading from `source_facts.features`.
 const DERIVED: &[&str] = &["loop", "recursion", "no functions", "constructor parameters"];
 
+/// The detail with which the source facts name the one feature they take from the NatSpec alone:
+/// a spec clause that reads the environment (`environment`, generic.py lines 1249-1272).
+// NOTE: the facts carry no flag for a feature of the NatSpec alone, so this reads its detail; one
+// that drifts from it blocks every tier, as the feature did before, rather than admitting a run.
+const SPEC_CLAUSE: &str = "a spec clause reads the environment";
+
 /// The operator of a loop condition.
 fn cmp_op(c: Cmp) -> &'static str {
     match c {
@@ -274,6 +280,11 @@ pub fn envelope(facts: &SourceFacts, iface: &Interface, opts: &Options) -> Envel
             continue;
         }
         if DERIVED.contains(&f.feature.as_str()) {
+            continue;
+        }
+        // A spec clause matters only to a tier whose specification is the NatSpec (generic.py
+        // line 1249): one without it reads no clause.
+        if !opts.natspec && f.feature == "environment" && f.detail.starts_with(SPEC_CLAUSE) {
             continue;
         }
         // generic.py names no place for several contracts (line 931).
@@ -1082,6 +1093,41 @@ bump: outside the source erasure's counted loop: a nested loop: the erasure cove
         assert!(env.reasons.is_empty());
         assert!(env.unrolled.is_empty());
         assert_eq!(env.open[0].location, "line 7");
+    }
+
+    /// A spec clause that reads the environment blocks only a tier whose specification is the
+    /// NatSpec; the environment read of the code blocks every tier.
+    #[test]
+    fn spec_clauses_block_only_spec_tiers() {
+        use solar_certify_schema::{interface::Span, source::Feature};
+        let mut f = facts();
+        f.loops.clear();
+        f.recursion.clear();
+        let span = Span { file: "Bump.sol".into(), start: 20, end: 30, line: 3, column: 5 };
+        let feature = |detail: &str| Feature {
+            feature: "environment".into(),
+            span: span.clone(),
+            detail: detail.into(),
+            creation_only: false,
+        };
+        let clause = feature(
+            "a spec clause reads the environment (block.timestamp), which the statement fixes: /// @custom:requires block.timestamp > 0",
+        );
+        let code = feature("gasleft is outside the source semantics' environment");
+        f.features = vec![clause];
+        let spec = Options { natspec: true, ..Options::default() };
+        let mut lines = vec![line(&f, &Options::default()), line(&f, &spec)];
+        f.features.push(code);
+        lines.extend([line(&f, &Options::default()), line(&f, &spec)]);
+        assert_data_eq!(
+            lines.join("\n"),
+            str![[r#"
+none
+BLOCKED: environment (1x, first line 3: a spec clause reads the environment (block.timestamp), which the statement fixes: /// @custom:requires block.timestamp > 0)
+BLOCKED: environment (1x, first line 3: gasleft is outside the source semantics' environment)
+BLOCKED: environment (2x, first line 3: a spec clause reads the environment (block.timestamp), which the statement fixes: /// @custom:requires block.timestamp > 0)
+"#]]
+        );
     }
 
     #[test]
