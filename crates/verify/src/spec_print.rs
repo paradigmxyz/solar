@@ -41,6 +41,28 @@ pub(crate) fn q(s: &str) -> String {
     format!("{s:?}")
 }
 
+/// A Lean string literal of any text: the characters as they are, with only quotes, backslashes
+/// and control characters escaped (`\xHH`), which Lean reads back as the same text. Rust's debug
+/// quoting (`q`) writes some characters as `\u{..}`, which Lean rejects.
+fn lean_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn paren(s: &str) -> String {
     format!("({s})")
 }
@@ -274,22 +296,31 @@ pub(crate) fn module(doc: &SpecExport, module: &str, lean_only: &[LeanOnly]) -> 
     // A file that imports others was read from a closure: the module states it as the document
     // does (every file with its SHA-256, the remappings in order, the digest). A one-file export
     // states none, and its module is as before.
+    // Paths are any text a file system allows: written as Lean string literals (lean_str), the
+    // characters as they are and only quotes, backslashes and control characters escaped.
     if let Some(cl) = &doc.closure {
         let mut sources: Vec<_> = cl.sources.iter().collect();
         sources.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
         let sources: Vec<String> = sources
             .iter()
-            .map(|s| format!("({}, {})", q(&s.path), q(&s.sha256.to_string())))
+            .map(|s| format!("({}, {})", lean_str(&s.path), lean_str(&s.sha256.to_string())))
             .collect();
         let remappings: Vec<String> = cl
             .remappings
             .iter()
-            .map(|r| format!("({}, {}, {})", q(&r.context), q(&r.prefix), q(&r.path)))
+            .map(|r| {
+                format!(
+                    "({}, {}, {})",
+                    lean_str(&r.context),
+                    lean_str(&r.prefix),
+                    lean_str(&r.path)
+                )
+            })
             .collect();
         let _ = writeln!(
             out,
             "/-- The import closure the specs were read from: `manifest::closure_sha256` of\n`closureSources` and `closureRemappings`. -/\ndef closureSha256 : String := {}\n\n/-- Every file of the closure with its SHA-256, by path. -/\ndef closureSources : List (String × String) := [{}]\n\n/-- The import remappings, in order: context, prefix, path. -/\ndef closureRemappings : List (String × String × String) := [{}]\n",
-            q(&cl.source_closure_sha256.to_string()),
+            lean_str(&cl.source_closure_sha256.to_string()),
             sources.join(", "),
             remappings.join(", ")
         );

@@ -4009,3 +4009,33 @@ fn spec_lean_closure() {
         emit_both(Path::new("tests/snapshots/lean_export.sol"), "SolidCore.Spec.Export.Test", true);
     assert!(!one.contains("closureSha256"), "{one}");
 }
+
+/// A closure path with characters Rust's debug quoting escapes (a combining accent, which Lean
+/// does not read as \u{..}) is written into the Lean module as the characters themselves.
+#[test]
+fn spec_lean_closure_unicode_path() {
+    let src = Path::new("tests/snapshots/imports/spec_closure");
+    let tmp =
+        std::env::temp_dir().join(format!("solar-verify-spec-lean-unicode-{}", std::process::id()));
+    let bounds = "bounds\u{301}";
+    std::fs::create_dir_all(tmp.join("lib")).unwrap();
+    std::fs::create_dir_all(tmp.join(bounds)).unwrap();
+    std::fs::copy(src.join("Entry.sol"), tmp.join("Entry.sol")).unwrap();
+    std::fs::copy(src.join("lib/Base.sol"), tmp.join("lib/Base.sol")).unwrap();
+    std::fs::copy(src.join("bounds/Clamp.sol"), tmp.join(bounds).join("Clamp.sol")).unwrap();
+    let lean = tmp.join("out.lean");
+    let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+        .current_dir(&tmp)
+        .args(["--emit-lean-spec", lean.to_str().unwrap()])
+        .arg(format!("bounds/={bounds}/"))
+        .arg("Entry.sol")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run solar-verify");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let lean = std::fs::read_to_string(&lean).unwrap();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(lean.contains(&format!("(\"\", \"bounds/\", \"{bounds}/\")")), "{lean}");
+    assert!(lean.contains(&format!("(\"{bounds}/Clamp.sol\", ")), "{lean}");
+    assert!(!lean.contains("\\u{"), "{lean}");
+}
