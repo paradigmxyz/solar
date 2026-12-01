@@ -292,5 +292,28 @@ class Prices(unittest.TestCase):
             m.PRICES = m.PRICES[:idx] + (old,) + m.PRICES[idx + 1:]
 
 
+class Uniqueness(unittest.TestCase):
+    """Paths are unique by key (branches, cases), and lean_check states one write path per case."""
+
+    def test_w4_paths_are_unique(self):
+        ps = m.paths(w4())
+        self.assertEqual(len({m.path_key(p) for p in ps}), len(ps))
+
+    def test_a_repeated_key_is_refused(self):
+        ps = m.paths(w4())
+        with self.assertRaisesRegex(m.PathError, "two paths share branches"):
+            m.check_unique(ps + [ps[0]])
+
+    def test_two_write_paths_with_one_case_are_refused(self):
+        # CALLVALUE JUMPI to block 1; both blocks write slot 0 and stop: two noop paths.
+        b = [[{"effect": {"arity": 0, "effect": "callvalue"}}, {"jumpi": {"target": 1}},
+              push(5), push(0), SSTORE, "stop"],
+             [push(6), push(0), SSTORE, "stop"]]
+        ps = m.paths(program(b))
+        self.assertEqual(sum(p.cases == [m.Write(0, "noop")] for p in ps), 2)
+        with self.assertRaisesRegex(m.PathError, "two write paths have case noop"):
+            m.lean_check(ps, "Verify.Gas.Path.W4")
+
+
 if __name__ == "__main__":
     unittest.main()

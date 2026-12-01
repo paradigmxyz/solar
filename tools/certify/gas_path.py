@@ -667,7 +667,26 @@ def paths(program, sentry=True):
         go(b + 1, 0, stack, debits, seen, branches, slots, mem, cases)
 
     go(0, 0, [], [], [], [], {}, 0, [])
+    check_unique(out)
     return out
+
+
+def path_key(p):
+    """What tells one path from another: its branch decisions and its SSTORE cases."""
+    return (tuple(tuple(b) for b in p.branches), tuple(p.cases))
+
+
+def check_unique(ps):
+    """Refuse two paths with the same key. The enumeration branches once per JUMPI (taken, not
+    taken) and once per first SSTORE of a slot (noop, fresh, reset), so each path's key is its own;
+    a repeated key means the enumeration went wrong, and its numbers would be ambiguous."""
+    seen = {}
+    for p in ps:
+        k = path_key(p)
+        if k in seen:
+            raise PathError(f"error: two paths share branches {list(k[0])} and cases {list(k[1])}: "
+                            f"blocks {seen[k].blocks} and {p.blocks}")
+        seen[k] = p
 
 
 # Each SSTORE case: the theorem's arguments, the slot's word and the argument, and the closing simp.
@@ -680,8 +699,15 @@ HYPOTHESES = (
 
 def lean_check(ps, module):
     """The Lean module checking the write path's three SSTORE cases against MODULE."""
+    check_unique(ps)
     writes = [p for p in ps if p.end == "stop" and len(p.cases) == 1]
-    by = {p.cases[0].case: p for p in writes}
+    by = {}
+    for p in writes:
+        case = p.cases[0].case
+        if case in by:
+            raise PathError(f"error: two write paths have case {case}: blocks {by[case].blocks} "
+                            f"and {p.blocks}; the module states one path per case")
+        by[case] = p
     if set(by) != set(CASES):
         raise PathError("error: no single write path ending in STOP with one SSTORE")
     if any(p.cases[0].slot != 0 for p in by.values()):
