@@ -353,3 +353,66 @@ fn workers_verify_the_parents_bytes() {
         }
     }
 }
+
+/// Semantic analysis resolves imports again; a source it reads that the checked program does
+/// not hold (a test stands one in) stops the run (exit 2). Control: without it, the file verifies.
+#[test]
+fn analysis_reads_only_the_checked_sources() {
+    if z3_missing() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("solar-verify-hir-extra-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("M.sol");
+    std::fs::write(
+        &main,
+        "contract M {\n    /// @custom:ensures result == x\n    function f(uint8 x) external pure returns (uint256 result) {\n        result = x;\n    }\n}\n",
+    )
+    .unwrap();
+    let extra = dir.join("X.sol");
+    std::fs::write(&extra, "library X {\n    function one() internal pure returns (uint256) {\n        return 1;\n    }\n}\n").unwrap();
+    let m = main.to_str().unwrap();
+    let (code, out, err) =
+        vrun(&["--json", m], &[("SOLAR_VERIFY_HIR_EXTRA", extra.to_str().unwrap())]);
+    assert_eq!(code, Some(2), "{out}\n{err}");
+    assert!(err.contains("semantic analysis read 1 sources besides the ones checked"), "{err}");
+    let (code, out, err) = vrun(&["--json", m], &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+}
+
+/// The source digest names files as the source map keys them, so a parent that loaded several
+/// files with an include path and a worker that loads one agree on unchanged inputs.
+#[test]
+fn several_files_with_include_paths_agree() {
+    if z3_missing() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("solar-verify-multi-inc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("inc")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("inc/L.sol"),
+        "library L {\n    function id(uint8 x) internal pure returns (uint256) {\n        return x;\n    }\n}\n",
+    )
+    .unwrap();
+    for n in ["A", "B"] {
+        std::fs::write(
+            dir.join(format!("src/{n}.sol")),
+            format!("import \"L.sol\";\n\ncontract {n} {{\n    /// @custom:ensures result == x\n    function f(uint8 x) external pure returns (uint256 result) {{\n        result = L.id(x);\n    }}\n}}\n"),
+        )
+        .unwrap();
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+        .args(["--jobs", "2", "--json", "-I", "../inc", "A.sol", "../src/B.sol"])
+        .current_dir(dir.join("src"))
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
+    assert!(out.contains("verification results:: 4 verified, 0 errors"), "{out}");
+}
