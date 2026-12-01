@@ -3742,7 +3742,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && let Some(n) = v.name
                 {
                     names.insert(n.as_str().to_string());
-                    let r = v.initializer.as_deref().map(&roots).unwrap_or_default();
+                    let r = v.initializer.as_deref().map(roots).unwrap_or_default();
                     m.entry(n.as_str().to_string()).or_default().extend(r);
                 }
             });

@@ -1428,7 +1428,8 @@ pub(crate) fn eval_const_slot<'a>(
                 ExprKind::Type(_) if argv.len() == 1 => {
                     eval_const_slot(argv[0], con, all, depth + 1)
                 }
-                // Zero-arg pure helper returning a constant slot (e.g. `_initializableStorageSlot()`).
+                // Zero-arg pure helper returning a constant slot (e.g.
+                // `_initializableStorageSlot()`).
                 ExprKind::Ident(id) if argv.is_empty() => {
                     let f = con
                         .funcs
@@ -1527,8 +1528,9 @@ fn extract_erc7201_getter<'a>(
     Some((val, ret_ty, sp))
 }
 
-/// If library function `f` has a single `Struct storage r` return and its body is `assembly { r.slot := param_i }`,
-/// returns `(param_index, struct_ty)`. Covers OZ `StorageSlot.get*Slot(bytes32 slot)`.
+/// If library function `f` has a single `Struct storage r` return and its body is `assembly {
+/// r.slot := param_i }`, returns `(param_index, struct_ty)`. Covers OZ
+/// `StorageSlot.get*Slot(bytes32 slot)`.
 pub(crate) fn extract_lib_slot_accessor<'a>(f: &Func<'a>) -> Option<(usize, Ty)> {
     let body = f.item.body.as_ref()?;
     let ret_params = f.item.header.returns();

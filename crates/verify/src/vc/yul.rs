@@ -1271,7 +1271,8 @@ impl<'p, 'a> Vc<'p, 'a> {
         p: &'a ast::AstPath<'a>,
         v: String,
     ) -> R<()> {
-        // ERC-7201 / fixed-slot storage pointer assignment: `$.slot := CONST` (or `r.slot := slot`).
+        // ERC-7201 / fixed-slot storage pointer assignment: `$.slot := CONST` (or `r.slot :=
+        // slot`).
         if let [ptr_seg, field_seg] = p.segments()
             && field_seg.name == sym::slot
             && let Some(ptr_ty) = self.slocals.get(ptr_seg.as_str()).cloned()
