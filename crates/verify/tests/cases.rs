@@ -3764,3 +3764,32 @@ fn nothing_selected_fails() {
         }
     }
 }
+
+/// A relative `--base-path` is relative to the current directory, as for the compiler, with and
+/// without `--jobs`; one that is missing or not a directory is an error.
+#[test]
+fn relative_base_path() {
+    let base = "tests/cases/auxiliary/imports";
+    for args in [
+        &["--base-path", base][..],
+        &["--jobs", "2", "--base-path", base],
+        &["--base-path", ".", "-I", base],
+    ] {
+        let mut all = vec!["--dry-run", "--json"];
+        all.extend(args);
+        all.push("tests/cases/imports.sol");
+        let run = run_verifier(&all);
+        let json = run.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
+        let rows: Vec<Row> = serde_json::from_str(json).expect("bad JSON line");
+        assert!(!rows.is_empty(), "{args:?}: {}{}", run.stdout, run.stderr);
+        assert!(rows.iter().all(|r| r.func.starts_with("Imports.")), "{args:?}: {}", run.stdout);
+    }
+    for (base, why) in [
+        ("tests/cases/no_such_dir", "does not exist"),
+        ("tests/cases/imports.sol", "is not a directory"),
+    ] {
+        let run = run_verifier(&["--dry-run", "--base-path", base, "tests/cases/imports.sol"]);
+        assert_eq!(run.code, Some(2), "{base}: {}", run.stderr);
+        assert_eq!(run.stderr.trim(), format!("error: base path `{base}` {why}"), "{base}");
+    }
+}

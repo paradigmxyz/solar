@@ -103,7 +103,7 @@ impl<'s, 'a> Loader<'s, 'a> {
         let mut resolver = FileResolver::new(sess.source_map());
         resolver.add_import_remappings(opts.parsed_remappings()?);
         if let Some(base) = &opts.base_path {
-            resolver.set_base_path(base);
+            resolver.set_base_path(&base_path(base)?);
         }
         resolver.add_include_paths(opts.include_paths.iter().cloned());
         Ok(Self { sess, arena, resolver })
@@ -632,4 +632,16 @@ fn scopes(
             return scopes;
         }
     }
+}
+
+/// `--base-path` as the compiler takes it: relative to the current directory, and a directory
+/// that exists.
+fn base_path(base: &Path) -> Result<PathBuf, String> {
+    let why = match std::path::absolute(base) {
+        Ok(abs) if abs.is_dir() => return Ok(abs),
+        Ok(abs) if abs.exists() => "is not a directory".to_string(),
+        Ok(_) => "does not exist".to_string(),
+        Err(error) => error.to_string(),
+    };
+    Err(format!("base path `{}` {why}", base.display()))
 }
