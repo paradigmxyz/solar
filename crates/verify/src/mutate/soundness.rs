@@ -466,6 +466,13 @@ fn check(
     // 4 (a target it could not exercise). A crash or an error after printing rows leaves them
     // unreliable.
     let finished = res.as_ref().is_ok_and(|r| matches!(r.status.code(), Some(0 | 1 | 4)));
+    // A spec check that stops on the file's spec errors (status 2) tests nothing; verification
+    // refuses such a file too, so a mutant that proves nothing is unproved, never unchecked.
+    if out.verified.is_empty() && res.as_ref().is_ok_and(|r| r.status.code() == Some(2)) {
+        out.result = "unproved";
+        out.note = Some("the mutant's specs do not parse".into());
+        return out;
+    }
     let parsed: Option<Vec<CheckRow>> = res.as_ref().ok().filter(|_| finished).and_then(|res| {
         String::from_utf8_lossy(&res.stdout)
             .lines()
@@ -493,7 +500,9 @@ fn check(
     // Trusted functions whose spec check did not pass: a proof that rests on one is conditional.
     let mut unproved = unproved;
     for r in &rows {
-        if matches!(r.kind, Kind::Trusted | Kind::Summary) && r.status != CheckStatus::Held {
+        // Discharged only when it held on samples that exercised it.
+        let checked = r.status == CheckStatus::Held && r.exercised();
+        if matches!(r.kind, Kind::Trusted | Kind::Summary) && !checked {
             unproved.insert(short(&r.func).to_string());
         }
     }
@@ -589,6 +598,25 @@ fn mention(x: &ast::Expr<'_>, refs: &mut FxHashSet<String>) {
 
 /// Whether the spec check's exit status `code` is the verdict its `rows` show.
 fn oracle_agrees(code: Option<i32>, rows: &[CheckRow]) -> Result<(), String> {
+    // Each row agrees with itself: violated exactly when it has a violation, which is evidence;
+    // an untested row has neither.
+    for r in rows {
+        let bad = match r.status {
+            CheckStatus::Violated => r.violations.is_empty() || !r.exercised(),
+            CheckStatus::Held => !r.violations.is_empty(),
+            CheckStatus::Untested => !r.violations.is_empty() || r.exercised(),
+        };
+        if bad {
+            return Err(format!(
+                "the spec check's row for {} ({}) contradicts itself: {:?} with {} violations and evidence {}",
+                r.func,
+                r.decl,
+                r.status,
+                r.violations.len(),
+                r.exercised()
+            ));
+        }
+    }
     let violated = rows.iter().any(|r| r.status == CheckStatus::Violated);
     let idle = rows.is_empty() || rows.iter().any(|r| !r.exercised());
     let want = if violated {
