@@ -550,6 +550,13 @@ fn first_diff(
 /// Why the manifest `given` is not the one this run builds (`built`), or None. The format and
 /// the source digest are checked first, so a manifest of another file says so.
 pub(crate) fn check(given: &Manifest, built: &Manifest) -> Option<String> {
+    // A manifest with a closure names only files the closure holds: its source and each loop's
+    // file. One that names another file is refused whatever it is compared with.
+    for m in [given, built] {
+        if let Some(why) = unlisted(m) {
+            return Some(why);
+        }
+    }
     if given == built {
         return None;
     }
@@ -570,4 +577,27 @@ pub(crate) fn check(given: &Manifest, built: &Manifest) -> Option<String> {
         }
     }
     Some("the manifest differs from this run's".into())
+}
+
+/// The first file `m` names that its closure does not list, as a refusal, or None.
+fn unlisted(m: &Manifest) -> Option<String> {
+    let closure = m.closure.as_ref()?;
+    let listed = |p: &str| closure.sources.iter().any(|s| s.path == p);
+    if !listed(&m.source.path) {
+        return Some(format!(
+            "source.path {} is not a file of the manifest's closure",
+            m.source.path
+        ));
+    }
+    m.functions
+        .iter()
+        .flat_map(|f| f.loops.iter().filter_map(|l| l.file.as_deref()).map(move |file| (f, file)))
+        .find_map(|(f, file)| {
+            (!listed(file)).then(|| {
+                format!(
+                    "a loop of {} is in {file}, which is not a file of the manifest's closure",
+                    f.function
+                )
+            })
+        })
 }

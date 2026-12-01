@@ -972,7 +972,7 @@ fn run() {
                 // A file that imports others is bound with the closure it was read from, as the
                 // spec export binds one, and its slots are the compiler's for the whole closure.
                 let path = path.display().to_string();
-                let sources = closure_of(&loaded.files, &cli.imports).map(|closure| loop_heads::Sources {
+                let sources = closure_of(Path::new(&path), &loaded.files, &cli.imports).map(|closure| loop_heads::Sources {
                     path: &path,
                     entry: &loaded.file,
                     files: &loaded.files,
@@ -1404,7 +1404,7 @@ fn emit_lean_spec(
     }
     // The manifest binds the file; a file that imports others is bound with every file it was read
     // from, as the stage manifest binds its compile, so a spec that reaches into them is bound too.
-    let closure = match closure_of(&loaded.files, &cli.imports) {
+    let closure = match closure_of(file, &loaded.files, &cli.imports) {
         Ok(closure) => closure,
         Err(why) => {
             sess.dcx.err(format!("cannot export to Lean: {why}")).emit();
@@ -1471,6 +1471,7 @@ fn emit_lean_spec(
 /// `manifest::closure_sha256` of both. `None` for a file that imports none; an error for a
 /// closure that cannot be bound (a remapping that does not parse, a path loaded twice).
 fn closure_of(
+    given: &Path,
     files: &[std::sync::Arc<solar_parse::interface::source_map::SourceFile>],
     imports: &sources::ImportOpts,
 ) -> Result<Option<solar_certify_schema::spec::SpecClosure>, String> {
@@ -1482,6 +1483,16 @@ fn closure_of(
     };
     if files.len() <= 1 {
         return Ok(None);
+    }
+    // The outputs name the file by the path it was given by; in a closure that must be the path
+    // the closure lists it under, or the outputs would name a file the closure does not hold.
+    let entry = files.last().map(|f| f.name.display().to_string());
+    let given = given.display().to_string();
+    if entry.as_deref() != Some(given.as_str()) {
+        return Err(format!(
+            "the file was given as {given}, but its closure names it {}: give it by that path",
+            entry.unwrap_or_default()
+        ));
     }
     let sources: Vec<SourceFile> = files
         .iter()

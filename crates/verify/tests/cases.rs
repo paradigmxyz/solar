@@ -4242,3 +4242,51 @@ fn loop_heads_closure() {
     assert_eq!(one.closure, None);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// A closure run names its file only by the path its closure lists: an entry given by any other
+/// spelling (absolute, or `./`) is refused by the spec export and the loop-head outputs, and a
+/// manifest with a closure that names a file outside it is refused by `--check-loop-heads`.
+#[test]
+fn loop_heads_closure_names_listed_files() {
+    let dir = std::fs::canonicalize("tests/snapshots/imports/loop_closure").unwrap();
+    let base = dir.to_str().unwrap().to_string();
+    let tmp = std::env::temp_dir().join(format!("solar-verify-lh-names-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+            .current_dir(&dir)
+            .args(["--dry-run", "--base-path", &base, "bounds/=bounds/"])
+            .args(args)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("run solar-verify")
+    };
+    let absolute = format!("{base}/Entry.sol");
+    for entry in [absolute.as_str(), "./Entry.sol"] {
+        for flag in ["--emit-loop-heads-doc", "--emit-loop-heads", "--emit-spec-json"] {
+            let out = tmp.join("out.json");
+            let _ = std::fs::remove_file(&out);
+            let o = run(&[flag, out.to_str().unwrap(), entry]);
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            assert!(!out.exists(), "{flag} {entry} wrote an output: {stderr}");
+            assert!(
+                stderr.contains("but its closure names it Entry.sol"),
+                "{flag} {entry}: {stderr}"
+            );
+        }
+    }
+    // A manifest built for the listed name, then edited to name a file outside its closure.
+    let manifest = tmp.join("heads.json");
+    let o = run(&["--emit-loop-heads", manifest.to_str().unwrap(), "Entry.sol"]);
+    assert!(manifest.exists(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    // Only the loops' file fields: the closure itself still lists lib/Base.sol.
+    let edited = text.replace("\"file\": \"lib/Base.sol\"", "\"file\": \"lib/Other.sol\"");
+    assert_ne!(edited, text);
+    std::fs::write(&manifest, edited).unwrap();
+    let o = run(&["--check-loop-heads", manifest.to_str().unwrap(), "Entry.sol"]);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "an edited manifest passed: {stderr}");
+    assert!(stderr.contains("not a file of the manifest's closure"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
