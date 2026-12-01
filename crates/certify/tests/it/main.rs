@@ -40,6 +40,8 @@ struct Scratch {
     tmp: tempfile::TempDir,
     solar: PathBuf,
     pin: String,
+    /// The pinned solc ([`pinned_solc`]), when there is one.
+    solc: Option<PathBuf>,
 }
 
 impl Scratch {
@@ -66,7 +68,34 @@ impl Scratch {
             .unwrap()
             .trim()
             .to_string();
-        Self { tmp, solar, pin }
+        Self { tmp, solar, pin, solc: pinned_solc() }
+    }
+
+    /// The driver, without any variable it reads but `SOLAR` (the workspace's solar) and `SOLC`:
+    /// the pinned solc, or a path that does not exist, so that no run finds another solc where
+    /// it looks without `SOLC` (a cache in the home).
+    fn driver(&self) -> Command {
+        let mut cmd = Command::new(DRIVER);
+        for var in solar_certify::cli::ENV_VARS {
+            cmd.env_remove(var);
+        }
+        let solc = self.solc.clone().unwrap_or_else(|| self.tmp.path().join("no-pinned-solc"));
+        cmd.env("SOLAR", &self.solar).env("SOLC", solc);
+        cmd
+    }
+
+    /// Whether the run can reach its request, which needs the pinned solc: without it a test that
+    /// prepares a run is skipped outside CI, and fails in CI.
+    fn can_prepare(&self) -> bool {
+        if self.solc.is_some() {
+            return true;
+        }
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "no pinned solc: set SOLC (tools/certify/pins.json)"
+        );
+        eprintln!("skipped: no pinned solc (set SOLC to the solc tools/certify/pins.json pins)");
+        false
     }
 
     fn path(&self, p: &str) -> String {
@@ -114,11 +143,8 @@ impl Scratch {
     /// Runs the driver with `envs` and `args`; returns `case: LAST ERROR LINE (exit N)` with the
     /// temporary directory, the pin and other commits redacted.
     fn expect(&self, case: &str, envs: &[(&str, String)], args: &[&str]) -> String {
-        let mut cmd = Command::new(DRIVER);
-        for var in solar_certify::cli::ENV_VARS {
-            cmd.env_remove(var);
-        }
-        cmd.env("SOLAR", &self.solar).arg("run").args(args);
+        let mut cmd = self.driver();
+        cmd.arg("run").args(args);
         for (k, v) in envs {
             cmd.env(k, v);
         }
@@ -143,12 +169,8 @@ impl Scratch {
     /// Runs `run --prepare-only` on `counter.sol` with the escape hatches a scratch checkout needs
     /// and `args`; returns the run's directory, its standard output and its standard error.
     fn prepare(&self, args: &[&str]) -> (PathBuf, String, String) {
-        let mut cmd = Command::new(DRIVER);
-        for var in solar_certify::cli::ENV_VARS {
-            cmd.env_remove(var);
-        }
-        cmd.env("SOLAR", &self.solar)
-            .env("SOLIDITY_LEAN_DIR", self.path("lean"))
+        let mut cmd = self.driver();
+        cmd.env("SOLIDITY_LEAN_DIR", self.path("lean"))
             .env("CERTIFY_ALLOW_UNPINNED", "1")
             .env("CERTIFY_ALLOW_FOREIGN_SOLAR", "1")
             .env("CERTIFY_EXAMPLES", "Examples")
@@ -159,6 +181,22 @@ impl Scratch {
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         (self.counter_dir(), stdout, stderr)
     }
+}
+
+/// The pinned solc of `tools/certify/pins.json` a run needs before its request: `SOLC`, else
+/// `~/solc-dl/solc-<version>`, when its SHA-256 is the pinned one. Never a solc a run would find
+/// on its own (a cache in the checkout or the home).
+fn pinned_solc() -> Option<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pins = solar_certify::pins::read_pins(&root.join(solar_certify::pins::PINS_PATH)).unwrap();
+    let solc = match std::env::var_os("SOLC") {
+        Some(s) => PathBuf::from(s),
+        None => PathBuf::from(std::env::var_os("HOME")?)
+            .join("solc-dl")
+            .join(format!("solc-{}", pins.solc.version)),
+    };
+    let sha256 = solar_certify::util::sha256_file(&solc).ok()?;
+    (sha256 == pins.solc.sha256).then_some(solc)
 }
 
 /// Every word of 8 or more lowercase hex digits (a commit, a bytecode) as `[HEX]`.
@@ -310,6 +348,9 @@ fn the_request_carries_the_pins() {
         return;
     };
     let s = Scratch::new(solar);
+    if !s.can_prepare() {
+        return;
+    }
     let (dir, stdout, stderr) = s.prepare(&[]);
     assert!(stdout.lines().any(|l| l.starts_with("request: ")), "{stdout}\n{stderr}");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -336,6 +377,9 @@ fn the_export_takes_the_shape_s_namespace() {
         return;
     };
     let s = Scratch::new(solar);
+    if !s.can_prepare() {
+        return;
+    }
     std::fs::create_dir_all(s.counter_dir()).unwrap();
     let shape = s.counter_dir().join("shape.json");
     let mut lines = Vec::new();
@@ -426,6 +470,9 @@ fn recdepth_and_heartbeats() {
         return;
     };
     let s = Scratch::new(solar);
+    if !s.can_prepare() {
+        return;
+    }
     std::fs::create_dir_all(s.counter_dir()).unwrap();
     let mut lines = Vec::new();
     for (file, text) in [
@@ -466,6 +513,48 @@ heartbeats '4000000<LF>': 4000000 Some(4096)
 recdepth-malformed: certify: error: Examples/counter/recdepth is not a number: 'deep' (exit 1)
 heartbeats-empty: certify: error: Examples/counter/heartbeats is not a number: '''' (exit 1)
 heartbeats-blank: certify: error: Examples/counter/heartbeats is not a number: '''' (exit 1)
+"#]]
+    );
+}
+
+/// The pinned solc is needed before the request: without it (SOLC unset and none in the caches, or
+/// SOLC naming no file), or with another binary in its place, a run is refused, and writes no
+/// request.
+#[test]
+fn no_run_reaches_the_request_without_the_pinned_solc() {
+    let Some(solar) = solar() else {
+        assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
+        eprintln!("skipped: no solar binary (cargo build --bin solar, or SOLAR=...)");
+        return;
+    };
+    let s = Scratch::new(solar);
+    let other = s.tmp.path().join("other-solc");
+    std::fs::write(&other, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut lines = Vec::new();
+    // With SOLC empty the driver looks in the checkout's and the home's caches, both empty here.
+    std::fs::create_dir_all(s.tmp.path().join("home")).unwrap();
+    let cases = [
+        ("unset", String::new()),
+        ("missing", s.path("no-solc")),
+        ("bare", "sh".to_string()),
+        ("another", other.display().to_string()),
+    ];
+    for (case, solc) in cases {
+        let mut envs = s.allow();
+        envs.extend([("SOLC", solc), ("HOME", s.path("home"))]);
+        let args = [s.path("counter.sol"), "--prepare-only".into()];
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        lines.push(s.expect(case, &envs, &args));
+        assert!(!s.counter_dir().join("certify_request.json").exists(), "{case}: a request");
+    }
+    assert_data_eq!(
+        lines.join("\n"),
+        str![[r#"
+unset: certify: error: no solc 0.8.35 (set SOLC) (exit 1)
+missing: certify: error: no solc 0.8.35 at [TMP]/no-solc (set SOLC to an existing file) (exit 1)
+bare: certify: error: no solc 0.8.35 at sh (set SOLC to an existing file) (exit 1)
+another: certify: error: [TMP]/other-solc is not the pinned solc 0.8.35 (exit 1)
 "#]]
     );
 }

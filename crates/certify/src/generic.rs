@@ -692,8 +692,8 @@ pub struct RunInputs {
     pub natspec: bool,
     /// The invariants file and its SHA-256, when one is supplied.
     pub invariants: Option<(String, String)>,
-    /// The pinned solc's version, path and SHA-256 (`None` when it does not exist).
-    pub solc: (String, String, Option<String>),
+    /// The pinned solc's version, the absolute path that ran and its SHA-256.
+    pub solc: (String, String, String),
 }
 
 /// The generic record's fields known before any build (generic.py lines 6886-6918), for
@@ -1348,7 +1348,7 @@ parameter e of type uint8: only uintN and address words are bound for every argu
             source_sha256: "ab".into(),
             natspec: false,
             invariants: None,
-            solc: ("0.8.35".into(), "/opt/solc".into(), Some("cd".into())),
+            solc: ("0.8.35".into(), "/opt/solc".into(), "cd".into()),
         };
         assert_data_eq!(
             serde_json::to_string(&generic_record_fields(&inputs)).unwrap(),

@@ -56,8 +56,10 @@ prints `certify: error: MESSAGE` and exits non-zero:
    (exit 3) before any build.
 8. The `certify_request`, naming every document with its SHA-256: the export, `pins.json`
    (`tools/certify/pins.json`, checked against the files it comes from), and `solc_ast.json` from
-   the pinned solc (`SOLC`, else the checkout's or the home's cache), with the routes and
-   constructor widths the generic route chooses.
+   the pinned solc, with the routes and constructor widths the generic route chooses. The solc
+   is `SOLC`, which must name an existing file (never a name looked up on `PATH`), else the
+   first executable copy with the pin's SHA-256 in the checkout's or the home's cache; its
+   canonical path is the one hashed, run and recorded, and a run without it is refused.
 
 ## Around Lean
 
