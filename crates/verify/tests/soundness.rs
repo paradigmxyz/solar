@@ -1386,3 +1386,45 @@ fn analysis_reads_only_this_roots_graph() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(code, Some(0), "{out}\n{err}");
 }
+
+/// Two directives of one file that trade targets keep every file and every pair of files, but
+/// not the program: semantic analysis must bind each directive as checked (exit 2), and a --jobs
+/// worker that loads the traded bindings is refused by the digest (exit 3). SOLAR_VERIFY_GRAPH_SWAP
+/// stands in for the trade. Control: without it, both pass.
+#[cfg(unix)]
+#[test]
+fn import_bindings_are_bound() {
+    if z3_missing() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("solar-verify-bindings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("L1.sol"), "library L1 {\n    function one() internal pure returns (uint256) {\n        return 1;\n    }\n}\n").unwrap();
+    std::fs::write(dir.join("L2.sol"), "library L2 {\n    function two() internal pure returns (uint256) {\n        return 2;\n    }\n}\n").unwrap();
+    std::fs::write(
+        dir.join("R.sol"),
+        "import \"./L1.sol\";\nimport \"./L2.sol\";\n\ncontract R {\n    /// @custom:ensures result == x\n    function f(uint8 x) external pure returns (uint256 result) {\n        result = x;\n    }\n}\n",
+    )
+    .unwrap();
+    let r = dir.join("R.sol");
+    let r = r.to_str().unwrap();
+    let (code, out, err) = vrun(&["--json", r], &[("SOLAR_VERIFY_GRAPH_SWAP", "1")]);
+    assert_eq!(code, Some(2), "{out}\n{err}");
+    assert!(err.contains("its import bindings"), "{err}");
+    let swap = shim("worker-swap", r#"SOLAR_VERIFY_GRAPH_SWAP=1 exec "$SOLAR_VERIFY_REAL" "$@""#);
+    let (code, out, err) = vrun(
+        &["--jobs", "2", "--json", r],
+        &[
+            ("SOLAR_VERIFY_WORKER", swap.to_str().unwrap()),
+            ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify")),
+        ],
+    );
+    assert_eq!(code, Some(3), "{out}\n{err}");
+    assert!(err.contains("the sources changed since the parent read them"), "{err}");
+    let (code, out, err) = vrun(&["--json", r], &[]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let (code, out, err) = vrun(&["--jobs", "2", "--json", r], &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+}
