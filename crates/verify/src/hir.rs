@@ -413,7 +413,29 @@ impl Names {
 /// names: what `prog::build` needs to key types and take the linearization from, and the scope
 /// of every statement and block, which `Names::attach` gives the program's specs. None when the
 /// compiler reports an error.
+///
+/// The analysis must read exactly the sources the program was built from: it resolves imports
+/// again, and a source it found anew (one the shared source map did not hold) would be bytes
+/// read from disk after the program's were checked. That fails the run (exit 2).
 pub(crate) fn read(
+    sess: &Session,
+    files: &[Arc<SourceFile>],
+    imports: &crate::sources::ImportOpts,
+) -> Option<Names> {
+    let before = sess.source_map().files().len();
+    let names = read_inner(sess, files, imports);
+    let after = sess.source_map().files().len();
+    if after != before {
+        eprintln!(
+            "error: semantic analysis read {} sources besides the ones checked; nothing is verified",
+            after - before
+        );
+        std::process::exit(2);
+    }
+    names
+}
+
+fn read_inner(
     sess: &Session,
     files: &[Arc<SourceFile>],
     imports: &crate::sources::ImportOpts,
@@ -434,6 +456,10 @@ pub(crate) fn read(
                 include_paths,
                 ..Default::default()
             };
+            // A test stands in for an import the analysis resolves anew: it names a file the
+            // analysis reads from disk, which the check in `read` must refuse.
+            let extra = std::env::var_os("SOLAR_VERIFY_HIR_EXTRA")
+                .and_then(|p| source_map.load_file(std::path::Path::new(&p)).ok());
             let sess = Session::builder()
                 .source_map(source_map)
                 .opts(opts)
@@ -443,7 +469,7 @@ pub(crate) fn read(
             let mut compiler = solar_sema::Compiler::new(sess);
             compiler.enter_mut(|c| -> Option<Names> {
                 let mut pcx = c.parse();
-                pcx.add_files(files);
+                pcx.add_files(files.into_iter().chain(extra));
                 pcx.parse();
                 if c.dcx().has_errors().is_err() {
                     return None;
