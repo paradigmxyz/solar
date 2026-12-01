@@ -641,14 +641,15 @@ fn draw(
     (plan, uncovered)
 }
 
-/// One row of a verification run's `--json` output, as `main`'s `JsonRow` writes it.
-#[derive(Debug, Deserialize)]
+/// One row of a verification run's `--json` output, as `main`'s `JsonRow` writes it;
+/// `--jobs` merges its workers' rows.
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct VerifyRow {
+pub(crate) struct VerifyRow {
     #[serde(rename = "file")]
     _file: String,
     #[serde(rename = "fn")]
-    func: String,
+    pub(crate) func: String,
     status: String,
     #[serde(rename = "ms")]
     _ms: u64,
@@ -716,8 +717,13 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
 /// `(fn, status)` of each row of a `--json` run, none when it printed no rows; an error when it
 /// printed rows that do not decode.
 fn try_json_rows(stdout: &[u8]) -> Result<Vec<(String, String)>, serde_json::Error> {
+    Ok(try_verify_rows(stdout)?.into_iter().map(|r| (r.func, r.status)).collect())
+}
+
+/// The rows of a verification run's one JSON report, none when it printed none; an error when it
+/// printed rows that do not decode, or a second report, which may conflict with the first.
+pub(crate) fn try_verify_rows(stdout: &[u8]) -> Result<Vec<VerifyRow>, serde_json::Error> {
     let out = String::from_utf8_lossy(stdout);
-    // Exactly one report: a second, which may conflict with the first, leaves neither believable.
     let mut lines = out.lines().filter_map(|l| l.strip_prefix("JSON "));
     let Some(json) = lines.next() else { return Ok(vec![]) };
     if lines.next().is_some() {
@@ -725,7 +731,7 @@ fn try_json_rows(stdout: &[u8]) -> Result<Vec<(String, String)>, serde_json::Err
             "more than one JSON report in the output",
         ));
     }
-    Ok(parse_rows(json)?.into_iter().map(|r| (r.func, r.status)).collect())
+    parse_rows(json)
 }
 
 /// As `try_json_rows`, ending the run (status 3) on rows that do not decode: what the verifier

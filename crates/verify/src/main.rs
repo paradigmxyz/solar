@@ -360,8 +360,11 @@ fn run_parallel(cli: &Cli) -> ! {
     }
     let exe = std::env::current_exe().expect("current exe");
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let outs: Vec<std::sync::Mutex<Option<String>>> =
+    let outs: Vec<std::sync::Mutex<Option<std::io::Result<std::process::Output>>>> =
         names.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    // The binary each worker runs: this one, unless a test swaps in another to show that a
+    // worker's broken report is refused.
+    let exe = std::env::var_os("SOLAR_VERIFY_WORKER").map_or(exe, PathBuf::from);
     std::thread::scope(|sc| {
         for _ in 0..cli.jobs.max(1) {
             sc.spawn(|| {
@@ -401,24 +404,38 @@ fn run_parallel(cli: &Cli) -> ! {
                         cmd.arg("--mutant-of").arg(original);
                     }
                     cmd.arg(file);
-                    let o = cmd
-                        .output()
-                        .map(|o| {
-                            String::from_utf8_lossy(&o.stdout).to_string()
-                                + &String::from_utf8_lossy(&o.stderr)
-                        })
-                        .unwrap_or_default();
-                    *outs[i].lock().unwrap() = Some(o);
+                    *outs[i].lock().unwrap() = Some(cmd.output());
                 }
             });
         }
     });
     let (mut ok_n, mut err_n) = (0usize, fe_errors);
-    let mut rows: Vec<String> = vec![];
-    for o in outs {
-        let o = o.into_inner().unwrap().unwrap_or_default();
-        for line in o.lines() {
+    let mut rows: Vec<mutate::VerifyRow> = vec![];
+    // Each worker must have ended with a verdict (0 or 1) and printed exactly one results line,
+    // and with --json exactly one report whose rows are all its function's: a worker that
+    // crashed, or whose report is missing, doubled or about another function, would otherwise
+    // vanish into the merged report.
+    let mut broken: Vec<String> = vec![];
+    for ((_, n), o) in names.iter().zip(outs) {
+        let o = match o.into_inner().unwrap() {
+            Some(Ok(o)) => o,
+            Some(Err(e)) => {
+                broken.push(format!("{n}: could not run: {e}"));
+                continue;
+            }
+            None => {
+                broken.push(format!("{n}: did not run"));
+                continue;
+            }
+        };
+        if !matches!(o.status.code(), Some(0 | 1)) {
+            broken.push(format!("{n}: exited {:?}", o.status.code()));
+        }
+        let out = String::from_utf8_lossy(&o.stdout);
+        let mut results = 0;
+        for line in out.lines() {
             if let Some(rest) = line.strip_prefix("verification results:: ") {
+                results += 1;
                 let nums: Vec<usize> = rest
                     .split(|c: char| !c.is_ascii_digit())
                     .filter_map(|x| x.parse().ok())
@@ -427,19 +444,42 @@ fn run_parallel(cli: &Cli) -> ! {
                     ok_n += nums[0];
                     err_n += nums[1];
                 }
-            } else if let Some(j) = line.strip_prefix("JSON ") {
-                let j = j.trim();
-                let inner = j.trim_start_matches('[').trim_end_matches(']');
-                if !inner.is_empty() {
-                    rows.push(inner.to_string());
-                }
-            } else {
+            } else if !line.starts_with("JSON ") {
                 println!("{line}");
             }
         }
+        for line in String::from_utf8_lossy(&o.stderr).lines() {
+            eprintln!("{line}");
+        }
+        if results != 1 {
+            broken.push(format!("{n}: {results} results lines"));
+        }
+        let reports = out.lines().filter(|l| l.starts_with("JSON ")).count();
+        if cli.json {
+            match mutate::try_verify_rows(&o.stdout) {
+                Ok(r) if reports == 1 => {
+                    if let Some(x) = r.iter().find(|x| x.func != *n) {
+                        broken.push(format!("{n}: a row for {}", x.func));
+                    }
+                    rows.extend(r);
+                }
+                Ok(_) => broken.push(format!("{n}: {reports} JSON reports")),
+                Err(e) => broken.push(format!("{n}: {e}")),
+            }
+        } else if reports != 0 {
+            broken.push(format!("{n}: {reports} JSON reports"));
+        }
+    }
+    if !broken.is_empty() {
+        eprintln!(
+            "error: {} verification workers gave no usable report: {}",
+            broken.len(),
+            broken.join("; ")
+        );
+        std::process::exit(3);
     }
     if cli.json {
-        println!("JSON [{}]", rows.join(","));
+        println!("JSON {}", serde_json::to_string(&rows).expect("rows serialize"));
     }
     println!("verification results:: {ok_n} verified, {err_n} errors");
     std::process::exit(if err_n == 0 { 0 } else { 1 });
