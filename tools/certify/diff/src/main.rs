@@ -151,13 +151,35 @@ pub(crate) fn absolute(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// A program path made absolute as [absolute] does, except a bare name with no separator (such
-/// as the default `lake`), which is kept to be found on PATH.
+/// A program path resolved once to the absolute file every later use hashes and runs: a path
+/// with a separator is made absolute as [absolute] does; a bare name (such as the default
+/// `lake`) is looked up on PATH here, the first executable file found, so nothing later resolves
+/// it again (and a file of that name in the current directory is never mistaken for it). A bare
+/// name PATH does not hold is kept as given and refused where it is used.
 pub(crate) fn absolute_program(p: &Path) -> PathBuf {
-    if !p.as_os_str().to_string_lossy().contains('/') {
+    resolve_program(p, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// [absolute_program] with the PATH value given.
+pub(crate) fn resolve_program(p: &Path, path: &std::ffi::OsStr) -> PathBuf {
+    if p.as_os_str().to_string_lossy().contains('/') {
+        return absolute(p);
+    }
+    if p.as_os_str().is_empty() {
         return p.to_path_buf();
     }
-    absolute(p)
+    for dir in std::env::split_paths(path) {
+        let c = absolute(&dir.join(p));
+        if is_executable(&c) {
+            return c;
+        }
+    }
+    p.to_path_buf()
+}
+
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// The pinned solc's SHA-256, as solidity-lean's scripts/refinement/gen.sh names it.

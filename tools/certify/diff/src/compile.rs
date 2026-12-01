@@ -52,8 +52,15 @@ pub fn sha256_file(p: &Path) -> Result<String, String> {
     Ok(crate::obs::hex(&Sha256::digest(&bytes)))
 }
 
-/// Refuses unless `solc` is the binary the pin names.
+/// Refuses unless `solc` is the binary the pin names. `solc` must be an absolute path (as the
+/// option parser resolves it): the file hashed here is then the file every later use runs.
 pub fn check_pin(solc: &Path, sha256: &str) -> Result<(), String> {
+    if !solc.is_absolute() {
+        return Err(format!(
+            "{} is not an absolute path to solc: it could hash one file and run another",
+            solc.display()
+        ));
+    }
     let got = sha256_file(solc)?;
     if got != sha256 {
         return Err(format!(

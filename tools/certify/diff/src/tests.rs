@@ -790,10 +790,36 @@ fn relative_paths_become_absolute() {
     assert_eq!(o.source, cwd.join("a/C.sol"));
     assert_eq!(o.lean_source, Some(cwd.join("b/C.sol")));
     assert_eq!(o.out, Some(cwd.join("r.json")));
-    assert_eq!(o.lake, PathBuf::from("lake"), "a bare program name stays a PATH lookup");
+    assert!(
+        o.lake == PathBuf::from("lake") || o.lake.is_absolute(),
+        "a bare name is resolved on PATH or kept"
+    );
     // A scratch directory made from a relative root is absolute too.
     let rel = PathBuf::from(format!("target/scratch-rel-{}", std::process::id()));
     let d = fresh_dir(&absolute(&rel)).unwrap();
     assert!(d.is_absolute(), "{d:?}");
     let _ = std::fs::remove_dir_all(cwd.join(&rel));
+}
+
+/// A bare --solc is resolved once on PATH, so the file the pin hashes is the file that runs; a
+/// file of that name in the current directory is not used, and a path that is not absolute is
+/// refused before it is hashed.
+#[test]
+fn bare_solc_is_resolved_once() {
+    let dir = work("bare-solc");
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    let real = dir.join("bin/mysolc");
+    std::fs::write(&real, "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([dir.join("empty"), dir.join("bin")]).unwrap();
+    let resolved = resolve_program(Path::new("mysolc"), &path);
+    assert_eq!(resolved, real, "resolved to the PATH file");
+    assert!(resolved.is_absolute());
+    let e = compile::check_pin(Path::new("mysolc"), "00").expect_err("a bare path is refused");
+    assert!(e.contains("not an absolute path"), "{e}");
+    let e =
+        compile::check_pin(Path::new("bin/mysolc"), "00").expect_err("a relative path is refused");
+    assert!(e.contains("not an absolute path"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
