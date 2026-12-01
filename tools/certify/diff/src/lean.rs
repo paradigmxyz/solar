@@ -367,11 +367,30 @@ pub struct Run {
     pub log_tail: String,
 }
 
+/// A word Lean printed: nonempty lowercase hex, as `hexNat` prints it.
+fn lean_word(s: &str) -> Result<U256, String> {
+    if s.is_empty() || !s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+        return Err(format!("bad word {s:?}"));
+    }
+    parse_word(s)
+}
+
+/// A storage map as Lean prints it: `slot:value` pairs joined by `,`, each slot once and
+/// each value nonzero (zero slots are left out). Anything else is malformed, not an observation.
 fn storage(s: &str) -> Result<BTreeMap<U256, U256>, String> {
     let mut m = BTreeMap::new();
-    for kv in s.split(',').filter(|x| !x.is_empty()) {
-        let (k, v) = kv.split_once(':').ok_or_else(|| format!("bad storage entry {kv}"))?;
-        m.insert(parse_word(k)?, parse_word(v)?);
+    if s.is_empty() {
+        return Ok(m);
+    }
+    for kv in s.split(',') {
+        let (k, v) = kv.split_once(':').ok_or_else(|| format!("bad storage entry {kv:?}"))?;
+        let (k, v) = (lean_word(k)?, lean_word(v)?);
+        if v.is_zero() {
+            return Err(format!("storage entry {kv:?} has a zero value"));
+        }
+        if m.insert(k, v).is_some() {
+            return Err(format!("storage slot {k:x} printed twice"));
+        }
     }
     Ok(m)
 }
@@ -384,18 +403,37 @@ fn result(rest: &str, call: &Call) -> Result<Outcome, String> {
     let (succ, rest) = rest.split_once(" out=").ok_or("no out=")?;
     let (out, rest) = rest.split_once(" logs=").ok_or("no logs=")?;
     let (logs, st) = rest.rsplit_once(" st=").ok_or("no st=")?;
-    let success = succ == "1";
+    let success = match succ {
+        "1" => true,
+        "0" => false,
+        _ => return Err(format!("bad success marker {succ:?}")),
+    };
     let mut ls = vec![];
-    for l in logs.split(';').filter(|x| !x.is_empty()) {
-        let (t, d) = l.split_once('/').ok_or("bad log")?;
-        let topics = t
-            .split(',')
-            .filter(|x| !x.is_empty())
-            .map(parse_word)
-            .collect::<Result<Vec<_>, _>>()?;
-        ls.push((topics, unhex(d)?));
+    if !logs.is_empty() {
+        for l in logs.split(';') {
+            let (t, d) = l.split_once('/').ok_or_else(|| format!("bad log {l:?}"))?;
+            let topics = if t.is_empty() {
+                vec![]
+            } else {
+                t.split(',').map(lean_word).collect::<Result<Vec<_>, _>>()?
+            };
+            ls.push((topics, unhex(d)?));
+        }
     }
-    let storage = if st == "keep" { call.storage_map() } else { storage(st)? };
+    // A failed call keeps its initial storage and emits no logs (Source.observe).
+    if !success && !ls.is_empty() {
+        return Err("a failed call printed logs".into());
+    }
+    let storage = match (success, st) {
+        (false, "keep") => call.storage_map(),
+        (true, st) if st != "keep" => storage(st)?,
+        _ => {
+            return Err(format!(
+                "storage {st:?} does not fit a call that {}",
+                if success { "returned" } else { "failed" }
+            ));
+        }
+    };
     Ok(Outcome::Done(Obs { success, output: unhex(out)?, logs: ls, storage }))
 }
 

@@ -507,3 +507,31 @@ fn importer_refuses_inconsistent_module() {
         assert!(lean::importer_body(bad, contract).is_err(), "{why}");
     }
 }
+
+/// Malformed result fields are refused rather than turned into observations.
+#[test]
+fn lean_run_refuses_malformed_results() {
+    let run = |main: &str| {
+        let out = format!("DEPLOY returned st=\nR 0 {main} ## ok 1 out=00 logs= st=\nEND\n");
+        lean::parse_output(&out, true, "", &one_call(), &[])
+    };
+    assert!(run("ok 1 out=00 logs= st=1:2,3:4").is_ok());
+    assert!(run("ok 0 out=00 logs= st=keep").is_ok());
+    assert!(run("ok 1 out=00 logs=1,2/ab;/ st=").is_ok());
+    for (bad, why) in [
+        ("ok 2 out=00 logs= st=", "a success marker other than 0 or 1"),
+        ("ok x out=00 logs= st=", "a non-numeric success marker"),
+        ("ok 1 out=00 logs= st=1:2,1:3", "a slot twice"),
+        ("ok 1 out=00 logs= st=1:0", "a zero value"),
+        ("ok 1 out=00 logs= st=:2", "an empty slot"),
+        ("ok 1 out=00 logs= st=1:2,", "a trailing comma"),
+        ("ok 1 out=00 logs= st=1:G", "a non-hex value"),
+        ("ok 1 out=00 logs= st=keep", "kept storage on a returned call"),
+        ("ok 0 out=00 logs= st=1:2", "written storage on a failed call"),
+        ("ok 0 out=00 logs=1/ab st=keep", "logs on a failed call"),
+        ("ok 1 out=00 logs=1,,2/ab st=", "an empty topic"),
+        ("ok 1 out=0 logs= st=", "odd-length output"),
+    ] {
+        assert!(run(bad).is_err(), "{why}");
+    }
+}
