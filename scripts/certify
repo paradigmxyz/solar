@@ -844,7 +844,9 @@ if [[ -f "$dir/shape.json" ]]; then
         # clean build directory has none of them).
         sc_build=("$sc_core" "$name.gen.$contract.Spec" Verify.VC.Model Verify.Spec.Tree Verify.Spec.TreeMap
             Verify.Spec.TreeMapNested Verify.Spec.TreeIn Verify.Spec.TreeSucceeds Verify.Spec.TreeSucceedsTry Verify.VC.KernelIdx
-            SolidCore.Refinement.KernelRfl)
+            SolidCore.Refinement.KernelRfl
+            # imported only by some modules: the bytesN word lemmas, the value and every-caller trees
+            SolidCore.Refinement.Generic.BytesWords Verify.Spec.TreeFrom Verify.AnyCaller.Spec)
         for ((k = 0; k < ${#sc_more[@]}; k++)); do
             if [[ "${sc_more[k]}" == "--import" ]]; then sc_build+=("${sc_more[k+1]}"); fi
         done
