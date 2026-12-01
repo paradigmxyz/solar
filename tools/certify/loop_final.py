@@ -2163,6 +2163,7 @@ def part_record(p, sh, multi, fin=None):
         "no_spec": p.get("no_spec"),
         "nonvacuous": p["nonvac"],
         "nonvac_witness": p.get("nonvac_witness"),
+        "success_witness": p.get("success_witness"),
         "valid": s.get("valid"),
         "iteration_bound": s.get("iteration_bound"),
         "gas": s.get("gas"),
@@ -2471,17 +2472,27 @@ def attach(
                 p["nonvac"] = (
                     True if why is None else f"the witness does not check: {why}"
                 )
+                # The rejection witness: the call whose fabricated success the spec rejects.
                 p["nonvac_witness"] = {
                     "args": [0] * len(p["params"]),
                     "storage": WITNESS_STORAGE,
                     "output_words": [p["nonvac_word"]] * p["nrets"],
                     "well_typed": why is None,
-                    # The same call succeeds in SolidCore (the kernel's evaluation), checked in the
-                    # same module: no credit for a spec whose every valid call may revert.
-                    "succeeds": f"Certified.{modules(name, p['fname'] if multi else None)['nonvac']}.succeeds"
-                    if why is None
-                    else None,
                 }
+                # The success witness, a distinct call (every argument SUCCEEDS_WORD, at the largest
+                # iteration bound): SolidCore's run of it succeeds (the kernel's evaluation, checked
+                # in the same module), so no credit goes to a spec whose every valid call may revert.
+                mnv = modules(name, p["fname"] if multi else None)["nonvac"]
+                p["success_witness"] = (
+                    {
+                        "args": [SUCCEEDS_WORD] * len(p["params"]),
+                        "storage": WITNESS_STORAGE,
+                        "theorem": f"Certified.{mnv}.succeeds",
+                        "statement": f"Certified.{mnv}.Succeeds",
+                    }
+                    if why is None
+                    else None
+                )
         if plains:
             try:
                 write(lean_dir / "Certified", name, record, **common, plains=plains)
@@ -2613,6 +2624,8 @@ def attach(
                     f"loop final: kernel replay of {p['fname']}'s success witness: "
                     f"{succ_replays[p['fname']]['closure']} constants"
                 )
+                if p.get("success_witness"):
+                    p["success_witness"]["replay"] = succ_replays[p["fname"]]
         # Acceptance: a final that states the exported spec needs its receipt, of this run's source
         # bytes (the digest the run recorded, the file now and the copy the export read), of the
         # pinned exporter, and of the spec module as it is now.

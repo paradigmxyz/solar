@@ -377,6 +377,36 @@ def _receipt_fixture(d, source_bytes=b"contract C {}\n", exporter="e" * 64):
     return src, receipt, module, {"source": {"file": str(src), "sha256": s}}
 
 
+class Witnesses(unittest.TestCase):
+    """A part's record keeps its two witnesses apart: the rejection witness (zero arguments, a
+    fabricated success the spec rejects) and the success witness (every argument SUCCEEDS_WORD,
+    SolidCore's run of it succeeds, with its own replay)."""
+
+    def test_part_record(self):
+        rej = {"args": [0], "storage": loop_final.WITNESS_STORAGE, "output_words": [1], "well_typed": True}
+        suc = {
+            "args": [loop_final.SUCCEEDS_WORD],
+            "storage": loop_final.WITNESS_STORAGE,
+            "theorem": "Certified.n.LoopNonVac.succeeds",
+            "statement": "Certified.n.LoopNonVac.Succeeds",
+            "replay": {"closure": 1},
+        }
+        p = {
+            "fname": "f",
+            "sig": "f(uint256)",
+            "sel": 1,
+            "spec": SPEC,
+            "nonvac": True,
+            "nonvac_witness": rej,
+            "success_witness": suc,
+        }
+        r = loop_final.part_record(p, {"valid": "v", "gas": "g"}, False)
+        self.assertEqual(r["nonvac_witness"], rej)
+        self.assertEqual(r["success_witness"], suc)
+        self.assertNotIn("succeeds", r["nonvac_witness"])
+        self.assertNotEqual(r["nonvac_witness"]["args"], r["success_witness"]["args"])
+
+
 class Receipt(unittest.TestCase):
     """Review 189: the receipt is required, and its source digest is the run's."""
 
