@@ -652,8 +652,7 @@ fn draw(
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VerifyRow {
-    #[serde(rename = "file")]
-    _file: String,
+    pub(crate) file: String,
     #[serde(rename = "fn")]
     pub func: String,
     /// The declaration (see `crate::decl_key`).
