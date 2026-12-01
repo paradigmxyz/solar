@@ -823,3 +823,85 @@ fn bare_solc_is_resolved_once() {
     assert!(e.contains("not an absolute path"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A tool that does not resolve to an executable file is refused, never run by name.
+#[test]
+fn unresolved_tools_are_refused() {
+    let dir = work("tools");
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("tool");
+    std::fs::write(&exe, "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let plain = dir.join("plain");
+    std::fs::write(&plain, "x").unwrap();
+    let e = exe.to_string_lossy().into_owned();
+    let mk = |solc: &str, solar: &str, lake: &str| {
+        let a: Vec<String> = [
+            "--source",
+            "x.sol",
+            "--contract",
+            "C",
+            "--lean-dir",
+            "l",
+            "--solc",
+            solc,
+            "--solar",
+            solar,
+            "--lake",
+            lake,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        parse(&a).0
+    };
+    assert!(check_tools(&mk(&e, &e, &e)).is_ok());
+    let bare = "no-such-tool-on-path-7f3e";
+    assert!(check_tools(&mk(bare, &e, &e)).is_err(), "a bare --solc PATH lacks");
+    assert!(check_tools(&mk(&e, bare, &e)).is_err(), "a bare --solar PATH lacks");
+    assert!(check_tools(&mk(&e, &e, bare)).is_err(), "a bare --lake PATH lacks");
+    assert!(
+        check_tools(&mk(&plain.to_string_lossy(), &e, &e)).is_err(),
+        "a file that is not executable"
+    );
+    assert!(
+        check_tools(&mk(&dir.join("missing").to_string_lossy(), &e, &e)).is_err(),
+        "a missing file"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// frontend checks the compiler pin as check does: a solc that is not the pinned one is refused.
+#[test]
+fn frontend_checks_the_solc_pin() {
+    let dir = work("fe-pin");
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake = dir.join("solc");
+    std::fs::write(&fake, "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("list.tsv"), "a\tx.sol\tC\n").unwrap();
+    let a: Vec<String> = vec![
+        "--solc".into(),
+        fake.to_string_lossy().into(),
+        "--solar".into(),
+        fake.to_string_lossy().into(),
+        "--lake".into(),
+        fake.to_string_lossy().into(),
+        "--lean-dir".into(),
+        "/nonexistent".into(),
+        "--solc-sha256".into(),
+        "0".repeat(64),
+        "--work".into(),
+        dir.join("w").to_string_lossy().into(),
+        "--list".into(),
+        dir.join("list.tsv").to_string_lossy().into(),
+        "--out-dir".into(),
+        dir.join("out").to_string_lossy().into(),
+    ];
+    let (o, extra) = parse(&a);
+    assert_eq!(run_frontend(&o, &extra), 2, "a solc that is not the pinned one");
+    assert!(!dir.join("out").join("a.json").exists(), "nothing was compared");
+    let _ = std::fs::remove_dir_all(&dir);
+}

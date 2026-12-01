@@ -183,6 +183,31 @@ fn is_executable(p: &Path) -> bool {
 }
 
 /// The pinned solc's SHA-256, as solidity-lean's scripts/refinement/gen.sh names it.
+/// Checks `--solc` against its pin (`--solc-sha256`, else the one solidity-lean's gen.sh names)
+/// and returns the pin. Every command that runs solc calls it first.
+fn check_solc_pin(o: &Opts) -> Result<String, String> {
+    let pin = match &o.solc_sha256 {
+        Some(s) => s.clone(),
+        None => pinned_sha(&o.lean_dir)?,
+    };
+    compile::check_pin(&o.solc, &pin)?;
+    Ok(pin)
+}
+
+/// Refuses a tool the option parser could not resolve to an absolute executable file: a bare
+/// name PATH does not hold, or a path that names no executable.
+pub(crate) fn check_tools(o: &Opts) -> Result<(), String> {
+    for (flag, p) in [("--solc", &o.solc), ("--solar", &o.solar), ("--lake", &o.lake)] {
+        if !p.is_absolute() || !is_executable(p) {
+            return Err(format!(
+                "{flag} {} is not an executable file (or not on PATH)",
+                p.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn pinned_sha(lean_dir: &Path) -> Result<String, String> {
     let script = std::fs::read_to_string(lean_dir.join("scripts/refinement/gen.sh"))
         .map_err(|e| format!("reading scripts/refinement/gen.sh: {e}"))?;
@@ -390,11 +415,7 @@ fn check(o: &Opts) -> (Doc, i32) {
 }
 
 fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
-    let pin = match &o.solc_sha256 {
-        Some(s) => s.clone(),
-        None => pinned_sha(&o.lean_dir)?,
-    };
-    compile::check_pin(&o.solc, &pin)?;
+    let pin = check_solc_pin(o)?;
     let source = o.source.canonicalize().map_err(|e| format!("{}: {e}", o.source.display()))?;
     let solc = compile::solc(&o.solc, &source, &o.contract, o.via_ir)?;
     let fns = abi::functions(&solc.abi, &solc.hashes)?;
@@ -759,10 +780,74 @@ pub(crate) fn fresh_dir(root: &Path) -> Result<PathBuf, String> {
     Err(format!("no free scratch directory under {}", root.display()))
 }
 
+/// The frontend command: its exit status.
+pub(crate) fn run_frontend(o: &Opts, extra: &[(String, String)]) -> i32 {
+    // The same compiler pin as check: the solc whose AST is compared is the pinned one.
+    if let Err(e) = check_solc_pin(o) {
+        eprintln!("solar-certify-diff: {e}");
+        return 2;
+    }
+    let get = |k: &str| extra.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
+    let list = get("--list").unwrap_or_else(|| usage());
+    let out_dir = PathBuf::from(get("--out-dir").unwrap_or_else(|| usage()));
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let jobs: usize = get("--jobs").and_then(|j| j.parse().ok()).unwrap_or(4);
+    let rows: Vec<(usize, Row)> = read_list(&list).into_iter().enumerate().collect();
+    let queue = std::sync::Mutex::new(rows);
+    let done = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|s| {
+        for _ in 0..jobs {
+            s.spawn(|| {
+                loop {
+                    let next = queue.lock().unwrap().pop();
+                    let Some((n, row)) = next else { break };
+                    let cfg = frontend::LeanCfg {
+                        lake: &o.lake,
+                        work: o.work.join(format!("fe-{n:03}")),
+                        mem_mb: o.lean_mem_mb,
+                        timeout: Duration::from_secs(o.lean_timeout),
+                    };
+                    let r = frontend::check(
+                        &o.lean_dir,
+                        &o.solc,
+                        &o.solar,
+                        Path::new(&row.source),
+                        &row.contract,
+                        &cfg,
+                    );
+                    eprintln!(
+                        "{}: {} ast {} importer same={}",
+                        row.id,
+                        r.verdict.as_str(),
+                        r.ast_mismatches.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
+                        r.importer.as_ref().is_some_and(|i| i.same)
+                    );
+                    std::fs::write(
+                        out_dir.join(report_file(&row.id)),
+                        serde_json::to_string_pretty(&r).unwrap(),
+                    )
+                    .unwrap();
+                    done.lock().unwrap().push((n, FrontendEntry { id: row.id, report: r }));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|d| d.0);
+    let verdicts: Vec<Verdict> = done.iter().map(|d| d.1.report.verdict).collect();
+    let all: Vec<FrontendEntry> = done.into_iter().map(|d| d.1).collect();
+    std::fs::write(out_dir.join("all.json"), serde_json::to_string_pretty(&all).unwrap()).unwrap();
+    exit_status(&verdicts)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { usage() };
     let (mut o, extra) = parse(&args[1..]);
+    if let Err(e) = check_tools(&o) {
+        eprintln!("solar-certify-diff: {e}");
+        std::process::exit(2);
+    }
     // Every invocation works in its own scratch directory under --work.
     o.work = match fresh_dir(&o.work) {
         Ok(d) => d,
@@ -865,62 +950,7 @@ fn main() {
             let verdicts: Vec<Verdict> = rs.iter().map(|r| r.2.verdict()).collect();
             std::process::exit(exit_status(&verdicts));
         }
-        "frontend" => {
-            let get = |k: &str| extra.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
-            let list = get("--list").unwrap_or_else(|| usage());
-            let out_dir = PathBuf::from(get("--out-dir").unwrap_or_else(|| usage()));
-            std::fs::create_dir_all(&out_dir).unwrap();
-            let jobs: usize = get("--jobs").and_then(|j| j.parse().ok()).unwrap_or(4);
-            let rows: Vec<(usize, Row)> = read_list(&list).into_iter().enumerate().collect();
-            let queue = std::sync::Mutex::new(rows);
-            let done = std::sync::Mutex::new(vec![]);
-            std::thread::scope(|s| {
-                for _ in 0..jobs {
-                    s.spawn(|| {
-                        loop {
-                            let next = queue.lock().unwrap().pop();
-                            let Some((n, row)) = next else { break };
-                            let cfg = frontend::LeanCfg {
-                                lake: &o.lake,
-                                work: o.work.join(format!("fe-{n:03}")),
-                                mem_mb: o.lean_mem_mb,
-                                timeout: Duration::from_secs(o.lean_timeout),
-                            };
-                            let r = frontend::check(
-                                &o.lean_dir,
-                                &o.solc,
-                                &o.solar,
-                                Path::new(&row.source),
-                                &row.contract,
-                                &cfg,
-                            );
-                            eprintln!(
-                                "{}: {} ast {} importer same={}",
-                                row.id,
-                                r.verdict.as_str(),
-                                r.ast_mismatches
-                                    .map(|n| n.to_string())
-                                    .unwrap_or_else(|| "-".into()),
-                                r.importer.as_ref().is_some_and(|i| i.same)
-                            );
-                            std::fs::write(
-                                out_dir.join(report_file(&row.id)),
-                                serde_json::to_string_pretty(&r).unwrap(),
-                            )
-                            .unwrap();
-                            done.lock().unwrap().push((n, FrontendEntry { id: row.id, report: r }));
-                        }
-                    });
-                }
-            });
-            let mut done = done.into_inner().unwrap();
-            done.sort_by_key(|d| d.0);
-            let verdicts: Vec<Verdict> = done.iter().map(|d| d.1.report.verdict).collect();
-            let all: Vec<FrontendEntry> = done.into_iter().map(|d| d.1).collect();
-            std::fs::write(out_dir.join("all.json"), serde_json::to_string_pretty(&all).unwrap())
-                .unwrap();
-            std::process::exit(exit_status(&verdicts));
-        }
+        "frontend" => std::process::exit(run_frontend(&o, &extra)),
         _ => usage(),
     }
 }
