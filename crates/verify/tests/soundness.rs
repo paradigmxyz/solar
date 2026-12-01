@@ -828,3 +828,77 @@ fn spec_check_fails_on_spec_errors() {
     assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
     assert!(r.stderr.contains("spec errors"), "{}", r.stderr);
 }
+
+/// A spec error fails the spec check before any verdict or row: exit 2, not the violation's 1.
+#[test]
+fn spec_error_beats_violation() {
+    if z3_missing() {
+        return;
+    }
+    let r = run(
+        &[
+            "--spec-check-all",
+            "--json",
+            "--spec-check-runs",
+            "16",
+            "tests/soundness/spec_error_violated.sol",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    assert!(!r.stdout.contains("JSON "), "{}", r.stdout);
+}
+
+/// A spec the lexer rejects part of: verification proves the recovered expression, and the
+/// oracle refuses the file, so the run gives no result instead of passing.
+#[test]
+fn lexer_errors_leave_the_run_unchecked() {
+    if z3_missing() {
+        return;
+    }
+    let r = run(
+        &["--spec-check-all", "--spec-check-runs", "16", "tests/soundness/lexer_error.sol"],
+        &[],
+    );
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    let r = original("tests/soundness/lexer_error.sol", &[]);
+    assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.starts_with("unchecked    original"), "{}", r.stdout);
+}
+
+/// Every proof has exactly one oracle row: a duplicated or a missing proved row gives no result.
+#[cfg(unix)]
+#[test]
+fn one_row_per_proof() {
+    if z3_missing() {
+        return;
+    }
+    let edit = |name: &str, py: &str| {
+        shim(
+            name,
+            &format!(
+                "out=$(\"$SOLAR_VERIFY_REAL\" \"$@\"); code=$?; printf '%s\\n' \"$out\" | python3 -c '{py}'; exit $code"
+            ),
+        )
+    };
+    let read = "import json,sys\nfor l in sys.stdin.read().splitlines():\n    if not l.startswith(\"JSON \"):\n        print(l); continue\n    rows = json.loads(l[5:]); p = [r for r in rows if r[\"kind\"] == \"proved\" and r[\"status\"] == \"held\"]\n";
+    let dup = edit(
+        "oracle-dup-row",
+        &format!("{read}    rows.append(p[0])\n    print(\"JSON \" + json.dumps(rows))"),
+    );
+    let drop = edit(
+        "oracle-drop-row",
+        &format!("{read}    rows.remove(p[0])\n    print(\"JSON \" + json.dumps(rows))"),
+    );
+    for (name, oracle) in [("dup", dup), ("drop", drop)] {
+        let r = original(
+            "examples/Counter.sol",
+            &[
+                ("SOLAR_VERIFY_MUTATE_ORACLE", oracle.to_str().unwrap()),
+                ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify")),
+            ],
+        );
+        assert_eq!(r.code, Some(3), "{name}\n{}\n{}", r.stdout, r.stderr);
+        assert!(r.stdout.contains("which needs exactly one"), "{name}\n{}", r.stdout);
+    }
+}
