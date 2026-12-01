@@ -182,6 +182,23 @@ PROBE_WHILE = """    for fs in ({bundle}).spec.specs do
             else IO.println s!"SPEC_CONNECT while {{fs.name}} returns"
 """
 
+# --loops --abstract NAME=MODULE:NS: for a while loop on the abstract-exit route, the tree at the
+# loop's own exit, the widths and the arity from the obligation module's data (Multi.GenA.dataA of
+# NS.Abs.cfg, which the module's kernel equations tie to the source), printed as a while line, and
+# the header's base and length.
+PROBE_ABS = """    for fs in ({bundle}).spec.specs do
+      if fs.name == {name} then
+        match Verify.LoopSource.Multi.GenA.dataA {wns}.Abs.cfg with
+        | .error _ => IO.println s!"SPEC_CONNECT while {{fs.name}} nowhile"
+        | .ok d =>
+          if fs.selector != {wns}.Abs.cfg.sel then
+            IO.println s!"SPEC_CONNECT while {{fs.name}} none"
+          else if d.fn.returns.all wordBinding then
+            IO.println s!"SPEC_CONNECT while {{fs.name}} {{fs.succeedsIf.length}} {{fs.selector}} {{(repr d.ws).pretty 100000}} {{d.fn.params.length}} TREE {{(repr d.T).pretty 100000}}"
+            IO.println s!"SPEC_CONNECT absparts {{fs.name}} {{d.wd.base d.E}} {{d.wd.len}}"
+          else IO.println s!"SPEC_CONNECT while {{fs.name}} returns"
+"""
+
 # Why the while erasure gives no tree, by the probe's word.
 WHILE_REFUSAL = {
     "none": "no function of its selector",
@@ -1190,6 +1207,59 @@ def while_block(
     ]
 
 
+def abstract_block(
+    fid, name, i, n, sel, tree, ns, mod, bundle, usings, tree_only, wns, base, length
+):
+    """--loops --abstract: the tree at the abstract-exit route's loop exit, its tie to the obligation
+    module's (wns.Abs.Te), the kernel's check of the export's names, and fid's spec on that tree at
+    every header word where the source invariant holds and the condition is zero (TreeMeetsA, by
+    tree_meets_abs), for every spec of the selector: the spec premises of
+    Verify.LoopSource.Multi.GenA.final_of_absV_spec."""
+    F = "Verify.LoopSource.Invariant.Final"
+    A = f"{wns}.Abs"
+    H = f"(Verify.LoopSource.Multi.GenA.ExitH {A}.Is {A}.ce)"
+    out = [
+        f"/-- The tree of {name} at its while loop's own exit (the obligation module's data): the",
+        "generic stage does not erase it. -/",
+        f"def {fid}_tree : Tree :=",
+        f"  {tree}",
+        "",
+        f"theorem {fid}_tree_eq : {A}.Te = {fid}_tree := rfl",
+        "",
+        f"/-- spec is the contract's export with {name}'s spec at index {i}, the only spec of its",
+        "selector (spec is exported, this run's export of the source bytes: spec_is_fresh). -/",
+        f"def {fid}_while? : Bool :=",
+        f"  {F}.whileSpecCheck {ns}.contract? {sel} spec {i}",
+        "",
+        f"kernel_rfl {fid}_while_eq {fid}_while? true using {usings}",
+        "",
+        f"/-- {name}'s exported spec. -/",
+        f"def {fid}_spec : FnSpec := spec.spec.specs[{i}]'(by decide)",
+        "",
+    ]
+    if tree_only:
+        return out
+    return out + [
+        f"/-- {name}'s spec holds of the tree at every header word ({length} above the call's {base}) where the",
+        "loop's source invariant holds and its condition is zero. -/",
+        f"theorem {fid}_meets : Verify.LoopSource.Multi.TreeMeetsA spec {fid}_spec ctx {n} {fid}_tree {base} {length} {H} := by",
+        f"  tree_meets_abs [{fid}_tree, {fid}_spec, {mod}.spec, {bundle}, {mod}.ctx, UnOp.eval, {A}.Is, {A}.ce]",
+        "",
+        f"/-- **{name}'s spec premise of the abstract-exit route**: every spec of the selector on the",
+        "obligation module's exit tree (Verify.LoopSource.Multi.GenA.final_of_absV_spec's hmeets). -/",
+        f"theorem {fid}_loop_spec : ∀ fs ∈ spec.spec.specs, fs.selector = {sel} →",
+        f"    Verify.LoopSource.Multi.TreeMeetsA spec fs TreeLoop.ctx0 {n} {A}.Te {base} {length} {H} := by",
+        f"  rw [{fid}_tree_eq]",
+        f"  exact TreeLoop.meets_of_index (P := fun fs => Verify.LoopSource.Multi.TreeMeetsA spec fs TreeLoop.ctx0 {n} {fid}_tree {base} {length} {H}) {i}",
+        f"    (by decide) (by decide) {fid}_meets",
+        "",
+        f"/-- info: '{mod}.{fid}_loop_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/",
+        "#guard_msgs (whitespace := lax) in",
+        f"#print axioms {fid}_loop_spec",
+        "",
+    ]
+
+
 def from_block(
     fid, name, n, nsi, ns, mod, bundle, ws, usings, payable=False, tree_only=False
 ):
@@ -1807,6 +1877,15 @@ def main():
         "defines the loop data wd and the erased tree Te; _loop_spec is Invariant.Final.WhileSpec)",
     )
     ap.add_argument(
+        "--abstract",
+        dest="abstracts",
+        action="append",
+        default=[],
+        help="with --loops: NAME=MODULE:NAMESPACE (repeatable): connect the spec function NAME, whose "
+        "while loop is on the abstract-exit route, through the obligation module MODULE (NAMESPACE.Abs "
+        "states its data; _loop_spec is TreeMeetsA of every spec of the selector at the loop's exit)",
+    )
+    ap.add_argument(
         "--solar-verify",
         default=None,
         help="with --loops: the solar-verify that exports the source's specs in this run "
@@ -1843,6 +1922,11 @@ def main():
             ):
                 args.ctor_args = True
     whiles = while_specs(args.whiles)
+    abstracts = while_specs(args.abstracts)
+    if abstracts and not args.loops:
+        sys.exit("spec_connect: --abstract needs --loops")
+    if set(abstracts) & set(whiles):
+        sys.exit("spec_connect: --abstract and --while name the same function")
     if whiles and not args.loops:
         sys.exit("spec_connect: --while needs --loops")
     if args.ctor_args and (args.any_caller or args.tree_only or whiles):
@@ -1884,6 +1968,12 @@ def main():
         )
         for name, (_, wns) in whiles.items()
     )
+    sym += "".join(
+        PROBE_ABS.format(bundle=args.bundle, name=json.dumps(name), wns=wns)
+        for name, (_, wns) in abstracts.items()
+    )
+    # From here an abstract function is handled as a while one, but for its block.
+    whiles = {**whiles, **abstracts}
 
     # Runtime loops of a closed trip count (the run imports Verify.Generic.UnrollSpec): the generic
     # stage erases every function with its loops unrolled (Generic.eraseFnL, the Lowering module's
@@ -1906,6 +1996,7 @@ def main():
         )
         + ("import Verify.LoopSource.Proof.EraseLoop\n" if args.loops else "")
         + ("import Verify.LoopSource.Invariant.Final\n" if whiles else "")
+        + ("import Verify.LoopSource.Multi.FinalSpecA\n" if abstracts else "")
         + "".join(f"import {m}\n" for m in dict.fromkeys(m for m, _ in whiles.values()))
         + ("import Verify.Generic.UnrollSpec\n" if unroll else ""),
     )
@@ -2016,12 +2107,19 @@ def main():
     whiled = {}
     for line in [x for x in lines[1:] if x.startswith("while ")]:
         whiled[line.split(" ", 2)[1]] = parse_while(line)
+    absparts = {}
+    for line in [x for x in lines[1:] if x.startswith("absparts ")]:
+        m = re.fullmatch(r"absparts (\S+) (\d+) (\d+)", line)
+        if not m:
+            sys.exit(f"spec_connect: unreadable probe line: {line[:200]}")
+        absparts[m.group(1)] = (int(m.group(2)), int(m.group(3)))
     lines = [lines[0]] + [
         x
         for x in lines[1:]
         if not x.startswith("sym ")
         and not x.startswith("loop ")
         and not x.startswith("while ")
+        and not x.startswith("absparts ")
     ]
     while_fids = {}
     fns, refused = [], []
@@ -2062,6 +2160,9 @@ def main():
                     refused.append(
                         f"{name}: {why.replace('loop bridge', 'while bridge')}"
                     )
+                    continue
+                if name in abstracts and name not in absparts:
+                    refused.append(f"{name}: the probe printed no header of the abstract exit")
                     continue
                 fns.append(
                     (k, name, ident(name), int(parts[2]), w[1], w[3], ([], []), 0, w[2])
@@ -2159,6 +2260,7 @@ def main():
             ),
             *(["import Verify.Spec.TreeLoopCheck"] if any(x[8] for x in fns) else []),
             *(["import Verify.LoopSource.Invariant.Final"] if while_fids else []),
+            *(["import Verify.LoopSource.Multi.FinalSpecA"] if abstracts else []),
             *[f"import {whiles[x[1]][0]}" for x in fns if x[2] in while_fids],
             "import Verify.VC.KernelIdx",
             "import SolidCore.Refinement.KernelRfl",
@@ -2306,6 +2408,23 @@ def main():
         hstep = " hstep" if args.ghost_fixed else ""
         uses_words = False
         for i, name, fid, n, sel, tree, slots, nsi, ws in fns:
+            if fid in while_fids and name in abstracts:
+                out += abstract_block(
+                    fid,
+                    name,
+                    i,
+                    n,
+                    sel,
+                    tree,
+                    ns,
+                    args.module_name,
+                    bundle_ref,
+                    usings,
+                    args.tree_only,
+                    while_fids[fid],
+                    *absparts[name],
+                )
+                continue
             if fid in while_fids:
                 out += while_block(
                     fid,
