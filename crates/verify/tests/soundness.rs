@@ -1092,10 +1092,11 @@ fn spec_check_samples_what_it_parsed() {
     std::fs::write(&a, good).unwrap();
     std::fs::write(&b, good.replace("result = x;", "result = 7;")).unwrap();
     assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
-    // the good text once, then the bad one on every later open
+    // the good text once, then, after the reader has seen its end, the bad one on every later
+    // open: without the pause the next write could join the first read
     let mut writer = Command::new("sh")
         .arg("-c")
-        .arg(r#"cat "$1" > "$3"; while :; do cat "$2" > "$3"; done"#)
+        .arg(r#"cat "$1" > "$3"; sleep 2; while :; do cat "$2" > "$3"; sleep 1; done"#)
         .args(["sh", a.to_str().unwrap(), b.to_str().unwrap(), pipe.to_str().unwrap()])
         .spawn()
         .unwrap();
@@ -1104,7 +1105,7 @@ fn spec_check_samples_what_it_parsed() {
     let _ = writer.wait();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!out.contains('\u{2718}'), "{out}\n{err}");
-    assert!(out.contains("Snap.f"), "{out}\n{err}");
+    assert!(out.contains("\u{2714} Snap.f"), "{out}\n{err}");
     assert_ne!(code, Some(1), "{out}\n{err}");
 }
 
