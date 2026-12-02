@@ -22,8 +22,7 @@ Terms used below:
 - **Status.** Whether a call succeeded, and with what output: a result's observable success flag
   and return data.
 - **The kernel.** Lean's kernel, which re-checks every proof term. Checking a proof trusts
-  neither Lean's elaborator, its tactics nor compiled code; only the EVM conformance tests below
-  run compiled code.
+  neither Lean's elaborator, its tactics nor compiled code.
 - **The receipt.** `Certified/<name>/record.json`, written by the run that checked the theorem.
 
 ## Pins
