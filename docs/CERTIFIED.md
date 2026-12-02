@@ -354,9 +354,14 @@ G1 to G7 are checks to add; C1 to C7 widen the subset.
 
 Checks the driver and checker do not make yet:
 
-- **G1, premises.** `check-final` checks the statement's identity and axioms. It does not yet
-  check that the statement's runner premises are discharged, or that its named assumptions (such
-  as storage-hash premises) can hold together; review of each `shape.json` covers both today.
+- **G1, premises.** The pinned `check-final` checks the statement's identity and axioms. It does
+  not check that the statement's runner premises are discharged, or that its named assumptions
+  (such as storage-hash premises) can hold together; review of each `shape.json` covers both today.
+  solidity-lean's [premise audit](https://github.com/paradigmxyz/solidity-lean/blob/0f3dd506d50bf7086d0649078b001d40771a5fe1/Certify/Audit/Premises.lean),
+  added after the pinned commit, makes `check-final` refuse a statement that assumes a runner or
+  model premise, or that assumes a hash, separation or environment premise unless the statement
+  entails it or a theorem in the replayed closure proves its instance satisfiable. No record has
+  been checked with it, since records are checked against the pinned commit.
 - **G2 and G3, provenance and toolchain.** The loop route checks the source and runtime digests;
   checking each stage's digest, the compiler, options, EVM version and optimization level is next.
   Every run that writes a record is to require the pinned solidity-lean commit and a compiler built
