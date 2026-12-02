@@ -624,6 +624,18 @@ mod tests {
     }
 
     #[test]
+    fn libraries_with_spaces_in_source_path() {
+        let addr = "0x1111111111111111111111111111111111111111";
+        let spec = format!("dir with spaces/Lib.sol:Lib={addr}");
+        let mut opts =
+            CompileOpts::try_parse_from(["solar", "--libraries", &spec, "a.sol"]).unwrap();
+        opts.finish().unwrap();
+        assert_eq!(opts.libraries.len(), 1);
+        assert_eq!(opts.libraries[0].source.as_deref(), Some("dir with spaces/Lib.sol"));
+        assert_eq!(opts.libraries[0].name, "Lib");
+    }
+
+    #[test]
     fn standard_json_input() {
         let mut opts = CompileOpts::try_parse_from(["solar", "--standard-json"]).unwrap();
         opts.finish().unwrap();

@@ -570,6 +570,9 @@ impl fmt::Debug for LibraryAddress {
 /// Parses a `--libraries` argument the way `solc` does: a `Name=0xADDRESS` or
 /// `[path.sol:]Name=0xADDRESS` spec, a comma- or whitespace-separated list of
 /// those specs, or the path of a regular file that contains them.
+///
+/// An inline value with a single `=` is one spec, so a source path in it may
+/// contain spaces.
 pub fn parse_libraries_option(s: &str) -> Result<Vec<LibraryAddress>, String> {
     let path = std::path::Path::new(s);
     let data = if path.is_file() {
@@ -578,6 +581,9 @@ pub fn parse_libraries_option(s: &str) -> Result<Vec<LibraryAddress>, String> {
             .and_then(|mut file| std::io::Read::read_to_string(&mut file, &mut data))
             .map_err(|e| format!("failed to read libraries file `{s}`: {e}"))?;
         data
+    } else if s.matches('=').count() == 1 {
+        let spec = s.trim();
+        return Ok(vec![spec.parse::<LibraryAddress>().map_err(|e| format!("{e} in `{spec}`"))?]);
     } else {
         s.to_owned()
     };
@@ -738,6 +744,12 @@ mod tests {
         assert_eq!(format!("{:#x}", from_file[0].address), addr);
         assert_eq!(from_file[1].name, "Heap");
         assert_eq!(from_file[1].source.as_deref(), None);
+
+        let spaced =
+            parse_libraries_option(&format!("dir with spaces/Lib.sol:Math={addr}")).unwrap();
+        assert_eq!(spaced.len(), 1);
+        assert_eq!(spaced[0].name, "Math");
+        assert_eq!(spaced[0].source.as_deref(), Some("dir with spaces/Lib.sol"));
 
         assert!(parse_libraries_option("Math").is_err());
         assert!(parse_libraries_option("/no/such/solar-libraries-file").is_err());
