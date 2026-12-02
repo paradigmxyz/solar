@@ -706,6 +706,22 @@ def main() -> int:
         from . import transaction
 
         return transaction.main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "heap-entry":
+        from . import heap_entry
+
+        return heap_entry.main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "call-budget":
+        from . import call_budget
+
+        return call_budget.main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "encoded-table":
+        from . import encoded_table
+
+        return encoded_table.main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "indexed-tables":
+        from . import indexed_tables
+
+        return indexed_tables.main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "summarize":
         return audit.summarize(sys.argv[2:])
     parser = argparse.ArgumentParser(
