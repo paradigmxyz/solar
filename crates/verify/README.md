@@ -159,6 +159,8 @@ plus:
   read, assembly's `returndatasize()` is that call's, and a call's output buffer in the scratch
   space (at most 64 bytes at a constant offset) receives its first bytes. The Lean export refuses
   them.
+- `sum(m)`: the sum of the values of `m`, a state variable that maps a value type to an unsigned
+  integer (see Sums of mappings).
 - Calls to spec functions.
 
 ## Ghost code
@@ -251,6 +253,47 @@ the rational ones, but a counterexample may give a real ghost an irrational valu
 `exists real x :: x * x == 2` holds. A proved `forall real` claim holds of every rational, but an
 `exists real` claim promises no rational witness; to claim one, quantify over integers (a numerator
 and a nonzero denominator).
+
+## Sums of mappings
+
+`sum(m)` is the sum of every value of `m`, a state variable of type `mapping(K => uintN)` with `K`
+a value type, as a mathematical integer, so that a total kept beside a mapping can be proved equal
+to it:
+
+```solidity
+/// @custom:invariant totalSupply == sum(balanceOf)
+contract Token {
+    mapping(address => uint256) internal balanceOf;
+    uint256 internal totalSupply;
+
+    function mint(address to, uint256 a) public {
+        totalSupply += a;
+        unchecked { balanceOf[to] += a; }
+    }
+}
+```
+
+The sum is a function of the mapping's value that the solver knows only through what the code
+does, so a proof stays in quantifier-free arithmetic over arrays:
+
+- each write `m[k] = v` the proof runs (an assignment, a compound one, `delete`, `++`, through a
+  storage pointer, or to a storage parameter of a function whose body runs) gives
+  `sum(m') == sum(m) - m[k] + v`;
+- each entry `m[k]` that code or a spec reads, and each one a write replaces, is at most
+  `sum(m)`, so the unchecked addition above cannot wrap;
+- every sum is at least 0, and the empty mapping's, at deployment, is 0.
+
+These hold of every value storage gives the mapping, which has finitely many nonzero entries.
+Anything else that changes the mapping (a call whose contract says it may write the mapping, an
+external call that may reenter, a loop) leaves its sum unknown beyond what an invariant, a loop
+invariant or the callee's ensures says of it, so state it there, as in
+`@custom:ensures sum(m) == old(sum(m)) + a`.
+
+`sum` is proof-only: a `@custom:check` may not use it, `--spec-check` does not observe it (a
+sample whose specs need its value counts as undetermined), and the Lean export refuses it. Its
+argument is such a state variable by name: a mapping to signed integers or structs, a nested
+mapping or one of its elements, a local or a binder is refused. Where the code declares something
+named `sum`, `sum(..)` calls that, as for `real`.
 
 ## Read hooks
 

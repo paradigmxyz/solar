@@ -2960,6 +2960,53 @@ fn real_check() {
     );
 }
 
+/// `sum(m)` is the sum of a mapping's values: each write moves it by the change at its key, and
+/// an entry is at most the sum, so a total kept beside a mapping is proved equal to it, in both
+/// modes; a write it does not follow, a call that writes the mapping without saying how, or a
+/// call that may reenter leaves it unknown. The constructor establishes the invariant from the
+/// empty mapping, and one that writes the mapping alone does not.
+#[test]
+fn mapping_sum() {
+    for file in ["tests/cases/mapping_sum.sol", "tests/cases/mapping_sum_frame.sol"] {
+        check(file);
+        check_name_mode(file);
+    }
+    if z3_missing() {
+        return;
+    }
+    let run = run_verifier(&["--json", "--timeout", TIMEOUT, "tests/cases/mapping_sum.sol"]);
+    let got = statuses(&run.stdout);
+    assert_eq!(got["constructor"], ["verified", "failed"], "{}", run.stderr);
+}
+
+/// `sum` takes only a state variable that is a mapping from a value type to an unsigned integer,
+/// in both modes; where the code declares something named `sum`, a spec's `sum(..)` calls it.
+#[test]
+fn mapping_sum_refused() {
+    for file in ["tests/cases/mapping_sum_refused.sol", "tests/cases/mapping_sum_declared.sol"] {
+        check(file);
+        check_name_mode(file);
+    }
+}
+
+/// `sum` in a `@custom:check`: the function that assumes the check is refused, and
+/// `--instrument` fails rather than write a `require` of it.
+#[test]
+fn mapping_sum_check() {
+    let file = "tests/cases/mapping_sum_check.sol";
+    check(file);
+    let out =
+        std::env::temp_dir().join(format!("solar-verify-sum-check-{}.sol", std::process::id()));
+    let run = run_verifier(&["--instrument", out.to_str().unwrap(), file]);
+    let _ = std::fs::remove_file(&out);
+    assert_ne!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("sum() is proof-only, and the check becomes a require"),
+        "{}",
+        run.stderr
+    );
+}
+
 /// Calling a function pointer that a hooked variable holds, or taking its selector, is a read of
 /// the variable, in both modes.
 #[test]
