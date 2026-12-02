@@ -242,6 +242,37 @@ impl Mutant {
         format!("{}{}{}", &src[..self.lo], self.rep, &src[self.hi..])
     }
 
+    /// The original's `file:line:col` for `decl`, a declaration of this mutant of `file`, whose
+    /// original text is `src`. An edit with another length or another number of lines moves
+    /// what follows it, so the mutant's line and column would name another declaration of the
+    /// original, or none: a position past the edit is moved back by the edit's change in length
+    /// and read in the original. A declaration the edit wrote has no original and is marked as
+    /// the mutant's, so it matches none of the original's. Other files are not edited.
+    fn orig_decl(&self, decl: &str, file: &str, src: &str) -> String {
+        let mut it = decl.rsplitn(3, ':');
+        let (Some(col), Some(line), Some(name)) = (it.next(), it.next(), it.next()) else {
+            return decl.to_string();
+        };
+        let (Ok(line), Ok(col)) = (line.parse::<usize>(), col.parse::<usize>()) else {
+            return decl.to_string();
+        };
+        if name != file {
+            return decl.to_string();
+        }
+        let msrc = self.apply(src);
+        let Some(p) = char_offset(&msrc, line, col) else { return format!("mutant {decl}") };
+        let end = self.lo + self.rep.len();
+        let q = if p < self.lo {
+            p
+        } else if p >= end {
+            p - end + self.hi
+        } else {
+            return format!("mutant {decl}");
+        };
+        let (l, c) = line_col(src, q);
+        format!("{name}:{l}:{c}")
+    }
+
     fn describe(&self) -> String {
         let one = |s: &str| {
             let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -321,7 +352,7 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
     let base = o.file.file_name().unwrap().to_string_lossy().into_owned();
 
     let orig = dir.join(format!("orig-{base}"));
-    let control = check(&o, &verifier, &exe, &orig, &src, false, &[], &graph);
+    let control = check(&o, &verifier, &exe, &orig, &src, None, false, &[], &graph);
     let next = AtomicUsize::new(0);
     let outs: Vec<Mutex<Option<Outcome>>> = plan.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|sc| {
@@ -337,6 +368,7 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
                         &exe,
                         &file,
                         &m.apply(&src),
+                        Some((m, &src)),
                         o.quick,
                         &control.witnessed,
                         &graph,
@@ -354,6 +386,8 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
 
 /// Verifies `msrc` standing at the file's path, then tests what it proved; `quick` skips the test
 /// when nothing is proved. A violation `baseline` (the original's) has too is not the mutant's.
+/// For a mutant, `edit` is the mutant and the original's text: every row's declaration is read
+/// back in the original (see `Mutant::orig_decl`), so both runs name a declaration alike.
 #[allow(clippy::too_many_arguments)]
 fn check(
     o: &Opts,
@@ -361,6 +395,7 @@ fn check(
     exe: &Path,
     file: &Path,
     msrc: &str,
+    edit: Option<(&Mutant, &str)>,
     quick: bool,
     baseline: &[Witness],
     graph: &Graph,
@@ -388,7 +423,16 @@ fn check(
             return out;
         }
     };
-    let rows = verify_rows(&res.stdout);
+    let file_name = o.file.display().to_string();
+    let orig_decl = |decl: &mut String| {
+        if let Some((m, src)) = edit {
+            *decl = m.orig_decl(decl, &file_name, src);
+        }
+    };
+    let mut rows = verify_rows(&res.stdout);
+    for r in &mut rows {
+        orig_decl(&mut r.decl);
+    }
     let err = String::from_utf8_lossy(&res.stderr);
     // A panic (status 101) or a death by signal (no status) is a crash, never a rejection: it
     // says nothing about the file, and the run fails on it.
@@ -480,7 +524,7 @@ fn check(
         crate::speccheck::parse_rows(json).ok()
     });
     // No answer from the oracle is no evidence either way: the run must not pass on it.
-    let Some(rows) = parsed else {
+    let Some(mut rows) = parsed else {
         out.result = "unchecked";
         out.note = Some(match &res {
             Ok(r) => format!("the spec check gave no result (exit {:?})", r.status.code()),
@@ -496,6 +540,9 @@ fn check(
         out.result = "unchecked";
         out.note = Some(why);
         return out;
+    }
+    for r in &mut rows {
+        orig_decl(&mut r.decl);
     }
     // Trusted functions whose spec check did not pass: a proof that rests on one is conditional.
     let mut unproved = unproved;
@@ -1239,9 +1286,30 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
     std::process::exit(0)
 }
 
+/// The byte offset of the 1-based `line` and character column `col` in `t`, as `decl_key`
+/// counts them; none past the line's end.
+fn char_offset(t: &str, line: usize, col: usize) -> Option<usize> {
+    let start =
+        if line <= 1 { 0 } else { t.match_indices('\n').nth(line - 2).map(|(i, _)| i + 1)? };
+    let text = &t[start..];
+    let text = &text[..text.find('\n').unwrap_or(text.len())];
+    let skip = col.checked_sub(1)?;
+    if skip == text.chars().count() {
+        return Some(start + text.len());
+    }
+    text.char_indices().nth(skip).map(|(i, _)| start + i)
+}
+
+/// The 1-based line and character column of byte offset `p` in `t`.
+fn line_col(t: &str, p: usize) -> (usize, usize) {
+    let before = &t[..p];
+    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    (before.matches('\n').count() + 1, before[start..].chars().count() + 1)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::spec_tokens;
+    use super::*;
 
     fn apply(t: &str) -> Vec<String> {
         spec_tokens(t)
@@ -1276,5 +1344,47 @@ mod tests {
             ["SROR x != 1 // é", "SCRP x == 2 // é", "SCRP x == 0 // é"]
         );
         assert_eq!(apply("é ≥ a < b"), ["SROR é ≥ a <= b"]);
+    }
+
+    fn edit(lo: usize, hi: usize, rep: &str) -> Mutant {
+        Mutant {
+            group: "C".into(),
+            op: "SHB",
+            lo,
+            hi,
+            line: 1,
+            orig: String::new(),
+            rep: rep.into(),
+        }
+    }
+
+    #[test]
+    fn mutant_declarations_read_back_in_the_original() {
+        let src = "a\nbc é d\nfn\n";
+        let at = |p: usize| {
+            let (l, c) = line_col(src, p);
+            format!("f.sol:{l}:{c}")
+        };
+        let fn_at = src.find("fn").unwrap();
+        let d_at = src.find('d').unwrap();
+        assert_eq!(at(fn_at), "f.sol:3:1");
+        assert_eq!(at(d_at), "f.sol:2:6");
+        // two lines inserted before the second line: later declarations move down two lines
+        let ins = edit(2, 2, "x\ny\n");
+        assert_eq!(ins.orig_decl("f.sol:5:1", "f.sol", src), "f.sol:3:1");
+        assert_eq!(ins.orig_decl("f.sol:4:6", "f.sol", src), "f.sol:2:6");
+        // before the edit, other files and malformed keys are as they were
+        assert_eq!(ins.orig_decl("f.sol:1:1", "f.sol", src), "f.sol:1:1");
+        assert_eq!(ins.orig_decl("g.sol:5:1", "f.sol", src), "g.sol:5:1");
+        assert_eq!(ins.orig_decl("f.sol", "f.sol", src), "f.sol");
+        // what the edit wrote has no original
+        assert_eq!(ins.orig_decl("f.sol:2:1", "f.sol", src), "mutant f.sol:2:1");
+        assert_eq!(ins.orig_decl("f.sol:9:1", "f.sol", src), "mutant f.sol:9:1");
+        // a deletion of a line moves what follows up; a longer replacement moves its line's
+        // later columns, counted in characters
+        let del = edit(2, d_at + 2, "");
+        assert_eq!(del.orig_decl("f.sol:2:1", "f.sol", src), "f.sol:3:1");
+        let wide = edit(2, 3, "bbb");
+        assert_eq!(wide.orig_decl("f.sol:2:8", "f.sol", src), "f.sol:2:6");
     }
 }

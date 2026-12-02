@@ -1446,3 +1446,35 @@ fn multibyte_spec_text_is_mutated() {
     assert!(r.stdout.contains("refused      Utf8.ok SDL line 9"), "{}", r.stdout);
     assert!(r.stdout.contains("0 crashed; 2 mutants"), "{}", r.stdout);
 }
+
+/// A mutant that adds lines moves every later declaration: its rows are read back at the
+/// original's lines, so the original's own violation below the edit is not the mutant's. Before,
+/// `B.t`'s violation at its moved line looked new and credited the shadow as refused.
+#[test]
+fn moved_declarations_keep_their_original_keys() {
+    if z3_missing() {
+        return;
+    }
+    let r = run(
+        &[
+            "mutate",
+            "--soundness",
+            "--ops",
+            "SHB",
+            "--per-fn",
+            "4",
+            "--runs",
+            "64",
+            "--seed",
+            "1",
+            "tests/soundness/shifted_lines.sol",
+        ],
+        &[],
+    );
+    // `A.h` has no spec for the oracle to exercise, so the run gives no result
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.starts_with("refused      original"), "{}", r.stdout);
+    assert!(r.stdout.contains("\nuntested     A SHB line 6: `` -> "), "{}", r.stdout);
+    assert!(!r.stdout.contains("refused      A SHB"), "{}", r.stdout);
+    assert!(!r.stdout.contains("lost 1, gained 1"), "{}", r.stdout);
+}
