@@ -849,8 +849,9 @@ fn spec_error_beats_violation() {
     assert!(!r.stdout.contains("JSON "), "{}", r.stdout);
 }
 
-/// A spec the lexer rejects part of: verification proves the recovered expression, and the
-/// oracle refuses the file, so the run gives no result instead of passing.
+/// A spec the lexer rejects part of: the oracle refuses the file, and verification refuses the
+/// spec rather than prove the recovered expression, so the original proves nothing and the run
+/// gives no result instead of passing.
 #[test]
 fn lexer_errors_leave_the_run_unchecked() {
     if z3_missing() {
@@ -862,8 +863,9 @@ fn lexer_errors_leave_the_run_unchecked() {
     );
     assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
     let r = original("tests/soundness/lexer_error.sol", &[]);
-    assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
-    assert!(r.stdout.starts_with("unchecked    original"), "{}", r.stdout);
+    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.starts_with("unproved     original (0 proved"), "{}", r.stdout);
+    assert!(r.stderr.contains("no oracle evidence: the original proves nothing"), "{}", r.stderr);
 }
 
 /// Every proof has exactly one oracle row: a duplicated or a missing proved row gives no result.
