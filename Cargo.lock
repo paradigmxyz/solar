@@ -4592,7 +4592,6 @@ dependencies = [
  "bitflags 2.13.2",
  "bs58",
  "clap",
- "indexmap 2.14.2",
  "libc",
  "mimalloc",
  "rayon",
@@ -4916,6 +4915,19 @@ dependencies = [
  "tempfile",
  "toml_edit",
  "ui_test",
+]
+
+[[package]]
+name = "solar-tv-replay"
+version = "0.3.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "solar-config",
+ "solar-data-structures",
+ "solar-evmir",
+ "solar-interface",
+ "solar-mir",
 ]
 
 [[package]]
