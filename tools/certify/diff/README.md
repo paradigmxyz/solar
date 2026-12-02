@@ -1,8 +1,9 @@
 # solar-certify-diff
 
 A certificate says solar's bytes behave like SolidCore's reading of solc's AST. This harness checks
-that reading against the compilers and a real EVM, call by call, so a contract whose source
-semantics disagree with solc is not certified.
+that reading against the compilers and a real EVM, call by call: a contract whose source
+semantics disagree with solc fails this harness. The harness is standalone and not wired into
+certification.
 
 `check` runs every generated valid call of one contract through three legs and requires them to
 agree byte for byte: success or failure, return or revert data, logs, and the callee's storage
