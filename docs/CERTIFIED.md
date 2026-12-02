@@ -323,8 +323,16 @@ A result is only as good as these, link by link:
   and requires them to agree on every call it can compare; it skips calls on which the bytes
   stop on a resource limit. It also compares the compiler's front end with solc's. It is
   testing, not proof, and no record depends on it yet.
-- **The EVM model.** EthLib and the vendored EVMYulLean. The vendored port no longer runs
-  Ethereum's conformance tests, so no conformance result covers the model at the pins.
+- **The EVM model.** EthLib at the pinned revision: every statement runs the runtime bytes with
+  EthLib's `processMessage` at Osaka with a one-counter gas meter. The vendored EVMYulLean
+  holds only the data types, `UInt256` and Keccak that the source semantics imports; no
+  theorem runs bytecode on it. solidity-lean's [EVM conformance job](https://github.com/paradigmxyz/solidity-lean/blob/ab56e9da8233878cfad3e9a568feb09e76e835fd/conformance/evm/README.md), added after the
+  pinned commit and testing the same EthLib revision, runs Ethereum's execution-spec-tests
+  (`tests@v21.0.2`) through EthLib. Every selected case passes: the 1718 Osaka and 1152
+  Cancun state tests whose code uses only opcodes of the certified runtimes, every state test
+  at every fork, and every Osaka and Cancun blockchain test. With ADD made wrong on overflow,
+  12 of the certified-tier cases fail. The tests run EthLib's compiled code, so they also trust
+  Lean's compiler and runtime. It is testing, not proof.
 - **Lean.** The kernel and the three axioms `propext`, `Classical.choice` and `Quot.sound`. No
   `sorry`, `native_decide` or `Lean.ofReduceBool` is admitted.
 - **Keccak.** EthLib's Keccak-256 is pure Lean, and the source side's storage hash is proved equal
@@ -357,7 +365,9 @@ Checks the driver and checker do not make yet:
 - **G4, the front end.** The differential harness exists but is not wired into certification.
   Next is to run it on every certified contract and to require its `DIFF-AGREE` verdict before
   a record is written.
-- **G5, the EVM model.** Ethereum's execution tests run against the model in CI.
+- **G5, the EVM model.** The conformance job tests EthLib, not SolidCore's own message and
+  pre-state construction (`messageFromWith`, `preStateFrom`) or the observation each
+  statement reads (`runWithFrom`). Testing those against the reference tests is open.
 - **G6, termination and gas.** A statement that the bytes do not run out of gas at any gas from the bound up to `2^256`;
   today `Resources` says they give the source's result there.
 - **G7, the verifier.** solar-verify's mutation run as a gate that fails on any surviving mutant.
