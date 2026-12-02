@@ -272,7 +272,9 @@ fn parse_cli() -> Cli {
 
 /// Which declaration `sp` (a function header) is: its file, line and column. The `--json` rows
 /// of verification and of the spec check carry it, so overloads, which share a name, are told
-/// apart. `--instrument` inserts its checks within lines, so a header keeps its key.
+/// apart. `--instrument` inserts its checks within lines, so a header keeps its line, but one
+/// after an inserted check on its line moves right: mutation testing reads such keys back through
+/// the insertions it records (see `Insertion`).
 pub(crate) fn decl_key(sess: &Session, sp: Span) -> String {
     let at = sess.source_map().lookup_char_pos(sp.lo());
     format!("{}:{}:{}", at.file.name.display(), at.data.line, at.data.col.0 + 1)
@@ -1258,6 +1260,22 @@ fn proof_program<'a>(
     program
 }
 
+/// One text `--instrument` inserted: `text` at byte `at` of the file it rewrote. It writes them,
+/// in the order it applied them, to `insertions_path` of its output, as a list of objects.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Insertion {
+    pub(crate) at: usize,
+    pub(crate) text: String,
+}
+
+/// Where `--instrument OUT` writes its insertions: `OUT.insertions.json`.
+pub(crate) fn insertions_path(out: &Path) -> PathBuf {
+    let mut p = out.as_os_str().to_owned();
+    p.push(".insertions.json");
+    PathBuf::from(p)
+}
+
 /// Write the file with each \x60@custom:check P\x60 as \x60require(P, "...")\x60: at the start of
 /// the function body for a function's checks, before the statement for a statement's. The checks
 /// are the runtime half of a checked claim: verification assumed them.
@@ -1334,10 +1352,13 @@ fn instrument(
     }
     ins.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut o = src;
-    for (at, t) in ins {
-        o.insert_str(at, &t);
+    for (at, t) in &ins {
+        o.insert_str(*at, t);
     }
     std::fs::write(out, o).expect("write instrumented source");
+    let ins: Vec<Insertion> = ins.into_iter().map(|(at, text)| Insertion { at, text }).collect();
+    let json = serde_json::to_string(&ins).expect("insertions serialize");
+    std::fs::write(insertions_path(out), json).expect("write the instrumented source's insertions");
     eprintln!(
         "wrote {} ({} checks as require)",
         out.display(),

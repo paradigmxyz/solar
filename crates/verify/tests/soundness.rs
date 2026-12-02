@@ -1499,6 +1499,25 @@ fn mutants_are_named_as_their_original() {
     assert_eq!(decls(&dotted), want);
 }
 
+/// A check instrumented into a function's body moves a later declaration on its line in the file
+/// the oracle reads: its rows are read back through the recorded insertions, so both runs name
+/// `C.later` alike and its mutants are judged. Before, every run was unchecked on the mismatch.
+#[test]
+fn instrumented_columns_keep_their_keys() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/instrumented_columns.sol", &[]);
+    assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.starts_with("unwitnessed  original (3 proved, 3 tested)"), "{}", r.stdout);
+    assert!(r.stdout.contains("refused      C.later AOR line 9"), "{}", r.stdout);
+    assert!(
+        r.stdout.contains("0 unchecked, 0 untested, 0 stillborn, 0 crashed; 4 mutants"),
+        "{}",
+        r.stdout
+    );
+}
+
 /// Rows of which none names the mutated file cannot be read back at the original's positions:
 /// such a mutant gives no result. A verifier that names the file otherwise shows it.
 #[cfg(unix)]

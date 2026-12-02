@@ -356,7 +356,7 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
     let base = o.file.file_name().unwrap().to_string_lossy().into_owned();
 
     let orig = dir.join(format!("orig-{base}"));
-    let control = check(&o, &verifier, &exe, &orig, &src, None, false, &[], &graph);
+    let control = check(&o, &verifier, &exe, &orig, &src, &name, None, false, &[], &graph);
     let next = AtomicUsize::new(0);
     let outs: Vec<Mutex<Option<Outcome>>> = plan.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|sc| {
@@ -372,7 +372,8 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
                         &exe,
                         &file,
                         &m.apply(&src),
-                        Some((m, &src, &name)),
+                        &name,
+                        Some((m, &src)),
                         o.quick,
                         &control.witnessed,
                         &graph,
@@ -390,9 +391,9 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
 
 /// Verifies `msrc` standing at the file's path, then tests what it proved; `quick` skips the test
 /// when nothing is proved. A violation `baseline` (the original's) has too is not the mutant's.
-/// For a mutant, `edit` is the mutant, the original's text and its file as rows name it: every
-/// row's declaration is read back in the original (see `Mutant::orig_decl`), so both runs name a
-/// declaration alike.
+/// `name` is the file as rows name it. For a mutant, `edit` is the mutant and the original's
+/// text: every row's declaration is read back in the original (see `Mutant::orig_decl`), so both
+/// runs name a declaration alike.
 #[allow(clippy::too_many_arguments)]
 fn check(
     o: &Opts,
@@ -400,7 +401,8 @@ fn check(
     exe: &Path,
     file: &Path,
     msrc: &str,
-    edit: Option<(&Mutant, &str, &str)>,
+    name: &str,
+    edit: Option<(&Mutant, &str)>,
     quick: bool,
     baseline: &[Witness],
     graph: &Graph,
@@ -429,14 +431,13 @@ fn check(
         }
     };
     let orig_decl = |decl: &mut String| {
-        if let Some((m, src, name)) = edit {
+        if let Some((m, src)) = edit {
             *decl = m.orig_decl(decl, name, src);
         }
     };
-    // Whether a row names the mutated file: when none does, its declarations were not read back,
+    // Whether a row names the checked file: when none does, its declarations were not read back,
     // and a moved one could be credited as the mutant's.
-    let names_file =
-        |decl: &str| edit.is_none_or(|(_, _, name)| decl.rsplitn(3, ':').nth(2) == Some(name));
+    let names_file = |decl: &str| decl.rsplitn(3, ':').nth(2) == Some(name);
     let mut rows = verify_rows(&res.stdout);
     let unread = !rows.is_empty() && !rows.iter().any(|r| names_file(&r.decl));
     for r in &mut rows {
@@ -467,10 +468,8 @@ fn check(
     // names the mutated file were not read back at the original's positions: no result.
     if unread {
         out.result = "unchecked";
-        out.note = Some(format!(
-            "no verification row names {}: declarations could not be read back",
-            edit.map_or("", |(_, _, name)| name)
-        ));
+        out.note =
+            Some(format!("no verification row names {name}: declarations could not be read back"));
         let _ = std::fs::remove_file(file);
         return out;
     }
@@ -494,6 +493,7 @@ fn check(
     // A `@custom:check` claim is assumed by the proof and enforced at run time by
     // `--instrument`: the oracle runs the instrumented code.
     let mut target = file.to_path_buf();
+    let mut layout = None;
     if msrc.contains("@custom:check") {
         let inst = file.with_extension("instrumented.sol");
         let mut cmd = Command::new(exe);
@@ -502,8 +502,22 @@ fn check(
         let ok = cmd.output().is_ok_and(|r| r.status.success()) && inst.is_file();
         if !ok {
             let _ = std::fs::remove_file(file);
+            let _ = std::fs::remove_file(crate::insertions_path(&inst));
             out.result = "unchecked";
             out.note = Some("the `@custom:check` claims could not be instrumented".into());
+            return out;
+        }
+        // The oracle's rows name declarations in the instrumented text, whose inserted checks
+        // move a later declaration on their line: they are read back through the insertions,
+        // which must rebuild exactly the file the oracle reads.
+        layout = Layout::read(msrc, &inst);
+        if layout.is_none() {
+            let _ = std::fs::remove_file(file);
+            let _ = std::fs::remove_file(&inst);
+            let _ = std::fs::remove_file(crate::insertions_path(&inst));
+            out.result = "unchecked";
+            out.note =
+                Some("the instrumented file is not the source with its recorded checks".into());
             return out;
         }
         target = inst;
@@ -525,6 +539,7 @@ fn check(
     let _ = std::fs::remove_file(file);
     if target != file {
         let _ = std::fs::remove_file(&target);
+        let _ = std::fs::remove_file(crate::insertions_path(&target));
     }
     // Rows count only from a run that ended as a spec check does: 0 (held), 1 (a violation) or
     // 4 (a target it could not exercise). A crash or an error after printing rows leaves them
@@ -562,6 +577,9 @@ fn check(
         return out;
     }
     for r in &mut rows {
+        if let Some(l) = &layout {
+            r.decl = l.to_source(&r.decl, name);
+        }
         orig_decl(&mut r.decl);
     }
     // Trusted functions whose spec check did not pass: a proof that rests on one is conditional.
@@ -1306,6 +1324,86 @@ fn report(o: &Opts, src: &str, control: &Outcome, plan: &[Mutant], outcomes: &[O
     std::process::exit(0)
 }
 
+/// A file `--instrument` rewrote: the source, and the inserted texts' spans in the rewritten
+/// text, ascending.
+struct Layout {
+    src: String,
+    inst: String,
+    /// `(start, end)` of each inserted text in `inst`, and where in `src` it was inserted.
+    spans: Vec<(usize, usize, usize)>,
+}
+
+impl Layout {
+    /// The layout of `inst`, `src` rewritten by `--instrument`, from the insertions it recorded
+    /// beside it; none when they do not decode, do not fit `src`, or rebuild another text.
+    #[allow(clippy::disallowed_methods)] // The files are this run's own scratch output.
+    fn read(src: &str, inst: &Path) -> Option<Self> {
+        let json = std::fs::read_to_string(crate::insertions_path(inst)).ok()?;
+        let written = std::fs::read_to_string(inst).ok()?;
+        let ins: Vec<crate::speccheck::MapOnly<crate::Insertion>> =
+            serde_json::from_str(&json).ok()?;
+        let ins: Vec<crate::Insertion> = ins.into_iter().map(|i| i.0).collect();
+        let layout = Self::new(src, &ins)?;
+        (layout.inst == written).then_some(layout)
+    }
+
+    /// `src` with `ins` applied in their order, as `--instrument` applies them: each at its byte
+    /// of `src`, from the end, so one applied later at the same byte stands before.
+    fn new(src: &str, ins: &[crate::Insertion]) -> Option<Self> {
+        // applied from the end: the offsets do not ascend
+        if ins.windows(2).any(|w| w[0].at < w[1].at) {
+            return None;
+        }
+        if ins.iter().any(|i| i.at > src.len() || !src.is_char_boundary(i.at)) {
+            return None;
+        }
+        // in text order: ascending offsets, and at one offset the one applied last first
+        let mut inst = String::new();
+        let mut spans = vec![];
+        let mut prev = 0;
+        for i in ins.iter().rev() {
+            inst.push_str(&src[prev..i.at]);
+            let start = inst.len();
+            inst.push_str(&i.text);
+            spans.push((start, inst.len(), i.at));
+            prev = i.at;
+        }
+        inst.push_str(&src[prev..]);
+        Some(Self { src: src.to_string(), inst, spans })
+    }
+
+    /// `decl` (`file:line:col` in the rewritten text) as it stands in the source when `file` is
+    /// `name`; one inside an inserted text has none and is marked as instrumented.
+    fn to_source(&self, decl: &str, name: &str) -> String {
+        let mut it = decl.rsplitn(3, ':');
+        let (Some(col), Some(line), Some(file)) = (it.next(), it.next(), it.next()) else {
+            return decl.to_string();
+        };
+        let (Ok(line), Ok(col)) = (line.parse::<usize>(), col.parse::<usize>()) else {
+            return decl.to_string();
+        };
+        if file != name {
+            return decl.to_string();
+        }
+        let Some(p) = char_offset(&self.inst, line, col) else {
+            return format!("instrumented {decl}");
+        };
+        // the source offset: `p` less every inserted text before it
+        let mut shift = 0;
+        for &(start, end, _) in &self.spans {
+            if p < start {
+                break;
+            }
+            if p < end {
+                return format!("instrumented {decl}");
+            }
+            shift += end - start;
+        }
+        let (l, c) = line_col(&self.src, p - shift);
+        format!("{name}:{l}:{c}")
+    }
+}
+
 /// The byte offset of the 1-based `line` and character column `col` in `t`, as `decl_key`
 /// counts them; none past the line's end.
 fn char_offset(t: &str, line: usize, col: usize) -> Option<usize> {
@@ -1406,5 +1504,52 @@ mod tests {
         assert_eq!(del.orig_decl("f.sol:2:1", "f.sol", src), "f.sol:3:1");
         let wide = edit(2, 3, "bbb");
         assert_eq!(wide.orig_decl("f.sol:2:8", "f.sol", src), "f.sol:2:6");
+    }
+
+    fn ins(at: usize, text: &str) -> crate::Insertion {
+        crate::Insertion { at, text: text.into() }
+    }
+
+    #[test]
+    fn instrumented_declarations_read_back_in_the_source() {
+        let src = "a { b } é c\nd\n";
+        let (b1, c_at) = (src.find('{').unwrap() + 1, src.find('c').unwrap());
+        // as `--instrument` applies them: descending, and two at one byte in push order
+        let l = Layout::new(src, &[ins(c_at, "X "), ins(b1, " R1;"), ins(b1, " R2;")]).unwrap();
+        assert_eq!(l.inst, "a { R2; R1; b } é X c\nd\n");
+        // `c` stood at column 11 and now at 21; `d`'s line is untouched
+        assert_eq!(l.to_source("f.sol:1:21", "f.sol"), "f.sol:1:11");
+        assert_eq!(l.to_source("f.sol:2:1", "f.sol"), "f.sol:2:1");
+        assert_eq!(l.to_source("f.sol:1:1", "f.sol"), "f.sol:1:1");
+        // inside an inserted text, past the text, another file, a malformed key
+        assert_eq!(l.to_source("f.sol:1:5", "f.sol"), "instrumented f.sol:1:5");
+        assert_eq!(l.to_source("f.sol:9:1", "f.sol"), "instrumented f.sol:9:1");
+        assert_eq!(l.to_source("g.sol:1:21", "f.sol"), "g.sol:1:21");
+        assert_eq!(l.to_source("f.sol", "f.sol"), "f.sol");
+    }
+
+    #[test]
+    fn insertions_that_do_not_fit_are_refused() {
+        let src = "a é b";
+        let e = src.find('é').unwrap();
+        // ascending, past the end, inside a character
+        assert!(Layout::new(src, &[ins(0, "x"), ins(2, "y")]).is_none());
+        assert!(Layout::new(src, &[ins(src.len() + 1, "x")]).is_none());
+        assert!(Layout::new(src, &[ins(e + 1, "x")]).is_none());
+        // a recorded layout that rebuilds another text than the one written is refused
+        let dir = std::env::temp_dir().join(format!("solar-verify-layout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let inst = dir.join("m.instrumented.sol");
+        let json = r#"[{"at":1,"text":" R;"}]"#;
+        std::fs::write(crate::insertions_path(&inst), json).unwrap();
+        std::fs::write(&inst, "a R; é b").unwrap();
+        assert!(Layout::read(src, &inst).is_some());
+        std::fs::write(&inst, "a R;  é b").unwrap();
+        assert!(Layout::read(src, &inst).is_none());
+        // and so are insertions that do not decode as a list of objects
+        std::fs::write(&inst, "a R; é b").unwrap();
+        std::fs::write(crate::insertions_path(&inst), r#"[[1," R;"]]"#).unwrap();
+        assert!(Layout::read(src, &inst).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
