@@ -438,6 +438,13 @@ pub(crate) fn run<'a>(
         if st.undetermined > 0 {
             let _ = write!(summary, ", {} undetermined", st.undetermined);
         }
+        if st.budget_skipped > 0 {
+            let _ = write!(
+                summary,
+                ", {} spec evaluations not asked (solver budget spent)",
+                st.budget_skipped
+            );
+        }
         if st.returned > st.decided {
             let _ = write!(summary, ", {} returned undecided", st.returned - st.decided);
         }
@@ -1184,6 +1191,8 @@ struct Stats<'p, 'a> {
     /// A `@custom:succeeds-to-here` statement limits the `succeeds-if` to reaching it, which a
     /// sample does not observe: it is never evidence, and a revert is no violation of it.
     partial: bool,
+    /// Spec evaluations left undetermined because the target's solver budget was spent.
+    budget_skipped: usize,
     violations: Vec<Violation<'p, 'a>>,
     /// With `--spec-check-all`, the first sample whose requires hold and that panics where
     /// the proof says it cannot: an `assert` (and, with `--strict`, an overflow, a division by
@@ -1233,6 +1242,10 @@ fn all(v: &[Option<bool>]) -> Option<bool> {
     }
 }
 
+/// The solver time, in timeouts, one target may spend deciding specs at its samples (see
+/// `vc::SampleBudget`).
+const SAMPLE_SOLVER_TIMEOUTS: u64 = 4;
+
 const REVERTS: &str = "call reverts where @custom:succeeds-if says it returns";
 const PANICS: &str = "call panics where the proof says it cannot";
 
@@ -1252,6 +1265,7 @@ fn check_target<'p, 'a>(
         smt,
         &vc::Opts { strict: false, infer: true, bound_measures: false },
     );
+    v.sample_budget = Some(vc::SampleBudget::new(o.timeout, SAMPLE_SOLVER_TIMEOUTS));
     let invs: Vec<&'p Spec<'a>> =
         if t.invariants { t.host.invariants.iter().collect() } else { vec![] };
     // With `--spec-check-all`, state only the constructor writes keeps its deployed value.
@@ -1455,6 +1469,7 @@ fn check_target<'p, 'a>(
             st.violations.push(Violation { what, spec: sp, cex });
         }
     }
+    st.budget_skipped = v.sample_budget.as_ref().map_or(0, |b| b.skipped);
     Ok(st)
 }
 
@@ -1478,6 +1493,7 @@ fn check_ctor<'p, 'a>(
         smt,
         &vc::Opts { strict: false, infer: true, bound_measures: false },
     );
+    v.sample_budget = Some(vc::SampleBudget::new(o.timeout, SAMPLE_SOLVER_TIMEOUTS));
     let pre_specs: Vec<&'p Spec<'a>> = f.requires.iter().collect();
     let succ_specs: Vec<&'p Spec<'a>> = f.succeeds.iter().collect();
     let post_specs: Vec<(&'p Spec<'a>, &'static str)> = f
@@ -1616,6 +1632,7 @@ fn check_ctor<'p, 'a>(
             st.violations.push(Violation { what, spec: sp, cex });
         }
     }
+    st.budget_skipped = v.sample_budget.as_ref().map_or(0, |b| b.skipped);
     Ok(st)
 }
 
