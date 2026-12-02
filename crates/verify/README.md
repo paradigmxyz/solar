@@ -44,7 +44,14 @@ Flags:
   verify, such as an `--only` that matches none, fails.
 - `--jobs N`: verify functions in N processes. A run that writes or checks a file of its own (the
   dumps, the Lean and spec exports, `--instrument`, the loop heads) runs in one process.
-- `--json`: also print one JSON row per function.
+- `--json`: also print one JSON row per function: its file, name (`fn`), declaration (`decl`, as
+  `file:line:column`), signature (`sig`, as `C.f(uint256,address)`, which tells overloads apart),
+  status, time, obligation count, messages (`msgs`, each `line:kind: spec`) and, for each message
+  in order, an obligation (`obligations`: `id`, `kind`, and the `spec` it checks or null). An
+  obligation's `id` is set by the function's signature, its kind and its spec text (whitespace
+  collapsed) alone, never by where anything is written, so it stays the same when specs or
+  functions are reordered or moved, and changes when that spec is edited. Several sites of one
+  kind and spec share an id.
 - `--dump-smt FILE`: write the SMT-LIB sent to the solver.
 - `--dry-run`: generate every obligation without running a solver (with `--dump-smt`).
 - `--dump-lean FILE`: write the SMT-LIB sent to the solver as a Lean module (`--lean-namespace NS`),

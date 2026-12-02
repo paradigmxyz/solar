@@ -82,6 +82,38 @@ struct Row {
     ms: u64,
     checks: u64,
     msgs: Vec<String>,
+    sig: String,
+    obligations: Vec<Obligation>,
+}
+
+/// One obligation of a `--json` row.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Obligation {
+    id: String,
+    kind: String,
+    spec: Option<String>,
+}
+
+/// The rows of a `--json` run's output.
+fn rows(stdout: &str) -> Vec<Row> {
+    let json = stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("no JSON line");
+    serde_json::from_str(json).expect("bad JSON line")
+}
+
+/// Each function's signature in a `--dry-run --json` run of `file`, to its obligations'
+/// (id, kind, spec), sorted.
+fn obligation_ids(file: &str) -> BTreeMap<String, Vec<(String, String, Option<String>)>> {
+    let run = run_verifier(&["--dry-run", "--json", file]);
+    let mut out = BTreeMap::new();
+    for row in rows(&run.stdout) {
+        assert_eq!(row.msgs.len(), row.obligations.len(), "{file}: {}", row.sig);
+        let mut v: Vec<_> = row.obligations.into_iter().map(|o| (o.id, o.kind, o.spec)).collect();
+        v.sort();
+        assert!(out.insert(row.sig, v).is_none(), "{file}: two rows of one signature");
+    }
+    out
 }
 
 /// `fn -> status` from `--json` output.
@@ -3005,6 +3037,46 @@ fn mapping_sum_check() {
         "{}",
         run.stderr
     );
+}
+
+/// Each `--json` row names its function by signature, so overloads differ, and each obligation
+/// has an id that its function, kind and spec alone set: reordering and moving specs and
+/// functions, or respacing a spec, keeps every id, and editing a spec changes only its own, in
+/// both modes.
+#[test]
+fn obligation_ids_stable() {
+    let before = obligation_ids("tests/cases/obligation_ids.sol");
+    let after = obligation_ids("tests/cases/obligation_ids_moved.sol");
+    let sigs: Vec<&str> = before.keys().map(String::as_str).collect();
+    assert_eq!(
+        sigs,
+        ["Ids.add(uint256)", "Ids.constructor()", "Ids.pick(address)", "Ids.pick(uint256)"]
+    );
+    for (sig, obligations) in &before {
+        if sig == "Ids.pick(address)" {
+            assert_ne!(after[sig], *obligations, "{sig}: its spec was edited");
+            assert_eq!(after[sig].len(), obligations.len(), "{sig}");
+        } else {
+            assert_eq!(after[sig], *obligations, "{sig}");
+        }
+    }
+    let add = &before["Ids.add(uint256)"];
+    assert!(
+        add.iter().any(|(_, kind, spec)| kind == "postcondition not satisfied"
+            && spec.as_deref() == Some("result == total")),
+        "{add:?}"
+    );
+    // Overloads with one spec each have different ids.
+    assert_ne!(before["Ids.pick(address)"], before["Ids.pick(uint256)"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_solar-verify"))
+        .args(["--dry-run", "--json", "tests/cases/obligation_ids.sol"])
+        .env("SOLAR_VERIFY_NO_HIR", "1")
+        .output()
+        .expect("run solar-verify");
+    let name_mode: Vec<String> =
+        rows(&String::from_utf8_lossy(&out.stdout)).into_iter().map(|r| r.sig).collect();
+    assert!(name_mode.iter().any(|s| s == "Ids.pick(address)"), "{name_mode:?}");
+    assert!(name_mode.iter().any(|s| s == "Ids.pick(uint256)"), "{name_mode:?}");
 }
 
 /// Calling a function pointer that a hooked variable holds, or taking its selector, is a read of
