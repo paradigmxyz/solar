@@ -54,7 +54,12 @@ fn vacuous_target_fails() {
         "tests/spec_check_gate/vacuous_trusted.sol",
     ]);
     assert_eq!(code, Some(4), "{out}\n{err}");
-    assert!(err.contains("no sample exercised 1 of 1 targets: VacuousTrusted.pick"), "{err}");
+    assert!(
+        err.contains(
+            "no sample exercised 1 of 1 targets (it exercised nothing): VacuousTrusted.pick"
+        ),
+        "{err}"
+    );
 }
 
 /// Control: targets that samples exercise pass.
