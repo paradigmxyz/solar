@@ -722,7 +722,8 @@ struct ResultRow<'r> {
 /// The rows of a `--json` run's JSON line, or an error when the line is there but is not
 /// rows the verifier writes.
 fn parse_rows(json: &str) -> Result<Vec<VerifyRow>, serde_json::Error> {
-    serde_json::from_str(json)
+    let rows: Vec<crate::speccheck::MapOnly<VerifyRow>> = serde_json::from_str(json)?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
 /// `(fn, status)` of each row of a `--json` run: none when it printed no rows, and none, with
@@ -731,8 +732,6 @@ fn json_rows(stdout: &[u8]) -> Vec<(String, String)> {
     verify_rows(stdout).into_iter().map(|r| (r.func, r.status.as_str().to_string())).collect()
 }
 
-/// The rows of a verification run's `--json` line, none when it printed none; an error when
-/// it printed rows that do not decode.
 /// The one `JSON ` line of a run's output, none when it printed none; an error when it printed
 /// more than one, which would leave which report to believe open.
 pub(crate) fn one_json_line(out: &str) -> Result<Option<&str>, serde_json::Error> {
@@ -746,11 +745,12 @@ pub(crate) fn one_json_line(out: &str) -> Result<Option<&str>, serde_json::Error
     Ok(first)
 }
 
+/// The rows of a verification run's one `--json` line, none when it printed none; an error
+/// when it printed rows that do not decode, or more than one report.
 pub(crate) fn try_verify_rows(stdout: &[u8]) -> Result<Vec<VerifyRow>, serde_json::Error> {
     let out = String::from_utf8_lossy(stdout);
     let Some(json) = one_json_line(&out)? else { return Ok(vec![]) };
-    let rows: Vec<crate::speccheck::MapOnly<VerifyRow>> = serde_json::from_str(json)?;
-    Ok(rows.into_iter().map(|r| r.0).collect())
+    parse_rows(json)
 }
 
 /// As `try_verify_rows`, ending the run (status 3) on rows that do not decode: what the
