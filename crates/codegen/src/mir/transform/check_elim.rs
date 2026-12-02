@@ -2520,6 +2520,31 @@ impl<'a> CheckEliminator<'a> {
                     _ => Range::FULL,
                 }
             }
+            // A checked product, quotient or remainder fails rather than wrap or divide by zero,
+            // so it is exact wherever it exists, as the sum and difference above are.
+            InstKind::CheckedBinary {
+                op: op @ (CheckedOp::Mul | CheckedOp::Div | CheckedOp::Rem),
+                arithmetic: ArithmeticKind::Unsigned(bits),
+                lhs,
+                rhs,
+            } => {
+                let max = integer_mask(u32::from(bits));
+                let ra = self.range_of(func, lhs, depth);
+                let rb = self.range_of(func, rhs, depth);
+                match op {
+                    CheckedOp::Mul => match ra.lo.checked_mul(rb.lo).filter(|&lo| lo <= max) {
+                        Some(lo) => Range::new(lo, ra.hi.saturating_mul(rb.hi).min(max)),
+                        None => Range::FULL,
+                    },
+                    CheckedOp::Div => {
+                        Range::new(ra.lo / rb.hi.max(U256::ONE), ra.hi / rb.lo.max(U256::ONE))
+                    }
+                    _ => {
+                        let bound = rb.hi.saturating_sub(U256::ONE);
+                        Range::new(U256::ZERO, bound.min(ra.hi))
+                    }
+                }
+            }
             InstKind::Mod(a, b) => {
                 // EVM modulo by zero yields zero; otherwise the result is
                 // less than the divisor and never exceeds the dividend.
@@ -2554,12 +2579,16 @@ impl<'a> CheckEliminator<'a> {
                 }
             }
             InstKind::Shl(shift, value) => {
+                // A count below the width that cannot push the largest value's top bit out keeps
+                // the shift monotone in both operands, whether the count is a constant or a
+                // range, so `1 << i` for a bit index `i` stays nonzero. The count's range is
+                // queried once, so nested shift counts stay linear.
                 let rv = self.range_of(func, value, depth);
-                match shift_amount(self, func, shift, depth) {
-                    Some(shift) if shift < bits as usize && rv.hi <= (full.hi >> shift) => {
-                        Range::new(rv.lo << shift, rv.hi << shift)
-                    }
-                    _ => Range::FULL,
+                let count = self.range_of(func, shift, depth);
+                if count.hi < U256::from(bits) && rv.hi <= (full.hi >> count.hi.to::<usize>()) {
+                    Range::new(rv.lo << count.lo.to::<usize>(), rv.hi << count.hi.to::<usize>())
+                } else {
+                    Range::FULL
                 }
             }
             // `byte` extracts one byte and yields zero past the word.
@@ -2706,6 +2735,18 @@ impl<'a> CheckEliminator<'a> {
             if rx.lo.checked_add(ry.lo).is_none_or(|lo| lo > integer_max(func, a)) {
                 return Some(true);
             }
+        }
+
+        // A checked sum fails rather than wrap, so it is never below either operand.
+        if let Some(&InstKind::CheckedBinary {
+            op: CheckedOp::Add,
+            arithmetic: ArithmeticKind::Unsigned(_),
+            lhs,
+            rhs,
+        }) = func.value_inst_kind(a)
+            && (b == lhs || b == rhs)
+        {
+            return Some(false);
         }
 
         // Overflow check of a padded size: `lt (((x + 31) & ~31) + 32), x` holds exactly when
