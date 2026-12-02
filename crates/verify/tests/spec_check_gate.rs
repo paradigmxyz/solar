@@ -206,3 +206,32 @@ fn spec_error_in_any_file_prints_no_verdict() {
     assert_eq!(code, Some(2), "{out}\n{err}");
     assert!(!out.contains('\u{2714}') && !out.contains('\u{2718}'), "{out}");
 }
+
+/// A spec the samples' values do not settle and the solver cannot decide is not asked again at
+/// every sample: once the target's solver budget is spent, it is undetermined without asking, so
+/// the run ends in seconds, and with no decided sample it tested nothing (exit 4). Before, each
+/// sample asked twice, each waiting out the timeout, and a mutation run of 64 samples per target
+/// outlasted CI's limit.
+#[test]
+fn undecidable_specs_stop_at_the_solver_budget() {
+    if z3_missing() {
+        return;
+    }
+    let file = "tests/spec_check_gate/undecided_quantifier.sol";
+    let t0 = std::time::Instant::now();
+    let (code, out, err) =
+        run(&["--spec-check", "--spec-check-runs", "16", "--timeout", "1000", file]);
+    let secs = t0.elapsed().as_secs();
+    assert_eq!(code, Some(4), "{out}\n{err}");
+    // 16 samples, two queries each: a budget of 4 timeouts leaves most of them unasked
+    let skipped = out
+        .split(", ")
+        .find_map(|p| p.strip_suffix(" spec evaluations not asked (solver budget spent)"))
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("no spec evaluation was skipped:\n{out}"));
+    assert!((24..32).contains(&skipped), "{out}");
+    assert!(out.contains("Undecided.quantified (@custom:trusted): 16 samples"), "{out}");
+    assert!(err.contains("no sample exercised 1 of 1 targets"), "{err}");
+    // without the budget: 32 queries of up to 3 s each
+    assert!(secs < 30, "took {secs} s");
+}
