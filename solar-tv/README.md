@@ -15,6 +15,9 @@ solar-tv/solar-tv mir solar-tv/examples/mir/dce/{before,after}.mir
 solar-tv/solar-tv evmir solar-tv/examples/evmir/peephole/{before,after}.evmir
 ```
 
+To build the NanoCodex adapter and run the two M5 pilots, see the
+[NanoCodex quickstart](docs/nanocodex-quickstart.md).
+
 The DCE example deletes an unused multiplication and subtraction. Replacing
 the live return with the input breaks it:
 
