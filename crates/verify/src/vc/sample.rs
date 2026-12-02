@@ -14,6 +14,23 @@ pub(crate) enum Concrete {
     Map(Vec<(String, String)>),
 }
 
+/// The solver time one spec-check target may spend deciding its specs at samples. A spec the
+/// sample's values do not settle is asked of the solver, both ways, at each sample: one it cannot
+/// decide would cost two timeouts per sample, unbounded over the samples. Once the budget is
+/// spent, such a spec is undetermined without asking, which is no evidence either way.
+pub(crate) struct SampleBudget {
+    left_ms: u64,
+    /// Spec evaluations left undetermined because the budget was spent.
+    pub(crate) skipped: usize,
+}
+
+impl SampleBudget {
+    /// A budget of `timeouts` solver timeouts of `timeout_ms` each.
+    pub(crate) fn new(timeout_ms: u64, timeouts: u64) -> Self {
+        Self { left_ms: timeout_ms.saturating_mul(timeouts), skipped: 0 }
+    }
+}
+
 /// The observed values of one execution.
 pub(crate) struct Sample<'s> {
     /// Values of `msg.sender`, `this`, `block.timestamp` and the like.
@@ -90,12 +107,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 "false" => Some(false),
                 t => {
                     let t = t.to_string();
-                    if matches!(self.smt.check("true", &t, &[]), Res::Unsat) {
+                    if self.sample_holds(&t) {
                         Some(true)
-                    } else if matches!(
-                        self.smt.check("true", &format!("(not {t})"), &[]),
-                        Res::Unsat
-                    ) {
+                    } else if self.sample_holds(&format!("(not {t})")) {
                         Some(false)
                     } else {
                         None
@@ -104,6 +118,26 @@ impl<'p, 'a> Vc<'p, 'a> {
             });
         }
         Ok(out)
+    }
+
+    /// Whether the solver proves `goal` at the sample, within what is left of the sample budget
+    /// and the timeout; false once the budget is spent, without asking.
+    fn sample_holds(&mut self, goal: &str) -> bool {
+        let Some(budget) = &mut self.sample_budget else {
+            return matches!(self.smt.check("true", goal, &[]), Res::Unsat);
+        };
+        if budget.left_ms == 0 {
+            budget.skipped += 1;
+            return false;
+        }
+        let ms = budget.left_ms.min(self.smt.timeout_ms());
+        let t0 = std::time::Instant::now();
+        let r = self.smt.check_with_timeout("true", goal, ms);
+        // the time the query took, past its timeout too, comes out of the budget
+        let spent = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let budget = self.sample_budget.as_mut().unwrap();
+        budget.left_ms = budget.left_ms.saturating_sub(spent);
+        matches!(r, Res::Unsat)
     }
 
     /// The state variables an entry point other than the constructor may write, or None when

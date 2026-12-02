@@ -35,7 +35,7 @@ mod sample;
 mod structlen;
 mod yul;
 
-pub(crate) use sample::{Concrete, Sample};
+pub(crate) use sample::{Concrete, Sample, SampleBudget};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Var {
@@ -423,6 +423,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// one: its succeeds-if then promises only that this statement is reached without a
     /// revert. Whether the path has reached it is the env's `REACHED` flag.
     live_marks: FxHashSet<Span>,
+    /// The solver time left to decide specs at samples (see `SampleBudget`); none outside
+    /// `--spec-check`.
+    pub(crate) sample_budget: Option<sample::SampleBudget>,
 }
 
 fn is_atom(t: &str) -> bool {
@@ -569,6 +572,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             eval_stack: vec![],
             in_check: false,
             live_marks: FxHashSet::default(),
+            sample_budget: None,
         }
     }
 
