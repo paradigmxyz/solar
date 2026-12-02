@@ -326,6 +326,9 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
     let o = parse_opts(args);
     let sess = crate::session();
     let mut src = String::new();
+    // The file as rows name it (see `decl_key`): the source map's name, not the argument, which
+    // may be absolute where the name is relative to the working directory.
+    let mut name = String::new();
     let mut plan = vec![];
     let mut graph = Graph::default();
     let parsed = sess.enter_sequential(|| -> Result<(), ()> {
@@ -335,6 +338,7 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
         })?;
         let loaded = loader.load(&o.file, None)?;
         src = loaded.file.src.to_string();
+        name = loaded.file.name.display().to_string();
         plan = sites(&sess, loaded.units.last().unwrap(), &src, &o, &mut graph);
         Ok(())
     });
@@ -368,7 +372,7 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
                         &exe,
                         &file,
                         &m.apply(&src),
-                        Some((m, &src)),
+                        Some((m, &src, &name)),
                         o.quick,
                         &control.witnessed,
                         &graph,
@@ -386,8 +390,9 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
 
 /// Verifies `msrc` standing at the file's path, then tests what it proved; `quick` skips the test
 /// when nothing is proved. A violation `baseline` (the original's) has too is not the mutant's.
-/// For a mutant, `edit` is the mutant and the original's text: every row's declaration is read
-/// back in the original (see `Mutant::orig_decl`), so both runs name a declaration alike.
+/// For a mutant, `edit` is the mutant, the original's text and its file as rows name it: every
+/// row's declaration is read back in the original (see `Mutant::orig_decl`), so both runs name a
+/// declaration alike.
 #[allow(clippy::too_many_arguments)]
 fn check(
     o: &Opts,
@@ -395,7 +400,7 @@ fn check(
     exe: &Path,
     file: &Path,
     msrc: &str,
-    edit: Option<(&Mutant, &str)>,
+    edit: Option<(&Mutant, &str, &str)>,
     quick: bool,
     baseline: &[Witness],
     graph: &Graph,
@@ -423,13 +428,17 @@ fn check(
             return out;
         }
     };
-    let file_name = o.file.display().to_string();
     let orig_decl = |decl: &mut String| {
-        if let Some((m, src)) = edit {
-            *decl = m.orig_decl(decl, &file_name, src);
+        if let Some((m, src, name)) = edit {
+            *decl = m.orig_decl(decl, name, src);
         }
     };
+    // Whether a row names the mutated file: when none does, its declarations were not read back,
+    // and a moved one could be credited as the mutant's.
+    let names_file =
+        |decl: &str| edit.is_none_or(|(_, _, name)| decl.rsplitn(3, ':').nth(2) == Some(name));
     let mut rows = verify_rows(&res.stdout);
+    let unread = !rows.is_empty() && !rows.iter().any(|r| names_file(&r.decl));
     for r in &mut rows {
         orig_decl(&mut r.decl);
     }
@@ -451,6 +460,17 @@ fn check(
     if res.status.code() == Some(2) || rows.is_empty() {
         out.result = "stillborn";
         out.note = err.lines().find(|l| l.starts_with("error")).map(str::to_string);
+        let _ = std::fs::remove_file(file);
+        return out;
+    }
+    // Verification writes a row for every function of the file it checks, so rows of which none
+    // names the mutated file were not read back at the original's positions: no result.
+    if unread {
+        out.result = "unchecked";
+        out.note = Some(format!(
+            "no verification row names {}: declarations could not be read back",
+            edit.map_or("", |(_, _, name)| name)
+        ));
         let _ = std::fs::remove_file(file);
         return out;
     }

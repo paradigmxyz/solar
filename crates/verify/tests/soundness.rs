@@ -1447,34 +1447,57 @@ fn multibyte_spec_text_is_mutated() {
     assert!(r.stdout.contains("0 crashed; 2 mutants"), "{}", r.stdout);
 }
 
+const SHIFTED: &[&str] =
+    &["mutate", "--soundness", "--ops", "SHB", "--per-fn", "4", "--runs", "64", "--seed", "1"];
+
 /// A mutant that adds lines moves every later declaration: its rows are read back at the
 /// original's lines, so the original's own violation below the edit is not the mutant's. Before,
-/// `B.t`'s violation at its moved line looked new and credited the shadow as refused.
+/// `B.t`'s violation at its moved line looked new and credited the shadow as refused. The file
+/// is named alike however it is given: rows name it relative to the working directory, so an
+/// absolute path once left them unread and brought the false credit back.
 #[test]
 fn moved_declarations_keep_their_original_keys() {
     if z3_missing() {
         return;
     }
-    let r = run(
-        &[
-            "mutate",
-            "--soundness",
-            "--ops",
-            "SHB",
-            "--per-fn",
-            "4",
-            "--runs",
-            "64",
-            "--seed",
-            "1",
-            "tests/soundness/shifted_lines.sol",
-        ],
-        &[],
+    let rel = "tests/soundness/shifted_lines.sol";
+    let abs = format!("{}/{rel}", env!("CARGO_MANIFEST_DIR"));
+    for file in [rel, abs.as_str()] {
+        let r = run(&[SHIFTED, &[file]].concat(), &[]);
+        // `A.h` has no spec for the oracle to exercise, so the run gives no result
+        assert_eq!(r.code, Some(4), "{file}\n{}\n{}", r.stdout, r.stderr);
+        assert!(r.stdout.starts_with("refused      original"), "{file}\n{}", r.stdout);
+        assert!(r.stdout.contains("\nuntested     A SHB line 6: `` -> "), "{file}\n{}", r.stdout);
+        assert!(!r.stdout.contains("refused      A SHB"), "{file}\n{}", r.stdout);
+        assert!(!r.stdout.contains("lost 1, gained 1"), "{file}\n{}", r.stdout);
+    }
+}
+
+/// Rows of which none names the mutated file cannot be read back at the original's positions:
+/// such a mutant gives no result. A verifier that names the file otherwise shows it.
+#[cfg(unix)]
+#[test]
+fn rows_not_naming_the_file_leave_the_mutant_unchecked() {
+    if z3_missing() {
+        return;
+    }
+    let rename = shim(
+        "rename-decl-file",
+        "\"$SOLAR_VERIFY_REAL\" \"$@\" | sed 's#\"decl\":\"tests/soundness/shifted_lines.sol:#\"decl\":\"elsewhere.sol:#g'",
     );
-    // `A.h` has no spec for the oracle to exercise, so the run gives no result
-    assert_eq!(r.code, Some(4), "{}\n{}", r.stdout, r.stderr);
-    assert!(r.stdout.starts_with("refused      original"), "{}", r.stdout);
-    assert!(r.stdout.contains("\nuntested     A SHB line 6: `` -> "), "{}", r.stdout);
+    let r = run(
+        &[SHIFTED, &["tests/soundness/shifted_lines.sol"]].concat(),
+        &[
+            ("SOLAR_VERIFY_MUTATE_VERIFIER", rename.to_str().unwrap()),
+            ("SOLAR_VERIFY_REAL", env!("CARGO_BIN_EXE_solar-verify")),
+        ],
+    );
+    assert_eq!(r.code, Some(3), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("unchecked    A SHB line 6: `` -> "), "{}", r.stdout);
+    assert!(
+        r.stdout.contains("(no verification row names tests/soundness/shifted_lines.sol"),
+        "{}",
+        r.stdout
+    );
     assert!(!r.stdout.contains("refused      A SHB"), "{}", r.stdout);
-    assert!(!r.stdout.contains("lost 1, gained 1"), "{}", r.stdout);
 }
