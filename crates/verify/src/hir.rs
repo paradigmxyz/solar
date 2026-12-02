@@ -163,6 +163,8 @@ pub(crate) struct Names {
     types_by_name: bool,
     /// Item span of every function with a body -> the body's span.
     bodies: FxHashMap<Span, Span>,
+    /// Name span of every interface -> its ERC-165 interface id, as the compiler computes it.
+    iids: FxHashMap<Span, u32>,
 }
 
 impl Names {
@@ -409,6 +411,12 @@ impl Names {
         specs.sort_by_key(|(s, _)| s.lo());
         self.specs = specs;
     }
+
+    /// The ERC-165 interface id of the interface the type name of code at `ty` names, as the
+    /// compiler computes it.
+    pub(crate) fn interface_id(&self, ty: Span) -> Option<u32> {
+        self.iids.get(&self.type_ref(ty)?).copied()
+    }
 }
 
 /// Runs Solar's semantic analysis over `files` (parsed into `sess`'s source map) and reads its
@@ -575,13 +583,16 @@ fn collect(gcx: solar_sema::Gcx<'_>) -> Names {
         names.sigs.insert(f.span, sig.join(","));
     }
     let cname = |c: Option<hir::ContractId>| c.map(|c| hir.contract(c).name.as_str().to_string());
-    for (_, c) in hir.contracts_enumerated() {
+    for (id, c) in hir.contracts_enumerated() {
         let d = TypeDecl {
             kind: TypeKind::Contract,
             name: c.name.as_str().to_string(),
             container: None,
         };
         names.type_decls.insert(c.name.span, d);
+        if c.kind.is_interface() {
+            names.iids.insert(c.name.span, u32::from_be_bytes(gcx.interface_id(id).0));
+        }
         if !c.linearization_failed() {
             let lin = c.linearized_bases.iter().map(|&b| hir.contract(b).name.as_str().to_string());
             names.lins.insert(c.name.span, lin.collect());

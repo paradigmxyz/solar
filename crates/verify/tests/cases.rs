@@ -3849,3 +3849,30 @@ fn base_path_parent_segment() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `type(I).interfaceId` is the id the compiler computes for `I`.
+#[test]
+fn interface_id() {
+    check("tests/cases/interface_id.sol")
+}
+
+/// An interface id exports to Lean as its value, so no condition that reads one is left raw.
+#[test]
+fn interface_id_dump_lean() {
+    let out =
+        std::env::temp_dir().join(format!("solar-verify-interface-id-{}.lean", std::process::id()));
+    let run = run_verifier(&[
+        "--dry-run",
+        "--dump-lean",
+        out.to_str().unwrap(),
+        "--lean-namespace",
+        "InterfaceId",
+        "tests/cases/interface_id.sol",
+    ]);
+    let lean = std::fs::read_to_string(&out).unwrap();
+    let _ = std::fs::remove_file(&out);
+    assert!(lean.trim_end().ends_with("end InterfaceId"), "{}", run.stderr);
+    let raw: Vec<&str> = lean.lines().filter(|l| l.contains("outside the Lean fragment")).collect();
+    assert!(raw.is_empty(), "{raw:#?}");
+    assert!(lean.contains("(.num 33540519)"), "{lean}");
+}

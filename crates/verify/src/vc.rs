@@ -7364,6 +7364,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                     ast::TypeKind::Custom(p) => p.last().as_str().to_string(),
                     _ => "?".into(),
                 };
+                // The id the compiler computes for the interface this names, as the integer of
+                // its 4 bytes.
+                if let Some(id) = self.prog.names.as_ref().and_then(|ns| ns.interface_id(t.span)) {
+                    return Ok(Self::val(Ty::Bytes(32), id.to_string()));
+                }
                 // Declarations of one interface name in several files may have different ids.
                 if self.prog.shared_interfaces.contains(&n) {
                     return Err((
