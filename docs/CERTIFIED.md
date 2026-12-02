@@ -318,10 +318,11 @@ A result is only as good as these, link by link:
 
 - **The front end.** Pinned solc, the AST translation and SolidCore's type checker and interpreter
   define what the source means. The translation is not proved to denote Solidity. The
-  standalone harness in [tools/certify/diff](../tools/certify/diff/README.md) runs a contract's
-  valid calls through SolidCore, solc's bytes and the compiler's bytes and requires them to
-  agree, and compares the compiler's front end with solc's. It is testing, not proof, and no
-  record depends on it yet.
+  standalone harness in [tools/certify/diff](../tools/certify/diff/README.md) runs a generated
+  sample of a contract's valid calls through SolidCore, solc's bytes and the compiler's bytes,
+  and requires them to agree on every call it can compare; it skips calls on which the bytes
+  stop on a resource limit. It also compares the compiler's front end with solc's. It is
+  testing, not proof, and no record depends on it yet.
 - **The EVM model.** EthLib and the vendored EVMYulLean. The vendored port no longer runs
   Ethereum's conformance tests, so no conformance result covers the model at the pins.
 - **Lean.** The kernel and the three axioms `propext`, `Classical.choice` and `Quot.sound`. No
