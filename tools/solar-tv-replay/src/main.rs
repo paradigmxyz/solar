@@ -19,6 +19,8 @@ use strum::IntoEnumIterator;
 
 mod evm_model;
 mod mir_model;
+mod precompile;
+mod world;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,7 +38,7 @@ struct Request {
     #[serde(default)]
     region: bool,
     #[serde(default)]
-    world: Option<serde_json::Value>,
+    world: Option<world::Input>,
 }
 
 fn main() {
@@ -52,6 +54,22 @@ fn main() {
         let output = match mir_model::export() {
             Ok(model) => json!({"version":1,"status":"ok","model":model}),
             Err(reason) => json!({"version":1,"status":"unsupported","reason":reason}),
+        };
+        println!("{output}");
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--mir-module-model") {
+        let output = match mir_model::export_module_model() {
+            Ok(model) => json!({"version":1,"status":"ok","model":model}),
+            Err(reason) => json!({"version":1,"status":"unsupported","reason":reason}),
+        };
+        println!("{output}");
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--precompiles") {
+        let output = match precompile::replay() {
+            Ok(observations) => json!({"version": 1, "status": "ok", "observations": observations}),
+            Err(reason) => json!({"version": 1, "status": "unsupported", "reason": reason}),
         };
         println!("{output}");
         return;
@@ -128,8 +146,8 @@ fn payload(kind: &str, data: &[u8]) -> String {
 }
 
 fn replay(request: &Request) -> Result<[String; 2], String> {
-    if request.world.is_some() {
-        return Err("world replay is outside the basic IR replay bridge".into());
+    if let Some(input) = &request.world {
+        return world::replay(request, input);
     }
     let version = EvmVersion::from_str(&request.evm_version).map_err(|e| e.to_string())?;
     let run = |text: &str| -> Result<String, String> {
@@ -261,5 +279,5 @@ fn catalog() -> serde_json::Value {
             })
         })
         .collect::<Vec<_>>();
-    json!({"version": 1, "mir": mir, "evmir": evmir, "precompiles": []})
+    json!({"version": 1, "mir": mir, "evmir": evmir, "precompiles": precompile::catalog()})
 }
