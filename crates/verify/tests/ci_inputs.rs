@@ -85,9 +85,17 @@ fn mutation_job_selects_every_verify_input() {
         crates.contains("crates/verify") && crates.contains("crates/certify-schema"),
         "{crates:?}"
     );
-    let need = crates.iter().map(String::as_str).chain(["Cargo.toml", "Cargo.lock"]);
+    // Cargo reads its configuration and toolchain from these, which set compiler flags and
+    // versions: the repository has `.cargo/config.toml`, so the check sees one of them.
+    assert!(root.join(".cargo/config.toml").is_file(), "no .cargo/config.toml to check");
+    let build = BUILD_CONFIG.iter().copied().filter(|p| root.join(p).exists());
+    let need = crates.iter().map(String::as_str).chain(["Cargo.toml", "Cargo.lock"]).chain(build);
     assert_eq!(missing(&inputs, need), Vec::<&str>::new(), "inputs: {inputs:?}");
 }
+
+/// The files outside the crates that change how Cargo builds them.
+const BUILD_CONFIG: [&str; 4] =
+    [".cargo/config.toml", ".cargo/config", "rust-toolchain", "rust-toolchain.toml"];
 
 /// Control: a list without one of the crates, or with no list at all, is refused.
 #[test]

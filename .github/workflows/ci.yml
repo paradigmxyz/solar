@@ -487,12 +487,13 @@ jobs:
             echo 'files=40' >> "$GITHUB_OUTPUT"
           else
             # Every workspace crate solar-verify builds from (tests/ci_inputs.rs checks this list
-            # against cargo metadata), the manifests and lockfile, and this job.
+            # against cargo metadata), the manifests and lockfile, Cargo's configuration and
+            # toolchain files, and this job.
             inputs=(
               crates/ast crates/certify-schema crates/cli crates/codegen crates/config
               crates/data-structures crates/evmir crates/interface crates/ir crates/lsp
               crates/macros crates/mir crates/parse crates/sema crates/verify
-              Cargo.toml Cargo.lock
+              Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml
               .github/scripts/run_verify_mutation.sh .github/workflows/ci.yml
             )
             changed=$(git diff --name-only HEAD^1 HEAD -- "${inputs[@]}")
