@@ -1454,15 +1454,17 @@ const SHIFTED: &[&str] =
 /// original's lines, so the original's own violation below the edit is not the mutant's. Before,
 /// `B.t`'s violation at its moved line looked new and credited the shadow as refused. The file
 /// is named alike however it is given: rows name it relative to the working directory, so an
-/// absolute path once left them unread and brought the false credit back.
+/// absolute path once left them unread and brought the false credit back, and `./` once named
+/// the mutant apart from the original and left the mutant unchecked.
 #[test]
 fn moved_declarations_keep_their_original_keys() {
     if z3_missing() {
         return;
     }
     let rel = "tests/soundness/shifted_lines.sol";
+    let dot = format!("./{rel}");
     let abs = format!("{}/{rel}", env!("CARGO_MANIFEST_DIR"));
-    for file in [rel, abs.as_str()] {
+    for file in [rel, dot.as_str(), abs.as_str()] {
         let r = run(&[SHIFTED, &[file]].concat(), &[]);
         // `A.h` has no spec for the oracle to exercise, so the run gives no result
         assert_eq!(r.code, Some(4), "{file}\n{}\n{}", r.stdout, r.stderr);
@@ -1471,6 +1473,30 @@ fn moved_declarations_keep_their_original_keys() {
         assert!(!r.stdout.contains("refused      A SHB"), "{file}\n{}", r.stdout);
         assert!(!r.stdout.contains("lost 1, gained 1"), "{file}\n{}", r.stdout);
     }
+}
+
+/// A mutant is named as the original is, however the original's path is spelled: verifying a
+/// copy as a mutant of `./F` gives the keys verifying `F` gives.
+#[test]
+fn mutants_are_named_as_their_original() {
+    let rel = "tests/soundness/shifted_lines.sol";
+    let copy = std::env::temp_dir().join(format!("solar-verify-named-{}.sol", std::process::id()));
+    std::fs::copy(rel, &copy).unwrap();
+    let decls = |r: &Run| -> Vec<String> {
+        let json = r.stdout.lines().find_map(|l| l.strip_prefix("JSON ")).expect("rows");
+        let rows: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
+        rows.iter().map(|r| r["decl"].as_str().unwrap().to_string()).collect()
+    };
+    let plain = run(&["--json", "--dry-run", rel], &[]);
+    let dotted = run(
+        &["--json", "--dry-run", "--mutant-of", &format!("./{rel}"), copy.to_str().unwrap()],
+        &[],
+    );
+    let _ = std::fs::remove_file(&copy);
+    let want = decls(&plain);
+    // nothing compared is no check: the file has declarations, all named by `rel`
+    assert!(want.len() == 3 && want.iter().all(|d| d.starts_with(&format!("{rel}:"))), "{want:?}");
+    assert_eq!(decls(&dotted), want);
 }
 
 /// Rows of which none names the mutated file cannot be read back at the original's positions:

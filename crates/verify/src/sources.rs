@@ -135,10 +135,15 @@ impl<'s, 'a> Loader<'s, 'a> {
     fn load_inner(&self, file: &Path, mutant: Option<&Path>) -> Result<Loaded<'a>, ()> {
         let source_map = self.sess.source_map();
         let root = match mutant {
+            // Named as the resolver names `file` read from disk: absolute and normalized, so
+            // `./a.sol` and `a.sol` give the mutant one name, the original's, in every key.
             Some(mutant) => source_map
                 .file_loader()
                 .load_file(mutant)
-                .and_then(|text| source_map.new_source_file(FileName::Real(file.into()), text))
+                .and_then(|text| {
+                    let name = absolute_path(None, &self.resolver.make_absolute(file));
+                    source_map.new_source_file(FileName::Real(name), text)
+                })
                 .map_err(|error| error.to_string()),
             None => self.resolver.resolve_file(file, None).map_err(|error| error.to_string()),
         };
