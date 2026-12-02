@@ -370,6 +370,12 @@ Checks the driver and checker do not make yet:
   statement reads (`runWithFrom`). Testing those against the reference tests is open.
 - **G6, termination and gas.** A statement that the bytes do not run out of gas at any gas from the bound up to `2^256`;
   today `Resources` says they give the source's result there.
+  solidity-lean's [Verify/Gas/Loop](https://github.com/paradigmxyz/solidity-lean/tree/1aab9d0b9fbbaf13c4d580b4716dd30e25500912/Verify/Gas/Loop),
+  added after the pinned commit, proves a counted loop's gas bound per call, its own iteration
+  count times the per-iteration gas plus the exit, in place of one bound for every call, and
+  composes it over loops in sequence and nested. It is checked on the hand-maintained Counter
+  export, not on a driver run: the loop route does not emit the per-call statement yet, so no
+  record uses it.
 - **G7, the verifier.** CI's `verify-mutation` job runs solar-verify's
   [soundness mutation testing](https://github.com/paradigmxyz/solar/blob/f9b0e39280e480d3c6f9ce8166614759dede1e88/crates/verify/README.md#soundness-mutation-testing)
   on 6 sampled files for a pull request that changes the verifier's inputs, skips other pull
