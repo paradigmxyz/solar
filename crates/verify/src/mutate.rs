@@ -664,6 +664,37 @@ pub(crate) struct VerifyRow {
     _checks: u64,
     #[serde(rename = "msgs")]
     _msgs: Vec<String>,
+    #[serde(rename = "sig")]
+    _sig: String,
+    #[serde(rename = "obligations")]
+    _obligations: Vec<Obligation>,
+}
+
+/// A proof obligation of a `--json` row: what kind it is, the spec it checks when it checks
+/// one, and an id that these and the function's signature alone set, never where the spec is
+/// written. Reordering, moving or editing other specs keeps it; editing the spec, renaming or
+/// retyping the function changes it. Several sites of one kind and spec, such as two array reads
+/// that may be out of bounds, share an id.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Obligation {
+    pub(crate) id: String,
+    pub(crate) kind: String,
+    pub(crate) spec: Option<String>,
+}
+
+impl Obligation {
+    /// The obligation of kind `kind` checking `spec` in the function `sig` (see `fn_sig`).
+    /// Its id is the first 16 hex digits of a SHA-256 of the three, with every run of
+    /// whitespace in the spec read as one space.
+    pub(crate) fn new(sig: &str, kind: &str, spec: Option<&str>) -> Self {
+        let kind = kind.replace('\n', " ");
+        let spec = spec.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "));
+        let text = format!("{sig}\n{kind}\n{}", spec.as_deref().unwrap_or(""));
+        let mut id = crate::lean::sha256(text.as_bytes());
+        id.truncate(16);
+        Self { id, kind, spec }
+    }
 }
 
 /// What verification concluded about a function: the four statuses its rows use, and no other.
@@ -1084,14 +1115,14 @@ mod tests {
 
     #[test]
     fn verify_rows_decode_closed() {
-        let ok = r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[]}]"#;
+        let ok = r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[],"sig":"C.f()","obligations":[]}]"#;
         let rows = parse_rows(ok).unwrap();
         assert_eq!((rows[0].func.as_str(), rows[0].status.as_str()), ("C.f", "verified"));
         // refused: a field the verifier does not write, a missing one, a wrongly typed one
         for bad in [
-            r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[],"x":1}]"#,
-            r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","ms":3,"checks":2,"msgs":[]}]"#,
-            r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":"3","checks":2,"msgs":[]}]"#,
+            r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[],"sig":"C.f()","obligations":[],"x":1}]"#,
+            r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","ms":3,"checks":2,"msgs":[],"sig":"C.f()","obligations":[]}]"#,
+            r#"[{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":"3","checks":2,"msgs":[],"sig":"C.f()","obligations":[]}]"#,
         ] {
             assert!(parse_rows(bad).is_err(), "{bad}");
         }
@@ -1099,12 +1130,12 @@ mod tests {
 
     #[test]
     fn verify_rows_decode_only_objects() {
-        let ok = br#"JSON [{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[]}]"#;
+        let ok = br#"JSON [{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[],"sig":"C.f()","obligations":[]}]"#;
         let rows = try_verify_rows(ok).unwrap();
         assert_eq!((rows[0].func.as_str(), rows[0].status.as_str()), ("C.f", "verified"));
         // refused: an unknown field, and the row as a positional array
         for bad in [
-            br#"JSON [{"file":"a.sol","fn":"C.f","decl":"d","status":"verified","ms":3,"checks":2,"msgs":[],"x":1}]"#.as_slice(),
+            br#"JSON [{"file":"a.sol","fn":"C.f","decl":"d","status":"verified","ms":3,"checks":2,"msgs":[],"sig":"C.f()","obligations":[],"x":1}]"#.as_slice(),
             br#"JSON [["a.sol","C.f","d","verified",3,2,[]]]"#.as_slice(),
         ] {
             assert!(try_verify_rows(bad).is_err(), "{}", String::from_utf8_lossy(bad));
@@ -1112,7 +1143,7 @@ mod tests {
         assert!(try_verify_rows(b"no rows").unwrap().is_empty());
         // two reports, even well-formed ones, are refused
         let two = br#"JSON []
-JSON [{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[]}]"#;
+JSON [{"file":"a.sol","fn":"C.f","decl":"a.sol:1:1","status":"verified","ms":3,"checks":2,"msgs":[],"sig":"C.f()","obligations":[]}]"#;
         assert!(try_verify_rows(two).is_err());
     }
 }
