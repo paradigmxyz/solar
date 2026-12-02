@@ -8,6 +8,8 @@ use crate::{
 use std::{num::NonZeroUsize, path::PathBuf};
 
 #[cfg(feature = "clap")]
+use crate::parse_libraries_option;
+#[cfg(feature = "clap")]
 use clap::{Parser, ValueHint};
 
 // TODO: implement `allow_paths` outside of Standard JSON.
@@ -117,6 +119,8 @@ pub struct CompileOpts {
     /// Library addresses for linking, as `LibraryName=0xADDRESS`.
     ///
     /// An optional `path.sol:` prefix restricts the address to that source. A
+    /// file may be given instead; it is read as a list of the same specs,
+    /// separated by commas, spaces, or newlines, as in `solc`. A
     /// `public`/`external` library function whose library has a linked address
     /// is called through `DELEGATECALL` at that address instead of being
     /// inlined into the caller.
@@ -124,6 +128,12 @@ pub struct CompileOpts {
         feature = "clap",
         arg(long = "libraries", value_name = "NAME=ADDRESS", value_delimiter = ',')
     )]
+    #[cfg_attr(not(feature = "clap"), allow(dead_code))]
+    #[doc(hidden)]
+    pub library_args: Vec<String>,
+
+    /// Library addresses for linking, filled from `--libraries` by [`Self::finish`].
+    #[cfg_attr(feature = "clap", arg(skip))]
     pub libraries: Vec<LibraryAddress>,
 
     /// Directory to write output files.
@@ -254,6 +264,19 @@ impl CompileOpts {
             })
             .collect::<Result<_, _>>()?;
         self.input.retain(|s| !s.contains('='));
+
+        if !self.library_args.is_empty() {
+            let mut libraries = Vec::new();
+            for arg in &self.library_args {
+                libraries.extend(parse_libraries_option(arg).map_err(|e| {
+                    make_clap_error(
+                        clap::error::ErrorKind::InvalidValue,
+                        format!("invalid --libraries value `{arg}`: {e}"),
+                    )
+                })?);
+            }
+            self.libraries = libraries;
+        }
 
         if self.revert_strings == RevertStrings::VerboseDebug {
             return Err(make_clap_error(

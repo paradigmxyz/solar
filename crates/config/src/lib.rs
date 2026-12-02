@@ -567,6 +567,31 @@ impl fmt::Debug for LibraryAddress {
     }
 }
 
+/// Parses a `--libraries` argument the way `solc` does: a `Name=0xADDRESS` or
+/// `[path.sol:]Name=0xADDRESS` spec, a comma- or whitespace-separated list of
+/// those specs, or the path of a regular file that contains them.
+pub fn parse_libraries_option(s: &str) -> Result<Vec<LibraryAddress>, String> {
+    let path = std::path::Path::new(s);
+    let data = if path.is_file() {
+        let mut data = String::new();
+        std::fs::File::open(path)
+            .and_then(|mut file| std::io::Read::read_to_string(&mut file, &mut data))
+            .map_err(|e| format!("failed to read libraries file `{s}`: {e}"))?;
+        data
+    } else {
+        s.to_owned()
+    };
+    let mut libraries = Vec::new();
+    for spec in data.split(|c: char| c.is_whitespace() || c == ',') {
+        let spec = spec.trim();
+        if spec.is_empty() {
+            continue;
+        }
+        libraries.push(spec.parse::<LibraryAddress>().map_err(|e| format!("{e} in `{spec}`"))?);
+    }
+    Ok(libraries)
+}
+
 /// Wrapper to implement a custom `Default` value for the number of threads.
 #[derive(Clone, Copy)]
 pub struct Threads(pub NonZeroUsize);
@@ -672,5 +697,49 @@ mod tests {
                 assert_eq!(serde_json::from_str::<EvmVersion>(&json_s).unwrap(), value);
             }
         }
+    }
+
+    #[test]
+    fn libraries_option_parses_specs_and_files() {
+        use std::io::Write;
+
+        let addr = "0x1111111111111111111111111111111111111111";
+        let parsed = parse_libraries_option(&format!("Math={addr}")).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "Math");
+        assert_eq!(format!("{:#x}", parsed[0].address), addr);
+        assert_eq!(parsed[0].source.as_deref(), None);
+
+        let qualified = parse_libraries_option(&format!("src/Lib.sol:Math={addr}")).unwrap();
+        assert_eq!(qualified[0].name, "Math");
+        assert_eq!(qualified[0].source.as_deref(), Some("src/Lib.sol"));
+
+        let heap = "0x2222222222222222222222222222222222222222";
+        let list = parse_libraries_option(&format!("Math={addr}, Heap={heap}")).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "Math");
+        assert_eq!(list[1].name, "Heap");
+
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!(
+            "solar-libraries-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        {
+            let mut file = std::fs::File::create(&path).unwrap();
+            write!(file, "src/Lib.sol:Math={addr}\nHeap={heap}\n").unwrap();
+        }
+        let from_file = parse_libraries_option(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(from_file.len(), 2);
+        assert_eq!(from_file[0].name, "Math");
+        assert_eq!(from_file[0].source.as_deref(), Some("src/Lib.sol"));
+        assert_eq!(format!("{:#x}", from_file[0].address), addr);
+        assert_eq!(from_file[1].name, "Heap");
+        assert_eq!(from_file[1].source.as_deref(), None);
+
+        assert!(parse_libraries_option("Math").is_err());
+        assert!(parse_libraries_option("/no/such/solar-libraries-file").is_err());
     }
 }
