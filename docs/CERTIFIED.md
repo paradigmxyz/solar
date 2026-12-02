@@ -317,8 +317,11 @@ These hold for every result above, and each record lists its own:
 A result is only as good as these, link by link:
 
 - **The front end.** Pinned solc, the AST translation and SolidCore's type checker and interpreter
-  define what the source means. The translation is not proved to denote Solidity. Nothing checks
-  SolidCore against solc's or the compiler's execution yet.
+  define what the source means. The translation is not proved to denote Solidity. The
+  standalone harness in [tools/certify/diff](../tools/certify/diff/README.md) runs a contract's
+  valid calls through SolidCore, solc's bytes and the compiler's bytes and requires them to
+  agree, and compares the compiler's front end with solc's. It is testing, not proof, and no
+  record depends on it yet.
 - **The EVM model.** EthLib and the vendored EVMYulLean. The vendored port no longer runs
   Ethereum's conformance tests, so no conformance result covers the model at the pins.
 - **Lean.** The kernel and the three axioms `propext`, `Classical.choice` and `Quot.sound`. No
@@ -350,8 +353,9 @@ Checks the driver and checker do not make yet:
   Every run that writes a record is to require the pinned solidity-lean commit and a compiler built
   from this checkout, as CI runs do now. The toolchain's digest is to be checked before any
   dependency builds.
-- **G4, the front end.** A differential run of every certified contract's valid calls through
-  SolidCore, solc and the compiler's bytes, which must agree.
+- **G4, the front end.** The differential harness exists but is not wired into certification.
+  Next is to run it on every certified contract and to require its `DIFF-AGREE` verdict before
+  a record is written.
 - **G5, the EVM model.** Ethereum's execution tests run against the model in CI.
 - **G6, termination and gas.** A statement that the bytes do not run out of gas at any gas from the bound up to `2^256`;
   today `Resources` says they give the source's result there.
