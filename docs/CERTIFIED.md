@@ -359,9 +359,10 @@ Checks the driver and checker do not make yet:
   (such as storage-hash premises) can hold together; review of each `shape.json` covers both today.
   solidity-lean's [premise audit](https://github.com/paradigmxyz/solidity-lean/blob/0f3dd506d50bf7086d0649078b001d40771a5fe1/Certify/Audit/Premises.lean),
   added after the pinned commit, makes `check-final` refuse a statement that assumes a runner or
-  model premise, or that assumes a hash, separation or environment premise unless the statement
-  entails it or a theorem in the replayed closure proves its instance satisfiable. No record has
-  been checked with it, since records are checked against the pinned commit.
+  model premise. It also refuses one that assumes a hash, separation or environment premise unless
+  something witnesses that all of the statement's premises can hold together: a claim the statement
+  makes outright, or a theorem from the run in the final proof's replay closure. None of the records
+  listed here uses this check, since records are checked against the pinned commit.
 - **G2 and G3, provenance and toolchain.** The loop route checks the source and runtime digests;
   checking each stage's digest, the compiler, options, EVM version and optimization level is next.
   Every run that writes a record is to require the pinned solidity-lean commit and a compiler built
