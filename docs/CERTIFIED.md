@@ -370,7 +370,13 @@ Checks the driver and checker do not make yet:
   statement reads (`runWithFrom`). Testing those against the reference tests is open.
 - **G6, termination and gas.** A statement that the bytes do not run out of gas at any gas from the bound up to `2^256`;
   today `Resources` says they give the source's result there.
-- **G7, the verifier.** solar-verify's mutation run as a gate that fails on any surviving mutant.
+- **G7, the verifier.** CI's `verify-mutation` job runs solar-verify's
+  [soundness mutation testing](https://github.com/paradigmxyz/solar/blob/f9b0e39280e480d3c6f9ce8166614759dede1e88/crates/verify/README.md#soundness-mutation-testing)
+  on 6 sampled files whenever the verifier's inputs change, and on 40 on other runs. It fails
+  when a sample shows a proved function violating its specs, on a crash, a run without an oracle
+  result or a timeout. It is sampled testing of a component the results do not trust, since the
+  kernel re-checks every obligation. No record requires a mutation run of its own contract yet,
+  and surviving spec mutants fail nothing; making that a gate before a record is written is open.
 
 Coverage, in the order the corpus measurement ranks it:
 
