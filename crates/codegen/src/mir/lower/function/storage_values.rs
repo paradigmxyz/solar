@@ -246,7 +246,21 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             .or_else(|| self.cx.report_unsupported(expr.span, "storage access"))
     }
 
+    /// Lowers `expr` as a storage reference, or returns `None` without emitting code when it is
+    /// not one, so that the caller can lower it another way.
     pub(super) fn storage_access(&mut self, expr: &'gcx hir::Expr<'gcx>) -> Option<StorageAccess> {
+        let insts = self.builder.func().num_insts();
+        let access = self.lower_storage_access(expr);
+        debug_assert!(
+            access.is_some()
+                || self.builder.func().num_insts() == insts
+                || self.cx.gcx.dcx().has_errors().is_err(),
+            "storage access bailed out after emitting code, so its operands would run twice",
+        );
+        access
+    }
+
+    fn lower_storage_access(&mut self, expr: &'gcx hir::Expr<'gcx>) -> Option<StorageAccess> {
         let expr = self.peel_storage_conversions(expr);
         if matches!(expr.kind, ExprKind::Member(..))
             && let Some(id) = self.cx.gcx.resolved_variable(expr)
@@ -277,8 +291,14 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 Some(StorageAccess { slot, location, offset: None })
             }
             ExprKind::Index(receiver, Some(index)) => {
-                let base = self.storage_access(receiver)?;
+                // Classify before lowering anything: callers lower `expr` another way on `None`,
+                // so bailing out after the receiver or index would evaluate them twice.
                 let ty = self.cx.gcx.type_of_expr(receiver.id)?.peel_refs();
+                if !matches!(ty.kind, TyKind::Mapping(..) | TyKind::Array(..) | TyKind::DynArray(_))
+                {
+                    return None;
+                }
+                let base = self.storage_access(receiver)?;
                 if let TyKind::Mapping(key, value) = ty.kind {
                     let index = self
                         .lower_fixed_bytes_literal(key, index)
@@ -300,7 +320,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 let (element, array_len, length) = match ty.kind {
                     TyKind::Array(element, len) => (element, Some(len), self.builder.imm(len)),
                     TyKind::DynArray(element) => (element, None, self.builder.sload(base.slot)),
-                    _ => return None,
+                    _ => unreachable!(),
                 };
                 if self.is_getter {
                     // if index >= length { revert(0, 0) }
