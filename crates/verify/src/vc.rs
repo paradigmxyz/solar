@@ -4888,7 +4888,11 @@ impl<'p, 'a> Vc<'p, 'a> {
 
     fn bind(&mut self, name: &str, ty: Ty, val: Val) {
         let val = Self::coerce(&ty, val);
+        let summed = self.summable(name).is_some().then(|| val.t.clone());
         let t = self.def(name, &ty.sort(), &val.t);
+        if let Some(term) = summed {
+            self.sum_facts(name, &ty, &t, &term);
+        }
         let len = val.len.map(|l| self.def(&format!("{name}.length"), "Int", &l));
         let len = if let Ty::Arr(..) = ty {
             Some(match len {
@@ -4899,6 +4903,97 @@ impl<'p, 'a> Vc<'p, 'a> {
             len
         };
         self.env.insert(name.to_string(), Var { ty, t, len });
+    }
+
+    /// The type of the state variable that env key `k` holds, when a spec passes it to the
+    /// builtin `sum` and it is a mapping from a value type to an unsigned integer (see
+    /// `sum_facts`). Library code holds the host's state as `@host.` names.
+    fn summable(&self, k: &str) -> Option<Ty> {
+        if self.prog.sum_args.is_empty() {
+            return None;
+        }
+        let base = k.strip_prefix("@host.").unwrap_or(k);
+        if !self.prog.sum_args.contains(crate::hir::Names::display(base)) {
+            return None;
+        }
+        let sv = self.c.state.iter().chain(&self.host.state).find(|s| s.name == base)?;
+        if sv.constant || sv.immutable || sv.transient {
+            return None;
+        }
+        match &sv.ty {
+            Ty::Map(key, v)
+                if matches!(**v, Ty::Uint(_)) && (key.bounds().is_some() || **key == Ty::Bool) =>
+            {
+                Some(sv.ty.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The uninterpreted function that `sum(x)` applies to the value of state variable `x` (env
+    /// key `k`, of mapping type `ty`), declared on first use with the sum of the empty mapping.
+    fn sum_fn(&mut self, k: &str, ty: &Ty) -> String {
+        let base = k.strip_prefix("@host.").unwrap_or(k);
+        let base: String =
+            base.chars().map(|c| if c == '|' || c == '\\' { '_' } else { c }).collect();
+        let f = format!("|sum.{base}|");
+        if self.declared_funs.insert(f.clone()) {
+            self.smt.send(&format!(
+                "(declare-fun {f} ({}) Int)\n(assert (= ({f} {}) 0))\n",
+                ty.sort(),
+                ty.zero()
+            ));
+        }
+        f
+    }
+
+    /// Relates the sum of a mapping that `sum` names to the write that `bind` makes to it: the
+    /// mapping's new value `t` (an SSA name for `term`), on the paths of the guard. A write
+    /// `(store m k v)` gives `sum(m') = sum(m) - m[k] + v`, with `m[k] <= sum(m)` and both sums
+    /// non-negative, since every value is; a key outside the key type's range is in no sum.
+    ///
+    /// The chain of stores is followed through SSA names, such as those of a storage parameter
+    /// whose callee's body ran (its final value is written back here), down to a value of the
+    /// variable itself, whose own `bind` related it, or to any term that is no store (a havoc, a
+    /// join). Each store of such a chain is a write that every path of the guard made, in order,
+    /// so these facts hold of the variable's storage there, which has finitely many nonzero
+    /// entries. A term that is no store gets only the non-negative sum.
+    fn sum_facts(&mut self, k: &str, ty: &Ty, t: &str, term: &str) {
+        let Ty::Map(key, _) = ty else { return };
+        let f = self.sum_fn(k, ty);
+        let mut facts = vec![format!("(<= 0 ({f} {t}))")];
+        // The SSA names of the variable's own values (see `fresh`).
+        let own = {
+            let base = crate::hir::Names::strip_keys(k);
+            let base: String =
+                base.chars().map(|c| if c == '|' || c == '\\' { '_' } else { c }).collect();
+            format!("|{base}@")
+        };
+        let mut cur = ground::parse1(term);
+        for _ in 0..256 {
+            let Some(x) = &cur else { break };
+            if let Some(a) = x.as_atom() {
+                if a.starts_with(&own) {
+                    break;
+                }
+                cur = self.all_defs.get(a).and_then(|d| ground::parse1(d));
+                continue;
+            }
+            let Some([op, m, i, v]) = x.as_list() else { break };
+            if op.as_atom() != Some("store") {
+                break;
+            }
+            let (m, i, v) = (m.to_string(), i.to_string(), v.to_string());
+            let node = cur.as_ref().map(|x| x.to_string()).unwrap_or_default();
+            let inr = key.range(&i).unwrap_or_else(|| "true".into());
+            facts.push(format!(
+                "(= ({f} {node}) (ite {inr} (+ (- ({f} {m}) (select {m} {i})) {v}) ({f} {m})))"
+            ));
+            facts.push(format!("(=> {inr} (<= (select {m} {i}) ({f} {m})))"));
+            facts.push(format!("(<= 0 ({f} {m}))"));
+            cur = ground::parse1(&m);
+        }
+        self.smt.send(&format!("(assert (=> {} (and {})))\n", self.guard, facts.join(" ")));
     }
 
     fn ty_of_decl(&self, t: &'a ast::Type<'a>) -> Ty {
@@ -5214,6 +5309,7 @@ impl<'p, 'a> Vc<'p, 'a> {
         ];
         (BUILTINS.contains(&n) && self.prog.global(n))
             || (n == "real" && !self.prog.declares("real"))
+            || (n == "sum" && !self.prog.declares("sum"))
             || n.starts_with("__q")
             || self.prog.is_type_name(n)
             // An error's or event's constructor, only where no function or variable (state,
@@ -6615,6 +6711,21 @@ impl<'p, 'a> Vc<'p, 'a> {
                         {
                             self.smt.send(&format!("(assert {r})\n"));
                         }
+                        // An entry of a mapping that `sum` names is at most its sum (see
+                        // `sum_facts`); under a quantifier, a fact of its body.
+                        if let ExprKind::Ident(id) = &base.peel_parens().kind
+                            && !self.aliases.contains_key(&self.key(id))
+                            && let Some(mty) = self.summable(&self.key(id))
+                        {
+                            let f = self.sum_fn(&self.key(id), &mty);
+                            let inr = k.range(&i.t).unwrap_or_else(|| "true".into());
+                            let fact = format!("(=> {inr} (<= {t} ({f} {})))", b.t);
+                            if self.bound.is_empty() {
+                                self.smt.send(&format!("(assert (=> {} {fact}))\n", self.guard));
+                            } else if let Some(top) = self.quant_facts.last_mut() {
+                                top.push(fact);
+                            }
+                        }
                         let out = Self::val(ty, t);
                         self.assume_stored_struct(e, &out, e.span)?;
                         Ok(out)
@@ -7573,8 +7684,11 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // otherwise the call is resolved as code below, or refused where which one it
                 // means is not known. The spec language's own names (`old`, `real`, `__`) decide
                 // for themselves.
-                let global =
-                    self.calls_global(n) || n == "old" || n == "real" || n.starts_with("__");
+                let global = self.calls_global(n)
+                    || n == "old"
+                    || n == "real"
+                    || n == "sum"
+                    || n.starts_with("__");
                 // A declared global's name runs the code it names only where the compiler
                 // resolves the call to a function of the code; anything else (a struct
                 // constructor, an out-of-scope declaration, a spec's call, name mode) is refused.
@@ -7666,6 +7780,41 @@ impl<'p, 'a> Vc<'p, 'a> {
                             ));
                         }
                         return Ok(vec![r]);
+                    }
+                    // The spec builtin, unless the code declares something of its name (see
+                    // `sum_facts`).
+                    "sum"
+                        if self.spec
+                            && argv.len() == 1
+                            && matches!(args.kind, ast::CallArgsKind::Unnamed(_))
+                            && !self.prog.declares("sum") =>
+                    {
+                        if self.in_check {
+                            return Err((
+                                e.span,
+                                "`sum` is proof-only, and a @custom:check runs as a `require` of code".into(),
+                            ));
+                        }
+                        let a = argv[0].peel_parens();
+                        let refuse = || {
+                            Err((
+                                a.span,
+                                "sum() takes a state variable that is a mapping from a value type to an unsigned integer".to_string(),
+                            ))
+                        };
+                        let ExprKind::Ident(id) = &a.kind else { return refuse() };
+                        if self.bound.iter().any(|b| b == id.as_str()) {
+                            return refuse();
+                        }
+                        let k = self.key(id);
+                        let Some(ty) = self.summable(&k) else { return refuse() };
+                        let m = self.eval(argv[0])?;
+                        let f = self.sum_fn(&k, &ty);
+                        let t = format!("({f} {})", m.t);
+                        // The sum of a mapping of unsigned integers is never negative. The
+                        // mapping's term is a state's, which names no quantifier's binder.
+                        self.smt.send(&format!("(assert (=> {} (<= 0 {t})))\n", self.guard));
+                        return Ok(vec![Self::val(Ty::Lit, t)]);
                     }
                     "__implies" => {
                         let a = self.eval(argv[0])?;
