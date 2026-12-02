@@ -1430,3 +1430,19 @@ fn import_bindings_are_bound() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(code, Some(0), "{out}\n{err}");
 }
+
+/// A spec with a character of several bytes is mutated around it: the run plans and judges its
+/// mutants rather than stopping. Before, planning sliced the spec inside `é` and the run aborted
+/// before any verdict.
+#[test]
+fn multibyte_spec_text_is_mutated() {
+    if z3_missing() {
+        return;
+    }
+    let r = original("tests/soundness/utf8_spec.sol", &[]);
+    assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
+    assert!(!r.stderr.contains("panicked"), "{}", r.stderr);
+    assert!(r.stdout.contains("Utf8.ok SNEG line 7: `result == x // é`"), "{}", r.stdout);
+    assert!(r.stdout.contains("refused      Utf8.ok SDL line 9"), "{}", r.stdout);
+    assert!(r.stdout.contains("0 crashed; 2 mutants"), "{}", r.stdout);
+}

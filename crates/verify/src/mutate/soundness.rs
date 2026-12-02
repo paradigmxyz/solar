@@ -958,7 +958,8 @@ fn spec_tokens(t: &str) -> Vec<(usize, usize, String, &'static str)> {
                 out.push((i, i + 1, "+".into(), "SAOR"));
             }
         }
-        i += 1;
+        // One character, which may be several bytes: `i` stays on a character boundary.
+        i += rest.chars().next().map_or(1, char::len_utf8);
     }
     out
 }
@@ -1265,5 +1266,15 @@ mod tests {
         // `<==>`, names with digits, hex, unary minus and `--` are left alone
         assert_eq!(apply("x2 <==> 0x10 == -y"), ["SROR x2 <==> 0x10 != -y"]);
         assert_eq!(apply("a - b"), ["SAOR a + b"]);
+    }
+
+    #[test]
+    fn spec_tokens_step_over_multibyte_characters() {
+        // `é` and `≥` are two and three bytes: the tokens around them are still mutated
+        assert_eq!(
+            apply("x == 1 // é"),
+            ["SROR x != 1 // é", "SCRP x == 2 // é", "SCRP x == 0 // é"]
+        );
+        assert_eq!(apply("é ≥ a < b"), ["SROR é ≥ a <= b"]);
     }
 }
