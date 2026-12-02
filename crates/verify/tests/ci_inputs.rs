@@ -2,69 +2,61 @@
 //! `inputs` changed. Each workspace crate solar-verify builds from must be one, or a change to it
 //! alone would skip the job.
 
+#![allow(clippy::disallowed_methods)] // The test reads the workflow file directly.
+
 use serde::Deserialize;
-use std::{collections::BTreeSet, path::Path, process::Command};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
-    resolve: Resolve,
     workspace_root: String,
 }
 
 #[derive(Deserialize)]
 struct Package {
-    id: String,
     name: String,
     manifest_path: String,
-    source: Option<String>,
+    dependencies: Vec<Dependency>,
 }
 
 #[derive(Deserialize)]
-struct Resolve {
-    nodes: Vec<Node>,
+struct Dependency {
+    /// The directory of a path dependency.
+    path: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Node {
-    id: String,
-    deps: Vec<Dep>,
-}
-
-#[derive(Deserialize)]
-struct Dep {
-    pkg: String,
-}
-
-/// The workspace directories of solar-verify and every path dependency it reaches, relative to
-/// the workspace root.
+/// The workspace directories of solar-verify and every path dependency it reaches, of any kind,
+/// relative to the workspace root. `--no-deps` reads only the workspace's manifests, so a fresh
+/// checkout needs no download.
 fn verify_crates() -> BTreeSet<String> {
     let out = Command::new(env!("CARGO"))
-        .args(["metadata", "--format-version", "1", "--locked", "--offline"])
+        .args(["metadata", "--format-version", "1", "--locked", "--no-deps"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .expect("run cargo metadata");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let m: Metadata = serde_json::from_slice(&out.stdout).expect("decode cargo metadata");
-    let local = |id: &str| m.packages.iter().find(|p| p.id == id && p.source.is_none());
+    let dir = |p: &Package| Path::new(&p.manifest_path).parent().unwrap().to_path_buf();
     let start = m.packages.iter().find(|p| p.name == "solar-verify").expect("solar-verify");
     let mut seen = BTreeSet::new();
-    let mut todo = vec![start.id.clone()];
-    while let Some(id) = todo.pop() {
-        if !seen.insert(id.clone()) {
+    let mut todo = vec![dir(start)];
+    while let Some(d) = todo.pop() {
+        if !seen.insert(d.clone()) {
             continue;
         }
-        let node = m.resolve.nodes.iter().find(|n| n.id == id).expect("resolved package");
-        todo.extend(node.deps.iter().filter(|d| local(&d.pkg).is_some()).map(|d| d.pkg.clone()));
+        // A path dependency outside the workspace's packages would be read by no list: refuse.
+        let p = m.packages.iter().find(|p| dir(p) == d).unwrap_or_else(|| {
+            panic!("path dependency {} is not a workspace package", d.display())
+        });
+        todo.extend(p.dependencies.iter().filter_map(|x| x.path.as_ref()).map(PathBuf::from));
     }
     let root = Path::new(&m.workspace_root);
-    seen.iter()
-        .map(|id| {
-            let p = local(id).expect("local package");
-            let dir = Path::new(&p.manifest_path).parent().unwrap();
-            dir.strip_prefix(root).unwrap().to_string_lossy().into_owned()
-        })
-        .collect()
+    seen.iter().map(|d| d.strip_prefix(root).unwrap().to_string_lossy().into_owned()).collect()
 }
 
 /// The entries of the job's `inputs=( ... )` list; none when it has no such list.
@@ -89,7 +81,10 @@ fn mutation_job_selects_every_verify_input() {
     let crates = verify_crates();
     // A check of nothing passes vacuously: there must be a list and crates to check against it.
     assert!(!inputs.is_empty(), "the verify-mutation job has no inputs list");
-    assert!(crates.contains("crates/verify") && crates.len() > 1, "{crates:?}");
+    assert!(
+        crates.contains("crates/verify") && crates.contains("crates/certify-schema"),
+        "{crates:?}"
+    );
     let need = crates.iter().map(String::as_str).chain(["Cargo.toml", "Cargo.lock"]);
     assert_eq!(missing(&inputs, need), Vec::<&str>::new(), "inputs: {inputs:?}");
 }
