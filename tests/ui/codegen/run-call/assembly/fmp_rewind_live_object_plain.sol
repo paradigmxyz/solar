@@ -7,7 +7,7 @@
 //@[size] run-call: encode 300 => 1002
 
 // The same as `fmp_rewind_live_object.sol` with assembly that is not marked memory-safe, which
-// changes how the whole module is optimized.
+// changes how the whole module is optimized. See CODEGEN-039 in docs/SOLC_DIVERGENCE.md.
 contract FmpRewindLiveObjectPlain {
     struct S {
         uint256 x;

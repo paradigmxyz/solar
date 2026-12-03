@@ -1040,12 +1040,15 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   An external function also encodes static return data from `0x80`, so a
   returned memory aggregate that assembly placed in that range, such as a
   `uint256[2]` at the constant `0x80` returned after a `uint256`, can be
-  overwritten by the earlier return values before it is read.
+  overwritten by the earlier return values before it is read. `solc` encodes
+  after the free memory pointer instead.
 - Rationale: The Solidity documentation counts only scratch space, memory
   allocated through the free memory pointer, and memory past the free memory
   pointer within one assembly block as memory-safe. Static frames make internal
   calls cheaper than a memory stack, and memory-safe assembly never reaches
-  them.
+  them The same
+  holds for the return buffer at `0x80`, which memory-safe assembly does not
+  use either.
 - Coverage: `tests/ui/codegen/lowering/mir/storage-memory/pre_cancun_memory_copies.sol`
   encodes an object that assembly allocates through the shared copy helper.
   `tests/ui/codegen/lowering/mir/storage-memory/mcopy_call_results.sol` copies call
@@ -1195,7 +1198,7 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   `tests/ui/codegen/run-call/constants/constant_bytes_too_large.sol` and
   `tests/ui/codegen/lowering/mir/expressions/constant_values_too_large.sol`.
 
-### CODEGEN-014: Oversized calldata slice copies revert empty
+### CODEGEN-014: Oversized calldata copies revert empty
 
 - ID: CODEGEN-014
 - Status: intentional
@@ -1203,10 +1206,10 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   `solar` and with `Panic(0x41)` in `solc` when inline assembly set its length
   to `2**64` or more, or to a length just below that, within the free memory
   pointer plus 63 bytes of `2**64`, where the allocation no longer fits. The
-  same holds when malformed calldata gives a nested `bytes`, `string` or array
-  that is copied to memory a length whose allocation does not fit below
-  `2**64`, as in converting a `bytes[] calldata` to `bytes[] memory`.
-  Decoding the same input straight to memory panics in both compilers.
+  same holds when malformed calldata gives a `bytes` element of a
+  `bytes[] calldata` the length `2**64` and the array is converted to
+  `bytes[] memory`. Decoding the same input straight to memory panics in both
+  compilers.
 - Rationale: only assembly or malformed calldata can build such a value, and
   the call reverts either way. Panicking first means checking the allocation
   size before the range check, which adds a branch to every such copy;
@@ -1609,12 +1612,12 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
 - Status: intentional
 - Difference: when a negative nested offset in malformed calldata puts a
   fixed array that is copied to memory, such as the `uint8[2]` field of a
-  struct in an `S[] calldata`, at `2**256 - 32`, its range wraps to end inside
-  calldata and passes the copy check in both compilers. `solar` then reads
+  struct in an `S[] calldata`, just below `2**256`, its range wraps to end
+  inside calldata and passes the copy check in both compilers. `solar` then reads
   each element at its wrapping address, so the second element is the selector
   word at address 0: a narrow element type such as `uint8` fails its
-  validation and reverts, and a fixed array of arrays or of static structs,
-  such as `uint256[2][2]`, returns words from the start of calldata. `solc`
+  validation and reverts, and a fixed array of arrays, such as
+  `uint256[2][2]`, returns words from the start of calldata. `solc`
   copies with a loop that compares the wrapped addresses, runs no iterations,
   and returns zeros.
 - Rationale: only malformed calldata reaches it, and both compilers return
@@ -1632,11 +1635,10 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   elements wrap past `2**256`, `abi.encode` copies it in `solar` with one
   `calldatacopy` from the start address, which reads zeros past the end of
   calldata. `solc` loads each element at its wrapped address, so an element
-  that wraps to the start of calldata encodes the word there. For `uint256[]`
+  that wraps to an address inside calldata encodes the word there. For `uint256[]`
   and `bytes32[]` both compilers copy one block.
 - Rationale: only assembly builds such a slice. A full word needs no cleanup,
-  so one copy serves every full-word element type and is smaller and cheaper
-  than a loop.
+  so one copy serves every full-word element type.
 - Coverage: `tests/ui/codegen/run-call/abi-encode/abi_encode_calldata_wrapped_words.sol`.
 
 ### CODEGEN-039: Objects behind a lowered free memory pointer keep their contents
@@ -1648,13 +1650,14 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   allocations and ABI encodings over the object, and so does `solar` at
   `-O none`. With optimization, `solar` may give a small constant-size object a
   static address, so it keeps its contents, and element cleanup may drop the
-  mask on a narrow element that a later allocation overwrote. After `S memory s = S(1, 2)` and a reset of the pointer to the
-  address of `s`, `abi.encode(n, n)` overwrites `s` with `64` and `n` in
-  `solc`, and `s` still reads `1` and `2` in `solar`. After a reset to the
+  mask on a narrow element that a later allocation overwrote. After
+  `S memory s = S(1, 2)` and a reset of the pointer to the address of `s`,
+  `abi.encode(n, n)` overwrites `s` with `64` and `n` in `solc`, and with
+  optimization `s` still reads `1` and `2` in `solar`. After a reset to the
   first element of a `uint8[] a`, `new uint256[](256)` writes its length over
-  `a[0]`, and `a[0] == 0` holds in `solc` and fails in `solar`. Both hold with
-  or without the memory-safe marker, and when a called internal function moves
-  the pointer.
+  `a[0]`, and `a[0] == 0` holds in `solc` and, with optimization, fails in
+  `solar`. Both hold with or without the memory-safe marker, and when a called
+  internal function moves the pointer.
 - Rationale: the Solidity documentation lets memory-safe assembly allocate
   memory by raising the free memory pointer and says nothing about lowering
   it, and no rule promises plain assembly that later code reuses the memory it

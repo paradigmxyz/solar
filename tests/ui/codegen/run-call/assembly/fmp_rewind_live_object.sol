@@ -13,8 +13,10 @@
 //@[size] run-call: calleeRewind 300 => 1002
 
 // After memory-safe assembly moves the free memory pointer back below a live object, also in a
-// callee, a later allocation or encoding overwrites the object in `solc` and at `-O none`. With optimization, element cleanup drops the mask of an overwritten
-// narrow element, and a small constant-size object gets a static address that keeps its contents.
+// callee, a later allocation or encoding overwrites the object in `solc` and at `-O none`. With
+// optimization, element cleanup drops the mask of an overwritten narrow element, and a small
+// constant-size object gets a static address that keeps its contents. See CODEGEN-039 in
+// docs/SOLC_DIVERGENCE.md.
 contract FmpRewindLiveObject {
     struct S {
         uint256 x;
