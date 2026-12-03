@@ -1797,7 +1797,15 @@ impl<'a> PointerUses<'a> {
             let func = &module.functions[func_id];
             for user in self.users(func_id, word) {
                 match word_use(func, user, word) {
-                    WordUse::Derives(result) => pending.extend(result.map(|v| (func_id, v))),
+                    WordUse::Derives(result) => {
+                        pending.extend(result.map(|v| (func_id, v)));
+                        // A checked operation also reads its operands as data, in its check.
+                        if let User::Inst(inst) = user
+                            && matches!(func.inst(inst).kind, InstKind::CheckedBinary { .. })
+                        {
+                            reads.data = true;
+                        }
+                    }
                     WordUse::Reads(use_reads) => reads |= use_reads,
                     // A callee uses the word as it uses the parameter.
                     WordUse::Passes(callee, args) => {

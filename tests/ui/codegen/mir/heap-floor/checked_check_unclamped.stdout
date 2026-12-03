@@ -1,0 +1,23 @@
+- ; === ROOT/tests/ui/codegen/mir/heap-floor/checked_check_unclamped.mir (before heap-floor) ===
++ ; === ROOT/tests/ui/codegen/mir/heap-floor/checked_check_unclamped.mir (after heap-floor) ===
+  @module HeapFloorCheckedCheck
+  ; selector 0x12345678
+  fn @check(arg0: i256) -> i256 [selector=0x12345678] {
+    bb0:
+      v0 = calldataload 4
+      mstore 64, v0
+      v1 = mload 64
++     v4 = heap_floor
++     v5 = lt v1, v4
++     v6 = select v5, v4, v1
+      v2 = checked_div uint256, arg0, v1
+-     mstore v2, 1
++     v7 = div arg0, v6
++     mstore v7, 1
+      v3 = checked_add uint256, arg0, v1
+-     mstore v3, 2
++     v8 = add v6, arg0
++     mstore v8, 2
+      ret 0
+  }
+  
