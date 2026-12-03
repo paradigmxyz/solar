@@ -70,10 +70,8 @@ impl MirPass for LowerSlices {
         }
         if module.functions.iter().any(|func| {
             func.blocks.iter().any(|block| {
-                matches!(&block.terminator, Some(Terminator::TailCall { function, .. }) if {
-                    let callee = &module.functions[*function];
-                    callee.params.iter().chain(callee.return_components()).any(Self::is_slice)
-                })
+                matches!(&block.terminator, Some(Terminator::TailCall { function, .. })
+                    if Self::has_slice_signature(&module.functions[*function]))
             })
         }) {
             analyses.fail(
@@ -540,11 +538,15 @@ impl LowerSlices {
 
     /// Returns whether a function has a slice-typed value, parameter, or result.
     fn has_slices(func: &Function) -> bool {
-        func.params.iter().any(Self::is_slice)
-            || func.return_components().iter().any(Self::is_slice)
+        Self::has_slice_signature(func)
             || (0..func.num_values()).any(|index| {
                 func.value_ty(ValueId::from_usize(index)).is_some_and(|ty| Self::is_slice(&ty))
             })
+    }
+
+    /// Returns whether a function has a slice-typed parameter or result.
+    fn has_slice_signature(func: &Function) -> bool {
+        func.params.iter().chain(func.return_components()).any(Self::is_slice)
     }
 
     const fn is_slice(ty: &MirType) -> bool {
