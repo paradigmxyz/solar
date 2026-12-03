@@ -50,7 +50,7 @@ fn @use() {
     jumpi v25, bb1, bb2
   bb2:                                            ; preds = bb0
     v0 = icall @unwrap, v10, v9
-    v20 = mload 32 !metadata(memory=scratch)
+    v20 = frame_load multi_return, word, 0 !metadata(memory=scratch)
     v21 = add v20, 32
     v22 = mload v21
     mstore 0, v22

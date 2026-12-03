@@ -137,7 +137,9 @@ or types a module may contain.
 `lowered` does not mean scheduled: SSA values, phis, functions, and calls survive
 until the scheduler. Label addresses, immutable references, and proven static
 allocation addresses may remain as a small, explicitly verified set of backend
-placeholders. A remaining allocation must not hide an unlowered runtime check,
+placeholders, and so may the read of the multi-return buffer pointer,
+`frame_load multi_return, word, 0`, which stack scheduling binds to its call.
+A remaining allocation must not hide an unlowered runtime check,
 initialization, or free-memory-pointer update.
 
 The pipeline should have named groups with visible entry and exit contracts:
