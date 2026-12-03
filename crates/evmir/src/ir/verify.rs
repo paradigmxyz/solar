@@ -27,7 +27,7 @@
 //! worst case for it. The 1024-word stack limit is checked at the minimum only, so it flags an
 //! overflow only where every path the walk models passes the limit; a block some path enters
 //! deeper is not checked at that depth. An overflow is a runtime failure, as it is for solc, so
-//! it is a warning, not an error, and [`Verifier::verify_after_legalization`] reports the first
+//! it is a warning, not an error, and [`Verifier::verify_after_pipeline`] reports the first
 //! one in a module. A block's overflow is held back until the walk ends and taken only from its
 //! lowest entry depth, because a later path can still lower the depth it was walked at.
 //!
@@ -103,9 +103,6 @@ impl<'a> Verifier<'a> {
     }
 
     /// Checks structural invariants and target support after an EVM IR pass.
-    ///
-    /// Pre-Byzantium reverts remain temporarily legal because the final legalization
-    /// step replaces them after the optimization pipeline.
     pub fn verify_between_passes(&self, module: &Module, before: &TargetSupportSnapshot) {
         if self.verify_module_shape(module) {
             self.verify_new_target_requirements(module, before);
@@ -130,13 +127,12 @@ impl<'a> Verifier<'a> {
         TargetSupportSnapshot(requirements)
     }
 
-    /// Checks the module and its output target support after target legalization.
+    /// Checks the module and its output target support after the EVM IR pipeline.
     ///
-    /// This is the only stack-operation check that reports in release builds, so it runs for
-    /// every EVM version: which module the check sees must not depend on whether legalization
-    /// had a revert to rewrite. It is also the only check that warns when the stack passes the
-    /// 1024-word limit, once per module for the first block that does.
-    pub fn verify_after_legalization(&self, module: &Module) {
+    /// This is the only stack-operation check that reports in release builds, and the only one
+    /// that warns when the stack passes the 1024-word limit, once per module for the first block
+    /// that does.
+    pub fn verify_after_pipeline(&self, module: &Module) {
         let overflow = self.verify_module_overflow(module);
         self.verify_target_support(module);
         if let Some((block, overflow)) = overflow {
@@ -468,7 +464,7 @@ impl<'a> Verifier<'a> {
     /// cycle-closing edge.
     ///
     /// Returns the overflow in the first block, by index, whose lowest entry depth passes the stack
-    /// limit. It is not an error: see [`Verifier::verify_after_legalization`].
+    /// limit. It is not an error: see [`Verifier::verify_after_pipeline`].
     fn verify_stack_ops(
         &self,
         module: &Module,
@@ -703,10 +699,6 @@ impl<'a> Verifier<'a> {
         }
     }
 
-    fn opcode_awaits_legalization(&self, opcode: u8) -> bool {
-        !self.evm_version.supports_returndata() && opcode == op::REVERT
-    }
-
     fn unsupported_instruction(&self, inst: &Instruction) -> Option<TargetRequirement> {
         if let Some(stack_op) = inst.as_stack_op() {
             stack_op
@@ -719,8 +711,7 @@ impl<'a> Verifier<'a> {
     }
 
     fn unsupported_opcode(&self, opcode: u8) -> Option<TargetRequirement> {
-        (!self.opcode_awaits_legalization(opcode) && !op::is_available(opcode, self.evm_version))
-            .then_some(TargetRequirement::Opcode(opcode))
+        (!op::is_emittable(opcode, self.evm_version)).then_some(TargetRequirement::Opcode(opcode))
     }
 
     fn verify_new_target_requirements(&self, module: &Module, before: &TargetSupportSnapshot) {
@@ -775,7 +766,7 @@ impl<'a> Verifier<'a> {
     }
 
     fn verify_opcode(&self, block: BlockId, opcode: u8) {
-        if !op::is_available(opcode, self.evm_version) {
+        if !op::is_emittable(opcode, self.evm_version) {
             let name = op::mnemonic(opcode).unwrap_or("unknown");
             self.error_in_block(
                 block,

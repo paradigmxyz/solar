@@ -30,7 +30,6 @@ pub(in crate::backend) use passes::{
         ImmediateMaterialization, ImmediateMaterializationOp, immediate_materialization_len,
     },
     data::pack_linked_data,
-    legalize_revert,
 };
 
 /// The cost model of a module's code.
@@ -87,7 +86,7 @@ pub(in crate::backend) fn data_layout_is_observable(module: &Module) -> bool {
 /// Assembles a program, whose EVM IR pipeline already ran, as bytecode that retains its unresolved
 /// library addresses.
 pub fn into_bytecode(gcx: Gcx<'_>, module: Module) -> solar_interface::Result<RelocatableBytecode> {
-    let assembled = assemble_legalized(gcx, module)?;
+    let assembled = assemble_without_pipeline(gcx, module)?;
     Ok(RelocatableBytecode {
         libraries: assembled.evm_ir.expect("EVM IR capture requested").libraries,
         bytes: assembled.bytecode.into(),
@@ -116,7 +115,7 @@ pub fn into_deployable_bytecode(
     module: Module,
 ) -> solar_interface::Result<DeployableBytecode> {
     let name = module.name;
-    let runtime = deployable(gcx, assemble_legalized(gcx, module)?)?;
+    let runtime = deployable(gcx, assemble_without_pipeline(gcx, module)?)?;
     let mut deployment = Module::new(name);
     deployment.optimization = gcx.sess.opts.optimization;
     deployment.code_follows = true;
@@ -139,18 +138,18 @@ pub fn into_deployable_bytecode(
     ];
     block.terminator = Some(Terminator::new(TerminatorKind::Op(op::RETURN)));
     deployment.add_block(block);
-    let deployment = deployable(gcx, assemble_legalized(gcx, deployment)?)?;
+    let deployment = deployable(gcx, assemble_without_pipeline(gcx, deployment)?)?;
     crate::contract::warn_code_size_limits(gcx, None, deployment.len(), runtime.len());
     Ok(DeployableBytecode { deployment, runtime })
 }
 
-/// Assembles `module` without running the EVM IR pipeline, only legalizing it for the target.
-fn assemble_legalized(
+/// Assembles `module` without running the EVM IR pipeline, only verifying it for the target.
+fn assemble_without_pipeline(
     gcx: Gcx<'_>,
     module: Module,
 ) -> solar_interface::Result<assembler::AssembledCode> {
     let mut assembler = assembler::Assembler::from_evm_ir(gcx, module)?;
-    assembler.legalize();
+    assembler.verify();
     let assembled = assembler.assemble_linked(
         &EmbeddedBytecodes::default(),
         &mut LibraryTable::default(),

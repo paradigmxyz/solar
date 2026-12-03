@@ -47,31 +47,27 @@ impl Assembler<'_> {
         ScheduledProgram { evm_ir, origins }
     }
 
-    /// Legalizes the emitted program for the target without the EVM IR pipeline, which already
+    /// Verifies the emitted program for the target without the EVM IR pipeline, which already
     /// ran on it, and keeps the result for [`Self::prepare_linked`].
-    pub(in crate::backend) fn legalize(&mut self) {
+    pub(in crate::backend) fn verify(&mut self) {
         let Some((mut program, labels)) = self.finish_evm_ir() else { return };
         let failed = !self.run_pipeline(&mut program, false);
         self.optimized = Some(OptimizedProgram { program, labels, failed });
     }
 
-    /// Runs the EVM IR pipeline when `passes` is set, then legalization, returning whether neither
-    /// reported an error.
+    /// Runs the EVM IR pipeline when `passes` is set, then the final verifier, returning whether
+    /// neither reported an error.
     fn run_pipeline(&mut self, program: &mut ir::Module, passes: bool) -> bool {
         let errors_before = self.gcx.dcx().err_count();
         let gcx = self.gcx;
         let succeeded = || gcx.dcx().err_count() == errors_before;
         if passes {
             let _changed = ir::run_pipeline(self.gcx, program, None);
+            if !succeeded() {
+                return false;
+            }
         }
-        if !succeeded() {
-            return false;
-        }
-        let _legalized = ir::legalize_revert(self.gcx, program);
-        if !succeeded() {
-            return false;
-        }
-        ir::verifier(self.gcx).verify_after_legalization(program);
+        ir::verifier(self.gcx).verify_after_pipeline(program);
         succeeded()
     }
 
@@ -130,7 +126,7 @@ fn validate_program_evm_version(assembler: &Assembler<'_>, program: &Program) {
             _ => continue,
         };
         let name = op::mnemonic(opcode).unwrap_or("unknown");
-        if !op::is_available(opcode, evm_version) {
+        if !op::is_emittable(opcode, evm_version) {
             assembler
                 .gcx
                 .dcx()

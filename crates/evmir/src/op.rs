@@ -917,6 +917,14 @@ pub fn is_available(opcode: u8, evm_version: EvmVersion) -> bool {
     definition(opcode).is_some_and(|definition| definition.is_available(evm_version))
 }
 
+/// Returns whether codegen may emit an opcode for `evm_version`.
+///
+/// solc emits `REVERT` on every target; before Byzantium it halts as an undefined opcode.
+#[must_use]
+pub fn is_emittable(opcode: u8, evm_version: EvmVersion) -> bool {
+    opcode == REVERT || is_available(opcode, evm_version)
+}
+
 /// Returns whether the top two stack operands of an opcode may be swapped without changing its
 /// result.
 #[must_use]

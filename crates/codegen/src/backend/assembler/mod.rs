@@ -167,7 +167,7 @@ pub(crate) struct Assembler<'gcx> {
     pub(in crate::backend) optimized: Option<OptimizedProgram>,
 }
 
-/// EVM IR after its pipeline and legalization, before lowering to primitive assembly.
+/// EVM IR after its pipeline and final verification, before lowering to primitive assembly.
 #[derive(Debug)]
 pub(in crate::backend) struct OptimizedProgram {
     pub(in crate::backend) program: ir::Module,

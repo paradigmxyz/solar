@@ -17,7 +17,6 @@ pub(super) mod data;
 mod dce;
 mod jumpi_fallthrough;
 mod late_structural;
-mod legalize_revert;
 mod loop_layout;
 mod outline;
 mod peephole;
@@ -32,7 +31,6 @@ mod terminal_dedup;
 mod terminal_layout;
 pub(super) mod utils;
 
-pub(in crate::backend) use legalize_revert::legalize_revert;
 pub(in crate::backend::evm) use stack_reschedule::SharedSchedules;
 
 use super::Module;
@@ -129,7 +127,6 @@ static ALL_PASSES: &[&dyn EvmPass] = &[
     &compact_pushes::CompactPushes,
     &coalesce_copies::CoalesceCopies,
     &data::PackData,
-    &legalize_revert::LegalizeRevert,
     &cfg_simplify::CfgSimplify::EARLY,
     &cfg_simplify::CfgSimplify::FINAL,
     &outline::Outline,
