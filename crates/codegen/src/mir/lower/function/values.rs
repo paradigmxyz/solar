@@ -25,7 +25,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         let expr = expr.peel_parens();
         // The expression's code maps to the expression, not to the statement that holds it.
         let previous = self.builder.replace_source_span(expr.span);
-        let result = self.lower_values_inner(expr);
+        let result = self.enter_expr(expr, |this| this.lower_values_inner(expr));
         self.builder.replace_source_span(previous);
         result
     }
@@ -253,8 +253,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 || self.type_of_expr_or_variable(element).is_some_and(|ty| {
                     ty.is_ref_at(DataLocation::Storage) || ty.is_ref_at(DataLocation::Memory)
                 })
-        }) && let Some(values) = self.lower_storage_reference_values(rhs)
+        }) && self.returns_storage_references(rhs)
         {
+            let values = self.lower_storage_reference_values(rhs)?;
             if values.len() != elements.len() {
                 return self.cx.report_unsupported(rhs.span, "storage reference tuple");
             }
@@ -324,20 +325,21 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 && let Some(rhs) = rhs_elements.iter().flatten().next()
             {
                 let values = self.lower_values(rhs)?;
-                if values.len() >= elements.len() {
-                    let source_ty = self.cx.gcx.type_of_expr(rhs.id)?;
-                    let sources = match source_ty.kind {
-                        TyKind::Tuple(sources) => sources,
-                        _ => std::slice::from_ref(&source_ty),
-                    };
-                    return self.store_tuple_values(
-                        elements.iter().zip(values).zip(sources).filter_map(
-                            |((element, value), &source)| {
-                                element.map(|element| (element, value, Some(source)))
-                            },
-                        ),
-                    );
+                if values.len() < elements.len() {
+                    return self.cx.report_unsupported(rhs.span, "tuple assignment arity");
                 }
+                let source_ty = self.cx.gcx.type_of_expr(rhs.id)?;
+                let sources = match source_ty.kind {
+                    TyKind::Tuple(sources) => sources,
+                    _ => std::slice::from_ref(&source_ty),
+                };
+                return self.store_tuple_values(
+                    elements.iter().zip(values).zip(sources).filter_map(
+                        |((element, value), &source)| {
+                            element.map(|element| (element, value, Some(source)))
+                        },
+                    ),
+                );
             }
             let mut values = Vec::with_capacity(rhs_elements.len());
             self.lower_tuple_assignment_values(elements, rhs_elements, rhs.span, &mut values)?;
@@ -561,12 +563,12 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                                 span: rhs.span,
                             }
                         } else if let Some(target_ty) = self.type_of_expr_or_variable(lhs)
-                            && let Some(value) = self.lower_fixed_bytes_literal(target_ty, rhs)
+                            && let Some(word) = self.fixed_bytes_literal(target_ty, rhs)
                         {
                             // A literal for fixed bytes is the target's word already, as in a
                             // single assignment, rather than a string object to convert.
                             TupleAssignmentRhs::Materialized {
-                                value: Word::from_clean(value),
+                                value: self.lower_fixed_bytes_literal(rhs, word),
                                 source_ty: Some(target_ty),
                                 span: rhs.span,
                             }
@@ -597,38 +599,44 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         Some(())
     }
 
+    /// Whether `expr` is a call or conditional whose values include a storage reference, which
+    /// [`Self::lower_storage_reference_values`] lowers.
+    pub(super) fn returns_storage_references(&self, expr: &'gcx hir::Expr<'gcx>) -> bool {
+        (expr.as_call().is_some() || matches!(expr.kind, ExprKind::Ternary(..)))
+            && self.cx.gcx.type_of_expr(expr.id).is_some_and(|ty| match ty.kind {
+                TyKind::Tuple(types) => types.iter().any(|ty| ty.is_ref_at(DataLocation::Storage)),
+                _ => ty.is_ref_at(DataLocation::Storage),
+            })
+    }
+
     /// Lowers a call or conditional whose values include storage references, pairing each value
     /// with its source type and, for a storage reference, the slot it refers to.
     pub(super) fn lower_storage_reference_values(
         &mut self,
         expr: &'gcx hir::Expr<'gcx>,
     ) -> Option<Vec<(Word, Ty<'gcx>, Option<StorageAccess>)>> {
-        if expr.as_call().is_none() && !matches!(expr.kind, ExprKind::Ternary(..)) {
-            return None;
-        }
         let ty = self.cx.gcx.type_of_expr(expr.id)?;
         let types = match ty.kind {
             TyKind::Tuple(types) => types,
             _ => std::slice::from_ref(&ty),
         };
-        if !types.iter().any(|ty| ty.is_ref_at(DataLocation::Storage)) {
-            return None;
-        }
         let values = self.lower_values(expr)?;
-        (values.len() == types.len()).then(|| {
-            values
-                .into_iter()
-                .zip(types)
-                .map(|(value, &ty)| {
-                    let access = ty.is_ref_at(DataLocation::Storage).then(|| StorageAccess {
-                        slot: value.clean(self, ty),
-                        location: StorageLocation::word(U256::ZERO),
-                        offset: None,
-                    });
-                    (value, ty, access)
-                })
-                .collect()
-        })
+        if values.len() != types.len() {
+            return self.cx.report_unsupported(expr.span, "storage reference tuple");
+        }
+        let values = values
+            .into_iter()
+            .zip(types)
+            .map(|(value, &ty)| {
+                let access = ty.is_ref_at(DataLocation::Storage).then(|| StorageAccess {
+                    slot: value.clean(self, ty),
+                    location: StorageLocation::word(U256::ZERO),
+                    offset: None,
+                });
+                (value, ty, access)
+            })
+            .collect();
+        Some(values)
     }
 
     pub(super) fn pack_return_values(

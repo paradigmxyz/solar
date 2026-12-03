@@ -248,6 +248,13 @@ struct FunctionLowerer<'gcx, 'ctx> {
     /// Whether the inline assembly lowered so far may write memory: a store, a copy, a call with
     /// a return buffer, or an assignment to a memory reference.
     assembly_writes_memory: bool,
+    /// The expressions lowered so far in this lowering instance, which debug builds check so
+    /// that no expression runs twice ([`Self::enter_expr`]). Lowering that emits the same source
+    /// again, such as each `_` of a modifier, starts a new instance
+    /// ([`Self::new_lowering_instance`]).
+    lowered_exprs: FxHashSet<hir::ExprId>,
+    /// The innermost expression being lowered, whose lowering may pass it to another entry point.
+    lowering_expr: Option<hir::ExprId>,
 }
 
 /// The lowered `{gas: ..., value: ...}` options of an external call.
@@ -581,7 +588,41 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             unchecked: false,
             in_inline_assembly: false,
             assembly_writes_memory: false,
+            lowered_exprs: FxHashSet::default(),
+            lowering_expr: None,
         }
+    }
+
+    /// Lowers `expr` with `lower`, checking in debug builds that no other lowering of `expr` ran
+    /// before in this lowering instance, which would evaluate it twice.
+    ///
+    /// Every entry point that emits code for an expression goes through here. An entry point
+    /// may pass the expression it lowers to another one, so the check cannot see an entry point
+    /// that lowers its own expression twice; it still sees the children lowered twice.
+    fn enter_expr<R>(
+        &mut self,
+        expr: &'gcx hir::Expr<'gcx>,
+        lower: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.lowering_expr.replace(expr.id);
+        debug_assert!(
+            previous == Some(expr.id)
+                || self.lowered_exprs.insert(expr.id)
+                || self.cx.gcx.dcx().has_errors().is_err(),
+            "expression lowered twice, so it would run twice: {:?}",
+            expr.span,
+        );
+        let result = lower(self);
+        self.lowering_expr = previous;
+        result
+    }
+
+    /// Runs `lower` in a new lowering instance, for code that lowers the same source again.
+    fn new_lowering_instance<R>(&mut self, lower: impl FnOnce(&mut Self) -> R) -> R {
+        let previous = std::mem::take(&mut self.lowered_exprs);
+        let result = lower(self);
+        self.lowered_exprs = previous;
+        result
     }
 
     fn lazy_helper(
@@ -837,7 +878,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
     pub(super) fn lower_expr(&mut self, expr: &'gcx hir::Expr<'gcx>) -> Option<Word> {
         let previous = self.builder.replace_source_span(expr.span);
         let previous_modifier_depth = self.builder.replace_modifier_depth(self.modifier_depth);
-        let result = self.lower_expr_inner(expr).map(|word| word.into_native(self, expr));
+        let result = self.enter_expr(expr, |this| {
+            this.lower_expr_inner(expr).map(|word| word.into_native(this, expr))
+        });
         self.builder.replace_modifier_depth(previous_modifier_depth);
         self.builder.replace_source_span(previous);
         result
@@ -922,8 +965,8 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 if let Some(builtin) = self.cx.gcx.resolved_builtin(expr) {
                     return self.lower_builtin_value(expr, builtin).map(Word::from_clean);
                 }
-                if let Some(value) = self.lower_internal_function_value(expr) {
-                    return Some(Word::from_clean(value));
+                if let Some(function_id) = self.internal_function_reference(expr) {
+                    return Some(Word::from_clean(self.lower_internal_function_value(function_id)));
                 }
                 // A library name in inline assembly is the library's address.
                 if self.in_inline_assembly
@@ -984,21 +1027,21 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 // Build it directly instead of allocating a memory literal and
                 // reading its first word back through a helper call.
                 let rhs_word = if fixed_bytes(lhs_ty) && rhs_literal {
-                    lhs_ty.and_then(|ty| self.lower_fixed_bytes_literal(ty, rhs))
+                    lhs_ty.and_then(|ty| self.fixed_bytes_literal(ty, rhs))
                 } else {
                     None
                 };
                 let lhs_word = if fixed_bytes(rhs_ty) && lhs_literal {
-                    rhs_ty.and_then(|ty| self.lower_fixed_bytes_literal(ty, lhs))
+                    rhs_ty.and_then(|ty| self.fixed_bytes_literal(ty, lhs))
                 } else {
                     None
                 };
                 let lhs_value = match lhs_word {
-                    Some(word) => Word::from_clean(word),
+                    Some(word) => self.lower_fixed_bytes_literal(lhs, word),
                     None => self.lower_expr(lhs)?,
                 };
                 let rhs_value = match rhs_word {
-                    Some(word) => Word::from_clean(word),
+                    Some(word) => self.lower_fixed_bytes_literal(rhs, word),
                     None => self.lower_expr(rhs)?,
                 };
                 // A bitwise operation of same-type operands keeps raw bits, as via-IR does.
@@ -1164,11 +1207,11 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 // only use is the first word read back out of it; the
                 // allocation writes memory, so nothing later removes it.
                 let fixed_bytes_literal = (fixed_bytes.is_some() && compound_op.is_none())
-                    .then(|| self.lower_fixed_bytes_literal(lhs_ty, rhs))
+                    .then(|| self.fixed_bytes_literal(lhs_ty, rhs))
                     .flatten();
                 let mut place = None;
                 let rhs_value = if let Some(word) = fixed_bytes_literal {
-                    Word::from_clean(word)
+                    self.lower_fixed_bytes_literal(rhs, word)
                 } else if self.types.memory_layout(memory_rhs_ty).is_some()
                     && rhs_ty.is_ref_at(DataLocation::Storage)
                 {
