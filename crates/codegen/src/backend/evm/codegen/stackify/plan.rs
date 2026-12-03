@@ -3942,8 +3942,7 @@ fn unbound_buffer_read(func: &Function, skipped: &DenseBitSet<InstId>, inst: Ins
 
 /// Whether a read of the multi-return buffer pointer that no call binds is reachable from
 /// `call` along a path that does not first overwrite the whole word. Only such reads can observe
-/// the call's results, so a call that reaches none, such as one on another branch than an ABI
-/// decoder reading the scratch word at the same address, need not publish them.
+/// the call's results, so a call that reaches none need not publish them.
 fn reaches_unbound_buffer_read(
     func: &Function,
     cfg: &CfgInfo,

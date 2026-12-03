@@ -1,0 +1,10 @@
+// Only the pointer read of the multi-return buffer stays a frame load in the lowered phase.
+//~? ERROR: frame slot instruction `frame_load` survives the `lowered` phase boundary
+@module FrameLoadOffset
+@phase lowered
+fn @entry() [entry] {
+  bb0:
+    v0 = frame_load multi_return, word, 8
+    mstore 0, v0
+    stop
+}

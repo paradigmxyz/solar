@@ -69,8 +69,8 @@ pub enum Semantics<'a> {
     DataCopy(DataRef, ValueId, ValueId),
     /// The initial heap floor of the transaction.
     HeapFloor,
-    /// The address of the words after the first that the latest multi-word internal call returned,
-    /// which it published at the scratch word `0x20`.
+    /// The base address of the buffer holding the words after the first that the latest multi-word
+    /// internal call returned, which it published at the scratch word `0x20`.
     ReturnBuffer,
 }
 
