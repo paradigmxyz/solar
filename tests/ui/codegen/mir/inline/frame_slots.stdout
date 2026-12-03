@@ -1,0 +1,17 @@
+- ; === ROOT/tests/ui/codegen/mir/inline/frame_slots.mir (before inline) ===
++ ; === ROOT/tests/ui/codegen/mir/inline/frame_slots.mir (after inline) ===
+  @module FrameSlots
+  fn @caller() -> i256 {
+    bb0:
+      frame_store internal_frame, word, 0, 7
+      icall @helper
+      v0 = frame_load internal_frame, word, 0
+      ret v0
+  }
+  
+  fn @helper() {
+    bb0:
+      frame_store internal_frame, word, 0, 9
+      ret
+  }
+  

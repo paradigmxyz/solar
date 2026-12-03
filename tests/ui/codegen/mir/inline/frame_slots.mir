@@ -1,0 +1,18 @@
+//@compile-flags: -Zmir-pipeline=inline
+@module FrameSlots
+
+// The callee's logical frame slot 0 is not the caller's slot 0, and the inliner cannot remap
+// it, so the call must stay.
+fn @caller() -> i256 {
+  bb0:
+    frame_store internal_frame, word, 0, 7
+    icall @helper
+    v0 = frame_load internal_frame, word, 0
+    ret v0
+}
+
+fn @helper() {
+  bb0:
+    frame_store internal_frame, word, 0, 9
+    ret
+}

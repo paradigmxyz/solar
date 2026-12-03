@@ -1927,6 +1927,15 @@ impl<'a> InlineCloner<'a> {
     }
 
     fn clone_inst_kind(&mut self, mut kind: InstKind) -> Option<InstKind> {
+        // Logical frame slots name offsets in the callee's own frame, which the clone would
+        // alias with the caller's.
+        if matches!(
+            kind,
+            InstKind::FrameLoad { mode: FrameMode::Internal, .. }
+                | InstKind::FrameStore { mode: FrameMode::Internal, .. }
+        ) {
+            return None;
+        }
         if let InstKind::InternalFrameAddr(offset) = &mut kind {
             let local_offset = offset.checked_sub(self.callee_frame_prefix)?;
             *offset = self.frame_base.checked_add(local_offset)?;
