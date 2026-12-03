@@ -503,6 +503,57 @@ fn load_refused_files_do_not_verify() {
     assert!(!says(&r), "{}", r.stderr);
 }
 
+/// A file that could not be read or parsed, or whose import could not be, is a run that could
+/// not start, never a file verification refuses: the CI script must fail on it rather than skip
+/// it. Before, the soundness run said every load error was a file that does not verify.
+#[test]
+fn unreadable_files_are_not_refusals() {
+    let says = |r: &Run| r.stderr.lines().any(|l| l.starts_with("error: the file does not verify"));
+    for (file, error) in [
+        ("tests/soundness/gone.sol", "cannot read `tests/soundness/gone.sol`"),
+        ("tests/soundness/missing_import.sol", "./auxiliary/gone.sol not found"),
+        ("tests/soundness/parse_error.sol", "expected one of"),
+    ] {
+        let r = run(&["mutate", "--soundness", "--sample", "2", "--runs", "16", file], &[]);
+        assert_eq!(r.code, Some(2), "{file}\n{}\n{}", r.stdout, r.stderr);
+        assert!(r.stderr.contains(error), "{file}\n{}", r.stderr);
+        assert!(!says(&r), "{file}\n{}", r.stderr);
+    }
+}
+
+/// The CI script fails when the first file it draws could not be read, even after another file
+/// completes; a file the loader refuses is still skipped. The stand-in runs the real binary on
+/// the first file it is given (swapped for `first`) and passes every later one.
+#[cfg(unix)]
+#[test]
+fn ci_script_fails_on_unreadable_files() {
+    let real = env!("CARGO_BIN_EXE_solar-verify");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let first_then_pass = |name: &str, first: &str| {
+        let mark =
+            std::env::temp_dir().join(format!("solar-verify-{name}-{}.mark", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        let body = format!(
+            "if [ ! -e '{mark}' ]; then : > '{mark}'; exec '{real}' mutate --soundness --sample 1 --runs 16 '{first}'; fi\necho 'soundness results:: 0 false proofs; 1 mutants'; exit 0",
+            mark = mark.display(),
+            first = root.join(first).display(),
+        );
+        (shim(name, &body), mark)
+    };
+    let (gone, mark) = first_then_pass("ci-gone", "tests/soundness/gone.sol");
+    let r = ci_script(&gone, "1");
+    let _ = std::fs::remove_file(&mark);
+    assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("mutate --soundness could not run"), "{}", r.stdout);
+    assert!(!r.stdout.contains("skipped"), "{}", r.stdout);
+    // control: a file the loader refuses is skipped, and the next file completes the run
+    let (refused, mark) = first_then_pass("ci-refused", "tests/cases/spec_import_using.sol");
+    let r = ci_script(&refused, "1");
+    let _ = std::fs::remove_file(&mark);
+    assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("the verifier rejects the whole file"), "{}", r.stdout);
+}
+
 /// A proof whose requires no sample satisfies was never exercised: no evidence, exit 4.
 #[test]
 fn vacuous_proof_is_no_evidence() {
