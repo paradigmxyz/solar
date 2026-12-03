@@ -68,7 +68,7 @@ fn @bytesOf(arg0: i256) -> ptr<memory> [selector=0x0ee98e81, pure, abi_params=[u
     v2 = add v1, 32
     v3 = lt v2, arg0
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked v2
+    v4 = alloc zeroed checked bytes v2
     mstore v4, arg0
     jump bb1
   bb1:                                            ; preds = bb0, bb3
@@ -909,7 +909,7 @@ fn @seven() -> i256 [selector=0x78710d37, pure, abi_params=[], abi_returns=[word
 ; function payload() internal pure returns (bytes memory data)
 fn @payload() -> ptr<memory> [pure] {
   bb0:
-    v0 = alloc zeroed checked 160
+    v0 = alloc zeroed checked bytes 160
     mstore v0, 100
     jump bb1
   bb1:                                            ; preds = bb0, bb3

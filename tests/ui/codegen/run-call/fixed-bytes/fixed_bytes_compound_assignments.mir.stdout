@@ -42,7 +42,7 @@ fn @wide(arg0: i256) -> i256 [selector=0x8b537c35, pure, abi_params=[bytes2], ab
 ; function storageBoundary() external returns (bytes1) [selector 0x90f7c243]
 fn @storageBoundary() -> i256 [selector=0x90f7c243, abi_params=[], abi_returns=[word<bytes1>], abi_return_params=[bytes1]] {
   bb0:
-    v0 = alloc zeroed checked 96
+    v0 = alloc zeroed checked bytes 96
     mstore v0, 35
     icall @store_storage_bytes, 0, v0
     v1 = sload 0 !metadata(storage=slot(0))

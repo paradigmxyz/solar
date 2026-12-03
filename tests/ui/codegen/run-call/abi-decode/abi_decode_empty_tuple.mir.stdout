@@ -70,7 +70,7 @@ fn @decodeCalldataLength(arg0: i256) -> i256 [selector=0x616430c5, pure, abi_par
 ; function decodeMemoryLength(uint256 length) external pure returns (uint256) [selector 0xc96a44ab]
 fn @decodeMemoryLength(arg0: i256) -> i256 [selector=0xc96a44ab, pure, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = alloc zeroed checked 32
+    v0 = alloc zeroed checked bytes 32
     mstore v0, 0
     v1 = ptrtoint ptr<memory> v0 to i256
     mstore v0, arg0

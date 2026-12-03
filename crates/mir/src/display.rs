@@ -548,6 +548,9 @@ fn display_inst_kind<'a>(
             if semantics.failure == crate::AllocationFailure::Checked {
                 write!(f, "checked ")?;
             }
+            if semantics.byte_length {
+                write!(f, "bytes ")?;
+            }
             write!(f, "{}", display_val(*size, func))
         }
         InstKind::Load(..) if result_ty == Some(MirType::MEMPTR) => {

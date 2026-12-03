@@ -12,7 +12,7 @@ fn @copyHigh() -> ptr<memory> [selector=0xf4f1833d, pure, abi_params=[], abi_ret
     v6 = add v5, 32
     v7 = lt v6, v3
     icall panic_if<0x41>, v7
-    v8 = alloc zeroed checked v6
+    v8 = alloc zeroed checked bytes v6
     mstore v8, v3
     jump bb1
   bb1:                                            ; preds = bb0, bb3

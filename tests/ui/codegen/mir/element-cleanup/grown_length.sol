@@ -4,6 +4,8 @@
 //@[opt] normalize-stdout-test: "(?s).+" -> ""
 //@ run-call: test 0 => false
 //@ run-call: test 1 => true
+//@ run-call: forgedConstant 256, 1 => true
+//@ run-call: fittingBytes 2, 1 => 32
 
 // A length that assembly grows past the allocation lets the bounds check pass
 // for words the width bounds never saw, here the dirty words a caller left past
@@ -30,6 +32,30 @@ contract GrownLength {
     function test(uint256 i) external pure returns (bool) {
         dirty();
         return find(0, i, address(0x1234));
+    }
+
+    // Once its length folds, the array has a constant size. The read past it lands on the next
+    // array's header.
+    // CHECK-LABEL: fn @forgedConstant(
+    // CHECK: and {{v[0-9]+}}, 255
+    function forgedConstant(uint256 n, uint256 i) external pure returns (bool) {
+        uint8[] memory a = new uint8[](1);
+        assembly ("memory-safe") {
+            mstore(a, 3)
+        }
+        uint256[] memory b = new uint256[](n);
+        b;
+        return a[i] == 0;
+    }
+
+    // A `bytes` length counts bytes, so its own fits the constant size and keeps the bounds.
+    // CHECK-LABEL: fn @fittingBytes(
+    // CHECK-NOT: and {{v[0-9]+}}, 255
+    // CHECK: returndata
+    function fittingBytes(uint256 n, uint256 i) external pure returns (uint256) {
+        uint8[] memory a = new uint8[](n);
+        bytes memory b = new bytes(32);
+        return uint256(a[i]) + b.length;
     }
 
     // More calls keep `find` out of line, so its own bounds decide its masks.

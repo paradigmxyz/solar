@@ -15,7 +15,7 @@ fn @copy() -> i256 [selector=0x60726abb, abi_params=[], abi_returns=[word], abi_
     v6 = add v5, v2
     icall @store_storage_bytes, v6, v0
     sstore 0, v4 !metadata(storage=slot(0))
-    v7 = alloc zeroed checked 96
+    v7 = alloc zeroed checked bytes 96
     mstore v7, 40
     v8 = mload v7
     v9 = gt v8, 39

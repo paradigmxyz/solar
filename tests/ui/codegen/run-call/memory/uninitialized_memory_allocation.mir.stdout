@@ -77,7 +77,7 @@ fn @nestedDynamicDefaults() -> struct1 [selector=0xd34386dc, pure, abi_params=[]
     v10 = add v9, 64
     v11 = mload v10
     v12 = icall @freeMemoryPointer
-    v13 = alloc zeroed checked 64
+    v13 = alloc zeroed checked bytes 64
     mstore v13, 1
     v14 = ptrtoint ptr<memory> v13 to i256
     v15 = eq v14, v12

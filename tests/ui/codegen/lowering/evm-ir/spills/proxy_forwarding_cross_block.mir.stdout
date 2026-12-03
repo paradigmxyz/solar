@@ -148,7 +148,7 @@ fn @fixedRange() -> i256 [selector=0x5d040bd2, abi_params=[], abi_returns=[word]
     revert_returndata
   bb4:                                            ; preds = bb2
     v12 = gas
-    v13 = alloc zeroed checked 192
+    v13 = alloc zeroed checked bytes 192
     mstore v13, 160
     v14 = abi_encode [word, word, word, memory_bytes], scratch, selector 0x5269df1a00000000000000000000000000000000000000000000000000000000, args 1, 2, 3, v13
     v15 = extract_value slice<memory>, v14, 0
@@ -206,7 +206,7 @@ fn @crossBlock() -> i256 [selector=0xb0694ed5, abi_params=[], abi_returns=[word]
     revert_returndata
   bb4:                                            ; preds = bb2
     v12 = gas
-    v13 = alloc zeroed checked 192
+    v13 = alloc zeroed checked bytes 192
     mstore v13, 160
     v14 = abi_encode [word, word, word, memory_bytes], scratch, selector 0x5269df1a00000000000000000000000000000000000000000000000000000000, args 4, 5, 6, v13
     v15 = extract_value slice<memory>, v14, 0

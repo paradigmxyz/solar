@@ -270,11 +270,12 @@ fn covers(objects: &FxHashMap<ValueId, u32>, object: ValueId, reading: u32, bits
 }
 
 /// The array a word element load or store accesses: a `ptr<memory>` object at a word-aligned
-/// offset. The word at an object's pointer is never an element: the only allocations with an
-/// origin are zeroed ones, which `new` makes for dynamic arrays and bytes, so that word is a
-/// length. Assembly may store a larger length there, which lets an index pass the bounds check
-/// past the allocation. The first field of a partly omitted tuple, the one other zeroed
-/// allocation, keeps its mask.
+/// offset. The word at an object's pointer counts as its length, never an element. That holds for
+/// every object with an origin except a fixed-array parameter or storage-array load, which this
+/// already treated so, and a partly omitted tuple, whose first field keeps its mask. The zeroed
+/// allocations `new` makes for dynamic arrays and bytes have a constant size once their length
+/// folds, and assembly may store a larger length there, which lets an index pass the bounds check
+/// past the allocation.
 fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
     let (InstKind::Load(address, PtrLocation::Memory)
     | InstKind::Store(address, _, PtrLocation::Memory)) = func.inst(inst).kind
@@ -288,17 +289,17 @@ fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
 
 /// Whether storing `length` into the header of `object` keeps every element read inside the
 /// allocation: `object` is a direct allocation, and `length` is the length its checked runtime
-/// size scales from, as in `new T[](length)`, or at most the words a constant size holds after
-/// the header. Any other length, such as one assembly stores, may let an index pass the bounds
-/// check past the allocation, or wrap around to the header, and read words the width bounds never
-/// saw.
+/// size scales from, as in `new T[](length)`, or at most what a constant size holds after the
+/// header: its bytes for a `bytes` object, else its words. Any other length, such as one assembly
+/// stores, may let an index pass the bounds check past the allocation, or wrap around to the
+/// header, and read words the width bounds never saw.
 fn is_header_length(func: &Function, object: ValueId, length: ValueId) -> bool {
     let Value::Inst(alloc) = *func.value(object) else { return false };
-    let InstKind::Alloc { size, .. } = func.inst(alloc).kind else { return false };
-    match func.value_u64(size) {
-        Some(size) => unsigned_bounds(func, length).1 < U256::from(size / 32),
-        None => scaled_root(func, size) == length,
-    }
+    let InstKind::Alloc { size, semantics } = func.inst(alloc).kind else { return false };
+    let Some(size) = func.value_u64(size) else { return scaled_root(func, size) == length };
+    let capacity = size.saturating_sub(32);
+    let capacity = if semantics.byte_length { capacity } else { capacity / 32 };
+    unsigned_bounds(func, length).1 <= U256::from(capacity)
 }
 
 /// The value `value` scales from through additions, multiplications, and shifts by constants.

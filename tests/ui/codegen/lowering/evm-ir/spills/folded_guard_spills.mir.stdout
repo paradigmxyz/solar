@@ -41,7 +41,7 @@ fn @sized(arg0: i256, arg1: i256, arg2: i256) -> i256 [selector=0xf5037775, pure
   bb5:                                            ; preds = bb3
     jump bb6
   bb4:                                            ; preds = bb3
-    v26 = alloc zeroed checked 0x420
+    v26 = alloc zeroed checked bytes 0x420
     mstore v26, 0x400
     v27 = mload v26
     v28 = shl v27, 0
@@ -105,7 +105,7 @@ fn @addressed(arg0: i256, arg1: i256, arg2: i256) -> i256 [selector=0xa249b625, 
   bb5:                                            ; preds = bb3
     jump bb6
   bb4:                                            ; preds = bb3
-    v22 = alloc zeroed checked 0x420
+    v22 = alloc zeroed checked bytes 0x420
     mstore v22, 0x400
     v23 = mload v22
     v24 = shl v23, 0

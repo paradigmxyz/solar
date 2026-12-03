@@ -24,7 +24,7 @@ fn @memoryGrowth() -> i256 [selector=0x1de751fc, view, abi_params=[], abi_return
   bb0:
     v0 = address
     v1 = gas
-    v2 = alloc zeroed checked 96
+    v2 = alloc zeroed checked bytes 96
     mstore v2, 64
     v3 = abi_encode [memory_bytes], scratch, selector 0xc3b2ecc100000000000000000000000000000000000000000000000000000000, args v2
     v4 = extract_value slice<memory>, v3, 0
@@ -41,7 +41,7 @@ fn @memoryGrowth() -> i256 [selector=0x1de751fc, view, abi_params=[], abi_return
     v10 = mload 0 !metadata(memory=scratch)
     v11 = address
     v12 = gas
-    v13 = alloc zeroed checked 32
+    v13 = alloc zeroed checked bytes 32
     mstore v13, 0
     v14 = abi_encode [memory_bytes], scratch, selector 0xc3b2ecc100000000000000000000000000000000000000000000000000000000, args v13
     v15 = extract_value slice<memory>, v14, 0

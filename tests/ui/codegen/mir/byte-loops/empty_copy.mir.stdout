@@ -7,7 +7,7 @@ fn @memoryCopy(arg0: i256, arg1: i256, arg2: i256) -> ptr<memory> [selector=0x26
     mstore v0, 3
     v1 = ptradd v0, 32
     mstore v1, 0x1122330000000000000000000000000000000000000000000000000000000000
-    v2 = alloc zeroed checked 64
+    v2 = alloc zeroed checked bytes 64
     mstore v2, 3
     v3 = ne arg0, 0
     jumpi v3, bb1, bb2
@@ -34,7 +34,7 @@ fn @memoryCopy(arg0: i256, arg1: i256, arg2: i256) -> ptr<memory> [selector=0x26
 ; function calldataCopy(bytes calldata source, uint256 destinationAt, uint256 count) external pure returns (bytes memory result) [selector 0xa70bf1aa]
 fn @calldataCopy(arg0: slice<calldata>, arg1: i256, arg2: i256) -> ptr<memory> [selector=0xa70bf1aa, pure, abi_params=[bytes, uint256, uint256], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
   bb0:
-    v0 = alloc zeroed checked 64
+    v0 = alloc zeroed checked bytes 64
     mstore v0, 3
     v1 = ne arg1, 0
     jumpi v1, bb1, bb2
@@ -56,7 +56,7 @@ fn @downCopy(arg0: i256, arg1: i256, arg2: i256) -> ptr<memory> [selector=0xc7e6
     mstore v0, 3
     v1 = ptradd v0, 32
     mstore v1, 0x1122330000000000000000000000000000000000000000000000000000000000
-    v2 = alloc zeroed checked 64
+    v2 = alloc zeroed checked bytes 64
     mstore v2, 3
     v3 = ne arg0, 0
     jumpi v3, bb1, bb2
@@ -231,7 +231,7 @@ fn @_freshCopy(arg0: ptr<memory>, arg1: i256) -> ptr<memory> [pure] {
     v2 = add v1, 32
     v3 = lt v2, arg1
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked v2
+    v4 = alloc zeroed checked bytes v2
     mstore v4, arg1
     jump bb1
   bb1:                                            ; preds = bb0, bb3

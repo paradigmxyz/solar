@@ -3,7 +3,7 @@
 ; function alloc() external pure returns (bytes32) [selector 0xbbc001c3]
 fn @alloc() -> i256 [selector=0xbbc001c3, pure, abi_params=[], abi_returns=[word], abi_return_params=[bytes32]] {
   bb0:
-    v0 = alloc zeroed checked 128
+    v0 = alloc zeroed checked bytes 128
     mstore v0, 96
     v1 = mload v0
     v2 = gt v1, 5
@@ -53,7 +53,7 @@ fn @allocDynamic(arg0: i256) -> i256 [selector=0x2ab2abe8, pure, abi_params=[uin
     v2 = add v1, 32
     v3 = lt v2, arg0
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked v2
+    v4 = alloc zeroed checked bytes v2
     mstore v4, arg0
     v5 = mload v4
     ret v5

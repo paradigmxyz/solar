@@ -39,7 +39,7 @@ fn @padding(arg0: i256) -> ptr<memory> [pure] {
     v2 = add v1, 32
     v3 = lt v2, arg0
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked v2
+    v4 = alloc zeroed checked bytes v2
     mstore v4, arg0
     jump bb1
   bb1:                                            ; preds = bb0, bb3
@@ -77,7 +77,7 @@ fn @counting(arg0: i256) -> ptr<memory> [pure] {
     v2 = add v1, 32
     v3 = lt v2, arg0
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked v2
+    v4 = alloc zeroed checked bytes v2
     mstore v4, arg0
     jump bb1
   bb1:                                            ; preds = bb0, bb3
@@ -131,7 +131,7 @@ fn @digits(arg0: i256) -> ptr<memory> [pure] {
     v10 = add v9, 32
     v11 = lt v10, v2
     icall panic_if<0x41>, v11
-    v12 = alloc zeroed checked v10
+    v12 = alloc zeroed checked bytes v10
     mstore v12, v2
     jump bb7
   bb7:                                            ; preds = bb2, bb9
