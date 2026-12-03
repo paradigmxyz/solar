@@ -1090,11 +1090,6 @@ impl<'gcx> EvmCodegen<'gcx> {
             InstKind::ConstructorArgsEnd => self.emit_constructor_args_end(),
             InstKind::InternalFrameAddr(offset) => self.emit_own_frame_addr(*offset),
             InstKind::HeapFloor => self.emit_heap_floor(func_id),
-            InstKind::FrameLoad { .. } => {
-                // push 0x20; mload
-                self.asm.emit_push(U256::from(EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT));
-                self.asm.emit_op(op::MLOAD);
-            }
             InstKind::DataCopy(data, ..) => {
                 // [size, dest] -> push_data data; swap1; codecopy
                 self.asm.emit_push_data(*data);

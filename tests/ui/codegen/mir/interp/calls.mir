@@ -69,7 +69,7 @@ fn @divmod() {
     v900 = calldataload 4
     v901 = calldataload 36
     v0 = icall @quot_rem, v900, v901
-    v1 = frame_load multi_return, word, 0
+    v1 = mload 32
     v2 = add v1, 32
     v3 = mload v2
     mstore 0, v0
@@ -82,7 +82,7 @@ fn @divmod_read() {
     v900 = calldataload 4
     v901 = calldataload 36
     v0 = icall @quot_rem, v900, v901
-    v1 = frame_load multi_return, word, 0
+    v1 = mload 32
     v2 = calldataload 4
     v3 = add v1, 32
     v4 = mload v3

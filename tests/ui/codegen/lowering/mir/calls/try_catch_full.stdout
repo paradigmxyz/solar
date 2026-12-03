@@ -49,50 +49,50 @@ fn @full() {
     jumpi v38, bb7, bb8
   bb8 [cold, cold_hint]:                          ; preds = bb5
     v60 = returndatasize
-    v211 = add v60, 63
-    v63 = and v211, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
-    v207 = mload 64 !metadata(memory=scratch, alloc_ptr)
-    v208 = add v207, v63 !metadata(alloc_ptr)
-    mstore 64, v208 !metadata(memory=scratch)
-    mstore v207, v60
-    v178 = add v207, 32
-    returndatacopy v178, 0, v60
+    v212 = add v60, 63
+    v63 = and v212, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v208 = mload 64 !metadata(memory=scratch, alloc_ptr)
+    v209 = add v208, v63 !metadata(alloc_ptr)
+    mstore 64, v209 !metadata(memory=scratch)
+    mstore v208, v60
+    v179 = add v208, 32
+    returndatacopy v179, 0, v60
     jump bb3
   bb7 [cold, cold_hint]:                          ; preds = bb5
     returndatacopy 0, 4, 32 !metadata(memory=scratch)
     v40 = mload 0 !metadata(memory=scratch)
-    v204 = mload 64 !metadata(memory=scratch, alloc_ptr)
-    v205 = add v204, 64
-    mstore v204, 32
-    v176 = add v204, 32
-    mstore v176, v40
-    v145 = add v204, 128
-    mstore v205, 2
-    v147 = add v204, 96
+    v205 = mload 64 !metadata(memory=scratch, alloc_ptr)
+    v206 = add v205, 64
+    mstore v205, 32
+    v177 = add v205, 32
+    mstore v177, v40
+    v145 = add v205, 128
+    mstore v206, 2
+    v147 = add v205, 96
     mstore v147, 64
     v153 = add v145, 32
     mstore v153, 0
     mstore v145, 32
-    mcopy v153, v176, 32 !metadata(disjoint)
-    returndata v205, 128
+    mcopy v153, v177, 32 !metadata(disjoint)
+    returndata v206, 128
   bb6 [cold, cold_hint]:                          ; preds = bb2
     v50 = returndatasize
-    v209 = add v50, 63
-    v53 = and v209, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
-    v202 = mload 64 !metadata(memory=scratch, alloc_ptr)
-    v203 = add v202, v53 !metadata(alloc_ptr)
-    mstore 64, v203 !metadata(memory=scratch)
-    mstore v202, v50
-    v174 = add v202, 32
-    returndatacopy v174, 0, v50
-    v27 = icall @try_decode_error_message, v174, v15
+    v210 = add v50, 63
+    v53 = and v210, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v203 = mload 64 !metadata(memory=scratch, alloc_ptr)
+    v204 = add v203, v53 !metadata(alloc_ptr)
+    mstore 64, v204 !metadata(memory=scratch)
+    mstore v203, v50
+    v175 = add v203, 32
+    returndatacopy v175, 0, v50
+    v27 = icall @try_decode_error_message, v175, v15
     jumpi v27, bb4, bb3
   bb3 [cold, cold_hint]:                          ; preds = bb6, bb8
-    v45 = phi [bb8: v207], [bb6: v202]
-    v200 = mload 64 !metadata(memory=scratch, alloc_ptr)
-    v107 = add v200, 64
-    mstore v200, 3
-    v109 = add v200, 32
+    v45 = phi [bb8: v208], [bb6: v203]
+    v201 = mload 64 !metadata(memory=scratch, alloc_ptr)
+    v107 = add v201, 64
+    mstore v201, 3
+    v109 = add v201, 32
     mstore v109, 64
     v112 = mload v45
     v113 = add v112, 31
@@ -102,18 +102,18 @@ fn @full() {
     mstore v116, 0
     mstore v107, v112
     v118 = add v115, v114
-    v168 = add v45, 32
-    mcopy v115, v168, v112 !metadata(memory=heap, disjoint)
-    v120 = sub v118, v200
-    returndata v200, v120
+    v169 = add v45, 32
+    mcopy v115, v169, v112 !metadata(memory=heap, disjoint)
+    v120 = sub v118, v201
+    returndata v201, v120
   bb4 [cold, cold_hint]:                          ; preds = bb6
     v30 = sub v50, 4
-    v170 = add v202, 36
-    v71 = icall @decode_aggregate.4, v170, v30
-    v201 = mload 64 !metadata(memory=scratch, alloc_ptr)
-    v125 = add v201, 64
-    mstore v201, 1
-    v127 = add v201, 32
+    v171 = add v203, 36
+    v71 = icall @decode_aggregate.4, v171, v30
+    v202 = mload 64 !metadata(memory=scratch, alloc_ptr)
+    v125 = add v202, 64
+    mstore v202, 1
+    v127 = add v202, 32
     mstore v127, 64
     v130 = mload v71
     v131 = add v130, 31
@@ -123,26 +123,26 @@ fn @full() {
     mstore v134, 0
     mstore v125, v130
     v136 = add v133, v132
-    v172 = add v71, 32
-    mcopy v133, v172, v130 !metadata(memory=heap, disjoint)
-    v138 = sub v136, v201
-    returndata v201, v138
+    v173 = add v71, 32
+    mcopy v133, v173, v130 !metadata(memory=heap, disjoint)
+    v138 = sub v136, v202
+    returndata v202, v138
   bb1:                                            ; preds = bb0
     v5 = returndatasize
     v6 = add v5, 31
     v7 = and v6, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
-    v197 = heap_floor !metadata(alloc_ptr)
-    v198 = add v197, v7 !metadata(alloc_ptr)
-    mstore 64, v198 !metadata(memory=scratch)
-    returndatacopy v197, 0, v5
-    v161 = icall @decode_aggregate.3, v197, v5
-    v162 = frame_load multi_return, word, 0 !metadata(memory=scratch)
-    v163 = add v162, 32
+    v198 = heap_floor !metadata(alloc_ptr)
+    v199 = add v198, v7 !metadata(alloc_ptr)
+    mstore 64, v199 !metadata(memory=scratch)
+    returndatacopy v198, 0, v5
+    v161 = icall @decode_aggregate.3, v198, v5
+    v165 = mload 32 !metadata(memory=scratch)
+    v163 = add v165, 32
     v164 = mload v163
-    v199 = mload 64 !metadata(memory=scratch, alloc_ptr)
-    v89 = add v199, 64
-    mstore v199, v161
-    v91 = add v199, 32
+    v200 = mload 64 !metadata(memory=scratch, alloc_ptr)
+    v89 = add v200, 64
+    mstore v200, v161
+    v91 = add v200, 32
     mstore v91, 64
     v94 = mload v164
     v95 = add v94, 31
@@ -152,10 +152,10 @@ fn @full() {
     mstore v98, 0
     mstore v89, v94
     v100 = add v97, v96
-    v166 = add v164, 32
-    mcopy v97, v166, v94 !metadata(memory=heap, disjoint)
-    v102 = sub v100, v199
-    returndata v199, v102
+    v167 = add v164, 32
+    mcopy v97, v167, v94 !metadata(memory=heap, disjoint)
+    v102 = sub v100, v200
+    returndata v200, v102
 }
 
 ; function rethrows(uint256 a) public view returns (uint256 r) [selector 0x0d7fadfb]

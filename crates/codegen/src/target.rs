@@ -1458,9 +1458,7 @@ impl Target {
             | InstKind::IntToPtr(..)
             | InstKind::Zext(_) => Cost::ZERO,
             InstKind::PtrAdd(..) => self.opcode(op::ADD),
-            InstKind::Fmp => self.opcode(op::MLOAD),
-            // push 0x20; mload
-            InstKind::FrameLoad { .. } => self.opcodes(&[op::PUSH1, op::MLOAD]),
+            InstKind::Fmp | InstKind::FrameLoad { .. } => self.opcode(op::MLOAD),
             InstKind::FrameStore { .. } => self.opcode(op::MSTORE),
             // Bump the free-memory pointer past the allocation.
             InstKind::Alloc { .. } => self.opcodes(&[op::MLOAD, op::ADD, op::MSTORE]),

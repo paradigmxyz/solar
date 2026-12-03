@@ -22,13 +22,13 @@ fn @paint() {
   bb0:
     v0 = icall @paintUint, 0x8ac7230489e80000
     v8 = icall @encode_abi_tuple, v0
-    v12 = frame_load multi_return, word, 0 !metadata(memory=scratch)
+    v12 = mload 32 !metadata(memory=scratch)
     v13 = add v12, 32
     v14 = mload v13
     log v8, v14, 0x3b852aae33bfaaba77460d67d4bd698268f53e539bdd70b5cd09add63c79057f
     v4 = icall @paintBool
     v9 = icall @encode_abi_tuple, v4
-    v17 = frame_load multi_return, word, 0 !metadata(memory=scratch)
+    v17 = mload 32 !metadata(memory=scratch)
     v18 = add v17, 32
     v19 = mload v18
     log v9, v19, 0x3b852aae33bfaaba77460d67d4bd698268f53e539bdd70b5cd09add63c79057f

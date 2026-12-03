@@ -4,11 +4,10 @@
 //! frames. External entries keep their mutable locals at a fixed address from the heap start.
 //! Internal functions address theirs through `internal_frame_addr`, past the frame header and the
 //! function's argument and return words, so the backend's frame layout decides the final address.
-//! A multi-return callee stores the buffer pointer in its reserved slot, and the caller's read of
-//! it stays a frame load until stack scheduling binds it to its call, so that no source read of
-//! the same scratch word can pass for it. A slice slot holds two words, its pointer and then its
-//! length, and becomes two loads or stores around a `make_slice` or slice projections for
-//! `lower-slices` to fold; multi-return buffers hold only words.
+//! A multi-return result reads the buffer pointer from its reserved slot. A slice slot holds two
+//! words, its pointer and then its length, and becomes two loads or stores around a
+//! `make_slice` or slice projections for `lower-slices` to fold; multi-return buffers hold only
+//! words.
 //!
 //! The pass runs after ABI, dispatch, and struct lowering, once signatures and the argument count
 //! that internal frame offsets depend on are final, and before mapping-slot and memory-object
@@ -54,11 +53,7 @@ impl MirPass for LowerFrameSlots {
 
 fn lower_function(func: &mut Function) -> bool {
     if !func.instructions().any(|inst| {
-        matches!(
-            func.inst(inst).kind,
-            InstKind::FrameStore { .. }
-                | InstKind::FrameLoad { mode: FrameMode::External | FrameMode::Internal, .. }
-        )
+        matches!(func.inst(inst).kind, InstKind::FrameLoad { .. } | InstKind::FrameStore { .. })
     }) {
         return false;
     }
@@ -69,12 +64,15 @@ fn lower_function(func: &mut Function) -> bool {
         let mut builder = FunctionBuilder::new(func);
         expand_block(&mut builder, block, |builder, inst| {
             match builder.func().inst(inst).kind {
-                InstKind::FrameLoad { mode: FrameMode::MultiReturn, .. } => return false,
                 InstKind::FrameLoad { offset, mode, kind } => {
                     let address = frame_address(builder, offset, mode);
                     let value = match kind {
                         FrameSlotKind::Word => builder.load(address, PtrLocation::Memory),
                         FrameSlotKind::Slice(location) => {
+                            assert!(
+                                mode != FrameMode::MultiReturn,
+                                "multi-return buffers contain words"
+                            );
                             let ptr = builder.load(address, PtrLocation::Memory);
                             let len_address =
                                 builder.add_offset(address, EvmMemoryLayout::WORD_SIZE);

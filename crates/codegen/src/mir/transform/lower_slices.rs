@@ -25,9 +25,8 @@
 //! pointer and a length, not slices, so folding exposes no new projection and one scan is enough.
 
 use crate::mir::{
-    ArgIdx, BlockId, Callee, FrameMode, FrameSlotKind, Function, FunctionBuilder, FunctionId,
-    InstId, InstKind, Instruction, MirType, Module, PhaseCategory, PtrLocation, Terminator, Value,
-    ValueId,
+    ArgIdx, BlockId, Callee, Function, FunctionBuilder, FunctionId, InstId, InstKind, Instruction,
+    MirType, Module, PhaseCategory, PtrLocation, Terminator, Value, ValueId,
     memory::EvmMemoryLayout,
     pass::{MirPass, ModuleAnalyses, run_lowering_function_pass},
 };
@@ -361,7 +360,8 @@ impl LowerSlices {
                     continue;
                 }
 
-                let base = builder.frame_load(0, FrameMode::MultiReturn, FrameSlotKind::Word);
+                let slot = builder.imm(EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT);
+                let base = builder.load(slot, PtrLocation::Memory);
                 let length_address = builder.add_offset(base, EvmMemoryLayout::WORD_SIZE);
                 let length = builder.load(length_address, PtrLocation::Memory);
                 // pointer = inttoptr result to ptr<location>

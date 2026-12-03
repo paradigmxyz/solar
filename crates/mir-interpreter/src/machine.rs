@@ -612,10 +612,6 @@ impl<'a> Run<'_, 'a, '_> {
                             .free_memory_start()
                     })
             }
-            Semantics::ReturnBuffer => {
-                let slot = U256::from(EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT);
-                limit(self.memory.load(slot))?
-            }
             Semantics::Phi(_) => {
                 return ControlFlow::Break(Outcome::Unsupported("phi after other instructions"));
             }
@@ -1317,7 +1313,7 @@ fn @entry() [entry] {
     tstore 1, v3
     v4 = tload 1
     v5 = icall @pair, v4
-    v6 = frame_load multi_return, word, 0
+    v6 = mload 32
     v7 = add v6, 32
     v8 = mload v7
     mstore 0, v8

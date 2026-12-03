@@ -383,7 +383,7 @@ pub struct BlockMetadata {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallEffect {
     /// Position of the return address from the top of the stack on entry.
-    pub ret: u16,
+    pub ret: u8,
     /// The words consumed on entry and the words left on return.
     pub effect: StackEffect,
 }
@@ -398,7 +398,7 @@ impl CallEffect {
         let mut growth = 0isize;
         let apply = |effect: StackEffect, ret: &mut usize, growth: &mut isize| {
             *ret = ret.checked_sub(usize::from(effect.inputs))? + usize::from(effect.outputs);
-            *growth += effect.outputs as isize - effect.inputs as isize;
+            *growth += isize::from(effect.outputs) - isize::from(effect.inputs);
             Some(())
         };
         for inst in instructions {
@@ -414,11 +414,11 @@ impl CallEffect {
         // The code after entered `growth` words higher, so it returns that many words lower.
         let StackEffect { inputs, outputs } = self.effect;
         let (inputs, outputs) = if growth >= 0 {
-            (u16::try_from(inputs as isize + growth).ok()?, outputs)
+            (u8::try_from(isize::from(inputs) + growth).ok()?, outputs)
         } else {
-            (inputs, u16::try_from(outputs as isize - growth).ok()?)
+            (inputs, u8::try_from(isize::from(outputs) - growth).ok()?)
         };
-        Some(Self { ret: u16::try_from(ret).ok()?, effect: StackEffect::new(inputs, outputs) })
+        Some(Self { ret: u8::try_from(ret).ok()?, effect: StackEffect::new(inputs, outputs) })
     }
 }
 
@@ -694,7 +694,7 @@ impl Instruction {
         if let Some(stack_op) = self.stack_op {
             let inputs = stack_op.required_depth();
             let outputs = inputs.checked_add_signed(stack_op.net_growth()).unwrap();
-            let depth = |words| u16::try_from(words).expect("verified stack operation depth");
+            let depth = |words| u8::try_from(words).expect("verified stack operation depth");
             return StackEffect::new(depth(inputs), depth(outputs));
         }
         if self.is_encoded_push() {
@@ -704,7 +704,7 @@ impl Instruction {
             .definition()
             .and_then(|definition| definition.stack_io)
             .expect("verified instruction stack effect");
-        StackEffect::new(inputs.into(), outputs.into())
+        StackEffect::new(inputs, outputs)
     }
 
     /// Returns the immutable identifier carried by this push instruction, if any.
@@ -1102,22 +1102,22 @@ impl Metadata {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StackEffect {
     /// Number of stack items consumed.
-    pub inputs: u16,
+    pub inputs: u8,
     /// Number of stack items produced.
-    pub outputs: u16,
+    pub outputs: u8,
 }
 
 impl StackEffect {
     /// Creates a stack effect descriptor.
     #[must_use]
-    pub const fn new(inputs: u16, outputs: u16) -> Self {
+    pub const fn new(inputs: u8, outputs: u8) -> Self {
         Self { inputs, outputs }
     }
 }
 
 pub fn default_terminator_stack_effect(kind: &TerminatorKind) -> Option<StackEffect> {
     let (inputs, outputs) = kind.stack_io()?;
-    Some(StackEffect::new(inputs.into(), outputs.into()))
+    Some(StackEffect::new(inputs, outputs))
 }
 
 /// Reorders the blocks of `module` into `order`, which lists each block once, remapping every

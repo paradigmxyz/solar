@@ -55,7 +55,7 @@ mcopy: opcode(match location { Memory => mcopy, Calldata => calldatacopy, Return
 calldatasize: opcode(calldatasize)
 make_memory_slice: -
 internal_frame_addr: -
-frame_load: maybe(return_buffer(offset, mode, kind))
+frame_load: -
 frame_store: -
 constructor_args_base: -
 constructor_args_end: -

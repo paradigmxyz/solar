@@ -1011,9 +1011,9 @@ fn label_flow(module: &Module, block: &Block, may_return: &DenseBitSet<BlockId>)
             }
             None => {
                 let effect = inst.stack_effect();
-                let floor = height - effect.inputs as isize;
+                let floor = height - isize::from(effect.inputs);
                 words.retain(|word| word.slot < floor);
-                height = floor + effect.outputs as isize;
+                height = floor + isize::from(effect.outputs);
             }
         }
     }
@@ -1021,7 +1021,7 @@ fn label_flow(module: &Module, block: &Block, may_return: &DenseBitSet<BlockId>)
         Some(TerminatorKind::Jump(target))
             if let Some(call) = module.blocks[*target].metadata.call_effect
                 && let Some(index) =
-                    words.iter().position(|w| w.slot == height - 1 - call.ret as isize) =>
+                    words.iter().position(|w| w.slot == height - 1 - isize::from(call.ret)) =>
         {
             let word = words.swap_remove(index);
             flow.returns.push((word.block, call.effect));

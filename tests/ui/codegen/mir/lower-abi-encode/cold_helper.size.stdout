@@ -233,7 +233,7 @@ fn @hotC() {
     v17 = icall @decode_calldata_type, 68
     v19 = icall @encode_abi_tuple.16, v16, v17
     v20 = icall @encode_abi_tuple.17, v19, 0x5ab004dc00000000000000000000000000000000000000000000000000000000
-    v21 = frame_load multi_return, word, 0 !metadata(memory=scratch)
+    v21 = mload 32 !metadata(memory=scratch)
     v22 = add v21, 32
     v23 = mload v22
     v5 = extcodesize v28
@@ -275,7 +275,7 @@ fn @hotD() {
     v31 = calldataload 4
     v22 = icall @encode_abi_tuple.16, v11, v20
     v23 = icall @encode_abi_tuple.17, v22, 0x5ab004dc00000000000000000000000000000000000000000000000000000000
-    v24 = frame_load multi_return, word, 0 !metadata(memory=scratch)
+    v24 = mload 32 !metadata(memory=scratch)
     v25 = add v24, 32
     v26 = mload v25
     v6 = extcodesize v31
@@ -419,7 +419,7 @@ fn @mixedHot() {
     v68 = calldataload 68
     v51 = icall @encode_abi_tuple.19, v68, v38, v68
     v52 = icall @encode_abi_tuple.17, v51, 0x5ab004dc00000000000000000000000000000000000000000000000000000000
-    v57 = frame_load multi_return, word, 0 !metadata(memory=scratch)
+    v57 = mload 32 !metadata(memory=scratch)
     v58 = add v57, 32
     v59 = mload v58
     v14 = extcodesize v67

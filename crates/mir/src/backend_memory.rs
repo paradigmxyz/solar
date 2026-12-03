@@ -5,8 +5,8 @@
 //! block order rather than SSA IDs, which the textual parser may renumber.
 
 use crate::{
-    Callee, Function, FunctionId, InstId, Module, Semantics, Value, ValueId, analysis::CfgInfo,
-    memory::EvmMemoryLayout,
+    Callee, EffectKind, Function, FunctionId, InstId, Module, Semantics, Value, ValueId,
+    analysis::CfgInfo, memory::EvmMemoryLayout,
 };
 use alloy_primitives::U256;
 use solar_data_structures::map::{FxHashMap, FxHashSet};
@@ -256,18 +256,21 @@ impl StackReturn {
                 .find(|block| block.instructions.contains(&call))
                 .ok_or("backend call is not in an active block")?;
             let mut previous = block.instructions.iter().position(|&inst| inst == call).unwrap();
-            for &inst in &self.elided {
+            for (index, &inst) in self.elided.iter().enumerate() {
                 let position = block
                     .instructions
                     .iter()
                     .position(|&candidate| candidate == inst)
                     .filter(|&position| position > previous)
                     .ok_or("backend projection crosses a block or precedes its call")?;
-                // Only reads may run between the protocol instructions, since nothing writes the
-                // buffer or its pointer before the next call.
+                // Only pure code may run before the buffer pointer is read; reads may follow it,
+                // since nothing writes the buffer before the next call.
+                let allowed = |effect: EffectKind| {
+                    if index == 0 { effect == EffectKind::Pure } else { effect.is_read_only() }
+                };
                 if block.instructions[previous + 1..position]
                     .iter()
-                    .any(|&between| !func.inst(between).kind.effect_kind().is_read_only())
+                    .any(|&between| !allowed(func.inst(between).kind.effect_kind()))
                 {
                     return Err("backend projection crosses a memory or call effect".into());
                 }
@@ -285,14 +288,16 @@ impl StackReturn {
                 return Err("backend protocol instruction has no result".into());
             };
             match func.inst(inst).kind.semantics() {
-                Some(Semantics::ReturnBuffer) => {
-                    offsets.insert(result, 0u64);
-                }
                 Some(Semantics::Opcode("mload", args)) if args.len() == 1 => {
-                    let Some(&offset) = offsets.get(&args[0]) else {
+                    if func.value_u64(args[0])
+                        == Some(EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT)
+                    {
+                        offsets.insert(result, 0u64);
+                    } else if let Some(&offset) = offsets.get(&args[0]) {
+                        reads.insert(result, offset);
+                    } else {
                         return Err("backend projection does not read the return buffer".into());
-                    };
-                    reads.insert(result, offset);
+                    }
                 }
                 Some(Semantics::Opcode("add", args)) if args.len() == 2 => {
                     let offset = [(args[0], args[1]), (args[1], args[0])]

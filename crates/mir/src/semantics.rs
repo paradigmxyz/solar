@@ -16,8 +16,6 @@
 //! - `allocate(size, semantics)`: a fresh memory region, and `data_copy(data, dest, size)`:
 //!   constant data copied to memory.
 //! - `heap_floor()`: the initial heap floor resolved by backend placement.
-//! - `maybe(...)`: a declaration that holds for only some instructions of the operation, such as
-//!   `return_buffer(offset, mode, kind)`: the multi-return buffer pointer, for a frame load of it.
 //!
 //! [`InstKind::semantics`] returns one instruction's declaration, and the MIR interpreter
 //! (`solar-mir-interpreter`) runs it instead of classifying operations itself. An operation
@@ -32,8 +30,8 @@
 //! to emit for it.
 
 use crate::{
-    AllocationSemantics, ArithmeticKind, BlockId, Callee, CheckedOp, DataRef, FrameMode,
-    FrameSlotKind, InstKind, LogTopics, PtrLocation, ValueId,
+    AllocationSemantics, ArithmeticKind, BlockId, Callee, CheckedOp, DataRef, InstKind, LogTopics,
+    PtrLocation, ValueId,
 };
 use smallvec::SmallVec;
 
@@ -69,9 +67,6 @@ pub enum Semantics<'a> {
     DataCopy(DataRef, ValueId, ValueId),
     /// The initial heap floor of the transaction.
     HeapFloor,
-    /// The address of the words after the first that the latest multi-word internal call returned,
-    /// which it published at the scratch word `0x20`.
-    ReturnBuffer,
 }
 
 /// Constructors for the `#[semantics(...)]` declarations of the operation schema, which bind an
@@ -141,16 +136,6 @@ pub(super) mod declare {
     /// The initial heap floor of the transaction.
     pub(crate) fn heap_floor() -> Semantics<'static> {
         Semantics::HeapFloor
-    }
-
-    /// The multi-return buffer pointer, for a frame load of it.
-    pub(crate) fn return_buffer(
-        offset: &u64,
-        mode: &FrameMode,
-        kind: &FrameSlotKind,
-    ) -> Option<Semantics<'static>> {
-        (*offset == 0 && *mode == FrameMode::MultiReturn && *kind == FrameSlotKind::Word)
-            .then_some(Semantics::ReturnBuffer)
     }
 
     /// `log0` through `log4`, by topic count.

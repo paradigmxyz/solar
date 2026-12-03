@@ -264,7 +264,6 @@ impl Hoister<'_> {
                 | InstKind::ConstructorArgsEnd
                 | InstKind::InternalFrameAddr(_)
                 | InstKind::HeapFloor => (0, 1, false),
-                InstKind::FrameLoad { .. } => (0, 1, true),
                 ref kind => unreachable!("instruction `{}` has no stack effect", kind.mnemonic()),
             },
             Step::Call { callee, .. } => {

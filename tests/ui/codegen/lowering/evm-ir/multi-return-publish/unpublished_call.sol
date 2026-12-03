@@ -6,9 +6,9 @@
 
 // Two calls to one recursive multi-word function whose extra results go unused, in a function
 // that decodes several words returned by an external call. The decoder reads the scratch word
-// that doubles as the multi-return buffer pointer, but that read is not a call's read of the
-// pointer, so neither call publishes its results. The final MIR records the stack return for
-// both calls.
+// that doubles as the multi-return buffer pointer, so the call before it publishes its results,
+// while the call after it reaches no such read and returns on the stack. The final MIR records
+// the stack return only for the second call.
 
 interface V {
     function v() external returns (bool, uint256);
@@ -25,7 +25,6 @@ contract UnpublishedCall is V {
     }
 
     // CHECK: backend-stack [[TWICE:[0-9]+]] {{[0-9]+}} - -
-    // CHECK-NEXT: backend-stack [[TWICE]] {{[0-9]+}} - -
     // CHECK-NEXT: backend-entry [[TWICE]]
     function twice(uint256 x) external returns (uint256 a, uint256 j, uint256 b) {
         (a, ) = rec(x);

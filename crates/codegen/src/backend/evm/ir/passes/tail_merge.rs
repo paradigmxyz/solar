@@ -502,7 +502,7 @@ fn word_loop_input_width(instructions: &[Instruction]) -> Option<isize> {
         } else if inst.as_evm_opcode().is_some_and(op::is_pure) {
             computes_word = true;
             let effect = inst.stack_effect();
-            (effect.inputs as isize, effect.outputs as isize - effect.inputs as isize)
+            (isize::from(effect.inputs), isize::from(effect.outputs) - isize::from(effect.inputs))
         } else {
             return None;
         };
