@@ -1591,6 +1591,23 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   where `solc` panics.
 - Coverage: `tests/ui/codegen/run-call/calldata/calldata_forged_slice_argument_order.sol`.
 
+### CODEGEN-037: `abi.decode` of a forged long input accepts an aggregate offset of `2**64`
+
+- ID: CODEGEN-037
+- Status: parity debt
+- Difference: after assembly sets the length of a `bytes` or calldata slice
+  passed to `abi.decode` to `2**64` or more, `solar` accepts a head offset of
+  `2**64` or more for a dynamic struct or a fixed array of dynamic values, such
+  as `bytes[2]`, as long as it lies inside that length, with or without revert
+  strings. `solc` rejects every offset above `2**64 - 1`. Offsets of dynamic
+  arrays and `bytes` have the cap in both compilers.
+- Rationale: the struct offset check compares the offset with the input
+  length, which caps it for every input the compiler builds, including return
+  data. Adding the cap for forged lengths would add it to every decoded
+  return-data struct and to the shared memory decoders, measured at 30 bytes
+  on one runtime corpus case.
+- Coverage: `tests/ui/codegen/run-call/abi-decode/abi_decode_long_input_revert_strings.sol`.
+
 ### TYPECK-026: `@inheritdoc` references
 
 Status: intentional.
