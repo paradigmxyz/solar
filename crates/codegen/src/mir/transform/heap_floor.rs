@@ -777,9 +777,8 @@ fn walk_may_be_low(
             let bases = pointer_bases(func, address, max_step_back);
             bases.is_empty() || bases.into_iter().all(low)
         }
-        InstKind::Zext(operand) | InstKind::IntToPtr(operand) | InstKind::PtrToInt(operand, _) => {
-            low(*operand)
-        }
+        InstKind::Zext(operand) | InstKind::IntToPtr(operand) => low(*operand),
+        InstKind::PtrToInt(operand, bits) => *bits < 64 || low(*operand),
         InstKind::Select(_, a, b) => low(*a) || low(*b),
         InstKind::Phi(incoming) => incoming.iter().any(|&(_, value)| low(value)),
         _ => true,
