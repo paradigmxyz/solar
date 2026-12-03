@@ -738,8 +738,9 @@ const MAY_BE_LOW_STEPS: u32 = 256;
 
 /// Whether the word `address` may lie below the heap: it does unless `heap` holds it, or
 /// [`pointer_bases`] moves it, with steps back of at most `max_step_back`, from bases that are all
-/// high, or it is a cast, select, or phi whose operands are all high. A pointer stored in the slot
-/// that steps back is low, as the allocation would start inside the frames.
+/// high, or it is a cast, select, or phi whose operands are all high. A cast to fewer than 64 bits
+/// is low, as truncation can map a high pointer below the heap. A pointer stored in the slot that
+/// steps back is low, as the allocation would start inside the frames.
 fn may_be_low(
     func: &Function,
     heap: &DenseBitSet<ValueId>,
