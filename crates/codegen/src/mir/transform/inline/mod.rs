@@ -1649,19 +1649,6 @@ fn inline_call_impl(
         );
     }
 
-    // Logical frame slots count from each function's own frame and are not part of
-    // `internal_frame_size`, so the callee's frame would alias the caller's.
-    if [&*caller, callee].into_iter().any(|func| {
-        func.instructions().any(|inst| match func.inst(inst).kind {
-            InstKind::FrameLoad { mode, .. } | InstKind::FrameStore { mode, .. } => {
-                mode != FrameMode::MultiReturn
-            }
-            _ => false,
-        })
-    }) {
-        return None;
-    }
-
     // Calls can carry raw pointer words; cloned semantic operations still require
     // the callee's pointer parameters. Materialize the zero-cost cast at the cloned entry.
     // The cast is inliner glue, so it takes the call site's location, like LLVM giving inlined
