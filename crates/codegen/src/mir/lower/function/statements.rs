@@ -271,11 +271,12 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 let previous = std::mem::replace(&mut self.in_inline_assembly, true);
                 let previous_writes = std::mem::take(&mut self.assembly_writes_memory);
                 let result = self.lower_block(*block);
-                self.builder.func_mut().attributes.assembly_writes_memory |=
-                    self.assembly_writes_memory;
-                // A block that writes no memory cannot break the promise.
-                if !memory_safe && self.assembly_writes_memory {
-                    self.cx.module.set_unsafe_assembly(true);
+                if self.assembly_writes_memory {
+                    self.builder.func_mut().attributes.assembly_writes_memory = true;
+                    // A block that writes no memory cannot break the promise.
+                    if !memory_safe {
+                        self.cx.module.set_unsafe_assembly(true);
+                    }
                 }
                 self.assembly_writes_memory = previous_writes;
                 self.in_inline_assembly = previous;
