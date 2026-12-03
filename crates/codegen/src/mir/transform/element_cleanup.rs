@@ -22,8 +22,8 @@
 //! of a storage-array load's validated unsigned elements, and the full word
 //! for any other object ABI decoding produces. A pointer nothing tracks, which inline
 //! assembly may have offset into another array's words, gets a bound past the full word,
-//! and so does the empty array at the zero slot when the module has inline assembly that
-//! is not memory-safe, which may write that slot.
+//! and so does the empty array at the zero slot when the module has memory-writing inline
+//! assembly that is not memory-safe, which may write that slot.
 //! Storage-array loads initialize fresh private arrays.
 //! A mask on an element load is dropped when its width covers both the array's
 //! origin bound and the transitive bound
