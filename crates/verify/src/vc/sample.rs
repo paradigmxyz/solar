@@ -25,9 +25,10 @@ pub(crate) struct SampleBudget {
 }
 
 impl SampleBudget {
-    /// A budget of `timeouts` solver timeouts of `timeout_ms` each.
-    pub(crate) fn new(timeout_ms: u64, timeouts: u64) -> Self {
-        Self { left_ms: timeout_ms.saturating_mul(timeouts), skipped: 0 }
+    /// A budget of `timeouts` solver timeouts of `timeout_ms` each; none for a timeout of 0,
+    /// which asks the solver for no limit, so every spec is asked as before.
+    pub(crate) fn new(timeout_ms: u64, timeouts: u64) -> Option<Self> {
+        (timeout_ms > 0).then(|| Self { left_ms: timeout_ms.saturating_mul(timeouts), skipped: 0 })
     }
 }
 
