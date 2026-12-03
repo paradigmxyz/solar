@@ -1,0 +1,26 @@
+//@compile-flags: -Zmir-pipeline=cse
+@module CseLoopPhiStaleSize
+
+// The copy bounds the current `v4`, but the phi reads `v4` from the previous iteration, which
+// may be near 2^256, so `mstore v6, 0` may wrap onto `v1` and the load is not forwarded.
+fn @loop_stale_size() -> i256 {
+  bb0:
+    v0 = alloc zeroed checked 64
+    v1 = ptrtoint ptr<memory> v0 to i256
+    jump bb1
+  bb1:
+    v2 = phi [bb0: 0], [bb2: v4]
+    v3 = eq v2, 0
+    v4 = select v3, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0, 0
+    jumpi v3, bb2, bb3
+  bb2:
+    jump bb1
+  bb3:
+    calldatacopy 0, 0, v4
+    mstore v1, v2
+    v5 = add v1, 32
+    v6 = add v5, v2
+    mstore v6, 0
+    v7 = mload v1
+    ret v7
+}

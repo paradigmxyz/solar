@@ -1,0 +1,26 @@
+//@compile-flags: -Zmir-pipeline=heap-floor
+@module HeapFloorCheckedQuotient
+
+// Quotients, remainders, and powers of a loaded slot word may be pointers too, so their pointer
+// uses read wrapping copies computed from the clamped word, and the data uses keep the originals.
+// A narrow power widens its base to the exponent's width.
+fn @quotients(arg0: i256) -> i256 [selector=0x12345678] {
+  bb0:
+    v0 = calldataload 4
+    mstore 64, v0
+    v1 = mload 64
+    v2 = checked_div uint256, v1, arg0
+    mstore v2, 1
+    v3 = checked_rem int256, v1, arg0
+    mstore v3, 2
+    v4 = checked_pow uint256, v1, arg0
+    mstore v4, 3
+    v5 = trunc i256 v1 to i8
+    v6 = checked_pow int8, v5, arg0
+    v7 = zext i8 v6 to i256
+    mstore v7, 4
+    v8 = add v2, v3
+    v9 = add v8, v4
+    v10 = add v9, v7
+    ret v10
+}

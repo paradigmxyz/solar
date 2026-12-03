@@ -81,8 +81,11 @@ impl Reach {
 
 #[derive(Default)]
 struct HeapPrefixCache {
-    offsets: FxHashMap<ValueId, Option<Reach>>,
-    cyclic: FxHashSet<ValueId>,
+    /// Each derived value's reach, with the values still being derived that the derivation
+    /// reached again. It holds while those are still being derived.
+    offsets: FxHashMap<ValueId, (Option<Reach>, Box<[ValueId]>)>,
+    /// The values still being derived that a cycle reached again.
+    cuts: Vec<ValueId>,
 }
 
 impl<'gcx> EvmCodegen<'gcx> {
@@ -1228,9 +1231,6 @@ impl<'gcx> EvmCodegen<'gcx> {
                 let mut visiting = DenseBitSet::new_empty(func.num_values());
                 let mut memo = HeapPrefixCache::default();
                 let mut derive = |value| {
-                    // A cycle can leave a partial result for a nested root.
-                    memo.offsets.clear();
-                    memo.cyclic.clear();
                     Self::heap_prefix_offset(
                         func,
                         value,
@@ -1376,8 +1376,11 @@ impl<'gcx> EvmCodegen<'gcx> {
         visiting: &mut DenseBitSet<ValueId>,
         memo: &mut HeapPrefixCache,
     ) -> Option<Reach> {
-        if let Some(&offset) = memo.offsets.get(&value) {
-            return offset;
+        if let Some((offset, reached)) = memo.offsets.get(&value)
+            && reached.iter().all(|&cut| visiting.contains(cut))
+        {
+            memo.cuts.extend_from_slice(reached);
+            return *offset;
         }
         if let Some(component) = projections.and_then(|values| values.get(&value))
             && let Some(&offset) = returned_offsets.get(component)
@@ -1385,10 +1388,12 @@ impl<'gcx> EvmCodegen<'gcx> {
             return Some(Reach::bound(i128::from(offset)));
         }
         if !visiting.insert(value) {
-            // A failed derivation through a cycle can gain a heap origin on another path.
-            memo.cyclic.extend(visiting.iter());
+            if memo.cuts.last() != Some(&value) {
+                memo.cuts.push(value);
+            }
             return None;
         }
+        let cuts = memo.cuts.len();
         let derive = |value, visiting: &mut DenseBitSet<ValueId>, memo: &mut HeapPrefixCache| {
             Self::heap_prefix_reach(
                 func,
@@ -1515,9 +1520,15 @@ impl<'gcx> EvmCodegen<'gcx> {
             _ => None,
         })();
         visiting.remove(value);
-        if offset.is_some() || !memo.cyclic.contains(&value) {
-            memo.offsets.insert(value, offset);
-        }
+        // A cycle back to `value` misses only the steps the cycle repeats, and no pointer that
+        // steps back in a loop counts as a heap pointer. A cycle back to a value still being
+        // derived misses that value's other inputs, which can step back further or give a heap
+        // origin, so the result holds only while that value is still being derived.
+        memo.cuts.retain(|&cut| cut != value);
+        let mut reached = memo.cuts[cuts..].to_vec();
+        reached.sort_unstable();
+        reached.dedup();
+        memo.offsets.insert(value, (offset, reached.into_boxed_slice()));
         offset
     }
 
