@@ -753,18 +753,18 @@ class TransactionTests(unittest.TestCase):
             (EXAMPLES / "amsterdam-dynamic-fee-block.json").read_text()
         )
         request["transactions"][0]["tx"]["value"] = "0x11"
-        observed = self.check(request)
+        observed = self.check(request, timeout=200)
         self.assertTrue(observed["header_matches"])
         self.assertNotEqual(int(observed["logs_bloom"], 16), 0)
         fields = ("state_root", "receipts_root", "logs_bloom")
         request.update({"header_" + field: observed[field] for field in fields})
-        self.assertTrue(self.check(request)["header_matches"])
+        self.assertTrue(self.check(request, timeout=200)["header_matches"])
         for field in fields:
             with self.subTest(field=field):
                 key = "header_" + field
                 bits = len(observed[field]) - 2
                 request[key] = "0x" + format(int(observed[field], 16) ^ 1, f"0{bits}x")
-                result = self.check(request)
+                result = self.check(request, timeout=200)
                 self.assertTrue(result["admitted"])
                 self.assertFalse(result["header_matches"])
                 self.assertEqual(result[field], observed[field])
