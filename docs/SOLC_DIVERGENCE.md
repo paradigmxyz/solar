@@ -1591,6 +1591,21 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   where `solc` panics.
 - Coverage: `tests/ui/codegen/run-call/calldata/calldata_forged_slice_argument_order.sol`.
 
+### CODEGEN-037: `abi.decode` of a calldata slice forged to just below `2**255` accepts a `bytes` head at `2**255 - 32`
+
+- ID: CODEGEN-037
+- Status: intentional
+- Difference: when assembly sets the offset of a calldata slice passed to
+  `abi.decode` so that the head word of a dynamic value, such as `bytes`, lies
+  at `2**255 - 32`, `solar` accepts it and returns empty `bytes`, while `solc`
+  reverts. Both compilers compare the end of the head word with the end of the
+  input as signed values. `solar` compares `target + 32` with `sgt`, and `solc`
+  compares `target + 31` with `slt`, so they differ only at that target.
+- Rationale: only a forged calldata slice reaches it, and calldata that far
+  out reads as zeros in both compilers. `solc`'s exact form of the check costs
+  an extra opcode on every dynamic head.
+- Coverage: `tests/ui/codegen/run-call/abi-decode/abi_decode_forged_base_boundary.sol`.
+
 ### TYPECK-026: `@inheritdoc` references
 
 Status: intentional.

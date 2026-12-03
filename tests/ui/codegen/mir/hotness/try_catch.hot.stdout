@@ -149,7 +149,7 @@ fn @typed() {
     v64 = add v90, v62
     v67 = add v64, 32
     v114 = shr v62, 64
-    v69 = lt v60, v67
+    v69 = slt v60, v67
     v116 = zext i1 v69 to i256
     v117 = or v114, v116
     v70 = ne v117, 0

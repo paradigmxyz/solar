@@ -2150,7 +2150,8 @@ impl LowerAbiCx {
             let target_end = builder.add(base, word);
             let max_offset = builder.imm(u64::MAX);
             let offset_overflow = builder.gt(offset, max_offset);
-            let head_out_of_range = builder.gt(target_end, input_end);
+            // Signed, as in `fused_offset_invalid`.
+            let head_out_of_range = builder.sgt(target_end, input_end);
             *current = builder.revert_if(offset_overflow, offset_reason);
             *current =
                 builder.revert_if(head_out_of_range, RevertReason::InvalidCalldataArrayOffset);
@@ -2353,8 +2354,9 @@ impl LowerAbiCx {
             let checks_first_word =
                 is_array_like || (!to_calldata && matches!(ty, AbiParamType::FixedArray { .. }));
             let (invalid, reason) = if checks_first_word {
+                // Signed, as in `fused_offset_invalid`.
                 let target_end = builder.add_offset(target, 32);
-                (builder.gt(target_end, input_end), RevertReason::InvalidCalldataArrayOffset)
+                (builder.sgt(target_end, input_end), RevertReason::InvalidCalldataArrayOffset)
             } else {
                 let remaining = builder.sub(input_end, base);
                 (builder.gt(offset, remaining), Self::aggregate_short_reason(ty, to_calldata))
@@ -2382,7 +2384,11 @@ impl LowerAbiCx {
     /// A bounded input is checked against `input_end - base - 32`, which cannot wrap given the
     /// checked head word and also rejects offsets above `u64::MAX` and offsets that wrap
     /// `base + offset + 32`. An unbounded one keeps the `u64::MAX` test, since `abi.decode` of a
-    /// long input would otherwise accept offsets solc rejects.
+    /// long input would otherwise accept offsets solc rejects, and compares the head end with the
+    /// input end as signed values, which rejects every offset once inline assembly sets a length
+    /// that puts the input end at or above `2**255`. This differs from solc's
+    /// `iszero(slt(add(target, 31), input_end))` only for a forged target of `2**255 - 32`
+    /// (CODEGEN-037).
     fn fused_offset_invalid(
         builder: &mut FunctionBuilder<'_>,
         base: ValueId,
@@ -2397,12 +2403,12 @@ impl LowerAbiCx {
             let max_offset = builder.sub(remaining, word);
             return builder.gt(offset, max_offset);
         }
-        // offset > u64::MAX || base + offset + 32 > input_end
+        // offset > u64::MAX || base + offset + 32 >s input_end
         let target = builder.add(base, offset);
         let target_end = builder.add_offset(target, 32);
         let max_offset = builder.imm(u64::MAX);
         let overflow = builder.gt(offset, max_offset);
-        let out_of_range = builder.gt(target_end, input_end);
+        let out_of_range = builder.sgt(target_end, input_end);
         builder.or(overflow, out_of_range)
     }
 
