@@ -2957,6 +2957,7 @@ fn find_canonical_return_calls(
                 // element width stands in for the exact type match.
                 if !ty.is_scalar_word()
                     && ty.needs_return_cleanup()
+                    && !func.attributes.assembly_writes_memory
                     && let Value::Inst(inst) = func.value(value)
                     && let InstKind::ICall { function: Callee::Function(function), .. } =
                         func.inst(*inst).kind
@@ -3674,8 +3675,10 @@ fn is_canonical_return_array_param(
     if returns_proved_array(func, element, object) {
         return true;
     }
-    // An array a call returned and nothing has written since.
-    if let Value::Inst(inst) = func.value(object)
+    // An array a call returned and nothing has written since. Inline assembly may have retyped it,
+    // so a function that writes memory in assembly trusts no width a callee published.
+    if !func.attributes.assembly_writes_memory
+        && let Value::Inst(inst) = func.value(object)
         && let InstKind::ICall { function: Callee::Function(function), .. } = func.inst(*inst).kind
         && calls
             .module
