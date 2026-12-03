@@ -96,6 +96,8 @@ pub(crate) struct WorkspaceDiscoveryResult {
     pub(crate) manifest_watch_roots: Vec<SourceWatchRoot>,
     pub(crate) git_marker_watch_roots: Vec<PathBuf>,
     pub(crate) metrics: WorkspaceIndexMetrics,
+    /// Computed with the workspaces because default detection runs `forge`.
+    pub(crate) flychecks: Vec<FlycheckConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -712,11 +714,20 @@ impl Config {
         manifest_watch_roots.dedup();
         git_marker_watch_roots.sort_unstable();
         git_marker_watch_roots.dedup();
+        if cancellation.is_cancelled() {
+            return Ok(None);
+        }
+        let flychecks = self.flycheck_options.configs(
+            &workspaces,
+            &self.forge_path,
+            self.selected_profile.as_deref(),
+        );
         Ok(Some(WorkspaceDiscoveryResult {
             workspaces,
             manifest_watch_roots,
             git_marker_watch_roots,
             metrics,
+            flychecks,
         }))
     }
 
@@ -729,7 +740,7 @@ impl Config {
         self.manifest_watch_roots = result.manifest_watch_roots;
         self.git_marker_watch_roots = result.git_marker_watch_roots;
         self.index_metrics = result.metrics;
-        self.refresh_flychecks()
+        self.refresh_flychecks(result.flychecks)
     }
 
     pub(crate) fn remove_workspace(&mut self, path: &Path) {
@@ -803,13 +814,9 @@ impl Config {
         }
     }
 
-    fn refresh_flychecks(&mut self) -> Vec<DiagnosticOwner> {
+    fn refresh_flychecks(&mut self, flychecks: Vec<FlycheckConfig>) -> Vec<DiagnosticOwner> {
         let mut removed_owners = self.flycheck_owners().collect::<FxHashSet<_>>();
-        self.flychecks = self.flycheck_options.configs(
-            &self.workspaces,
-            &self.forge_path,
-            self.selected_profile.as_deref(),
-        );
+        self.flychecks = flychecks;
 
         for owner in self.flycheck_owners() {
             removed_owners.remove(&owner);

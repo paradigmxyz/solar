@@ -6,7 +6,11 @@ use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
+
+const FORGE_LINT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub(crate) struct FlycheckConfig {
@@ -131,15 +135,29 @@ fn forge_lint_args(selected_profile: Option<&str>) -> Vec<String> {
     args
 }
 
+/// Blocks for up to [`FORGE_LINT_PROBE_TIMEOUT`], so call it only off the main loop.
 fn forge_lint_available(command: &Path, cwd: &Path) -> bool {
-    Command::new(command)
+    let Ok(mut child) = Command::new(command)
         .args(["lint", "--help"])
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + FORGE_LINT_PROBE_TIMEOUT;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
 }
 
 #[cfg(test)]

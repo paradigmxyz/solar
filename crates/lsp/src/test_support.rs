@@ -649,6 +649,7 @@ async fn read_lsp_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Value {
 }
 
 #[cfg(unix)]
+#[allow(clippy::disallowed_methods)] // `ps` exits at once.
 pub(crate) fn process_exists(pid: u32) -> bool {
     std::process::Command::new("ps")
         .args(["-p", &pid.to_string()])
