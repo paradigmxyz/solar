@@ -418,6 +418,13 @@ struct EdgeAssignments(Vec<EdgeAssignment>);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 struct MetadataFlags(u16);
 
+const _: () = assert!(
+    MetadataFlags::SEMANTIC_FACTS & MetadataFlags::OPERAND_FACTS == 0
+        && MetadataFlags::SEMANTIC_FACTS | MetadataFlags::OPERAND_FACTS | MetadataFlags::UNUSED
+            == u16::MAX,
+    "every metadata flag must be classified as exactly one of semantic or operand fact"
+);
+
 impl MetadataFlags {
     const EMPTY: Self = Self(0);
     const MEMORY_MASK: u16 = 0b0000_0111;
@@ -428,9 +435,24 @@ impl MetadataFlags {
     const DISJOINT: u16 = 0b10_0000_0000;
     const PRESERVES_FMP: u16 = 0b100_0000_0000;
     const DISPLAY_SOURCE_SPAN: u16 = 0b1000_0000_0000;
+    /// The free bit. A new flag takes it and must join `SEMANTIC_FACTS` or `OPERAND_FACTS`.
+    const UNUSED: u16 = 0b1_0000_0000_0000;
     const CHECKED_OBJECT_OFFSET: u16 = 0b10_0000_0000_0000;
     const ALLOC_PTR: u16 = 0b100_0000_0000_0000;
     const RETURNS_TO_EXIT: u16 = 0b1000_0000_0000_0000;
+    /// Facts that hold whatever the operands are: the source context and the obligations of an
+    /// allocation or a call. Replacing the operation keeps only these.
+    const SEMANTIC_FACTS: u16 = Self::UNCHECKED
+        | Self::DEFERRED_ALLOC
+        | Self::PRESERVES_FMP
+        | Self::DISPLAY_SOURCE_SPAN
+        | Self::RETURNS_TO_EXIT;
+    /// Facts proved from the operands, so replacing the operation drops them.
+    const OPERAND_FACTS: u16 = Self::MEMORY_MASK
+        | Self::EFFECT_MASK
+        | Self::DISJOINT
+        | Self::CHECKED_OBJECT_OFFSET
+        | Self::ALLOC_PTR;
 
     fn memory_region(self) -> Option<MemoryRegion> {
         match self.0 & Self::MEMORY_MASK {
@@ -567,6 +589,10 @@ impl MetadataFlags {
             14 => Some(EffectKind::ImmutableWrite),
             _ => unreachable!("invalid packed effect kind"),
         }
+    }
+
+    fn clear_operand_facts(&mut self) {
+        self.0 &= Self::SEMANTIC_FACTS;
     }
 
     fn set_effect(&mut self, effect: Option<EffectKind>) {
@@ -943,8 +969,8 @@ impl Instruction {
 
     /// Replaces an operation with an equivalent one, preserving its result and provenance.
     ///
-    /// Memory regions, storage aliases, and effect overrides describe the old
-    /// operation and must be recomputed. ABI validation dependencies and
+    /// Memory regions, storage aliases, effect overrides, and the other facts proved from the
+    /// operands describe the old operation and must be recomputed. ABI validation dependencies and
     /// allocation obligations are semantic, so they survive an equivalent
     /// rewrite; allocation markers are dropped only when allocation is lowered away.
     /// The caller must prove equivalence and preserve the result representation.
@@ -959,7 +985,7 @@ impl Instruction {
         // %result = old(operands) -> %result = equivalent(new_operands)
         self.kind = kind;
         self.invalidate_operand_metadata();
-        self.metadata.set_alloc_ptr(false);
+        self.metadata.flags.clear_operand_facts();
         if !matches!(self.kind, InstKind::Alloc { .. }) {
             self.metadata.clear_deferred_alloc();
             self.metadata.set_preserves_fmp(false);
