@@ -9,3 +9,22 @@ fn @pastEnd(arg0: ptr<memory>, arg1: ptr<memory>) -> i256 [selector=0x568e5551, 
     v3 = and v2, 255
     ret v3
 }
+
+; function interiorIndex(uint8[] memory a, uint256[] memory c, uint256 i) external pure returns (bool) [selector 0xcbee8c22]
+fn @interiorIndex(arg0: ptr<memory>, arg1: ptr<memory>, arg2: i256) -> i1 [selector=0xcbee8c22, pure, abi_params=[array<_, uint8>, array<_, uint256>, uint256], abi_returns=[word<bool>], abi_return_params=[bool]] {
+  bb0:
+    v0 = ptrtoint ptr<memory> arg0 to i256
+    v1 = add v0, 32
+    v2 = inttoptr i256 v1 to ptr<memory>
+    v3 = mload v2
+    v4 = lt arg2, v3
+    v5 = eq v4, false
+    icall panic_if<0x32>, v5
+    v6 = shl arg2, 5
+    v7 = ptradd v2, v6
+    v8 = ptradd v7, 32
+    v9 = mload v8
+    v10 = trunc i256 v9 to i8
+    v11 = eq v10, i8 0
+    ret v11
+}

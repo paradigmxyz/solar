@@ -21,7 +21,11 @@
 //! caller's transitive bound), the widest incoming array for a phi, the width
 //! of a storage-array load's validated unsigned elements, and the full word
 //! for any other object ABI decoding produces. A pointer nothing tracks, which inline
-//! assembly may have offset into another array's words, gets a bound past the full word.
+//! assembly may have offset into another array's words, gets a bound past the full word,
+//! and so does the empty array at the zero slot when the module has inline assembly that
+//! is not memory-safe, which may write that slot. A word counts as an element only at an
+//! address the compiler derives from the object itself, so a read past the object's end
+//! through an assembly offset keeps its mask.
 //! Storage-array loads initialize fresh private arrays.
 //! A mask on an element load is dropped when its width covers both the array's
 //! origin bound and the transitive bound
@@ -272,10 +276,12 @@ fn covers(objects: &FxHashMap<ValueId, u32>, object: ValueId, reading: u32, bits
 /// is tracked like any element. Every fixed array and struct has a constant size, so only a
 /// runtime-sized allocation is known to start with a length word.
 ///
-/// A constant offset must also stay inside the object: it fits a constant-size allocation, or the
-/// address is `ptradd object, offset`, which the compiler emits only for an element its type or a
-/// bounds check proves inside. Inline assembly reaches an offset through `ptrtoint` and `add`, and
-/// may read past the object's end, into a word no width bound covers.
+/// The access must also stay inside the object. A constant offset fits a constant-size allocation,
+/// or the address is `ptradd object, offset`; an indexed address is `ptradd object, shl index, 5`
+/// with constant offsets around it. The compiler emits those `ptradd`s on the object itself only
+/// for an element its type or a bounds check proves inside. Inline assembly reaches an offset
+/// through `ptrtoint` and `add`, and may point past the object's end or into its middle, at words
+/// no width bound covers.
 fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
     let (InstKind::Load(address, PtrLocation::Memory)
     | InstKind::Store(address, _, PtrLocation::Memory)) = func.inst(inst).kind
@@ -283,13 +289,20 @@ fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
         return None;
     };
     let (object, offset, index) = func.word_access(address)?;
-    let inside = index.is_some()
-        || func.alloc_size(object).is_some_and(|size| {
+    let ptradd_base = |value: ValueId| match *func.value(value) {
+        Value::Inst(inst) => match func.inst(inst).kind {
+            InstKind::PtrAdd(base, _) => Some(base),
+            _ => None,
+        },
+        _ => None,
+    };
+    let inside = if index.is_some() {
+        func.object_address(address).and_then(|(indexed, _)| ptradd_base(indexed)) == Some(object)
+    } else {
+        func.alloc_size(object).is_some_and(|size| {
             offset.checked_add(EvmMemoryLayout::WORD_SIZE).is_some_and(|end| end <= size)
-        })
-        || offset != 0
-            && matches!(*func.value(address), Value::Inst(ptradd)
-                if matches!(func.inst(ptradd).kind, InstKind::PtrAdd(base, _) if base == object));
+        }) || offset != 0 && ptradd_base(address) == Some(object)
+    };
     (inside && func.value_ty(object) == Some(MirType::MEMPTR)).then_some(object)
 }
 
