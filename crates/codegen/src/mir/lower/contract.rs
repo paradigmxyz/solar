@@ -292,8 +292,8 @@ pub(super) fn lower(gcx: Gcx<'_>, contract_id: ContractId) -> Module {
     // Libraries have no constructor of their own; stage the deployment address for the
     // dispatch guard, if any:
     //   fn @constructor
-    //     v0 = address
-    //     storeimmutable library_deploy_address, v0
+    //     v0 = address                               ; guard only
+    //     storeimmutable library_deploy_address, v0  ; guard only
     //     ret
     if is_library && (library_deploy_address.is_some() || debug_value_check) {
         let mut constructor = Function::new(Ident::with_dummy_span(kw::Constructor));
