@@ -194,7 +194,8 @@ definition in its own module that imports no proof, that `final` has exactly tha
 statement is not `True`, and that `final` and everything under the contract's namespace use only
 `propext`, `Classical.choice` and `Quot.sound`. Its
 [premise audit](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Certify/Audit/Premises.lean)
-refuses a statement that assumes a runner or model premise, and one that assumes a hash,
+checks the premises it recognizes, and no receipt listed here was checked with it. It refuses a
+statement that assumes a runner or model premise, and one that assumes a hash,
 separation or environment premise unless something witnesses that all of the statement's
 premises can hold together: a claim the statement makes outright, or a theorem from the run in
 the final proof's replay closure. `certify replay`
@@ -299,9 +300,12 @@ These hold for every result above, and each record lists its own:
 - **The source subset.** A contract outside it is refused with `BLOCKED: <feature>` before any
   build ([the supported subset](../tools/certify/README.md#the-generic-drivers-supported-subset),
   [SUPPORTED_ENVELOPE.md](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/docs/SUPPORTED_ENVELOPE.md)). Refused today: imports, external
-  calls, contract creation, inline assembly, dynamic ABI parameters and results, `bytesN` below
-  32 bytes except as a whole parameter of a public or external function, value transfer, `fallback` and `receive`, immutables, account and
-  environment reads, and recursion beyond the one supported pattern. Constructor parameters are inside the subset only when every
+  calls, contract creation, inline assembly, dynamic ABI parameters, dynamic results other than
+  `bytes` and `string`, `bytesN` below 32 bytes except as a whole parameter of a public or
+  external function, value transfer, `fallback` and `receive`, immutables, account and
+  environment reads, and recursion beyond the one supported pattern. A `bytes` or `string`
+  result passes this check but is outside what is proved: the pinned generic source stage proves
+  only word, `int256` and `bytes32` results. Constructor parameters are inside the subset only when every
   one is a static `uintN` or `address` word and the contract has no specification: the
   runtime statement is then `Compiled`, against the source deployed with each argument list on
   which the constructor returns: when the constructor can revert, the statement has the premise
@@ -354,9 +358,9 @@ A result is only as good as these, link by link:
 ## Open work
 
 Each item has one owning workstream. It moves to the results only with a theorem and a receipt.
-G1 to G7 are checks to add; C1 to C7 widen the subset.
+G1 to G7 are checks the listed receipts lack; C1 to C7 widen the subset.
 
-Checks the driver and checker do not make yet:
+Checks the listed receipts lack:
 
 - **G1, premises.** The pinned `check-final` implements this check for the premises its audit
   (above) recognizes, but no receipt listed here uses it: each was written before the audit
@@ -407,7 +411,7 @@ Coverage, in the order the corpus measurement ranks it:
   empty data, as the compiler's code does, when a byte past the first n is not zero, and holds
   the word as its top n bytes. Inside an array or a struct, as a result and as a constructor
   parameter it stays refused, and no record has such a parameter yet. The driver's preflight
-  also admits one `bytes` or `string` result, but the pinned generic source stage takes only
+  also admits `bytes` and `string` results, but the pinned generic source stage takes only
   word, `int256` and `bytes32` results
   ([SourceCall.lean:84-90](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/SolidCore/Refinement/Generic/SourceCall.lean#L84-L90)),
   so dynamic results stay outside what is proved.
