@@ -194,7 +194,7 @@ mod tests {
     use crate::test_support::TestProject;
 
     #[cfg(unix)]
-    use crate::{formatter::tests::write_executable, test_support::process_exists};
+    use crate::{formatter::tests::write_executable, test_support::assert_process_stopped};
     #[cfg(unix)]
     use std::time::Instant;
 
@@ -235,8 +235,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn cancelled_discovery_stops_the_forge_lint_probe() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_discovery_stops_the_forge_lint_probe() {
         let project = TestProject::new();
         let forge = write_executable(
             &project,
@@ -259,7 +259,7 @@ mod tests {
 
         assert!(!available);
         assert!(start.elapsed() < FORGE_LINT_PROBE_TIMEOUT);
-        assert!(!process_exists(project.read_file("/fake-forge.pid").parse().unwrap()));
+        assert_process_stopped(project.read_file("/fake-forge.pid").parse().unwrap()).await;
     }
 
     #[cfg(unix)]

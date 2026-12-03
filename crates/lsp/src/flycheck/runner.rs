@@ -227,9 +227,7 @@ mod tests {
     use super::*;
     use crate::test_support::TestProject;
     #[cfg(unix)]
-    use crate::test_support::{
-        assert_process_stopped, process_exists, rediscovered_config, with_options,
-    };
+    use crate::test_support::{assert_process_stopped, rediscovered_config, with_options};
     #[cfg(unix)]
     use std::os::unix::{fs::symlink, process::ExitStatusExt};
     #[cfg(windows)]
@@ -436,7 +434,7 @@ mod tests {
 
         assert!(matches!(error, FlycheckError::Timeout));
         let pid = project.read_file("/flycheck-pid.txt").parse().unwrap();
-        assert!(!process_exists(pid));
+        assert_process_stopped(pid).await;
     }
 
     #[cfg(unix)]

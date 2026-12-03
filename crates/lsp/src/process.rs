@@ -71,16 +71,10 @@ pub(crate) async fn output(
             group.0 = None;
             io::Result::Ok(status)
         } => status?,
-        _ = time::sleep(timeout) => {
-            drop(group);
-            child.kill().await?;
-            return Err(ProcessError::Timeout);
-        }
-        _ = cancel => {
-            drop(group);
-            child.kill().await?;
-            return Err(ProcessError::Cancelled);
-        }
+        // Returning drops the group guard and then `child`, which kill both without waiting for
+        // them to exit.
+        _ = time::sleep(timeout) => return Err(ProcessError::Timeout),
+        _ = cancel => return Err(ProcessError::Cancelled),
     };
 
     Ok(Output { status, stdout, stderr })
