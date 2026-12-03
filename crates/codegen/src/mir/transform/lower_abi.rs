@@ -3087,7 +3087,9 @@ fn is_canonical_return_value_inner(
             .module
             .is_some_and(|module| module.function(function).return_components().len() == 1)
         && func.value_ty(value) == Some(ty.mir_type())
-        && (ty.is_scalar_word() || is_unmodified_call_result(func, value, *inst))
+        && (ty.is_scalar_word()
+            || !func.attributes.assembly_writes_memory
+                && is_unmodified_call_result(func, value, *inst))
     {
         return is_canonical_return_function(calls, function, ty);
     }
