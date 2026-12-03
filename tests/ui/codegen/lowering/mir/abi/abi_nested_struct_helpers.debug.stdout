@@ -77,7 +77,7 @@ fn @pair() {
     jumpi v35, bb7, bb10
   bb10:                                           ; preds = bb9
     v36 = add v34, 32
-    v37 = slt v13, v36
+    v37 = lt v13, v36
     jumpi v37, bb11, bb12
   bb12:                                           ; preds = bb10
     v38 = calldataload v34
@@ -125,7 +125,7 @@ fn @pair() {
     jumpi v69, bb7, bb19
   bb19:                                           ; preds = bb18
     v70 = add v68, 32
-    v71 = slt v13, v70
+    v71 = lt v13, v70
     jumpi v71, bb11, bb20
   bb20:                                           ; preds = bb19
     v72 = calldataload v68
@@ -221,7 +221,7 @@ fn @pairs() {
     jumpi v39, bb8, bb9
   bb9:                                            ; preds = bb7
     v40 = add v38, 32
-    v41 = slt v35, v40
+    v41 = lt v35, v40
     jumpi v41, bb10, bb11
   bb11:                                           ; preds = bb9
     v42 = calldataload v38
@@ -322,7 +322,7 @@ fn @pairs() {
     jumpi v77, bb22, bb25
   bb25:                                           ; preds = bb24
     v78 = add v76, 32
-    v79 = slt v35, v78
+    v79 = lt v35, v78
     jumpi v79, bb10, bb26
   bb26:                                           ; preds = bb25
     v80 = calldataload v76
@@ -370,7 +370,7 @@ fn @pairs() {
     jumpi v111, bb22, bb32
   bb32:                                           ; preds = bb31
     v112 = add v110, 32
-    v113 = slt v35, v112
+    v113 = lt v35, v112
     jumpi v113, bb10, bb33
   bb33:                                           ; preds = bb32
     v114 = calldataload v110

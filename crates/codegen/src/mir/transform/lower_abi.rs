@@ -742,15 +742,7 @@ impl LowerAbiCx {
                         builder.func().value_slice_location(data) == Some(PtrLocation::Calldata);
                     let values = if calldata {
                         let (base, length) = decode_input(builder, data, true);
-                        let data_ty = MirType::Slice(PtrLocation::Calldata);
-                        decode_tuple(
-                            builder,
-                            base,
-                            length,
-                            &layout,
-                            data_ty,
-                            &calldata_type_helpers,
-                        )
+                        decode_tuple(builder, base, length, &layout, true, &calldata_type_helpers)
                     } else {
                         let key = (layout, memory_object(builder.func(), data));
                         let (layout, data_ty) = &key;
@@ -777,7 +769,7 @@ impl LowerAbiCx {
                             return true;
                         }
                         let (base, length) = decode_input(builder, data, false);
-                        decode_tuple(builder, base, length, layout, *data_ty, &memory_type_helpers)
+                        decode_tuple(builder, base, length, layout, false, &memory_type_helpers)
                     };
                     if let Some(result) = result {
                         // result = insert_value(undef, field0), ...
@@ -940,7 +932,7 @@ impl LowerAbiCx {
                 base,
                 length,
                 layout.as_ref(),
-                data_ty,
+                false,
                 memory_type_helpers,
             );
             // ret insert_value(undef, field0), ...
@@ -2158,8 +2150,7 @@ impl LowerAbiCx {
             let target_end = builder.add(base, word);
             let max_offset = builder.imm(u64::MAX);
             let offset_overflow = builder.gt(offset, max_offset);
-            // Signed, as in `fused_offset_invalid`.
-            let head_out_of_range = builder.sgt(target_end, input_end);
+            let head_out_of_range = builder.gt(target_end, input_end);
             *current = builder.revert_if(offset_overflow, offset_reason);
             *current =
                 builder.revert_if(head_out_of_range, RevertReason::InvalidCalldataArrayOffset);
@@ -2350,34 +2341,20 @@ impl LowerAbiCx {
         if builder.encodes_revert_reasons() {
             // Split so each comparison reports its own message; without revert strings, arrays
             // and bytes fuse them into one comparison below:
-            // if offset > 0xffffffffffffffff { revert(Error(offset_reason)) } (see the note)
-            //   or, for a fixed array of an unbounded input,
-            // if offset > input_end - base { revert(Error(offset_reason)) }
+            // if offset > 0xffffffffffffffff { revert(Error(offset_reason)) }
             // if offset > input_end - base { revert(Error("struct ... too short" | "stride")) }
             //   or, for arrays and bytes,
             // if target + 32 > input_end { revert(Error("invalid calldata array offset")) }
-            // NOTE: Without revert strings, an aggregate head of an unbounded input has no
-            // `u64::MAX` cap (CODEGEN-040), and revert strings must not change which inputs are
-            // accepted (CODEGEN-007), so its debug path skips the cap too. A fixed array checked
-            // by its first word below then keeps the default build's
-            // `offset > input_end - base` check, which rejects offsets that wrap below `base`.
+            let max_offset = builder.imm(u64::MAX);
+            let overflow = builder.gt(offset, max_offset);
+            *current = builder.revert_if(overflow, offset_reason);
             // solc decodes a fixed array with dynamic elements to memory through its array
             // decoder, which checks the first word before the element head sizes.
             let checks_first_word =
                 is_array_like || (!to_calldata && matches!(ty, AbiParamType::FixedArray { .. }));
-            if bounded_input || is_array_like {
-                let max_offset = builder.imm(u64::MAX);
-                let overflow = builder.gt(offset, max_offset);
-                *current = builder.revert_if(overflow, offset_reason);
-            } else if checks_first_word {
-                let remaining = builder.sub(input_end, base);
-                let overflow = builder.gt(offset, remaining);
-                *current = builder.revert_if(overflow, offset_reason);
-            }
             let (invalid, reason) = if checks_first_word {
-                // Signed, as in `fused_offset_invalid`.
                 let target_end = builder.add_offset(target, 32);
-                (builder.sgt(target_end, input_end), RevertReason::InvalidCalldataArrayOffset)
+                (builder.gt(target_end, input_end), RevertReason::InvalidCalldataArrayOffset)
             } else {
                 let remaining = builder.sub(input_end, base);
                 (builder.gt(offset, remaining), Self::aggregate_short_reason(ty, to_calldata))
@@ -2405,11 +2382,7 @@ impl LowerAbiCx {
     /// A bounded input is checked against `input_end - base - 32`, which cannot wrap given the
     /// checked head word and also rejects offsets above `u64::MAX` and offsets that wrap
     /// `base + offset + 32`. An unbounded one keeps the `u64::MAX` test, since `abi.decode` of a
-    /// long input would otherwise accept offsets solc rejects, and compares the head end with the
-    /// input end as signed values, which rejects every offset once inline assembly sets a length
-    /// that puts the input end at or above `2**255`. This differs from solc's
-    /// `iszero(slt(add(target, 31), input_end))` only for a forged target of `2**255 - 32`
-    /// (CODEGEN-041).
+    /// long input would otherwise accept offsets solc rejects.
     fn fused_offset_invalid(
         builder: &mut FunctionBuilder<'_>,
         base: ValueId,
@@ -2424,12 +2397,12 @@ impl LowerAbiCx {
             let max_offset = builder.sub(remaining, word);
             return builder.gt(offset, max_offset);
         }
-        // offset > u64::MAX || base + offset + 32 >s input_end
+        // offset > u64::MAX || base + offset + 32 > input_end
         let target = builder.add(base, offset);
         let target_end = builder.add_offset(target, 32);
         let max_offset = builder.imm(u64::MAX);
         let overflow = builder.gt(offset, max_offset);
-        let out_of_range = builder.sgt(target_end, input_end);
+        let out_of_range = builder.gt(target_end, input_end);
         builder.or(overflow, out_of_range)
     }
 
@@ -2681,19 +2654,18 @@ impl LowerAbiCx {
 }
 
 /// Decodes an ABI tuple of `length` bytes at `base`, as an external entry decodes its own
-/// calldata when `data_ty` is a calldata slice: offsets resolve against the base, every read stays
-/// below the end, and dynamic values are copied into memory. Reading a calldata slice directly
-/// spares the copy of the whole encoding into memory that decoding a memory object needs. Returns
-/// the fields cast to their declared types.
+/// calldata when `calldata` holds: offsets resolve against the base, every read stays below the
+/// end, and dynamic values are copied into memory. Reading a calldata slice directly spares the
+/// copy of the whole encoding into memory that decoding a memory object needs. Returns the fields
+/// cast to their declared types.
 fn decode_tuple(
     builder: &mut FunctionBuilder<'_>,
     base: ValueId,
     length: ValueId,
     layout: &AbiParamLayout,
-    data_ty: MirType,
+    calldata: bool,
     helpers: &FxHashMap<AbiParamType, FunctionId>,
 ) -> Vec<ValueId> {
-    let calldata = data_ty == MirType::Slice(PtrLocation::Calldata);
     let head_size = layout.checked_head_size().expect("checked ABI layout");
     let mut current = builder.current_block();
     let input_end =
@@ -2701,21 +2673,6 @@ fn decode_tuple(
 
     let mut values = Vec::with_capacity(layout.types.len());
     let static_layout = layout.types.iter().all(|ty| !ty.is_dynamic());
-    // Memory slices hold return data or static buffers, whose length the compiler sets.
-    if static_layout
-        && data_ty != MirType::Slice(PtrLocation::Memory)
-        && layout.types.iter().any(contains_fixed_array)
-    {
-        // solc's fixed array decoder compares the array's offset with the input end as signed
-        // values, which rejects an input that inline assembly made end at or above 2**255.
-        // NOTE: One check at the base agrees with solc's check at each array unless assembly
-        // also forged the base of a calldata input to just below 2**255 (CODEGEN-041).
-        // if !(base + 31 <s input_end) { revert }
-        builder.switch_to_block(current);
-        let last = builder.add_offset(base, 31);
-        let in_range = builder.slt(last, input_end);
-        current = builder.revert_if_zero(in_range, RevertReason::InvalidCalldataArrayOffset);
-    }
     let mut head_offset = 0_u64;
     for ty in &layout.types {
         builder.switch_to_block(current);
@@ -2778,12 +2735,6 @@ fn decode_input(
 /// Returns the head size of a layout the preflight scan accepted.
 fn abi_head_size(ty: &AbiParamType) -> u64 {
     ty.checked_head_size().expect("ABI head size exceeds u64 range")
-}
-
-/// Returns whether `ty` is or contains a fixed array.
-fn contains_fixed_array(ty: &AbiParamType) -> bool {
-    matches!(ty, AbiParamType::FixedArray { .. })
-        || ty.children().any(|child| contains_fixed_array(child))
 }
 
 /// Returns whether shared calldata decoders also decode `ty` nested in other values, which makes

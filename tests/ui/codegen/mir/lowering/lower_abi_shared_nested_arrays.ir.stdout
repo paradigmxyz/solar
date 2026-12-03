@@ -518,7 +518,7 @@ fn @decode_memory_type(arg0: i256, arg1: i256, arg2: i256) -> i256 [may_return_m
     v1 = add v0, arg1
     v3 = add v1, 32
     v28 = shr v0, 64
-    v5 = slt arg2, v3
+    v5 = lt arg2, v3
     v30 = zext i1 v5 to i256
     v31 = or v28, v30
     v6 = ne v31, 0

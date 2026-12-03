@@ -252,7 +252,7 @@ fn @decode_aggregate.3(arg0: i256, arg1: i256) [may_return_memory, return_abi=[i
     v10 = add v8, arg0
     v13 = add v10, 32
     v42 = shr v8, 64
-    v15 = slt v3, v13
+    v15 = lt v3, v13
     v44 = zext i1 v15 to i256
     v45 = or v42, v44
     v16 = ne v45, 0
@@ -291,7 +291,7 @@ fn @decode_aggregate.4(arg0: i256, arg1: i256) -> i256 [may_return_memory] {
     v7 = add v5, arg0
     v10 = add v7, 32
     v37 = shr v5, 64
-    v12 = slt v3, v10
+    v12 = lt v3, v10
     v39 = zext i1 v12 to i256
     v40 = or v37, v39
     v13 = ne v40, 0

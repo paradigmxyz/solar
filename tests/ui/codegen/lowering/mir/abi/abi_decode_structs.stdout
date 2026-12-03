@@ -110,7 +110,7 @@ fn @dNested() {
     v44 = add v20, v43
     v46 = add v44, 32
     v128 = shr v43, 64
-    v48 = slt v16, v46
+    v48 = lt v16, v46
     v130 = zext i1 v48 to i256
     v131 = or v128, v130
     v49 = ne v131, 0
@@ -225,7 +225,7 @@ fn @dDynArr() {
     v9 = add v43, v7
     v12 = add v9, 32
     v51 = shr v7, 64
-    v14 = slt v5, v12
+    v14 = lt v5, v12
     v53 = zext i1 v14 to i256
     v54 = or v51, v53
     v15 = ne v54, 0
@@ -337,7 +337,7 @@ fn @decode_memory_type.6(arg0: i256, arg1: i256, arg2: i256) -> i256 [may_return
     v10 = add v1, v9
     v12 = add v10, 32
     v72 = shr v9, 64
-    v14 = slt arg2, v12
+    v14 = lt arg2, v12
     v74 = zext i1 v14 to i256
     v75 = or v72, v74
     v15 = ne v75, 0
@@ -364,7 +364,7 @@ fn @decode_memory_type.6(arg0: i256, arg1: i256, arg2: i256) -> i256 [may_return
     v50 = add v49, v1
     v51 = add v50, 32
     v77 = shr v49, 64
-    v53 = slt arg2, v51
+    v53 = lt arg2, v51
     v79 = zext i1 v53 to i256
     v80 = or v77, v79
     v54 = ne v80, 0

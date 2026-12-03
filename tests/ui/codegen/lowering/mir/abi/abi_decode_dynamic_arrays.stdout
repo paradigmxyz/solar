@@ -62,7 +62,7 @@ fn @bools() {
     v8 = add v72, v6
     v11 = add v8, 32
     v87 = shr v6, 64
-    v13 = slt v4, v11
+    v13 = lt v4, v11
     v89 = zext i1 v13 to i256
     v90 = or v87, v89
     v14 = ne v90, 0
@@ -149,7 +149,7 @@ fn @strs() {
     v8 = add v99, v6
     v11 = add v8, 32
     v118 = shr v6, 64
-    v13 = slt v4, v11
+    v13 = lt v4, v11
     v120 = zext i1 v13 to i256
     v121 = or v118, v120
     v14 = ne v121, 0
@@ -220,7 +220,7 @@ fn @strs() {
     v31 = add v11, v30
     v33 = add v31, 32
     v125 = shr v30, 64
-    v35 = slt v4, v33
+    v35 = lt v4, v33
     v127 = zext i1 v35 to i256
     v128 = or v125, v127
     v36 = ne v128, 0
@@ -274,7 +274,7 @@ fn @mixed() {
     v21 = add v80, v19
     v24 = add v21, 32
     v91 = shr v19, 64
-    v26 = slt v10, v24
+    v26 = lt v10, v24
     v93 = zext i1 v26 to i256
     v94 = or v91, v93
     v27 = ne v94, 0
@@ -374,7 +374,7 @@ fn @decode_memory_type(arg0: i256, arg1: i256, arg2: i256) -> i256 [may_return_m
     v1 = add v0, arg1
     v3 = add v1, 32
     v28 = shr v0, 64
-    v5 = slt arg2, v3
+    v5 = lt arg2, v3
     v30 = zext i1 v5 to i256
     v31 = or v28, v30
     v6 = ne v31, 0
