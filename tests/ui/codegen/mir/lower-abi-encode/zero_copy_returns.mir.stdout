@@ -3,7 +3,7 @@
 ; function dirtyTail() external pure returns (bytes memory b) [selector 0xc2a98a0e]
 fn @dirtyTail() -> ptr<memory> [selector=0xc2a98a0e, pure, abi_params=[], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
   bb0:
-    v0 = alloc zeroed checked 96
+    v0 = alloc zeroed checked bytes 96
     mstore v0, 33
     jump bb1
   bb1:                                            ; preds = bb0, bb3
@@ -42,7 +42,7 @@ fn @dirtyTail() -> ptr<memory> [selector=0xc2a98a0e, pure, abi_params=[], abi_re
 ; function emptyBytes() external pure returns (bytes memory) [selector 0x55c4baff]
 fn @emptyBytes() -> ptr<memory> [selector=0x55c4baff, pure, abi_params=[], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
   bb0:
-    v0 = alloc zeroed checked 32
+    v0 = alloc zeroed checked bytes 32
     mstore v0, 0
     ret v0
 }
@@ -50,7 +50,7 @@ fn @emptyBytes() -> ptr<memory> [selector=0x55c4baff, pure, abi_params=[], abi_r
 ; function emptyString() external pure returns (string memory) [selector 0x5049975a]
 fn @emptyString() -> ptr<memory> [selector=0x5049975a, pure, abi_params=[], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
   bb0:
-    v0 = alloc zeroed checked 32
+    v0 = alloc zeroed checked bytes 32
     mstore v0, 0
     ret v0
 }

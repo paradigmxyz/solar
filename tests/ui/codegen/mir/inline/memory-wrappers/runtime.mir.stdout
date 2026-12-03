@@ -42,7 +42,7 @@ fn @copy(arg0: ptr<memory>) -> ptr<memory> [pure] {
     v3 = add v2, 32
     v4 = lt v3, v0
     icall panic_if<0x41>, v4
-    v5 = alloc zeroed checked v3
+    v5 = alloc zeroed checked bytes v3
     mstore v5, v0
     jump bb1
   bb1:                                            ; preds = bb0, bb3

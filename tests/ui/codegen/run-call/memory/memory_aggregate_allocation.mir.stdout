@@ -3,7 +3,7 @@
 ; function allocate() external pure returns (uint256) [selector 0xabaa9916]
 fn @allocate() -> i256 [selector=0xabaa9916, pure, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = alloc zeroed checked 96
+    v0 = alloc zeroed checked bytes 96
     mstore v0, 35
     v1 = mload v0
     v2 = gt v1, 34
@@ -51,7 +51,7 @@ fn @allocate() -> i256 [selector=0xabaa9916, pure, abi_params=[], abi_returns=[w
     icall panic_if<0x32>, v42
     v43 = ptradd v40, 32
     mstore v43, 4
-    v44 = alloc zeroed checked 64
+    v44 = alloc zeroed checked bytes 64
     mstore v44, 6
     v45 = mload v23
     v46 = gt v45, 2

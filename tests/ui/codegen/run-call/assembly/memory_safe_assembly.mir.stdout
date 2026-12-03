@@ -95,7 +95,7 @@ fn @throughLoaded(arg0: i256, arg1: i256) -> i256 [selector=0xf8085a08, pure, ab
     v23 = keccak256_packed (uint256 arg0, uint256 23)
     v24 = alloc zeroed checked 160
     mstore v24, 4
-    v25 = alloc zeroed checked 96
+    v25 = alloc zeroed checked bytes 96
     mstore v25, 64
     v26 = ptrtoint ptr<memory> v24 to i256
     v27 = add v26, 32

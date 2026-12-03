@@ -142,7 +142,7 @@ fn @setThenAlloc(arg0: slice<calldata>, arg1: i256) -> i256 [selector=0x8fc72899
   bb0:
     v0 = mapping_slot_bytes arg0, 0
     sstore v0, arg1 !metadata(storage=symbolic(v0))
-    v1 = alloc zeroed checked 64
+    v1 = alloc zeroed checked bytes 64
     mstore v1, 32
     v2 = mload v1
     ret v2
