@@ -295,9 +295,9 @@ them was rerun at the earlier pin or the current one.
 (`tools/certify/certify WhileSum.sol natspec`, every Lean package built from source) at this
 repository's `942b3668d` and solidity-lean's `0751c3cc4` printed
 `CERTIFIED: whilesum_cc045707: bounded loop tier: Certified.whilesum_cc045707.Final.final checked`.
-The record names the compiler's checkout (`942b3668d`, no uncommitted changes), the compiler
-options and the pinned solc by sha256; it holds no further build provenance for the compiler
-binary. The contract is committed to neither repository. It is
+The record holds the compiler's checkout (`942b3668d`, no uncommitted changes), its version
+(`0.8.39+commit.942b3668.solar.0.3.1-dev`) and the options, and the pinned solc by sha256; it
+holds no further build provenance for the compiler binary. The contract is committed to neither repository. It is
 
 ```solidity
 contract WhileSum {
