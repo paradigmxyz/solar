@@ -1233,7 +1233,6 @@ impl<'gcx> EvmCodegen<'gcx> {
                 let mut visiting = DenseBitSet::new_empty(func.num_values());
                 let mut memo = HeapPrefixCache::default();
                 let mut derive = |value| {
-                    memo.steps = 0;
                     Self::heap_prefix_offset(
                         func,
                         value,
@@ -1357,6 +1356,7 @@ impl<'gcx> EvmCodegen<'gcx> {
         visiting: &mut DenseBitSet<ValueId>,
         memo: &mut HeapPrefixCache,
     ) -> Option<u64> {
+        memo.steps = 0;
         let reach = Self::heap_prefix_reach(
             func,
             value,
