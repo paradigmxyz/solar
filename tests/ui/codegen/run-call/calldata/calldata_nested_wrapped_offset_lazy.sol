@@ -11,7 +11,9 @@
 // Reading the length of a dynamic field through a wrapped pointer stays lazy and returns zero, as
 // solc does, and so does copying a static struct field out of a wrapped struct: only a copy of an
 // array or `bytes` to memory checks the address as an unsigned value. Assigning a struct with such
-// a field to storage and emitting it as an indexed topic read calldata the same lazy way.
+// a field to storage and emitting it as an indexed topic do not use that check, so a struct whose
+// `bytes` head wraps to address 0 still reads lazily; other wrapped offsets revert there
+// (CODEGEN-023).
 contract C {
     struct S {
         uint256 a;
