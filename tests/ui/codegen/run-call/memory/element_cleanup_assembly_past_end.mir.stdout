@@ -1,0 +1,11 @@
+; === ROOT/tests/ui/codegen/run-call/memory/element_cleanup_assembly_past_end.sol:ElementCleanupAssemblyPastEnd ===
+@module ElementCleanupAssemblyPastEnd
+; function pastEnd(uint8[1] memory a, uint256[1] memory b) external pure returns (uint256 r) [selector 0x568e5551]
+fn @pastEnd(arg0: ptr<memory>, arg1: ptr<memory>) -> i256 [selector=0x568e5551, pure, abi_params=[array<1, uint8>, array<1, uint256>], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = ptrtoint ptr<memory> arg0 to i256
+    v1 = add v0, 32
+    v2 = mload v1
+    v3 = and v2, 255
+    ret v3
+}

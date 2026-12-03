@@ -82,6 +82,7 @@ impl MirPass for ElementCleanup {
         module: &mut Module,
         _analyses: &mut ModuleAnalyses,
     ) -> bool {
+        let unsafe_assembly = module.has_unsafe_assembly();
         let initial = transitive_bounds(module, None);
         let mut params = param_bounds(module, &initial);
         // Narrow origins also prove that array stores use ordinary word boundaries.
@@ -92,9 +93,10 @@ impl MirPass for ElementCleanup {
         }
         if tracing::enabled!(tracing::Level::TRACE) {
             for (id, func) in module.functions.iter_enumerated() {
+                let objects = object_bounds(func, id, &params, unsafe_assembly);
                 tracing::trace!(
                     function = %func.name,
-                    store = store_bound(func, Some(&object_bounds(func, id, &params))),
+                    store = store_bound(func, Some(&objects)),
                     transitive = transitive[id],
                     params = ?func
                         .params
@@ -122,7 +124,7 @@ impl MirPass for ElementCleanup {
                     func.attributes.array_element_bits.insert(index, origin.max(reading));
                 }
             }
-            let objects = object_bounds(func, id, &params);
+            let objects = object_bounds(func, id, &params, unsafe_assembly);
             // Publish the width of an array this function returns, so its caller can
             // re-encode the payload in one copy. A fresh array holds what this function
             // and its callees store; a returned parameter holds that and what it arrived
@@ -269,6 +271,11 @@ fn covers(objects: &FxHashMap<ValueId, u32>, object: ValueId, reading: u32, bits
 /// offset of zero counts only in a constant-size allocation, whose first word, length or not,
 /// is tracked like any element. Every fixed array and struct has a constant size, so only a
 /// runtime-sized allocation is known to start with a length word.
+///
+/// A constant offset must also stay inside the object: it fits a constant-size allocation, or the
+/// address is `ptradd object, offset`, which the compiler emits only for an element its type or a
+/// bounds check proves inside. Inline assembly reaches an offset through `ptrtoint` and `add`, and
+/// may read past the object's end, into a word no width bound covers.
 fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
     let (InstKind::Load(address, PtrLocation::Memory)
     | InstKind::Store(address, _, PtrLocation::Memory)) = func.inst(inst).kind
@@ -276,8 +283,14 @@ fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
         return None;
     };
     let (object, offset, index) = func.word_access(address)?;
-    let length = index.is_none() && offset == 0 && func.alloc_size(object).is_none();
-    (!length && func.value_ty(object) == Some(MirType::MEMPTR)).then_some(object)
+    let inside = index.is_some()
+        || func.alloc_size(object).is_some_and(|size| {
+            offset.checked_add(EvmMemoryLayout::WORD_SIZE).is_some_and(|end| end <= size)
+        })
+        || offset != 0
+            && matches!(*func.value(address), Value::Inst(ptradd)
+                if matches!(func.inst(ptradd).kind, InstKind::PtrAdd(base, _) if base == object));
+    (inside && func.value_ty(object) == Some(MirType::MEMPTR)).then_some(object)
 }
 
 /// Whether storing `length` into the header of `object` keeps every element read inside the
@@ -479,7 +492,8 @@ fn transitive_bounds(
         .functions
         .iter_enumerated()
         .map(|(id, func)| {
-            let objects = params.map(|params| object_bounds(func, id, params));
+            let objects =
+                params.map(|params| object_bounds(func, id, params, module.has_unsafe_assembly()));
             store_bound(func, objects.as_ref())
         })
         .collect();
@@ -546,7 +560,7 @@ fn param_bounds(
     for _ in 0..MAX_ROUNDS {
         let mut changed = false;
         for (caller, func) in module.functions.iter_enumerated() {
-            let objects = object_bounds(func, caller, &bounds);
+            let objects = object_bounds(func, caller, &bounds, module.has_unsafe_assembly());
             let reading = transitive[caller];
             let mut visit = |callee: FunctionId, args: &[ValueId]| {
                 for (index, &arg) in args.iter().enumerate() {
@@ -589,6 +603,7 @@ fn object_bounds(
     func: &Function,
     id: FunctionId,
     params: &FxHashMap<(FunctionId, ArgIdx), u32>,
+    unsafe_assembly: bool,
 ) -> FxHashMap<ValueId, u32> {
     let mut bounds = FxHashMap::default();
     for index in 0..func.num_values() {
@@ -599,8 +614,12 @@ fn object_bounds(
                     bounds.insert(value, bound);
                 }
             }
-            // The canonical empty array lives at the zero slot and holds no elements.
-            Value::Immediate(_) if func.value_u64(value) == Some(EvmMemoryLayout::ZERO_SLOT) => {
+            // The canonical empty array lives at the zero slot and holds no elements, unless
+            // inline assembly that is not memory-safe wrote the zero slot.
+            Value::Immediate(_)
+                if !unsafe_assembly
+                    && func.value_u64(value) == Some(EvmMemoryLayout::ZERO_SLOT) =>
+            {
                 bounds.insert(value, 0);
             }
             _ => {}
