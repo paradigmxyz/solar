@@ -29,12 +29,12 @@ Terms used below:
 
 | What | Pin |
 |---|---|
-| Compiler (this repository) | `6cd28f94e76e25c7355f4f90e9db86f73c38bc4c`, the revision used for the reported runs |
-| solidity-lean, the Lean side | `14cae3423449db536dbe44dc8c1fecf0a5941e15`, from [solidity-lean.rev](../tools/certify/solidity-lean.rev) |
-| Lean | `leanprover/lean4:v4.35.0` ([lean-toolchain](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/lean-toolchain)) |
+| Compiler (this repository) | `6cd28f94e76e25c7355f4f90e9db86f73c38bc4c` for the legacy runs below, `942b3668d90457c2c7796833169846b27180a2b9` for the whilesum run |
+| solidity-lean, the Lean side | `0751c3cc4a99ca775628d758be813af85921ab66`, from [solidity-lean.rev](../tools/certify/solidity-lean.rev) |
+| Lean | `leanprover/lean4:v4.35.0` ([lean-toolchain](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/lean-toolchain)) |
 | Mathlib | `v4.35.0`, `56a005855ea17e0b0958f73ec801ae140b0a1679` |
 | EthLib | `2cd5d14a6a2f6fd22ef6b68423e45cfa3a21001a` |
-| EVMYulLean | vendored from `b08573c65e33feb5331abe2b7c1d76be89bb8eff`, changed only where Lean 4.35 rejects it ([vendor/README.md](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/vendor/README.md)) |
+| EVMYulLean | vendored from `b08573c65e33feb5331abe2b7c1d76be89bb8eff`, changed only where Lean 4.35 rejects it ([vendor/README.md](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/vendor/README.md)) |
 | solc, for the source AST | 0.8.35, by sha256 in [pins.json](../tools/certify/pins.json) |
 | Compiler options | `-Ogas --evm-version osaka` |
 
@@ -48,19 +48,19 @@ Three things, all fixed by the pins above.
 
 **The source.** The meaning of a Solidity contract is SolidCore, a Lean semantics of a subset of
 Solidity. Pinned solc parses the contract, and
-[solc_ast_to_lean_source.py](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/scripts/solc_ast_to_lean_source.py) translates its AST into
+[solc_ast_to_lean_source.py](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/scripts/solc_ast_to_lean_source.py) translates its AST into
 SolidCore syntax. SolidCore's type checker must accept the result, and its interpreter defines a
-run (`Source.run` at a fixed fuel, [Statement.lean:79-108](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/SolidCore/Refinement/Statement.lean#L79-L108)).
+run (`Source.run` at a fixed fuel, [Statement.lean:79-108](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/SolidCore/Refinement/Statement.lean#L79-L108)).
 The compiler's own front end is never the source of truth: nothing below depends on its HIR
 being right.
 
 **The machine.** The EVM is EthLib's `processMessage` (EthLib is a Lean model of Ethereum's execution layer) at
 the Fusaka fork, the fork of the `osaka` EVM version the compiler targets, with gas metered as a
 natural number. `Final.Target.runWith gas code call`
-([Final.lean:412-439](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/Final.lean#L412-L439)) runs `code` on one message frame with
+([Final.lean:412-439](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/Final.lean#L412-L439)) runs `code` on one message frame with
 `gas` gas, in a fixed world: the contract at `0x1000` holding the call's storage, the caller at
 `0x2000`, and a fixed block and transaction
-([Statement.lean:125-159](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/SolidCore/Refinement/Statement.lean#L125-L159)). It observes
+([Statement.lean:125-159](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/SolidCore/Refinement/Statement.lean#L125-L159)). It observes
 success, return data, logs (only on success) and the contract's storage.
 
 **The bytes.** Each statement is about the exact runtime bytecode of one compiler run. Its first
@@ -71,7 +71,7 @@ checks the equality by evaluation.
 
 ## The statement
 
-The four obligations every published statement is built from are defined in [Verify/Shapes.lean](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/Shapes.lean#L40-L72), over
+The four obligations every published statement is built from are defined in [Verify/Shapes.lean](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/Shapes.lean#L40-L72), over
 a source semantics `S` and program `p`, the bytecode `code`, a precondition `Valid` on calls,
 the allowed statuses `Allowed`, a postcondition `Post` and a gas bound `G`:
 
@@ -112,31 +112,31 @@ below `2^64`, and at every gas from the bound up to `2^256` the bytes give exact
 revert look the same to the observer, which is why `Resources` asks for the source's exact result
 rather than for "no out of gas".
 
-`Certified.bytecode_total` ([Shapes.lean:92-101](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/Shapes.lean#L92-L101)) restates
+`Certified.bytecode_total` ([Shapes.lean:92-101](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/Shapes.lean#L92-L101)) restates
 the bundle about the bytes alone: at every gas from the bound up to `2^256`, every valid call ends, with an allowed status,
 meeting the postcondition. `Certified.agree` gives source and bytes the same observable there.
 
 Weaker shapes exist, and a run reports which one it reached:
 
-- `Functional` ([Shapes.lean:76-81](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/Shapes.lean#L76-L81)) drops `Resources`. It is
+- `Functional` ([Shapes.lean:76-81](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/Shapes.lean#L76-L81)) drops `Resources`. It is
   never reported as the strongest status.
-- `Compiled` ([ShapeGeneric.lean:76-81](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/ShapeGeneric.lean#L76-L81)) has no
+- `Compiled` ([ShapeGeneric.lean:76-81](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/ShapeGeneric.lean#L76-L81)) has no
   specification: any status is allowed, and its equivalence admits an inert failure only below
   the gas bound (`EquivG`).
-- `OpenFunctional` ([ShapeOpen.lean:121-132](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/ShapeOpen.lean#L121-L132)) quantifies
+- `OpenFunctional` ([ShapeOpen.lean:121-132](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/ShapeOpen.lean#L121-L132)) quantifies
   over admitted outside worlds for contracts that read other accounts. Its equivalence also lets the bytes
   give a result from a world outside the admitted ones, and it has no `Resources`, so it is never
   the strongest status.
 
 A statement whose specification solar-verify exports also carries `NonVacuous`, generated per contract
-(for example [events/Statement.lean:40-45](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Certified/events/Statement.lean#L40-L45)): some
+(for example [events/Statement.lean:40-45](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Certified/events/Statement.lean#L40-L45)): some
 valid call has an observable the postcondition rejects, and some valid call has a revert the
 allowed statuses reject. It does not say the source produces either: it says neither predicate
 is trivially true, so a postcondition of `True` and an allowed set of everything fail it.
 
 `Valid` for the generic driver ([generic.py](../tools/certify/generic.py), which takes any contract in the
 supported subset without per-contract proofs) is `genericValid`
-([ShapeGeneric.lean:168-169](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/ShapeGeneric.lean#L168-L169)): one of the listed
+([ShapeGeneric.lean:168-169](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/ShapeGeneric.lean#L168-L169)): one of the listed
 functions, ABI-encoded with argument words below `2^256`, any value, and any storage that holds
 every slot the constructor writes.
 
@@ -145,7 +145,7 @@ every slot the constructor writes.
 The bytes are related to the source in stages, each a kernel-checked theorem:
 
 1. **Source to MIR.** `Generic.Stage.check`
-   ([Stage.lean:187-189](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/SolidCore/Refinement/Generic/Stage.lean#L187-L189)) evaluates, in
+   ([Stage.lean:187-189](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/SolidCore/Refinement/Generic/Stage.lean#L187-L189)) evaluates, in
    the kernel, that each function's erased SolidCore body and the compiler's first lowered MIR
    agree as symbolic trees. `stageAt` turns a passing check into a `Stage` from SolidCore to MIR
    on every covered call.
@@ -156,11 +156,11 @@ The bytes are related to the source in stages, each a kernel-checked theorem:
    the final EVM IR, from a certificate the driver infers and the kernel re-derives. It also gives
    the gas bound: 22100 gas per executed item plus memory, which is coarse.
 4. **Composition.** `Shapes.compiled_of`
-   ([ShapeGeneric.lean:136-164](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/ShapeGeneric.lean#L136-L164)) composes the three into
+   ([ShapeGeneric.lean:136-164](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/ShapeGeneric.lean#L136-L164)) composes the three into
    `Compiled`.
 5. **The specification.** solar-verify exports the contract's NatSpec specification to Lean
    (`--emit-lean-spec`). `Compiled.certified_of_holds`
-   ([ShapeSpecExport.lean:69-74](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/ShapeSpecExport.lean#L69-L74)) turns a Lean proof
+   ([ShapeSpecExport.lean:69-74](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/ShapeSpecExport.lean#L69-L74)) turns a Lean proof
    that the source meets it into `Certified` with `bundlePost` as `Post` and `bundleAllowed` as
    `Allowed`. The proof is Lean, written by [spec_connect.py](../tools/certify/spec_connect.py);
    solar-verify's own SMT verdict is not used.
@@ -168,7 +168,12 @@ The bytes are related to the source in stages, each a kernel-checked theorem:
 Loops need a cut point per back edge, with an invariant and a ranking function. They are found by
 untrusted inference ([loop_infer.py](../tools/certify/loop_infer.py), Spacer and interval bounds),
 and the kernel checks the resulting obligations. A discovery tool's answer is input to a proof,
-never evidence.
+never evidence. A `while` loop with no counted shape takes the abstract-exit route
+([loop_cuts.py](../tools/certify/loop_cuts.py)): the invariant is the loop's
+`@custom:invariant`, the ranking function is read from its condition, and
+`final_of_absV_spec` ([FinalSpecA.lean:31](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/LoopSource/Multi/FinalSpecA.lean#L31))
+joins the kernel-checked obligations to the exported specification. Its statement covers only
+calls whose loop runs at most an iteration bound K.
 
 ## How a run is checked
 
@@ -176,7 +181,7 @@ never evidence.
 requires nor verifies the compiler's recorded build provenance, so it cannot show that the binary
 was built from a clean tree, and no record it writes counts as a result on this page. The Rust
 driver (`crates/certify`) is to replace it as the record writer. Regeneration through it is pending: it
-calls the checker's `modules` command, which the pinned checker at solidity-lean `14cae342` does not
+calls the checker's `modules` command, which the pinned checker at solidity-lean `0751c3cc` does not
 expose yet. `scripts/certify` stops with an error when a
 step below fails. It uses the pinned
 solidity-lean checkout and a compiler built from this checkout's committed sources (outside CI a
@@ -188,18 +193,18 @@ axioms. When the contract's directory has a `shape.json`, it then writes the pub
 `Certified.<name>.Final.final` proves it, and builds both.
 
 The published statement then passes `certify check-final`
-([CheckFinal.lean:170-260](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Certify/Audit/CheckFinal.lean#L170-L260)), which reads the
+([CheckFinal.lean:170-260](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Certify/Audit/CheckFinal.lean#L170-L260)), which reads the
 compiled environments with nothing but Lean imported. It requires that the statement is a
 definition in its own module that imports no proof, that `final` has exactly that type, that the
 statement is not `True`, and that `final` and everything under the contract's namespace use only
 `propext`, `Classical.choice` and `Quot.sound`. Its
-[premise audit](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Certify/Audit/Premises.lean)
+[premise audit](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Certify/Audit/Premises.lean)
 checks the premises it recognizes, and no receipt listed here was checked with it. It refuses a
 statement that assumes a runner or model premise, and one that assumes a hash,
 separation or environment premise unless something witnesses that all of the statement's
 premises can hold together: a claim the statement makes outright, or a theorem from the run in
 the final proof's replay closure. `certify replay`
-([Replay.lean](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Certify/Audit/Replay.lean)) replays the whole closure down to `Init` from an
+([Replay.lean](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Certify/Audit/Replay.lean)) replays the whole closure down to `Init` from an
 empty environment in memory-capped workers, refusing `sorryAx`, `Lean.ofReduceBool`,
 `Lean.trustCompiler` and any other axiom. Given the run's bytes, `check-final` also checks that the statement's
 `runtimeBytes` literal is exactly those bytes and that every shape it applies takes `code`. Both
@@ -222,7 +227,8 @@ The kernel checks the theorem, not the record's prose.
 ## Results
 
 No contract has a result that meets this page's rule yet: a theorem at a pinned commit and a
-receipt of a run that checked it. No contract is `CERTIFIED`. The committed records of counter,
+receipt of a run that checked it. No record has the strongest status. The closest is whilesum
+(below), whose theorem and record are not committed yet. The committed records of counter,
 events, verify_counter and verify_token say `strongest` is true, and their theorem declarations exist,
 but none has a qualifying receipt: each record lists caveats that should have kept it below the
 strongest status. counter and verify_token record a solidity-lean checkout other than the pinned one
@@ -245,7 +251,7 @@ without that, a run prints `CHECKED`, never `CERTIFIED`.
 
 **counter.** The run printed
 `CERTIFIED counter (Counter): equivalence, termination, spec and resources by Certified.counter.Final.final`.
-The bytes are the pinned [bytecode.hex](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/Certified/counter/bytecode.hex). The statement is
+The bytes are the pinned [bytecode.hex](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Certified/counter/bytecode.hex). The statement is
 
 ```lean
 code.data.toList.map (·.toNat) = runtimeBytes ∧ NonVacuous ∧
@@ -283,6 +289,47 @@ The other committed directories reach less: `abi_hash`, `bank` and `mulx` record
 (no specification), and `c4`, `callsqrt`, `masks`, `reader` and `w4` record only stage results. None of
 them was rerun at the earlier pin or the current one.
 
+**whilesum, at the current pins.** A cold run of the generic driver
+(`tools/certify/certify WhileSum.sol natspec`, every Lean package built from source) at this
+repository's `942b3668d` and solidity-lean's `0751c3cc4` printed
+`CERTIFIED: whilesum_cc045707: bounded loop tier: Certified.whilesum_cc045707.Final.final checked`.
+The driver recorded the compiler's build provenance, a clean checkout of `942b3668d`. The
+contract is committed to neither repository. It is
+
+```solidity
+contract WhileSum {
+    /// @custom:ensures result + 1 >= n
+    /// @custom:ensures result <= n
+    function sum(uint256 n) external pure returns (uint256 s) {
+        uint256 i = 0;
+        /// @custom:invariant i <= n && (s + 1 == i || i == 0) && (s + 1 == i || s == 0)
+        while (i < n) {
+            s = i;
+            i++;
+        }
+    }
+}
+```
+
+The statement is `Shapes.Certified` for every iteration bound K up to 18,145,528,303,863. Its
+valid calls are `sum(uint256)` with an argument of at most K, no value and any storage. On
+them, from a gas bound of K × 1,016,600 + 1,524,903 (the loop checker's fixed fuel), the 59
+runtime bytes give the source's result, and the result meets both `ensures` clauses as
+solar-verify exported them, proved in Lean by `Certified.whilesum_cc045707.LoopSpec.sum_loop_spec`.
+The loop route takes no `@custom:succeeds-if`, so every revert is an allowed status, and the
+record says `strongest` is false for that reason. `NonVacuous` still holds: the postcondition
+rejects a result of `sum(0)`, and `sum(2)` succeeds in SolidCore, so bytes that revert on every
+valid call do not meet the statement. The kernel replayed all 36,732 constants of the final
+theorem's closure (closure sha256 `650a225e3c42…`), none trusted, with only the three axioms, and
+`check-final` confirmed that the statement's bytes are the run's. A call whose argument is past
+every bound is not covered: a `while` loop has no counted shape, so the obligation for any
+argument is unsupported.
+
+This is evidence, not a result: the theorem and its `record.json` are in the run's own
+`Certified/whilesum_cc045707` tree, which is not committed to solidity-lean, and the receipt is
+not published. whilesum becomes a result when that tree and its record are committed; this
+paragraph will then cite that commit.
+
 ## What the statements leave out
 
 These hold for every result above, and each record lists its own:
@@ -294,12 +341,13 @@ These hold for every result above, and each record lists its own:
   creation bytecode is stated only by a separate lifecycle route, for given constructor words,
   and no result on this page comes from it.
 - **Coarse gas.** Below the gas bound, equivalence admits a failure that changes nothing. The bound
-  comes from the assembly checker and is far above what a call costs.
+  comes from the assembly checker, for a loop from the loop checker's fixed fuel per iteration,
+  and is far above what a call costs.
 - **One call.** Nothing composes calls into a transaction sequence, and no statement covers
   re-entry.
 - **The source subset.** A contract outside it is refused with `BLOCKED: <feature>` before any
   build ([the supported subset](../tools/certify/README.md#the-generic-drivers-supported-subset),
-  [SUPPORTED_ENVELOPE.md](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/docs/SUPPORTED_ENVELOPE.md)). Refused today: imports, external
+  [SUPPORTED_ENVELOPE.md](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/docs/SUPPORTED_ENVELOPE.md)). Refused today: imports, external
   calls, contract creation, inline assembly, dynamic ABI parameters, dynamic results other than
   `bytes` and `string`, `bytesN` below 32 bytes except as a whole parameter of a public or
   external function, value transfer, `fallback` and `receive`, immutables, account and
@@ -335,7 +383,7 @@ A result is only as good as these, link by link:
 - **The EVM model.** EthLib at the pinned revision: every statement runs the runtime bytes with
   EthLib's `processMessage` at Osaka with a one-counter gas meter. The vendored EVMYulLean
   holds only the data types, `UInt256` and Keccak that the source semantics imports; no
-  theorem runs bytecode on it. solidity-lean's [EVM conformance job](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/conformance/evm/README.md)
+  theorem runs bytecode on it. solidity-lean's [EVM conformance job](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/conformance/evm/README.md)
   runs Ethereum's execution-spec-tests (`tests@v21.0.2`) through EthLib. Every selected case passes:
   the 1718 Osaka and 1152 Cancun state tests whose code uses only opcodes of the certified runtimes,
   every state test at every fork, and every Osaka and Cancun blockchain test. With ADD made wrong on
@@ -380,12 +428,12 @@ Checks the listed receipts lack:
   statement reads (`runWithFrom`). Testing those against the reference tests is open.
 - **G6, termination and gas.** A statement that the bytes do not run out of gas at any gas from the bound up to `2^256`;
   today `Resources` says they give the source's result there.
-  solidity-lean's [Verify/Gas/Loop](https://github.com/paradigmxyz/solidity-lean/tree/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/Gas/Loop)
+  solidity-lean's [Verify/Gas/Loop](https://github.com/paradigmxyz/solidity-lean/tree/0751c3cc4a99ca775628d758be813af85921ab66/Verify/Gas/Loop)
   proves a counted loop's gas bound per call, its own iteration count times the per-iteration gas
   plus the exit, in place of one bound for every call, and composes it over loops in sequence and
   nested. It is checked on the hand-maintained Counter export, not on a driver run: the loop route
   does not emit the per-call statement yet, so no record uses it.
-  [Verify/Gas/Path](https://github.com/paradigmxyz/solidity-lean/tree/14cae3423449db536dbe44dc8c1fecf0a5941e15/Verify/Gas/Path)
+  [Verify/Gas/Path](https://github.com/paradigmxyz/solidity-lean/tree/0751c3cc4a99ca775628d758be813af85921ab66/Verify/Gas/Path)
   separates the gas a step needs to proceed from the gas it charges, since SSTORE needs more than it
   charges, for one fixed 36-byte `set(uint256)` runtime at Fusaka. On a call with no value it proves
   both for the write: 2,378 needed and 2,277 charged to rewrite the same word, 5,077 for both to
@@ -413,11 +461,11 @@ Coverage, in the order the corpus measurement ranks it:
   parameter it stays refused, and no record has such a parameter yet. The driver's preflight
   also admits `bytes` and `string` results, but the pinned generic source stage takes only
   word, `int256` and `bytes32` results
-  ([SourceCall.lean:84-90](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/SolidCore/Refinement/Generic/SourceCall.lean#L84-L90)),
+  ([SourceCall.lean:84-90](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/SolidCore/Refinement/Generic/SourceCall.lean#L84-L90)),
   so dynamic results stay outside what is proved.
 - **C3** external calls in an open-world call-trace model, value transfer, `fallback` and
   `receive`.
-  solidity-lean's [call-trace slice 1](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/docs/CALL_TRACE_SLICE1.md)
+  solidity-lean's [call-trace slice 1](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/docs/CALL_TRACE_SLICE1.md)
   covers two contracts of 330 and 478 bytes. For each, it proves that every admitted run of the
   exact bytes on a call in scope, at any gas below `2^256`, gives SolidCore's result of the checked
   source under some lawful choice of callee results, or fails and leaves the contract's storage and
@@ -433,7 +481,10 @@ Coverage, in the order the corpus measurement ranks it:
   per-run theorems outside the published statement, with no receipt, and the driver does not emit
   them, so external calls stay refused.
 - **C4** contract creation, carried into later calls.
-- **C5** general loops with real loop specifications.
+- **C5** general loops with real loop specifications. The abstract-exit route proves a
+  top-level `while` loop against its exported specification for calls whose loop runs at most
+  an iteration bound (whilesum above, not committed yet). Loops past every bound and
+  `succeeds-if` conditions on the loop route stay open.
 - **C6** inline assembly, by proving common libraries once.
 - **C7** account and environment reads, constructor parameters and immutables, and recursion.
 
