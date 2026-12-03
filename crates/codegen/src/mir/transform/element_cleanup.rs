@@ -270,12 +270,11 @@ fn covers(objects: &FxHashMap<ValueId, u32>, object: ValueId, reading: u32, bits
 }
 
 /// The array a word element load or store accesses: a `ptr<memory>` object at a word-aligned
-/// offset. The word at an object's pointer counts as its length, never an element. That holds for
-/// every object with an origin except a fixed-array parameter or storage-array load, which this
-/// already treated so, and a partly omitted tuple, whose first field keeps its mask. The zeroed
-/// allocations `new` makes for dynamic arrays and bytes have a constant size once their length
-/// folds, and assembly may store a larger length there, which lets an index pass the bounds check
-/// past the allocation.
+/// offset. The word at an object's pointer counts as its length, never an element; the first
+/// element of a fixed-array parameter or storage-array load, and the first field of a partly
+/// omitted tuple, keep their masks. The zeroed allocations `new` makes for dynamic arrays and
+/// bytes have a constant size once their length folds, and assembly may store a larger length
+/// there, which lets an index pass the bounds check past the allocation.
 fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
     let (InstKind::Load(address, PtrLocation::Memory)
     | InstKind::Store(address, _, PtrLocation::Memory)) = func.inst(inst).kind
