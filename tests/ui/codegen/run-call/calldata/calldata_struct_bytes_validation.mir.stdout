@@ -28,8 +28,8 @@ fn @copy(arg0: slice<calldata>) -> i256 [selector=0xd1ee4a1a, pure, abi_params=[
     v20 = gt v18, 0xffffffffffffffff
     icall revert_if<invalid_calldata_tail_length>, v20
     v21 = add v8, 32
-    v22 = sub v19, v18
-    v23 = slt v22, v21
+    v22 = add v21, v18
+    v23 = lt v19, v22
     icall revert_if<calldata_tail_too_short>, v23
     v24 = inttoptr i256 v21 to ptr<calldata>
     v25 = make_calldata_slice v24, v18
@@ -467,8 +467,8 @@ fn @copyArray(arg0: slice<calldata>) -> i256 [selector=0x58bdfbf3, pure, abi_par
     v35 = gt v33, 0xffffffffffffffff
     icall revert_if<invalid_calldata_tail_length>, v35
     v36 = add v23, 32
-    v37 = sub v34, v33
-    v38 = slt v37, v36
+    v37 = add v36, v33
+    v38 = lt v34, v37
     icall revert_if<calldata_tail_too_short>, v38
     v39 = inttoptr i256 v36 to ptr<calldata>
     v40 = make_calldata_slice v39, v33

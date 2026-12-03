@@ -205,8 +205,8 @@ fn @copyS(arg0: slice<calldata>) -> ptr<memory> [selector=0xd4df0d7d, pure, abi_
     icall revert_if<invalid_calldata_tail_length>, v48
     v49 = mul v46, 32
     v50 = add v36, 32
-    v51 = sub v47, v49
-    v52 = slt v51, v50
+    v51 = add v50, v49
+    v52 = lt v47, v51
     icall revert_if<calldata_tail_too_short>, v52
     v53 = mul v46, 32
     v54 = gt v46, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -344,4 +344,254 @@ fn @fxu(arg0: slice<calldata>) -> ptr<memory> [selector=0xeda7d666, pure, abi_pa
     v43 = extract_value slice<calldata>, v40, 1
     calldatacopy v41, v42, v43
     ret v39
+}
+
+; function fixedField(F[] calldata x) external pure returns (uint256[1] memory) [selector 0x27b7179e]
+fn @fixedField(arg0: slice<calldata>) -> ptr<memory> [selector=0x27b7179e, pure, abi_params=[array<_, tuple<array<1, uint256>, bytes>>], abi_returns=[array<1, word>], abi_return_params=[array<1, uint256>]] {
+  bb0:
+    v0 = alloc 32 !metadata(preserves_fmp)
+    memory_zero v0, 32
+    v1 = extract_value slice<calldata>, arg0, 1
+    v2 = gt v1, 0
+    v3 = eq v2, false
+    icall panic_if<0x32>, v3
+    v4 = extract_value slice<calldata>, arg0, 0
+    v5 = ptrtoint ptr<calldata> v4 to i256
+    v6 = add v5, 0
+    v7 = calldatasize
+    v8 = sub v7, v6
+    v9 = slt v8, 32
+    icall revert_if<calldata_tail_too_short>, v9
+    v10 = calldataload v6
+    v11 = ptrtoint ptr<calldata> v4 to i256
+    v12 = add v11, v10
+    v13 = calldatasize
+    v14 = ptrtoint ptr<calldata> v4 to i256
+    v15 = sub v13, v14
+    v16 = sub v15, 63
+    v17 = slt v10, v16
+    v18 = eq v17, false
+    icall revert_if<invalid_calldata_tail_offset>, v18
+    v19 = inttoptr i256 v12 to ptr<calldata>
+    v20 = make_calldata_slice v19, 32
+    v21 = extract_value slice<calldata>, v20, 0
+    v22 = ptrtoint ptr<calldata> v21 to i256
+    v23 = add v22, 0
+    v24 = inttoptr i256 v23 to ptr<calldata>
+    v25 = make_calldata_slice v24, 1
+    v26 = extract_value slice<calldata>, v25, 0
+    v27 = calldatasize
+    v28 = ptrtoint ptr<calldata> v26 to i256
+    v29 = add v28, 32
+    v30 = lt v27, v29
+    icall revert_if<calldata_tail_too_short>, v30
+    v31 = alloc 32
+    v32 = make_calldata_slice v26, 32
+    v33 = extract_value slice<calldata>, v32, 0
+    v34 = extract_value slice<calldata>, v32, 1
+    calldatacopy v31, v33, v34
+    ret v31
+}
+
+; function copyB(B[] calldata x) external pure returns (B memory) [selector 0x96eeb01f]
+fn @copyB(arg0: slice<calldata>) -> ptr<memory> [selector=0x96eeb01f, pure, abi_params=[array<_, tuple<uint256, bytes>>], abi_returns=[tuple<word, memory_bytes>], abi_return_params=[tuple<uint256, bytes>]] {
+  bb0:
+    v0 = alloc 64 !metadata(preserves_fmp)
+    mstore v0, 0
+    v1 = ptradd v0, 32
+    mstore v1, 96
+    v2 = extract_value slice<calldata>, arg0, 1
+    v3 = gt v2, 0
+    v4 = eq v3, false
+    icall panic_if<0x32>, v4
+    v5 = extract_value slice<calldata>, arg0, 0
+    v6 = ptrtoint ptr<calldata> v5 to i256
+    v7 = add v6, 0
+    v8 = calldatasize
+    v9 = sub v8, v7
+    v10 = slt v9, 32
+    icall revert_if<calldata_tail_too_short>, v10
+    v11 = calldataload v7
+    v12 = ptrtoint ptr<calldata> v5 to i256
+    v13 = add v12, v11
+    v14 = calldatasize
+    v15 = ptrtoint ptr<calldata> v5 to i256
+    v16 = sub v14, v15
+    v17 = sub v16, 63
+    v18 = slt v11, v17
+    v19 = eq v18, false
+    icall revert_if<invalid_calldata_tail_offset>, v19
+    v20 = inttoptr i256 v13 to ptr<calldata>
+    v21 = make_calldata_slice v20, 32
+    v22 = extract_value slice<calldata>, v21, 0
+    v23 = alloc 64
+    v24 = calldatasize
+    v25 = ptrtoint ptr<calldata> v22 to i256
+    v26 = sub v24, v25
+    v27 = slt v26, 32
+    icall revert_if<calldata_tail_too_short>, v27
+    v28 = calldataload v22
+    mstore v23, v28
+    v29 = ptrtoint ptr<calldata> v22 to i256
+    v30 = add v29, 32
+    v31 = calldatasize
+    v32 = add v30, 32
+    v33 = lt v31, v32
+    icall revert_if<calldata_tail_too_short>, v33
+    v34 = calldataload v30
+    v35 = ptrtoint ptr<calldata> v22 to i256
+    v36 = add v35, v34
+    v37 = calldatasize
+    v38 = ptrtoint ptr<calldata> v22 to i256
+    v39 = sub v37, v38
+    v40 = sub v39, 31
+    v41 = slt v34, v40
+    v42 = eq v41, false
+    v43 = gt v34, 0xffffffffffffffff
+    v44 = or v42, v43
+    v45 = zext i1 v44 to i256
+    icall revert_if<invalid_calldata_tail_offset>, v44
+    v46 = calldataload v36
+    v47 = calldatasize
+    v48 = gt v46, 0xffffffffffffffff
+    icall revert_if<invalid_calldata_tail_length>, v48
+    v49 = add v36, 32
+    v50 = add v49, v46
+    v51 = lt v47, v50
+    icall revert_if<calldata_tail_too_short>, v51
+    v52 = inttoptr i256 v49 to ptr<calldata>
+    v53 = make_calldata_slice v52, v46
+    v54 = extract_value slice<calldata>, v53, 1
+    v55 = add v54, 31
+    v56 = and v55, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v57 = add v56, 32
+    v58 = lt v57, v54
+    icall panic_if<0x41>, v58
+    v59 = alloc v57
+    mstore v59, v54
+    v60 = ptradd v59, 32
+    v61 = extract_value slice<calldata>, v53, 0
+    v62 = extract_value slice<calldata>, v53, 1
+    calldatacopy v60, v61, v62
+    v63 = ptrtoint ptr<memory> v59 to i256
+    v64 = ptradd v23, 32
+    mstore v64, v63
+    ret v23
+}
+
+; function staticFixedField(R[] calldata a) external pure returns (K memory) [selector 0x787776ea]
+fn @staticFixedField(arg0: slice<calldata>) -> ptr<memory> [selector=0x787776ea, pure, abi_params=[array<_, tuple<tuple<array<2, uint256>, uint256>, bytes>>], abi_returns=[tuple<array<2, word>, word>], abi_return_params=[tuple<array<2, uint256>, uint256>]] {
+  bb0:
+    v0 = alloc 64 !metadata(preserves_fmp)
+    v1 = alloc 64 !metadata(preserves_fmp)
+    memory_zero v1, 64
+    v2 = ptrtoint ptr<memory> v1 to i256
+    mstore v0, v2
+    v3 = ptradd v0, 32
+    mstore v3, 0
+    v4 = extract_value slice<calldata>, arg0, 1
+    v5 = gt v4, 0
+    v6 = eq v5, false
+    icall panic_if<0x32>, v6
+    v7 = extract_value slice<calldata>, arg0, 0
+    v8 = ptrtoint ptr<calldata> v7 to i256
+    v9 = add v8, 0
+    v10 = calldatasize
+    v11 = sub v10, v9
+    v12 = slt v11, 32
+    icall revert_if<calldata_tail_too_short>, v12
+    v13 = calldataload v9
+    v14 = ptrtoint ptr<calldata> v7 to i256
+    v15 = add v14, v13
+    v16 = calldatasize
+    v17 = ptrtoint ptr<calldata> v7 to i256
+    v18 = sub v16, v17
+    v19 = sub v18, 127
+    v20 = slt v13, v19
+    v21 = eq v20, false
+    icall revert_if<invalid_calldata_tail_offset>, v21
+    v22 = inttoptr i256 v15 to ptr<calldata>
+    v23 = make_calldata_slice v22, 32
+    v24 = extract_value slice<calldata>, v23, 0
+    v25 = ptrtoint ptr<calldata> v24 to i256
+    v26 = add v25, 0
+    v27 = inttoptr i256 v26 to ptr<calldata>
+    v28 = make_calldata_slice v27, 96
+    v29 = extract_value slice<calldata>, v28, 0
+    v30 = calldatasize
+    v31 = ptrtoint ptr<calldata> v29 to i256
+    v32 = sub v30, v31
+    v33 = slt v32, 96
+    icall revert_if<calldata_tail_too_short>, v33
+    v34 = calldatasize
+    v35 = ptrtoint ptr<calldata> v29 to i256
+    v36 = add v35, 64
+    v37 = lt v34, v36
+    icall revert_if<calldata_tail_too_short>, v37
+    v38 = alloc 64
+    v39 = alloc 64
+    v40 = make_calldata_slice v29, 64
+    v41 = extract_value slice<calldata>, v40, 0
+    v42 = extract_value slice<calldata>, v40, 1
+    calldatacopy v39, v41, v42
+    v43 = ptrtoint ptr<memory> v39 to i256
+    mstore v38, v43
+    v44 = ptrtoint ptr<calldata> v29 to i256
+    v45 = add v44, 64
+    v46 = calldataload v45
+    v47 = ptradd v38, 32
+    mstore v47, v46
+    ret v38
+}
+
+; function staticField(U[] calldata a) external pure returns (Q memory) [selector 0x2eb46f66]
+fn @staticField(arg0: slice<calldata>) -> ptr<memory> [selector=0x2eb46f66, pure, abi_params=[array<_, tuple<tuple<uint256, uint256>, bytes>>], abi_returns=[tuple<word, word>], abi_return_params=[tuple<uint256, uint256>]] {
+  bb0:
+    v0 = alloc 64 !metadata(preserves_fmp)
+    mstore v0, 0
+    v1 = ptradd v0, 32
+    mstore v1, 0
+    v2 = extract_value slice<calldata>, arg0, 1
+    v3 = gt v2, 0
+    v4 = eq v3, false
+    icall panic_if<0x32>, v4
+    v5 = extract_value slice<calldata>, arg0, 0
+    v6 = ptrtoint ptr<calldata> v5 to i256
+    v7 = add v6, 0
+    v8 = calldatasize
+    v9 = sub v8, v7
+    v10 = slt v9, 32
+    icall revert_if<calldata_tail_too_short>, v10
+    v11 = calldataload v7
+    v12 = ptrtoint ptr<calldata> v5 to i256
+    v13 = add v12, v11
+    v14 = calldatasize
+    v15 = ptrtoint ptr<calldata> v5 to i256
+    v16 = sub v14, v15
+    v17 = sub v16, 95
+    v18 = slt v11, v17
+    v19 = eq v18, false
+    icall revert_if<invalid_calldata_tail_offset>, v19
+    v20 = inttoptr i256 v13 to ptr<calldata>
+    v21 = make_calldata_slice v20, 32
+    v22 = extract_value slice<calldata>, v21, 0
+    v23 = ptrtoint ptr<calldata> v22 to i256
+    v24 = add v23, 0
+    v25 = inttoptr i256 v24 to ptr<calldata>
+    v26 = make_calldata_slice v25, 64
+    v27 = extract_value slice<calldata>, v26, 0
+    v28 = calldatasize
+    v29 = ptrtoint ptr<calldata> v27 to i256
+    v30 = sub v28, v29
+    v31 = slt v30, 64
+    icall revert_if<calldata_tail_too_short>, v31
+    v32 = alloc 64
+    v33 = calldataload v27
+    mstore v32, v33
+    v34 = ptrtoint ptr<calldata> v27 to i256
+    v35 = add v34, 32
+    v36 = calldataload v35
+    v37 = ptradd v32, 32
+    mstore v37, v36
+    ret v32
 }

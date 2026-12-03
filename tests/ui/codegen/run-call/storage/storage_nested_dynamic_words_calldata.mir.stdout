@@ -163,8 +163,8 @@ fn @copyDynamic(arg0: slice<calldata>) -> i256 [selector=0x2662f0b3, abi_params=
     icall revert_if<invalid_calldata_tail_length>, v32
     v33 = mul v30, 32
     v34 = add v23, 32
-    v35 = sub v31, v33
-    v36 = slt v35, v34
+    v35 = add v34, v33
+    v36 = lt v31, v35
     icall revert_if<calldata_tail_too_short>, v36
     v37 = mul v30, 32
     v38 = gt v30, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -195,8 +195,8 @@ fn @copyFixedDynamic(arg0: slice<calldata>) -> i256 [selector=0x8b16421b, abi_pa
     v0 = extract_value slice<calldata>, arg0, 0
     v1 = calldatasize
     v2 = ptrtoint ptr<calldata> v0 to i256
-    v3 = sub v1, v2
-    v4 = slt v3, 64
+    v3 = add v2, 64
+    v4 = lt v1, v3
     icall revert_if<calldata_tail_too_short>, v4
     v5 = alloc 64
     jump bb1
@@ -350,8 +350,8 @@ fn @copyFixedDynamic(arg0: slice<calldata>) -> i256 [selector=0x8b16421b, abi_pa
     icall revert_if<invalid_calldata_tail_length>, v25
     v26 = mul v23, 32
     v27 = add v16, 32
-    v28 = sub v24, v26
-    v29 = slt v28, v27
+    v28 = add v27, v26
+    v29 = lt v24, v28
     icall revert_if<calldata_tail_too_short>, v29
     v30 = mul v23, 32
     v31 = gt v23, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -684,8 +684,8 @@ fn @copyFixed(arg0: slice<calldata>) -> i256 [selector=0x4ae52609, abi_params=[a
     v0 = extract_value slice<calldata>, arg0, 0
     v1 = calldatasize
     v2 = ptrtoint ptr<calldata> v0 to i256
-    v3 = sub v1, v2
-    v4 = slt v3, 128
+    v3 = add v2, 128
+    v4 = lt v1, v3
     icall revert_if<calldata_tail_too_short>, v4
     v5 = alloc 64
     jump bb1

@@ -544,8 +544,8 @@ fn @copyCalldata(arg0: slice<calldata>) -> ptr<memory> [selector=0x175ae975, pur
     v54 = gt v52, 0xffffffffffffffff
     icall revert_if<invalid_calldata_tail_length>, v54
     v55 = add v43, 32
-    v56 = sub v53, v52
-    v57 = slt v56, v55
+    v56 = add v55, v52
+    v57 = lt v53, v56
     icall revert_if<calldata_tail_too_short>, v57
     v58 = inttoptr i256 v55 to ptr<calldata>
     v59 = make_calldata_slice v58, v52
@@ -586,8 +586,8 @@ fn @copyCalldata(arg0: slice<calldata>) -> ptr<memory> [selector=0x175ae975, pur
     icall revert_if<invalid_calldata_tail_length>, v87
     v88 = mul v85, 32
     v89 = add v76, 32
-    v90 = sub v86, v88
-    v91 = slt v90, v89
+    v90 = add v89, v88
+    v91 = lt v86, v90
     icall revert_if<calldata_tail_too_short>, v91
     v92 = mul v85, 32
     v93 = gt v85, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff

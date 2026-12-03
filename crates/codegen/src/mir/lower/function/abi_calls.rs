@@ -798,7 +798,8 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             TyKind::Elementary(ElementaryType::Bytes | ElementaryType::String) if is_calldata => {
                 // value = calldata_slice(position + 32, calldataload(position))
                 let length = self.builder.load(value_pos, PtrLocation::Calldata);
-                let data = self.calldata_tail_data(value_pos, length, validate_bounds.then_some(1));
+                let data =
+                    self.calldata_tail_data(value_pos, length, validate_bounds.then_some(1), false);
                 Some(self.builder.make_slice(data, length, PtrLocation::Calldata))
             }
             TyKind::Elementary(ElementaryType::Bytes | ElementaryType::String) => {
@@ -809,7 +810,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 let length = self.builder.load(value_pos, PtrLocation::Calldata);
                 let element_type = self.types.abi_type(element)?;
                 let stride = validate_bounds.then(|| element_type.head_size());
-                let data = self.calldata_tail_data(value_pos, length, stride);
+                let data = self.calldata_tail_data(value_pos, length, stride, !is_calldata);
                 if is_calldata {
                     // value = calldata_slice(position + 32, calldataload(position))
                     return Some(self.builder.make_slice(data, length, PtrLocation::Calldata));
@@ -956,24 +957,24 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
     }
 
     /// Returns the data address of the dynamically sized value at `value_pos`, checking that
-    /// `length` elements of `stride` bytes lie inside calldata when `stride` is given.
+    /// `length` elements of `stride` bytes lie inside calldata when `stride` is given. `copy`
+    /// selects the unsigned bound of a copy to memory, as in [`Self::check_calldata_copy_range`].
     fn calldata_tail_data(
         &mut self,
         value_pos: ValueId,
         length: ValueId,
         stride: Option<u64>,
+        copy: bool,
     ) -> ValueId {
         let Some(stride) = stride else { return self.builder.add_offset(value_pos, 32) };
-        // calldata_tail_data(value_pos + 32, length, stride)
         let calldata_size = self.builder.calldatasize();
-        self.builder.calldata_tail_data(
-            CalldataTail::Access,
-            value_pos,
-            32,
-            length,
-            calldata_size,
-            stride,
-        )
+        let check = if copy {
+            FunctionBuilder::calldata_copy_data
+        } else {
+            FunctionBuilder::calldata_tail_data
+        };
+        // calldata_{copy,tail}_data(value_pos + 32, length, stride)
+        check(&mut self.builder, CalldataTail::Access, value_pos, 32, length, calldata_size, stride)
     }
 
     fn decode_calldata_word(
@@ -1023,11 +1024,11 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         validate_bounds: bool,
     ) -> ValueId {
         // len = calldataload(position)
-        // data = calldata_tail_data(position + 32, len, 1)
+        // data = calldata_copy_data(position + 32, len, 1)
         // slice = calldata(data, len)
         // return materialize_memory_slice(slice)
         let length = self.builder.load(position, PtrLocation::Calldata);
-        let data = self.calldata_tail_data(position, length, validate_bounds.then_some(1));
+        let data = self.calldata_tail_data(position, length, validate_bounds.then_some(1), true);
         let slice = self.builder.make_slice(data, length, PtrLocation::Calldata);
         self.materialize_memory_slice(slice)
     }
@@ -1058,7 +1059,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         if validate_bounds {
             // check_range(base, length * element_head_size)
             let head_size = self.builder.imm(length.checked_mul(element_head_size)?);
-            self.check_calldata_range(base, head_size);
+            self.check_calldata_copy_range(base, head_size);
         }
         // object = fixed_array(length)
         let byte_length = length.checked_mul(32)?;
@@ -1113,16 +1114,16 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         decoded: bool,
     ) -> Option<ValueId> {
         let fields = fields.into_iter().collect::<Vec<_>>();
-        let mut head_size = 0_u64;
-        let all_static = fields.iter().all(|&field| {
-            let Some(abi) = self.types.abi_type(field) else { return false };
-            head_size = head_size.saturating_add(abi.head_size());
-            !abi.is_dynamic()
-        });
+        let abis =
+            fields.iter().map(|&field| self.types.abi_type(field)).collect::<Option<Vec<_>>>()?;
+        let head_size = abis.iter().fold(0_u64, |size, abi| size.saturating_add(abi.head_size()));
+        let all_static = abis.iter().all(|abi| !abi.is_dynamic());
         let nested_validate = if validate_bounds && all_static {
             // check_range(base, head_size)
+            // check_copy_range(base + array.offset, array.size) for each fixed array
             let head_size = self.builder.imm(head_size);
             self.check_calldata_range(base, head_size);
+            self.check_calldata_fixed_array_ranges(&abis, base, 0);
             false
         } else {
             validate_bounds
@@ -1134,7 +1135,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         // for field in fields {
         //     object[field] = decode_at(field, base + field.offset, base)
         // }
-        for (index, field) in fields.iter().copied().enumerate() {
+        for (index, (field, abi)) in fields.iter().copied().zip(&abis).enumerate() {
             let head = self.builder.add_offset(base, offset);
             let value = self.materialize_calldata_value_at_inner(
                 field,
@@ -1146,8 +1147,36 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             )?;
             let value = self.encode_memory_scalar(field, value);
             self.builder.memory_store_field(object, index as u64, value);
-            offset = offset.checked_add(self.types.abi_type(field)?.head_size())?;
+            offset = offset.checked_add(abi.head_size())?;
         }
         Some(object)
+    }
+
+    /// Checks the range of every fixed array among the static `fields` at `base + offset`,
+    /// including those in nested structs, as solc's decoder does when it copies them to memory.
+    ///
+    /// The signed head check of the enclosing static struct passes a base that wrapped through a
+    /// negative offset; the unsigned copy bound rejects it. The checks come before any allocation,
+    /// so that they fold away for an argument that ABI decoding checked.
+    fn check_calldata_fixed_array_ranges(
+        &mut self,
+        fields: &[AbiType],
+        base: ValueId,
+        mut offset: u64,
+    ) {
+        for field in fields {
+            match field {
+                AbiType::FixedArray { .. } => {
+                    let start = self.builder.add_offset(base, offset);
+                    let size = self.builder.imm(field.head_size());
+                    self.check_calldata_copy_range(start, size);
+                }
+                AbiType::Tuple(inner) => {
+                    self.check_calldata_fixed_array_ranges(inner, base, offset)
+                }
+                _ => {}
+            }
+            offset += field.head_size();
+        }
     }
 }

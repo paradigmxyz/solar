@@ -55,8 +55,8 @@ fn @g(arg0: slice<calldata>) -> ptr<memory> [selector=0xc12c508e, pure, abi_para
     icall revert_if<invalid_calldata_tail_length>, v35
     v36 = mul v33, 32
     v37 = add v23, 32
-    v38 = sub v34, v36
-    v39 = slt v38, v37
+    v38 = add v37, v36
+    v39 = lt v34, v38
     icall revert_if<calldata_tail_too_short>, v39
     v40 = mul v33, 32
     v41 = gt v33, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -103,8 +103,8 @@ fn @g(arg0: slice<calldata>) -> ptr<memory> [selector=0xc12c508e, pure, abi_para
     icall revert_if<invalid_calldata_tail_length>, v64
     v65 = mul v62, 32
     v66 = add v53, 32
-    v67 = sub v63, v65
-    v68 = slt v67, v66
+    v67 = add v66, v65
+    v68 = lt v63, v67
     icall revert_if<calldata_tail_too_short>, v68
     v69 = mul v62, 32
     v70 = gt v62, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -184,8 +184,8 @@ fn @h(arg0: slice<calldata>) -> ptr<memory> [selector=0xba9ef85f, pure, abi_para
     icall revert_if<invalid_calldata_tail_length>, v35
     v36 = mul v33, 64
     v37 = add v23, 32
-    v38 = sub v34, v36
-    v39 = slt v38, v37
+    v38 = add v37, v36
+    v39 = lt v34, v38
     icall revert_if<calldata_tail_too_short>, v39
     v40 = mul v33, 32
     v41 = gt v33, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff

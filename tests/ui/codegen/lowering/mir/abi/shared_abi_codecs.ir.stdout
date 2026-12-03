@@ -147,7 +147,7 @@ fn @roundTrip() {
     v110 = add v100, v109
     v112 = add v110, 32
     v247 = shr v109, 64
-    v114 = lt v96, v112
+    v114 = slt v96, v112
     v249 = zext i1 v114 to i256
     v250 = or v247, v249
     v115 = ne v250, 0
@@ -224,7 +224,7 @@ fn @roundTrip() {
     v132 = add v112, v131
     v134 = add v132, 32
     v254 = shr v131, 64
-    v136 = lt v96, v134
+    v136 = slt v96, v134
     v256 = zext i1 v136 to i256
     v257 = or v254, v256
     v137 = ne v257, 0
@@ -274,8 +274,8 @@ fn @roundTrip() {
     v242 = or v238, v240
     v37 = shl v34, 5
     v38 = add v24, 32
-    v39 = sub v163, v37
-    v40 = slt v39, v38
+    v39 = add v38, v37
+    v40 = lt v163, v39
     v244 = zext i1 v40 to i256
     v245 = or v242, v244
     v229 = ne v245, 0

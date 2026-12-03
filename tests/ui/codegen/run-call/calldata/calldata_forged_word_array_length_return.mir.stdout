@@ -11,3 +11,22 @@ fn @forged(arg0: i256, arg1: i256) -> slice<calldata> [selector=0xdd29ebdb, pure
     v5 = make_calldata_slice v4, arg1
     ret v5
 }
+
+; function sliceEncode(uint256[] calldata x, uint256 n) external pure returns (bytes memory) [selector 0x1f089c77]
+fn @sliceEncode(arg0: slice<calldata>, arg1: i256) -> ptr<memory> [selector=0x1f089c77, pure, abi_params=[array<_, uint256>, uint256], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
+  bb0:
+    v0 = extract_value slice<calldata>, arg0, 0
+    v1 = make_calldata_slice v0, arg1
+    v2 = extract_value slice<calldata>, v1, 0
+    v3 = extract_value slice<calldata>, v1, 1
+    v4 = lt v3, v3
+    v5 = lt v3, 0
+    v6 = or v4, v5
+    v7 = zext i1 v6 to i256
+    icall revert_if<empty>, v6
+    v8 = sub v3, 0
+    v9 = ptradd v2, 0
+    v10 = make_calldata_slice v9, v8
+    v11 = abi_encode [calldata_array<word>], object, args v10
+    ret v11
+}

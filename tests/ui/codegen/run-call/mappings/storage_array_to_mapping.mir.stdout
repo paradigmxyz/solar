@@ -1066,8 +1066,8 @@ fn @from_calldata(arg0: slice<calldata>) -> ptr<memory> [selector=0xbc57f638, ab
     icall revert_if<invalid_calldata_tail_length>, v32
     v33 = mul v30, 32
     v34 = add v23, 32
-    v35 = sub v31, v33
-    v36 = slt v35, v34
+    v35 = add v34, v33
+    v36 = lt v31, v35
     icall revert_if<calldata_tail_too_short>, v36
     v37 = mul v30, 32
     v38 = gt v30, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff

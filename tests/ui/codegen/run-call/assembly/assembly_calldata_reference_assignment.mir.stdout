@@ -310,8 +310,8 @@ fn @dynamicNested(arg0: slice<calldata>) -> ptr<memory> [selector=0x24abb2f5, pu
     icall revert_if<invalid_calldata_tail_length>, v39
     v40 = mul v37, 32
     v41 = add v27, 32
-    v42 = sub v38, v40
-    v43 = slt v42, v41
+    v42 = add v41, v40
+    v43 = lt v38, v42
     icall revert_if<calldata_tail_too_short>, v43
     v44 = mul v37, 32
     v45 = gt v37, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff

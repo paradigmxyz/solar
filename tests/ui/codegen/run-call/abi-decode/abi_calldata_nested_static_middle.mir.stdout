@@ -125,8 +125,8 @@ fn @materialize(arg0: slice<calldata>) -> i256 [selector=0xaff36081, pure, abi_p
     v20 = extract_value slice<calldata>, v19, 0
     v21 = calldatasize
     v22 = ptrtoint ptr<calldata> v20 to i256
-    v23 = sub v21, v22
-    v24 = slt v23, 32
+    v23 = add v22, 32
+    v24 = lt v21, v23
     icall revert_if<calldata_tail_too_short>, v24
     v25 = alloc 32
     jump bb1
@@ -168,8 +168,8 @@ fn @materialize(arg0: slice<calldata>) -> i256 [selector=0xaff36081, pure, abi_p
     icall revert_if<invalid_calldata_tail_length>, v48
     v49 = mul v46, 32
     v50 = add v36, 32
-    v51 = sub v47, v49
-    v52 = slt v51, v50
+    v51 = add v50, v49
+    v52 = lt v47, v51
     icall revert_if<calldata_tail_too_short>, v52
     v53 = mul v46, 32
     v54 = gt v46, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -222,8 +222,8 @@ fn @forward(arg0: slice<calldata>) -> i256 [selector=0x51efa653, pure, abi_param
     v20 = extract_value slice<calldata>, v19, 0
     v21 = calldatasize
     v22 = ptrtoint ptr<calldata> v20 to i256
-    v23 = sub v21, v22
-    v24 = slt v23, 32
+    v23 = add v22, 32
+    v24 = lt v21, v23
     icall revert_if<calldata_tail_too_short>, v24
     v25 = alloc 32
     jump bb1
@@ -261,8 +261,8 @@ fn @forward(arg0: slice<calldata>) -> i256 [selector=0x51efa653, pure, abi_param
     icall revert_if<invalid_calldata_tail_length>, v48
     v49 = mul v46, 32
     v50 = add v36, 32
-    v51 = sub v47, v49
-    v52 = slt v51, v50
+    v51 = add v50, v49
+    v52 = lt v47, v51
     icall revert_if<calldata_tail_too_short>, v52
     v53 = mul v46, 32
     v54 = gt v46, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff

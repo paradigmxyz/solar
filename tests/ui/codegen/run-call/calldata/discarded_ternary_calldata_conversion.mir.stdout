@@ -69,8 +69,8 @@ fn @choose(arg0: i1, arg1: slice<calldata>) [selector=0xfbc46747, pure, abi_para
     icall revert_if<invalid_calldata_tail_length>, v42
     v43 = mul v40, 32
     v44 = add v30, 32
-    v45 = sub v41, v43
-    v46 = slt v45, v44
+    v45 = add v44, v43
+    v46 = lt v41, v45
     icall revert_if<calldata_tail_too_short>, v46
     v47 = mul v40, 32
     v48 = gt v40, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
