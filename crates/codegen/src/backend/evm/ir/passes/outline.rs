@@ -892,8 +892,8 @@ fn apply_outline_edits(
 /// return address that its site leaves below them.
 fn stub_call_effect(inputs: usize, outputs: u16) -> Option<CallEffect> {
     Some(CallEffect {
-        ret: u8::try_from(inputs).ok()?,
-        effect: StackEffect::new(u8::try_from(inputs + 1).ok()?, u8::try_from(outputs).ok()?),
+        ret: u16::try_from(inputs).ok()?,
+        effect: StackEffect::new(u16::try_from(inputs + 1).ok()?, outputs),
     })
 }
 

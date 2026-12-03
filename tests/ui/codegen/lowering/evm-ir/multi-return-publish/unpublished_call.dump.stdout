@@ -2,16 +2,13 @@
 @module UnpublishedCall
 @phase lowered
 ; backend-memory-v1
-; backend-frames 1 0xe0
 ; backend-stack 3 2 3,4,5 5
-; backend-return 3 0xa0
+; backend-stack 4 3 - -
 ; backend-stack 4 16 - -
-; backend-entry 4 0xe0
-; backend-frames 4 0xe0
+; backend-entry 4 0x80
 ; backend-stack 5 3 - -
 ; backend-stack 5 4 - -
-; backend-entry 5 0xe0
-; backend-frames 5 0xe0
+; backend-entry 5 0x80
 
 ; creation entry
 fn @constructor() [constructor] {
@@ -63,8 +60,8 @@ fn @rec(arg0: i256) [return_abi=[i256, i1]] {
   bb1:                                            ; preds = bb0
     v1 = sub arg0, 1
     v9 = icall @rec, v1
-    v14 = mload 32 !metadata(memory=scratch)
-    v11 = add v14, 32
+    v10 = frame_load multi_return, word, 0 !metadata(memory=scratch)
+    v11 = add v10, 32
     v12 = mload v11
     v13 = ne v12, 0
     ret v9, v13
@@ -80,8 +77,8 @@ fn @twice() {
     v27 = calldataload 4
     v33 = icall @rec, v27
     v3: i256 = address
-    v4 = gas
     mstore 0, 0x7c2efcba !metadata(memory=scratch)
+    v4 = gas
     v6 = call v4, v3, 0, 28, 4, 0, 64
     jumpi v6, bb2, bb1
   bb1 [cold]:                                     ; preds = bb6

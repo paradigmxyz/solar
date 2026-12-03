@@ -1,15 +1,10 @@
-//@ revisions: none gas size
+//@ codegen-matrix: standard
 //@ compile-flags: --no-warnings
-//@[none] compile-flags: -O none
-//@[gas] compile-flags: -O gas
-//@[size] compile-flags: -O size
-//@[none] run-call: f 5 => 5, 7
-//@[gas] run-call: f 5 => 5, 160
-//@[size] run-call: f 5 => 5, 160
+//@ run-call: f 5 => 5, 7
 
-// The read is in a later block than the call, so the planner does not take it for the protocol's
-// pointer read and the call publishes the pointer to scratch word 0x20. The read returns the
-// pointer where solc and `-O none` return the callee's word (CODEGEN-034).
+// The read is in a later block than the call. The call returns its extra result on the stack
+// instead of publishing the pointer to scratch word 0x20, so the read returns the callee's word,
+// as in solc.
 contract C {
     function g(uint256 v) internal pure returns (uint256 a, uint256 b) {
         assembly ("memory-safe") {

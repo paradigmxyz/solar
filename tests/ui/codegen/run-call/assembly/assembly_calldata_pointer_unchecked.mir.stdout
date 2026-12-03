@@ -158,22 +158,22 @@ fn @eventIt() [selector=0x3af46c3b, abi_params=[], abi_returns=[], abi_return_pa
 fn @callIt() -> i256 [selector=0x83d6f579, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
-    v2 = icall @b
-    v3 = extract_value slice<calldata>, v2, 0
-    v4 = extract_value slice<calldata>, v2, 1
-    v5 = lt v4, 4
-    v6 = lt 4, 1
-    v7 = or v5, v6
-    v8 = zext i1 v7 to i256
-    icall revert_if<empty>, v7
-    v9 = ptradd v3, 1
-    v10 = make_calldata_slice v9, 3
-    v11 = abi_encode [calldata_bytes], scratch, selector 0xa49cb33b00000000000000000000000000000000000000000000000000000000, args v10
-    v12 = extract_value slice<memory>, v11, 0
-    v13 = extract_value slice<memory>, v11, 1
+    v1 = icall @b
+    v2 = extract_value slice<calldata>, v1, 0
+    v3 = extract_value slice<calldata>, v1, 1
+    v4 = lt v3, 4
+    v5 = lt 4, 1
+    v6 = or v4, v5
+    v7 = zext i1 v6 to i256
+    icall revert_if<empty>, v6
+    v8 = ptradd v2, 1
+    v9 = make_calldata_slice v8, 3
+    v10 = abi_encode [calldata_bytes], scratch, selector 0xa49cb33b00000000000000000000000000000000000000000000000000000000, args v9
+    v11 = extract_value slice<memory>, v10, 0
+    v12 = extract_value slice<memory>, v10, 1
+    v13 = gas
     v14 = zext i160 v0 to i256
-    v15 = staticcall v1, v14, v12, v13, 0, 32
+    v15 = staticcall v13, v14, v11, v12, 0, 32
     jumpi v15, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata

@@ -612,6 +612,10 @@ impl<'a> Run<'_, 'a, '_> {
                             .free_memory_start()
                     })
             }
+            Semantics::ReturnBuffer => {
+                let slot = U256::from(EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT);
+                limit(self.memory.load(slot))?
+            }
             Semantics::Phi(_) => {
                 return ControlFlow::Break(Outcome::Unsupported("phi after other instructions"));
             }

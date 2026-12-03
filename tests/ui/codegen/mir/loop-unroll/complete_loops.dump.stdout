@@ -101,12 +101,12 @@ fn @decode() {
     v17 = sub v8, v16
     v18 = lt v17, v15
     v19 = or v14, v18
-    v40 = or v9, v19
-    jumpi v40, bb1, bb2
+    v39 = or v9, v19
+    jumpi v39, bb1, bb2
   bb2:                                            ; preds = bb0
     v25 = icall @u32, v16, v15
-    v33 = mload 32 !metadata(memory=scratch)
-    v27 = add v33, 32
+    v26 = frame_load multi_return, word, 0 !metadata(memory=scratch)
+    v27 = add v26, 32
     v28 = mload v27
     v29 = icall @u16, v16, v15, v28
     mstore 0, v25

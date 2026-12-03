@@ -3,8 +3,8 @@
 ; function unusedReturn() external view returns (uint256) [selector 0x1df86abb]
 fn @unusedReturn() -> i256 [selector=0x1df86abb, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v0 = gas
     v1 = staticcall v0, 0x1111111111111111111111111111111111111111, 28, 4, 0, 32
     jumpi v1, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0

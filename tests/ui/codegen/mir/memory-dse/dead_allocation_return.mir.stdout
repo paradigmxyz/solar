@@ -6,25 +6,24 @@
 ; function callIdentity(uint256 x) internal view returns (uint256 r)
 fn @callIdentity(arg0: i256) -> i256 [view] {
   bb0:
-    v0 = gas
-    v1 = abi_encode [word], object, args arg0
-    v2 = extcall static i160 4, v1, gas v0
-    v3 = icall returndata_bytes<>
-    jumpi v2, bb1, bb2
+    v0 = abi_encode [word], object, args arg0
+    v1 = extcall static i160 4, v0
+    v2 = icall returndata_bytes<>
+    jumpi v1, bb1, bb2
   bb2:                                            ; preds = bb0
     jump bb3
   bb1:                                            ; preds = bb0
-    v4 = mload v3
-    v5 = eq v4, 32
+    v3 = mload v2
+    v4 = eq v3, 32
     jump bb3
   bb3:                                            ; preds = bb1, bb2
-    v6 = phi [bb1: v5], [bb2: false]
-    v7 = eq v6, false
-    icall revert_if<empty>, v7
-    v8 = ptrtoint ptr<memory> v3 to i256
-    v9 = add v8, 32
-    v10 = mload v9
-    ret v10
+    v5 = phi [bb1: v4], [bb2: false]
+    v6 = eq v5, false
+    icall revert_if<empty>, v6
+    v7 = ptrtoint ptr<memory> v2 to i256
+    v8 = add v7, 32
+    v9 = mload v8
+    ret v9
 }
 
 ; function identity(uint256 x) external view returns (uint256) [selector 0xac37eebb]
@@ -40,23 +39,22 @@ fn @identity(arg0: i256) -> i256 [selector=0xac37eebb, view, abi_params=[uint256
 ; function modexp(uint256 b, uint256 e) internal view returns (uint256)
 fn @modexp(arg0: i256, arg1: i256) -> i256 [view] {
   bb0:
-    v0 = gas
-    v1 = abi_encode [word, word, word, word, word, word], object, args 32, 32, 32, arg0, arg1, 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f
-    v2 = extcall static i160 5, v1, gas v0
-    v3 = icall returndata_bytes<>
-    jumpi v2, bb1, bb2
+    v0 = abi_encode [word, word, word, word, word, word], object, args 32, 32, 32, arg0, arg1, 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f
+    v1 = extcall static i160 5, v0
+    v2 = icall returndata_bytes<>
+    jumpi v1, bb1, bb2
   bb2:                                            ; preds = bb0
     jump bb3
   bb1:                                            ; preds = bb0
-    v4 = mload v3
-    v5 = eq v4, 32
+    v3 = mload v2
+    v4 = eq v3, 32
     jump bb3
   bb3:                                            ; preds = bb1, bb2
-    v6 = phi [bb1: v5], [bb2: false]
-    v7 = eq v6, false
-    icall revert_if<empty>, v7
-    v8 = abi_decode [uint256], v3
-    ret v8
+    v5 = phi [bb1: v4], [bb2: false]
+    v6 = eq v5, false
+    icall revert_if<empty>, v6
+    v7 = abi_decode [uint256], v2
+    ret v7
 }
 
 ; function power(uint256 b) external view returns (uint256, uint256) [selector 0xcc193fb0]

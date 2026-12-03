@@ -713,6 +713,9 @@ macro_rules! declared_semantics {
     ($inst:ident; opcode($opcode:ident)) => {
         Some(Semantics::Opcode(stringify!($opcode), $inst.operands()))
     };
+    ($inst:ident; maybe($semantics:expr)) => {
+        $semantics
+    };
     ($inst:ident; opcode(match $location:ident { $( $at:ident => $opcode:ident ),+ $(,)? })) => {
         match $location {
             $( PtrLocation::$at => declared_semantics!($inst; opcode($opcode)), )+
@@ -1974,6 +1977,10 @@ define_mir_ops! {
     /// A plain memory read: deletable when its result is dead. Ordering
     /// against frame stores, calls, and other frame traffic is carried by
     /// effect kinds and the alias model's `frame_location`.
+    ///
+    /// The multi-return buffer pointer stays a frame load until stack scheduling, which binds it
+    /// to the call that returned it, so that no source read of the scratch word at `0x20` can
+    /// pass for it.
     #[mir_op(
         mnemonic = "frame_load",
         result = Custom,
@@ -1983,7 +1990,15 @@ define_mir_ops! {
         side_effects = false,
         category = Some(PhaseCategory::FrameSlot)
     )]
+    #[when(InstKind::FrameLoad {
+        offset: 0,
+        mode: FrameMode::MultiReturn,
+        kind: FrameSlotKind::Word,
+    } => {
+        phases: PhaseSet::ALL,
+    })]
     #[operand_types(func => Some(smallvec![]))]
+    #[semantics(maybe(return_buffer(offset, mode, kind)))]
     FrameLoad {
         /// Byte offset within the function's local region.
         offset: u64,

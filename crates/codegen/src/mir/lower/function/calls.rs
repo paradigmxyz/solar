@@ -86,8 +86,8 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         returns == 0 || !opts.evm_version.supports_returndata() || opts.revert_strings.is_debug()
     }
 
-    /// Returns the `gas` operand of an external call, materializing the pre-EIP-150 reserve when
-    /// [`LoweredCallOptions::gas`] left it to the call site.
+    /// Returns the `gas` operand of an external call, reading the gas left, less the pre-EIP-150
+    /// reserve, when [`LoweredCallOptions::gas`] left it to the call site.
     ///
     /// `may_create_account` says whether the call can create the callee's account, which a
     /// pre-EIP-150 `CALL` charges the caller for. Emit this immediately before the call: on such
@@ -99,8 +99,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         may_create_account: bool,
     ) -> ValueId {
         gas.unwrap_or_else(|| {
-            crate::mir::utils::pre_tangerine_call_gas(
+            crate::mir::utils::forwarded_call_gas(
                 &mut self.builder,
+                self.cx.gcx.sess.opts.evm_version,
                 sends_value,
                 may_create_account,
             )
@@ -1291,7 +1292,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
     ///
     /// A pre-EIP-150 `CALL` is charged the expansion of its input and output areas out of the gas
     /// left before the forwarded gas is checked against the remainder, and the reserve
-    /// [`crate::mir::utils::pre_tangerine_call_gas`] withholds only leaves seven gas for it. solc
+    /// [`crate::mir::utils::forwarded_call_gas`] withholds only leaves seven gas for it. solc
     /// touches the word above the area in `appendExternalFunctionCall`, and this is the same
     /// store: the area starts at the free-memory pointer, so writing at that pointer plus the
     /// output size covers every word the call can expand memory to, whatever the arguments
@@ -1364,7 +1365,6 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             }
         };
         // zero = 0
-        // gas = gas() if can_overcharge_gas_for_call
         let options = options.unwrap_or_else(|| self.default_call_options());
         // ret_offset, ret_size, decode = plan_return_buffer(returns)
         let plan = self.plan_return_buffer(input, options.zero, return_tys, return_buffer);

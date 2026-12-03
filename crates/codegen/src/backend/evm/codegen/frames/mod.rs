@@ -21,7 +21,7 @@ use super::{
     WORD_BYTES, immutable_staging_end, index_vec, ir, op, preserves_push_width,
 };
 use crate::mir::{
-    BlockId, Callee, EffectKind, InstructionMetadata, PtrLocation, RawMemoryAccess,
+    BlockId, Callee, InstructionMetadata, PtrLocation, RawMemoryAccess, Semantics,
     analysis::{ModuleAddressInputs, absolute_address_inputs},
     utils::{eval::eval_inst, u256_to_u64},
 };
@@ -1101,18 +1101,16 @@ impl<'gcx> EvmCodegen<'gcx> {
     ) -> Option<()> {
         let tail = func.blocks[block].instructions.get(call_idx + 1..)?;
 
-        // The first effectful instruction after the call must be the buffer
-        // pointer read; nothing may intervene that could publish or clobber.
+        // The buffer pointer read must follow the call before any instruction that could
+        // publish or clobber.
         let mut base = None;
         for (offset, &inst_id) in tail.iter().enumerate() {
             let inst = func.inst(inst_id);
-            if let InstKind::Load(addr, PtrLocation::Memory) = inst.kind
-                && func.value_u64(addr) == Some(EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT)
-            {
+            if inst.kind.semantics() == Some(Semantics::ReturnBuffer) {
                 base = Some((offset, inst_id));
                 break;
             }
-            if inst.kind.effect_kind() != EffectKind::Pure {
+            if !inst.kind.effect_kind().is_read_only() {
                 return None;
             }
         }
@@ -1794,7 +1792,7 @@ impl<'gcx> EvmCodegen<'gcx> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{BlockId, FunctionBuilder, Instruction, LogTopics};
+    use crate::mir::{BlockId, FrameMode, FrameSlotKind, FunctionBuilder, Instruction, LogTopics};
     use solar_interface::Ident;
 
     #[test]
@@ -2242,12 +2240,11 @@ mod tests {
         let mut builder = FunctionBuilder::new(&mut caller);
         builder.set_return_type(MirType::I256);
         // icall forward()
-        // buffer = mload(MULTI_RETURN_BUFFER_PTR_SLOT)
+        // buffer = frame_load multi_return, word, 0
         // result = mload(buffer + 64)
         // return result
         builder.icall(forward, Vec::new(), MirType::I256);
-        let slot = builder.imm(EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT);
-        let buffer = builder.load(slot, PtrLocation::Memory);
+        let buffer = builder.frame_load(0, FrameMode::MultiReturn, FrameSlotKind::Word);
         let address = builder.add_offset(buffer, 64);
         let result = builder.load(address, PtrLocation::Memory);
         builder.ret([result]);

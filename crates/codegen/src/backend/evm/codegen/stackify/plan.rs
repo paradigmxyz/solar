@@ -16,7 +16,7 @@ use crate::{
     },
     mir::{
         ArgIdx, BlockId, EffectKind, Function, FunctionId, InstId, InstKind, Op, OpTraits,
-        PtrLocation, Terminator, Value, ValueId,
+        PtrLocation, Semantics, Terminator, Value, ValueId,
         analysis::{CfgInfo, Liveness, LoopInfo},
         memory::EvmMemoryLayout,
     },
@@ -2750,6 +2750,13 @@ impl<'a> Planner<'a> {
                 }
                 sim.stack.push(result.map_or(Slot::Junk, Slot::Value));
             }
+            InstKind::FrameLoad { .. } => {
+                // push 0x20; mload
+                sim.steps.push(Step::Inst(inst));
+                let slot = U256::from(EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT);
+                sim.cost += self.target.push(slot).plus(self.target.opcode(op::MLOAD));
+                sim.stack.push(result.map_or(Slot::Junk, Slot::Value));
+            }
             InstKind::LoadImmutable(_) | InstKind::HeapFloor => {
                 // A heap floor in a constructor is recomputed from the argument blob.
                 let push = if matches!(kind, InstKind::HeapFloor) { op::PUSH2 } else { op::PUSH32 };
@@ -3867,10 +3874,9 @@ pub(super) struct Projection {
 
 /// Binds the extra results of a multi-word call to the words it returns on the stack.
 ///
-/// MIR reads results `1..N` through the multi-return buffer: the pointer read follows the call
-/// with only pure instructions between, and one offset load per used result follows it with
-/// only read-only instructions between. The buffer is reachable only through the pointer read,
-/// whose other uses reject the projection.
+/// MIR reads results `1..N` through the multi-return buffer: the pointer read follows the call,
+/// and one offset load per used result follows it, with only read-only instructions between. The
+/// buffer is reachable only through the pointer read, whose other uses reject the projection.
 pub(super) fn call_projection(
     func: &Function,
     block: BlockId,
@@ -3884,13 +3890,11 @@ pub(super) fn call_projection(
     let mut base = None;
     for (offset, &inst) in tail.iter().enumerate() {
         let kind = &func.inst(inst).kind;
-        if let InstKind::Load(addr, PtrLocation::Memory) = *kind
-            && func.value_u64(addr) == Some(EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT)
-        {
+        if kind.semantics() == Some(Semantics::ReturnBuffer) {
             base = Some((offset, inst));
             break;
         }
-        if kind.effect_kind() != EffectKind::Pure {
+        if !kind.effect_kind().is_read_only() {
             break;
         }
     }
@@ -3933,9 +3937,7 @@ pub(super) fn call_projection(
 
 /// Whether `inst` reads the multi-return buffer pointer outside the protocol of any call.
 fn unbound_buffer_read(func: &Function, skipped: &DenseBitSet<InstId>, inst: InstId) -> bool {
-    !skipped.contains(inst)
-        && matches!(func.inst(inst).kind, InstKind::Load(addr, PtrLocation::Memory)
-            if func.value_u64(addr) == Some(EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT))
+    !skipped.contains(inst) && func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
 }
 
 /// Whether a read of the multi-return buffer pointer that no call binds is reachable from

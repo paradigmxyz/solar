@@ -5,7 +5,8 @@
 // Each call consumes its gas, target, and argument pointer in place and takes the
 // rest of its operands from fresh pushes. Pushing each constant where it takes the
 // place of a word that has to move up settles two words per swap, instead of
-// pushing every constant first and then permuting.
+// pushing every constant first and then permuting. Each gas operand is an explicit `gasleft()`,
+// read before the arguments are encoded, so it is one of the words that move.
 // CHECK-LABEL: @module Vaults_runtime
 // CHECK: extcodesize
 // CHECK: jumpi
@@ -48,7 +49,7 @@ contract Vaults {
 
     function join(uint256 key) external {
         Vault memory vault = vaults[key];
-        vault.token.burnFrom(msg.sender, vault.supply);
-        vault.nft.transferFrom(address(this), msg.sender, vault.id);
+        vault.token.burnFrom{gas: gasleft()}(msg.sender, vault.supply);
+        vault.nft.transferFrom{gas: gasleft()}(address(this), msg.sender, vault.id);
     }
 }

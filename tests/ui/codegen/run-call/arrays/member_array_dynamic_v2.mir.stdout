@@ -11,12 +11,12 @@ fn @f(arg0: slice<calldata>) -> ptr<memory> [selector=0x59862edc, abi_params=[tu
 fn @g(arg0: slice<calldata>) -> ptr<memory> [selector=0x397cf2ca, abi_params=[tuple<array<_, uint256>>], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
   bb0:
     v0 = address
-    v1 = gas
-    v2 = abi_encode [tuple<calldata_array<word>>], scratch, selector 0x59862edc00000000000000000000000000000000000000000000000000000000, args arg0
-    v3 = extract_value slice<memory>, v2, 0
-    v4 = extract_value slice<memory>, v2, 1
+    v1 = abi_encode [tuple<calldata_array<word>>], scratch, selector 0x59862edc00000000000000000000000000000000000000000000000000000000, args arg0
+    v2 = extract_value slice<memory>, v1, 0
+    v3 = extract_value slice<memory>, v1, 1
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, v3, v4, 0, 0
+    v6 = call v4, v5, 0, v2, v3, 0, 0
     jumpi v6, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
