@@ -1037,7 +1037,9 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   compiler keeps no room for it, so it can land in a frame. A pointer that
   assembly rounds down with a mask that clears more than a word can fall
   further back than the compiler keeps room for, which is at most `0x80` bytes.
-  An external function also encodes static return data from `0x80`, so a
+  An external function that returns a memory aggregate also encodes its static
+  return data from `0x80`, while a tuple of only words that fits in `0x80`
+  bytes, such as `returns (uint256)`, is encoded at address 0, so a
   returned memory aggregate that assembly placed in that range, such as a
   `uint256[2]` at the constant `0x80` returned after a `uint256`, can be
   overwritten by the earlier return values before it is read. `solc` encodes
@@ -1611,15 +1613,19 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
 - ID: CODEGEN-037
 - Status: intentional
 - Difference: when a negative nested offset in malformed calldata puts a
-  fixed array that is copied to memory, such as the `uint8[2]` field of a
-  struct in an `S[] calldata`, just below `2**256`, its range wraps to end
-  inside calldata and passes the copy check in both compilers. `solar` then reads
-  each element at its wrapping address, so the second element is the selector
-  word at address 0: a narrow element type such as `uint8` fails its
-  validation and reverts, and a fixed array of arrays, such as
-  `uint256[2][2]`, returns words from the start of calldata. `solc`
-  copies with a loop that compares the wrapped addresses, runs no iterations,
-  and returns zeros.
+  fixed array that is copied to memory, such as a field of a struct in an
+  `S[] calldata`, just below `2**256`, its range wraps to end inside calldata
+  and passes the range check in both compilers. For a narrow element type such
+  as `uint8[2]`, `solar` loads each element at its wrapping address, so the
+  second element is the selector word at address 0, which fails the `uint8`
+  validation and reverts; when validation passes, it copies one block from the
+  base, which reads zeros. `solc` via-IR runs no copy iterations and returns
+  zeros. For a fixed array of arrays, such as `uint256[2][2]`, `solar` copies
+  each inner array from its own wrapping address and returns words from the
+  start of calldata. `solc` via-IR skips the copy loop and leaves the outer
+  slots at zero, so the encoder reads scratch memory at `0x00` and `0x20`,
+  which holds zeros in the test. Legacy `solc` copies each inner array by
+  element count and returns the same words as `solar`.
 - Rationale: only malformed calldata reaches it, and both compilers return
   data that the calldata does not encode or revert. Matching `solc` would mean
   copying fixed arrays with loops that skip wrapped ranges, for input that no
@@ -1630,13 +1636,14 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
 
 - ID: CODEGEN-038
 - Status: intentional
-- Difference: when assembly points a calldata array of full-word elements
-  other than `uint256` and `bytes32`, such as an `int256[]`, so that its
+- Difference: when assembly points a dynamic calldata array of full-word
+  elements other than `uint256` and `bytes32`, such as an `int256[]`, so that its
   elements wrap past `2**256`, `abi.encode` copies it in `solar` with one
   `calldatacopy` from the start address, which reads zeros past the end of
   calldata. `solc` loads each element at its wrapped address, so an element
   that wraps to an address inside calldata encodes the word there. For `uint256[]`
-  and `bytes32[]` both compilers copy one block.
+  and `bytes32[]` both compilers copy one block, and both encode a fixed array
+  such as `int256[2]` element by element.
 - Rationale: only assembly builds such a slice. A full word needs no cleanup,
   so one copy serves every full-word element type.
 - Coverage: `tests/ui/codegen/run-call/abi-encode/abi_encode_calldata_wrapped_words.sol`.
@@ -1658,12 +1665,13 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   `a[0]`, and `a[0] == 0` holds in `solc` and, with optimization, fails in
   `solar`. Both hold with or without the memory-safe marker, and when a called
   internal function moves the pointer.
-- Rationale: the Solidity documentation lets memory-safe assembly allocate
-  memory by raising the free memory pointer and says nothing about lowering
-  it, and no rule promises plain assembly that later code reuses the memory it
-  released. Treating every reset as an observer of the objects below it would
-  cost static placement and mask removal in every function that calls one which
-  might move the pointer.
+- Rationale: the Solidity documentation requires memory-safe assembly that
+  returns to Solidity to leave the free memory pointer at its original value
+  or an increment of it, so a memory-safe block that lowers it breaks that
+  rule, and no rule promises plain assembly that later code reuses the memory
+  it released. The tests pin what happens then. Treating every reset as an
+  observer of the objects below it would cost static placement and mask
+  removal in every function that calls one which might move the pointer.
 - Coverage: `tests/ui/codegen/run-call/assembly/fmp_rewind_live_object.sol` and
   `tests/ui/codegen/run-call/assembly/fmp_rewind_live_object_plain.sol`.
 

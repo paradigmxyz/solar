@@ -4,10 +4,10 @@
 //@ run-call-fail: 0x6243ca4900000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff9c => 0x
 
 // Element offsets of `-100` and `-132` put `x[0].a` just below `2**256`, so its range wraps to end
-// inside calldata and passes the unsigned copy check. We read each element at its wrapping
-// address: a `uint8` fails its validation on the selector word at address 0, and the words of a
-// `uint256[2][2]` come from the start of calldata, where solc copies nothing and returns zeros. See
-// CODEGEN-037 in docs/SOLC_DIVERGENCE.md.
+// inside calldata and passes the range check. We validate each `uint8` at its wrapping address, so
+// the second one reads the selector word at address 0 and reverts, where solc via-IR copies nothing
+// and returns zeros. The words of a `uint256[2][2]` come from the start of calldata, where solc
+// via-IR returns scratch memory, which holds zeros. See CODEGEN-037 in docs/SOLC_DIVERGENCE.md.
 contract C {
     struct S {
         uint8[2] a;
