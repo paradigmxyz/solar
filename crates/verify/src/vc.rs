@@ -51,6 +51,11 @@ type R<T> = Result<T, (Span, String)>;
 /// full query (see `Enc::check`).
 const GROUND_FIRST_MS: u64 = 3000;
 
+/// The most bits a power or shift folds into a decimal literal. A spec check substitutes
+/// sampled values, so an exponent of 2^25 would otherwise write a 10 MB literal to the solver;
+/// larger powers keep the symbolic encoding a proof uses.
+const LITERAL_POW_BITS: u64 = 1 << 16;
+
 /// The answer of a grounded query (`Enc::ground_query`).
 pub(crate) enum Ground {
     Proved,
@@ -7132,7 +7137,11 @@ impl<'p, 'a> Vc<'p, 'a> {
             Pow => {
                 let lit: Option<u32> = y.parse().ok();
                 match (x.parse::<BigInt>().ok(), lit) {
-                    (Some(bx), Some(k)) => num(&bx.pow(k)),
+                    (Some(bx), Some(k))
+                        if bx.bits() <= 1 || bx.bits() * u64::from(k) <= LITERAL_POW_BITS =>
+                    {
+                        num(&bx.pow(k))
+                    }
                     (_, Some(k)) if k <= 8 => {
                         if k == 0 {
                             "1".into()
@@ -7140,7 +7149,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                             format!("(* {})", vec![x.as_str(); k as usize].join(" "))
                         }
                     }
-                    (Some(bx), None)
+                    (Some(bx), _)
                         if bx > BigInt::from(1)
                             && (&bx & (&bx - 1u32)) == BigInt::from(0)
                             && (!self.spec || small(bx.bits() - 1)) =>
@@ -7150,7 +7159,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         self.ensure_pow2();
                         format!("(|pow2| (* {j} {y}))")
                     }
-                    (Some(bx), None)
+                    (Some(bx), _)
                         if bx > BigInt::from(1) && (&bx & (&bx - 1u32)) == BigInt::from(0) =>
                     {
                         // spec math is unbounded: 2^e is exact through the table for 0 <= e < 256,
@@ -7177,7 +7186,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 }
             }
             Shl | Shr | Sar => {
-                let k: Option<u32> = y.parse().ok();
+                // (* x 2^k) or (div x 2^k) for a literal k up to LITERAL_POW_BITS
+                // (* x (|pow2| y)) or (div x (|pow2| y)) otherwise
+                let k = y.parse::<u32>().ok().filter(|&k| u64::from(k) <= LITERAL_POW_BITS);
                 match k {
                     Some(k) => {
                         let p = num(&pow2(k));
