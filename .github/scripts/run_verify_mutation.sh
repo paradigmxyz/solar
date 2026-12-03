@@ -56,7 +56,11 @@ for f in "${order[@]}"; do
             fail=1
             ;;
         2)
-            if grep -q '^error: the file does not verify' "$log"; then
+            # A file the front end refuses (a case written to fail to resolve) never reaches the
+            # control run, so ask the plain verifier whether it loads at all.
+            front=0
+            "$bin" --dry-run "$f" >/dev/null 2>&1 || front=$?
+            if grep -q '^error: the file does not verify' "$log" || [[ $front -eq 2 ]]; then
                 echo "skipped $f: the verifier rejects the whole file"
                 continue
             fi
