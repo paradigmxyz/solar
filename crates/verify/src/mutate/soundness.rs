@@ -336,7 +336,12 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
         let loader = Loader::new(&sess, &arena, &o.imports).map_err(|error| {
             eprintln!("error: {error}");
         })?;
-        let loaded = loader.load(&o.file, None)?;
+        // A file the loader refuses (a parse error, a refused import) is one verification
+        // refuses as a whole, as it refuses one whose original proves nothing: say so alike, so
+        // a caller tells it from a run that could not start.
+        let loaded = loader.load(&o.file, None).inspect_err(|()| {
+            eprintln!("error: the file does not verify: the loader refused it (see above)");
+        })?;
         src = loaded.file.src.to_string();
         name = loaded.file.name.display().to_string();
         plan = sites(&sess, loaded.units.last().unwrap(), &src, &o, &mut graph);
