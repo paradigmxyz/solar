@@ -22,7 +22,7 @@ use crate::{
 };
 use alloy_primitives::U256;
 use solar_config::EvmVersion;
-use solar_data_structures::index::IndexVec;
+use solar_data_structures::{index::IndexVec, map::FxHashSet};
 
 /// Rewrite-rule name of a MIR value.
 type Value = ValueId;
@@ -340,15 +340,27 @@ pub(in crate::mir::transform) fn is_bool_value(func: &Function, value: ValueId) 
 }
 
 fn has_known_sign_bit(func: &Function, value: ValueId) -> bool {
-    if let Some(constant) = func.value_u256(value) {
-        let bits = func.value_ty(value).and_then(MirType::integer_bits).unwrap_or(256);
-        return constant.bit((bits - 1) as usize);
+    // Visit shared operands once: a value seen again has already proved nothing.
+    let mut visited = FxHashSet::default();
+    let mut stack = vec![value];
+    while let Some(value) = stack.pop() {
+        if !visited.insert(value) {
+            continue;
+        }
+        if let Some(constant) = func.value_u256(value) {
+            let bits = func.value_ty(value).and_then(MirType::integer_bits).unwrap_or(256);
+            if constant.bit((bits - 1) as usize) {
+                return true;
+            }
+            continue;
+        }
+        match func.value_inst_kind(value) {
+            Some(&InstKind::Or(a, b)) => stack.extend([b, a]),
+            Some(&InstKind::Sar(_, value)) => stack.push(value),
+            _ => {}
+        }
     }
-    match func.value_inst_kind(value) {
-        Some(InstKind::Or(a, b)) => has_known_sign_bit(func, *a) || has_known_sign_bit(func, *b),
-        Some(InstKind::Sar(_, value)) => has_known_sign_bit(func, *value),
-        _ => false,
-    }
+    false
 }
 
 impl generated::Context for RuleContext<'_> {
