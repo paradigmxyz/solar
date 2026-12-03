@@ -26,8 +26,10 @@ done
 mkdir -p "$out"
 
 cd crates/verify
-# imports.sol needs the remappings of its args line.
-mapfile -t pool < <(ls examples/*.sol tests/cases/*.sol | grep -v '^tests/cases/imports\.sol$' | sort)
+# imports.sol needs the remappings of its args line, and spec_import_malformed.sol is broken input
+# on purpose (cases.rs checks it), which fails the run like any file that could not be read.
+mapfile -t pool < <(ls examples/*.sol tests/cases/*.sol |
+    grep -vx -e 'tests/cases/imports\.sol' -e 'tests/cases/spec_import_malformed\.sol' | sort)
 mapfile -t order < <(printf '%s\n' "${pool[@]}" |
     shuf --random-source=<(openssl enc -aes-256-ctr -pass "pass:$seed" -nosalt </dev/zero 2>/dev/null))
 echo "seed=$seed files=$files per_file=$per_file of ${#pool[@]}"

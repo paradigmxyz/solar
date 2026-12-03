@@ -578,6 +578,68 @@ fn ci_script_fails_on_unreadable_files() {
     assert!(r.stdout.contains("the verifier rejects the whole file"), "{}", r.stdout);
 }
 
+/// The CI script draws every example and case but the two it leaves out: `imports.sol`, which
+/// needs remappings, and `spec_import_malformed.sol`, broken input on purpose that would fail
+/// every seed drawing it. Before, the malformed fixture was in the pool and seed 136 failed on it.
+/// The stand-in records each file it is given and completes it, and the run asks for more files
+/// than there are, so the script offers the whole pool.
+#[cfg(unix)]
+#[test]
+fn ci_script_samples_only_loadable_cases() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let seen =
+        std::env::temp_dir().join(format!("solar-verify-ci-pool-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&seen);
+    let body = format!(
+        "for f; do :; done; echo \"$f\" >> '{}'\necho 'soundness results:: 0 false proofs; 1 mutants'; exit 0",
+        seen.display()
+    );
+    let r = ci_script(&shim("ci-pool", &body), "100000");
+    let drawn = std::fs::read_to_string(&seen).unwrap_or_default();
+    let _ = std::fs::remove_file(&seen);
+    let drawn: std::collections::BTreeSet<&str> = drawn.lines().collect();
+    let mut want = std::collections::BTreeSet::new();
+    for dir in ["examples", "tests/cases"] {
+        for e in std::fs::read_dir(root.join(dir)).unwrap() {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            if name.ends_with(".sol") {
+                want.insert(format!("{dir}/{name}"));
+            }
+        }
+    }
+    let left_out = ["tests/cases/imports.sol", "tests/cases/spec_import_malformed.sol"];
+    // A check of nothing passes vacuously: both files exist, and the pool is not empty.
+    for f in left_out {
+        assert!(want.remove(f), "{f} is gone: update the CI script and this test");
+    }
+    assert!(want.len() > 100, "{want:?}");
+    let want: std::collections::BTreeSet<&str> = want.iter().map(String::as_str).collect();
+    assert_eq!(drawn, want, "{}", r.stdout);
+    assert!(r.stdout.contains(&format!("of {}", want.len())), "{}", r.stdout);
+    // the run asked for more files than the pool holds
+    assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
+    // control: the malformed fixture is broken input, which fails any run drawing it
+    let r = run(
+        &[
+            "mutate",
+            "--soundness",
+            "--sample",
+            "1",
+            "--runs",
+            "16",
+            "tests/cases/spec_import_malformed.sol",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("expected `)`, found `<eof>`"), "{}", r.stderr);
+    assert!(
+        !r.stderr.lines().any(|l| l.starts_with("error: the file does not verify")),
+        "{}",
+        r.stderr
+    );
+}
+
 /// A proof whose requires no sample satisfies was never exercised: no evidence, exit 4.
 #[test]
 fn vacuous_proof_is_no_evidence() {
