@@ -2417,8 +2417,7 @@ impl LowerAbiCx {
 
     /// Tests that the end of a dynamic value's head word lies beyond the input end, as signed
     /// values like solc or as unsigned values. The tail checks subtract the head end from the
-    /// input end, so they need the unsigned order too: solc catches a head end above the input
-    /// end in its unsigned tail comparison.
+    /// input end, so they need the unsigned order too.
     fn head_end_invalid(
         builder: &mut FunctionBuilder<'_>,
         target_end: ValueId,
