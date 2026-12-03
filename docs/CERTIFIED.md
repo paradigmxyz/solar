@@ -405,6 +405,19 @@ Coverage, in the order the corpus measurement ranks it:
 - **C2** dynamic ABI types and `bytesN` below 32 bytes.
 - **C3** external calls in an open-world call-trace model, value transfer, `fallback` and
   `receive`.
+  solidity-lean's [call-trace slice 1](https://github.com/paradigmxyz/solidity-lean/blob/2093a12ccfd2252988fc80f13968947299f72388/docs/CALL_TRACE_SLICE1.md),
+  added after the pinned commit, covers two contracts of 330 and 478 bytes. For each, it proves
+  that every admitted run of the exact bytes on a call in scope, at any gas below `2^256`, gives
+  SolidCore's result of the checked source under some lawful choice of callee results, or fails
+  and leaves the contract's storage and logs unchanged. Other accounts may hold any code, so a
+  callee may reenter. A run is admitted only if it returns an observation and the contract's
+  frame ends with no logs. A kernel check shows the bytes' calls send no value, and the source
+  check refuses more than two calls on a path, calls in loops, static and delegate calls. The
+  theorem does not relate the bytes' call requests to the source's, does not prove that a run
+  ends, and relates a failure only on the contract's own storage and logs; both specifications
+  are trivial. Each contract has a kernel-checked run on its exact bytes that meets every premise,
+  one of them reentrant. These are per-run theorems outside the published statement, with no
+  receipt, and the driver does not emit them, so external calls stay refused.
 - **C4** contract creation, carried into later calls.
 - **C5** general loops with real loop specifications.
 - **C6** inline assembly, by proving common libraries once.
