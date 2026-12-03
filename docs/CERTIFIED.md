@@ -128,17 +128,22 @@ Weaker shapes exist, and a run reports which one it reached:
   give a result from a world outside the admitted ones, and it has no `Resources`, so it is never
   the strongest status.
 
-A statement whose specification solar-verify exports also carries `NonVacuous`, generated per contract
+A statement from the generic driver's straight-line route whose specification solar-verify
+exports also carries `NonVacuous`, generated per contract
 (for example [events/Statement.lean:40-45](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Certified/events/Statement.lean#L40-L45)): some
 valid call has an observable the postcondition rejects, and some valid call has a revert the
 allowed statuses reject. It does not say the source produces either: it says neither predicate
-is trivially true, so a postcondition of `True` and an allowed set of everything fail it.
+is trivially true, so a postcondition of `True` and an allowed set of everything fail it. The
+bounded loop route (whilesum, below) proves only the postcondition half: it takes no
+`@custom:succeeds-if`, so every revert is allowed.
 
 `Valid` for the generic driver ([generic.py](../tools/certify/generic.py), which takes any contract in the
 supported subset without per-contract proofs) is `genericValid`
 ([ShapeGeneric.lean:168-169](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Verify/ShapeGeneric.lean#L168-L169)): one of the listed
 functions, ABI-encoded with argument words below `2^256`, any value, and any storage that holds
-every slot the constructor writes.
+every slot the constructor writes. These rules are for the straight-line route. The bounded loop
+route's valid calls are narrower: the loop function's selector, `uint256` argument words, no
+value, any storage, and the loop's limit at most the iteration bound K.
 
 ## How a specification reaches the bytes
 
@@ -213,14 +218,19 @@ empty environment in memory-capped workers, refusing `sorryAx`, `Lean.ofReduceBo
 the loop route and `scripts/certify` pass the bytes, and `scripts/certify` stops unless the checker
 reports that the gate ran.
 
-Negative controls run unless a run passes `--no-negatives`, which records the caveat
+The negative controls below are part of the [scripts/certify](../scripts/certify) gate, which the
+legacy runs used. There, negative controls run unless a run passes `--no-negatives`, which records the caveat
 `negative tests skipped`. Any caveat, that one included, keeps a run below `CERTIFIED`: it prints
 `CHECKED` and records `strongest` as false.
 [negative.sh](../tools/certify/negative.sh) edits the bytes and each stage artifact, and each must
 fail by a mismatch, not a timeout.
 When there is a published statement, [final_neg.sh](../tools/certify/final_neg.sh) checks that stale or substituted bytes, the strongest
 status without resources or with a wrong gas bound, a wrong postcondition, no allowed status, a
-`sorry` proof and a vacuous specification each fail the published statement.
+`sorry` proof and a vacuous specification each fail the published statement. The bounded loop route has its own
+verdict and does not run that gate: `tools/certify/certify` prints `CERTIFIED` for the bounded loop
+tier once the kernel replays the final theorem's closure and `check-final` reports the bytes
+fresh, and records `strongest` separately. whilesum's record lists no negative controls, so its
+`CERTIFIED` is not the legacy gate's verdict.
 
 The record (`Certified/<name>/record.json` in solidity-lean) is the run's receipt: the statement
 and theorem name, each status, the assumptions, what is excluded, the caveats and the provenance.
@@ -229,7 +239,7 @@ The kernel checks the theorem, not the record's prose.
 ## Results
 
 No contract has a result that meets this page's rule yet: a theorem at a pinned commit and a
-receipt of a run that checked it. No record has the strongest status. The closest is whilesum
+receipt of a run that checked it. No qualifying receipt demonstrates the strongest status. The closest is whilesum
 (below), whose theorem and record are not committed yet. The committed records of counter,
 events, verify_counter and verify_token say `strongest` is true, and their theorem declarations exist,
 but none has a qualifying receipt: each record lists caveats that should have kept it below the
@@ -316,22 +326,24 @@ contract WhileSum {
 
 The statement is `Shapes.Certified` for every iteration bound K up to 18,145,528,303,863. Its
 valid calls are `sum(uint256)` with an argument of at most K, no value and any storage. On
-them, at every gas from K × 1,016,600 + 1,524,903 (the loop checker's fixed fuel) up to
-`2^256`, the 59 runtime bytes give the source's result, and every successful result meets both
+them, at every gas g with K × 1,016,600 + 1,524,903 ≤ g < `2^256` (the lower end is the loop
+checker's fixed fuel), the 59 runtime bytes give the source's result, and every successful result meets both
 `ensures` clauses as solar-verify exported them, proved in Lean by `Certified.whilesum_cc045707.LoopSpec.sum_loop_spec`.
 The loop route takes no `@custom:succeeds-if`, so every revert is an allowed status, and the
-record says `strongest` is false for that reason. `NonVacuous` still holds: the postcondition would
-reject a hypothetical return of 1 from `sum(0)`, and a separately replayed theorem shows that
-`sum(2)` succeeds in SolidCore on its witness storage, so bytes that revert on every valid call
-do not meet the statement. The kernel replayed all 36,732 constants of the final
+record says `strongest` is false. Of `NonVacuous`, the statement proves only the
+postcondition half: the postcondition would reject a hypothetical return of 1 from `sum(0)`.
+A separately replayed theorem shows that `sum(2)` succeeds in SolidCore on its
+witness storage; it is a valid call only for K ≥ 2, so only for those bounds does it rule out bytes
+that revert on every valid call. The kernel replayed all 36,732 constants of the final
 theorem's closure (closure sha256 `650a225e3c42…`), none trusted, with only the three axioms, and
 `check-final` confirmed that the statement's bytes are the run's. A call whose argument is past
 every bound is not covered: a `while` loop has no counted shape, so the obligation for any
 argument is unsupported.
 
-This is evidence, not a result: the theorem and its `record.json` are in the run's own
-`Certified/whilesum_cc045707` tree, which is not committed to solidity-lean, and the receipt is
-not published. Committing those files is not enough by itself: whilesum becomes a result only
+This is evidence, not a result. The Lean theorem tree (`Certified/whilesum_cc045707`) was written
+into the run's own solidity-lean checkout and is not committed to solidity-lean. The receipt is
+a separate directory, holding the run's `record.json`, logs, replay receipts and checksums, and it
+is not published. Committing those files is not enough by itself: whilesum becomes a result only
 with its theorem at a pinned solidity-lean commit and a qualifying receipt of a run that checked
 it.
 
