@@ -339,14 +339,19 @@ pub(in crate::mir::transform) fn is_bool_value(func: &Function, value: ValueId) 
     func.value_ty(value) == Some(MirType::I1)
 }
 
-fn has_known_sign_bit(func: &Function, value: ValueId) -> bool {
+fn has_known_sign_bit(func: &Function, value: ValueId, budget: &mut u32) -> bool {
+    // Shared operands must not multiply the work at each level.
+    let Some(remaining) = budget.checked_sub(1) else { return false };
+    *budget = remaining;
     if let Some(constant) = func.value_u256(value) {
         let bits = func.value_ty(value).and_then(MirType::integer_bits).unwrap_or(256);
         return constant.bit((bits - 1) as usize);
     }
     match func.value_inst_kind(value) {
-        Some(InstKind::Or(a, b)) => has_known_sign_bit(func, *a) || has_known_sign_bit(func, *b),
-        Some(InstKind::Sar(_, value)) => has_known_sign_bit(func, *value),
+        Some(InstKind::Or(a, b)) => {
+            has_known_sign_bit(func, *a, budget) || has_known_sign_bit(func, *b, budget)
+        }
+        Some(InstKind::Sar(_, value)) => has_known_sign_bit(func, *value, budget),
         _ => false,
     }
 }
@@ -651,6 +656,6 @@ impl generated::Context for RuleContext<'_> {
     }
 
     fn has_known_sign_bit(&mut self, value: Value) -> bool {
-        has_known_sign_bit(self.func, value)
+        has_known_sign_bit(self.func, value, &mut 64)
     }
 }
