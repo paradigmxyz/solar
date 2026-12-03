@@ -235,3 +235,35 @@ fn undecidable_specs_stop_at_the_solver_budget() {
     // without the budget: 32 queries of up to 3 s each
     assert!(secs < 30, "took {secs} s");
 }
+
+/// `--timeout 0` asks the solver for no limit, so there is no solver budget: a true quantified
+/// spec the solver decides holds (exit 0) and a false one is violated (exit 1), at that timeout
+/// as at a positive one. Before, a budget of zero timeouts left both untested (exit 4).
+#[test]
+fn zero_timeout_asks_every_spec() {
+    if z3_missing() {
+        return;
+    }
+    let file = "tests/spec_check_gate/quantified_trusted.sol";
+    for timeout in ["0", "1000"] {
+        for (only, want, mark) in
+            [("Holds", 0, "\u{2714} Holds.holds"), ("Fails", 1, "\u{2718} Fails.fails")]
+        {
+            let (code, out, err) = run(&[
+                "--spec-check",
+                "--spec-check-runs",
+                "16",
+                "--timeout",
+                timeout,
+                "--only",
+                only,
+                file,
+            ]);
+            assert_eq!(code, Some(want), "{timeout} {only}\n{out}\n{err}");
+            assert!(out.contains(mark), "{timeout} {only}\n{out}");
+            assert!(!out.contains("not asked"), "{timeout} {only}\n{out}");
+            // decided at its samples, so the target was exercised
+            assert!(!out.contains("returned undecided"), "{timeout} {only}\n{out}");
+        }
+    }
+}

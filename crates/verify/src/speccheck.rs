@@ -1265,7 +1265,7 @@ fn check_target<'p, 'a>(
         smt,
         &vc::Opts { strict: false, infer: true, bound_measures: false },
     );
-    v.sample_budget = Some(vc::SampleBudget::new(o.timeout, SAMPLE_SOLVER_TIMEOUTS));
+    v.sample_budget = vc::SampleBudget::new(o.timeout, SAMPLE_SOLVER_TIMEOUTS);
     let invs: Vec<&'p Spec<'a>> =
         if t.invariants { t.host.invariants.iter().collect() } else { vec![] };
     // With `--spec-check-all`, state only the constructor writes keeps its deployed value.
@@ -1493,7 +1493,7 @@ fn check_ctor<'p, 'a>(
         smt,
         &vc::Opts { strict: false, infer: true, bound_measures: false },
     );
-    v.sample_budget = Some(vc::SampleBudget::new(o.timeout, SAMPLE_SOLVER_TIMEOUTS));
+    v.sample_budget = vc::SampleBudget::new(o.timeout, SAMPLE_SOLVER_TIMEOUTS);
     let pre_specs: Vec<&'p Spec<'a>> = f.requires.iter().collect();
     let succ_specs: Vec<&'p Spec<'a>> = f.succeeds.iter().collect();
     let post_specs: Vec<(&'p Spec<'a>, &'static str)> = f
