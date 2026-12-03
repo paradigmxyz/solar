@@ -80,116 +80,118 @@ fn @encodeSecond() {
 ; function roundTrip(uint256 tag, uint256[][] calldata values) external pure returns (uint256) [selector 0x00746047]
 fn @roundTrip() {
   bb0:
-    v163 = calldatasize
-    v164 = lt v163, 68
-    v166 = calldataload 36
-    v167 = add v166, 4
-    v169 = sub v163, 36
-    v170 = lt v169, v166
-    v225 = or v164, v170
-    v171 = calldataload v167
-    v172 = add v167, 32
-    v173 = sub v163, v172
-    v174 = shr v173, 5
-    v175 = lt v174, v171
-    v226 = or v225, v175
-    jumpi v226, bb5, bb28
+    v171 = calldatasize
+    v172 = lt v171, 68
+    v174 = calldataload 36
+    v175 = add v174, 4
+    v177 = sub v171, 36
+    v178 = lt v177, v174
+    v233 = or v172, v178
+    v179 = calldataload v175
+    v180 = add v175, 32
+    v181 = sub v171, v180
+    v182 = shr v181, 5
+    v183 = lt v182, v179
+    v234 = or v233, v183
+    jumpi v234, bb5, bb28
   bb28:                                           ; preds = bb0
-    v223 = heap_floor !metadata(alloc_ptr)
-    v224 = add v223, 64
-    mstore 64, v224
-    v3 = shl v171, 5
-    v7 = add v172, v3
-    v8 = lt v163, v7
+    v231 = heap_floor !metadata(alloc_ptr)
+    v232 = add v231, 64
+    mstore 64, v232
+    v3 = shl v179, 5
+    v7 = add v180, v3
+    v8 = lt v171, v7
     jumpi v8, bb5, bb6
   bb6:                                            ; preds = bb28
     v11 = add v3, 32
     v12 = lt v11, 32
     jumpi v12, bb4, bb7
   bb7:                                            ; preds = bb6
-    v217 = mload 64 !metadata(alloc_ptr)
-    v218 = add v217, v11 !metadata(alloc_ptr)
-    mstore 64, v218
-    mstore v217, v171
+    v225 = mload 64 !metadata(alloc_ptr)
+    v226 = add v225, v11 !metadata(alloc_ptr)
+    mstore 64, v226
+    mstore v225, v179
     jump bb1
   bb1:                                            ; preds = bb7, bb8
     v14 = phi [bb7: 0], [bb8: v55]
-    v87 = phi [bb7: v172], [bb8: v20]
-    v15 = lt v14, v171
+    v87 = phi [bb7: v180], [bb8: v20]
+    v15 = lt v14, v179
     jumpi v15, bb2, bb3
   bb3:                                            ; preds = bb1
-    v231 = calldataload 4
-    mstore v223, v231
-    v179 = add v223, 32
-    mstore v179, v217
-    v58 = icall @encodeFirst.body, v223
-    v181 = add v58, 32
+    v239 = calldataload 4
+    mstore v231, v239
+    v187 = add v231, 32
+    mstore v187, v225
+    v58 = icall @encodeFirst.body, v231
+    v189 = add v58, 32
     v94 = mload v58
-    v96 = add v181, v94
+    v96 = add v189, v94
     v97 = slt v94, 32
     jumpi v97, bb5, bb17
   bb17:                                           ; preds = bb3
-    v98 = mload v181
-    v100 = add v181, v98
+    v98 = mload v189
+    v100 = add v189, v98
     v103 = lt v94, v98
     v104 = sub v96, v100
     v105 = lt v104, 64
-    v230 = or v103, v105
-    jumpi v230, bb5, bb18
+    v238 = or v103, v105
+    jumpi v238, bb5, bb18
   bb18:                                           ; preds = bb17
-    v221 = mload 64 !metadata(alloc_ptr)
-    v222 = add v221, 64
-    mstore 64, v222
+    v229 = mload 64 !metadata(alloc_ptr)
+    v230 = add v229, 64
+    mstore 64, v230
     v107 = mload v100
-    mstore v221, v107
+    mstore v229, v107
     v108 = add v100, 32
     v109 = mload v108
     v110 = add v100, v109
     v112 = add v110, 32
-    v247 = shr v109, 64
+    v255 = shr v109, 64
     v114 = slt v96, v112
-    v249 = zext i1 v114 to i256
-    v250 = or v247, v249
-    v115 = ne v250, 0
-    jumpi v115, bb5, bb19
+    v115 = lt v96, v112
+    v116 = or v114, v115
+    v257 = zext i1 v116 to i256
+    v258 = or v255, v257
+    v120 = ne v258, 0
+    jumpi v120, bb5, bb19
   bb19:                                           ; preds = bb18
-    v117 = mload v110
-    v252 = shr v117, 59
-    v119 = ne v252, 0
-    jumpi v119, bb4, bb20
+    v121 = mload v110
+    v260 = shr v121, 59
+    v123 = ne v260, 0
+    jumpi v123, bb4, bb20
   bb20:                                           ; preds = bb19
-    v120 = add v117, 1
-    v121 = shl v120, 5
-    v215 = icall @alloc, v121
-    mstore v215, v117
-    v124 = sub v96, v112
-    v125 = shr v124, 5
-    v126 = lt v125, v117
-    jumpi v126, bb5, bb21
+    v124 = add v121, 1
+    v125 = shl v124, 5
+    v223 = icall @alloc, v125
+    mstore v223, v121
+    v128 = sub v96, v112
+    v129 = shr v128, 5
+    v130 = lt v129, v121
+    jumpi v130, bb5, bb21
   bb21:                                           ; preds = bb20
     jump bb22
   bb22:                                           ; preds = bb21, bb27
-    v127 = phi [bb21: v117], [bb27: v158]
-    v128 = phi [bb21: v112], [bb27: v159]
-    v129 = phi [bb21: 0], [bb27: v160]
-    v130 = ne v127, 0
-    jumpi v130, bb23, bb24
+    v131 = phi [bb21: v121], [bb27: v166]
+    v132 = phi [bb21: v112], [bb27: v167]
+    v133 = phi [bb21: 0], [bb27: v168]
+    v134 = ne v131, 0
+    jumpi v134, bb23, bb24
   bb24:                                           ; preds = bb22
-    v196 = add v221, 32
-    mstore v196, v215
-    v60 = mload v221
-    v63 = mload v215
+    v204 = add v229, 32
+    mstore v204, v223
+    v60 = mload v229
+    v63 = mload v223
     v64 = ne v63, 0
     jumpi v64, bb10, bb9
   bb10:                                           ; preds = bb24
-    v188 = add v215, 32
-    v207 = mload v188
-    v68 = mload v207
+    v196 = add v223, 32
+    v215 = mload v196
+    v68 = mload v215
     v69 = ne v68, 0
     jumpi v69, bb11, bb9
   bb11:                                           ; preds = bb10
-    v190 = add v207, 32
-    v72 = mload v190
+    v198 = add v215, 32
+    v72 = mload v198
     v89 = add v60, v72
     v90 = lt v89, v60
     jumpi v90, bb14, bb15
@@ -197,9 +199,9 @@ fn @roundTrip() {
     v77 = gt v63, 1
     jumpi v77, bb12, bb9
   bb12:                                           ; preds = bb15
-    v192 = add v215, 64
-    v208 = mload v192
-    v81 = mload v208
+    v200 = add v223, 64
+    v216 = mload v200
+    v81 = mload v216
     v82 = ne v81, 0
     jumpi v82, bb13, bb9
   bb9 [cold]:                                     ; preds = bb10, bb12, bb15, bb24
@@ -207,8 +209,8 @@ fn @roundTrip() {
     mstore 0, 0x4e487b71
     revert 28, 36
   bb13:                                           ; preds = bb12
-    v194 = add v208, 32
-    v85 = mload v194
+    v202 = add v216, 32
+    v85 = mload v202
     v91 = add v89, v85
     v92 = lt v91, v89
     jumpi v92, bb14, bb16
@@ -220,77 +222,79 @@ fn @roundTrip() {
     mstore 0, 0x4e487b71
     revert 28, 36
   bb23:                                           ; preds = bb22
-    v131 = mload v128
-    v132 = add v112, v131
-    v134 = add v132, 32
-    v254 = shr v131, 64
-    v136 = slt v96, v134
-    v256 = zext i1 v136 to i256
-    v257 = or v254, v256
-    v137 = ne v257, 0
-    jumpi v137, bb5, bb25
+    v135 = mload v132
+    v136 = add v112, v135
+    v138 = add v136, 32
+    v262 = shr v135, 64
+    v140 = slt v96, v138
+    v141 = lt v96, v138
+    v142 = or v140, v141
+    v264 = zext i1 v142 to i256
+    v265 = or v262, v264
+    v146 = ne v265, 0
+    jumpi v146, bb5, bb25
   bb25:                                           ; preds = bb23
-    v139 = mload v132
-    v259 = shr v139, 59
-    v141 = ne v259, 0
-    jumpi v141, bb4, bb26
+    v147 = mload v136
+    v267 = shr v147, 59
+    v149 = ne v267, 0
+    jumpi v149, bb4, bb26
   bb26:                                           ; preds = bb25
-    v142 = add v139, 1
-    v143 = shl v142, 5
-    v216 = icall @alloc, v143
-    mstore v216, v139
-    v145 = shl v139, 5
-    v146 = sub v96, v134
-    v147 = shr v146, 5
-    v148 = lt v147, v139
-    jumpi v148, bb5, bb27
+    v150 = add v147, 1
+    v151 = shl v150, 5
+    v224 = icall @alloc, v151
+    mstore v224, v147
+    v153 = shl v147, 5
+    v154 = sub v96, v138
+    v155 = shr v154, 5
+    v156 = lt v155, v147
+    jumpi v156, bb5, bb27
   bb27:                                           ; preds = bb26
-    v198 = add v216, 32
-    mcopy v198, v134, v145
-    v154 = shl v129, 5
-    v200 = add v215, v154
-    v201 = add v200, 32
-    mstore v201, v216
-    v158 = sub v127, 1
-    v159 = add v128, 32
-    v160 = add v129, 1
+    v206 = add v224, 32
+    mcopy v206, v138, v153
+    v162 = shl v133, 5
+    v208 = add v223, v162
+    v209 = add v208, 32
+    mstore v209, v224
+    v166 = sub v131, 1
+    v167 = add v132, 32
+    v168 = add v133, 1
     jump bb22
   bb2:                                            ; preds = bb1
     v16 = shl v14, 5
     v20 = add v87, 32
-    v21 = lt v163, v20
+    v21 = lt v171, v20
     v22 = calldataload v87
-    v24 = add v172, v22
-    v232 = shr v22, 64
-    v28 = sub v173, 31
+    v24 = add v180, v22
+    v240 = shr v22, 64
+    v28 = sub v181, 31
     v29 = slt v22, v28
     v30 = eq v29, false
-    v234 = zext i1 v30 to i256
-    v235 = or v232, v234
-    v237 = zext i1 v21 to i256
-    v238 = or v235, v237
+    v242 = zext i1 v30 to i256
+    v243 = or v240, v242
+    v245 = zext i1 v21 to i256
+    v246 = or v243, v245
     v34 = calldataload v24
-    v240 = shr v34, 64
-    v242 = or v238, v240
+    v248 = shr v34, 64
+    v250 = or v246, v248
     v37 = shl v34, 5
     v38 = add v24, 32
-    v39 = sub v163, v37
+    v39 = sub v171, v37
     v40 = slt v39, v38
-    v244 = zext i1 v40 to i256
-    v245 = or v242, v244
-    v229 = ne v245, 0
-    jumpi v229, bb5, bb8
+    v252 = zext i1 v40 to i256
+    v253 = or v250, v252
+    v237 = ne v253, 0
+    jumpi v237, bb5, bb8
   bb8:                                            ; preds = bb2
     v43 = add v37, 32
-    v219 = mload 64 !metadata(alloc_ptr)
-    v220 = add v219, v43 !metadata(alloc_ptr)
-    mstore 64, v220
-    mstore v219, v34
-    v183 = add v219, 32
-    calldatacopy v183, v38, v37
-    v185 = add v217, v16
-    v186 = add v185, 32
-    mstore v186, v219
+    v227 = mload 64 !metadata(alloc_ptr)
+    v228 = add v227, v43 !metadata(alloc_ptr)
+    mstore 64, v228
+    mstore v227, v34
+    v191 = add v227, 32
+    calldatacopy v191, v38, v37
+    v193 = add v225, v16
+    v194 = add v193, 32
+    mstore v194, v227
     v55 = add v14, 1
     jump bb1
   bb4 [cold]:                                     ; preds = bb6, bb19, bb25

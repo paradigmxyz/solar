@@ -64,99 +64,101 @@ fn @dFlat() {
 ; function dNested(bytes memory b) public pure returns (uint256, string memory, uint256) [selector 0xfc7ec666]
 fn @dNested() {
   bb0:
-    v69 = icall @decode_calldata_type
-    v94 = add v69, 32
-    v14 = mload v69
-    v16 = add v94, v14
+    v73 = icall @decode_calldata_type
+    v98 = add v73, 32
+    v14 = mload v73
+    v16 = add v98, v14
     v17 = slt v14, 32
     jumpi v17, bb1, bb2
   bb2:                                            ; preds = bb0
-    v18 = mload v94
-    v20 = add v94, v18
+    v18 = mload v98
+    v20 = add v98, v18
     v23 = lt v14, v18
     v24 = sub v16, v20
     v25 = lt v24, 160
-    v125 = or v23, v25
-    jumpi v125, bb1, bb3
+    v129 = or v23, v25
+    jumpi v129, bb1, bb3
   bb3:                                            ; preds = bb2
     v26 = alloc 96 !metadata(deferred_alloc)
-    v120 = mload 64 !metadata(memory=scratch, alloc_ptr)
-    v121 = add v120, 96
-    mstore 64, v121 !metadata(memory=scratch)
+    v124 = mload 64 !metadata(memory=scratch, alloc_ptr)
+    v125 = add v124, 96
+    mstore 64, v125 !metadata(memory=scratch)
     v28 = mload v20
-    mstore v120, v28
+    mstore v124, v28
     v29 = add v20, 32
     v30 = mload v29
-    v126 = shr v30, 160
-    v31 = ne v126, 0
+    v130 = shr v30, 160
+    v31 = ne v130, 0
     jumpi v31, bb1, bb4
   bb4:                                            ; preds = bb3
-    v96 = add v120, 32
-    mstore v96, v30
+    v100 = add v124, 32
+    mstore v100, v30
     v33 = add v20, 64
     v34 = mload v33
     v35 = gt v34, 1
     jumpi v35, bb1, bb5
   bb5:                                            ; preds = bb4
-    v98 = add v120, 64
-    mstore v98, v34
-    mstore v26, v120
+    v102 = add v124, 64
+    mstore v102, v34
+    mstore v26, v124
     v38 = add v20, 96
     v39 = icall @decode_memory_type.6, v38, v20, v16
-    v100 = add v26, 32
-    mstore v100, v39
+    v104 = add v26, 32
+    mstore v104, v39
     v42 = add v20, 128
     v43 = mload v42
     v44 = add v20, v43
     v46 = add v44, 32
-    v128 = shr v43, 64
+    v132 = shr v43, 64
     v48 = slt v16, v46
-    v130 = zext i1 v48 to i256
-    v131 = or v128, v130
-    v49 = ne v131, 0
-    jumpi v49, bb1, bb6
+    v49 = lt v16, v46
+    v50 = or v48, v49
+    v134 = zext i1 v50 to i256
+    v135 = or v132, v134
+    v54 = ne v135, 0
+    jumpi v54, bb1, bb6
   bb6:                                            ; preds = bb5
-    v51 = mload v44
-    v123 = add v51, 63
-    v55 = and v123, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
-    v56 = lt v55, v51
-    jumpi v56, bb7, bb8
+    v55 = mload v44
+    v127 = add v55, 63
+    v59 = and v127, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v60 = lt v59, v55
+    jumpi v60, bb7, bb8
   bb8:                                            ; preds = bb6
-    v119 = icall @alloc, v55
-    mstore v119, v51
-    v58 = sub v16, v46
-    v59 = lt v58, v51
-    jumpi v59, bb1, bb9
+    v123 = icall @alloc, v59
+    mstore v123, v55
+    v62 = sub v16, v46
+    v63 = lt v62, v55
+    jumpi v63, bb1, bb9
   bb9:                                            ; preds = bb8
-    v102 = add v119, 32
-    mcopy v102, v46, v51
-    v104 = add v26, 64
-    mstore v104, v119
-    v114 = mload v26
-    v2 = mload v114
-    v115 = mload v100
-    v106 = add v115, 32
-    v116 = mload v106
-    v9 = mload v119
-    v122 = mload 64 !metadata(memory=scratch, alloc_ptr)
-    v75 = add v122, 96
-    mstore v122, v2
-    v77 = add v122, 32
-    mstore v77, 96
-    v80 = mload v116
-    v81 = add v80, 31
-    v82 = and v81, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
-    v83 = add v75, 32
-    v84 = add v75, v82
-    mstore v84, 0
-    mstore v75, v80
-    v86 = add v83, v82
-    v108 = add v116, 32
-    mcopy v83, v108, v80 !metadata(memory=heap, disjoint)
-    v88 = add v122, 64
-    mstore v88, v9
-    v90 = sub v86, v122
-    returndata v122, v90
+    v106 = add v123, 32
+    mcopy v106, v46, v55
+    v108 = add v26, 64
+    mstore v108, v123
+    v118 = mload v26
+    v2 = mload v118
+    v119 = mload v104
+    v110 = add v119, 32
+    v120 = mload v110
+    v9 = mload v123
+    v126 = mload 64 !metadata(memory=scratch, alloc_ptr)
+    v79 = add v126, 96
+    mstore v126, v2
+    v81 = add v126, 32
+    mstore v81, 96
+    v84 = mload v120
+    v85 = add v84, 31
+    v86 = and v85, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v87 = add v79, 32
+    v88 = add v79, v86
+    mstore v88, 0
+    mstore v79, v84
+    v90 = add v87, v86
+    v112 = add v120, 32
+    mcopy v87, v112, v84 !metadata(memory=heap, disjoint)
+    v92 = add v126, 64
+    mstore v92, v9
+    v94 = sub v90, v126
+    returndata v126, v94
   bb7 [cold]:                                     ; preds = bb6
     mstore 32, 65 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
@@ -214,57 +216,59 @@ fn @dFixed() {
 ; function dDynArr(bytes memory b) public pure returns (uint256 count) [selector 0xaca542ca]
 fn @dDynArr() {
   bb0:
-    v41 = icall @decode_calldata_type
-    v43 = add v41, 32
-    v3 = mload v41
-    v5 = add v43, v3
+    v45 = icall @decode_calldata_type
+    v47 = add v45, 32
+    v3 = mload v45
+    v5 = add v47, v3
     v6 = slt v3, 32
     jumpi v6, bb1, bb2
   bb2:                                            ; preds = bb0
-    v7 = mload v43
-    v9 = add v43, v7
+    v7 = mload v47
+    v9 = add v47, v7
     v12 = add v9, 32
-    v51 = shr v7, 64
+    v55 = shr v7, 64
     v14 = slt v5, v12
-    v53 = zext i1 v14 to i256
-    v54 = or v51, v53
-    v15 = ne v54, 0
-    jumpi v15, bb1, bb3
+    v15 = lt v5, v12
+    v16 = or v14, v15
+    v57 = zext i1 v16 to i256
+    v58 = or v55, v57
+    v20 = ne v58, 0
+    jumpi v20, bb1, bb3
   bb3:                                            ; preds = bb2
-    v17 = mload v9
-    v56 = shr v17, 59
-    v19 = ne v56, 0
-    jumpi v19, bb4, bb5
+    v21 = mload v9
+    v60 = shr v21, 59
+    v23 = ne v60, 0
+    jumpi v23, bb4, bb5
   bb5:                                            ; preds = bb3
-    v20 = add v17, 1
-    v21 = shl v20, 5
-    v50 = icall @alloc, v21
-    mstore v50, v17
-    v24 = sub v5, v12
-    v25 = shr v24, 5
-    v26 = lt v25, v17
-    jumpi v26, bb1, bb6
+    v24 = add v21, 1
+    v25 = shl v24, 5
+    v54 = icall @alloc, v25
+    mstore v54, v21
+    v28 = sub v5, v12
+    v29 = shr v28, 5
+    v30 = lt v29, v21
+    jumpi v30, bb1, bb6
   bb6:                                            ; preds = bb5
     jump bb7
   bb7:                                            ; preds = bb6, bb8
-    v27 = phi [bb6: v17], [bb8: v36]
-    v28 = phi [bb6: v12], [bb8: v37]
-    v29 = phi [bb6: 0], [bb8: v38]
-    v30 = ne v27, 0
-    jumpi v30, bb8, bb9
+    v31 = phi [bb6: v21], [bb8: v40]
+    v32 = phi [bb6: v12], [bb8: v41]
+    v33 = phi [bb6: 0], [bb8: v42]
+    v34 = ne v31, 0
+    jumpi v34, bb8, bb9
   bb9:                                            ; preds = bb7
-    v1 = mload v50
+    v1 = mload v54
     mstore 0, v1 !metadata(memory=scratch)
     returndata 0, 32
   bb8:                                            ; preds = bb7
-    v31 = icall @decode_memory_type.6, v28, v12, v5
-    v32 = shl v29, 5
-    v45 = add v50, v32
-    v46 = add v45, 32
-    mstore v46, v31
-    v36 = sub v27, 1
-    v37 = add v28, 32
-    v38 = add v29, 1
+    v35 = icall @decode_memory_type.6, v32, v12, v5
+    v36 = shl v33, 5
+    v49 = add v54, v36
+    v50 = add v49, 32
+    mstore v50, v35
+    v40 = sub v31, 1
+    v41 = add v32, 32
+    v42 = add v33, 1
     jump bb7
   bb4 [cold]:                                     ; preds = bb3
     mstore 32, 65 !metadata(memory=scratch)
@@ -324,72 +328,76 @@ fn @decode_memory_type.6(arg0: i256, arg1: i256, arg2: i256) -> i256 [may_return
     v3 = lt v2, v0
     v4 = sub arg2, v1
     v5 = lt v4, 96
-    v71 = or v3, v5
-    jumpi v71, bb1, bb2
+    v77 = or v3, v5
+    jumpi v77, bb1, bb2
   bb2:                                            ; preds = bb0
-    v47 = mload 64 !metadata(memory=scratch, alloc_ptr)
-    v48 = add v47, 96
-    mstore 64, v48 !metadata(memory=scratch)
+    v51 = mload 64 !metadata(memory=scratch, alloc_ptr)
+    v52 = add v51, 96
+    mstore 64, v52 !metadata(memory=scratch)
     v7 = mload v1
-    mstore v47, v7
+    mstore v51, v7
     v8 = add v1, 32
     v9 = mload v8
     v10 = add v1, v9
     v12 = add v10, 32
-    v72 = shr v9, 64
+    v78 = shr v9, 64
     v14 = slt arg2, v12
-    v74 = zext i1 v14 to i256
-    v75 = or v72, v74
-    v15 = ne v75, 0
-    jumpi v15, bb1, bb3
+    v15 = lt arg2, v12
+    v16 = or v14, v15
+    v80 = zext i1 v16 to i256
+    v81 = or v78, v80
+    v20 = ne v81, 0
+    jumpi v20, bb1, bb3
   bb3:                                            ; preds = bb2
-    v17 = mload v10
-    v69 = add v17, 63
-    v21 = and v69, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
-    v22 = lt v21, v17
-    jumpi v22, bb4, bb5
+    v21 = mload v10
+    v75 = add v21, 63
+    v25 = and v75, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v26 = lt v25, v21
+    jumpi v26, bb4, bb5
   bb5:                                            ; preds = bb3
-    v46 = icall @alloc, v21
-    mstore v46, v17
-    v24 = sub arg2, v12
-    v25 = lt v24, v17
-    jumpi v25, bb1, bb6
+    v50 = icall @alloc, v25
+    mstore v50, v21
+    v28 = sub arg2, v12
+    v29 = lt v28, v21
+    jumpi v29, bb1, bb6
   bb6:                                            ; preds = bb5
-    v38 = add v46, 32
-    mcopy v38, v12, v17
-    v40 = add v47, 32
-    mstore v40, v46
-    v33 = add v1, 64
-    v49 = mload v33
-    v50 = add v49, v1
-    v51 = add v50, 32
-    v77 = shr v49, 64
-    v53 = slt arg2, v51
-    v79 = zext i1 v53 to i256
-    v80 = or v77, v79
-    v54 = ne v80, 0
-    jumpi v54, bb1, bb7
+    v42 = add v50, 32
+    mcopy v42, v12, v21
+    v44 = add v51, 32
+    mstore v44, v50
+    v37 = add v1, 64
+    v53 = mload v37
+    v54 = add v53, v1
+    v55 = add v54, 32
+    v83 = shr v53, 64
+    v57 = slt arg2, v55
+    v58 = lt arg2, v55
+    v59 = or v57, v58
+    v85 = zext i1 v59 to i256
+    v86 = or v83, v85
+    v60 = ne v86, 0
+    jumpi v60, bb1, bb7
   bb7:                                            ; preds = bb6
-    v55 = mload v50
-    v82 = shr v55, 59
-    v56 = ne v82, 0
-    jumpi v56, bb8, bb9
+    v61 = mload v54
+    v88 = shr v61, 59
+    v62 = ne v88, 0
+    jumpi v62, bb8, bb9
   bb9:                                            ; preds = bb7
-    v57 = add v55, 1
-    v58 = shl v57, 5
-    v59 = icall @alloc, v58
-    mstore v59, v55
-    v61 = shl v55, 5
-    v62 = sub arg2, v51
-    v63 = shr v62, 5
-    v64 = lt v63, v55
-    jumpi v64, bb1, bb10
+    v63 = add v61, 1
+    v64 = shl v63, 5
+    v65 = icall @alloc, v64
+    mstore v65, v61
+    v67 = shl v61, 5
+    v68 = sub arg2, v55
+    v69 = shr v68, 5
+    v70 = lt v69, v61
+    jumpi v70, bb1, bb10
   bb10:                                           ; preds = bb9
-    v66 = add v59, 32
-    mcopy v66, v51, v61
-    v42 = add v47, 64
-    mstore v42, v59
-    ret v47
+    v72 = add v65, 32
+    mcopy v72, v55, v67
+    v46 = add v51, 64
+    mstore v46, v65
+    ret v51
   bb8 [cold]:                                     ; preds = bb7
     mstore 32, 65
     mstore 0, 0x4e487b71

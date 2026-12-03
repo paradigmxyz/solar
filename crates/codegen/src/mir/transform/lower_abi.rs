@@ -2150,8 +2150,7 @@ impl LowerAbiCx {
             let target_end = builder.add(base, word);
             let max_offset = builder.imm(u64::MAX);
             let offset_overflow = builder.gt(offset, max_offset);
-            // Signed, as in `fused_offset_invalid`.
-            let head_out_of_range = builder.sgt(target_end, input_end);
+            let head_out_of_range = Self::head_end_invalid(builder, target_end, input_end);
             *current = builder.revert_if(offset_overflow, offset_reason);
             *current =
                 builder.revert_if(head_out_of_range, RevertReason::InvalidCalldataArrayOffset);
@@ -2345,7 +2344,9 @@ impl LowerAbiCx {
             // if offset > 0xffffffffffffffff { revert(Error(offset_reason)) }
             // if offset > input_end - base { revert(Error("struct ... too short" | "stride")) }
             //   or, for arrays and bytes,
-            // if target + 32 > input_end { revert(Error("invalid calldata array offset")) }
+            // if target + 32 >s input_end || target + 32 > input_end {
+            //     revert(Error("invalid calldata array offset"))
+            // }
             let max_offset = builder.imm(u64::MAX);
             let overflow = builder.gt(offset, max_offset);
             *current = builder.revert_if(overflow, offset_reason);
@@ -2354,9 +2355,11 @@ impl LowerAbiCx {
             let checks_first_word =
                 is_array_like || (!to_calldata && matches!(ty, AbiParamType::FixedArray { .. }));
             let (invalid, reason) = if checks_first_word {
-                // Signed, as in `fused_offset_invalid`.
                 let target_end = builder.add_offset(target, 32);
-                (builder.sgt(target_end, input_end), RevertReason::InvalidCalldataArrayOffset)
+                (
+                    Self::head_end_invalid(builder, target_end, input_end),
+                    RevertReason::InvalidCalldataArrayOffset,
+                )
             } else {
                 let remaining = builder.sub(input_end, base);
                 (builder.gt(offset, remaining), Self::aggregate_short_reason(ty, to_calldata))
@@ -2386,7 +2389,7 @@ impl LowerAbiCx {
     /// `base + offset + 32`. An unbounded one keeps the `u64::MAX` test, since `abi.decode` of a
     /// long input would otherwise accept offsets solc rejects, and compares the head end with the
     /// input end as signed values, which rejects every offset once inline assembly sets a length
-    /// that puts the input end at or above `2**255`. This differs from solc's
+    /// that puts the input end at or above `2**255`. The head check differs from solc's
     /// `iszero(slt(add(target, 31), input_end))` only for a forged target of `2**255 - 32`
     /// (CODEGEN-037).
     fn fused_offset_invalid(
@@ -2403,13 +2406,28 @@ impl LowerAbiCx {
             let max_offset = builder.sub(remaining, word);
             return builder.gt(offset, max_offset);
         }
-        // offset > u64::MAX || base + offset + 32 >s input_end
+        // offset > u64::MAX || base + offset + 32 >s input_end || base + offset + 32 > input_end
         let target = builder.add(base, offset);
         let target_end = builder.add_offset(target, 32);
         let max_offset = builder.imm(u64::MAX);
         let overflow = builder.gt(offset, max_offset);
-        let out_of_range = builder.sgt(target_end, input_end);
+        let out_of_range = Self::head_end_invalid(builder, target_end, input_end);
         builder.or(overflow, out_of_range)
+    }
+
+    /// Tests that the end of a dynamic value's head word lies beyond the input end, as signed
+    /// values like solc or as unsigned values. The tail checks subtract the head end from the
+    /// input end, so they need the unsigned order too: solc catches a head end above the input
+    /// end in its unsigned tail comparison.
+    fn head_end_invalid(
+        builder: &mut FunctionBuilder<'_>,
+        target_end: ValueId,
+        input_end: ValueId,
+    ) -> ValueId {
+        // target_end >s input_end || target_end > input_end
+        let signed = builder.sgt(target_end, input_end);
+        let unsigned = builder.gt(target_end, input_end);
+        builder.or(signed, unsigned)
     }
 
     /// The debug message for a static aggregate whose head does not fit the input. Like solc,

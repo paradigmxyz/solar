@@ -128,37 +128,39 @@ fn @decode_aggregate(arg0: i256, arg1: i256) -> i256 [may_return_memory] {
     v5 = mload arg0
     v7 = add v5, arg0
     v10 = add v7, 32
-    v42 = shr v5, 64
+    v46 = shr v5, 64
     v12 = slt v3, v10
-    v44 = zext i1 v12 to i256
-    v45 = or v42, v44
-    v13 = ne v45, 0
-    jumpi v13, bb1, bb3
+    v13 = lt v3, v10
+    v14 = or v12, v13
+    v48 = zext i1 v14 to i256
+    v49 = or v46, v48
+    v18 = ne v49, 0
+    jumpi v18, bb1, bb3
   bb3:                                            ; preds = bb2
-    v15 = mload v7
-    v40 = add v15, 63
-    v19 = and v40, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
-    v20 = lt v19, v15
-    jumpi v20, bb4, bb5
+    v19 = mload v7
+    v44 = add v19, 63
+    v23 = and v44, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v24 = lt v23, v19
+    jumpi v24, bb4, bb5
   bb5:                                            ; preds = bb3
-    v34 = mload 64 !metadata(memory=scratch, alloc_ptr)
-    v35 = add v34, v19 !metadata(alloc_ptr)
-    v47 = shr v35, 64
-    v36 = lt v35, v34
-    v49 = zext i1 v36 to i256
-    v50 = or v47, v49
-    v38 = ne v50, 0
-    jumpi v38, bb4, bb7
+    v38 = mload 64 !metadata(memory=scratch, alloc_ptr)
+    v39 = add v38, v23 !metadata(alloc_ptr)
+    v51 = shr v39, 64
+    v40 = lt v39, v38
+    v53 = zext i1 v40 to i256
+    v54 = or v51, v53
+    v42 = ne v54, 0
+    jumpi v42, bb4, bb7
   bb7:                                            ; preds = bb5
-    mstore 64, v35 !metadata(memory=scratch)
-    mstore v34, v15
-    v22 = sub v3, v10
-    v23 = lt v22, v15
-    jumpi v23, bb1, bb6
+    mstore 64, v39 !metadata(memory=scratch)
+    mstore v38, v19
+    v26 = sub v3, v10
+    v27 = lt v26, v19
+    jumpi v27, bb1, bb6
   bb6:                                            ; preds = bb7
-    v30 = add v34, 32
-    mcopy v30, v10, v15
-    ret v34
+    v34 = add v38, 32
+    mcopy v34, v10, v19
+    ret v38
   bb4 [cold]:                                     ; preds = bb3, bb5
     mstore 32, 65 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)

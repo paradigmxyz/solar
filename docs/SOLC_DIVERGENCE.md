@@ -1600,7 +1600,9 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   at `2**255 - 32`, `solar` accepts it and returns empty `bytes`, while `solc`
   reverts. Both compilers compare the end of the head word with the end of the
   input as signed values. `solar` compares `target + 32` with `sgt`, and `solc`
-  compares `target + 31` with `slt`, so they differ only at that target.
+  compares `target + 31` with `slt`, so these head checks differ only at that
+  target. `solar` also rejects a head end above the input end as unsigned
+  values, as `solc` does in its tail check.
 - Rationale: only a forged calldata slice reaches it, and calldata that far
   out reads as zeros in both compilers. `solc`'s exact form of the check costs
   an extra opcode on every dynamic head.

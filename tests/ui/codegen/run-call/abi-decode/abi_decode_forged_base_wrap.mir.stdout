@@ -1,0 +1,25 @@
+; === ROOT/tests/ui/codegen/run-call/abi-decode/abi_decode_forged_base_wrap.sol:AbiDecodeForgedBaseWrap ===
+@module AbiDecodeForgedBaseWrap
+; function bytesLen(bytes calldata d) external pure returns (uint256) [selector 0xd9ed8fc2]
+fn @bytesLen(arg0: slice<calldata>) -> i256 [selector=0xd9ed8fc2, pure, abi_params=[bytes], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = extract_value slice<calldata>, arg0, 1
+    v1 = make_calldata_slice ptr<calldata> 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff9c, v0
+    v2 = extract_value slice<calldata>, v1, 0
+    v3 = make_calldata_slice v2, 200
+    v4 = abi_decode [bytes], v3
+    v5 = mload v4
+    ret v5
+}
+
+; function arrayLen(bytes calldata d) external pure returns (uint256) [selector 0xb21281b1]
+fn @arrayLen(arg0: slice<calldata>) -> i256 [selector=0xb21281b1, pure, abi_params=[bytes], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = extract_value slice<calldata>, arg0, 1
+    v1 = make_calldata_slice ptr<calldata> 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff9c, v0
+    v2 = extract_value slice<calldata>, v1, 0
+    v3 = make_calldata_slice v2, 200
+    v4 = abi_decode [array<_, uint256>], v3
+    v5 = mload v4
+    ret v5
+}
