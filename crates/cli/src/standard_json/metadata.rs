@@ -170,8 +170,16 @@ fn metadata_json(metadata: &Metadata<'_, '_, '_>, contract_id: ContractId) -> St
     if opts.revert_strings != RevertStrings::Default {
         value["settings"]["debug"] = json!({ "revertStrings": opts.revert_strings.to_string() });
     }
-    if !metadata.settings.solar.unstable.is_empty() {
-        value["settings"]["solar"] = json!({ "unstable": metadata.settings.solar.unstable });
+    let solar = &metadata.settings.solar;
+    let mut solar_settings = Map::new();
+    if !solar.flags.is_empty() {
+        solar_settings.insert("flags".into(), json!(solar.flags));
+    }
+    if !solar.unstable.is_empty() {
+        solar_settings.insert("unstable".into(), json!(solar.unstable));
+    }
+    if !solar_settings.is_empty() {
+        value["settings"]["solar"] = Value::Object(solar_settings);
     }
     serde_json::to_string(&value).expect("contract metadata must serialize")
 }

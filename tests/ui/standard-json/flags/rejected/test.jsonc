@@ -1,0 +1,25 @@
+// CHECK: "errors": [
+// CHECK: "message": "invalid `settings.solar.flags`: `--base-path` is not accepted, only `--optimize` and `--optimize-runs` are"
+// CHECK: "message": "invalid `settings.solar.flags`: `--evm-version` is not accepted, use `settings.evmVersion`"
+// CHECK-NOT: "sources"
+// CHECK-NOT: "contracts"
+{
+  "language": "Solidity",
+  "sources": {
+    "A.sol": {
+      "content": "contract A {}"
+    }
+  },
+  "settings": {
+    "solar": {
+      "flags": ["evm-version=berlin", "base-path=.", "optimize=size"]
+    },
+    "outputSelection": {
+      "*": {
+        "*": [
+          "evm.bytecode.object"
+        ]
+      }
+    }
+  }
+}

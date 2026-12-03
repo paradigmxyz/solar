@@ -1,0 +1,24 @@
+{
+  "errors": [
+    {
+      "sourceLocation": null,
+      "secondarySourceLocations": [],
+      "type": "Exception",
+      "component": "general",
+      "severity": "error",
+      "errorCode": null,
+      "message": "invalid `settings.solar.flags`: `--base-path` is not accepted, only `--optimize` and `--optimize-runs` are",
+      "formattedMessage": "error: invalid `settings.solar.flags`: `--base-path` is not accepted, only `--optimize` and `--optimize-runs` are\n\n"
+    },
+    {
+      "sourceLocation": null,
+      "secondarySourceLocations": [],
+      "type": "Exception",
+      "component": "general",
+      "severity": "error",
+      "errorCode": null,
+      "message": "invalid `settings.solar.flags`: `--evm-version` is not accepted, use `settings.evmVersion`",
+      "formattedMessage": "error: invalid `settings.solar.flags`: `--evm-version` is not accepted, use `settings.evmVersion`\n\n"
+    }
+  ]
+}
