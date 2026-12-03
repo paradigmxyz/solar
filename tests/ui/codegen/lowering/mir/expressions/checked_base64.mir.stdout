@@ -63,7 +63,7 @@ fn @encode.4(arg0: ptr<memory>, arg1: i1, arg2: i1) -> ptr<memory> [pure] {
     v13 = add v12, 32
     v14 = lt v13, v10
     icall panic_if<0x41>, v14
-    v15 = alloc zeroed checked bytes v13
+    v15 = alloc zeroed checked v13
     mstore v15, v10
     jump bb7
   bb7:                                            ; preds = bb6, bb9
@@ -360,7 +360,7 @@ fn @decode.8(arg0: ptr<memory>) -> ptr<memory> [pure] {
     v36 = add v35, 32
     v37 = lt v36, v33
     icall panic_if<0x41>, v37
-    v38 = alloc zeroed checked bytes v36
+    v38 = alloc zeroed checked v36
     mstore v38, v33
     jump bb13
   bb13:                                           ; preds = bb6, bb15
@@ -523,7 +523,7 @@ fn @decode.8(arg0: ptr<memory>) -> ptr<memory> [pure] {
     v139 = checked_add uint256, v46, 4
     jump bb13
   bb1:                                            ; preds = bb0
-    v2 = alloc zeroed checked bytes 32
+    v2 = alloc zeroed checked 32
     mstore v2, 0
     ret v2
 }

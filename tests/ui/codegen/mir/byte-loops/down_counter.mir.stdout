@@ -11,7 +11,7 @@ fn @fromCalldata(arg0: slice<calldata>, arg1: i256) -> struct0 [selector=0xffc7a
     v2 = add v1, 32
     v3 = lt v2, arg1
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked bytes v2
+    v4 = alloc zeroed checked v2
     mstore v4, arg1
     jump bb1
   bb1:                                            ; preds = bb0, bb3
@@ -65,7 +65,7 @@ fn @fromFresh(arg0: i256) -> struct0 [selector=0x1f6686bd, pure, abi_params=[uin
     v2 = add v1, 32
     v3 = lt v2, arg0
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked bytes v2
+    v4 = alloc zeroed checked v2
     mstore v4, arg0
     jump bb1
   bb1:                                            ; preds = bb0, bb3
@@ -84,7 +84,7 @@ fn @fromFresh(arg0: i256) -> struct0 [selector=0x1f6686bd, pure, abi_params=[uin
     v24 = add v23, 32
     v25 = lt v24, v5
     icall panic_if<0x41>, v25
-    v26 = alloc zeroed checked bytes v24
+    v26 = alloc zeroed checked v24
     mstore v26, v5
     jump bb7
   bb7:                                            ; preds = bb2, bb9

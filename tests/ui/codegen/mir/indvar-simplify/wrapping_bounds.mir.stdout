@@ -8,7 +8,7 @@ fn @fill(arg0: i256, arg1: i256) -> ptr<memory> [selector=0x3c29fc43, pure, abi_
     v2 = add v1, 32
     v3 = lt v2, arg0
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked bytes v2
+    v4 = alloc zeroed checked v2
     mstore v4, arg0
     v5 = mload v4
     jump bb1
@@ -111,7 +111,7 @@ fn @fillFrom(arg0: i256, arg1: i256, arg2: i256) -> ptr<memory> [selector=0xeccb
     v2 = add v1, 32
     v3 = lt v2, arg0
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked bytes v2
+    v4 = alloc zeroed checked v2
     mstore v4, arg0
     v5 = mload v4
     jump bb1

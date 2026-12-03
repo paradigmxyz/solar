@@ -9,7 +9,7 @@ fn @constructor(arg0: i256, arg1: i256) [constructor, abi_params=[uint256, uint2
     v2 = add v1, 32
     v3 = lt v2, arg0
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked bytes v2
+    v4 = alloc zeroed checked v2
     mstore v4, arg0
     v5 = ptradd v4, 32
     v6 = mload v4

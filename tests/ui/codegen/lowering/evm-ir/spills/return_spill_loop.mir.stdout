@@ -6,7 +6,7 @@
 ; function probe(uint256 seed) external pure returns (uint256, uint256, uint256) [selector 0xdb082440]
 fn @probe(arg0: i256) -> struct0 [selector=0xdb082440, pure, abi_params=[uint256], abi_returns=[word, word, word], abi_return_params=[uint256, uint256, uint256]] {
   bb0:
-    v0 = alloc zeroed checked bytes 64
+    v0 = alloc zeroed checked 64
     mstore v0, 3
     v1 = trunc i256 arg0 to i8
     v2 = zext i8 v1 to i256

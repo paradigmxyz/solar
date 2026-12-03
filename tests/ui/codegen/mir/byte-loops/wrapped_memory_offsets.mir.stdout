@@ -7,7 +7,7 @@ fn @bytesForward(arg0: i256) -> ptr<memory> [selector=0x79571ebe, pure, abi_para
     mstore v0, 3
     v1 = ptradd v0, 32
     mstore v1, 0x1122330000000000000000000000000000000000000000000000000000000000
-    v2 = alloc zeroed checked bytes 32
+    v2 = alloc zeroed checked 32
     mstore v2, 0
     v3 = ptrtoint ptr<memory> v2 to i256
     mstore v2, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -25,7 +25,7 @@ fn @bytesBackward(arg0: i256) -> ptr<memory> [selector=0x3704b700, pure, abi_par
     mstore v0, 3
     v1 = ptradd v0, 32
     mstore v1, 0x1122330000000000000000000000000000000000000000000000000000000000
-    v2 = alloc zeroed checked bytes 32
+    v2 = alloc zeroed checked 32
     mstore v2, 0
     v3 = ptrtoint ptr<memory> v2 to i256
     mstore v2, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -79,7 +79,7 @@ fn @bytesIntoHeader(arg0: i256, arg1: i1) -> i1 [selector=0x10ca09ba, pure, abi_
     mstore v0, 2
     v1 = ptradd v0, 32
     mstore v1, 0x102000000000000000000000000000000000000000000000000000000000000
-    v2 = alloc zeroed checked bytes 64
+    v2 = alloc zeroed checked 64
     mstore v2, 2
     jumpi arg1, bb1, bb2
   bb2:                                            ; preds = bb0
@@ -307,7 +307,7 @@ fn @_freshBytes(arg0: ptr<memory>, arg1: i256, arg2: i256) -> ptr<memory> [pure]
     v2 = add v1, 32
     v3 = lt v2, arg2
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked bytes v2
+    v4 = alloc zeroed checked v2
     mstore v4, arg2
     jump bb1
   bb1:                                            ; preds = bb0, bb3

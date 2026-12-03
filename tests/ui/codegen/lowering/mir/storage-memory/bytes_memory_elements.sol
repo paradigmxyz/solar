@@ -7,7 +7,7 @@
 // single-byte `mstore8` writes at `data + i`.
 contract BytesMemoryElements {
     // CHECK-LABEL: fn @alloc{{[( ]}}
-    // CHECK: [[BUF:v[0-9]+]] = alloc zeroed checked bytes 128
+    // CHECK: [[BUF:v[0-9]+]] = alloc zeroed checked 128
     // CHECK: mstore [[BUF]], 96
     // CHECK: [[BUF_37:v[0-9]+]] = ptradd [[BUF]], 37
     // CHECK-NEXT: mstore8 [[BUF_37]], {{v[0-9]+}}
@@ -42,7 +42,7 @@ contract BytesMemoryElements {
     // CHECK: [[PADDED:v[0-9]+]] = and [[ROUNDED]], 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
     // CHECK: [[ALLOC_SIZE:v[0-9]+]] = add [[PADDED]], 32
     // CHECK: {{v[0-9]+}} = lt [[ALLOC_SIZE]], arg0
-    // CHECK: [[BUF:v[0-9]+]] = alloc zeroed checked bytes [[ALLOC_SIZE]]
+    // CHECK: [[BUF:v[0-9]+]] = alloc zeroed checked [[ALLOC_SIZE]]
     // CHECK: mstore [[BUF]], arg0
     function allocDynamic(uint n) external pure returns (uint) {
         bytes memory buf = new bytes(n);

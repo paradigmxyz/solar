@@ -11,7 +11,7 @@ contract MemoryAllocationPanic {
     // CHECK: [[BYTES:v[0-9]+]] = add [[PADDED]], 32
     // CHECK: [[BYTES_OVERFLOW:v[0-9]+]] = lt [[BYTES]], arg0
     // CHECK: icall panic_if<0x41>, [[BYTES_OVERFLOW]]
-    // CHECK: alloc zeroed checked bytes [[BYTES]]
+    // CHECK: alloc zeroed checked [[BYTES]]
     function makeBytes(uint256 n) external pure returns (uint256) {
         bytes memory b = new bytes(n);
         return b.length;

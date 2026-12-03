@@ -3,7 +3,7 @@
 ; function mappingEmpty() external returns (bool) [selector 0x20f98002]
 fn @mappingEmpty() -> i1 [selector=0x20f98002, abi_params=[], abi_returns=[word<bool>], abi_return_params=[bool]] {
   bb0:
-    v0 = alloc zeroed checked bytes 32
+    v0 = alloc zeroed checked 32
     mstore v0, 0
     v1 = mapping_slot 0, 0
     icall @store_storage_bytes, v1, v0

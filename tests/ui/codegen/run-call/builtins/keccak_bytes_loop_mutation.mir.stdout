@@ -3,7 +3,7 @@
 ; function hashTracksWrites() external pure returns (bool) [selector 0xfa4d6080]
 fn @hashTracksWrites() -> i1 [selector=0xfa4d6080, pure, abi_params=[], abi_returns=[word<bool>], abi_return_params=[bool]] {
   bb0:
-    v0 = alloc zeroed checked bytes 64
+    v0 = alloc zeroed checked 64
     mstore v0, 1
     jump bb1
   bb1:                                            ; preds = bb0, bb3

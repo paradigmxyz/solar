@@ -1728,9 +1728,8 @@ impl<'sess, 'ast> Parser<'sess, 'ast> {
                 } else {
                     AllocationFailure::Infallible
                 };
-                let byte_length = self.parser.eat_keyword(kw::Bytes);
                 let size = self.parse_value(builder)?;
-                let semantics = AllocationSemantics { initialization, failure, byte_length };
+                let semantics = AllocationSemantics { initialization, failure };
                 (InstKind::Alloc { size, semantics }, Some(MirType::MEMPTR))
             }
 

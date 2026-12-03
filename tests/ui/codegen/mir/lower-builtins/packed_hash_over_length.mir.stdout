@@ -61,7 +61,7 @@ fn @tooLong(arg0: ptr<memory>) -> i256 [selector=0x3db8dd3c, pure, abi_params=[b
 ; function forged() external pure returns (bytes32) [selector 0xd1caa6e6]
 fn @forged() -> i256 [selector=0xd1caa6e6, pure, abi_params=[], abi_returns=[word], abi_return_params=[bytes32]] {
   bb0:
-    v0 = alloc zeroed checked bytes 64
+    v0 = alloc zeroed checked 64
     mstore v0, 1
     v1 = ptrtoint ptr<memory> v0 to i256
     mstore v0, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff

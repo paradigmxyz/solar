@@ -88,7 +88,7 @@ fn @spills(arg0: i256) -> i256 [selector=0x565c11e3, view, abi_params=[uint256],
     v58 = add v57, 32
     v59 = lt v58, v55
     icall panic_if<0x41>, v59
-    v60 = alloc zeroed checked bytes v58
+    v60 = alloc zeroed checked v58
     mstore v60, v55
     v61 = trunc i256 arg0 to i8
     v62 = zext i8 v61 to i256
@@ -283,7 +283,7 @@ fn @frames(arg0: i256) -> i256 [selector=0xa10340bc, view, abi_params=[uint256],
     v4 = add v3, 32
     v5 = lt v4, v1
     icall panic_if<0x41>, v5
-    v6 = alloc zeroed checked bytes v4
+    v6 = alloc zeroed checked v4
     mstore v6, v1
     v7 = trunc i256 arg0 to i8
     v8 = zext i8 v7 to i256

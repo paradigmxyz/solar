@@ -855,9 +855,6 @@ pub struct AllocationSemantics {
     pub initialization: AllocationInitialization,
     /// Requested failure behavior.
     pub failure: AllocationFailure,
-    /// Whether the object's first word counts bytes, as in `bytes` and `string`, rather than
-    /// elements. Without it, a length must fit the words after the header.
-    pub byte_length: bool,
 }
 
 impl AllocationSemantics {
@@ -865,7 +862,6 @@ impl AllocationSemantics {
     pub const INTERNAL: Self = Self {
         initialization: AllocationInitialization::Uninitialized,
         failure: AllocationFailure::Infallible,
-        byte_length: false,
     };
 
     /// Checked and zero-initialized Solidity object allocation. Object lowering includes the
@@ -873,7 +869,6 @@ impl AllocationSemantics {
     pub const SOLIDITY_ZEROED: Self = Self {
         initialization: AllocationInitialization::Zeroed,
         failure: AllocationFailure::Checked,
-        byte_length: false,
     };
 
     /// Checked allocation for objects initialized by their
@@ -881,11 +876,7 @@ impl AllocationSemantics {
     pub const SOLIDITY_UNINITIALIZED: Self = Self {
         initialization: AllocationInitialization::Uninitialized,
         failure: AllocationFailure::Checked,
-        byte_length: false,
     };
-
-    /// [`Self::SOLIDITY_ZEROED`] for a `bytes` or `string` object.
-    pub const SOLIDITY_ZEROED_BYTES: Self = Self { byte_length: true, ..Self::SOLIDITY_ZEROED };
 }
 
 /// An instruction in the MIR.

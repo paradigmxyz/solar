@@ -86,7 +86,7 @@ fn @run() -> i256 [selector=0xc0406226, abi_params=[], abi_returns=[word], abi_r
     v19 = add v18, 32
     v20 = lt v19, v16
     icall panic_if<0x41>, v20
-    v21 = alloc zeroed checked bytes v19
+    v21 = alloc zeroed checked v19
     mstore v21, v16
     v22 = ptradd v21, 32
     v23 = zext i160 v14 to i256

@@ -89,7 +89,7 @@ fn @wrapped() -> i256 [selector=0x50e70d48, pure, abi_params=[], abi_returns=[wo
 fn @below(arg0: i256) -> i256 [selector=0x8de62f33, pure, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     mstore 0, 7 !metadata(memory=scratch)
-    v0 = alloc zeroed checked bytes 64
+    v0 = alloc zeroed checked 64
     mstore v0, 1
     v1 = ptrtoint ptr<memory> v0 to i256
     v2 = mul v1, arg0

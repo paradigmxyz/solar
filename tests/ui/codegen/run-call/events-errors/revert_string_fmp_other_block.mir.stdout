@@ -5,7 +5,7 @@ fn @allocate(arg0: i256) -> i256 [selector=0x90ca796b, pure, abi_params=[uint256
   bb0:
     v0 = ne arg0, 0
     icall require<short_string>, v0, 4, 0x73746f7000000000000000000000000000000000000000000000000000000000
-    v1 = alloc zeroed checked bytes 64
+    v1 = alloc zeroed checked 64
     mstore v1, 1
     v2 = mload v1
     ret v2

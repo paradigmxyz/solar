@@ -3,7 +3,7 @@
 ; function payload() external pure returns (bytes memory) [selector 0xa878f858]
 fn @payload() -> ptr<memory> [selector=0xa878f858, pure, abi_params=[], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
   bb0:
-    v0 = alloc zeroed checked bytes 64
+    v0 = alloc zeroed checked 64
     mstore v0, 32
     v1 = ptrtoint ptr<memory> v0 to i256
     mstore 64, v1 !metadata(memory=scratch)
@@ -21,7 +21,7 @@ fn @payload() -> ptr<memory> [selector=0xa878f858, pure, abi_params=[], abi_retu
 ; function length() external pure returns (bytes memory) [selector 0x1f7b6d32]
 fn @length() -> ptr<memory> [selector=0x1f7b6d32, pure, abi_params=[], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
   bb0:
-    v0 = alloc zeroed checked bytes 64
+    v0 = alloc zeroed checked 64
     mstore v0, 32
     v1 = ptrtoint ptr<memory> v0 to i256
     mstore 64, v1 !metadata(memory=scratch)

@@ -3,7 +3,7 @@
 ; function rewound() external pure returns (bool) [selector 0xaa555c23]
 fn @rewound() -> i1 [selector=0xaa555c23, pure, abi_params=[], abi_returns=[word<bool>], abi_return_params=[bool]] {
   bb0:
-    v0 = alloc zeroed checked bytes 128
+    v0 = alloc zeroed checked 128
     mstore v0, 96
     jump bb1
   bb1:                                            ; preds = bb0, bb3

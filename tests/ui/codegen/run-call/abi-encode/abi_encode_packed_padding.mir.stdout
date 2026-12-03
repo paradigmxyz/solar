@@ -4,7 +4,7 @@
 fn @padding(arg0: i160) -> i1 [selector=0x7b3bd6e0, pure, abi_params=[address], abi_returns=[word<bool>], abi_return_params=[bool]] {
   bb0:
     icall @_dirty
-    v0 = alloc zeroed checked bytes 64
+    v0 = alloc zeroed checked 64
     mstore v0, 20
     jump bb1
   bb1:                                            ; preds = bb0, bb3
@@ -150,7 +150,7 @@ fn @_cat(arg0: ptr<memory>, arg1: ptr<memory>, arg2: ptr<memory>) -> ptr<memory>
     v7 = add v6, 32
     v8 = lt v7, v4
     icall panic_if<0x41>, v8
-    v9 = alloc zeroed checked bytes v7
+    v9 = alloc zeroed checked v7
     mstore v9, v4
     jump bb1
   bb1:                                            ; preds = bb0, bb3

@@ -317,7 +317,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                         let length = self.builder.extcodesize(address);
                         let object = self
                             .builder
-                            .alloc_bytes_object(length, AllocationSemantics::SOLIDITY_ZEROED_BYTES);
+                            .alloc_bytes_object(length, AllocationSemantics::SOLIDITY_ZEROED);
                         let data = self.builder.memory_data(object);
                         let zero = self.builder.imm(U256::ZERO);
                         self.builder.extcodecopy_heap(address, data, zero, length);

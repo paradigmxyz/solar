@@ -16,7 +16,7 @@ fn @copy(arg0: ptr<memory>, arg1: i256) -> struct0 [selector=0x53a33458, pure, a
     v6 = add v5, 32
     v7 = lt v6, v3
     icall panic_if<0x41>, v7
-    v8 = alloc zeroed checked bytes v6
+    v8 = alloc zeroed checked v6
     mstore v8, v3
     v9 = ptrtoint ptr<memory> v8 to i256
     mstore v8, v1
@@ -75,7 +75,7 @@ fn @word(arg0: i256, arg1: i256) -> struct0 [selector=0x73d8cb1e, pure, abi_para
     v4 = add v3, 32
     v5 = lt v4, v1
     icall panic_if<0x41>, v5
-    v6 = alloc zeroed checked bytes v4
+    v6 = alloc zeroed checked v4
     mstore v6, v1
     v7 = ptrtoint ptr<memory> v6 to i256
     mstore v6, arg1
@@ -129,7 +129,7 @@ fn @fill(arg0: i256) -> struct0 [selector=0x3fda5389, pure, abi_params=[uint256]
     v4 = add v3, 32
     v5 = lt v4, v1
     icall panic_if<0x41>, v5
-    v6 = alloc zeroed checked bytes v4
+    v6 = alloc zeroed checked v4
     mstore v6, v1
     v7 = ptrtoint ptr<memory> v6 to i256
     mstore v6, arg0
@@ -168,9 +168,9 @@ fn @fill(arg0: i256) -> struct0 [selector=0x3fda5389, pure, abi_params=[uint256]
 ; function grownPast() external pure returns (bytes32 word) [selector 0xd89b44d4]
 fn @grownPast() -> i256 [selector=0xd89b44d4, pure, abi_params=[], abi_returns=[word], abi_return_params=[bytes32]] {
   bb0:
-    v0 = alloc zeroed checked bytes 64
+    v0 = alloc zeroed checked 64
     mstore v0, 1
-    v1 = alloc zeroed checked bytes 96
+    v1 = alloc zeroed checked 96
     mstore v1, 64
     v2 = ptrtoint ptr<memory> v0 to i256
     mstore v0, 200

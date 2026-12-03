@@ -218,12 +218,8 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             let len = self.lower_typed_expr(arg, uint256)?.clean(self, uint256);
             let ty = self.cx.gcx.type_of_expr(expr.id)?;
             let layout = self.types.memory_layout(ty)?;
-            let mut semantics = AllocationSemantics::SOLIDITY_ZEROED;
             let size = match layout {
-                MemoryObjectLayout::Bytes => {
-                    semantics = AllocationSemantics::SOLIDITY_ZEROED_BYTES;
-                    self.builder.checked_padded_size(len)
-                }
+                MemoryObjectLayout::Bytes => self.builder.checked_padded_size(len),
                 MemoryObjectLayout::DynamicArray { element_words } => {
                     let stride = self.builder.imm(u64::from(element_words));
                     let payload = self.builder.checked_mul(len, stride);
@@ -236,7 +232,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             };
             // result = alloc(size, zeroed)
             // result.length = length
-            let object = self.builder.alloc(size, semantics);
+            let object = self.builder.alloc(size, AllocationSemantics::SOLIDITY_ZEROED);
             self.builder.set_memory_len(object, len);
             if let TyKind::DynArray(element) = ty.peel_refs().kind
                 && self.types.memory_layout(element).is_some()

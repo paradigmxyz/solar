@@ -248,7 +248,7 @@ fn @compare(arg0: ptr<memory>, arg1: ptr<memory>) [pure] {
 ; function testBytes() external view [selector 0xd5aedd33]
 fn @testBytes() [selector=0xd5aedd33, view, abi_params=[], abi_returns=[], abi_return_params=[]] {
   bb0:
-    v0 = alloc zeroed checked bytes 64
+    v0 = alloc zeroed checked 64
     mstore v0, 3
     v1 = mload v0
     v2 = gt v1, 0

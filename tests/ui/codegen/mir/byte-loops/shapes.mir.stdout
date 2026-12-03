@@ -260,7 +260,7 @@ fn @sliceCalldata(arg0: slice<calldata>, arg1: i256, arg2: i256) -> ptr<memory> 
     v2 = add v1, 32
     v3 = lt v2, arg2
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked bytes v2
+    v4 = alloc zeroed checked v2
     mstore v4, arg2
     jump bb1
   bb1:                                            ; preds = bb0, bb3
@@ -313,7 +313,7 @@ fn @fresh(arg0: ptr<memory>, arg1: i256, arg2: i256) -> ptr<memory> [selector=0x
     v3 = add v2, 32
     v4 = lt v3, v0
     icall panic_if<0x41>, v4
-    v5 = alloc zeroed checked bytes v3
+    v5 = alloc zeroed checked v3
     mstore v5, v0
     jump bb1
   bb1:                                            ; preds = bb0, bb3
@@ -364,7 +364,7 @@ fn @freshPair(arg0: i256) -> ptr<memory> [selector=0xded17a67, pure, abi_params=
     v2 = add v1, 32
     v3 = lt v2, arg0
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked bytes v2
+    v4 = alloc zeroed checked v2
     mstore v4, arg0
     jump bb1
   bb1:                                            ; preds = bb0, bb3
@@ -382,7 +382,7 @@ fn @freshPair(arg0: i256) -> ptr<memory> [selector=0xded17a67, pure, abi_params=
     v23 = add v22, 32
     v24 = lt v23, v5
     icall panic_if<0x41>, v24
-    v25 = alloc zeroed checked bytes v23
+    v25 = alloc zeroed checked v23
     mstore v25, v5
     jump bb7
   bb7:                                            ; preds = bb2, bb9
@@ -450,7 +450,7 @@ fn @viaHelper(arg0: ptr<memory>, arg1: i256, arg2: i256) -> ptr<memory> [selecto
     v2 = add v1, 32
     v3 = lt v2, arg2
     icall panic_if<0x41>, v3
-    v4 = alloc zeroed checked bytes v2
+    v4 = alloc zeroed checked v2
     mstore v4, arg2
     icall @_copy, v4, 0, arg0, arg1, arg2
     ret v4
@@ -755,7 +755,7 @@ fn @withinWords(arg0: ptr<memory>, arg1: i256, arg2: i256, arg3: i256) -> ptr<me
 ; function fillPastWord(uint256 n) external pure returns (bytes memory b) [selector 0x36818f65]
 fn @fillPastWord(arg0: i256) -> ptr<memory> [selector=0x36818f65, pure, abi_params=[uint256], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
   bb0:
-    v0 = alloc zeroed checked bytes 96
+    v0 = alloc zeroed checked 96
     mstore v0, 64
     v1 = alloc 0x500 !metadata(preserves_fmp)
     memory_zero v1, 0x500

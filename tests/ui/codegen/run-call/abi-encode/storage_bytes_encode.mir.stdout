@@ -108,7 +108,7 @@ fn @constructor() [constructor] {
     v56 = add v55, v52
     icall @store_storage_bytes, v56, v48
     sstore 0, v54 !metadata(storage=slot(0))
-    v57 = alloc zeroed checked bytes 0x420
+    v57 = alloc zeroed checked 0x420
     mstore v57, 0x3e8
     icall @store_storage_bytes, 2, v57
     v58 = mapping_slot 3, 3

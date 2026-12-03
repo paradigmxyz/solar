@@ -46,7 +46,7 @@ use crate::mir::{
     AbiParamType, AbiWordValidator, AllocationInitialization, ArgIdx, BlockId, EffectKind,
     Function, FunctionId, Immediate, InstId, InstKind, Instruction, MemoryRegion, MirType, Module,
     PtrLocation, Terminator, Value, ValueId,
-    analysis::{direct_callees, integers::unsigned_bounds},
+    analysis::direct_callees,
     memory::EvmMemoryLayout,
     pass::{MirPass, ModuleAnalyses},
 };
@@ -270,11 +270,10 @@ fn covers(objects: &FxHashMap<ValueId, u32>, object: ValueId, reading: u32, bits
 }
 
 /// The array a word element load or store accesses: a `ptr<memory>` object at a word-aligned
-/// offset. The word at an object's pointer counts as its length, never an element; the first
-/// element of a fixed-array parameter or storage-array load, and the first field of a partly
-/// omitted tuple, keep their masks. The zeroed allocations `new` makes for dynamic arrays and
-/// bytes have a constant size once their length folds, and assembly may store a larger length
-/// there, which lets an index pass the bounds check past the allocation.
+/// offset. The word at a dynamic object's pointer is its length, not an element, so a constant
+/// offset of zero counts only in a constant-size allocation, whose first word, length or not,
+/// is tracked like any element. Every fixed array and struct has a constant size, so only a
+/// runtime-sized allocation is known to start with a length word.
 fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
     let (InstKind::Load(address, PtrLocation::Memory)
     | InstKind::Store(address, _, PtrLocation::Memory)) = func.inst(inst).kind
@@ -282,23 +281,19 @@ fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
         return None;
     };
     let (object, offset, index) = func.word_access(address)?;
-    let length = index.is_none() && offset == 0;
+    let length = index.is_none() && offset == 0 && func.alloc_size(object).is_none();
     (!length && func.value_ty(object) == Some(MirType::MEMPTR)).then_some(object)
 }
 
 /// Whether storing `length` into the header of `object` keeps every element read inside the
-/// allocation: `object` is a direct allocation, and `length` is the length its checked runtime
-/// size scales from, as in `new T[](length)`, or at most what a constant size holds after the
-/// header: its bytes for a `bytes` object, else its words. Any other length, such as one assembly
+/// allocation: `object` is a direct runtime-sized allocation, and `length` is the length its
+/// checked size scales from, as in `new T[](length)`. Any other length, such as one assembly
 /// stores, may let an index pass the bounds check past the allocation, or wrap around to the
 /// header, and read words the width bounds never saw.
 fn is_header_length(func: &Function, object: ValueId, length: ValueId) -> bool {
     let Value::Inst(alloc) = *func.value(object) else { return false };
-    let InstKind::Alloc { size, semantics } = func.inst(alloc).kind else { return false };
-    let Some(size) = func.value_u64(size) else { return scaled_root(func, size) == length };
-    let capacity = size.saturating_sub(32);
-    let capacity = if semantics.byte_length { capacity } else { capacity / 32 };
-    unsigned_bounds(func, length).1 <= U256::from(capacity)
+    let InstKind::Alloc { size, .. } = func.inst(alloc).kind else { return false };
+    func.value_u64(size).is_none() && scaled_root(func, size) == length
 }
 
 /// The value `value` scales from through additions, multiplications, and shifts by constants.
