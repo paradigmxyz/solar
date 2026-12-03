@@ -1613,6 +1613,7 @@ fn inline_call(
 ) -> bool {
     let snapshot = caller.clone();
     if inline_call_impl(caller, call_block, call_inst_index, callee, caller_is_external).is_some() {
+        caller.attributes.assembly_writes_memory |= callee.attributes.assembly_writes_memory;
         true
     } else {
         *caller = snapshot;

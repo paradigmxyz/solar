@@ -22,7 +22,13 @@
 //! of a storage-array load's validated unsigned elements, and the full word
 //! for any other object ABI decoding produces. A pointer nothing tracks, which inline
 //! assembly may have offset into another array's words, gets a bound past the full word.
-//! Storage-array loads initialize fresh private arrays.
+//! Storage-array loads initialize fresh private arrays. A function whose inline assembly can
+//! write memory trusts no array length, since assembly may forge one, write past an array into
+//! its neighbour's length, or assign one array's pointer to a variable of another array type.
+//! Its element accesses count only inside the constant size their object was allocated with, so
+//! an access of any other object keeps its mask and widens the function's store bound. It passes
+//! its arguments with no origin, and neither it nor its callers publish parameter widths for the
+//! ABI, since a call may return its argument retyped.
 //! A mask on an element load is dropped when its width covers both the array's
 //! origin bound and the transitive bound
 //! of the function reading it. Widths are tracked per function rather than
@@ -43,7 +49,7 @@ use crate::mir::{
     AbiParamType, AbiWordValidator, AllocationInitialization, ArgIdx, BlockId, EffectKind,
     Function, FunctionId, Immediate, InstId, InstKind, Instruction, MemoryRegion, MirType, Module,
     PtrLocation, Terminator, Value, ValueId,
-    analysis::direct_callees,
+    analysis::{direct_callees, integers::unsigned_bounds},
     memory::EvmMemoryLayout,
     pass::{MirPass, ModuleAnalyses},
 };
@@ -105,6 +111,7 @@ impl MirPass for ElementCleanup {
                 );
             }
         }
+        let writing = writing_functions(module);
         let mut changed = false;
         let mut replacements = FxHashMap::default();
         let mut dead = DenseBitSet::new_empty(0);
@@ -116,7 +123,8 @@ impl MirPass for ElementCleanup {
             // The ABI return proofs run after the masks are gone: leave them
             // the bound of every array parameter this function reads.
             for (index, _) in func.params.iter_enumerated() {
-                if let Some(&origin) = params.get(&(id, index))
+                if !writing.contains(id)
+                    && let Some(&origin) = params.get(&(id, index))
                     && origin.max(reading) < FULL_WIDTH
                 {
                     func.attributes.array_element_bits.insert(index, origin.max(reading));
@@ -127,7 +135,7 @@ impl MirPass for ElementCleanup {
             // re-encode the payload in one copy. A fresh array holds what this function
             // and its callees store; a returned parameter holds that and what it arrived
             // with. Several return blocks must all stay within the bound.
-            if func.return_components().len() == 1 {
+            if !writing.contains(id) && func.return_components().len() == 1 {
                 let returned = func
                     .blocks
                     .iter()
@@ -277,7 +285,30 @@ fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
     };
     let (object, offset, index) = func.word_access(address)?;
     let length = index.is_none() && offset == 0 && func.alloc_size(object).is_none();
-    (!length && func.value_ty(object) == Some(MirType::MEMPTR)).then_some(object)
+    (!length
+        && func.value_ty(object) == Some(MirType::MEMPTR)
+        && (!func.attributes.assembly_writes_memory || in_allocation(func, object, offset, index)))
+    .then_some(object)
+}
+
+/// Whether the word at `offset` from the start of `object`, or the word its runtime `index`
+/// selects past `offset`, lies inside the constant size `object` was allocated with. A length
+/// word, an offset past the end, or an assembly write through another pointer may make an access
+/// the bounds check admits reach words outside, so a function whose assembly writes memory trusts
+/// only the allocation size.
+fn in_allocation(func: &Function, object: ValueId, offset: u64, index: Option<ValueId>) -> bool {
+    let Some(size) = func.alloc_size(object) else { return false };
+    let words = match index {
+        None => 1,
+        Some(index) => match u64::try_from(unsigned_bounds(func, index).1) {
+            Ok(max) => max.saturating_add(1),
+            Err(_) => return false,
+        },
+    };
+    words
+        .checked_mul(EvmMemoryLayout::WORD_SIZE)
+        .and_then(|bytes| bytes.checked_add(offset))
+        .is_some_and(|end| end <= size)
 }
 
 /// Whether storing `length` into the header of `object` keeps every element read inside the
@@ -500,6 +531,32 @@ fn transitive_bounds(
     index_vec![FULL_WIDTH; module.functions.len()]
 }
 
+/// The functions that write memory in inline assembly, or call one that does. They publish no
+/// array widths for the ABI return proofs: such a call may return its argument under another type,
+/// and once a later pass forwards the argument or inlines the call, the caller encodes that
+/// argument with the returned type.
+fn writing_functions(module: &Module) -> DenseBitSet<FunctionId> {
+    let mut writing = DenseBitSet::new_empty(module.functions.len());
+    for (id, func) in module.functions.iter_enumerated() {
+        if func.attributes.assembly_writes_memory {
+            writing.insert(id);
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (id, func) in module.functions.iter_enumerated() {
+            if !writing.contains(id) && direct_callees(func).any(|callee| writing.contains(callee))
+            {
+                writing.insert(id);
+                changed = true;
+            }
+        }
+        if !changed {
+            return writing;
+        }
+    }
+}
+
 /// The element width an externally callable function's ABI decoding
 /// validates for an array parameter, or the full word.
 fn validated_width(func: &Function, index: ArgIdx) -> u32 {
@@ -552,7 +609,11 @@ fn param_bounds(
                 for (index, &arg) in args.iter().enumerate() {
                     let key = (callee, ArgIdx::new(index));
                     let Some(bound) = bounds.get(&key).copied() else { continue };
-                    let passed = objects.get(&arg).copied().unwrap_or(UNKNOWN_ORIGIN).max(reading);
+                    let passed = if func.attributes.assembly_writes_memory {
+                        UNKNOWN_ORIGIN
+                    } else {
+                        objects.get(&arg).copied().unwrap_or(UNKNOWN_ORIGIN).max(reading)
+                    };
                     if passed > bound {
                         bounds.insert(key, passed);
                         changed = true;

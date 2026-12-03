@@ -90,7 +90,7 @@ fn forward_returned_values(module: &mut Module, size: bool) -> usize {
         .filter_map(|(id, func)| {
             let value = returned_value(func, &cold)?;
             (is_internal_body(&roots, id, func) && frame_offsets_are_local(func))
-                .then_some((id, value))
+                .then_some((id, (value, func.attributes.assembly_writes_memory)))
         })
         .collect::<FxHashMap<_, _>>();
     if returned.is_empty() {
@@ -142,9 +142,12 @@ fn forward_returned_values(module: &mut Module, size: bool) -> usize {
             else {
                 unreachable!()
             };
-            let replacement = match &returned[function] {
+            let (returned, writes_memory) = &returned[function];
+            let replacement = match returned {
                 ReturnedValue::Argument(arg) => {
                     let Some(&value) = args.get(arg.index()) else { continue };
+                    // The caller now reads the argument as the callee returned it.
+                    func.attributes.assembly_writes_memory |= writes_memory;
                     value
                 }
                 ReturnedValue::Constant(value) => {
