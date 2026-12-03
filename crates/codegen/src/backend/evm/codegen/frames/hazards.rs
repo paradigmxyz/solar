@@ -28,7 +28,7 @@ impl<'gcx> EvmCodegen<'gcx> {
     pub(in crate::backend::evm::codegen) fn spill_write_dest(
         func: &Function,
         inst_id: InstId,
-        preceding: &[InstId],
+        current_sizes: &FxHashSet<InstId>,
         constructor_floor: Option<u64>,
     ) -> Option<ValueId> {
         if matches!(
@@ -75,18 +75,10 @@ impl<'gcx> EvmCodegen<'gcx> {
                 // of bounds and traps before memory is modified. Only a size read
                 // earlier in the block with no call or creation since, which would
                 // replace the return data, is current.
-                let starts_at_end = match *func.value(offset) {
-                    Value::Inst(size_inst)
-                        if matches!(func.inst(size_inst).kind, InstKind::ReturnDataSize) =>
-                    {
-                        preceding
-                            .iter()
-                            .rev()
-                            .take_while(|&&inst| !func.inst(inst).kind.may_replace_returndata())
-                            .any(|&inst| inst == size_inst)
-                    }
-                    _ => false,
-                };
+                let starts_at_end = matches!(
+                    func.value(offset),
+                    Value::Inst(size) if current_sizes.contains(size)
+                );
                 if starts_at_end { None } else { symbolic_size(dest, size) }
             }
             InstKind::Call { ret_offset: dest, ret_size: size, .. }
@@ -151,14 +143,17 @@ impl<'gcx> EvmCodegen<'gcx> {
             .blocks
             .iter()
             .flat_map(|block| {
-                block.instructions.iter().enumerate().filter_map(|(at, &inst_id)| {
-                    Self::spill_write_dest(
-                        func,
-                        inst_id,
-                        &block.instructions[..at],
-                        constructor_floor,
-                    )
-                    .map(|dest| (inst_id, dest))
+                let mut current_sizes = FxHashSet::default();
+                block.instructions.iter().filter_map(move |&inst_id| {
+                    let dest =
+                        Self::spill_write_dest(func, inst_id, &current_sizes, constructor_floor);
+                    let kind = &func.inst(inst_id).kind;
+                    if matches!(kind, InstKind::ReturnDataSize) {
+                        current_sizes.insert(inst_id);
+                    } else if kind.may_replace_returndata() {
+                        current_sizes.clear();
+                    }
+                    dest.map(|dest| (inst_id, dest))
                 })
             })
             // Without inline assembly, the compiler places every write it makes at a computed
