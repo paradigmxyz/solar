@@ -9,6 +9,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tracing::warn;
 
 const FORGE_LINT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -155,6 +156,11 @@ fn forge_lint_available(command: &Path, cwd: &Path) -> bool {
             Err(_) => break,
         }
     }
+    warn!(
+        ?command,
+        ?cwd,
+        "`forge lint --help` did not finish in time; skipping the default flycheck"
+    );
     let _ = child.kill();
     let _ = child.wait();
     false
