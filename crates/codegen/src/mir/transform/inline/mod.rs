@@ -1649,6 +1649,20 @@ fn inline_call_impl(
         );
     }
 
+    // Logical internal frame slots count from each function's own frame and are not part of
+    // `internal_frame_size`, so the callee's frame would alias the caller's.
+    if [&*caller, callee].into_iter().any(|func| {
+        func.instructions().any(|inst| {
+            matches!(
+                func.inst(inst).kind,
+                InstKind::FrameLoad { mode: FrameMode::Internal, .. }
+                    | InstKind::FrameStore { mode: FrameMode::Internal, .. }
+            )
+        })
+    }) {
+        return None;
+    }
+
     // Calls can carry raw pointer words; cloned semantic operations still require
     // the callee's pointer parameters. Materialize the zero-cost cast at the cloned entry.
     // The cast is inliner glue, so it takes the call site's location, like LLVM giving inlined
@@ -1927,15 +1941,6 @@ impl<'a> InlineCloner<'a> {
     }
 
     fn clone_inst_kind(&mut self, mut kind: InstKind) -> Option<InstKind> {
-        // Logical frame slots name offsets in the callee's own frame, which the clone would
-        // alias with the caller's.
-        if matches!(
-            kind,
-            InstKind::FrameLoad { mode: FrameMode::Internal, .. }
-                | InstKind::FrameStore { mode: FrameMode::Internal, .. }
-        ) {
-            return None;
-        }
         if let InstKind::InternalFrameAddr(offset) = &mut kind {
             let local_offset = offset.checked_sub(self.callee_frame_prefix)?;
             *offset = self.frame_base.checked_add(local_offset)?;

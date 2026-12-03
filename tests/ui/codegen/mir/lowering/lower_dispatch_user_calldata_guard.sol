@@ -1,7 +1,4 @@
-//@ revisions: none gas size
-//@[none] compile-flags: -Onone
-//@[gas] compile-flags: -Ogas
-//@[size] compile-flags: -Osize
+//@ codegen-matrix: standard
 //@ run-call: a; value=1 => 42
 //@ run-call-fail: a => 0x
 // A calldata size check written in assembly after other code is not the ABI head guard, so

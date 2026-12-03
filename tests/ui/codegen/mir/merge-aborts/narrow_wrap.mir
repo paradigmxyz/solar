@@ -2,8 +2,8 @@
 //@ normalize-stdout-test: "(?s).+" -> ""
 //@ run-call-fail: run(uint256)(uint256) 100
 //@ run-call-fail: run(uint256)(uint256) 0
-// Two `i8` wrap tests whose addends sum past the `i8` modulus cannot fuse: every input wraps in
-// one of them, but the sum can wrap twice and end above the base.
+// Two `i8` wrap tests whose addends sum to the `i8` modulus cannot fuse: every input wraps in
+// one of them, but the sum lands back on the base, where the fused test `s2 < s0` fails.
 @module NarrowWrap
 
 fn @entry() [entry] {
@@ -25,7 +25,7 @@ fn @run() {
     v3 = lt v2, v1
     jumpi v3, bb3, bb1
   bb1:
-    v4 = add v2, i8 200
+    v4 = add v2, i8 56
     v5 = lt v4, v2
     jumpi v5, bb3, bb2
   bb2:

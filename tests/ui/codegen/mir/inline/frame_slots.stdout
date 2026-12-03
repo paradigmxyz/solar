@@ -15,3 +15,18 @@
       ret
   }
   
+  fn @slot_caller() -> i256 {
+    bb0:
+      frame_store internal_frame, word, 0, 7
+      icall @addr_helper
+      v0 = frame_load internal_frame, word, 0
+      ret v0
+  }
+  
+  fn @addr_helper() {
+    bb0:
+      v0 = internal_frame_addr 64
+      mstore v0, 9
+      ret
+  }
+  
