@@ -1637,11 +1637,7 @@ impl AliasAnalysis {
                 offset: EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT,
             },
         };
-        let size = match kind {
-            FrameSlotKind::Word => EvmMemoryLayout::WORD_SIZE,
-            FrameSlotKind::Slice(_) => EvmMemoryLayout::WORD_SIZE * 2,
-        };
-        Some(MemoryLocation::new(address, LocationSize::Const(size)))
+        Some(MemoryLocation::new(address, LocationSize::Const(kind.size())))
     }
 
     fn access_may_alias(&self, access: Access, location: Location) -> bool {

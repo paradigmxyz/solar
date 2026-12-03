@@ -2,8 +2,8 @@
 //@ run-call: scratch(uint256)(uint256) 5 => 12
 //@ run-call: plain(uint256)(uint256) 5 => 6
 // Lowered frame slots execute: an external function reads back what it stored at the fixed
-// addresses from the heap start. Internal-frame slots are not run here: MIR text cannot set a
-// function's frame size, which the backend needs to place them.
+// addresses from the heap start. Internal-frame slots are not run here: the MIR interpreter
+// cannot run `internal_frame_addr`.
 @module FrameSlotRun
 @phase semantic
 
