@@ -96,14 +96,6 @@ impl InstKind {
         )
     }
 
-    /// Whether this operation can replace the return data buffer: every call and creation can.
-    pub const fn may_replace_returndata(&self) -> bool {
-        matches!(
-            self.effect_kind(),
-            EffectKind::ExternalCall | EffectKind::ICall | EffectKind::Create
-        )
-    }
-
     /// Returns context-free effects; use alias and call summaries for resource footprints.
     pub const fn effects(&self) -> InstructionEffects {
         let control = match self {

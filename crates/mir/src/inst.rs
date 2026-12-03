@@ -418,17 +418,6 @@ struct EdgeAssignments(Vec<EdgeAssignment>);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 struct MetadataFlags(u16);
 
-const _: () = assert!(
-    MetadataFlags::SEMANTIC_FACTS
-        & (MetadataFlags::MEMORY_MASK
-            | MetadataFlags::EFFECT_MASK
-            | MetadataFlags::DISJOINT
-            | MetadataFlags::CHECKED_OBJECT_OFFSET
-            | MetadataFlags::ALLOC_PTR)
-        == 0,
-    "facts about the operands must not survive replacing the operation"
-);
-
 impl MetadataFlags {
     const EMPTY: Self = Self(0);
     const MEMORY_MASK: u16 = 0b0000_0111;
@@ -442,14 +431,6 @@ impl MetadataFlags {
     const CHECKED_OBJECT_OFFSET: u16 = 0b10_0000_0000_0000;
     const ALLOC_PTR: u16 = 0b100_0000_0000_0000;
     const RETURNS_TO_EXIT: u16 = 0b1000_0000_0000_0000;
-    /// Facts that hold whatever the operands are: the source context and the obligations of an
-    /// allocation or a call. Replacing the operation drops every other bit, the facts proved from
-    /// it and its operands, so a new flag is dropped until it is classified.
-    const SEMANTIC_FACTS: u16 = Self::UNCHECKED
-        | Self::DEFERRED_ALLOC
-        | Self::PRESERVES_FMP
-        | Self::DISPLAY_SOURCE_SPAN
-        | Self::RETURNS_TO_EXIT;
 
     fn memory_region(self) -> Option<MemoryRegion> {
         match self.0 & Self::MEMORY_MASK {
@@ -586,10 +567,6 @@ impl MetadataFlags {
             14 => Some(EffectKind::ImmutableWrite),
             _ => unreachable!("invalid packed effect kind"),
         }
-    }
-
-    fn clear_operand_facts(&mut self) {
-        self.0 &= Self::SEMANTIC_FACTS;
     }
 
     fn set_effect(&mut self, effect: Option<EffectKind>) {
@@ -966,8 +943,8 @@ impl Instruction {
 
     /// Replaces an operation with an equivalent one, preserving its result and provenance.
     ///
-    /// Memory regions, storage aliases, effect overrides, and the other facts proved from the
-    /// operands describe the old operation and must be recomputed. ABI validation dependencies and
+    /// Memory regions, storage aliases, and effect overrides describe the old
+    /// operation and must be recomputed. ABI validation dependencies and
     /// allocation obligations are semantic, so they survive an equivalent
     /// rewrite; allocation markers are dropped only when allocation is lowered away.
     /// The caller must prove equivalence and preserve the result representation.
@@ -982,7 +959,7 @@ impl Instruction {
         // %result = old(operands) -> %result = equivalent(new_operands)
         self.kind = kind;
         self.invalidate_operand_metadata();
-        self.metadata.flags.clear_operand_facts();
+        self.metadata.set_alloc_ptr(false);
         if !matches!(self.kind, InstKind::Alloc { .. }) {
             self.metadata.clear_deferred_alloc();
             self.metadata.set_preserves_fmp(false);

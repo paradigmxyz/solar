@@ -651,7 +651,12 @@ impl LoopOptimizer {
             // and a cold account read costs as much as a storage read.
             InstKind::ReturnDataSize => {
                 return self.hoist_execution_guaranteed(func, inst_id, ctx)
-                    && !self.loop_contains(func, ctx.loop_data, InstKind::may_replace_returndata);
+                    && !self.loop_contains(func, ctx.loop_data, |kind| {
+                        matches!(
+                            kind.effect_kind(),
+                            EffectKind::ExternalCall | EffectKind::ICall | EffectKind::Create
+                        )
+                    });
             }
             // Balances move with value transfers, and code changes on deploy and selfdestruct.
             _ if inst.kind.reads_account_state() => {

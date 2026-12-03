@@ -2657,7 +2657,7 @@ impl AliasAnalysis {
             InstKind::PtrToInt(value, 256) | InstKind::IntToPtr(value) => {
                 Self::lower_bound(func, *value, depth + 1, trusted)
             }
-            InstKind::InternalFrameAddr(offset) => Some(Self::frame_lower_bound(*offset)),
+            InstKind::InternalFrameAddr(offset) => EvmMemoryLayout::HEAP_START.checked_add(*offset),
             InstKind::Add(first, second) => {
                 // Adding to a lower bound alone does not prove that the actual sum cannot wrap.
                 func.value_u64(*second)

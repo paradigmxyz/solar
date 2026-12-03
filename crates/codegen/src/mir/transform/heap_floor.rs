@@ -112,9 +112,9 @@
 
 use super::utils::{User, value_users};
 use crate::mir::{
-    AbiType, ArgIdx, ArithmeticKind, BlockId, Callee, CheckedOp, EffectKind, Function, FunctionId,
-    Immediate, InstId, InstKind, Instruction, InstructionMetadata, MemoryRegion, MirType, Module,
-    PtrLocation, RawMemoryAccess, RawMemorySize, Terminator, Value, ValueId,
+    AbiType, ArgIdx, BlockId, Callee, CheckedOp, EffectKind, Function, FunctionId, Immediate,
+    InstId, InstKind, Instruction, InstructionMetadata, MemoryRegion, MirType, Module, PtrLocation,
+    RawMemoryAccess, RawMemorySize, Terminator, Value, ValueId,
     analysis::{ModuleAddressInputs, absolute_address_inputs, pointer_bases},
     memory::EvmMemoryLayout,
     pass::{MirPass, ModuleAnalyses},
@@ -289,48 +289,19 @@ fn clamp_loads(func: &mut Function, plan: &LoadClamps) {
             continue;
         }
         let instruction = func.inst(original);
-        let (result_ty, metadata) = (instruction.result_ty, instruction.metadata.clone());
-        let mut place = |func: &mut Function, kind, ty| {
-            let mut copy = Instruction::new(kind, ty);
-            copy.metadata.preserve_debug_loc(&metadata);
-            let (copy, copy_value) = func.alloc_value_inst(copy);
-            placed.push((original, copy));
-            rewritten.push(copy);
-            copy_value
-        };
-        // checked_<op> a, b -> <wrapping op> a, b
+        // checked_add | checked_sub | checked_mul a, b -> add | sub | mul a, b
         let kind = match instruction.kind {
-            InstKind::CheckedBinary { op, arithmetic, lhs, rhs } => {
-                let (signed, bits) = match arithmetic {
-                    ArithmeticKind::Signed(bits) => (true, bits),
-                    ArithmeticKind::Unsigned(bits) => (false, bits),
-                };
-                match op {
-                    CheckedOp::Add => InstKind::Add(lhs, rhs),
-                    CheckedOp::Sub => InstKind::Sub(lhs, rhs),
-                    CheckedOp::Mul => InstKind::Mul(lhs, rhs),
-                    CheckedOp::Div | CheckedOp::WrappingDiv if signed => InstKind::SDiv(lhs, rhs),
-                    CheckedOp::Div | CheckedOp::WrappingDiv => InstKind::Div(lhs, rhs),
-                    CheckedOp::Rem if signed => InstKind::SMod(lhs, rhs),
-                    CheckedOp::Rem => InstKind::Mod(lhs, rhs),
-                    CheckedOp::Pow if bits == 256 => InstKind::Exp(lhs, rhs),
-                    // The exponent is a word, so a narrow base is widened to it. The low bits of a
-                    // power depend only on the base's low bits, so zero extension also serves a
-                    // signed base.
-                    CheckedOp::Pow => {
-                        // wide = zext a to i256
-                        // power = exp wide, b
-                        // copy = trunc power to iN
-                        let wide = place(func, InstKind::Zext(lhs), Some(MirType::I256));
-                        let power = place(func, InstKind::Exp(wide, rhs), Some(MirType::I256));
-                        InstKind::Trunc(power, u32::from(bits))
-                    }
-                }
-            }
+            InstKind::CheckedBinary { op: CheckedOp::Add, lhs, rhs, .. } => InstKind::Add(lhs, rhs),
+            InstKind::CheckedBinary { op: CheckedOp::Sub, lhs, rhs, .. } => InstKind::Sub(lhs, rhs),
+            InstKind::CheckedBinary { op: CheckedOp::Mul, lhs, rhs, .. } => InstKind::Mul(lhs, rhs),
             _ => instruction.kind.clone(),
         };
-        let copy = place(func, kind, result_ty);
-        copies.insert(value, copy);
+        let mut copy = Instruction::new(kind, instruction.result_ty);
+        copy.metadata.preserve_debug_loc(&instruction.metadata);
+        let (copy, copy_value) = func.alloc_value_inst(copy);
+        copies.insert(value, copy_value);
+        rewritten.push(copy);
+        placed.push((original, copy));
     }
     // op(words) -> op(clamped words)
     for inst in rewritten {
@@ -338,9 +309,7 @@ fn clamp_loads(func: &mut Function, plan: &LoadClamps) {
     }
     // original = op(words)
     // copy = op(clamped words)
-    //
-    // Each insertion goes right after the original, so the copies of one word go in reverse.
-    for (original, copy) in placed.into_iter().rev() {
+    for (original, copy) in placed {
         let original_block = blocks[original].expect("a derived word's instruction is placed");
         let position = index_in_block(func, original_block, original) + 1;
         func.blocks[original_block].instructions.insert(position, copy);
@@ -808,8 +777,9 @@ fn walk_may_be_low(
             let bases = pointer_bases(func, address, max_step_back);
             bases.is_empty() || bases.into_iter().all(low)
         }
-        InstKind::Zext(operand) | InstKind::IntToPtr(operand) => low(*operand),
-        InstKind::PtrToInt(operand, bits) => *bits < 64 || low(*operand),
+        InstKind::Zext(operand) | InstKind::IntToPtr(operand) | InstKind::PtrToInt(operand, _) => {
+            low(*operand)
+        }
         InstKind::Select(_, a, b) => low(*a) || low(*b),
         InstKind::Phi(incoming) => incoming.iter().any(|&(_, value)| low(value)),
         _ => true,
@@ -886,7 +856,7 @@ fn is_derivation(kind: &InstKind) -> bool {
             | InstKind::Exp(..)
             | InstKind::AddMod(..)
             | InstKind::MulMod(..)
-            | InstKind::CheckedBinary { .. }
+            | InstKind::CheckedBinary { op: CheckedOp::Add | CheckedOp::Sub | CheckedOp::Mul, .. }
             | InstKind::And(..)
             | InstKind::Or(..)
             | InstKind::Xor(..)
