@@ -742,7 +742,15 @@ impl LowerAbiCx {
                         builder.func().value_slice_location(data) == Some(PtrLocation::Calldata);
                     let values = if calldata {
                         let (base, length) = decode_input(builder, data, true);
-                        decode_tuple(builder, base, length, &layout, true, &calldata_type_helpers)
+                        let data_ty = MirType::Slice(PtrLocation::Calldata);
+                        decode_tuple(
+                            builder,
+                            base,
+                            length,
+                            &layout,
+                            data_ty,
+                            &calldata_type_helpers,
+                        )
                     } else {
                         let key = (layout, memory_object(builder.func(), data));
                         let (layout, data_ty) = &key;
@@ -769,7 +777,7 @@ impl LowerAbiCx {
                             return true;
                         }
                         let (base, length) = decode_input(builder, data, false);
-                        decode_tuple(builder, base, length, layout, false, &memory_type_helpers)
+                        decode_tuple(builder, base, length, layout, *data_ty, &memory_type_helpers)
                     };
                     if let Some(result) = result {
                         // result = insert_value(undef, field0), ...
@@ -932,7 +940,7 @@ impl LowerAbiCx {
                 base,
                 length,
                 layout.as_ref(),
-                false,
+                data_ty,
                 memory_type_helpers,
             );
             // ret insert_value(undef, field0), ...
@@ -2654,18 +2662,19 @@ impl LowerAbiCx {
 }
 
 /// Decodes an ABI tuple of `length` bytes at `base`, as an external entry decodes its own
-/// calldata when `calldata` holds: offsets resolve against the base, every read stays below the
-/// end, and dynamic values are copied into memory. Reading a calldata slice directly spares the
-/// copy of the whole encoding into memory that decoding a memory object needs. Returns the fields
-/// cast to their declared types.
+/// calldata when `data_ty` is a calldata slice: offsets resolve against the base, every read stays
+/// below the end, and dynamic values are copied into memory. Reading a calldata slice directly
+/// spares the copy of the whole encoding into memory that decoding a memory object needs. Returns
+/// the fields cast to their declared types.
 fn decode_tuple(
     builder: &mut FunctionBuilder<'_>,
     base: ValueId,
     length: ValueId,
     layout: &AbiParamLayout,
-    calldata: bool,
+    data_ty: MirType,
     helpers: &FxHashMap<AbiParamType, FunctionId>,
 ) -> Vec<ValueId> {
+    let calldata = data_ty == MirType::Slice(PtrLocation::Calldata);
     let head_size = layout.checked_head_size().expect("checked ABI layout");
     let mut current = builder.current_block();
     let input_end =
@@ -2673,6 +2682,21 @@ fn decode_tuple(
 
     let mut values = Vec::with_capacity(layout.types.len());
     let static_layout = layout.types.iter().all(|ty| !ty.is_dynamic());
+    // Memory slices hold return data or static buffers, whose length the compiler sets.
+    if static_layout
+        && data_ty != MirType::Slice(PtrLocation::Memory)
+        && layout.types.iter().any(contains_fixed_array)
+    {
+        // solc's fixed array decoder compares the array's offset with the input end as signed
+        // values, which rejects an input that inline assembly made end at or above 2**255.
+        // NOTE: One check at the base agrees with solc's check at each array unless assembly
+        // also forged the base of a calldata input to just below 2**255 (CODEGEN-037).
+        // if !(base + 31 <s input_end) { revert }
+        builder.switch_to_block(current);
+        let last = builder.add_offset(base, 31);
+        let in_range = builder.slt(last, input_end);
+        current = builder.revert_if_zero(in_range, RevertReason::InvalidCalldataArrayOffset);
+    }
     let mut head_offset = 0_u64;
     for ty in &layout.types {
         builder.switch_to_block(current);
@@ -2735,6 +2759,12 @@ fn decode_input(
 /// Returns the head size of a layout the preflight scan accepted.
 fn abi_head_size(ty: &AbiParamType) -> u64 {
     ty.checked_head_size().expect("ABI head size exceeds u64 range")
+}
+
+/// Returns whether `ty` is or contains a fixed array.
+fn contains_fixed_array(ty: &AbiParamType) -> bool {
+    matches!(ty, AbiParamType::FixedArray { .. })
+        || ty.children().any(|child| contains_fixed_array(child))
 }
 
 /// Returns whether shared calldata decoders also decode `ty` nested in other values, which makes

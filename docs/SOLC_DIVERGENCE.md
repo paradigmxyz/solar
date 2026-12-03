@@ -1591,6 +1591,20 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   where `solc` panics.
 - Coverage: `tests/ui/codegen/run-call/calldata/calldata_forged_slice_argument_order.sol`.
 
+### CODEGEN-037: `abi.decode` of a calldata slice forged to just below `2**255` rejects a static fixed array
+
+- ID: CODEGEN-037
+- Status: intentional
+- Difference: when assembly sets the offset of a calldata slice passed to
+  `abi.decode` to just below `2**255`, `solar` checks a static layout with a
+  fixed array once at the start of the input, and `solc` checks at each array.
+  For `(uint256, uint256[1])` at `2**255 - 40` with length 64, `solar` reverts
+  and `solc` returns zeros.
+- Rationale: only a forged calldata slice reaches it, and calldata that far out
+  reads as zeros in both compilers. Checking at each array would add a check
+  per fixed array to every such decode.
+- Coverage: `tests/ui/codegen/run-call/abi-decode/abi_decode_forged_base_boundary.sol`.
+
 ### TYPECK-026: `@inheritdoc` references
 
 Status: intentional.
