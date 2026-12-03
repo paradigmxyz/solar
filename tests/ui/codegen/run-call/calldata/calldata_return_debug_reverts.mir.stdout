@@ -3,12 +3,6 @@
 @types
   struct0: {i256, slice<calldata>, slice<calldata>}
 
-; creation entry
-fn @constructor() [constructor] {
-  bb0:
-    ret
-}
-
 ; function dynamic(S calldata s) external pure returns (S calldata) [selector 0xfa986505]
 fn @dynamic(arg0: slice<calldata>) -> slice<calldata> [selector=0xfa986505, pure, abi_params=[tuple<uint256, bytes>], abi_returns=[tuple<word, memory_bytes>], abi_return_params=[tuple<uint256, bytes>]] {
   bb0:

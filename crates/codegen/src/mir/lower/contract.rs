@@ -205,9 +205,6 @@ pub(super) fn lower(gcx: Gcx<'_>, contract_id: ContractId) -> Module {
     let has_implicit_base_constructors =
         contract.linearized_bases.iter().skip(1).any(|&base| gcx.hir.contract(base).ctor.is_some())
             || contract.linearized_bases_args.iter().any(Option::is_some);
-    // With debug revert strings, only a MIR constructor rejects value with solc's reason, so
-    // every deployable contract gets one.
-    let debug_value_check = gcx.sess.opts.revert_strings.is_debug();
     let bytecode_dependencies = gcx.contract_bytecode_dependencies(contract_id);
     let synthetic_ok = (|| {
         let mut context = function::LoweringContext {
@@ -262,11 +259,7 @@ pub(super) fn lower(gcx: Gcx<'_>, contract_id: ContractId) -> Module {
             *context.module.function_mut(mir_id) = mir;
         }
 
-        if contract.ctor.is_none()
-            && (has_state_initializers
-                || has_implicit_base_constructors
-                || (debug_value_check && contract.kind == hir::ContractKind::Contract))
-        {
+        if contract.ctor.is_none() && (has_state_initializers || has_implicit_base_constructors) {
             let mir_id =
                 context.module.add_function(Function::new(Ident::with_dummy_span(kw::Constructor)));
             context.module.set_constructor(mir_id);
@@ -290,22 +283,20 @@ pub(super) fn lower(gcx: Gcx<'_>, contract_id: ContractId) -> Module {
     }
 
     // Libraries have no constructor of their own; stage the deployment address for the
-    // dispatch guard, if any:
+    // dispatch guard:
     //   fn @constructor
-    //     v0 = address                               ; guard only
-    //     storeimmutable library_deploy_address, v0  ; guard only
+    //     v0 = address
+    //     storeimmutable library_deploy_address, v0
     //     ret
-    if is_library && (library_deploy_address.is_some() || debug_value_check) {
+    if let Some(immutable_id) = library_deploy_address {
         let mut constructor = Function::new(Ident::with_dummy_span(kw::Constructor));
         // solc stages the library's deployment address under the contract's location
         // (`ContractCompiler.cpp` L231, L250-251), even though it has no source constructor.
         constructor.declaration_span = contract.span;
         let mut builder = FunctionBuilder::new_semantic(&mut constructor);
         builder.replace_source_span(contract.span);
-        if let Some(immutable_id) = library_deploy_address {
-            let address = builder.address();
-            builder.store_immutable(immutable_id, address);
-        }
+        let address = builder.address();
+        builder.store_immutable(immutable_id, address);
         builder.ret(std::iter::empty());
         let constructor = module.add_function(constructor);
         module.set_constructor(constructor);
