@@ -94,11 +94,16 @@ fn bounds_with(
             let b = bounds(*b);
             (a.0.min(b.0), a.1.max(b.1))
         }
-        InstKind::Phi(incoming) if !incoming.is_empty() => incoming
-            .iter()
-            .map(|&(_, value)| bounds(value))
-            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
-            .unwrap(),
+        // `known` ranges the values at the query, but a phi may read a value from an earlier
+        // loop iteration.
+        InstKind::Phi(incoming) if !incoming.is_empty() => {
+            let unknown: fn(ValueId) -> Option<(U256, U256)> = |_| None;
+            incoming
+                .iter()
+                .map(|&(_, value)| bounds_with(func, value, depth, budget, &unknown))
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+                .unwrap()
+        }
         kind => arithmetic_bounds(kind, max, bounds).unwrap_or(full),
     }
 }
