@@ -199,7 +199,9 @@ definition in its own module that imports no proof, that `final` has exactly tha
 statement is not `True`, and that `final` and everything under the contract's namespace use only
 `propext`, `Classical.choice` and `Quot.sound`. Its
 [premise audit](https://github.com/paradigmxyz/solidity-lean/blob/0751c3cc4a99ca775628d758be813af85921ab66/Certify/Audit/Premises.lean)
-checks the premises it recognizes, and no receipt listed here was checked with it. It refuses a
+checks the premises it recognizes. None of the legacy receipts was checked with it; whilesum's
+`check-final` ran it before reporting the bytes fresh, but its receipt does not keep the
+audit's detailed output. It refuses a
 statement that assumes a runner or model premise, and one that assumes a hash,
 separation or environment premise unless something witnesses that all of the statement's
 premises can hold together: a claim the statement makes outright, or a theorem from the run in
@@ -293,8 +295,9 @@ them was rerun at the earlier pin or the current one.
 (`tools/certify/certify WhileSum.sol natspec`, every Lean package built from source) at this
 repository's `942b3668d` and solidity-lean's `0751c3cc4` printed
 `CERTIFIED: whilesum_cc045707: bounded loop tier: Certified.whilesum_cc045707.Final.final checked`.
-The driver recorded the compiler's build provenance, a clean checkout of `942b3668d`. The
-contract is committed to neither repository. It is
+The record names the compiler's checkout (`942b3668d`, no uncommitted changes), the compiler
+options and the pinned solc by sha256; it holds no further build provenance for the compiler
+binary. The contract is committed to neither repository. It is
 
 ```solidity
 contract WhileSum {
@@ -313,13 +316,14 @@ contract WhileSum {
 
 The statement is `Shapes.Certified` for every iteration bound K up to 18,145,528,303,863. Its
 valid calls are `sum(uint256)` with an argument of at most K, no value and any storage. On
-them, from a gas bound of K × 1,016,600 + 1,524,903 (the loop checker's fixed fuel), the 59
-runtime bytes give the source's result, and the result meets both `ensures` clauses as
-solar-verify exported them, proved in Lean by `Certified.whilesum_cc045707.LoopSpec.sum_loop_spec`.
+them, at every gas from K × 1,016,600 + 1,524,903 (the loop checker's fixed fuel) up to
+`2^256`, the 59 runtime bytes give the source's result, and every successful result meets both
+`ensures` clauses as solar-verify exported them, proved in Lean by `Certified.whilesum_cc045707.LoopSpec.sum_loop_spec`.
 The loop route takes no `@custom:succeeds-if`, so every revert is an allowed status, and the
-record says `strongest` is false for that reason. `NonVacuous` still holds: the postcondition
-rejects a result of `sum(0)`, and `sum(2)` succeeds in SolidCore, so bytes that revert on every
-valid call do not meet the statement. The kernel replayed all 36,732 constants of the final
+record says `strongest` is false for that reason. `NonVacuous` still holds: the postcondition would
+reject a hypothetical return of 1 from `sum(0)`, and a separately replayed theorem shows that
+`sum(2)` succeeds in SolidCore on its witness storage, so bytes that revert on every valid call
+do not meet the statement. The kernel replayed all 36,732 constants of the final
 theorem's closure (closure sha256 `650a225e3c42…`), none trusted, with only the three axioms, and
 `check-final` confirmed that the statement's bytes are the run's. A call whose argument is past
 every bound is not covered: a `while` loop has no counted shape, so the obligation for any
@@ -327,8 +331,9 @@ argument is unsupported.
 
 This is evidence, not a result: the theorem and its `record.json` are in the run's own
 `Certified/whilesum_cc045707` tree, which is not committed to solidity-lean, and the receipt is
-not published. whilesum becomes a result when that tree and its record are committed; this
-paragraph will then cite that commit.
+not published. Committing those files is not enough by itself: whilesum becomes a result only
+with its theorem at a pinned solidity-lean commit and a qualifying receipt of a run that checked
+it.
 
 ## What the statements leave out
 
@@ -411,8 +416,8 @@ G1 to G7 are checks the listed receipts lack; C1 to C7 widen the subset.
 Checks the listed receipts lack:
 
 - **G1, premises.** The pinned `check-final` implements this check for the premises its audit
-  (above) recognizes, but no receipt listed here uses it: each was written before the audit
-  existed. Until the records are regenerated, review of each `shape.json` covers whether a statement's
+  (above) recognizes. The legacy receipts were written before the audit existed and do not
+  use it; whilesum's run passed it, but its receipt does not keep the audit's output. Until the records are regenerated, review of each `shape.json` covers whether a statement's
   runner premises are discharged and whether its named assumptions (such as storage-hash
   premises) can hold together.
 - **G2 and G3, provenance and toolchain.** The loop route checks the source and runtime digests;
