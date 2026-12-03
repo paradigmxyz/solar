@@ -475,6 +475,34 @@ fn ci_script_needs_completed_evidence() {
     assert_eq!(r.code, Some(0), "{}\n{}", r.stdout, r.stderr);
 }
 
+/// A file the loader refuses is one that does not verify, which the CI script skips without
+/// counting it: the sampled job draws such fixtures from the cases. Before, it printed only the
+/// loader's error, and the script failed the job on it as a run that could not start. A run that
+/// could not start for another reason still says nothing of the file.
+#[test]
+fn load_refused_files_do_not_verify() {
+    let says = |r: &Run| r.stderr.lines().any(|l| l.starts_with("error: the file does not verify"));
+    let r = run(
+        &[
+            "mutate",
+            "--soundness",
+            "--sample",
+            "2",
+            "--runs",
+            "16",
+            "tests/cases/spec_import_using.sol",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("may not have a `using` directive"), "{}", r.stderr);
+    assert!(says(&r), "{}", r.stderr);
+    // control: an argument error is no verdict on the file
+    let r = run(&["mutate", "--soundness", "--min-mutants", "0", "examples/Counter.sol"], &[]);
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    assert!(!says(&r), "{}", r.stderr);
+}
+
 /// A proof whose requires no sample satisfies was never exercised: no evidence, exit 4.
 #[test]
 fn vacuous_proof_is_no_evidence() {
