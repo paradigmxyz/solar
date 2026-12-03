@@ -6,10 +6,9 @@
 //! function's argument and return words, so the backend's frame layout decides the final address.
 //! A multi-return callee stores the buffer pointer in its reserved slot, and the caller's read of
 //! it stays a frame load until stack scheduling binds it to its call, so that no source read of
-//! the same scratch word can pass for it. A slice slot holds two
-//! words, its pointer and then its length, and becomes two loads or stores around a
-//! `make_slice` or slice projections for `lower-slices` to fold; multi-return buffers hold only
-//! words.
+//! the same scratch word can pass for it. A slice slot holds two words, its pointer and then its
+//! length, and becomes two loads or stores around a `make_slice` or slice projections for
+//! `lower-slices` to fold; multi-return buffers hold only words.
 //!
 //! The pass runs after ABI, dispatch, and struct lowering, once signatures and the argument count
 //! that internal frame offsets depend on are final, and before mapping-slot and memory-object

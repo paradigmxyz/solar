@@ -389,8 +389,8 @@ impl ModuleInfo {
         if !self.returning.contains(func) {
             return None;
         }
-        let inputs = u16::try_from(self.params[func] + 1).expect("call arity fits in u16");
-        let outputs = u16::try_from(self.returns[func]).expect("call arity fits in u16");
+        let inputs = u16::try_from(self.params[func] + 1).ok()?;
+        let outputs = u16::try_from(self.returns[func]).ok()?;
         Some(CallEffect { ret: 0, effect: StackEffect::new(inputs, outputs) })
     }
 }

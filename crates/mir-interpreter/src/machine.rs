@@ -1317,7 +1317,7 @@ fn @entry() [entry] {
     tstore 1, v3
     v4 = tload 1
     v5 = icall @pair, v4
-    v6 = mload 32
+    v6 = frame_load multi_return, word, 0
     v7 = add v6, 32
     v8 = mload v7
     mstore 0, v8

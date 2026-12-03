@@ -76,14 +76,12 @@ pub(super) fn late_gas_reads(func: &Function) -> Vec<LateGasRead> {
                 _ => continue,
             };
             // Only pure instructions may lie between the read and the call, so reading at the
-            // call skips no other call, store, or environment read.
-            let Some(start) = block.instructions[..idx].iter().position(|&inst| inst == insts[0])
-            else {
-                continue;
-            };
-            if block.instructions[start + 1..idx]
+            // call skips no other call, store, or environment read. The read itself is not pure.
+            if block.instructions[..idx]
                 .iter()
-                .all(|&inst| func.inst(inst).kind.effect_kind() == EffectKind::Pure)
+                .rev()
+                .find(|&&inst| func.inst(inst).kind.effect_kind() != EffectKind::Pure)
+                == Some(&insts[0])
             {
                 reads.push(LateGasRead { gas, insts });
             }
