@@ -461,6 +461,7 @@ def obligations(
                 f"lake cannot build {WHILE_MODULE}: {tail(out2 + err2)}",
                 kept(f"{name}.Loops.{fname}.GenWhile", out2 + err2),
             )
+
         def lean_run(f):
             return run(
                 [*LAKE, "env", "lean", "--run", str(f)], cwd=lean_dir, env=lake_env
@@ -487,7 +488,9 @@ def obligations(
                     "while",
                     f"{s.why}; the solidity-lean base has no {ABS_FILE} for the abstract-exit route",
                 ) from None
-            rc3, out3, err3 = run([*LAKE, "build", ABS_MODULE], cwd=lean_dir, env=lake_env)
+            rc3, out3, err3 = run(
+                [*LAKE, "build", ABS_MODULE], cwd=lean_dir, env=lake_env
+            )
             if rc3 != 0:
                 raise Stop(
                     "while",
@@ -1209,7 +1212,7 @@ def while_route(
 def abs_cfg_text(name, contract, fname, sel, nargs):
     """gen_driver's Config literal for FNAME, indented as a definition's body."""
     text = gen_driver(name, contract, fname, sel, nargs)
-    head, rest = text.split("def main : IO UInt32 :=\n", 1)
+    _head, rest = text.split("def main : IO UInt32 :=\n", 1)
     first, cfg = rest.split("\n", 1)
     assert first.strip() == f"{GEN_MODULE}.run", first
     return (
@@ -1222,7 +1225,9 @@ def abs_cfg_text(name, contract, fname, sel, nargs):
 def abs_driver(name, contract, fname, sel, nargs, call):
     """A module that runs one ABS_MODULE step (CALL: probe cfg, or emit cfg Is mu cfgText where
     cfgText is the configuration's own text for the emitted module) on gen_driver's Config."""
-    head = gen_driver(name, contract, fname, sel, nargs).split("def main : IO UInt32 :=\n", 1)[0]
+    head = gen_driver(name, contract, fname, sel, nargs).split(
+        "def main : IO UInt32 :=\n", 1
+    )[0]
     head = head.replace(
         f"import {GEN_MODULE}\n", f"import {GEN_MODULE}\nimport {ABS_MODULE}\n", 1
     )
@@ -1435,7 +1440,9 @@ def abstract_route(lean_run, fd, name, contract, fname, sel, nargs, annotations,
         or not isinstance(names, list)
         or not all(isinstance(n, str) for n in names)
     ):
-        raise Stop("while", f"the abstract probe's line is malformed: {lines[-1][:200]}")
+        raise Stop(
+            "while", f"the abstract probe's line is malformed: {lines[-1][:200]}"
+        )
     if not annotations:
         raise Stop(
             "while",

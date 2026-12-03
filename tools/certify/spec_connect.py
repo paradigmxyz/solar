@@ -2162,7 +2162,9 @@ def main():
                     )
                     continue
                 if name in abstracts and name not in absparts:
-                    refused.append(f"{name}: the probe printed no header of the abstract exit")
+                    refused.append(
+                        f"{name}: the probe printed no header of the abstract exit"
+                    )
                     continue
                 fns.append(
                     (k, name, ident(name), int(parts[2]), w[1], w[3], ([], []), 0, w[2])

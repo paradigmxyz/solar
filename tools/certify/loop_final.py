@@ -758,7 +758,10 @@ def nonvac_module(name, contract, sel, nargs, facts, index, m=None, nrets=0, wor
     if facts["bounded"]:
         binder, kapp = f" {{K : Nat}} (_hK : K ≤ {facts['Kmax']})", " K"
         doc = "every iteration bound `K`"
-        skapp, sdoc = f" {facts['Kmax']}", f"at the largest iteration bound {facts['Kmax']}"
+        skapp, sdoc = (
+            f" {facts['Kmax']}",
+            f"at the largest iteration bound {facts['Kmax']}",
+        )
     else:
         binder, kapp, doc = "", "", "the loop's valid calls"
         skapp, sdoc = "", "a valid call"
@@ -1618,7 +1621,8 @@ def write(
             for d in dparts
             if d.get("kind") != "plain"
             and (
-                d["spec"] is not None or d["route"] in ("while-inferred", "while-abstract")
+                d["spec"] is not None
+                or d["route"] in ("while-inferred", "while-abstract")
             )
         ]
         if bad:
@@ -1744,7 +1748,13 @@ def shape_parts(name, shapes, expected=None):
 UNUSED_PROOF_FILES = ("Proofs.lean", "Proofs/Assembly.lean", "Proofs/Execution.lean")
 # Scripts the loop route runs with lean --run (loop_cuts: the obligation generator, the while
 # probe and emitter) under Loops/FNAME/; nothing imports them, and what they print is re-checked.
-LOOP_SCRIPTS = ("Gen.lean", "WhileProbe.lean", "WhileEmit.lean", "AbsProbe.lean", "AbsEmit.lean")
+LOOP_SCRIPTS = (
+    "Gen.lean",
+    "WhileProbe.lean",
+    "WhileEmit.lean",
+    "AbsProbe.lean",
+    "AbsEmit.lean",
+)
 
 
 def stray_modules(d, name, check_out):

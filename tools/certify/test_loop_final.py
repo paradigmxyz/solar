@@ -229,7 +229,10 @@ class SpecBridge(unittest.TestCase):
         self.assertIn("(Certified.n.gen.C.Spec.C.spec.specs[1]'(by decide))", w)
         self.assertIn("⟨true, [], [], fun _ => 1⟩", w)
         # The same witness call succeeds in SolidCore, by the kernel's evaluation.
-        self.assertIn("kernel_rfl wit_ok_eq wit_ok? true using Certified.n.LoopCore.selector_eq", w)
+        self.assertIn(
+            "kernel_rfl wit_ok_eq wit_ok? true using Certified.n.LoopCore.selector_eq",
+            w,
+        )
         # The success witness iterates: every argument 2, at the largest iteration bound, and its
         # statement is a definition the driver's replay can root at.
         self.assertIn("theorem succeeds : Succeeds := by", w)
@@ -383,7 +386,12 @@ class Witnesses(unittest.TestCase):
     SolidCore's run of it succeeds, with its own replay)."""
 
     def test_part_record(self):
-        rej = {"args": [0], "storage": loop_final.WITNESS_STORAGE, "output_words": [1], "well_typed": True}
+        rej = {
+            "args": [0],
+            "storage": loop_final.WITNESS_STORAGE,
+            "output_words": [1],
+            "well_typed": True,
+        }
         suc = {
             "args": [loop_final.SUCCEEDS_WORD],
             "storage": loop_final.WITNESS_STORAGE,
