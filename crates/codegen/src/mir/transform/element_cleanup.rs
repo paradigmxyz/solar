@@ -524,25 +524,25 @@ fn transitive_bounds(
 /// and once a later pass forwards the argument or inlines the call, the caller encodes that
 /// argument with the returned type.
 fn writing_functions(module: &Module) -> DenseBitSet<FunctionId> {
+    let mut callers = index_vec![Vec::new(); module.functions.len()];
     let mut writing = DenseBitSet::new_empty(module.functions.len());
+    let mut worklist = Vec::new();
     for (id, func) in module.functions.iter_enumerated() {
-        if func.attributes.assembly_writes_memory {
-            writing.insert(id);
+        for callee in direct_callees(func) {
+            callers[callee].push(id);
+        }
+        if func.attributes.assembly_writes_memory && writing.insert(id) {
+            worklist.push(id);
         }
     }
-    loop {
-        let mut changed = false;
-        for (id, func) in module.functions.iter_enumerated() {
-            if !writing.contains(id) && direct_callees(func).any(|callee| writing.contains(callee))
-            {
-                writing.insert(id);
-                changed = true;
+    while let Some(callee) = worklist.pop() {
+        for &caller in &callers[callee] {
+            if writing.insert(caller) {
+                worklist.push(caller);
             }
         }
-        if !changed {
-            return writing;
-        }
     }
+    writing
 }
 
 /// The element width an externally callable function's ABI decoding
