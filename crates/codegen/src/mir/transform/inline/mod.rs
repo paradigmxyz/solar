@@ -1649,15 +1649,14 @@ fn inline_call_impl(
         );
     }
 
-    // Logical internal frame slots count from each function's own frame and are not part of
+    // Logical frame slots count from each function's own frame and are not part of
     // `internal_frame_size`, so the callee's frame would alias the caller's.
     if [&*caller, callee].into_iter().any(|func| {
-        func.instructions().any(|inst| {
-            matches!(
-                func.inst(inst).kind,
-                InstKind::FrameLoad { mode: FrameMode::Internal, .. }
-                    | InstKind::FrameStore { mode: FrameMode::Internal, .. }
-            )
+        func.instructions().any(|inst| match func.inst(inst).kind {
+            InstKind::FrameLoad { mode, .. } | InstKind::FrameStore { mode, .. } => {
+                mode != FrameMode::MultiReturn
+            }
+            _ => false,
         })
     }) {
         return None;

@@ -157,7 +157,8 @@ fn lower_dispatch(
     // value, since a `DELEGATECALL` sees the caller's.
     let hoist_callvalue = !module.is_library && callvalue.hoists();
 
-    let common_calldata_guard = common_calldata_guard(module, &routes, receive, fallback);
+    let common_calldata_guard =
+        common_calldata_guard(module, &routes, receive, fallback, revert_strings);
     if let Some((_, guarded)) = &common_calldata_guard {
         for &(func_id, reject, success) in guarded {
             let func = &mut module.functions[func_id];
@@ -413,14 +414,16 @@ type GuardedEntry = (FunctionId, BlockId, BlockId);
 ///
 /// Receive and fallback entries accept calldata shapes outside selector ABI
 /// decoding, so their presence prevents the hoist. The wrapper guard must be
-/// the canonical empty-revert shape built by ABI lowering.
+/// the canonical empty-revert shape built by ABI lowering, which reverts with
+/// a message instead under debug revert strings.
 fn common_calldata_guard(
     module: &Module,
     routes: &[(u32, FunctionId)],
     receive: Option<FunctionId>,
     fallback: Option<FunctionId>,
+    revert_strings: RevertStrings,
 ) -> Option<(u64, Vec<GuardedEntry>)> {
-    if routes.len() < 2 || receive.is_some() || fallback.is_some() {
+    if routes.len() < 2 || receive.is_some() || fallback.is_some() || revert_strings.is_debug() {
         return None;
     }
 

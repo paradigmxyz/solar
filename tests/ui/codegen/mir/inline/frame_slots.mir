@@ -18,12 +18,12 @@ fn @helper() {
 }
 
 // The callee's frame starts after `internal_frame_size`, which does not count the caller's
-// logical slots, so it would overlap the caller's slot 0.
-fn @slot_caller() -> i256 {
+// logical slots, so it would overlap the caller's scratch slot 0.
+fn @slot_caller() -> i256 [selector=0x01020304] {
   bb0:
-    frame_store internal_frame, word, 0, 7
+    frame_store scratch, word, 0, 7
     icall @addr_helper
-    v0 = frame_load internal_frame, word, 0
+    v0 = frame_load scratch, word, 0
     ret v0
 }
 
