@@ -534,6 +534,7 @@ impl PlannerBase {
         }
 
         let mut projections = FxHashMap::default();
+        let mut unbound_calls = FxHashSet::default();
         for (block_id, block) in func.blocks.iter_enumerated() {
             for (idx, &inst) in block.instructions.iter().enumerate() {
                 let Some((callee, _)) = icall(&func.inst(inst).kind) else { continue };
@@ -561,6 +562,7 @@ impl PlannerBase {
                     // The reads stay ordinary instructions, so the pointer read is unbound and
                     // the call publishes its results.
                     projections.insert(inst, smallvec![None; arity - 1]);
+                    unbound_calls.insert(inst);
                     continue;
                 }
                 for &inst in &elided {
@@ -578,7 +580,8 @@ impl PlannerBase {
         if func.instructions().any(|inst| unbound_buffer_read(func, &skipped, inst)) {
             let blocks = func.inst_block_table();
             for (&inst, extras) in &projections {
-                if !reaches_unbound_buffer_read(func, cfg, &skipped, &blocks, &projections, inst) {
+                if !reaches_unbound_buffer_read(func, cfg, &skipped, &blocks, &unbound_calls, inst)
+                {
                     continue;
                 }
                 // A call that returns an extra on the stack leaves the buffer unwritten.
@@ -3947,20 +3950,20 @@ fn unbound_buffer_read(func: &Function, skipped: &DenseBitSet<InstId>, inst: Ins
 }
 
 /// Whether a read of the multi-return buffer pointer that no call binds is reachable from
-/// `call` along a path that does not first overwrite the whole word or reach another multi-word
-/// call, which owns the word from there. Only such reads can observe the call's results, so a call
-/// that reaches none need not publish them.
+/// `call` along a path that does not first overwrite the whole word or reach a call that publishes
+/// its own results, which owns the word from there. Only such reads can observe the call's
+/// results, so a call that reaches none need not publish them.
 fn reaches_unbound_buffer_read(
     func: &Function,
     cfg: &CfgInfo,
     skipped: &DenseBitSet<InstId>,
     blocks: &IndexVec<InstId, Option<BlockId>>,
-    calls: &FxHashMap<InstId, SmallVec<[Option<ValueId>; 4]>>,
+    publishing: &FxHashSet<InstId>,
     call: InstId,
 ) -> bool {
     let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
-    // Scans `insts`: Some(true) at a read, Some(false) at a full overwrite of the word or another
-    // multi-word call, None when control leaves the block with the word unchanged.
+    // Scans `insts`: Some(true) at a read, Some(false) at a full overwrite of the word or a
+    // publishing call, None when control leaves the block with the word unchanged.
     let scan = |insts: &[InstId]| {
         insts.iter().find_map(|&inst| {
             if unbound_buffer_read(func, skipped, inst) {
@@ -3972,7 +3975,7 @@ fn reaches_unbound_buffer_read(
                 {
                     Some(false)
                 }
-                _ if calls.contains_key(&inst) => Some(false),
+                _ if publishing.contains(&inst) => Some(false),
                 _ => None,
             }
         })
