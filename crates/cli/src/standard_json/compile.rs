@@ -248,6 +248,10 @@ fn apply_stable_flags(
     if flags.is_empty() {
         return;
     }
+    if flags.iter().any(String::is_empty) {
+        dcx.err("invalid `settings.solar.flags`: empty flag").emit();
+        return;
+    }
     let mut command = CompileOpts::command().disable_help_flag(true).disable_version_flag(true);
     let args = std::iter::once(String::new()).chain(flags.iter().map(|f| format!("--{f}")));
     let parsed = command.try_get_matches_from_mut(args).and_then(|matches| {
@@ -530,8 +534,11 @@ fn compile(
                 let compilation = compilation_requested.then(|| {
                     // Metadata settings and `settings.solar` affect the CBOR trailer
                     // independently of the code-generation options stored in the session.
-                    let metadata_identity =
-                        alloy_primitives::keccak256(format!("{metadata:?}{solar:?}"));
+                    let mut identity = format!("{metadata:?}{:?}", solar.unstable);
+                    if !solar.flags.is_empty() {
+                        identity += &format!("{:?}", solar.flags);
+                    }
+                    let metadata_identity = alloy_primitives::keccak256(identity);
                     make_ethdebug_compilation(gcx, Some(metadata_identity))
                 });
                 let compilation_id = compilation.as_ref().map(EthdebugCompilation::id);
