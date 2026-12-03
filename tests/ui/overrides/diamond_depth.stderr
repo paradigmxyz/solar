@@ -1,0 +1,8 @@
+warning[4682]: tag `@inheritdoc` references contract "Z", but the contract does not contain a matching item that can be inherited
+   ╭▸ ROOT/tests/ui/overrides/diamond_depth.sol:LL:CC
+   │
+LL │     /// @inheritdoc Z
+   ╰╴         ━━━━━━━━━━
+
+warning[2264]: code generation is experimental
+

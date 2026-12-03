@@ -787,7 +787,9 @@ impl<'gcx> Resolver<'gcx> {
             }
         }
 
-        let Some(inherited_item) = self.find_inherited_item(item_id, contract_id) else {
+        let Some(inherited_item) =
+            self.find_inherited_item(item_id, contract_id, &mut FxHashSet::default())
+        else {
             dcx.emit_warn_code(
                 tag_span,
                 error_code!(4682),
@@ -931,12 +933,16 @@ impl<'gcx> Resolver<'gcx> {
         &self,
         item_id: hir::ItemId,
         contract_id: hir::ContractId,
+        visited: &mut FxHashSet<hir::ItemId>,
     ) -> Option<hir::ItemId> {
         for &base_item_id in self.gcx.base_override_items(item_id) {
             if self.gcx.hir.item(base_item_id).contract() == Some(contract_id) {
                 return Some(base_item_id);
             }
-            if let Some(inherited_item) = self.find_inherited_item(base_item_id, contract_id) {
+            if visited.insert(base_item_id)
+                && let Some(inherited_item) =
+                    self.find_inherited_item(base_item_id, contract_id, visited)
+            {
                 return Some(inherited_item);
             }
         }

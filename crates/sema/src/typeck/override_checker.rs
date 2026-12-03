@@ -876,18 +876,15 @@ impl<'gcx> OverrideChecker<'gcx> {
 
         let mut remaining: FxHashSet<OverrideProxy> = bases.iter().copied().collect();
 
+        // Ancestors of a visited base are already gone from `remaining`.
+        let mut visited = FxHashSet::default();
         for cut_vertex in &cut_vertices {
-            let base_functions = graph.find_base_functions(*cut_vertex);
-            let mut to_remove: Vec<OverrideProxy> = Vec::new();
-
-            let mut stack = base_functions.to_vec();
+            let mut stack = graph.find_base_functions(*cut_vertex).to_vec();
             while let Some(base) = stack.pop() {
-                to_remove.push(base);
-                stack.extend(graph.find_base_functions(base));
-            }
-
-            for proxy in to_remove {
-                remaining.remove(&proxy);
+                if visited.insert(base) {
+                    remaining.remove(&base);
+                    stack.extend(graph.find_base_functions(base));
+                }
             }
 
             if !cut_vertex.is_implemented(self.gcx) {
@@ -1093,30 +1090,32 @@ fn inherited_override_functions<'gcx>(
         return candidates;
     }
 
-    inherited_override_functions_internal(gcx, contract_id, &candidates)
+    let mut result = Vec::new();
+    let mut visited = DenseBitSet::new_empty(gcx.hir.contract_ids().len());
+    inherited_override_functions_internal(gcx, contract_id, &candidates, &mut visited, &mut result);
+    result
 }
 
+/// What a base contributes depends only on the base, so a diamond visits each base once.
 fn inherited_override_functions_internal(
     gcx: Gcx<'_>,
     contract_id: ContractId,
     candidates: &[OverrideProxy],
-) -> Vec<OverrideProxy> {
-    let mut result = Vec::new();
-
+    visited: &mut DenseBitSet<ContractId>,
+    result: &mut Vec<OverrideProxy>,
+) {
     for &base_id in gcx.hir.contract(contract_id).bases {
-        let directly_defined = candidates
-            .iter()
-            .copied()
-            .filter(|candidate| candidate.contract(gcx) == Some(base_id))
-            .collect::<Vec<_>>();
-        if directly_defined.is_empty() {
-            result.extend(inherited_override_functions_internal(gcx, base_id, candidates));
-        } else {
-            result.extend(directly_defined);
+        if !visited.insert(base_id) {
+            continue;
+        }
+        let len = result.len();
+        result.extend(
+            candidates.iter().copied().filter(|candidate| candidate.contract(gcx) == Some(base_id)),
+        );
+        if result.len() == len {
+            inherited_override_functions_internal(gcx, base_id, candidates, visited, result);
         }
     }
-
-    result
 }
 
 /// Returns the most-derived definitions visible through each direct base.
@@ -1221,11 +1220,7 @@ pub(crate) fn base_override_functions<'gcx>(
     let Some(contract_id) = proxy.contract(gcx) else { return &[] };
     let signature = override_signature(gcx, proxy);
     let inherited = inherited_override_functions(gcx, contract_id, signature);
-    // A diamond reaches the same base through several paths; solc keeps a set.
-    let mut seen = FxHashSet::default();
-    gcx.bump().alloc_from_iter(
-        inherited.into_iter().filter(|&base| !base.is_variable() && seen.insert(base)),
-    )
+    gcx.bump().alloc_from_iter(inherited.into_iter().filter(|base| !base.is_variable()))
 }
 
 fn capitalize(s: &str) -> String {

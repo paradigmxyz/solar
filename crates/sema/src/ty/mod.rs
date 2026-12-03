@@ -1556,10 +1556,20 @@ impl<'gcx> Gcx<'gcx> {
         function: hir::FunctionId,
         base: hir::FunctionId,
     ) -> bool {
-        self.base_override_items(function.into()).iter().any(|item| {
-            let hir::ItemId::Function(overridden) = item else { return false };
-            *overridden == base || self.function_overrides(*overridden, base)
-        })
+        let mut visited = FxHashSet::default();
+        let mut stack = SmallVec::<[_; 4]>::from_elem(function, 1);
+        while let Some(function) = stack.pop() {
+            for &item in self.base_override_items(function.into()) {
+                let hir::ItemId::Function(overridden) = item else { continue };
+                if overridden == base {
+                    return true;
+                }
+                if visited.insert(overridden) {
+                    stack.push(overridden);
+                }
+            }
+        }
+        false
     }
 
     /// Resolves a `super` function call in the context of the most-derived contract.

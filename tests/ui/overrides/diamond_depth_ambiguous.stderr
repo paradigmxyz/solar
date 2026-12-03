@@ -1,0 +1,11 @@
+error[6480]: derived contract must override function `f`
+   ╭▸ ROOT/tests/ui/overrides/diamond_depth_ambiguous.sol:LL:CC
+   │
+LL │ contract D is A40, X {}
+   │          ━
+   │
+   ├ note: two or more base classes define function with same name and parameter types
+   ╰ note: defined in: `A40`, `X`
+
+error: aborting due to 1 previous error
+
