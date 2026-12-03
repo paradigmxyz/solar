@@ -2,12 +2,14 @@
 //@ filecheck:
 //@ normalize-stdout-test: "(?s).+" -> ""
 
-// The sign-bit query behind `clz` must not walk shared operands once per path.
-@module SignBitBudget
+// The sign-bit query behind `clz` must visit each shared operand once: walking every path hangs,
+// and giving up early misses the sign bit behind the large left operand.
+@module SignBitSharedOperands
 
-// CHECK-LABEL: fn @shared_sign_bit_operands
-// CHECK: clz
-fn @shared_sign_bit_operands(arg0: i256) -> i256 [return_abi=[i256]] {
+// CHECK-LABEL: {{^[ +].*}}fn @known_sign_bit{{[( ]}}
+// CHECK-NOT: {{^[ +].*}}clz
+// CHECK: {{^[ +].*}}ret 0
+fn @known_sign_bit(arg0: i256) -> i256 [return_abi=[i256]] {
   bb0:
     v1 = sar arg0, 1
     v2 = or arg0, v1
@@ -89,6 +91,7 @@ fn @shared_sign_bit_operands(arg0: i256) -> i256 [return_abi=[i256]] {
     v78 = or v76, v77
     v79 = sar v78, 1
     v80 = or v78, v79
-    v81 = clz v80
-    ret v81
+    v81 = or v80, 0x8000000000000000000000000000000000000000000000000000000000000000
+    v82 = clz v81
+    ret v82
 }
