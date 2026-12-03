@@ -2351,21 +2351,29 @@ impl LowerAbiCx {
             // Split so each comparison reports its own message; without revert strings, arrays
             // and bytes fuse them into one comparison below:
             // if offset > 0xffffffffffffffff { revert(Error(offset_reason)) } (see the note)
+            //   or, for a fixed array of an unbounded input,
+            // if offset > input_end - base { revert(Error(offset_reason)) }
             // if offset > input_end - base { revert(Error("struct ... too short" | "stride")) }
             //   or, for arrays and bytes,
             // if target + 32 > input_end { revert(Error("invalid calldata array offset")) }
             // NOTE: Without revert strings, an aggregate head of an unbounded input has no
             // `u64::MAX` cap (CODEGEN-040), and revert strings must not change which inputs are
-            // accepted (CODEGEN-007), so its debug path skips the cap too.
-            if bounded_input || is_array_like {
-                let max_offset = builder.imm(u64::MAX);
-                let overflow = builder.gt(offset, max_offset);
-                *current = builder.revert_if(overflow, offset_reason);
-            }
+            // accepted (CODEGEN-007), so its debug path skips the cap too. A fixed array checked
+            // by its first word below then keeps the default build's
+            // `offset > input_end - base` check, which rejects offsets that wrap below `base`.
             // solc decodes a fixed array with dynamic elements to memory through its array
             // decoder, which checks the first word before the element head sizes.
             let checks_first_word =
                 is_array_like || (!to_calldata && matches!(ty, AbiParamType::FixedArray { .. }));
+            if bounded_input || is_array_like {
+                let max_offset = builder.imm(u64::MAX);
+                let overflow = builder.gt(offset, max_offset);
+                *current = builder.revert_if(overflow, offset_reason);
+            } else if checks_first_word {
+                let remaining = builder.sub(input_end, base);
+                let overflow = builder.gt(offset, remaining);
+                *current = builder.revert_if(overflow, offset_reason);
+            }
             let (invalid, reason) = if checks_first_word {
                 // Signed, as in `fused_offset_invalid`.
                 let target_end = builder.add_offset(target, 32);
@@ -2400,7 +2408,8 @@ impl LowerAbiCx {
     /// long input would otherwise accept offsets solc rejects, and compares the head end with the
     /// input end as signed values, which rejects every offset once inline assembly sets a length
     /// that puts the input end at or above `2**255`. This differs from solc's
-    /// `iszero(slt(add(target, 31), input_end))` only for a forged target of `2**255 - 32`.
+    /// `iszero(slt(add(target, 31), input_end))` only for a forged target of `2**255 - 32`
+    /// (CODEGEN-041).
     fn fused_offset_invalid(
         builder: &mut FunctionBuilder<'_>,
         base: ValueId,
@@ -2700,7 +2709,7 @@ fn decode_tuple(
         // solc's fixed array decoder compares the array's offset with the input end as signed
         // values, which rejects an input that inline assembly made end at or above 2**255.
         // NOTE: One check at the base agrees with solc's check at each array unless assembly
-        // also forged the base of a calldata input to just below 2**255.
+        // also forged the base of a calldata input to just below 2**255 (CODEGEN-041).
         // if !(base + 31 <s input_end) { revert }
         builder.switch_to_block(current);
         let last = builder.add_offset(base, 31);

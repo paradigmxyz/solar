@@ -3,6 +3,10 @@
 //@ run-call: structLen 0x000000000000000000000000000000000000000000000000ffffffffffffffff => 0
 //@ run-call: structLen 0x0000000000000000000000000000000000000000000000010000000000000000 => 0
 //@ run-call: fixedBytesLen 0x0000000000000000000000000000000000000000000000010000000000000000 => 0
+//@[mir] run-call-fail: fixedBytesWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => 0x
+//@[gas] run-call-fail: fixedBytesWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => 0x
+//@[size] run-call-fail: fixedBytesWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => 0x
+//@[debug] run-call-fail: fixedBytesWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => Error("ABI decoding: invalid tuple offset")
 //@[mir] run-call-fail: bytesLen 0x0000000000000000000000000000000000000000000000000000000000000020 => 0x
 //@[gas] run-call-fail: bytesLen 0x0000000000000000000000000000000000000000000000000000000000000020 => 0x
 //@[size] run-call-fail: bytesLen 0x0000000000000000000000000000000000000000000000000000000000000020 => 0x
@@ -33,6 +37,11 @@ contract AbiDecodeLongInputRevertStrings {
             input.length := sub(shl(255, 1), 69)
         }
         return abi.decode(input, (bytes[2]))[0].length;
+    }
+
+    // An offset of `-64` would put the array's element heads at calldata offset 4.
+    function fixedBytesWrap(bytes calldata data) external pure returns (uint256) {
+        return abi.decode(data, (bytes[2]))[0].length;
     }
 
     function bytesLen(bytes calldata data) external pure returns (uint256) {

@@ -1656,6 +1656,24 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   on one runtime corpus case.
 - Coverage: `tests/ui/codegen/run-call/abi-decode/abi_decode_long_input_revert_strings.sol`.
 
+### CODEGEN-041: `abi.decode` of a calldata slice forged to just below `2**255` differs at the signed end
+
+- ID: CODEGEN-041
+- Status: intentional
+- Difference: when assembly sets the offset of a calldata slice passed to
+  `abi.decode` to just below `2**255`, the signed end checks of the two
+  compilers disagree at the boundary. For a static layout with a fixed array,
+  such as `(uint256, uint256[1])` at `2**255 - 40` with length 64, `solar`
+  checks once at the start of the input and reverts, while `solc` checks at
+  the array and returns zeros. For a `bytes` head whose target is
+  `2**255 - 32`, `solar` accepts it and returns empty `bytes`, while `solc`
+  reverts.
+- Rationale: only a forged calldata slice reaches either case, and calldata
+  that far out reads as zeros in both compilers. Checking at each array would
+  add a check per fixed array to every such decode, and `solc`'s exact form
+  of the `bytes` check costs an extra opcode on every dynamic head.
+- Coverage: `tests/ui/codegen/run-call/abi-decode/abi_decode_forged_base_boundary.sol`.
+
 ### TYPECK-026: `@inheritdoc` references
 
 Status: intentional.
