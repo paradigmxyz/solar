@@ -1048,9 +1048,8 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   allocated through the free memory pointer, and memory past the free memory
   pointer within one assembly block as memory-safe. Static frames make internal
   calls cheaper than a memory stack, and memory-safe assembly never reaches
-  them The same
-  holds for the return buffer at `0x80`, which memory-safe assembly does not
-  use either.
+  them. The same holds for the return buffer at `0x80`, which memory-safe
+  assembly does not use either.
 - Coverage: `tests/ui/codegen/lowering/mir/storage-memory/pre_cancun_memory_copies.sol`
   encodes an object that assembly allocates through the shared copy helper.
   `tests/ui/codegen/lowering/mir/storage-memory/mcopy_call_results.sol` copies call
@@ -1612,20 +1611,22 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
 
 - ID: CODEGEN-037
 - Status: intentional
-- Difference: when a negative nested offset in malformed calldata puts a
-  fixed array that is copied to memory, such as a field of a struct in an
+- Difference: when a negative nested offset in malformed calldata puts a fixed
+  array that is copied to memory, such as a field of a struct in an
   `S[] calldata`, just below `2**256`, its range wraps to end inside calldata
-  and passes the range check in both compilers. For a narrow element type such
-  as `uint8[2]`, `solar` loads each element at its wrapping address, so the
-  second element is the selector word at address 0, which fails the `uint8`
-  validation and reverts; when validation passes, it copies one block from the
-  base, which reads zeros. `solc` via-IR runs no copy iterations and returns
-  zeros. For a fixed array of arrays, such as `uint256[2][2]`, `solar` copies
-  each inner array from its own wrapping address and returns words from the
-  start of calldata. `solc` via-IR skips the copy loop and leaves the outer
-  slots at zero, so the encoder reads scratch memory at `0x00` and `0x20`,
-  which holds zeros in the test. Legacy `solc` copies each inner array by
-  element count and returns the same words as `solar`.
+  and passes the range check in both compilers. For a narrow element type such as
+  `uint8[2]`, `solar` loads each element at its wrapping address, so with the
+  base at `2**256 - 32`, as in the test, the second element is the selector
+  word at address 0, which fails the `uint8` validation and reverts; when
+  validation passes, it copies one block from the base, which reads zeros.
+  `solc` via-IR runs no copy iterations and leaves the destination words
+  unwritten, so they hold what the memory held, zeros in the test. For a fixed
+  array of arrays, such as `uint256[2][2]`, `solar` copies each inner array
+  from its own wrapping address and returns words from the start of calldata.
+  `solc` via-IR skips the copy loop and leaves the outer slots unwritten, so the
+  encoder reads scratch memory at `0x00` and `0x20`, which holds zeros in the
+  test. Legacy `solc` copies each inner array by element
+  count and returns the same words as `solar`.
 - Rationale: only malformed calldata reaches it, and both compilers return
   data that the calldata does not encode or revert. Matching `solc` would mean
   copying fixed arrays with loops that skip wrapped ranges, for input that no
@@ -1642,8 +1643,10 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   `calldatacopy` from the start address, which reads zeros past the end of
   calldata. `solc` loads each element at its wrapped address, so an element
   that wraps to an address inside calldata encodes the word there. For `uint256[]`
-  and `bytes32[]` both compilers copy one block, and both encode a fixed array
-  such as `int256[2]` element by element.
+  and `bytes32[]` both compilers copy one block when the byte count fits in 256
+  bits, and both encode a fixed array such as `int256[2]` element by element.
+  A length whose byte count wraps to zero, as CODEGEN-027 describes, is a
+  separate difference.
 - Rationale: only assembly builds such a slice. A full word needs no cleanup,
   so one copy serves every full-word element type.
 - Coverage: `tests/ui/codegen/run-call/abi-encode/abi_encode_calldata_wrapped_words.sol`.
