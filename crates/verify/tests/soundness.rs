@@ -513,12 +513,30 @@ fn unreadable_files_are_not_refusals() {
         ("tests/soundness/gone.sol", "cannot read `tests/soundness/gone.sol`"),
         ("tests/soundness/missing_import.sol", "./auxiliary/gone.sol not found"),
         ("tests/soundness/parse_error.sol", "expected one of"),
+        ("tests/soundness/namespaced_missing_import.sol", "./auxiliary/gone.sol not found"),
+        ("tests/soundness/lex_error_refused.sol", "unknown start of token"),
     ] {
         let r = run(&["mutate", "--soundness", "--sample", "2", "--runs", "16", file], &[]);
         assert_eq!(r.code, Some(2), "{file}\n{}\n{}", r.stdout, r.stderr);
         assert!(r.stderr.contains(error), "{file}\n{}", r.stderr);
         assert!(!says(&r), "{file}\n{}", r.stderr);
     }
+    // control: the same refused import of a file that reads and parses is a refusal
+    let r = run(
+        &[
+            "mutate",
+            "--soundness",
+            "--sample",
+            "2",
+            "--runs",
+            "16",
+            "tests/soundness/namespaced_import.sol",
+        ],
+        &[],
+    );
+    assert_eq!(r.code, Some(2), "{}\n{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("imports that namespace symbols are not supported"), "{}", r.stderr);
+    assert!(says(&r), "{}", r.stderr);
 }
 
 /// The CI script fails when the first file it draws could not be read, even after another file
@@ -540,12 +558,18 @@ fn ci_script_fails_on_unreadable_files() {
         );
         (shim(name, &body), mark)
     };
-    let (gone, mark) = first_then_pass("ci-gone", "tests/soundness/gone.sol");
-    let r = ci_script(&gone, "1");
-    let _ = std::fs::remove_file(&mark);
-    assert_eq!(r.code, Some(1), "{}\n{}", r.stdout, r.stderr);
-    assert!(r.stdout.contains("mutate --soundness could not run"), "{}", r.stdout);
-    assert!(!r.stdout.contains("skipped"), "{}", r.stdout);
+    for (name, first) in [
+        ("ci-gone", "tests/soundness/gone.sol"),
+        ("ci-ns-gone", "tests/soundness/namespaced_missing_import.sol"),
+        ("ci-lex-refused", "tests/soundness/lex_error_refused.sol"),
+    ] {
+        let (shim, mark) = first_then_pass(name, first);
+        let r = ci_script(&shim, "1");
+        let _ = std::fs::remove_file(&mark);
+        assert_eq!(r.code, Some(1), "{first}\n{}\n{}", r.stdout, r.stderr);
+        assert!(r.stdout.contains("mutate --soundness could not run"), "{first}\n{}", r.stdout);
+        assert!(!r.stdout.contains("skipped"), "{first}\n{}", r.stdout);
+    }
     // control: a file the loader refuses is skipped, and the next file completes the run
     let (refused, mark) = first_then_pass("ci-refused", "tests/cases/spec_import_using.sol");
     let r = ci_script(&refused, "1");
