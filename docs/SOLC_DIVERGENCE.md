@@ -1597,7 +1597,7 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
 - Status: intentional
 - Difference: when inline assembly moves the free memory pointer back below a
   memory object the program still references, `solc` places later
-  allocations, ABI encodings and hash key buffers over the object, and so does
+  allocations and ABI encodings over the object, and so does
   `solar` at `-O none`. With optimization, `solar` may give a small
   constant-size object a static address, so it keeps its contents, and element
   cleanup may drop the mask on a narrow element that a later allocation
@@ -1608,13 +1608,14 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   `a[0]`, and `a[0] == 0` holds in `solc` and fails in `solar`. Both hold with
   or without the memory-safe marker, and when a called internal function moves
   the pointer.
-- Rationale: the Solidity documentation lists only raising the free memory
-  pointer as memory-safe, so a reset over live objects breaks the rules for
-  memory-safe assembly, and no rule promises plain assembly that later code
-  reuses the memory it released. Treating every reset as an observer of the
+- Rationale: the Solidity documentation lets memory-safe assembly allocate
+  memory by raising the free memory pointer and says nothing about lowering
+  it, and no rule promises plain assembly that later code reuses the memory it
+  released. Treating every reset as an observer of the
   objects below it would cost static placement and mask removal in every
   function that calls one which might move the pointer.
-- Coverage: `tests/ui/codegen/run-call/assembly/fmp_rewind_live_object.sol`.
+- Coverage: `tests/ui/codegen/run-call/assembly/fmp_rewind_live_object.sol` and
+  `tests/ui/codegen/run-call/assembly/fmp_rewind_live_object_plain.sol`.
 
 ### TYPECK-026: `@inheritdoc` references
 
