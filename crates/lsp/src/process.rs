@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
     time,
 };
@@ -24,7 +24,8 @@ impl From<io::Error> for ProcessError {
     }
 }
 
-/// Runs `command` to completion, writing `stdin` to it and reading both output pipes.
+/// Runs `command` to completion, writing `stdin` to it and, if `capture` is set, reading both
+/// output pipes; otherwise the output is discarded.
 ///
 /// Kills the command, and on Unix every process in its process group, when `timeout` passes or
 /// `cancel` completes first. The deadline also covers reading the pipes, which a descendant can
@@ -32,22 +33,23 @@ impl From<io::Error> for ProcessError {
 pub(crate) async fn output(
     command: &mut Command,
     stdin: Option<&[u8]>,
+    capture: bool,
     timeout: Duration,
     cancel: impl Future<Output = ()>,
 ) -> Result<Output, ProcessError> {
     #[cfg(unix)]
     command.process_group(0);
+    let output_pipe = || if capture { Stdio::piped() } else { Stdio::null() };
     let mut child = command
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(output_pipe())
+        .stderr(output_pipe())
         .kill_on_drop(true)
         .spawn()?;
     let mut group = ProcessGroup(child.id());
 
     let stdin_pipe = child.stdin.take();
-    let mut stdout_pipe = child.stdout.take().expect("stdout was piped");
-    let mut stderr_pipe = child.stderr.take().expect("stderr was piped");
+    let (stdout_pipe, stderr_pipe) = (child.stdout.take(), child.stderr.take());
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let write = async move {
         if let (Some(mut pipe), Some(input)) = (stdin_pipe, stdin) {
@@ -62,8 +64,8 @@ pub(crate) async fn output(
         status = async {
             tokio::try_join!(
                 write,
-                stdout_pipe.read_to_end(&mut stdout),
-                stderr_pipe.read_to_end(&mut stderr),
+                read_to_end(stdout_pipe, &mut stdout),
+                read_to_end(stderr_pipe, &mut stderr),
             )?;
             let status = child.wait().await?;
             group.0 = None;
@@ -82,6 +84,13 @@ pub(crate) async fn output(
     };
 
     Ok(Output { status, stdout, stderr })
+}
+
+async fn read_to_end(pipe: Option<impl AsyncRead + Unpin>, buf: &mut Vec<u8>) -> io::Result<()> {
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(buf).await?;
+    }
+    Ok(())
 }
 
 /// Kills the child's process group when dropped, so every way out of [`output`] that leaves the

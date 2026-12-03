@@ -651,13 +651,16 @@ async fn read_lsp_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Value {
 #[cfg(unix)]
 #[allow(clippy::disallowed_methods)] // `ps` exits at once.
 pub(crate) fn process_exists(pid: u32) -> bool {
+    // A killed orphan stays listed as a zombie until its new parent reaps it, so count zombies
+    // as stopped.
     std::process::Command::new("ps")
-        .args(["-p", &pid.to_string()])
+        .args(["-o", "stat=", "-p", &pid.to_string()])
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .output()
+        .is_ok_and(|output| {
+            output.status.success() && !output.stdout.trim_ascii_start().starts_with(b"Z")
+        })
 }
 
 #[cfg(unix)]

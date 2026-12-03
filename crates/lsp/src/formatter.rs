@@ -94,12 +94,13 @@ async fn resolved_formatter_ignores(
         .args(["config", "--json", "--root"])
         .arg(root)
         .env("FOUNDRY_DISABLE_NIGHTLY_WARNING", "1");
-    let output = process::output(&mut command, None, timeout, pending()).await.map_err(
-        |error| match error {
-            ProcessError::Io(error) => error.into(),
-            ProcessError::Timeout | ProcessError::Cancelled => FormatterError::ConfigTimeout,
-        },
-    )?;
+    let output =
+        process::output(&mut command, None, true, timeout, pending()).await.map_err(|error| {
+            match error {
+                ProcessError::Io(error) => error.into(),
+                ProcessError::Timeout | ProcessError::Cancelled => FormatterError::ConfigTimeout,
+            }
+        })?;
 
     if !output.status.success() {
         return Err(FormatterError::ConfigFailed {
@@ -137,12 +138,12 @@ pub(crate) async fn run(
         .arg(root)
         .arg("-")
         .env("FOUNDRY_DISABLE_NIGHTLY_WARNING", "1");
-    let output = process::output(&mut command, Some(source.as_bytes()), timeout, pending())
+    let output = process::output(&mut command, Some(source.as_bytes()), true, timeout, pending())
         .await
         .map_err(|error| match error {
-        ProcessError::Io(error) => error.into(),
-        ProcessError::Timeout | ProcessError::Cancelled => FormatterError::Timeout,
-    })?;
+            ProcessError::Io(error) => error.into(),
+            ProcessError::Timeout | ProcessError::Cancelled => FormatterError::Timeout,
+        })?;
 
     if !output.status.success() {
         return Err(FormatterError::Failed {

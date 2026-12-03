@@ -1,16 +1,15 @@
 use crate::{
     diagnostics::DiagnosticOwner,
     process::{self, ProcessError},
-    workspace::{Workspace, WorkspaceKind},
+    workspace::{Workspace, WorkspaceKind, index_policy::IndexingCancellation},
 };
 use serde::Deserialize;
 use std::{
-    future::pending,
     path::{Path, PathBuf},
     thread,
     time::Duration,
 };
-use tokio::{process::Command, runtime::Builder};
+use tokio::{process::Command, runtime::Builder, time};
 use tracing::warn;
 
 const FORGE_LINT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,10 +50,16 @@ impl FlycheckInitializationOptions {
         workspaces: &[Workspace],
         forge_path: &Path,
         selected_profile: Option<&str>,
+        cancellation: &IndexingCancellation,
     ) -> Vec<FlycheckConfig> {
         match &self.flychecks {
             Some(templates) => expand_templates(templates, workspaces),
-            None => default_flychecks(workspaces, forge_path.to_path_buf(), selected_profile),
+            None => default_flychecks(
+                workspaces,
+                forge_path.to_path_buf(),
+                selected_profile,
+                cancellation,
+            ),
         }
     }
 }
@@ -109,12 +114,13 @@ fn default_flychecks(
     workspaces: &[Workspace],
     forge_path: PathBuf,
     selected_profile: Option<&str>,
+    cancellation: &IndexingCancellation,
 ) -> Vec<FlycheckConfig> {
     workspaces
         .iter()
         .filter(|workspace| workspace.kind() == WorkspaceKind::Foundry)
         .filter_map(workspace_root)
-        .filter(|root| forge_lint_available(&forge_path, root))
+        .filter(|root| forge_lint_available(&forge_path, root, cancellation))
         .map(|workspace_root| FlycheckConfig {
             id: "forge-lint".into(),
             command: forge_path.clone(),
@@ -139,7 +145,10 @@ fn forge_lint_args(selected_profile: Option<&str>) -> Vec<String> {
 }
 
 /// Blocks for up to [`FORGE_LINT_PROBE_TIMEOUT`], so call it only off the main loop.
-fn forge_lint_available(command: &Path, cwd: &Path) -> bool {
+fn forge_lint_available(command: &Path, cwd: &Path, cancellation: &IndexingCancellation) -> bool {
+    if cancellation.is_cancelled() {
+        return false;
+    }
     let mut probe = Command::new(command);
     probe.args(["lint", "--help"]).current_dir(cwd);
     // Discovery is synchronous and may run on a thread that is already inside a runtime, which
@@ -147,11 +156,20 @@ fn forge_lint_available(command: &Path, cwd: &Path) -> bool {
     let output = thread::scope(|scope| {
         let worker = thread::Builder::new().spawn_scoped(scope, || {
             let runtime = Builder::new_current_thread().enable_all().build().ok()?;
+            // Discovery cancellation is a plain flag, so check it periodically.
+            let cancelled = async {
+                while !cancellation.is_cancelled() {
+                    time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            // Only the exit status matters, and a descendant holding the output pipes must not
+            // delay it.
             Some(runtime.block_on(process::output(
                 &mut probe,
                 None,
+                false,
                 FORGE_LINT_PROBE_TIMEOUT,
-                pending(),
+                cancelled,
             )))
         });
         worker.ok()?.join().ok()?
@@ -175,6 +193,11 @@ mod tests {
     use super::*;
     use crate::test_support::TestProject;
 
+    #[cfg(unix)]
+    use crate::{formatter::tests::write_executable, test_support::process_exists};
+    #[cfg(unix)]
+    use std::time::Instant;
+
     #[test]
     fn configured_flychecks_expand_per_workspace_and_replace_default_detection() {
         let project = TestProject::from_fixture(
@@ -197,6 +220,7 @@ mod tests {
                 config.workspaces(),
                 Path::new("forge"),
                 None,
+                &IndexingCancellation::default(),
             )
         };
 
@@ -208,5 +232,46 @@ mod tests {
         assert_eq!(config.workspace_root, project.root());
         assert!(configs(Some(Vec::new())).is_empty());
         assert_eq!(forge_lint_args(None), ["lint", "--json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_discovery_stops_the_forge_lint_probe() {
+        let project = TestProject::new();
+        let forge = write_executable(
+            &project,
+            "/fake-forge",
+            "#!/bin/sh\nprintf '%s' \"$$\" > \"$0.pid.tmp\"\nmv \"$0.pid.tmp\" \"$0.pid\"\nexec sleep 60\n",
+        );
+        let pid_path = project.path("/fake-forge.pid");
+        let cancellation = IndexingCancellation::default();
+        let start = Instant::now();
+
+        let available = thread::scope(|scope| {
+            scope.spawn(|| {
+                while !pid_path.exists() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                cancellation.cancel();
+            });
+            forge_lint_available(&forge, project.root(), &cancellation)
+        });
+
+        assert!(!available);
+        assert!(start.elapsed() < FORGE_LINT_PROBE_TIMEOUT);
+        assert!(!process_exists(project.read_file("/fake-forge.pid").parse().unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn forge_lint_probe_ignores_descendants_holding_output_open() {
+        let project = TestProject::new();
+        let forge = write_executable(&project, "/fake-forge", "#!/bin/sh\nsleep 12 &\nexit 0\n");
+        let start = Instant::now();
+
+        let available = forge_lint_available(&forge, project.root(), &Default::default());
+
+        assert!(available);
+        assert!(start.elapsed() < FORGE_LINT_PROBE_TIMEOUT);
     }
 }

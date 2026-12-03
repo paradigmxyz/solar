@@ -201,7 +201,7 @@ async fn command_output(
     let cancel = async {
         let _ = cancel.await;
     };
-    process::output(&mut command, None, timeout, cancel).await.map_err(|error| match error {
+    process::output(&mut command, None, true, timeout, cancel).await.map_err(|error| match error {
         ProcessError::Timeout => FlycheckError::Timeout,
         ProcessError::Cancelled => FlycheckError::Cancelled,
         ProcessError::Io(error) => error.into(),

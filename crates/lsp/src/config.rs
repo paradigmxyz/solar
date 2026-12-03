@@ -714,14 +714,15 @@ impl Config {
         manifest_watch_roots.dedup();
         git_marker_watch_roots.sort_unstable();
         git_marker_watch_roots.dedup();
-        if cancellation.is_cancelled() {
-            return Ok(None);
-        }
         let flychecks = self.flycheck_options.configs(
             &workspaces,
             &self.forge_path,
             self.selected_profile.as_deref(),
+            cancellation,
         );
+        if cancellation.is_cancelled() {
+            return Ok(None);
+        }
         Ok(Some(WorkspaceDiscoveryResult {
             workspaces,
             manifest_watch_roots,
