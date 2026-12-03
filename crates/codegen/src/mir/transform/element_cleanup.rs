@@ -21,7 +21,9 @@
 //! caller's transitive bound), the widest incoming array for a phi, the width
 //! of a storage-array load's validated unsigned elements, and the full word
 //! for any other object ABI decoding produces. A pointer nothing tracks, which inline
-//! assembly may have offset into another array's words, gets a bound past the full word.
+//! assembly may have offset into another array's words, gets a bound past the full word,
+//! and so does the empty array at the zero slot when the module has inline assembly that
+//! is not memory-safe, which may write that slot.
 //! Storage-array loads initialize fresh private arrays.
 //! A mask on an element load is dropped when its width covers both the array's
 //! origin bound and the transitive bound
@@ -82,6 +84,7 @@ impl MirPass for ElementCleanup {
         module: &mut Module,
         _analyses: &mut ModuleAnalyses,
     ) -> bool {
+        let unsafe_assembly = module.has_unsafe_assembly();
         let initial = transitive_bounds(module, None);
         let mut params = param_bounds(module, &initial);
         // Narrow origins also prove that array stores use ordinary word boundaries.
@@ -92,9 +95,10 @@ impl MirPass for ElementCleanup {
         }
         if tracing::enabled!(tracing::Level::TRACE) {
             for (id, func) in module.functions.iter_enumerated() {
+                let objects = object_bounds(func, id, &params, unsafe_assembly);
                 tracing::trace!(
                     function = %func.name,
-                    store = store_bound(func, Some(&object_bounds(func, id, &params))),
+                    store = store_bound(func, Some(&objects)),
                     transitive = transitive[id],
                     params = ?func
                         .params
@@ -122,7 +126,7 @@ impl MirPass for ElementCleanup {
                     func.attributes.array_element_bits.insert(index, origin.max(reading));
                 }
             }
-            let objects = object_bounds(func, id, &params);
+            let objects = object_bounds(func, id, &params, unsafe_assembly);
             // Publish the width of an array this function returns, so its caller can
             // re-encode the payload in one copy. A fresh array holds what this function
             // and its callees store; a returned parameter holds that and what it arrived
@@ -479,7 +483,8 @@ fn transitive_bounds(
         .functions
         .iter_enumerated()
         .map(|(id, func)| {
-            let objects = params.map(|params| object_bounds(func, id, params));
+            let objects =
+                params.map(|params| object_bounds(func, id, params, module.has_unsafe_assembly()));
             store_bound(func, objects.as_ref())
         })
         .collect();
@@ -546,7 +551,7 @@ fn param_bounds(
     for _ in 0..MAX_ROUNDS {
         let mut changed = false;
         for (caller, func) in module.functions.iter_enumerated() {
-            let objects = object_bounds(func, caller, &bounds);
+            let objects = object_bounds(func, caller, &bounds, module.has_unsafe_assembly());
             let reading = transitive[caller];
             let mut visit = |callee: FunctionId, args: &[ValueId]| {
                 for (index, &arg) in args.iter().enumerate() {
@@ -589,6 +594,7 @@ fn object_bounds(
     func: &Function,
     id: FunctionId,
     params: &FxHashMap<(FunctionId, ArgIdx), u32>,
+    unsafe_assembly: bool,
 ) -> FxHashMap<ValueId, u32> {
     let mut bounds = FxHashMap::default();
     for index in 0..func.num_values() {
@@ -599,8 +605,12 @@ fn object_bounds(
                     bounds.insert(value, bound);
                 }
             }
-            // The canonical empty array lives at the zero slot and holds no elements.
-            Value::Immediate(_) if func.value_u64(value) == Some(EvmMemoryLayout::ZERO_SLOT) => {
+            // The canonical empty array lives at the zero slot and holds no elements, unless
+            // inline assembly that is not memory-safe wrote the zero slot.
+            Value::Immediate(_)
+                if !unsafe_assembly
+                    && func.value_u64(value) == Some(EvmMemoryLayout::ZERO_SLOT) =>
+            {
                 bounds.insert(value, 0);
             }
             _ => {}
