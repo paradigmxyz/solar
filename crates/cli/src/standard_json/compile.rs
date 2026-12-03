@@ -714,10 +714,14 @@ fn source_coverage_output(
         .records
         .iter()
         .map(|record| {
-            let mut name = record_name(gcx, id, record.owner);
+            let mut name = record_name(gcx, coverage, id, record.owner);
             if !names.insert(name.clone()) {
-                // Yul functions of different blocks can share a name.
-                let start = record.regions.first().map_or(0, |region| region.span.lo().0);
+                // Yul functions of different blocks, or overloads that differ in types the name
+                // does not spell out, can share a name. The offset in the file keeps it stable
+                // when other sources change.
+                let file_start = gcx.hir.source(id).file.start_pos.0;
+                let start =
+                    record.regions.first().map_or(0, |region| region.span.lo().0 - file_start);
                 name = format!("{name}@{start}");
                 names.insert(name.clone());
             }
@@ -753,9 +757,21 @@ fn source_coverage_output(
 
 /// Returns the PGO name of a record: the source path, the contract, and the function with its
 /// parameter types.
-fn record_name(gcx: Gcx<'_>, source: solar_sema::hir::SourceId, owner: RecordOwner) -> String {
+fn record_name(
+    gcx: Gcx<'_>,
+    coverage: &CoverageMap,
+    source: solar_sema::hir::SourceId,
+    owner: RecordOwner,
+) -> String {
     let path = source_name(gcx, source);
     match owner {
+        // A Yul function is named after the function that holds it, so that it never takes the
+        // name of a Solidity function.
+        RecordOwner::Function(id) if let Some(parent) = coverage.yul_parent(id) => format!(
+            "{}::{}",
+            record_name(gcx, coverage, source, RecordOwner::Function(parent)),
+            gcx.hir.function(id).name_or_kind()
+        ),
         RecordOwner::Init(contract) => {
             format!("{path}:{}.<init>", gcx.hir.contract(contract).name)
         }
@@ -763,7 +779,7 @@ fn record_name(gcx: Gcx<'_>, source: solar_sema::hir::SourceId, owner: RecordOwn
         RecordOwner::Function(id) => {
             let function = gcx.hir.function(id);
             // The library form names structs, enums, and contracts, so it handles recursive
-            // structs and tells apart internal overloads that share an ABI signature.
+            // structs and tells apart most internal overloads that share an ABI signature.
             let signature = gcx.mk_abi_signature(
                 function.name_or_kind().as_str(),
                 gcx.item_parameter_types(id).iter().copied(),

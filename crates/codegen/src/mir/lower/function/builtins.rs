@@ -548,8 +548,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             Builtin::Require => {
                 let (required, message) = self.builtin_args_with_optional::<1>(builtin, &args)?;
                 let condition_expr = required.first()?;
-                let condition = self.operand(condition_expr)?.id();
-                self.coverage(Site::Leaf(Site::expr(condition_expr)));
+                let condition = self.condition_operand(condition_expr)?;
                 // A message that may revert while it is evaluated is no failure of the condition,
                 // so the condition counts before it. Otherwise the counter follows the check, which
                 // keeps the code after it in one block.

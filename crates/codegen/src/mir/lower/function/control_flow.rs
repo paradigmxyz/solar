@@ -147,9 +147,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         else_stmt: Option<&'gcx hir::Stmt<'gcx>>,
     ) -> Option<()> {
         let condition_span = condition.span;
-        let condition_expr = condition;
-        let condition = self.operand(condition)?.id();
-        self.coverage(Site::Leaf(Site::expr(condition_expr)));
+        let condition = self.condition_operand(condition)?;
         let taken = Site::Arm(Site::key(stmt));
         // The transfer still evaluates the condition when its computation folds into the jump.
         // Keep its narrower origin so coverage can anchor the expression inside the `if`.
@@ -785,9 +783,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
     ) -> Option<Word> {
         // branch(condition, then, else)
         // value = then_value | else_value | phi(then_value, else_value)
-        let condition_expr = condition;
-        let condition = self.operand(condition)?.id();
-        self.coverage(Site::Leaf(Site::expr(condition_expr)));
+        let condition = self.condition_operand(condition)?;
         let (then_branch, else_branch) = self.lower_branches(
             condition,
             true,
@@ -896,9 +892,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         let TyKind::Tuple(types) = ty.kind else {
             return self.lower_ternary(condition, then_expr, else_expr, ty).map(|word| vec![word]);
         };
-        let condition_expr = condition;
-        let condition = self.operand(condition)?.id();
-        self.coverage(Site::Leaf(Site::expr(condition_expr)));
+        let condition = self.condition_operand(condition)?;
         // branch(condition, then, else)
         let (then_branch, else_branch) = self.lower_branches(
             condition,

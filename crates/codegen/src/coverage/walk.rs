@@ -25,8 +25,8 @@
 //! leave it out of branch and MC/DC coverage.
 
 use super::{
-    Count, CoverageMap, Decision, DecisionId, Record, RecordOwner, Region, RegionKind, Scope, Site,
-    SourceCoverage,
+    Count, CoverageMap, Decision, DecisionId, MCDC_FLAG, Record, RecordOwner, Region, RegionKind,
+    Scope, Site, SourceCoverage,
     mcdc::{self, Cond},
 };
 use solar_ast::{BinOpKind, UnOpKind};
@@ -55,6 +55,20 @@ pub(super) fn walk(gcx: Gcx<'_>) -> CoverageMap {
         let function = gcx.hir.function(id);
         (function.source, function.span.lo())
     });
+    // Inline assembly sits in function bodies, which do not nest, so in source order each Yul
+    // function follows the Solidity function that holds it.
+    let mut yul_parents = FxHashMap::default();
+    let mut parent = None;
+    for &id in &functions {
+        let function = gcx.hir.function(id);
+        if !function.is_yul {
+            parent = Some(id);
+        } else if let Some(parent) = parent
+            && gcx.hir.function(parent).span.contains(function.span)
+        {
+            yul_parents.insert(id, parent);
+        }
+    }
     let mut derived = FxHashMap::<hir::ContractId, Vec<hir::ContractId>>::default();
     for id in gcx.hir.contract_ids() {
         for &base in gcx.hir.contract(id).linearized_bases {
@@ -67,6 +81,7 @@ pub(super) fn walk(gcx: Gcx<'_>) -> CoverageMap {
             (0..gcx.hir.source_ids().len()).map(|_| SourceCoverage::default()).collect(),
         ),
         sites: FxHashMap::default(),
+        yul_parents,
         next: 1,
         scope: Scope::default(),
         derived,
@@ -108,7 +123,11 @@ pub(super) fn walk(gcx: Gcx<'_>) -> CoverageMap {
             walker.modifier(id);
         }
     }
-    let mut map = CoverageMap { sources: walker.sources, sites: walker.sites };
+    let mut map = CoverageMap {
+        sources: walker.sources,
+        sites: walker.sites,
+        yul_parents: walker.yul_parents,
+    };
     for source in map.sources.iter_mut() {
         source.records.sort_by_key(|record| record.regions.first().map(|region| region.span.lo()));
     }
@@ -199,6 +218,7 @@ struct Walker<'gcx> {
     gcx: Gcx<'gcx>,
     sources: IndexVec<hir::SourceId, SourceCoverage>,
     sites: FxHashMap<(Scope, Site), u32>,
+    yul_parents: FxHashMap<hir::FunctionId, hir::FunctionId>,
     next: u32,
     /// The modifier expansion that is being walked, keyed by its invocation, or `0`.
     scope: Scope,
@@ -242,18 +262,10 @@ impl<'gcx> Walker<'gcx> {
     /// Returns whether coverage is on for a function, a modifier, or a Yul function, which
     /// follows the function it is written in.
     fn function_enabled(&self, id: hir::FunctionId) -> bool {
-        let function = self.gcx.hir.function(id);
-        if function.is_yul
-            && let Some(parent) = self.gcx.hir.function_ids().find(|&parent| {
-                let parent = self.gcx.hir.function(parent);
-                !parent.is_yul
-                    && parent.source == function.source
-                    && parent.span.contains(function.span)
-            })
-        {
+        if let Some(&parent) = self.yul_parents.get(&id) {
             return self.function_enabled(parent);
         }
-        self.enabled(hir::ItemId::Function(id), function.contract)
+        self.enabled(hir::ItemId::Function(id), self.gcx.hir.function(id).contract)
     }
 
     fn begin(&mut self, source: hir::SourceId) {
@@ -1026,7 +1038,8 @@ impl<'gcx> Walker<'gcx> {
             }
             self.next_decision = Some(id + 1);
             // COVERAGE; PUSH4 1<operation:2><decision:21><weight:8>
-            let probe = |operation: u32, weight: u32| 1 << 31 | operation << 29 | id << 8 | weight;
+            let probe =
+                |operation: u32, weight: u32| MCDC_FLAG | operation << 29 | id << 8 | weight;
             let key = Site::expr(op.expr);
             self.sites.insert((self.scope, Site::McdcBegin(key)), probe(0, 0));
             self.sites.insert((self.scope, Site::McdcEnd(key)), probe(2, 0));

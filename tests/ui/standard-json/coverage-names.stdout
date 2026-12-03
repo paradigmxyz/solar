@@ -1,0 +1,202 @@
+{
+  "sources": {
+    "0.sol": {
+      "id": 0,
+      "coverage": {
+        "version": 2,
+        "functions": [
+          {
+            "name": "0.sol:zero()",
+            "hash": "0x17e1a82e6a1a7474",
+            "counters": [
+              1,
+              1
+            ],
+            "files": [
+              0
+            ],
+            "regions": [
+              [
+                0,
+                0,
+                0,
+                56,
+                5
+              ],
+              [
+                2,
+                0,
+                55,
+                1
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "A.sol": {
+      "id": 1,
+      "coverage": {
+        "version": 2,
+        "functions": [
+          {
+            "name": "A.sol:C.g(uint256)",
+            "hash": "0xa177af791e2a5443",
+            "counters": [
+              2,
+              1
+            ],
+            "files": [
+              1
+            ],
+            "regions": [
+              [
+                0,
+                0,
+                37,
+                202,
+                9
+              ],
+              [
+                2,
+                0,
+                238,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "A.sol:C.g(uint256)::plus",
+            "hash": "0x490b63a676d3a45d",
+            "counters": [
+              3,
+              1
+            ],
+            "files": [
+              1
+            ],
+            "regions": [
+              [
+                0,
+                0,
+                124,
+                71,
+                13
+              ],
+              [
+                2,
+                0,
+                194,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "A.sol:C.plus(uint256,uint256)",
+            "hash": "0x0fcdcec3d0cfccb0",
+            "counters": [
+              4,
+              1
+            ],
+            "files": [
+              1
+            ],
+            "regions": [
+              [
+                0,
+                0,
+                245,
+                95,
+                17
+              ],
+              [
+                2,
+                0,
+                339,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "A.sol:C.f(uint256)",
+            "hash": "0xb8dd027293219826",
+            "counters": [
+              5,
+              1
+            ],
+            "files": [
+              1
+            ],
+            "regions": [
+              [
+                0,
+                0,
+                346,
+                83,
+                21
+              ],
+              [
+                2,
+                0,
+                428,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "A.sol:C.f(uint256)@435",
+            "hash": "0x89a49d4b2c81e055",
+            "counters": [
+              6,
+              1
+            ],
+            "files": [
+              1
+            ],
+            "regions": [
+              [
+                0,
+                0,
+                435,
+                79,
+                25
+              ],
+              [
+                2,
+                0,
+                513,
+                1
+              ]
+            ]
+          },
+          {
+            "name": "A.sol:C.h(uint256)",
+            "hash": "0x28f8339dcfdfdcb6",
+            "counters": [
+              7,
+              1
+            ],
+            "files": [
+              1
+            ],
+            "regions": [
+              [
+                0,
+                0,
+                520,
+                95,
+                29
+              ],
+              [
+                2,
+                0,
+                614,
+                1
+              ]
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

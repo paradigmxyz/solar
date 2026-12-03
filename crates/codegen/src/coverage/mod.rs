@@ -111,6 +111,9 @@ use solar_sema::{Gcx, hir};
 mod mcdc;
 mod walk;
 
+/// Set in the value of an MC/DC probe, `1<operation:2><decision:21><weight:8>`.
+pub(crate) const MCDC_FLAG: u32 = 1 << 31;
+
 /// An execution count, given by counter hits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Count {
@@ -427,6 +430,8 @@ pub struct SourceCoverage {
 pub struct CoverageMap {
     sources: IndexVec<hir::SourceId, SourceCoverage>,
     sites: FxHashMap<(Scope, Site), u32>,
+    /// The Solidity function that holds each Yul function.
+    yul_parents: FxHashMap<hir::FunctionId, hir::FunctionId>,
 }
 
 impl CoverageMap {
@@ -444,6 +449,11 @@ impl CoverageMap {
     pub(crate) fn counter(&self, scope: Scope, site: Site) -> Option<u32> {
         self.sites.get(&(scope, site)).copied()
     }
+
+    /// Returns the Solidity function that holds the Yul function `id`.
+    pub fn yul_parent(&self, id: hir::FunctionId) -> Option<hir::FunctionId> {
+        self.yul_parents.get(&id).copied()
+    }
 }
 
 /// Returns the aliases of `aliases` that hold in `code`: those whose kept counter it hits.
@@ -453,9 +463,6 @@ impl CoverageMap {
 /// instructions can only find too many probes in data, which adds aliases whose counters nothing
 /// hits.
 pub(crate) fn aliases_in_code(aliases: &[[u32; 2]], code: &[u8]) -> Vec<[u32; 2]> {
-    if aliases.is_empty() {
-        return Vec::new();
-    }
     let mut counters = solar_data_structures::map::FxHashSet::default();
     let mut index = 0;
     let mut after_coverage = false;

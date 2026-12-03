@@ -33,10 +33,6 @@
 //! lose their dominating definition when the cloned loop bypasses the original
 //! loop.
 //!
-//! The main header's exit edge enters the original header, which runs the
-//! header's instructions once more, so a header with a coverage counter is
-//! left alone.
-//!
 //! Profitability: gas mode only, since the loop's code is duplicated; the
 //! loop is bounded in instructions and must hold a guard to fold. Runs in
 //! the lowering pipeline once checked arithmetic has expanded, before the
@@ -136,15 +132,6 @@ fn plan(func: &Function, loops: &LoopInfo, l: &Loop) -> Option<Split> {
     if loop_insts.count() > MAX_LOOP_INSTRUCTIONS || !header_repeats_safely(func, l.header) {
         return None;
     }
-    // The main header's exit runs the original header again, which would count a coverage
-    // counter twice.
-    if func.blocks[l.header]
-        .instructions
-        .iter()
-        .any(|&inst| matches!(func.inst(inst).kind, InstKind::Coverage(_)))
-    {
-        return None;
-    }
     let defined_in_loop = |value| match func.value(value) {
         Value::Inst(inst) => loop_insts.contains(*inst),
         _ => false,
@@ -236,7 +223,8 @@ fn plan(func: &Function, loops: &LoopInfo, l: &Loop) -> Option<Split> {
 }
 
 /// Whether the header's non-phi instructions can run twice for one iteration: the original
-/// header repeats them for the iteration a main loop or a copy's header declined.
+/// header repeats them for the iteration a main loop or a copy's header declined. Side effects,
+/// coverage probes among them, would run twice.
 pub(super) fn header_repeats_safely(func: &Function, header: BlockId) -> bool {
     func.blocks[header].instructions.iter().all(|&inst| {
         let kind = &func.inst(inst).kind;

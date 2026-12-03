@@ -110,9 +110,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             // coverage_leaf(condition)
             // branch(condition, coverage_arm(then), join)
             // selector = select(condition, selector(then), selector(else))
-            let condition_expr = condition;
-            let condition = self.operand(condition)?.id();
-            self.coverage(Site::Leaf(Site::expr(condition_expr)));
+            let condition = self.condition_operand(condition)?;
             self.coverage_branch(Site::Arm(Site::expr(then_expr)), condition)?;
             let then_selector = self.builder.imm(then_selector);
             let else_selector = self.builder.imm(else_selector);

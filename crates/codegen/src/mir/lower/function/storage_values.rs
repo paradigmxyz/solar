@@ -390,9 +390,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         then_expr: &'gcx hir::Expr<'gcx>,
         else_expr: &'gcx hir::Expr<'gcx>,
     ) -> Option<StorageAccess> {
-        let condition_expr = condition;
-        let condition = self.operand(condition)?.id();
-        self.coverage(Site::Leaf(Site::expr(condition_expr)));
+        let condition = self.condition_operand(condition)?;
         let (then_branch, else_branch) = self.lower_branches(
             condition,
             true,

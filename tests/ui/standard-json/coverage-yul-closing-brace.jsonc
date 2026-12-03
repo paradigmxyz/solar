@@ -3,7 +3,7 @@
 // the record of the function: its code region, kind 0, then the one-byte skip. The blank line below
 // it is a skipped run of the enclosing function, so the record of the Yul function has no other
 // skip.
-// CHECK: "name": "A.sol:Y.g(uint256)",
+// CHECK: "name": "A.sol:Y.f(uint256)::g",
 // CHECK: {{^ *0,$}}
 // CHECK-NEXT: 0,
 // CHECK-NEXT: 106,

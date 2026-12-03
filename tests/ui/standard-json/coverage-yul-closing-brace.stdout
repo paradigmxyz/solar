@@ -38,7 +38,7 @@
             ]
           },
           {
-            "name": "A.sol:Y.g(uint256)",
+            "name": "A.sol:Y.f(uint256)::g",
             "hash": "0xe5b700f0d4933c1e",
             "counters": [
               2,

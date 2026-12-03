@@ -18,9 +18,12 @@
 //!
 //! The pass runs last, after the order of the instructions is final.
 
-use crate::mir::{
-    EffectKind, InstKind, Module,
-    pass::{MirPass, ModuleAnalyses},
+use crate::{
+    coverage::MCDC_FLAG,
+    mir::{
+        EffectKind, InstKind, Module,
+        pass::{MirPass, ModuleAnalyses},
+    },
 };
 use solar_data_structures::map::{FxHashMap, FxHashSet};
 use solar_evmir::debug::DebugLocKind;
@@ -126,9 +129,9 @@ fn find_aliases(module: &Module) -> Vec<[u32; 2]> {
     aliases
 }
 
-/// Returns whether a probe is an MC/DC probe, which has bit 31 set.
+/// Returns whether a probe is an MC/DC probe.
 fn is_mcdc(id: u32) -> bool {
-    id & 1 << 31 != 0
+    id & MCDC_FLAG != 0
 }
 
 /// Returns whether execution may stop at `kind`, as a callee that reverts or a failed check does.

@@ -824,12 +824,19 @@ impl<'a, 'gcx> ContractJobs<'a, 'gcx> {
         );
         let runtime_link_references =
             collect_library_references(&artifact.runtime_library_relocations, &artifact.libraries);
-        let runtime_coverage_aliases =
-            crate::coverage::aliases_in_code(&module.coverage_aliases, &artifact.runtime);
-        let deployment_coverage_aliases = crate::coverage::aliases_in_code(
-            &module.coverage_aliases,
-            artifact.deployment.strip_suffix(&artifact.runtime[..]).unwrap_or(&artifact.deployment),
-        );
+        let (runtime_coverage_aliases, deployment_coverage_aliases) = if module
+            .coverage_aliases
+            .is_empty()
+        {
+            Default::default()
+        } else {
+            let aliases = &module.coverage_aliases;
+            let creation = artifact.deployment.strip_suffix(&artifact.runtime[..]);
+            (
+                crate::coverage::aliases_in_code(aliases, &artifact.runtime),
+                crate::coverage::aliases_in_code(aliases, creation.unwrap_or(&artifact.deployment)),
+            )
+        };
         let final_mir = (capture_mir && dumps_final_mir(gcx)).then(|| {
             let mut snapshot = module.clone();
             snapshot.backend_memory = artifact.backend_memory.clone();

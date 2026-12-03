@@ -242,9 +242,10 @@ struct FunctionLowerer<'gcx, 'ctx> {
     coverage_scope: Scope,
     /// The pure struct constructors being inlined.
     inlined_struct_constructors: FxHashSet<hir::FunctionId>,
-    /// The base constructor argument list chosen for each base of the contract
-    /// being constructed, in evaluation order.
-    base_args: Vec<(hir::ContractId, hir::CallArgs<'gcx>, Option<&'gcx hir::Modifier<'gcx>>)>,
+    /// The inheritance specifier whose argument list is chosen for each base of
+    /// the contract being constructed, in evaluation order, or `None` for no
+    /// arguments.
+    base_args: Vec<(hir::ContractId, Option<&'gcx hir::Modifier<'gcx>>)>,
     loops: Vec<LoopTargets>,
     modifiers: Vec<ModifierContext<'gcx>>,
     modifier_depth: u32,
