@@ -1,0 +1,25 @@
+- ; === ROOT/tests/ui/codegen/mir/validation/multi_return_second_read.mir (before none) ===
++ ; === ROOT/tests/ui/codegen/mir/validation/multi_return_second_read.mir (after none) ===
+  @module MultiReturnSecondRead
+  @phase lowered
+  ; runtime dispatch entry
+  fn @entry() [entry] {
+    bb0:
+      v0 = icall @pair
+      v1 = frame_load multi_return, word, 0
+      v2 = add v1, 32
+      v3 = mload v2
+      v4 = frame_load multi_return, word, 0
+      v5 = add v4, 32
+      v6 = mload v5
+      v7 = add v3, v6
+      v8 = add v7, v0
+      mstore 0, v8
+      returndata 0, 32
+  }
+  
+  fn @pair() [return_abi=[i256, i256]] {
+    bb0:
+      ret 3, 7
+  }
+  

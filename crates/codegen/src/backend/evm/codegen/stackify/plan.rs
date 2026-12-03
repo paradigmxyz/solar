@@ -575,11 +575,14 @@ impl PlannerBase {
         if func.instructions().any(|inst| unbound_buffer_read(func, &skipped, inst)) {
             let blocks = func.inst_block_table();
             for (&inst, extras) in &projections {
-                if extras.iter().all(Option::is_none)
-                    && reaches_unbound_buffer_read(func, cfg, &skipped, &blocks, inst)
-                {
-                    publish.insert(inst);
+                if !reaches_unbound_buffer_read(func, cfg, &skipped, &blocks, inst) {
+                    continue;
                 }
+                // A call that returns an extra on the stack leaves the buffer unwritten.
+                if extras.iter().any(Option::is_some) {
+                    return Err("multi-word call result through memory");
+                }
+                publish.insert(inst);
             }
         }
         // icall f(args); return results -> jump f with the inherited return address
