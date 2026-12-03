@@ -753,7 +753,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 Some(())
             }};
         }
-        self.assembly_writes_memory |= matches!(
+        let writes_memory = matches!(
             builtin,
             Builtin::YulMstore
                 | Builtin::YulMstore8
@@ -763,9 +763,26 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 | Builtin::YulExtcodecopy
                 | Builtin::YulReturndatacopy
         );
+        self.assembly_writes_memory |= writes_memory;
+        // A store at a constant address inside the scratch words cannot reach an array.
+        self.assembly_writes_heap |=
+            writes_memory && !matches!(builtin, Builtin::YulMstore | Builtin::YulMstore8);
         match builtin {
-            Builtin::YulMstore => lower!(store(offset, value)),
-            Builtin::YulMstore8 => lower!(store8(offset, value)),
+            Builtin::YulMstore | Builtin::YulMstore8 => {
+                let [offset, value] = self.lower_builtin_args(builtin, &args)?;
+                let width =
+                    if builtin == Builtin::YulMstore { EvmMemoryLayout::WORD_SIZE } else { 1 };
+                self.assembly_writes_heap |=
+                    self.builder.func().value_u64(offset).is_none_or(|offset| {
+                        offset.saturating_add(width) > EvmMemoryLayout::FMP_SLOT
+                    });
+                if builtin == Builtin::YulMstore {
+                    self.builder.store(offset, value);
+                } else {
+                    self.builder.store8(offset, value);
+                }
+                Some(())
+            }
             Builtin::YulMcopy => copy!(PtrLocation::Memory),
             Builtin::YulSstore => lower!(sstore(slot, value)),
             Builtin::YulTstore => lower!(tstore(slot, value)),
@@ -823,13 +840,15 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 Some(self.builder.cast(value, MirType::I256))
             }};
         }
-        self.assembly_writes_memory |= matches!(
+        let calls = matches!(
             builtin,
             Builtin::YulCall
                 | Builtin::YulCallcode
                 | Builtin::YulStaticcall
                 | Builtin::YulDelegatecall
         );
+        self.assembly_writes_memory |= calls;
+        self.assembly_writes_heap |= calls;
         match builtin {
             Builtin::YulAdd => lower!(add(lhs, rhs)),
             Builtin::YulSub => lower!(sub(lhs, rhs)),

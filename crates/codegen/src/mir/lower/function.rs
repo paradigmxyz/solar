@@ -248,6 +248,8 @@ struct FunctionLowerer<'gcx, 'ctx> {
     /// Whether the inline assembly lowered so far may write memory: a store, a copy, a call with
     /// a return buffer, or an assignment to a memory reference.
     assembly_writes_memory: bool,
+    /// Whether it may write memory above the scratch words, where the arrays live.
+    assembly_writes_heap: bool,
 }
 
 /// The lowered `{gas: ..., value: ...}` options of an external call.
@@ -581,6 +583,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             unchecked: false,
             in_inline_assembly: false,
             assembly_writes_memory: false,
+            assembly_writes_heap: false,
         }
     }
 
