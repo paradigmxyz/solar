@@ -1,8 +1,11 @@
-//@ compile-flags: --evm-version homestead -Zdump=disasm-runtime
+//@ compile-flags: --evm-version homestead -Zdump=disasm-deploy,disasm-runtime
 //@ filecheck:
 //@ normalize-stdout-test: "(?s).+" -> ""
 
 // Every target ends reverts in `REVERT`, as solc does; before Byzantium it acts as `INVALID`.
+// CHECK-LABEL: ; === {{.*}}:C (deployment) ===
+// CHECK-NOT: INVALID
+// CHECK: REVERT
 // CHECK-LABEL: ; === {{.*}}:C (runtime) ===
 // CHECK: REVERT
 // CHECK-NOT: INVALID
