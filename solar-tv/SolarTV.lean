@@ -33,6 +33,21 @@ import SolarTV.EVMIR.State.Selfdestruct
 import SolarTV.EVMIR.State.Types
 import SolarTV.Keccak
 import SolarTV.KeccakSafety
+import SolarTV.MIR.Ops
+import SolarTV.MIR.State.Aggregates
+import SolarTV.MIR.State.Allocation
+import SolarTV.MIR.State.Frames
+import SolarTV.MIR.State.IR
+import SolarTV.MIR.State.Interpreter
+import SolarTV.MIR.State.Messages
+import SolarTV.MIR.State.Normalize
+import SolarTV.MIR.State.Observe
+import SolarTV.MIR.State.Ops
+import SolarTV.MIR.State.Safety
+import SolarTV.MIR.State.Slots
+import SolarTV.MIR.State.StorageArrays
+import SolarTV.MIR.State.StorageBytes
+import SolarTV.MIR.State.Values
 import SolarTV.Memory
 import SolarTV.MemorySafety
 import SolarTV.Outcome
@@ -51,3 +66,5 @@ import SolarTV.WordSafety
 open SolarTV EvmRules
 
 example : SolarTV.EVM.step ⟨0, 0⟩ .add [2, 3] = some [5] := rfl
+
+example : SolarTV.MIR.eval .add (2 : BitVec 256) 3 = 5 := rfl
