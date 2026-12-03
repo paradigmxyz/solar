@@ -381,7 +381,14 @@ Checks the driver and checker do not make yet:
   count times the per-iteration gas plus the exit, in place of one bound for every call, and
   composes it over loops in sequence and nested. It is checked on the hand-maintained Counter
   export, not on a driver run: the loop route does not emit the per-call statement yet, so no
-  record uses it.
+  record uses it. [Verify/Gas/Path](https://github.com/paradigmxyz/solidity-lean/tree/980f0ed25707b4b9d1c608a04ac17247e0e3283a/Verify/Gas/Path)
+  separates the gas a step needs to proceed from the gas it charges, since SSTORE needs more than
+  it charges, and works out both for every path through one fixed 36-byte `set(uint256)` runtime
+  at Fusaka: 2,378 needed for a rewrite of the same word, 5,077 for a reset, 22,177 for a write to
+  a zero slot, and 20 for the revert on a call with a value. It checks the opcode prices it uses
+  against EthLib and derives `Resources` at 22,177 for those bytes against their own run, not
+  against a source. It is a frame lemma for those bytes, not a contract result: it is not shown to
+  be the least bound, and no driver run emits it.
 - **G7, the verifier.** CI's `verify-mutation` job runs solar-verify's
   [soundness mutation testing](https://github.com/paradigmxyz/solar/blob/f9b0e39280e480d3c6f9ce8166614759dede1e88/crates/verify/README.md#soundness-mutation-testing)
   on 6 sampled files for a pull request that changes the verifier's inputs, skips other pull
