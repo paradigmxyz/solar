@@ -1380,7 +1380,7 @@ impl AliasAnalysis {
                     unreachable!()
                 };
                 match (kind, args.as_ref()) {
-                    // The revert path encodes the payload in scratch memory.
+                    // These revert paths encode the payload in scratch memory.
                     (RequireKind::ShortString | RequireKind::EmptyString, _) => {}
                     (RequireKind::ErrorString, [_, value]) => {
                         read_memory(&mut effects, *value, SizeOperand::Unknown);
@@ -1396,7 +1396,10 @@ impl AliasAnalysis {
                     (RequireKind::CustomError(layout), [_, selector, values @ ..])
                         if func.value_u256(*selector).is_some()
                             && values.len() <= MAX_SCRATCH_ERROR_WORDS
-                            && layout.types.iter().all(|ty| matches!(ty, AbiType::Word(_))) => {}
+                            && layout.types.iter().all(|ty| matches!(ty, AbiType::Word(_))) =>
+                    {
+                        // A few constant-selector words also fit in scratch memory.
+                    }
                     (
                         RequireKind::LongString(_)
                         | RequireKind::ErrorString
@@ -1560,7 +1563,8 @@ impl AliasAnalysis {
                 read_memory(&mut effects, offset, SizeOperand::Value(size));
                 effects.read_write_any(AddressSpace::SLOTS);
             }
-            // An access to the scratch words above is the only one some kinds make.
+            // A memory operation without its own arm may touch any memory. The kinds with
+            // scratch words touch only those words.
             _ if scratch_words == 0 && kind.effect_kind().is_memory() => {
                 effects.read_write_any([AddressSpace::Memory]);
             }
