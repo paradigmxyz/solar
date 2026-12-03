@@ -13,10 +13,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::AsyncReadExt,
     process::{Child, Command},
     sync::oneshot,
-    task::JoinHandle,
     time,
 };
 
@@ -210,44 +209,35 @@ async fn command_output(
         .kill_on_drop(true)
         .spawn()?;
 
-    let stdout = read_pipe(child.stdout.take().expect("stdout was piped"));
-    let stderr = read_pipe(child.stderr.take().expect("stderr was piped"));
-    let status = tokio::select! {
-        status = child.wait() => status?,
+    let mut stdout_pipe = child.stdout.take().expect("stdout was piped");
+    let mut stderr_pipe = child.stderr.take().expect("stderr was piped");
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    // A descendant can keep the pipes open after the child exits, so the timeout and
+    // cancellation also cover reading them.
+    let (status, ..) = tokio::select! {
+        output = async {
+            tokio::try_join!(
+                child.wait(),
+                stdout_pipe.read_to_end(&mut stdout),
+                stderr_pipe.read_to_end(&mut stderr),
+            )
+        } => output?,
         _ = time::sleep(timeout) => {
-            kill_child(&mut child, &stdout, &stderr).await?;
+            kill_child(&mut child).await?;
             return Err(FlycheckError::Timeout);
         }
         _ = &mut cancel => {
-            kill_child(&mut child, &stdout, &stderr).await?;
+            kill_child(&mut child).await?;
             return Err(FlycheckError::Cancelled);
         }
     };
 
-    Ok(Output { status, stdout: collect_pipe(stdout).await?, stderr: collect_pipe(stderr).await? })
+    Ok(Output { status, stdout, stderr })
 }
 
-async fn kill_child(
-    child: &mut Child,
-    stdout: &JoinHandle<io::Result<Vec<u8>>>,
-    stderr: &JoinHandle<io::Result<Vec<u8>>>,
-) -> io::Result<()> {
-    let result = child.kill().await;
-    stdout.abort();
-    stderr.abort();
-    result
-}
-
-fn read_pipe(mut pipe: impl AsyncRead + Send + Unpin + 'static) -> JoinHandle<io::Result<Vec<u8>>> {
-    tokio::spawn(async move {
-        let mut output = Vec::new();
-        pipe.read_to_end(&mut output).await?;
-        Ok(output)
-    })
-}
-
-async fn collect_pipe(pipe: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
-    pipe.await.map_err(io::Error::other)?
+async fn kill_child(child: &mut Child) -> io::Result<()> {
+    // The child may have exited already while a descendant holds the pipes open.
+    if child.id().is_some() { child.kill().await } else { Ok(()) }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -477,6 +467,19 @@ mod tests {
         assert!(matches!(error, FlycheckError::Timeout));
         let pid = project.read_file("/flycheck-pid.txt").parse().unwrap();
         assert!(!process_exists(pid));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn timeout_covers_descendants_holding_pipes_open() {
+        let project = TestProject::new();
+        let args = vec!["-c".into(), "sleep 10 & exit 0".into()];
+        let config = flycheck(&project, "/bin/sh", args, FlycheckOutput::SolcJson);
+        let (_cancel, cancelled) = oneshot::channel();
+
+        let error = command_output(&config, Duration::from_secs(1), cancelled).await.unwrap_err();
+
+        assert!(matches!(error, FlycheckError::Timeout));
     }
 
     fn flycheck(
