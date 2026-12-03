@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use solar_codegen::backend::evm::op;
-use solar_config::{RevertStrings, version};
+use solar_config::{OptimizationMode, RevertStrings, version};
 use solar_data_structures::{
     bit_set::{DenseBitSet, GrowableBitSet},
     index::IndexVec,
@@ -143,8 +143,12 @@ fn metadata_json(metadata: &Metadata<'_, '_, '_>, contract_id: ContractId) -> St
     let mut remappings = opts.import_remappings.iter().map(ToString::to_string).collect::<Vec<_>>();
     remappings.sort_unstable();
 
-    let (optimizer_enabled, optimizer_runs) =
-        optimizer_settings(metadata.settings.optimizer.as_ref());
+    // Without `settings.optimizer`, `settings.solar.flags` may set the optimization.
+    let (optimizer_enabled, optimizer_runs) = if metadata.settings.optimizer.is_some() {
+        optimizer_settings(metadata.settings.optimizer.as_ref())
+    } else {
+        (opts.optimization != OptimizationMode::None, opts.optimizer_runs.unwrap_or(200))
+    };
     let mut value = json!({
         "compiler": { "name": "solar", "version": version::solc_compat_version() },
         "language": "Solidity",
@@ -171,15 +175,8 @@ fn metadata_json(metadata: &Metadata<'_, '_, '_>, contract_id: ContractId) -> St
         value["settings"]["debug"] = json!({ "revertStrings": opts.revert_strings.to_string() });
     }
     let solar = &metadata.settings.solar;
-    let mut solar_settings = Map::new();
-    if !solar.flags.is_empty() {
-        solar_settings.insert("flags".into(), json!(solar.flags));
-    }
-    if !solar.unstable.is_empty() {
-        solar_settings.insert("unstable".into(), json!(solar.unstable));
-    }
-    if !solar_settings.is_empty() {
-        value["settings"]["solar"] = Value::Object(solar_settings);
+    if !(solar.flags.is_empty() && solar.unstable.is_empty()) {
+        value["settings"]["solar"] = json!(solar);
     }
     serde_json::to_string(&value).expect("contract metadata must serialize")
 }

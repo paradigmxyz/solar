@@ -1,5 +1,8 @@
+//@ compile-flags: -Ogas --optimize-runs 7
+// The command line's optimizer flags do not apply, and `settings.solar.flags` does.
 // CHECK: "metadata":
-// CHECK-SAME: \"solar\":{\"flags\":[\"optimize=size\"]}
+// CHECK-SAME: \"optimizer\":{\"enabled\":true,\"runs\":1}
+// CHECK-SAME: \"solar\":{\"flags\":[\"optimize=size\",\"optimize-runs=1\"]}
 // CHECK: "deployedBytecode": {
 // CHECK: 34602c575f3560e01c8063b3de648b03602c5760243610602c575f5f5b6004358110603057505f5260205ff35b5f5ffd5b600381028201918210604357600101601c565b6011602052634e487b715f526024601cfdfe
 {
@@ -11,7 +14,7 @@
   },
   "settings": {
     "solar": {
-      "flags": ["optimize=size"]
+      "flags": ["optimize=size", "optimize-runs=1"]
     },
     "outputSelection": {
       "*": {

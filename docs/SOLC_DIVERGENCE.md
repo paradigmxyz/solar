@@ -132,8 +132,10 @@ written like `-Z` flags without the prefix, such as `["tune=interpreter"]`, and
 `solar` ignores other flags in it. `flags` holds the stable flags that change
 output and have no native setting, written like long flags without the `--`
 prefix: `["optimize=size", "optimize-runs=1000"]`. `--optimize` and
-`--optimize-runs` conflict with `settings.optimizer`, so `solar` rejects them
-when it is present. `solar` rejects every other stable flag in `flags`, and
+`--optimize-runs` conflict with any `settings.optimizer`, so `solar` rejects
+them when it is present; the metadata reports `settings.optimizer` from the
+effective optimization, so a verifier that rebuilds from metadata must drop
+`settings.optimizer` when `flags` holds them. `solar` rejects every other stable flag in `flags`, and
 names the native setting to use instead where there is one, such as
 `settings.evmVersion` for `--evm-version`. `solc` rejects the unknown
 `settings.solar` key. Like `solc`, `solar` ignores the command line's
