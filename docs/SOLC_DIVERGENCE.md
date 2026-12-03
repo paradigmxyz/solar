@@ -1658,8 +1658,8 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   `-O none`. With optimization, `solar` may give a small constant-size object a
   static address, so it keeps its contents, and element cleanup may drop the
   mask on a narrow element that a later allocation overwrote. After
-  `S memory s = S(1, 2)` and a reset of the pointer to the address of `s`,
-  `abi.encode(n, n)` overwrites `s` with `64` and `n` in `solc`, and with
+  `S memory s = S(1, 2)` and a reset of the pointer to its value before `s`
+  was allocated, `abi.encode(n, n)` overwrites `s` with `64` and `n` in `solc`, and with
   optimization `s` still reads `1` and `2` in `solar`. After a reset to the
   first element of a `uint8[] a`, `new uint256[](256)` writes its length over
   `a[0]`, and `a[0] == 0` holds in `solc` and, with optimization, fails in
