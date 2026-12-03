@@ -267,3 +267,24 @@ fn zero_timeout_asks_every_spec() {
         }
     }
 }
+
+/// A sampled exponent or shift amount as large as a `uint24`'s maximum keeps the symbolic
+/// power of two a proof uses. Before, `2 ** s` and `1 << s` were folded into decimal literals
+/// of millions of digits, and the run hung writing them to the solver.
+#[test]
+fn huge_sampled_exponents_stay_symbolic() {
+    if z3_missing() {
+        return;
+    }
+    let file = "tests/spec_check_gate/huge_exponent.sol";
+    let t0 = std::time::Instant::now();
+    let (code, out, err) = run(&["--spec-check", "--spec-check-runs", "16", file]);
+    let secs = t0.elapsed().as_secs();
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    for target in ["HugeExponent.pow", "HugeExponent.shl"] {
+        let line = format!("\u{2714} {target} (@custom:trusted): 16 samples");
+        assert!(out.contains(&line), "{out}");
+    }
+    assert!(!out.contains("returned undecided"), "{out}");
+    assert!(secs < 30, "took {secs} s");
+}
