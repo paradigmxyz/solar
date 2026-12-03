@@ -92,6 +92,17 @@ pub(crate) struct Loaded<'a> {
     pub imports: Vec<(usize, usize, usize)>,
 }
 
+/// Why a file did not load. Its diagnostics are emitted either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoadError {
+    /// A file could not be read, resolved or parsed: the input is broken, which says nothing
+    /// of whether it verifies.
+    Input,
+    /// The files read and parse, but verification refuses them as a whole: an import it cannot
+    /// flatten, a name two files define, or a spec-only file that reaches code.
+    Refused,
+}
+
 /// Parses files and the files they import.
 pub(crate) struct Loader<'s, 'a> {
     sess: &'s Session,
@@ -118,6 +129,15 @@ impl<'s, 'a> Loader<'s, 'a> {
     /// of what is on disk, and imports resolve from where `file` is: this is how mutation testing
     /// verifies a mutant. Diagnostics are emitted; `Err` means they were.
     pub(crate) fn load(&self, file: &Path, mutant: Option<&Path>) -> Result<Loaded<'a>, ()> {
+        self.load_or_why(file, mutant).map_err(drop)
+    }
+
+    /// As [`Loader::load`], saying why a file did not load.
+    pub(crate) fn load_or_why(
+        &self,
+        file: &Path,
+        mutant: Option<&Path>,
+    ) -> Result<Loaded<'a>, LoadError> {
         // The parser may report an error and still return a tree it recovered: any error while
         // loading refuses the file, never only a failed parse.
         let errors = self.sess.dcx.err_count();
@@ -127,12 +147,12 @@ impl<'s, 'a> Loader<'s, 'a> {
                 .dcx
                 .err(format!("`{}` has parse errors: nothing in it is verified", file.display()))
                 .emit();
-            return Err(());
+            return Err(LoadError::Input);
         }
         Ok(loaded)
     }
 
-    fn load_inner(&self, file: &Path, mutant: Option<&Path>) -> Result<Loaded<'a>, ()> {
+    fn load_inner(&self, file: &Path, mutant: Option<&Path>) -> Result<Loaded<'a>, LoadError> {
         let source_map = self.sess.source_map();
         let root = match mutant {
             // Named as the resolver names `file` read from disk: absolute and normalized, so
@@ -149,6 +169,7 @@ impl<'s, 'a> Loader<'s, 'a> {
         };
         let root = root.map_err(|error| {
             self.sess.dcx.err(format!("cannot read `{}`: {error}", file.display())).emit();
+            LoadError::Input
         })?;
         let mut load = Load {
             loader: self,
@@ -156,10 +177,11 @@ impl<'s, 'a> Loader<'s, 'a> {
             units: vec![],
             imports: vec![],
             edges: vec![],
-            ok: true,
+            broken: false,
+            refused: false,
         };
         load.visit(root.clone());
-        let Load { units, imports, edges, ok, .. } = load;
+        let Load { units, imports, edges, broken, refused, .. } = load;
         let index: FxHashMap<Arc<SourceFile>, usize> =
             units.iter().enumerate().map(|(i, (file, _))| (file.clone(), i)).collect();
         let imports: Vec<_> = imports
@@ -169,16 +191,18 @@ impl<'s, 'a> Loader<'s, 'a> {
         let (files, units): (Vec<_>, Vec<_>) = units.into_iter().unzip();
         // A root that did not parse loads no unit: nothing to check, and no root to name.
         if units.is_empty() {
-            return Err(());
+            return Err(LoadError::Input);
         }
         let unique = self.check_unique_names(&files, &units, &imports);
         let root_at = units.len() - 1;
         let code = self.check_spec_only(&units, &imports, root_at);
-        if !ok {
-            return Err(());
+        // A file that could not be read or parsed is broken input, whatever else is refused.
+        if broken {
+            return Err(LoadError::Input);
         }
-        unique?;
-        code?;
+        if refused || unique.is_err() || code.is_err() {
+            return Err(LoadError::Refused);
+        }
         let mut graph: Vec<(usize, usize, usize)> = edges
             .iter()
             .filter_map(|(from, item, to)| Some((*index.get(from)?, *item, *index.get(to)?)))
@@ -450,7 +474,10 @@ struct Load<'l, 's, 'a> {
     /// Each import directive: the file it is in, its index among the file's items, and the file
     /// it resolves to.
     edges: Vec<(Arc<SourceFile>, usize, Arc<SourceFile>)>,
-    ok: bool,
+    /// A file could not be read, resolved or parsed.
+    broken: bool,
+    /// An import verification cannot flatten.
+    refused: bool,
 }
 
 impl<'s, 'a> Load<'_, 's, 'a> {
@@ -460,14 +487,19 @@ impl<'s, 'a> Load<'_, 's, 'a> {
         }
         let sess = self.loader.sess;
         let mut parser = Parser::from_source_file(sess, self.loader.arena, &file);
+        // An error the parser recovered from breaks the file as one it gave up on does.
+        let errors = sess.dcx.err_count();
         let unit = match parser.parse_file() {
             Ok(unit) => &*self.loader.arena.alloc(unit),
             Err(error) => {
                 error.emit();
-                self.ok = false;
+                self.broken = true;
                 return;
             }
         };
+        if sess.dcx.err_count() > errors {
+            self.broken = true;
+        }
         let parent = match &file.name {
             FileName::Real(path) => path.as_path(),
             _ => Path::new(""),
@@ -487,7 +519,7 @@ impl<'s, 'a> Load<'_, 's, 'a> {
             let path = (!any_error).then(|| std::str::from_utf8(&bytes).ok()).flatten();
             let Some(path) = path else {
                 sess.dcx.err("import path is not a valid UTF-8 string").span(span).emit();
-                self.ok = false;
+                self.broken = true;
                 continue;
             };
             if let Some(imported) = self.resolve(path, span, parent) {
@@ -507,7 +539,7 @@ impl<'s, 'a> Load<'_, 's, 'a> {
                 let path = content.trim().trim_matches('"');
                 if path.is_empty() {
                     sess.dcx.err("@custom:spec-import needs a path").span(span).emit();
-                    self.ok = false;
+                    self.broken = true;
                     continue;
                 }
                 if let Some(imported) = self.resolve(path, span, parent) {
@@ -534,7 +566,7 @@ impl<'s, 'a> Load<'_, 's, 'a> {
                 .span(span)
                 .help("import the names: `import {A} from \"a.sol\";` or `import {A as B} from \"a.sol\";`")
                 .emit();
-            self.ok = false;
+            self.refused = true;
         }
         !namespaced
     }
@@ -549,7 +581,7 @@ impl<'s, 'a> Load<'_, 's, 'a> {
                     .span(span)
                     .help("pass remappings as `prefix=path`, or `--base-path` and `--include-path`")
                     .emit();
-                self.ok = false;
+                self.broken = true;
                 None
             }
         }
