@@ -54,7 +54,7 @@
 use super::{Func, Rng, collect, find_on_path, verify_rows};
 use crate::{
     prog::custom_tags,
-    sources::{ImportOpts, Loader},
+    sources::{ImportOpts, LoadError, Loader},
     speccheck::{CheckRow, CheckStatus, Kind},
     walk,
 };
@@ -336,11 +336,14 @@ pub(super) fn main(args: impl Iterator<Item = String>) -> ! {
         let loader = Loader::new(&sess, &arena, &o.imports).map_err(|error| {
             eprintln!("error: {error}");
         })?;
-        // A file the loader refuses (a parse error, a refused import) is one verification
-        // refuses as a whole, as it refuses one whose original proves nothing: say so alike, so
-        // a caller tells it from a run that could not start.
-        let loaded = loader.load(&o.file, None).inspect_err(|()| {
-            eprintln!("error: the file does not verify: the loader refused it (see above)");
+        // A file the loader refuses (an import it cannot flatten, a name two files define) is
+        // one verification refuses as a whole, as it refuses one whose original proves nothing:
+        // say so alike. A file that could not be read or parsed is a run that could not start,
+        // which says nothing of the file.
+        let loaded = loader.load_or_why(&o.file, None).map_err(|why| {
+            if why == LoadError::Refused {
+                eprintln!("error: the file does not verify: the loader refused it (see above)");
+            }
         })?;
         src = loaded.file.src.to_string();
         name = loaded.file.name.display().to_string();
