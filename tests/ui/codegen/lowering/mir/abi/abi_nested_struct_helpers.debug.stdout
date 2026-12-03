@@ -1,6 +1,23 @@
 ; === ROOT/tests/ui/codegen/lowering/mir/abi/abi_nested_struct_helpers.sol:NestedStructHelpers ===
 @module NestedStructHelpers
 @phase lowered
+; creation entry
+fn @constructor() [constructor] {
+  bb0:
+    v0 = callvalue
+    v1 = ne v0, 0
+    jumpi v1, bb2, bb1
+  bb1:                                            ; preds = bb0
+    ret
+  bb2 [cold]:                                     ; preds = bb0
+    mstore 32, 32
+    mstore 64, 34 !metadata(memory=scratch)
+    mstore 96, 0x45746865722073656e7420746f206e6f6e2d70617961626c652066756e637469 !metadata(memory=scratch)
+    mstore 128, 0x6f6e000000000000000000000000000000000000000000000000000000000000
+    mstore 0, 0x8c379a0
+    revert 28, 132
+}
+
 ; runtime dispatch entry
 fn @entry() [entry] {
   bb0:

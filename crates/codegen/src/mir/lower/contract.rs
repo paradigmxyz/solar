@@ -259,7 +259,13 @@ pub(super) fn lower(gcx: Gcx<'_>, contract_id: ContractId) -> Module {
             *context.module.function_mut(mir_id) = mir;
         }
 
-        if contract.ctor.is_none() && (has_state_initializers || has_implicit_base_constructors) {
+        // With debug revert strings, an empty constructor carries the value check so that
+        // it reverts with solc's reason, as an explicit constructor does.
+        let debug_value_check =
+            gcx.sess.opts.revert_strings.is_debug() && contract.kind == hir::ContractKind::Contract;
+        if contract.ctor.is_none()
+            && (has_state_initializers || has_implicit_base_constructors || debug_value_check)
+        {
             let mir_id =
                 context.module.add_function(Function::new(Ident::with_dummy_span(kw::Constructor)));
             context.module.set_constructor(mir_id);
