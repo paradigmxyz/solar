@@ -3,7 +3,7 @@
 
 // The callee's logical frame slot 0 is not the caller's slot 0, and the inliner cannot remap
 // it, so the call must stay.
-fn @caller() -> i256 {
+fn @caller() -> i256 [selector=0x0a0b0c0d] {
   bb0:
     frame_store internal_frame, word, 0, 7
     icall @helper
@@ -32,4 +32,11 @@ fn @addr_helper() {
     v0 = internal_frame_addr 64
     mstore v0, 9
     ret
+}
+
+// A callee with logical slots is not inlined into a caller without any.
+fn @plain_caller() -> i256 [selector=0x05060708] {
+  bb0:
+    icall @helper
+    ret 1
 }
