@@ -1,6 +1,6 @@
 //! MIR type system.
 
-use super::StructId;
+use super::{StructId, memory::EvmMemoryLayout};
 use std::{fmt, num::NonZeroU32};
 
 pub use solar_ast::TypeSize;
@@ -79,6 +79,15 @@ impl FrameSlotKind {
         match self {
             Self::Word => MirType::I256,
             Self::Slice(location) => MirType::Slice(location),
+        }
+    }
+
+    /// Returns the bytes the slot occupies in its frame.
+    #[must_use]
+    pub const fn size(self) -> u64 {
+        match self {
+            Self::Word => EvmMemoryLayout::WORD_SIZE,
+            Self::Slice(_) => EvmMemoryLayout::WORD_SIZE * 2,
         }
     }
 }

@@ -7,7 +7,8 @@
 //! A multi-return result reads the buffer pointer from its reserved slot. A slice slot holds two
 //! words, its pointer and then its length, and becomes two loads or stores around a
 //! `make_slice` or slice projections for `lower-slices` to fold; multi-return buffers hold only
-//! words.
+//! words. The function's `internal_frame_size` grows to cover the lowered slots, so later passes
+//! that place memory after the frame, such as the inliner, keep clear of them.
 //!
 //! The pass runs after ABI, dispatch, and struct lowering, once signatures and the argument count
 //! that internal frame offsets depend on are final, and before mapping-slot and memory-object
@@ -56,6 +57,24 @@ fn lower_function(func: &mut Function) -> bool {
         matches!(func.inst(inst).kind, InstKind::FrameLoad { .. } | InstKind::FrameStore { .. })
     }) {
         return false;
+    }
+
+    // Lowered slots are plain addresses, so the frame must cover them before later passes, such
+    // as the inliner, place memory after it.
+    let frame_end = func
+        .instructions()
+        .filter_map(|inst| match func.inst(inst).kind {
+            InstKind::FrameLoad { offset, mode, kind }
+            | InstKind::FrameStore { offset, mode, kind, .. }
+                if mode != FrameMode::MultiReturn =>
+            {
+                Some(offset.checked_add(kind.size()).expect("MIR frame slot overflow"))
+            }
+            _ => None,
+        })
+        .max();
+    if let Some(end) = frame_end {
+        func.internal_frame_size = func.internal_frame_size.max(end);
     }
 
     let mut replacements = FxHashMap::default();
