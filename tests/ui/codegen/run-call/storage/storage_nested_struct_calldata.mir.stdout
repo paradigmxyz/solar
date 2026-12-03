@@ -346,8 +346,8 @@ fn @copy(arg0: slice<calldata>) -> i256 [selector=0xc58b68ae, abi_params=[array<
     icall revert_if<invalid_calldata_tail_length>, v32
     v33 = mul v30, 32
     v34 = add v23, 32
-    v35 = add v34, v33
-    v36 = lt v31, v35
+    v35 = sub v31, v33
+    v36 = slt v35, v34
     icall revert_if<calldata_tail_too_short>, v36
     v37 = mul v30, 32
     v38 = gt v30, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -404,8 +404,8 @@ fn @copy(arg0: slice<calldata>) -> i256 [selector=0xc58b68ae, abi_params=[array<
     icall revert_if<invalid_calldata_tail_length>, v69
     v70 = mul v67, 32
     v71 = add v61, 32
-    v72 = add v71, v70
-    v73 = lt v68, v72
+    v72 = sub v68, v70
+    v73 = slt v72, v71
     icall revert_if<calldata_tail_too_short>, v73
     v74 = mul v67, 32
     v75 = gt v67, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -425,8 +425,8 @@ fn @copy(arg0: slice<calldata>) -> i256 [selector=0xc58b68ae, abi_params=[array<
     mstore v56, v89
     v90 = add v50, 32
     v91 = calldatasize
-    v92 = add v90, 64
-    v93 = lt v91, v92
+    v92 = sub v91, v90
+    v93 = slt v92, 64
     icall revert_if<calldata_tail_too_short>, v93
     v94 = alloc 64
     jump bb10
@@ -478,8 +478,8 @@ fn @copyFixed(arg0: slice<calldata>) -> i256 [selector=0x39bd9a66, abi_params=[a
     v0 = extract_value slice<calldata>, arg0, 0
     v1 = calldatasize
     v2 = ptrtoint ptr<calldata> v0 to i256
-    v3 = add v2, 32
-    v4 = lt v1, v3
+    v3 = sub v1, v2
+    v4 = slt v3, 32
     icall revert_if<calldata_tail_too_short>, v4
     v5 = alloc 32
     jump bb1
@@ -925,8 +925,8 @@ fn @copyFixed(arg0: slice<calldata>) -> i256 [selector=0x39bd9a66, abi_params=[a
     icall revert_if<invalid_calldata_tail_length>, v25
     v26 = mul v23, 32
     v27 = add v16, 32
-    v28 = add v27, v26
-    v29 = lt v24, v28
+    v28 = sub v24, v26
+    v29 = slt v28, v27
     icall revert_if<calldata_tail_too_short>, v29
     v30 = mul v23, 32
     v31 = gt v23, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -982,8 +982,8 @@ fn @copyFixed(arg0: slice<calldata>) -> i256 [selector=0x39bd9a66, abi_params=[a
     icall revert_if<invalid_calldata_tail_length>, v62
     v63 = mul v60, 32
     v64 = add v54, 32
-    v65 = add v64, v63
-    v66 = lt v61, v65
+    v65 = sub v61, v63
+    v66 = slt v65, v64
     icall revert_if<calldata_tail_too_short>, v66
     v67 = mul v60, 32
     v68 = gt v60, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -1003,8 +1003,8 @@ fn @copyFixed(arg0: slice<calldata>) -> i256 [selector=0x39bd9a66, abi_params=[a
     mstore v49, v82
     v83 = add v43, 32
     v84 = calldatasize
-    v85 = add v83, 64
-    v86 = lt v84, v85
+    v85 = sub v84, v83
+    v86 = slt v85, 64
     icall revert_if<calldata_tail_too_short>, v86
     v87 = alloc 64
     jump bb10
@@ -1472,8 +1472,8 @@ fn @copyDynamicFixed(arg0: slice<calldata>) -> i256 [selector=0x62d70355, abi_pa
     v29 = eq v28, false
     icall revert_if<invalid_calldata_tail_offset>, v29
     v30 = calldatasize
-    v31 = add v23, 32
-    v32 = lt v30, v31
+    v31 = sub v30, v23
+    v32 = slt v31, 32
     icall revert_if<calldata_tail_too_short>, v32
     v33 = alloc 32
     jump bb4
@@ -1523,8 +1523,8 @@ fn @copyDynamicFixed(arg0: slice<calldata>) -> i256 [selector=0x62d70355, abi_pa
     icall revert_if<invalid_calldata_tail_length>, v61
     v62 = mul v59, 32
     v63 = add v53, 32
-    v64 = add v63, v62
-    v65 = lt v60, v64
+    v64 = sub v60, v62
+    v65 = slt v64, v63
     icall revert_if<calldata_tail_too_short>, v65
     v66 = mul v59, 32
     v67 = gt v59, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -1544,8 +1544,8 @@ fn @copyDynamicFixed(arg0: slice<calldata>) -> i256 [selector=0x62d70355, abi_pa
     mstore v48, v81
     v82 = add v42, 32
     v83 = calldatasize
-    v84 = add v82, 64
-    v85 = lt v83, v84
+    v84 = sub v83, v82
+    v85 = slt v84, 64
     icall revert_if<calldata_tail_too_short>, v85
     v86 = alloc 64
     jump bb10

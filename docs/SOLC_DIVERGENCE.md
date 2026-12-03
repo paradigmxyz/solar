@@ -1204,13 +1204,13 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   to `2**64` or more, or to a length just below that, within the free memory
   pointer plus 63 bytes of `2**64`, where the allocation no longer fits. The
   same holds when malformed calldata gives a nested `bytes`, `string` or array
-  that is copied to memory a length of `2**64` or more, as in converting a
-  `bytes[] calldata` to `bytes[] memory`. Decoding the same input straight to
-  memory panics in both compilers.
+  that is copied to memory a length whose allocation does not fit below
+  `2**64`, as in converting a `bytes[] calldata` to `bytes[] memory`.
+  Decoding the same input straight to memory panics in both compilers.
 - Rationale: only assembly or malformed calldata can build such a value, and
-  the call reverts either way. Panicking first means checking the allocation size before the range
-  check, which adds a branch to every such copy; measured, it grew two runtime
-  corpus cases by 2 to 7 bytes.
+  the call reverts either way. Panicking first means checking the allocation
+  size before the range check, which adds a branch to every such copy;
+  measured, it grew two runtime corpus cases by 2 to 7 bytes.
 - Coverage: `tests/ui/codegen/run-call/calldata/calldata_slice_huge_length_copy.sol`.
 
 ### CODEGEN-015: A dirty later argument reverts before an earlier allocation panic
@@ -1603,21 +1603,25 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   where `solc` panics.
 - Coverage: `tests/ui/codegen/run-call/calldata/calldata_forged_slice_argument_order.sol`.
 
-### CODEGEN-038: A narrow fixed array copied from a wrapping calldata range reverts
+### CODEGEN-038: A fixed array copied from a wrapping calldata range reads its elements
 
 - ID: CODEGEN-038
 - Status: intentional
 - Difference: when a negative nested offset in malformed calldata puts a
-  fixed array of narrow elements, such as the `uint8[2]` field of a struct in
-  an `S[] calldata`, at `2**256 - 32`, its range wraps to end inside calldata
-  and passes the copy check in both compilers. `solar` then validates each
-  element at its wrapping address, reads the selector word at address 0, and
-  reverts. `solc` copies with a loop that compares the wrapped addresses, runs
-  no iterations, and returns `[0, 0]`.
-- Rationale: only malformed calldata reaches it, and `solar` is the stricter
-  of the two. Matching `solc` would mean copying narrow elements with a loop
-  that skips wrapped ranges, for input that no ABI encoder produces.
-- Coverage: `tests/ui/codegen/run-call/calldata/calldata_narrow_fixed_array_wrapped.sol`.
+  fixed array that is copied to memory, such as the `uint8[2]` field of a
+  struct in an `S[] calldata`, at `2**256 - 32`, its range wraps to end inside
+  calldata and passes the copy check in both compilers. `solar` then reads
+  each element at its wrapping address, so the second element is the selector
+  word at address 0: a narrow element type such as `uint8` fails its
+  validation and reverts, and a fixed array of arrays or of static structs,
+  such as `uint256[2][2]`, returns words from the start of calldata. `solc`
+  copies with a loop that compares the wrapped addresses, runs no iterations,
+  and returns zeros.
+- Rationale: only malformed calldata reaches it, and both compilers return
+  data that the calldata does not encode or revert. Matching `solc` would mean
+  copying fixed arrays with loops that skip wrapped ranges, for input that no
+  ABI encoder produces.
+- Coverage: `tests/ui/codegen/run-call/calldata/calldata_fixed_array_wrapped.sol`.
 
 ### CODEGEN-039: Encoding a wrapping calldata array of signed words copies one block
 
@@ -1635,21 +1639,22 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   than a loop.
 - Coverage: `tests/ui/codegen/run-call/abi-encode/abi_encode_calldata_wrapped_words.sol`.
 
-### CODEGEN-040: `abi.decode` of a forged long input accepts a struct offset of `2**64`
+### CODEGEN-040: `abi.decode` of a forged long input accepts an aggregate offset of `2**64`
 
 - ID: CODEGEN-040
 - Status: parity debt
 - Difference: after assembly sets the length of a `bytes` or calldata slice
   passed to `abi.decode` to `2**64` or more, `solar` accepts a head offset of
-  `2**64` or more for a dynamic struct, as long as it lies inside that length,
-  with or without revert strings. `solc` rejects every offset above `2**64 - 1`.
-  Offsets of arrays and `bytes` have the cap in both compilers.
+  `2**64` or more for a dynamic struct or a fixed array of dynamic values, such
+  as `bytes[2]`, as long as it lies inside that length, with or without revert
+  strings. `solc` rejects every offset above `2**64 - 1`. Offsets of dynamic
+  arrays and `bytes` have the cap in both compilers.
 - Rationale: the struct offset check compares the offset with the input
   length, which caps it for every input the compiler builds, including return
   data. Adding the cap for forged lengths would add it to every decoded
   return-data struct and to the shared memory decoders, measured at 30 bytes
   on one runtime corpus case.
-- Coverage: `tests/ui/codegen/run-call/abi-decode/abi_decode_long_input_struct_offset.sol`.
+- Coverage: `tests/ui/codegen/run-call/abi-decode/abi_decode_long_input_revert_strings.sol`.
 
 ### TYPECK-026: `@inheritdoc` references
 

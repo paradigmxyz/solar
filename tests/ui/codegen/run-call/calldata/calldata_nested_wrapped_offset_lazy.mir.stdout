@@ -166,3 +166,530 @@ fn @dp(arg0: slice<calldata>) -> ptr<memory> [selector=0x48174d1f, pure, abi_par
     mstore v37, v36
     ret v32
 }
+
+; function store(S[] calldata items) external returns (uint256) [selector 0x4147bb52]
+fn @store(arg0: slice<calldata>) -> i256 [selector=0x4147bb52, abi_params=[array<_, tuple<uint256, bytes>>], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = extract_value slice<calldata>, arg0, 1
+    v1 = gt v0, 0
+    v2 = eq v1, false
+    icall panic_if<0x32>, v2
+    v3 = extract_value slice<calldata>, arg0, 0
+    v4 = ptrtoint ptr<calldata> v3 to i256
+    v5 = add v4, 0
+    v6 = calldatasize
+    v7 = sub v6, v5
+    v8 = slt v7, 32
+    icall revert_if<calldata_tail_too_short>, v8
+    v9 = calldataload v5
+    v10 = ptrtoint ptr<calldata> v3 to i256
+    v11 = add v10, v9
+    v12 = calldatasize
+    v13 = ptrtoint ptr<calldata> v3 to i256
+    v14 = sub v12, v13
+    v15 = sub v14, 63
+    v16 = slt v9, v15
+    v17 = eq v16, false
+    icall revert_if<invalid_calldata_tail_offset>, v17
+    v18 = inttoptr i256 v11 to ptr<calldata>
+    v19 = make_calldata_slice v18, 32
+    v20 = extract_value slice<calldata>, v19, 0
+    v21 = alloc 64
+    v22 = calldatasize
+    v23 = ptrtoint ptr<calldata> v20 to i256
+    v24 = sub v22, v23
+    v25 = slt v24, 32
+    icall revert_if<calldata_tail_too_short>, v25
+    v26 = calldataload v20
+    mstore v21, v26
+    v27 = ptrtoint ptr<calldata> v20 to i256
+    v28 = add v27, 32
+    v29 = calldatasize
+    v30 = add v28, 32
+    v31 = lt v29, v30
+    icall revert_if<calldata_tail_too_short>, v31
+    v32 = calldataload v28
+    v33 = ptrtoint ptr<calldata> v20 to i256
+    v34 = add v33, v32
+    v35 = calldatasize
+    v36 = ptrtoint ptr<calldata> v20 to i256
+    v37 = sub v35, v36
+    v38 = sub v37, 31
+    v39 = slt v32, v38
+    v40 = eq v39, false
+    icall revert_if<invalid_calldata_tail_offset>, v40
+    v41 = calldataload v34
+    v42 = calldatasize
+    v43 = gt v41, 0xffffffffffffffff
+    icall revert_if<invalid_calldata_tail_length>, v43
+    v44 = add v34, 32
+    v45 = sub v42, v41
+    v46 = slt v45, v44
+    icall revert_if<calldata_tail_too_short>, v46
+    v47 = inttoptr i256 v44 to ptr<calldata>
+    v48 = make_calldata_slice v47, v41
+    v49 = extract_value slice<calldata>, v48, 1
+    v50 = add v49, 31
+    v51 = and v50, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v52 = add v51, 32
+    v53 = lt v52, v49
+    icall panic_if<0x41>, v53
+    v54 = alloc v52
+    mstore v54, v49
+    v55 = ptradd v54, 32
+    v56 = extract_value slice<calldata>, v48, 0
+    v57 = extract_value slice<calldata>, v48, 1
+    calldatacopy v55, v56, v57
+    v58 = ptrtoint ptr<memory> v54 to i256
+    v59 = ptradd v21, 32
+    mstore v59, v58
+    v60 = mload v21
+    sstore 0, v60 !metadata(storage=slot(0))
+    v61 = ptradd v21, 32
+    v62 = mload v61
+    v63 = inttoptr i256 v62 to ptr<memory>
+    icall @store_storage_bytes, 1, v63
+    v64 = sload 1 !metadata(storage=slot(1))
+    validate_storage_bytes v64
+    v65 = and v64, 1
+    v66 = eq v65, 1
+    v67 = sub 0, v65
+    v68 = or v67, 127
+    v69 = shr v64, 1
+    v70 = and v69, v68
+    v71 = checked_add uint256, v70, 1
+    ret v71
+}
+
+; function storeFixed(F[] calldata items) external returns (uint256) [selector 0xdf324482]
+fn @storeFixed(arg0: slice<calldata>) -> i256 [selector=0xdf324482, abi_params=[array<_, tuple<array<1, uint256>, bytes>>], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = extract_value slice<calldata>, arg0, 1
+    v1 = gt v0, 0
+    v2 = eq v1, false
+    icall panic_if<0x32>, v2
+    v3 = extract_value slice<calldata>, arg0, 0
+    v4 = ptrtoint ptr<calldata> v3 to i256
+    v5 = add v4, 0
+    v6 = calldatasize
+    v7 = sub v6, v5
+    v8 = slt v7, 32
+    icall revert_if<calldata_tail_too_short>, v8
+    v9 = calldataload v5
+    v10 = ptrtoint ptr<calldata> v3 to i256
+    v11 = add v10, v9
+    v12 = calldatasize
+    v13 = ptrtoint ptr<calldata> v3 to i256
+    v14 = sub v12, v13
+    v15 = sub v14, 63
+    v16 = slt v9, v15
+    v17 = eq v16, false
+    icall revert_if<invalid_calldata_tail_offset>, v17
+    v18 = inttoptr i256 v11 to ptr<calldata>
+    v19 = make_calldata_slice v18, 32
+    v20 = extract_value slice<calldata>, v19, 0
+    v21 = alloc 64
+    v22 = calldatasize
+    v23 = ptrtoint ptr<calldata> v20 to i256
+    v24 = sub v22, v23
+    v25 = slt v24, 32
+    icall revert_if<calldata_tail_too_short>, v25
+    v26 = alloc 32
+    v27 = make_calldata_slice v20, 32
+    v28 = extract_value slice<calldata>, v27, 0
+    v29 = extract_value slice<calldata>, v27, 1
+    calldatacopy v26, v28, v29
+    v30 = ptrtoint ptr<memory> v26 to i256
+    mstore v21, v30
+    v31 = ptrtoint ptr<calldata> v20 to i256
+    v32 = add v31, 32
+    v33 = calldatasize
+    v34 = add v32, 32
+    v35 = lt v33, v34
+    icall revert_if<calldata_tail_too_short>, v35
+    v36 = calldataload v32
+    v37 = ptrtoint ptr<calldata> v20 to i256
+    v38 = add v37, v36
+    v39 = calldatasize
+    v40 = ptrtoint ptr<calldata> v20 to i256
+    v41 = sub v39, v40
+    v42 = sub v41, 31
+    v43 = slt v36, v42
+    v44 = eq v43, false
+    icall revert_if<invalid_calldata_tail_offset>, v44
+    v45 = calldataload v38
+    v46 = calldatasize
+    v47 = gt v45, 0xffffffffffffffff
+    icall revert_if<invalid_calldata_tail_length>, v47
+    v48 = add v38, 32
+    v49 = sub v46, v45
+    v50 = slt v49, v48
+    icall revert_if<calldata_tail_too_short>, v50
+    v51 = inttoptr i256 v48 to ptr<calldata>
+    v52 = make_calldata_slice v51, v45
+    v53 = extract_value slice<calldata>, v52, 1
+    v54 = add v53, 31
+    v55 = and v54, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v56 = add v55, 32
+    v57 = lt v56, v53
+    icall panic_if<0x41>, v57
+    v58 = alloc v56
+    mstore v58, v53
+    v59 = ptradd v58, 32
+    v60 = extract_value slice<calldata>, v52, 0
+    v61 = extract_value slice<calldata>, v52, 1
+    calldatacopy v59, v60, v61
+    v62 = ptrtoint ptr<memory> v58 to i256
+    v63 = ptradd v21, 32
+    mstore v63, v62
+    v64 = mload v21
+    jump bb1
+  bb1:                                            ; preds = bb0, bb6
+    v65 = phi [bb0: 0], [bb6: v73]
+    v66 = lt v65, 1
+    jumpi v66, bb2, bb3
+  bb3:                                            ; preds = bb1
+    v74 = ptradd v21, 32
+    v75 = mload v74
+    v76 = inttoptr i256 v75 to ptr<memory>
+    icall @store_storage_bytes, 3, v76
+    v77 = sload 3 !metadata(storage=slot(3))
+    validate_storage_bytes v77
+    v78 = and v77, 1
+    v79 = eq v78, 1
+    v80 = sub 0, v78
+    v81 = or v80, 127
+    v82 = shr v77, 1
+    v83 = and v82, v81
+    v84 = checked_add uint256, v83, 1
+    ret v84
+  bb2:                                            ; preds = bb1
+    v67 = add v65, 2
+    v68 = lt v65, 1
+    jumpi v68, bb4, bb5
+  bb5:                                            ; preds = bb2
+    sstore v67, 0 !metadata(storage=offset(v65, 2))
+    jump bb6
+  bb4:                                            ; preds = bb2
+    v69 = shl v65, 5
+    v70 = inttoptr i256 v64 to ptr<memory>
+    v71 = ptradd v70, v69
+    v72 = mload v71
+    sstore v67, v72 !metadata(storage=offset(v65, 2))
+    jump bb6
+  bb6:                                            ; preds = bb4, bb5
+    v73 = add v65, 1
+    jump bb1
+}
+
+; function emitStruct(S[] calldata items) external returns (uint256) [selector 0x763b13d7]
+fn @emitStruct(arg0: slice<calldata>) -> i256 [selector=0x763b13d7, abi_params=[array<_, tuple<uint256, bytes>>], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = extract_value slice<calldata>, arg0, 1
+    v1 = gt v0, 0
+    v2 = eq v1, false
+    icall panic_if<0x32>, v2
+    v3 = extract_value slice<calldata>, arg0, 0
+    v4 = ptrtoint ptr<calldata> v3 to i256
+    v5 = add v4, 0
+    v6 = calldatasize
+    v7 = sub v6, v5
+    v8 = slt v7, 32
+    icall revert_if<calldata_tail_too_short>, v8
+    v9 = calldataload v5
+    v10 = ptrtoint ptr<calldata> v3 to i256
+    v11 = add v10, v9
+    v12 = calldatasize
+    v13 = ptrtoint ptr<calldata> v3 to i256
+    v14 = sub v12, v13
+    v15 = sub v14, 63
+    v16 = slt v9, v15
+    v17 = eq v16, false
+    icall revert_if<invalid_calldata_tail_offset>, v17
+    v18 = inttoptr i256 v11 to ptr<calldata>
+    v19 = make_calldata_slice v18, 32
+    v20 = extract_value slice<calldata>, v19, 0
+    v21 = alloc 64
+    v22 = calldatasize
+    v23 = ptrtoint ptr<calldata> v20 to i256
+    v24 = sub v22, v23
+    v25 = slt v24, 32
+    icall revert_if<calldata_tail_too_short>, v25
+    v26 = calldataload v20
+    mstore v21, v26
+    v27 = ptrtoint ptr<calldata> v20 to i256
+    v28 = add v27, 32
+    v29 = calldatasize
+    v30 = add v28, 32
+    v31 = lt v29, v30
+    icall revert_if<calldata_tail_too_short>, v31
+    v32 = calldataload v28
+    v33 = ptrtoint ptr<calldata> v20 to i256
+    v34 = add v33, v32
+    v35 = calldatasize
+    v36 = ptrtoint ptr<calldata> v20 to i256
+    v37 = sub v35, v36
+    v38 = sub v37, 31
+    v39 = slt v32, v38
+    v40 = eq v39, false
+    icall revert_if<invalid_calldata_tail_offset>, v40
+    v41 = calldataload v34
+    v42 = calldatasize
+    v43 = gt v41, 0xffffffffffffffff
+    icall revert_if<invalid_calldata_tail_length>, v43
+    v44 = add v34, 32
+    v45 = sub v42, v41
+    v46 = slt v45, v44
+    icall revert_if<calldata_tail_too_short>, v46
+    v47 = inttoptr i256 v44 to ptr<calldata>
+    v48 = make_calldata_slice v47, v41
+    v49 = extract_value slice<calldata>, v48, 1
+    v50 = add v49, 31
+    v51 = and v50, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v52 = add v51, 32
+    v53 = lt v52, v49
+    icall panic_if<0x41>, v53
+    v54 = alloc v52
+    mstore v54, v49
+    v55 = ptradd v54, 32
+    v56 = extract_value slice<calldata>, v48, 0
+    v57 = extract_value slice<calldata>, v48, 1
+    calldatacopy v55, v56, v57
+    v58 = ptrtoint ptr<memory> v54 to i256
+    v59 = ptradd v21, 32
+    mstore v59, v58
+    v60 = mload v21
+    v61 = ptradd v21, 32
+    v62 = mload v61
+    v63 = mload v62
+    v64 = add v63, 31
+    v65 = lt v64, v63
+    icall panic_if<0x41>, v65
+    v66 = and v64, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v67 = div v66, 32
+    v68 = add v67, 1
+    v69 = lt v68, 1
+    icall panic_if<0x41>, v69
+    v70 = mul v68, 32
+    v71 = gt v68, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    icall panic_if<0x41>, v71
+    v72 = add v70, 32
+    v73 = lt v72, 32
+    icall panic_if<0x41>, v73
+    v74 = alloc v72
+    mstore v74, v70
+    v75 = mload v21
+    v76 = ptradd v74, 32
+    mstore v76, v75
+    v77 = ptradd v21, 32
+    v78 = mload v77
+    v79 = mload v78
+    v80 = add v79, 31
+    v81 = lt v80, v79
+    icall panic_if<0x41>, v81
+    v82 = and v80, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v83 = eq v82, 0
+    jumpi v83, bb2, bb1
+  bb1:                                            ; preds = bb0
+    v84 = sub v82, 32
+    v85 = add v84, 32
+    v86 = ptradd v74, v85
+    v87 = ptradd v86, 32
+    mstore v87, 0
+    jump bb2
+  bb2:                                            ; preds = bb0, bb1
+    v88 = add v78, 32
+    v89 = inttoptr i256 v88 to ptr<memory>
+    v90 = make_memory_slice v89, v79
+    v91 = ptradd v74, 64
+    v92 = extract_value slice<memory>, v90, 0
+    v93 = extract_value slice<memory>, v90, 1
+    mcopy v91, v92, v93
+    v94 = add v82, 32
+    v95 = ptradd v74, 32
+    v96 = mload v74
+    v97 = keccak256 v95, v96
+    log 0, 0, 0xcb102dacdd115699e0d16d6b83f9e3121048dc75695e65060778efa355f50db7, v97
+    ret 1
+}
+
+; function emitFixed(F[] calldata items) external returns (uint256) [selector 0x296aec89]
+fn @emitFixed(arg0: slice<calldata>) -> i256 [selector=0x296aec89, abi_params=[array<_, tuple<array<1, uint256>, bytes>>], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = extract_value slice<calldata>, arg0, 1
+    v1 = gt v0, 0
+    v2 = eq v1, false
+    icall panic_if<0x32>, v2
+    v3 = extract_value slice<calldata>, arg0, 0
+    v4 = ptrtoint ptr<calldata> v3 to i256
+    v5 = add v4, 0
+    v6 = calldatasize
+    v7 = sub v6, v5
+    v8 = slt v7, 32
+    icall revert_if<calldata_tail_too_short>, v8
+    v9 = calldataload v5
+    v10 = ptrtoint ptr<calldata> v3 to i256
+    v11 = add v10, v9
+    v12 = calldatasize
+    v13 = ptrtoint ptr<calldata> v3 to i256
+    v14 = sub v12, v13
+    v15 = sub v14, 63
+    v16 = slt v9, v15
+    v17 = eq v16, false
+    icall revert_if<invalid_calldata_tail_offset>, v17
+    v18 = inttoptr i256 v11 to ptr<calldata>
+    v19 = make_calldata_slice v18, 32
+    v20 = extract_value slice<calldata>, v19, 0
+    v21 = alloc 64
+    v22 = calldatasize
+    v23 = ptrtoint ptr<calldata> v20 to i256
+    v24 = sub v22, v23
+    v25 = slt v24, 32
+    icall revert_if<calldata_tail_too_short>, v25
+    v26 = alloc 32
+    v27 = make_calldata_slice v20, 32
+    v28 = extract_value slice<calldata>, v27, 0
+    v29 = extract_value slice<calldata>, v27, 1
+    calldatacopy v26, v28, v29
+    v30 = ptrtoint ptr<memory> v26 to i256
+    mstore v21, v30
+    v31 = ptrtoint ptr<calldata> v20 to i256
+    v32 = add v31, 32
+    v33 = calldatasize
+    v34 = add v32, 32
+    v35 = lt v33, v34
+    icall revert_if<calldata_tail_too_short>, v35
+    v36 = calldataload v32
+    v37 = ptrtoint ptr<calldata> v20 to i256
+    v38 = add v37, v36
+    v39 = calldatasize
+    v40 = ptrtoint ptr<calldata> v20 to i256
+    v41 = sub v39, v40
+    v42 = sub v41, 31
+    v43 = slt v36, v42
+    v44 = eq v43, false
+    icall revert_if<invalid_calldata_tail_offset>, v44
+    v45 = calldataload v38
+    v46 = calldatasize
+    v47 = gt v45, 0xffffffffffffffff
+    icall revert_if<invalid_calldata_tail_length>, v47
+    v48 = add v38, 32
+    v49 = sub v46, v45
+    v50 = slt v49, v48
+    icall revert_if<calldata_tail_too_short>, v50
+    v51 = inttoptr i256 v48 to ptr<calldata>
+    v52 = make_calldata_slice v51, v45
+    v53 = extract_value slice<calldata>, v52, 1
+    v54 = add v53, 31
+    v55 = and v54, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v56 = add v55, 32
+    v57 = lt v56, v53
+    icall panic_if<0x41>, v57
+    v58 = alloc v56
+    mstore v58, v53
+    v59 = ptradd v58, 32
+    v60 = extract_value slice<calldata>, v52, 0
+    v61 = extract_value slice<calldata>, v52, 1
+    calldatacopy v59, v60, v61
+    v62 = ptrtoint ptr<memory> v58 to i256
+    v63 = ptradd v21, 32
+    mstore v63, v62
+    v64 = mload v21
+    jump bb1
+  bb1:                                            ; preds = bb0, bb2
+    v65 = phi [bb0: 0], [bb2: v74]
+    v66 = phi [bb0: 0], [bb2: v72]
+    v67 = lt v65, 1
+    jumpi v67, bb2, bb3
+  bb3:                                            ; preds = bb1
+    v75 = add v66, 0
+    v76 = lt v75, 0
+    icall panic_if<0x41>, v76
+    v77 = ptradd v21, 32
+    v78 = mload v77
+    v79 = mload v78
+    v80 = add v79, 31
+    v81 = lt v80, v79
+    icall panic_if<0x41>, v81
+    v82 = and v80, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v83 = div v82, 32
+    v84 = add v75, v83
+    v85 = lt v84, v75
+    icall panic_if<0x41>, v85
+    v86 = mul v84, 32
+    v87 = gt v84, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    icall panic_if<0x41>, v87
+    v88 = add v86, 32
+    v89 = lt v88, 32
+    icall panic_if<0x41>, v89
+    v90 = alloc v88
+    mstore v90, v86
+    v91 = mload v21
+    jump bb4
+  bb4:                                            ; preds = bb3, bb5
+    v92 = phi [bb3: 0], [bb5: v103]
+    v93 = phi [bb3: 0], [bb5: v101]
+    v94 = lt v92, 1
+    jumpi v94, bb5, bb6
+  bb6:                                            ; preds = bb4
+    v104 = ptradd v21, 32
+    v105 = mload v104
+    v106 = mload v105
+    v107 = add v106, 31
+    v108 = lt v107, v106
+    icall panic_if<0x41>, v108
+    v109 = and v107, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v110 = eq v109, 0
+    jumpi v110, bb8, bb7
+  bb7:                                            ; preds = bb6
+    v111 = sub v109, 32
+    v112 = add v111, v93
+    v113 = ptradd v90, v112
+    v114 = ptradd v113, 32
+    mstore v114, 0
+    jump bb8
+  bb8:                                            ; preds = bb6, bb7
+    v115 = add v105, 32
+    v116 = inttoptr i256 v115 to ptr<memory>
+    v117 = make_memory_slice v116, v106
+    v118 = ptradd v90, v93
+    v119 = ptradd v118, 32
+    v120 = extract_value slice<memory>, v117, 0
+    v121 = extract_value slice<memory>, v117, 1
+    mcopy v119, v120, v121
+    v122 = add v109, v93
+    v123 = ptradd v90, 32
+    v124 = mload v90
+    v125 = keccak256 v123, v124
+    log 0, 0, 0x74b5e082c90addfabb5b07455c2758aa0e9e6481239f511b3aebc66064842da6, v125
+    ret 1
+  bb5:                                            ; preds = bb4
+    v95 = shl v92, 5
+    v96 = inttoptr i256 v91 to ptr<memory>
+    v97 = ptradd v96, v95
+    v98 = mload v97
+    v99 = ptradd v90, v93
+    v100 = ptradd v99, 32
+    mstore v100, v98
+    v101 = add v93, 32
+    v102 = lt v101, v93
+    icall panic_if<0x41>, v102
+    v103 = add v92, 1
+    jump bb4
+  bb2:                                            ; preds = bb1
+    v68 = shl v65, 5
+    v69 = inttoptr i256 v64 to ptr<memory>
+    v70 = ptradd v69, v68
+    v71 = mload v70
+    v72 = add v66, 1
+    v73 = lt v72, v66
+    icall panic_if<0x41>, v73
+    v74 = add v65, 1
+    jump bb1
+}
+
+fn @store_storage_bytes(arg0: i256, arg1: ptr<memory>) {
+  bb0:
+    store_storage_bytes arg0, arg1
+    ret
+}

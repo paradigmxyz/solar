@@ -14,12 +14,7 @@ contract AbiDecodeLongInputFixedArray {
     }
 
     function fixedArray() external pure returns (uint256) {
-        bytes memory data = new bytes(32);
-        assembly {
-            mstore(add(data, 32), 42)
-            mstore(data, sub(shl(255, 1), 1))
-        }
-        return abi.decode(data, (uint256[1]))[0];
+        return abi.decode(longInput(), (uint256[1]))[0];
     }
 
     function fixedArrayCalldata(bytes calldata d) external pure returns (uint256) {
@@ -31,24 +26,22 @@ contract AbiDecodeLongInputFixedArray {
     }
 
     function structFixedArray() external pure returns (uint256) {
-        bytes memory data = new bytes(32);
-        assembly {
-            mstore(add(data, 32), 42)
-            mstore(data, sub(shl(255, 1), 1))
-        }
-        return abi.decode(data, (S)).a[0];
+        return abi.decode(longInput(), (S)).a[0];
     }
 
     function scalar() external pure returns (uint256) {
-        bytes memory data = new bytes(32);
-        assembly {
-            mstore(add(data, 32), 42)
-            mstore(data, sub(shl(255, 1), 1))
-        }
-        return abi.decode(data, (uint256));
+        return abi.decode(longInput(), (uint256));
     }
 
     function plain(bytes memory data) external pure returns (uint256) {
         return abi.decode(data, (uint256[1]))[0];
+    }
+
+    function longInput() internal pure returns (bytes memory data) {
+        data = new bytes(32);
+        assembly {
+            mstore(add(data, 32), 42)
+            mstore(data, sub(shl(255, 1), 1))
+        }
     }
 }

@@ -258,8 +258,8 @@ fn @test(arg0: slice<calldata>) [selector=0x787210b9, abi_params=[array<_, array
     icall revert_if<invalid_calldata_tail_length>, v59
     v60 = mul v57, 32
     v61 = add v50, 32
-    v62 = add v61, v60
-    v63 = lt v58, v62
+    v62 = sub v58, v60
+    v63 = slt v62, v61
     icall revert_if<calldata_tail_too_short>, v63
     v64 = mul v57, 32
     v65 = gt v57, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
@@ -595,8 +595,8 @@ fn @test2(arg0: slice<calldata>) [selector=0x56647b67, abi_params=[array<_, arra
     icall revert_if<invalid_calldata_tail_length>, v131
     v132 = mul v129, 32
     v133 = add v122, 32
-    v134 = add v133, v132
-    v135 = lt v130, v134
+    v134 = sub v130, v132
+    v135 = slt v134, v133
     icall revert_if<calldata_tail_too_short>, v135
     v136 = mul v129, 32
     v137 = gt v129, 0x7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff

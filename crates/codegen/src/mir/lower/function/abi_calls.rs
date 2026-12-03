@@ -804,13 +804,14 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             }
             TyKind::Elementary(ElementaryType::Bytes | ElementaryType::String) => {
                 // value = materialize_calldata_bytes(position)
-                Some(self.materialize_calldata_bytes_at(value_pos, validate_bounds))
+                Some(self.materialize_calldata_bytes_at(value_pos, validate_bounds, decoded))
             }
             TyKind::DynArray(element) | TyKind::Slice(element) => {
                 let length = self.builder.load(value_pos, PtrLocation::Calldata);
                 let element_type = self.types.abi_type(element)?;
                 let stride = validate_bounds.then(|| element_type.head_size());
-                let data = self.calldata_tail_data(value_pos, length, stride, !is_calldata);
+                let data =
+                    self.calldata_tail_data(value_pos, length, stride, !is_calldata && decoded);
                 if is_calldata {
                     // value = calldata_slice(position + 32, calldataload(position))
                     return Some(self.builder.make_slice(data, length, PtrLocation::Calldata));
@@ -1022,13 +1023,14 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         &mut self,
         position: ValueId,
         validate_bounds: bool,
+        decoded: bool,
     ) -> ValueId {
         // len = calldataload(position)
-        // data = calldata_copy_data(position + 32, len, 1)
+        // data = calldata_{copy,tail}_data(position + 32, len, 1)
         // slice = calldata(data, len)
         // return materialize_memory_slice(slice)
         let length = self.builder.load(position, PtrLocation::Calldata);
-        let data = self.calldata_tail_data(position, length, validate_bounds.then_some(1), true);
+        let data = self.calldata_tail_data(position, length, validate_bounds.then_some(1), decoded);
         let slice = self.builder.make_slice(data, length, PtrLocation::Calldata);
         self.materialize_memory_slice(slice)
     }
@@ -1059,7 +1061,11 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         if validate_bounds {
             // check_range(base, length * element_head_size)
             let head_size = self.builder.imm(length.checked_mul(element_head_size)?);
-            self.check_calldata_copy_range(base, head_size);
+            if decoded {
+                self.check_calldata_copy_range(base, head_size);
+            } else {
+                self.check_calldata_range(base, head_size);
+            }
         }
         // object = fixed_array(length)
         let byte_length = length.checked_mul(32)?;
@@ -1123,7 +1129,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             // check_copy_range(base + array.offset, array.size) for each fixed array
             let head_size = self.builder.imm(head_size);
             self.check_calldata_range(base, head_size);
-            self.check_calldata_fixed_array_ranges(&abis, base, 0);
+            if decoded {
+                self.check_calldata_fixed_array_ranges(&abis, base, 0);
+            }
             false
         } else {
             validate_bounds

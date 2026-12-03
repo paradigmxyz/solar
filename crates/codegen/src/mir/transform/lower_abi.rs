@@ -2399,9 +2399,8 @@ impl LowerAbiCx {
     /// `base + offset + 32`. An unbounded one keeps the `u64::MAX` test, since `abi.decode` of a
     /// long input would otherwise accept offsets solc rejects, and compares the head end with the
     /// input end as signed values, which rejects every offset once inline assembly sets a length
-    /// that puts the input end at or above `2**255`. That matches solc's
-    /// `iszero(slt(add(target, 31), input_end))` for every target but `2**255 - 32`, which only a
-    /// forged base reaches, without its extra `iszero`.
+    /// that puts the input end at or above `2**255`. This differs from solc's
+    /// `iszero(slt(add(target, 31), input_end))` only for a forged target of `2**255 - 32`.
     fn fused_offset_invalid(
         builder: &mut FunctionBuilder<'_>,
         base: ValueId,
@@ -2700,6 +2699,8 @@ fn decode_tuple(
     {
         // solc's fixed array decoder compares the array's offset with the input end as signed
         // values, which rejects an input that inline assembly made end at or above 2**255.
+        // NOTE: One check at the base agrees with solc's check at each array unless assembly
+        // also forged the base of a calldata input to just below 2**255.
         // if !(base + 31 <s input_end) { revert }
         builder.switch_to_block(current);
         let last = builder.add_offset(base, 31);
