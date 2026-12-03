@@ -27,7 +27,7 @@ inductive MemoryOp where
   | calldataLoad | calldataSize | calldataCopy | returnDataSize | returnDataCopy | returnDataBytes
 
 inductive SlotOp where
-  | mapping | bytesKey | arrayData | arrayElement (stride : Nat)
+  | mapping | bytesKey | arrayData | arrayElement (stride : Nat) | namespace
 
 inductive StorageBytesOp where
   | validate | load | store | literal (bytes : List Byte) | clear
@@ -37,7 +37,83 @@ inductive ArrayElement where
 
 inductive MessageOp where
   | raw (opcode : Nat)
-  | address (opcode : Nat) (hasValue : Bool)
+  | address (opcode : Nat) (hasGas hasValue hasInput outputWord clearWord : Bool)
+
+inductive StorageObjectOp where
+  | bytes (op : StorageBytesOp)
+  | array (element : ArrayElement) (variants : Option Nat)
+
+inductive ContextOp where
+  | environment (opcode : Nat)
+  | heapFloor (function : String)
+  | frameAddress (function : String) (offset : Nat)
+  | constructorRange (isEnd : Bool)
+  | dataSize (id addend : Nat) (aligned : Bool)
+  | immutableRead (id width : Nat) (signed : Bool)
+  | immutableStore (id : Nat)
+  | library (id : Nat)
+  | gasSample
+
+inductive AbiRule where
+  | any | uint (bits : Nat) | left (bits : Nat) | sint (bits : Nat) | boolean | enumeration (bound : Nat)
+  deriving BEq
+
+
+inductive AbiShape where
+  | scalar (rule : AbiRule) (function : Bool) (width : Nat)
+  | bytes
+  | array (element : AbiShape) (length : Option Nat)
+  | tuple (fields : List AbiShape)
+
+inductive AbiEncodeShape where
+  | word (cleanup : AbiRule)
+  | function
+  | bytes (location : Nat)
+  | array (element : AbiEncodeShape) (length : Option Nat) (location : Nat) (blockCopy : Bool)
+  | tuple (fields : List AbiEncodeShape)
+
+inductive PackedInput where
+  | literal (bytes : List SolarTV.Execution.Byte)
+  | scalar (index size : Nat) (fixedBytes : Bool)
+  | bytes (index location : Nat)
+
+  | array (index : Nat) (element : AbiEncodeShape) (object : Bool) (location : Nat)
+      (length : Option Nat) (stride : Nat) (wordwise : Bool)
+
+inductive RequireOp where
+  | literal (bytes : List Byte)
+  | short
+  | encode (custom : Bool) (shapes : List AbiEncodeShape) (memorySlices : List Bool)
+
+inductive AbiOp where
+  | encode (mode : Nat) (hasBase hasSelector : Bool) (functions : List Bool)
+  | decode (rule : Option AbiRule) (function calldata : Bool)
+  | decodeTree (shapes : List AbiShape) (calldata : Bool)
+  | encodeTree (mode : Nat) (hasBase hasSelector : Bool) (shapes : List AbiEncodeShape) (memorySlices : List Bool)
+  | validate (rule : AbiRule)
+  | packed (parts : List PackedInput) (hash : Bool)
+  | require (op : RequireOp)
+
+structure FunctionPlacement where
+  heapFloor : Option EvmRules.Word := none
+  frameBase : Option EvmRules.Word := none
+  returnBuffer : Option EvmRules.Word := none
+  frameBases : List EvmRules.Word := []
+
+inductive DeferredPlacement where
+  | fixed (address : EvmRules.Word) (size : Nat)
+  | heap (size : Nat)
+
+structure Layout where
+  code : Option (List SolarTV.Execution.Byte) := none
+  functions : List (String × FunctionPlacement) := []
+  constructor : Option (Nat × Nat) := none
+  data : List (Nat × (Nat × Nat)) := []
+  immutableSlots : List (Nat × Nat) := []
+  immutableValues : List (Nat × EvmRules.Word) := []
+  libraries : List (Nat × EvmRules.Word) := []
+  gasBefore : Option Nat := none
+  allocations : List (String × List (Nat × DeferredPlacement)) := []
 
 inductive Operation where
   | binary (op : MIR.Op) (width : Nat)
@@ -45,28 +121,30 @@ inductive Operation where
   | unary (op : Word.Unary) (width : Nat)
   | shift (op : Word.Shift) (width : Nat)
   | wordBinary (op : MIR.WordBinary)
-  | ternary (op : MIR.Ternary)
+  | ternary (op : MIR.Ternary) (checkedModulus : Bool)
   | word | pointerAdd | lowBits (width : Nat) | signExtend (source target : Nat)
   | notEqual | select
   | checked (op : MIR.CheckedOp) (width : Nat) (signed : Bool)
   | checkedPower (width : Nat) (signed : Bool)
-  | check (zero : Bool) (panic : Option Word)
+  | check (zero : Bool) (panic : Option Word) (message : Option (List Byte))
   | memory (op : MemoryOp)
   | storage (transient write : Bool)
-  | environment (opcode : Nat)
+  | context (op : ContextOp)
+  | abi (op : AbiOp)
   | log (topics : Nat)
   | call (callee : Nat)
   | freePointer
   | allocate (zeroed checked : Bool)
+  | deferredAllocate (function : String) (site : Nat) (zeroed checked : Bool)
   | external (op : MessageOp)
   | insertValue (ty : ValueType) (index : Nat)
   | extractValue (ty : ValueType) (index : Nat)
   | makeSlice (location : Nat)
   | slot (op : SlotOp)
-  | storageBytes (op : StorageBytesOp)
-  | dataCopy (bytes : List Byte) (offset : Nat)
-  | storageArray (element : ArrayElement) (variants : Option Nat)
+  | object (op : StorageObjectOp)
+  | dataCopy (id : Nat) (bytes : Option (List Byte)) (relocations : List (Nat × Nat)) (offset : Nat)
   | frame (write : Bool) (address : Word) (ty : ValueType)
+  | internalFrame (write : Bool) (function : String) (offset : Nat) (ty : ValueType)
 
 structure Instruction where
   result : Option Nat
@@ -88,7 +166,8 @@ inductive Terminator where
   | returndata (offset size : Operand)
   | reverted (offset size : Operand)
   | tailCall (callee : Nat) (args : List Operand)
-  | stop | invalid
+  | selfdestruct (beneficiary : Operand)
+  | stop | invalid | revertReturnData
 
 structure Block where
   phis : List Phi
@@ -100,6 +179,7 @@ structure Function where
   params : List ValueType
   returns : List ValueType
   blocks : List Block
+  returnBuffer : Option String := none
 
 abbrev Functions := List (Nat × Function)
 
@@ -110,6 +190,7 @@ structure Cursor where
   next : Nat := 0
   entered : Bool := false
   predecessor : Option Nat := none
+  returnOwner : Option Nat := none
 
 structure Config where
   fork : Fork
@@ -120,6 +201,10 @@ structure Config where
   callDepth : Nat := 128
   externalConfig : Option EVM.State.Config := none
   creationGas : List Nat := []
+  layout : Layout := {}
+  builtinGas : List Nat := []
+  debugReverts : Bool := false
+  messageGas : Option (List Nat) := none
 
 structure Frame where
   world : Journal
@@ -128,6 +213,8 @@ structure Frame where
   locals : List (Nat × Value) := []
   returnData : List Byte := []
   creationIndex : Nat := 0
+  builtinIndex : Nat := 0
+  messageGas : List Nat := []
 
 /-- A caller continuation owns its SSA snapshot, not a private copy of execution memory. -/
 structure Continuation where
@@ -141,6 +228,7 @@ inductive Completion where
   | success (data : List Byte)
   | reverted (data : List Byte)
   | invalid
+  | outOfGas
 
 structure Result where
   completion : Completion
@@ -148,6 +236,8 @@ structure Result where
   memory : List Byte
   returnData : List Byte := []
   creationIndex : Nat := 0
+  builtinIndex : Nat := 0
+  messageGas : List Nat := []
 
 abbrev Run := Except String Result
 abbrev Step := Except String (Outcome (Option Word × Frame))
@@ -172,6 +262,12 @@ def readValue (frame : Frame) (operand : Operand) : Except String Value := do
 def read (frame : Frame) (operand : Operand) : Except String Word := do
   (← readValue frame operand).word
 
+/-- Read a typed scalar without widening through an intermediate word. -/
+def readBits (width : Nat) (frame : Frame) (operand : Operand) : Except String (BitVec width) := do
+  let .scalar value ← readValue frame operand | .error "non-scalar MIR operand"
+  if h : value.width = width then return value.bits.cast h
+  else .error "MIR scalar operand width mismatch"
+
 def put (locals : List (Nat × α)) (id : Nat) (value : α) : List (Nat × α) :=
   (id,value) :: locals.filter (·.1 != id)
 
@@ -188,5 +284,6 @@ def enter (predecessor : Option Nat) (phis : List Phi) (frame : Frame) : Except 
 def failureData : RevertData → List Byte
   | .empty => []
   | .panic code => [0x4e,0x48,0x7b,0x71] ++ wordBytes code
+  | .data bytes => bytes
 
 end SolarTV.MIR.State

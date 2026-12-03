@@ -1,6 +1,10 @@
 import SolarTV.MIR.State.StorageArrays
 import SolarTV.MIR.State.Aggregates
 import SolarTV.MIR.State.Frames
+import SolarTV.MIR.State.Links
+import SolarTV.MIR.State.Abi
+import SolarTV.MIR.State.AbiRequire
+import SolarTV.MIR.State.PackedRefs
 import SolarTV.Keccak
 
 /-! Direct MIR scalar and state-operation semantics. Typed arithmetic reuses MIR's
@@ -36,7 +40,8 @@ def returnDataBytes (frame : Frame) : Step := do
   | .invalid => return .invalid
   | _ => .error "MIR returndata allocation result missing"
 
-def memoryOperation (cfg : Config) (frame : Frame) (op : MemoryOp) (args : List Word) : Step := do
+def memoryOperation (cfg : Config) (frame : Frame) (op : MemoryOp) (args : List Word)
+    (hash : List Byte → Word := Keccak.hash) : Step := do
   match op,args with
   | .returnDataBytes,[] => returnDataBytes frame
   | .size,[] => value frame (BitVec.ofNat 256 frame.memory.length)
@@ -65,8 +70,18 @@ def memoryOperation (cfg : Config) (frame : Frame) (op : MemoryOp) (args : List 
     effect {frame with memory := writeBytes memory offset.toNat (List.replicate size.toNat 0)}
   | .hash,[offset,size] =>
     let memory ← expand frame.memory offset.toNat size.toNat
-    value {frame with memory} (Keccak.hash (readBytes memory offset.toNat size.toNat))
+    value {frame with memory} (hash (readBytes memory offset.toNat size.toNat))
   | _,_ => .error "MIR memory operand count"
+
+/-- A semantic immutable write and its constructor staging store are the
+same memory action for the bound placement. -/
+theorem immutable_store_as_memory (cfg : Config) (frame : Frame) (id address : Nat)
+    (word : Word) (fits : address < 2^256)
+    (slot : layoutBinding cfg.layout.immutableSlots id = some address) :
+    layoutOperation cfg frame (.immutableStore id) [word] =
+      memoryOperation cfg frame .store [BitVec.ofNat 256 address,word] := by
+  simp [layoutOperation, memoryOperation, required, slot, Bind.bind, Except.bind,
+    Pure.pure, Except.pure, effect, BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits, wordBytes]
 
 def storageOperation (cfg : Config) (frame : Frame) (transient write : Bool) (args : List Word) : Step := do
   let owner := cfg.environment.address
@@ -85,6 +100,14 @@ def storageOperation (cfg : Config) (frame : Frame) (transient write : Bool) (ar
 
 def contextOperation (cfg : Config) (frame : Frame) (opcode : Nat) (args : List Word) : Step :=
   match opcode,args with
+  | 0x38,[] => do
+    let code ← required cfg.layout.code "missing explicit MIR code image"
+    value frame (BitVec.ofNat 256 code.length)
+  | 0x39,[destination,offset,count] => do
+    if count == 0 then return .returned (none,frame)
+    let code ← required cfg.layout.code "missing explicit MIR code image"
+    let memory ← expand frame.memory destination.toNat count.toNat
+    effect {frame with memory := writeBytes memory destination.toNat (readBytes code offset.toNat count.toNat)}
   | 0x31,[argument] | 0x3b,[argument] | 0x3f,[argument] =>
     let target := argument.setWidth 160
     if opcode != 0x31 && target == cfg.environment.address then
@@ -110,39 +133,43 @@ def contextOperation (cfg : Config) (frame : Frame) (opcode : Nat) (args : List 
     value frame (Execution.environmentValue cfg.fork cfg.context opcode 0)
   | _,_ => .error "unmodeled MIR context read"
 
-def operation (cfg : Config) (frame : Frame) (op : Operation) (args : List Word) : Step := do
+def operation (cfg : Config) (frame : Frame) (op : Operation) (args : List Word) (activation : Nat := 0) (hash : List Byte → Word := Keccak.hash) : Step := do
   match op,args with
   | .binary op width,[a,b] => value frame (widenBits (MIR.eval op (wordBits width a) (wordBits width b)))
   | .comparison op width,[a,b] => value frame (widenBits (MIR.compare op (wordBits width a) (wordBits width b)))
   | .unary op width,[a] => value frame (widenBits (MIR.unary op (wordBits width a)))
   | .shift op width,[amount,v] => value frame (widenBits (MIR.shift op (wordBits width v) (wordBits width amount)))
   | .wordBinary op,[a,b] => value frame (MIR.wordBinary op a b)
-  | .ternary op,[a,b,c] => value frame (MIR.ternary op a b c)
+  | .ternary op checked,[a,b,c] =>
+    if checked && c == 0 then return .reverted (.panic 0x12)
+    else value frame (MIR.ternary op a b c)
   | .word,[a] => value frame a
   | .freePointer,[] => freePointer frame
   | .allocate zeroed checked,[size] => allocate frame size zeroed checked
+  | .deferredAllocate function site zeroed checked,[size] => deferredAllocate cfg frame function site size zeroed checked
   | .insertValue ..,_ | .extractValue ..,_ | .makeSlice ..,_ => .error "aggregate operation needs typed operands"
-  | .storageBytes .validate,[header] =>
+  | .object (.bytes .validate),[header] =>
     match bytesHeader header with | .ok _ => effect frame | .error data => return .reverted data
-  | .storageBytes .load,[slot] => loadStorageBytes cfg frame slot
-  | .storageBytes .store,[slot,object] => storeStorageBytes cfg frame slot object none
-  | .storageBytes (.literal bytes),[slot] => storeStorageBytes cfg frame slot 0 (some bytes)
-  | .storageBytes .clear,[slot,first,last] => clearStorageWords cfg frame slot first last
-  | .storageArray element variants,[slot] => loadStorageArray cfg frame slot element variants
-  | .dataCopy bytes offset,[destination,count] =>
-    if offset + count.toNat > bytes.length then .error "datacopy past its data" else
-    let memory ← expand frame.memory destination.toNat count.toNat
-    effect {frame with memory := writeBytes memory destination.toNat (readBytes bytes offset count.toNat)}
+  | .object (.bytes .load),[slot] => loadStorageBytes cfg frame slot
+  | .object (.bytes .store),[slot,object] => storeStorageBytes cfg frame slot object none
+  | .object (.bytes (.literal bytes)),[slot] => storeStorageBytes cfg frame slot 0 (some bytes)
+  | .object (.bytes .clear),[slot,first,last] => clearStorageWords cfg frame slot first last
+  | .object (.array element variants),[slot] => loadStorageArray cfg frame slot element variants
+  | .dataCopy id bytes relocations offset,[destination,count] =>
+    copyData cfg frame id bytes relocations offset destination count
   | .slot .mapping,[key,slot] =>
-    let (word,next) ← fixedSlot frame [key,slot]
+    let (word,next) ← fixedSlot frame [key,slot] hash
     value next word
   | .slot .arrayData,[slot] =>
-    let (word,next) ← fixedSlot frame [slot]
+    let (word,next) ← fixedSlot frame [slot] hash
     value next word
   | .slot (.arrayElement stride),[slot,index] =>
-    let (word,next) ← fixedSlot frame [slot]
+    let (word,next) ← fixedSlot frame [slot] hash
     value next (word + index * BitVec.ofNat 256 stride)
   | .slot .bytesKey,_ => .error "bytes mapping needs typed operands"
+  | .slot .namespace,[object] =>
+    let (word,next) ← namespaceSlot frame object
+    value next word
   | .external _,_ => .error "external instruction requires MIR machine context"
   | .call _,_ => .error "internal call requires MIR machine context"
   | .pointerAdd,[pointer,offset] => value frame (pointer + offset)
@@ -152,13 +179,18 @@ def operation (cfg : Config) (frame : Frame) (op : Operation) (args : List Word)
   | .select,[c,a,b] => value frame (if c = 0 then b else a)
   | .checked op width signed,[a,b] => checkedResult frame (MIR.checked op signed (wordBits width a) (wordBits width b))
   | .checkedPower width signed,[a,b] => checkedResult frame (MIR.checkedPower signed (wordBits width a) b.toNat)
-  | .check zero panic,[condition] =>
+  | .check zero panic message,[condition] =>
     if (condition == 0) == zero then
-      return .reverted (match panic with | none => .empty | some code => .panic code)
+      return .reverted (match panic with
+        | some code => .panic code
+        | none => if cfg.debugReverts then
+            message.map (fun bytes => RevertData.fromBytes (requireLiteral bytes)) |>.getD .empty
+          else .empty)
     else effect frame
-  | .memory op,args => memoryOperation cfg frame op args
+  | .memory op,args => memoryOperation cfg frame op args hash
   | .storage transient write,args => storageOperation cfg frame transient write args
-  | .environment opcode,args => contextOperation cfg frame opcode args
+  | .context (.environment opcode),args => contextOperation cfg frame opcode args
+  | .context op,args => layoutOperation cfg frame op args activation
   | .log count,offset :: size :: topics =>
     if count != topics.length then .error "MIR log topic count" else
     if cfg.environment.isStatic then return .invalid else
@@ -180,9 +212,58 @@ def assign (next : Frame) (result : Option Nat) (ty : ValueType) (word : Option 
       assignValue next result ty (.scalar (Scalar.ofWord ty.width word))
   | _,_ => .error "MIR result arity mismatch"
 
-def instruction (cfg : Config) (frame : Frame) (inst : Instruction) : Step := do
+def instruction (cfg : Config) (frame : Frame) (inst : Instruction) (activation : Nat := 0) (hash : List Byte → Word := Keccak.hash) : Step := do
   if inst.opcode.any (fun opcode => !cfg.available.contains opcode) then return .invalid
   match inst.operation,inst.operands with
+  | .binary op 1,[a,b] =>
+    let a ← readBits 1 frame a
+    let b ← readBits 1 frame b
+    assignValue frame inst.result inst.ty (.scalar ⟨1,MIR.eval op a b⟩)
+  | .shift op width,[amount,value] =>
+    let amount ← readBits width frame amount
+    let value ← readBits width frame value
+    assignValue frame inst.result inst.ty (.scalar ⟨width,MIR.shift op value amount⟩)
+  | .notEqual,[a,b] =>
+    let a ← read frame a
+    let b ← read frame b
+    assignValue frame inst.result inst.ty (.scalar ⟨1,if a = b then 0 else 1⟩)
+  | .abi (.encode mode hasBase hasSelector functions),_ =>
+    let args ← inst.operands.mapM (read frame)
+    let (value,next) ← abiEncode frame mode hasBase hasSelector functions args
+    assignValue next inst.result inst.ty value
+  | .abi (.decode rule function calldata),[input] =>
+    let result ← abiDecode cfg frame rule function calldata (← readValue frame input)
+    match result with
+    | .returned (word,next) => assign next inst.result inst.ty word
+    | .reverted data => return .reverted data
+    | .invalid => return .invalid
+  | .abi (.require op),operands =>
+    let args ← operands.mapM (readValue frame)
+    abiRequirePayload cfg frame op args
+  | .abi (.encodeTree mode hasBase hasSelector shapes memorySlices),operands =>
+    let args ← operands.mapM (readValue frame)
+    match ← abiEncodeTree cfg frame mode hasBase hasSelector shapes memorySlices args with
+    | .returned (value,next) => assignValue next inst.result inst.ty value
+    | .reverted data => return .reverted data
+    | .invalid => return .invalid
+  | .abi (.decodeTree shapes calldata),[input] =>
+    match ← abiDecodeTree cfg frame shapes calldata (← readValue frame input) with
+    | .returned (value,next) =>
+      match value with
+      | none => if inst.result.isNone then effect next else .error "ABI decode result arity"
+      | some value => assignValue next inst.result inst.ty value
+    | .reverted data => return .reverted data
+    | .invalid => return .invalid
+  | .abi (.validate rule),[input] =>
+    let word ← read frame input
+    abiObligation rule word
+    effect frame
+  | .abi (.packed parts hash),_ =>
+    let args ← inst.operands.mapM (readValue frame)
+    match ← abiPackedValues cfg frame parts hash args with
+    | .returned (word,next) => assign next inst.result inst.ty word
+    | .reverted data => return .reverted data
+    | .invalid => return .invalid
   | .insertValue ty index,[aggregate,field] =>
     let aggregate ← readValue frame aggregate
     let value ← readValue frame field
@@ -204,7 +285,7 @@ def instruction (cfg : Config) (frame : Frame) (inst : Instruction) : Step := do
     let (word,next) ← bytesSlot cfg frame key slot
     assign next inst.result inst.ty (some word)
   | .select,[condition,yes,no] =>
-    let condition ← read frame condition
+    let condition ← readBits 1 frame condition
     let yes ← readValue frame yes
     let no ← readValue frame no
     assignValue frame inst.result inst.ty (if condition = 0 then no else yes)
@@ -214,12 +295,36 @@ def instruction (cfg : Config) (frame : Frame) (inst : Instruction) : Step := do
   | .frame true address ty,[operand] =>
     let value ← readValue frame operand
     effect (← storeFrame frame address ty value)
+  | .internalFrame false name offset ty,[] =>
+    let address := (← activationBase cfg name activation)+BitVec.ofNat 256 offset
+    let (value,next) ← loadFrame frame address ty
+    assignValue next inst.result inst.ty value
+  | .internalFrame true name offset ty,[operand] =>
+    let address := (← activationBase cfg name activation)+BitVec.ofNat 256 offset
+    let value ← readValue frame operand
+    effect (← storeFrame frame address ty value)
   | _,_ =>
     let args ← inst.operands.mapM (read frame)
-    let result ← operation cfg frame inst.operation args
+    let result ← operation cfg frame inst.operation args activation hash
     match result with
     | .returned (word,next) => assign next inst.result inst.ty word
     | .reverted data => return .reverted data
     | .invalid => return .invalid
+
+/-- Checked results keep their width until assignment boxes the returned word. -/
+@[simp↓] theorem checkedResult_returned (frame : Frame) (value : BitVec width) :
+    checkedResult frame (.returned value) = .ok (.returned (some (value.setWidth 256),frame)) := rfl
+
+@[simp↓] theorem checkedResult_reverted (frame : Frame) (data : RevertData) :
+    checkedResult (width := width) frame (.reverted data) = .ok (.reverted data) := rfl
+
+@[simp↓] theorem checkedResult_invalid (frame : Frame) :
+    checkedResult (width := width) frame .invalid = .ok .invalid := rfl
+
+@[simp↓] theorem checkedResult_ite (frame : Frame) (condition : Prop) [Decidable condition]
+    (yes no : Outcome (BitVec width)) :
+    checkedResult frame (if condition then yes else no) =
+      if condition then checkedResult frame yes else checkedResult frame no := by
+  split <;> rfl
 
 end SolarTV.MIR.State
