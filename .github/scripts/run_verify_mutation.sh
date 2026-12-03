@@ -26,10 +26,14 @@ done
 mkdir -p "$out"
 
 cd crates/verify
-# imports.sol needs the remappings of its args line, and spec_import_malformed.sol is broken input
-# on purpose (cases.rs checks it), which fails the run like any file that could not be read.
+# imports.sol needs the remappings of its args line. The others are broken on purpose (cases.rs
+# checks them): spec_import_malformed.sol does not parse, which fails the run like any file that
+# could not be read, and the real_check files have checks `--instrument` cannot write, so no run
+# of them gets an oracle result.
 mapfile -t pool < <(ls examples/*.sol tests/cases/*.sol |
-    grep -vx -e 'tests/cases/imports\.sol' -e 'tests/cases/spec_import_malformed\.sol' | sort)
+    grep -vx -e 'tests/cases/imports\.sol' -e 'tests/cases/spec_import_malformed\.sol' \
+        -e 'tests/cases/real_check\.sol' -e 'tests/cases/real_check_options\.sol' \
+        -e 'tests/cases/real_check_parsed\.sol' | sort)
 mapfile -t order < <(printf '%s\n' "${pool[@]}" |
     shuf --random-source=<(openssl enc -aes-256-ctr -pass "pass:$seed" -nosalt </dev/zero 2>/dev/null))
 echo "seed=$seed files=$files per_file=$per_file of ${#pool[@]}"
