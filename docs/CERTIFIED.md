@@ -477,8 +477,8 @@ Checks the listed receipts lack:
   when a sample shows a proved function violating its specs, on a crash, a run without an oracle
   result, a file it cannot read, resolve or parse, or a timeout, and skips a file the verifier
   refuses whole. A spec the solver cannot decide at a sample within the function's budget of four
-  timeouts is left undetermined, which is no evidence either way. It is sampled testing of a component the results do not trust, since the
-  kernel re-checks every obligation. No record requires a mutation run of its own contract yet,
+  timeouts is left undetermined, which is no evidence either way. It is sampled testing of a
+  component the results do not trust, since the kernel re-checks every obligation. No record requires a mutation run of its own contract yet,
   and surviving spec mutants fail nothing; making that a gate before a record is written is open.
 
 Coverage, in the order the corpus measurement ranks it:
