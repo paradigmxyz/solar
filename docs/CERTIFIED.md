@@ -229,16 +229,19 @@ status without resources or with a wrong gas bound, a wrong postcondition, no al
 `sorry` proof and a vacuous specification each fail the published statement.
 
 The bounded loop route has its own verdict and does not run that gate. `tools/certify/certify`
-prints `CERTIFIED` for the bounded loop tier only when every one of
-[`loop_promotion_problem`](../tools/certify/generic.py)'s conditions holds for the run: the final
-theorem is the expected statement for this run's source, bytes and exported specifications (its
-stage list is compared by shape only and its compiler by presence only); the kernel
-replays its closure with nothing trusted and no axiom beyond the three; `check-final` reports the
-bytes fresh; every loop of the source sits in a function the final covers, and every runtime
-entry point, matched by selector, is one of them; no NatSpec tag applies beyond one function;
-each exported specification is proved, with a checked non-vacuity witness; and no other refusal
-reason is left. It records `strongest` separately. whilesum's record lists no negative controls,
-so its `CERTIFIED` is not the legacy gate's verdict.
+prints the requested tier's status for the bounded loop tier only when
+[`loop_promotion_problem`](../tools/certify/generic.py) finds nothing wrong with the run, and it
+prints `CERTIFIED` only for the certified tier, which takes `SPEC natspec`. The conditions are:
+the final theorem is the expected statement for this run's source, bytes and exported
+specifications (its stage list is compared by shape only and its compiler by presence only); the
+kernel replays its closure with nothing trusted and no axiom beyond the three; `check-final`
+reports the bytes fresh; every loop of the source sits in a function the final covers; every
+runtime entry point, matched by selector, is one of the final's parts, which can include
+loop-free functions and public getters; no NatSpec tag applies beyond one function; every
+exported specification is a part's, proved with a checked non-vacuity witness, and at the
+certified tier at least one part proves one; and no other refusal reason is left. It records
+`strongest` separately. whilesum's record lists no negative controls, so its `CERTIFIED` is not
+the legacy gate's verdict.
 
 The record (`Certified/<name>/record.json` in solidity-lean) is the run's receipt: the statement
 and theorem name, each status, the assumptions, what is excluded, the caveats and the provenance.
