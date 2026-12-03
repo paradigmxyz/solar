@@ -1098,6 +1098,10 @@ pub struct FunctionAttributes {
     /// The `@custom:solar-cold` tag marks the function rarely run. Unlike `hotness`, it says
     /// nothing about whether the function returns.
     pub cold_hint: bool,
+    /// Whether inline assembly assigns a memory reference variable in this function or in one
+    /// inlined into it. The variable's accesses follow its own type, not that of the object its
+    /// pointer reaches, so they may read past that object's end.
+    pub assembly_assigns_memory_reference: bool,
     /// Whether every reachable exit aborts, so calls to this function are rare. Computed by the
     /// hotness analysis, which the pass manager reruns after every pass that changes the module.
     pub hotness: Hotness,
@@ -1134,6 +1138,7 @@ impl Default for FunctionAttributes {
             array_element_bits: FxHashMap::default(),
             array_return_element_bits: None,
             cold_hint: false,
+            assembly_assigns_memory_reference: false,
             hotness: Hotness::Hot,
         }
     }

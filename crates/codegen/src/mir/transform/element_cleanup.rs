@@ -22,7 +22,10 @@
 //! of a storage-array load's validated unsigned elements, and the full word
 //! for any other object ABI decoding produces. A pointer nothing tracks, which inline
 //! assembly may have offset into another array's words, gets a bound past the full word.
-//! Storage-array loads initialize fresh private arrays.
+//! Storage-array loads initialize fresh private arrays. A function where inline assembly assigns
+//! a memory reference variable tracks no origins: that variable's reads follow its own type and
+//! may pass the end of the object its pointer reaches. Neither it nor its callers publish
+//! parameter widths for the ABI, since a call may return its argument retyped.
 //! A mask on an element load is dropped when its width covers both the array's
 //! origin bound and the transitive bound
 //! of the function reading it. Widths are tracked per function rather than
@@ -105,6 +108,7 @@ impl MirPass for ElementCleanup {
                 );
             }
         }
+        let retyping = retyping_functions(module);
         let mut changed = false;
         let mut replacements = FxHashMap::default();
         let mut dead = DenseBitSet::new_empty(0);
@@ -116,7 +120,8 @@ impl MirPass for ElementCleanup {
             // The ABI return proofs run after the masks are gone: leave them
             // the bound of every array parameter this function reads.
             for (index, _) in func.params.iter_enumerated() {
-                if let Some(&origin) = params.get(&(id, index))
+                if !retyping.contains(id)
+                    && let Some(&origin) = params.get(&(id, index))
                     && origin.max(reading) < FULL_WIDTH
                 {
                     func.attributes.array_element_bits.insert(index, origin.max(reading));
@@ -500,6 +505,28 @@ fn transitive_bounds(
     index_vec![FULL_WIDTH; module.functions.len()]
 }
 
+/// The functions that assign a memory reference variable in inline assembly, or call one that
+/// does. Such a call may return its argument under another type, and once a later pass forwards
+/// the argument or inlines the call, the caller encodes that argument with the returned type.
+fn retyping_functions(module: &Module) -> DenseBitSet<FunctionId> {
+    let mut retyping = DenseBitSet::new_empty(module.functions.len());
+    loop {
+        let mut changed = false;
+        for (id, func) in module.functions.iter_enumerated() {
+            if !retyping.contains(id)
+                && (func.attributes.assembly_assigns_memory_reference
+                    || direct_callees(func).any(|callee| retyping.contains(callee)))
+            {
+                retyping.insert(id);
+                changed = true;
+            }
+        }
+        if !changed {
+            return retyping;
+        }
+    }
+}
+
 /// The element width an externally callable function's ABI decoding
 /// validates for an array parameter, or the full word.
 fn validated_width(func: &Function, index: ArgIdx) -> u32 {
@@ -591,6 +618,11 @@ fn object_bounds(
     params: &FxHashMap<(FunctionId, ArgIdx), u32>,
 ) -> FxHashMap<ValueId, u32> {
     let mut bounds = FxHashMap::default();
+    // A pointer that assembly assigns to a memory reference variable reaches typed reads that
+    // may pass the end of its object.
+    if func.attributes.assembly_assigns_memory_reference {
+        return bounds;
+    }
     for index in 0..func.num_values() {
         let value = ValueId::new(index);
         match func.value(value) {
