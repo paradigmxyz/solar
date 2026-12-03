@@ -7207,7 +7207,8 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     // exact: x << y = x * 2^y wrapped as code wraps it (at the operand's width,
                     // 256 bits for a spec's integer), x >> y = floor(x / 2^y); 2^y for y >= 256
-                    // reads 2^256, which gives 0 (or -1 for negative x) as the EVM does.
+                    // reads 2^256, which gives 0 (or -1 for negative x) for a word-sized x as the
+                    // EVM does. A spec's integer is unbounded, so past that its >> is unknown.
                     None => {
                         self.ensure_pow2();
                         let p = format!("(|pow2| {y})");
@@ -7222,6 +7223,24 @@ impl<'p, 'a> Vc<'p, 'a> {
                             return Ok(Self::val(
                                 ty,
                                 self.wrapr(&code_ty, &format!("(* {x} {p})"), &lo, &hi),
+                            ));
+                        }
+                        // floor(x / 2^y) of literals, computed at any y
+                        if let (Ok(bx), Ok(k)) = (x.parse::<BigInt>(), y.parse::<u64>()) {
+                            return Ok(Self::val(ty, num(&(bx >> k))));
+                        }
+                        if self.spec || a.ty.bounds().is_none() {
+                            // (ite (and (<= 0 y) (or (< y 256) (and (<= (- 2^256) x) (< x 2^256))))
+                            //   (div x (|pow2| y))
+                            //   (sv_shr x y))
+                            let f = "sv_shr";
+                            self.declare_fun(f, 2, "Int");
+                            let w = num(&pow2(256));
+                            return Ok(Self::val(
+                                ty,
+                                format!(
+                                    "(ite (and (<= 0 {y}) (or (< {y} 256) (and (<= (- {w}) {x}) (< {x} {w})))) (div {x} {p}) ({f} {x} {y}))"
+                                ),
                             ));
                         }
                         return Ok(Self::val(ty, format!("(div {x} {p})")));

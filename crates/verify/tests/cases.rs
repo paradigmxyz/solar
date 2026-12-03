@@ -3160,6 +3160,11 @@ fn shl_spec() {
 }
 
 #[test]
+fn shr_spec() {
+    check("tests/cases/shr_spec.sol")
+}
+
+#[test]
 fn struct_len() {
     check("tests/cases/struct_len.sol")
 }
