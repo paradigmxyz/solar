@@ -405,7 +405,7 @@ Coverage, in the order the corpus measurement ranks it:
 - **C2** dynamic ABI types and `bytesN` below 32 bytes.
 - **C3** external calls in an open-world call-trace model, value transfer, `fallback` and
   `receive`.
-  solidity-lean's [call-trace slice 1](https://github.com/paradigmxyz/solidity-lean/blob/2093a12ccfd2252988fc80f13968947299f72388/docs/CALL_TRACE_SLICE1.md),
+  solidity-lean's [call-trace slice 1](https://github.com/paradigmxyz/solidity-lean/blob/47b61383913e99f469241a00dbd70a89583524ae/docs/CALL_TRACE_SLICE1.md),
   added after the pinned commit, covers two contracts of 330 and 478 bytes. For each, it proves
   that every admitted run of the exact bytes on a call in scope, at any gas below `2^256`, gives
   SolidCore's result of the checked source under some lawful choice of callee results, or fails
