@@ -1,0 +1,142 @@
+; === ROOT/tests/ui/codegen/run-call/calldata/calldata_fixed_array_wrapped.sol:C ===
+@module C
+; function f(S[] calldata x) external pure returns (uint8[2] memory) [selector 0x6243ca49]
+fn @f(arg0: slice<calldata>) -> ptr<memory> [selector=0x6243ca49, pure, abi_params=[array<_, tuple<array<2, uint8>, bytes>>], abi_returns=[array<2, word<uint8>>], abi_return_params=[array<2, uint8>]] {
+  bb0:
+    v0 = alloc 64 !metadata(preserves_fmp)
+    memory_zero v0, 64
+    v1 = extract_value slice<calldata>, arg0, 1
+    v2 = gt v1, 0
+    v3 = eq v2, false
+    icall panic_if<0x32>, v3
+    v4 = extract_value slice<calldata>, arg0, 0
+    v5 = ptrtoint ptr<calldata> v4 to i256
+    v6 = add v5, 0
+    v7 = calldatasize
+    v8 = sub v7, v6
+    v9 = slt v8, 32
+    icall revert_if<calldata_tail_too_short>, v9
+    v10 = calldataload v6
+    v11 = ptrtoint ptr<calldata> v4 to i256
+    v12 = add v11, v10
+    v13 = calldatasize
+    v14 = ptrtoint ptr<calldata> v4 to i256
+    v15 = sub v13, v14
+    v16 = sub v15, 95
+    v17 = slt v10, v16
+    v18 = eq v17, false
+    icall revert_if<invalid_calldata_tail_offset>, v18
+    v19 = inttoptr i256 v12 to ptr<calldata>
+    v20 = make_calldata_slice v19, 32
+    v21 = extract_value slice<calldata>, v20, 0
+    v22 = ptrtoint ptr<calldata> v21 to i256
+    v23 = add v22, 0
+    v24 = inttoptr i256 v23 to ptr<calldata>
+    v25 = make_calldata_slice v24, 2
+    v26 = extract_value slice<calldata>, v25, 0
+    v27 = calldatasize
+    v28 = ptrtoint ptr<calldata> v26 to i256
+    v29 = sub v27, v28
+    v30 = slt v29, 64
+    icall revert_if<calldata_tail_too_short>, v30
+    v31 = alloc 64
+    jump bb1
+  bb1:                                            ; preds = bb0, bb2
+    v32 = phi [bb0: 0], [bb2: v39]
+    v33 = lt v32, 2
+    jumpi v33, bb2, bb3
+  bb3:                                            ; preds = bb1
+    v40 = make_calldata_slice v26, 64
+    v41 = extract_value slice<calldata>, v40, 0
+    v42 = extract_value slice<calldata>, v40, 1
+    calldatacopy v31, v41, v42
+    ret v31
+  bb2:                                            ; preds = bb1
+    v34 = mul v32, 32
+    v35 = ptrtoint ptr<calldata> v26 to i256
+    v36 = add v35, v34
+    v37 = calldataload v36
+    v38 = gt v37, 255
+    icall revert_if<empty>, v38
+    v39 = add v32, 1
+    jump bb1
+}
+
+; function nested(N[] calldata x) external pure returns (uint256[2][2] memory) [selector 0x6fc44217]
+fn @nested(arg0: slice<calldata>) -> ptr<memory> [selector=0x6fc44217, pure, abi_params=[array<_, tuple<array<2, array<2, uint256>>, bytes>>], abi_returns=[array<2, array<2, word>>], abi_return_params=[array<2, array<2, uint256>>]] {
+  bb0:
+    v0 = alloc 64 !metadata(preserves_fmp)
+    jump bb1
+  bb1:                                            ; preds = bb0, bb2
+    v1 = phi [bb0: 0], [bb2: v7]
+    v2 = lt v1, 2
+    jumpi v2, bb2, bb3
+  bb3:                                            ; preds = bb1
+    v8 = extract_value slice<calldata>, arg0, 1
+    v9 = gt v8, 0
+    v10 = eq v9, false
+    icall panic_if<0x32>, v10
+    v11 = extract_value slice<calldata>, arg0, 0
+    v12 = ptrtoint ptr<calldata> v11 to i256
+    v13 = add v12, 0
+    v14 = calldatasize
+    v15 = sub v14, v13
+    v16 = slt v15, 32
+    icall revert_if<calldata_tail_too_short>, v16
+    v17 = calldataload v13
+    v18 = ptrtoint ptr<calldata> v11 to i256
+    v19 = add v18, v17
+    v20 = calldatasize
+    v21 = ptrtoint ptr<calldata> v11 to i256
+    v22 = sub v20, v21
+    v23 = sub v22, 159
+    v24 = slt v17, v23
+    v25 = eq v24, false
+    icall revert_if<invalid_calldata_tail_offset>, v25
+    v26 = inttoptr i256 v19 to ptr<calldata>
+    v27 = make_calldata_slice v26, 32
+    v28 = extract_value slice<calldata>, v27, 0
+    v29 = ptrtoint ptr<calldata> v28 to i256
+    v30 = add v29, 0
+    v31 = inttoptr i256 v30 to ptr<calldata>
+    v32 = make_calldata_slice v31, 2
+    v33 = extract_value slice<calldata>, v32, 0
+    v34 = calldatasize
+    v35 = ptrtoint ptr<calldata> v33 to i256
+    v36 = sub v34, v35
+    v37 = slt v36, 128
+    icall revert_if<calldata_tail_too_short>, v37
+    v38 = alloc 64
+    jump bb4
+  bb4:                                            ; preds = bb3, bb5
+    v39 = phi [bb3: 0], [bb5: v52]
+    v40 = lt v39, 2
+    jumpi v40, bb5, bb6
+  bb6:                                            ; preds = bb4
+    ret v38
+  bb5:                                            ; preds = bb4
+    v41 = mul v39, 64
+    v42 = ptrtoint ptr<calldata> v33 to i256
+    v43 = add v42, v41
+    v44 = alloc 64
+    v45 = inttoptr i256 v43 to ptr<calldata>
+    v46 = make_calldata_slice v45, 64
+    v47 = extract_value slice<calldata>, v46, 0
+    v48 = extract_value slice<calldata>, v46, 1
+    calldatacopy v44, v47, v48
+    v49 = ptrtoint ptr<memory> v44 to i256
+    v50 = shl v39, 5
+    v51 = ptradd v38, v50
+    mstore v51, v49
+    v52 = add v39, 1
+    jump bb4
+  bb2:                                            ; preds = bb1
+    v3 = alloc 64 !metadata(preserves_fmp)
+    memory_zero v3, 64
+    v4 = shl v1, 5
+    v5 = ptradd v0, v4
+    v6 = ptrtoint ptr<memory> v3 to i256
+    mstore v5, v6
+    v7 = add v1, 1
+    jump bb1
+}

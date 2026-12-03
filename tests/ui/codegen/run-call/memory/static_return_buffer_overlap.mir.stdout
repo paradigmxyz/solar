@@ -1,0 +1,38 @@
+; === ROOT/tests/ui/codegen/run-call/memory/static_return_buffer_overlap.sol:C ===
+@module C
+@types
+  struct0: {i256, ptr<memory>}
+
+; function low(uint256 x) external pure returns (uint256, uint256[2] memory) [selector 0x10c888cd]
+fn @low(arg0: i256) -> struct0 [selector=0x10c888cd, pure, abi_params=[uint256], abi_returns=[word, array<2, word>], abi_return_params=[uint256, array<2, uint256>]] {
+  bb0:
+    v0 = alloc 64 !metadata(preserves_fmp)
+    memory_zero v0, 64
+    v1 = alloc 64 !metadata(preserves_fmp)
+    memory_zero v1, 64
+    mstore 128, arg0
+    mstore 160, 123
+    mstore 64, 192 !metadata(memory=scratch)
+    v2 = insert_value struct0, undef struct0, 0, 42
+    v3 = insert_value struct0, v2, 1, ptr<memory> 128
+    ret v3
+}
+
+; function allocated(uint256 x) external pure returns (uint256, uint256[2] memory) [selector 0x966e16e3]
+fn @allocated(arg0: i256) -> struct0 [selector=0x966e16e3, pure, abi_params=[uint256], abi_returns=[word, array<2, word>], abi_return_params=[uint256, array<2, uint256>]] {
+  bb0:
+    v0 = alloc 64 !metadata(preserves_fmp)
+    memory_zero v0, 64
+    v1 = alloc 64 !metadata(preserves_fmp)
+    memory_zero v1, 64
+    v2 = mload 64 !metadata(memory=scratch)
+    v3 = inttoptr i256 v2 to ptr<memory>
+    mstore v2, arg0
+    v4 = add v2, 32
+    mstore v4, 123
+    v5 = add v2, 64
+    mstore 64, v5 !metadata(memory=scratch)
+    v6 = insert_value struct0, undef struct0, 0, 42
+    v7 = insert_value struct0, v6, 1, v3
+    ret v7
+}
