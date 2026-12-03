@@ -46,7 +46,7 @@ use crate::mir::{
     AbiParamType, AbiWordValidator, AllocationInitialization, ArgIdx, BlockId, EffectKind,
     Function, FunctionId, Immediate, InstId, InstKind, Instruction, MemoryRegion, MirType, Module,
     PtrLocation, Terminator, Value, ValueId,
-    analysis::direct_callees,
+    analysis::{direct_callees, integers::unsigned_bounds},
     memory::EvmMemoryLayout,
     pass::{MirPass, ModuleAnalyses},
 };
@@ -270,10 +270,11 @@ fn covers(objects: &FxHashMap<ValueId, u32>, object: ValueId, reading: u32, bits
 }
 
 /// The array a word element load or store accesses: a `ptr<memory>` object at a word-aligned
-/// offset. The word at a dynamic object's pointer is its length, not an element, so a constant
-/// offset of zero counts only in a constant-size allocation, whose first word, length or not,
-/// is tracked like any element. Every fixed array and struct has a constant size, so only a
-/// runtime-sized allocation is known to start with a length word.
+/// offset. The word at an object's pointer is never an element: the only allocations with an
+/// origin are zeroed ones, which `new` makes for dynamic arrays and bytes, so that word is a
+/// length. Assembly may store a larger length there, which lets an index pass the bounds check
+/// past the allocation. The first field of a partly omitted tuple, the one other zeroed
+/// allocation, keeps its mask.
 fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
     let (InstKind::Load(address, PtrLocation::Memory)
     | InstKind::Store(address, _, PtrLocation::Memory)) = func.inst(inst).kind
@@ -281,19 +282,23 @@ fn word_element_object(func: &Function, inst: InstId) -> Option<ValueId> {
         return None;
     };
     let (object, offset, index) = func.word_access(address)?;
-    let length = index.is_none() && offset == 0 && func.alloc_size(object).is_none();
+    let length = index.is_none() && offset == 0;
     (!length && func.value_ty(object) == Some(MirType::MEMPTR)).then_some(object)
 }
 
 /// Whether storing `length` into the header of `object` keeps every element read inside the
-/// allocation: `object` is a direct runtime-sized allocation, and `length` is the length its
-/// checked size scales from, as in `new T[](length)`. Any other length, such as one assembly
-/// stores, may let an index pass the bounds check past the allocation, or wrap around to the
-/// header, and read words the width bounds never saw.
+/// allocation: `object` is a direct allocation, and `length` is the length its checked runtime
+/// size scales from, as in `new T[](length)`, or at most the words a constant size holds after
+/// the header. Any other length, such as one assembly stores, may let an index pass the bounds
+/// check past the allocation, or wrap around to the header, and read words the width bounds never
+/// saw.
 fn is_header_length(func: &Function, object: ValueId, length: ValueId) -> bool {
     let Value::Inst(alloc) = *func.value(object) else { return false };
     let InstKind::Alloc { size, .. } = func.inst(alloc).kind else { return false };
-    func.value_u64(size).is_none() && scaled_root(func, size) == length
+    match func.value_u64(size) {
+        Some(size) => unsigned_bounds(func, length).1 < U256::from(size / 32),
+        None => scaled_root(func, size) == length,
+    }
 }
 
 /// The value `value` scales from through additions, multiplications, and shifts by constants.
@@ -510,12 +515,19 @@ fn transitive_bounds(
 /// the argument or inlines the call, the caller encodes that argument with the returned type.
 fn retyping_functions(module: &Module) -> DenseBitSet<FunctionId> {
     let mut retyping = DenseBitSet::new_empty(module.functions.len());
+    for (id, func) in module.functions.iter_enumerated() {
+        if func.attributes.assembly_assigns_memory_reference {
+            retyping.insert(id);
+        }
+    }
+    if retyping.is_empty() {
+        return retyping;
+    }
     loop {
         let mut changed = false;
         for (id, func) in module.functions.iter_enumerated() {
             if !retyping.contains(id)
-                && (func.attributes.assembly_assigns_memory_reference
-                    || direct_callees(func).any(|callee| retyping.contains(callee)))
+                && direct_callees(func).any(|callee| retyping.contains(callee))
             {
                 retyping.insert(id);
                 changed = true;
