@@ -178,10 +178,15 @@ impl<'s, 'a> Loader<'s, 'a> {
             imports: vec![],
             edges: vec![],
             broken: false,
-            refused: false,
+            recovered: false,
+            refused: 0,
         };
+        let errors = self.sess.dcx.err_count();
         load.visit(root.clone());
-        let Load { units, imports, edges, broken, refused, .. } = load;
+        let Load { units, imports, edges, broken, recovered, refused, .. } = load;
+        // Every error the traversal reports but a refused import is broken input, so a refusal
+        // never hides one that no flag above names.
+        let broken = broken || self.sess.dcx.err_count() - errors > refused;
         let index: FxHashMap<Arc<SourceFile>, usize> =
             units.iter().enumerate().map(|(i, (file, _))| (file.clone(), i)).collect();
         let imports: Vec<_> = imports
@@ -198,9 +203,18 @@ impl<'s, 'a> Loader<'s, 'a> {
         let code = self.check_spec_only(&units, &imports, root_at);
         // A file that could not be read or parsed is broken input, whatever else is refused.
         if broken {
+            if recovered {
+                self.sess
+                    .dcx
+                    .err(format!(
+                        "`{}` has parse errors: nothing in it is verified",
+                        file.display()
+                    ))
+                    .emit();
+            }
             return Err(LoadError::Input);
         }
-        if refused || unique.is_err() || code.is_err() {
+        if refused > 0 || unique.is_err() || code.is_err() {
             return Err(LoadError::Refused);
         }
         let mut graph: Vec<(usize, usize, usize)> = edges
@@ -476,8 +490,10 @@ struct Load<'l, 's, 'a> {
     edges: Vec<(Arc<SourceFile>, usize, Arc<SourceFile>)>,
     /// A file could not be read, resolved or parsed.
     broken: bool,
-    /// An import verification cannot flatten.
-    refused: bool,
+    /// A file the parser returned a tree for reported lexer or parser errors.
+    recovered: bool,
+    /// The imports verification cannot flatten, each reported once.
+    refused: usize,
 }
 
 impl<'s, 'a> Load<'_, 's, 'a> {
@@ -486,9 +502,10 @@ impl<'s, 'a> Load<'_, 's, 'a> {
             return;
         }
         let sess = self.loader.sess;
-        let mut parser = Parser::from_source_file(sess, self.loader.arena, &file);
-        // An error the parser recovered from breaks the file as one it gave up on does.
+        // An error the lexer or the parser recovered from breaks the file as one the parser gave
+        // up on does. The parser lexes the whole file when it is made, so count from before.
         let errors = sess.dcx.err_count();
+        let mut parser = Parser::from_source_file(sess, self.loader.arena, &file);
         let unit = match parser.parse_file() {
             Ok(unit) => &*self.loader.arena.alloc(unit),
             Err(error) => {
@@ -499,6 +516,7 @@ impl<'s, 'a> Load<'_, 's, 'a> {
         };
         if sess.dcx.err_count() > errors {
             self.broken = true;
+            self.recovered = true;
         }
         let parent = match &file.name {
             FileName::Real(path) => path.as_path(),
@@ -506,9 +524,9 @@ impl<'s, 'a> Load<'_, 's, 'a> {
         };
         for (item_index, item) in unit.items.iter().enumerate() {
             let ItemKind::Import(import) = &item.kind else { continue };
-            if !self.check_flattenable(import, item.span) {
-                continue;
-            }
+            // A refused import is still read: a file it names that is missing or broken makes
+            // the input broken, which no refusal may hide.
+            let flattenable = self.check_flattenable(import, item.span);
             let span = import.path.span;
             let (bytes, any_error) = unescape::parse_string_literal(
                 import.path.value.as_str(),
@@ -523,8 +541,10 @@ impl<'s, 'a> Load<'_, 's, 'a> {
                 continue;
             };
             if let Some(imported) = self.resolve(path, span, parent) {
-                self.imports.push((file.clone(), import, imported.clone()));
-                self.edges.push((file.clone(), item_index, imported.clone()));
+                if flattenable {
+                    self.imports.push((file.clone(), import, imported.clone()));
+                    self.edges.push((file.clone(), item_index, imported.clone()));
+                }
                 self.visit(imported);
             }
         }
@@ -566,7 +586,7 @@ impl<'s, 'a> Load<'_, 's, 'a> {
                 .span(span)
                 .help("import the names: `import {A} from \"a.sol\";` or `import {A as B} from \"a.sol\";`")
                 .emit();
-            self.refused = true;
+            self.refused += 1;
         }
         !namespaced
     }
