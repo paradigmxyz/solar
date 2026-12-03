@@ -4584,6 +4584,7 @@ dependencies = [
  "crop",
  "either",
  "glob",
+ "libc",
  "lsp-types",
  "memchr",
  "normalize-path",

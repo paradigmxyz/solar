@@ -1,6 +1,7 @@
 use crate::{
     diagnostics::DiagnosticMap,
     flycheck::{FlycheckConfig, config::FlycheckOutput, parser, parser::SourceSnapshot},
+    process::{self, ProcessError},
 };
 use crop::Rope;
 use solar_interface::{data_structures::map::FxHashMap, source_map::SourceMap};
@@ -9,15 +10,10 @@ use std::os::unix::fs::MetadataExt;
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    process::{Output, Stdio},
+    process::Output,
     time::{Duration, SystemTime},
 };
-use tokio::{
-    io::AsyncReadExt,
-    process::{Child, Command},
-    sync::oneshot,
-    time,
-};
+use tokio::{process::Command, sync::oneshot};
 
 /// Diagnostics and the disk inputs that remained stable for the entire command.
 #[derive(Debug)]
@@ -198,46 +194,18 @@ fn parse_json_records(
 async fn command_output(
     config: &FlycheckConfig,
     timeout: Duration,
-    mut cancel: oneshot::Receiver<()>,
+    cancel: oneshot::Receiver<()>,
 ) -> Result<Output, FlycheckError> {
-    let mut child = Command::new(&config.command)
-        .args(&config.args)
-        .current_dir(&config.cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-
-    let mut stdout_pipe = child.stdout.take().expect("stdout was piped");
-    let mut stderr_pipe = child.stderr.take().expect("stderr was piped");
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    // A descendant can keep the pipes open after the child exits, so the timeout and
-    // cancellation also cover reading them.
-    let (status, ..) = tokio::select! {
-        output = async {
-            tokio::try_join!(
-                child.wait(),
-                stdout_pipe.read_to_end(&mut stdout),
-                stderr_pipe.read_to_end(&mut stderr),
-            )
-        } => output?,
-        _ = time::sleep(timeout) => {
-            kill_child(&mut child).await?;
-            return Err(FlycheckError::Timeout);
-        }
-        _ = &mut cancel => {
-            kill_child(&mut child).await?;
-            return Err(FlycheckError::Cancelled);
-        }
+    let mut command = Command::new(&config.command);
+    command.args(&config.args).current_dir(&config.cwd);
+    let cancel = async {
+        let _ = cancel.await;
     };
-
-    Ok(Output { status, stdout, stderr })
-}
-
-async fn kill_child(child: &mut Child) -> io::Result<()> {
-    // The child may have exited already while a descendant holds the pipes open.
-    if child.id().is_some() { child.kill().await } else { Ok(()) }
+    process::output(&mut command, None, timeout, cancel).await.map_err(|error| match error {
+        ProcessError::Timeout => FlycheckError::Timeout,
+        ProcessError::Cancelled => FlycheckError::Cancelled,
+        ProcessError::Io(error) => error.into(),
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -259,7 +227,9 @@ mod tests {
     use super::*;
     use crate::test_support::TestProject;
     #[cfg(unix)]
-    use crate::test_support::{process_exists, rediscovered_config, with_options};
+    use crate::test_support::{
+        assert_process_stopped, process_exists, rediscovered_config, with_options,
+    };
     #[cfg(unix)]
     use std::os::unix::{fs::symlink, process::ExitStatusExt};
     #[cfg(windows)]
@@ -471,15 +441,18 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
-    async fn timeout_covers_descendants_holding_pipes_open() {
+    async fn timeout_covers_and_kills_descendants_holding_pipes_open() {
         let project = TestProject::new();
-        let args = vec!["-c".into(), "sleep 10 & exit 0".into()];
+        let pid_path = project.path("/descendant-pid.txt");
+        let script = "sleep 10 & printf '%s' \"$!\" > \"$1\"; exit 0";
+        let args = vec!["-c".into(), script.into(), "sh".into(), pid_path.display().to_string()];
         let config = flycheck(&project, "/bin/sh", args, FlycheckOutput::SolcJson);
         let (_cancel, cancelled) = oneshot::channel();
 
-        let error = command_output(&config, Duration::from_secs(1), cancelled).await.unwrap_err();
+        let error = command_output(&config, Duration::from_secs(3), cancelled).await.unwrap_err();
 
         assert!(matches!(error, FlycheckError::Timeout));
+        assert_process_stopped(project.read_file("/descendant-pid.txt").parse().unwrap()).await;
     }
 
     fn flycheck(

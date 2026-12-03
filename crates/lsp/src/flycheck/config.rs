@@ -1,14 +1,16 @@
 use crate::{
     diagnostics::DiagnosticOwner,
+    process::{self, ProcessError},
     workspace::{Workspace, WorkspaceKind},
 };
 use serde::Deserialize;
 use std::{
+    future::pending,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use tokio::{process::Command, runtime::Builder};
 use tracing::warn;
 
 const FORGE_LINT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -138,32 +140,34 @@ fn forge_lint_args(selected_profile: Option<&str>) -> Vec<String> {
 
 /// Blocks for up to [`FORGE_LINT_PROBE_TIMEOUT`], so call it only off the main loop.
 fn forge_lint_available(command: &Path, cwd: &Path) -> bool {
-    let Ok(mut child) = Command::new(command)
-        .args(["lint", "--help"])
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let deadline = Instant::now() + FORGE_LINT_PROBE_TIMEOUT;
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(_) => break,
+    let mut probe = Command::new(command);
+    probe.args(["lint", "--help"]).current_dir(cwd);
+    // Discovery is synchronous and may run on a thread that is already inside a runtime, which
+    // cannot block on another future, so drive the probe on its own thread.
+    let output = thread::scope(|scope| {
+        let worker = thread::Builder::new().spawn_scoped(scope, || {
+            let runtime = Builder::new_current_thread().enable_all().build().ok()?;
+            Some(runtime.block_on(process::output(
+                &mut probe,
+                None,
+                FORGE_LINT_PROBE_TIMEOUT,
+                pending(),
+            )))
+        });
+        worker.ok()?.join().ok()?
+    });
+    match output {
+        Some(Ok(output)) => output.status.success(),
+        Some(Err(ProcessError::Timeout)) => {
+            warn!(
+                ?command,
+                ?cwd,
+                "`forge lint --help` did not finish in time; skipping the default flycheck"
+            );
+            false
         }
+        _ => false,
     }
-    warn!(
-        ?command,
-        ?cwd,
-        "`forge lint --help` did not finish in time; skipping the default flycheck"
-    );
-    let _ = child.kill();
-    let _ = child.wait();
-    false
 }
 
 #[cfg(test)]

@@ -327,6 +327,7 @@ mod inlay_hints;
 mod lifecycle;
 mod natspec_completion;
 mod override_index;
+mod process;
 mod progress;
 #[cfg(test)]
 mod project_fixture;

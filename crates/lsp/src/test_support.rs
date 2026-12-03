@@ -660,6 +660,16 @@ pub(crate) fn process_exists(pid: u32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+#[cfg(unix)]
+pub(crate) async fn assert_process_stopped(pid: u32) {
+    within(&format!("process {pid} to stop"), async {
+        while process_exists(pid) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
 pub(crate) struct TestProject {
     tmp: TempDir,
     open_files: Vec<(PathBuf, String)>,
