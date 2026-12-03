@@ -558,7 +558,10 @@ impl PlannerBase {
                 let escapes =
                     tracked.iter().map(|&value| use_counts[value]).sum::<u32>() != protocol_reads;
                 if escapes {
-                    return Err("multi-word call result through memory");
+                    // The reads stay ordinary instructions, so the pointer read is unbound and
+                    // the call publishes its results.
+                    projections.insert(inst, smallvec![None; arity - 1]);
+                    continue;
                 }
                 for &inst in &elided {
                     skipped.insert(inst);
@@ -575,7 +578,7 @@ impl PlannerBase {
         if func.instructions().any(|inst| unbound_buffer_read(func, &skipped, inst)) {
             let blocks = func.inst_block_table();
             for (&inst, extras) in &projections {
-                if !reaches_unbound_buffer_read(func, cfg, &skipped, &blocks, inst) {
+                if !reaches_unbound_buffer_read(func, cfg, &skipped, &blocks, &projections, inst) {
                     continue;
                 }
                 // A call that returns an extra on the stack leaves the buffer unwritten.
@@ -3944,18 +3947,20 @@ fn unbound_buffer_read(func: &Function, skipped: &DenseBitSet<InstId>, inst: Ins
 }
 
 /// Whether a read of the multi-return buffer pointer that no call binds is reachable from
-/// `call` along a path that does not first overwrite the whole word. Only such reads can observe
-/// the call's results, so a call that reaches none need not publish them.
+/// `call` along a path that does not first overwrite the whole word or reach another multi-word
+/// call, which owns the word from there. Only such reads can observe the call's results, so a call
+/// that reaches none need not publish them.
 fn reaches_unbound_buffer_read(
     func: &Function,
     cfg: &CfgInfo,
     skipped: &DenseBitSet<InstId>,
     blocks: &IndexVec<InstId, Option<BlockId>>,
+    calls: &FxHashMap<InstId, SmallVec<[Option<ValueId>; 4]>>,
     call: InstId,
 ) -> bool {
     let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
-    // Scans `insts`: Some(true) at a read, Some(false) at a full overwrite of the word, None
-    // when control leaves the block with the word unchanged.
+    // Scans `insts`: Some(true) at a read, Some(false) at a full overwrite of the word or another
+    // multi-word call, None when control leaves the block with the word unchanged.
     let scan = |insts: &[InstId]| {
         insts.iter().find_map(|&inst| {
             if unbound_buffer_read(func, skipped, inst) {
@@ -3967,6 +3972,7 @@ fn reaches_unbound_buffer_read(
                 {
                     Some(false)
                 }
+                _ if calls.contains_key(&inst) => Some(false),
                 _ => None,
             }
         })
