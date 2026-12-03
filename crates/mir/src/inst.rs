@@ -420,6 +420,8 @@ struct MetadataFlags(u16);
 
 const _: () = assert!(
     MetadataFlags::SEMANTIC_FACTS & MetadataFlags::OPERAND_FACTS == 0
+        && (MetadataFlags::SEMANTIC_FACTS | MetadataFlags::OPERAND_FACTS) & MetadataFlags::UNUSED
+            == 0
         && MetadataFlags::SEMANTIC_FACTS | MetadataFlags::OPERAND_FACTS | MetadataFlags::UNUSED
             == u16::MAX,
     "every metadata flag must be classified as exactly one of semantic or operand fact"
@@ -441,7 +443,8 @@ impl MetadataFlags {
     const ALLOC_PTR: u16 = 0b100_0000_0000_0000;
     const RETURNS_TO_EXIT: u16 = 0b1000_0000_0000_0000;
     /// Facts that hold whatever the operands are: the source context and the obligations of an
-    /// allocation or a call. Replacing the operation keeps only these.
+    /// allocation or a call. An equivalent replacement keeps only these; `replace_kind` then drops
+    /// the allocation bits unless the new operation is an allocation.
     const SEMANTIC_FACTS: u16 = Self::UNCHECKED
         | Self::DEFERRED_ALLOC
         | Self::PRESERVES_FMP
@@ -558,6 +561,10 @@ impl MetadataFlags {
         self.0 &= !Self::RETURNS_TO_EXIT;
     }
 
+    fn clear_operand_facts(&mut self) {
+        self.0 &= Self::SEMANTIC_FACTS;
+    }
+
     fn displays_source_span(self) -> bool {
         self.0 & Self::DISPLAY_SOURCE_SPAN != 0
     }
@@ -589,10 +596,6 @@ impl MetadataFlags {
             14 => Some(EffectKind::ImmutableWrite),
             _ => unreachable!("invalid packed effect kind"),
         }
-    }
-
-    fn clear_operand_facts(&mut self) {
-        self.0 &= Self::SEMANTIC_FACTS;
     }
 
     fn set_effect(&mut self, effect: Option<EffectKind>) {
@@ -994,7 +997,8 @@ impl Instruction {
 
     /// Visits operands during an equivalence-preserving rewrite and invalidates
     /// operand-dependent facts only if a value actually changes. Without an operand change, the
-    /// base of a storage alias is renamed the same way. Returns whether any operand changed.
+    /// base of a storage alias is renamed the same way. Every new operand must equal the old one in
+    /// value, so the other facts stay valid. Returns whether any operand changed.
     pub(crate) fn rewrite_operands(&mut self, mut f: impl FnMut(&mut ValueId)) -> bool {
         let mut changed = false;
         // %result = op(operands) -> %result = op(equivalent_operands)
