@@ -314,20 +314,16 @@ fn clamp_loads(func: &mut Function, plan: &LoadClamps) {
                     CheckedOp::Rem if signed => InstKind::SMod(lhs, rhs),
                     CheckedOp::Rem => InstKind::Mod(lhs, rhs),
                     CheckedOp::Pow if bits == 256 => InstKind::Exp(lhs, rhs),
-                    // The exponent is a word, so a narrow base is widened to it.
+                    // The exponent is a word, so a narrow base is widened to it. The low bits of a
+                    // power depend only on the base's low bits, so zero extension also serves a
+                    // signed base.
                     CheckedOp::Pow => {
-                        // wide = sext | zext a to i256
+                        // wide = zext a to i256
                         // power = exp wide, b
                         // copy = trunc power to iN
-                        let bits = u32::from(bits);
-                        let widen = if signed {
-                            InstKind::Sext(lhs, bits, 256)
-                        } else {
-                            InstKind::Zext(lhs)
-                        };
-                        let wide = place(func, widen, Some(MirType::I256));
+                        let wide = place(func, InstKind::Zext(lhs), Some(MirType::I256));
                         let power = place(func, InstKind::Exp(wide, rhs), Some(MirType::I256));
-                        InstKind::Trunc(power, bits)
+                        InstKind::Trunc(power, u32::from(bits))
                     }
                 }
             }

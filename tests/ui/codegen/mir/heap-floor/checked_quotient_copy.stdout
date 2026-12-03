@@ -25,7 +25,7 @@
       v5 = trunc i256 v1 to i8
 +     v17 = trunc i256 v13 to i8
       v6 = checked_pow int8, v5, arg0
-+     v18 = sext i8 v17 to i256
++     v18 = zext i8 v17 to i256
 +     v19 = exp v18, arg0
 +     v20 = trunc i256 v19 to i8
       v7 = zext i8 v6 to i256

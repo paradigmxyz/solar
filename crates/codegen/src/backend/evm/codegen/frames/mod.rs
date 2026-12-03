@@ -86,6 +86,8 @@ struct HeapPrefixCache {
     offsets: FxHashMap<ValueId, (Option<Reach>, Box<[ValueId]>)>,
     /// The values still being derived that a cycle reached again.
     cuts: Vec<ValueId>,
+    /// The derivations since the root started.
+    steps: usize,
 }
 
 impl<'gcx> EvmCodegen<'gcx> {
@@ -1231,6 +1233,7 @@ impl<'gcx> EvmCodegen<'gcx> {
                 let mut visiting = DenseBitSet::new_empty(func.num_values());
                 let mut memo = HeapPrefixCache::default();
                 let mut derive = |value| {
+                    memo.steps = 0;
                     Self::heap_prefix_offset(
                         func,
                         value,
@@ -1387,10 +1390,15 @@ impl<'gcx> EvmCodegen<'gcx> {
         {
             return Some(Reach::bound(i128::from(offset)));
         }
+        // A value derives again on each path that reaches it after a cut it depends on has
+        // finished, which can repeat exponentially often, so a root that takes more than a few
+        // derivations per value gets the most conservative reach.
+        memo.steps += 1;
+        if memo.steps > 4 * func.num_values() {
+            return Some(Reach::bound(i128::from(u64::MAX)));
+        }
         if !visiting.insert(value) {
-            if memo.cuts.last() != Some(&value) {
-                memo.cuts.push(value);
-            }
+            memo.cuts.push(value);
             return None;
         }
         let cuts = memo.cuts.len();
@@ -1524,10 +1532,11 @@ impl<'gcx> EvmCodegen<'gcx> {
         // steps back in a loop counts as a heap pointer. A cycle back to a value still being
         // derived misses that value's other inputs, which can step back further or give a heap
         // origin, so the result holds only while that value is still being derived.
-        memo.cuts.retain(|&cut| cut != value);
-        let mut reached = memo.cuts[cuts..].to_vec();
+        let mut reached = memo.cuts.split_off(cuts);
+        reached.retain(|&cut| cut != value);
         reached.sort_unstable();
         reached.dedup();
+        memo.cuts.extend_from_slice(&reached);
         memo.offsets.insert(value, (offset, reached.into_boxed_slice()));
         offset
     }

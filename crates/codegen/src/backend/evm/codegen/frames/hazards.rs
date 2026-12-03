@@ -79,11 +79,9 @@ impl<'gcx> EvmCodegen<'gcx> {
                     Value::Inst(size_inst)
                         if matches!(func.inst(size_inst).kind, InstKind::ReturnDataSize) =>
                     {
-                        preceding.iter().rposition(|&inst| inst == size_inst).is_some_and(|read| {
-                            !preceding[read + 1..]
-                                .iter()
-                                .any(|&inst| func.inst(inst).kind.may_replace_returndata())
-                        })
+                        preceding.iter().rev().find(|&&inst| {
+                            inst == size_inst || func.inst(inst).kind.may_replace_returndata()
+                        }) == Some(&size_inst)
                     }
                     _ => false,
                 };
