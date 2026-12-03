@@ -578,9 +578,11 @@ fn ci_script_fails_on_unreadable_files() {
     assert!(r.stdout.contains("the verifier rejects the whole file"), "{}", r.stdout);
 }
 
-/// The CI script draws every example and case but the two it leaves out: `imports.sol`, which
-/// needs remappings, and `spec_import_malformed.sol`, broken input on purpose that would fail
-/// every seed drawing it. Before, the malformed fixture was in the pool and seed 136 failed on it.
+/// The CI script draws every example and case but those it leaves out: `imports.sol`, which
+/// needs remappings, and the fixtures broken on purpose that would fail every seed drawing them:
+/// `spec_import_malformed.sol` does not parse, and the `real_check` files have checks
+/// `--instrument` cannot write, so none of their runs gets an oracle result. Before, they were in
+/// the pool: seed 136 failed on the malformed fixture, and seed 46936732754 on `real_check.sol`.
 /// The stand-in records each file it is given and completes it, and the run asks for more files
 /// than there are, so the script offers the whole pool.
 #[cfg(unix)]
@@ -607,10 +609,15 @@ fn ci_script_samples_only_loadable_cases() {
             }
         }
     }
+    let real_checks = [
+        "tests/cases/real_check.sol",
+        "tests/cases/real_check_options.sol",
+        "tests/cases/real_check_parsed.sol",
+    ];
     let left_out = ["tests/cases/imports.sol", "tests/cases/spec_import_malformed.sol"];
-    // A check of nothing passes vacuously: both files exist, and the pool is not empty.
-    for f in left_out {
-        assert!(want.remove(f), "{f} is gone: update the CI script and this test");
+    // A check of nothing passes vacuously: the files exist, and the pool is not empty.
+    for f in left_out.iter().chain(&real_checks) {
+        assert!(want.remove(*f), "{f} is gone: update the CI script and this test");
     }
     assert!(want.len() > 100, "{want:?}");
     let want: std::collections::BTreeSet<&str> = want.iter().map(String::as_str).collect();
@@ -638,6 +645,15 @@ fn ci_script_samples_only_loadable_cases() {
         "{}",
         r.stderr
     );
+    if z3_missing() {
+        return;
+    }
+    // control: no run of a real_check file gets an oracle result, which fails any run drawing it
+    for f in real_checks {
+        let r = run(&["mutate", "--soundness", "--sample", "1", "--runs", "16", f], &[]);
+        assert_eq!(r.code, Some(3), "{f}: {}\n{}", r.stdout, r.stderr);
+        assert!(r.stdout.contains("could not be instrumented"), "{f}: {}", r.stdout);
+    }
 }
 
 /// A proof whose requires no sample satisfies was never exercised: no evidence, exit 4.
