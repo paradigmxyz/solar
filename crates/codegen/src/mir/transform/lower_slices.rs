@@ -441,17 +441,15 @@ impl LowerSlices {
         }
 
         let mut physical_indices = IndexVec::<ArgIdx, ArgIdx>::with_capacity(func.params.len());
-        let mut remap = IndexVec::with_capacity(func.params.len());
         let mut new_params = IndexVec::<ArgIdx, MirType>::with_capacity(func.params.len() + 1);
         for (index, &ty) in func.params.iter_enumerated() {
             physical_indices.push(new_params.next_idx());
             match signature[index] {
                 ParamRepr::Word => {
-                    remap.push(Some(new_params.push(ty)));
+                    new_params.push(ty);
                 }
                 ParamRepr::Pair => {
                     debug_assert!(matches!(ty, MirType::Slice(_)));
-                    remap.push(None);
                     new_params.extend([MirType::I256; 2]);
                 }
             }
@@ -476,7 +474,7 @@ impl LowerSlices {
             }
         }
 
-        func.set_params(new_params, &remap);
+        func.set_params(new_params);
         // Frame-local addresses bake the signature prefix, so growing the
         // parameter list shifts the locals region up by one word per added
         // physical parameter. Rebase every baked offset or the backend —

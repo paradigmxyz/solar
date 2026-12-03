@@ -428,7 +428,7 @@ fn prune_unused_args(module: &mut Module) -> usize {
                 remap[old_index].map(Value::Arg).unwrap_or(Value::Undef(old_params[old_index]));
         }
         let removed_slots = (old_params.len() - new_params.len()) as u64;
-        func.set_params(new_params, &remap);
+        func.set_params(new_params);
         rebase_frame_offsets(func, removed_slots);
     }
 

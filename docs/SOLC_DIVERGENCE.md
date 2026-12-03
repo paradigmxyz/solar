@@ -1591,32 +1591,6 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   where `solc` panics.
 - Coverage: `tests/ui/codegen/run-call/calldata/calldata_forged_slice_argument_order.sol`.
 
-### CODEGEN-037: Objects behind a lowered free memory pointer keep their contents
-
-- ID: CODEGEN-037
-- Status: intentional
-- Difference: when inline assembly moves the free memory pointer back below a
-  memory object the program still references, `solc` places later
-  allocations and ABI encodings over the object, and so does
-  `solar` at `-O none`. With optimization, `solar` may give a small
-  constant-size object a static address, so it keeps its contents, and element
-  cleanup may drop the mask on a narrow element that a later allocation
-  overwrote. After `S memory s = S(1, 2)` and a reset of the pointer to the
-  address of `s`, `abi.encode(n, n)` overwrites `s` with `64` and `n` in
-  `solc`, and `s` still reads `1` and `2` in `solar`. After a reset to the
-  first element of a `uint8[] a`, `new uint256[](256)` writes its length over
-  `a[0]`, and `a[0] == 0` holds in `solc` and fails in `solar`. Both hold with
-  or without the memory-safe marker, and when a called internal function moves
-  the pointer.
-- Rationale: the Solidity documentation lets memory-safe assembly allocate
-  memory by raising the free memory pointer and says nothing about lowering
-  it, and no rule promises plain assembly that later code reuses the memory it
-  released. Treating every reset as an observer of the
-  objects below it would cost static placement and mask removal in every
-  function that calls one which might move the pointer.
-- Coverage: `tests/ui/codegen/run-call/assembly/fmp_rewind_live_object.sol` and
-  `tests/ui/codegen/run-call/assembly/fmp_rewind_live_object_plain.sol`.
-
 ### TYPECK-026: `@inheritdoc` references
 
 Status: intentional.

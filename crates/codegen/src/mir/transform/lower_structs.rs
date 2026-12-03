@@ -260,13 +260,7 @@ fn lower_function(func: &mut Function, layouts: &Layouts) {
     // undefined: its old index may name another parameter or none.
     if func.params.iter().any(|ty| matches!(ty, MirType::Struct(_))) {
         let old_params = func.params.clone();
-        // A struct parameter becomes several, so it keeps no per-argument attributes.
-        let remap = old_params
-            .iter()
-            .zip(&starts)
-            .map(|(ty, &start)| (!matches!(ty, MirType::Struct(_))).then_some(start))
-            .collect();
-        func.set_params(params, &remap);
+        func.set_params(params);
         for index in 0..func.num_values() {
             let value = ValueId::from_usize(index);
             let Value::Arg(arg) = *func.value(value) else { continue };
