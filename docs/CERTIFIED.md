@@ -409,9 +409,11 @@ Coverage, in the order the corpus measurement ranks it:
   added after the pinned commit, covers two contracts of 330 and 478 bytes. For each, it proves
   that every admitted run of the exact bytes on a call in scope, at any gas below `2^256`, gives
   SolidCore's result of the checked source under some lawful choice of callee results, or fails
-  and leaves the contract's storage and logs unchanged. Other accounts may hold any code, so a
-  callee may reenter. A run is admitted only if it returns an observation and the contract's
-  frame ends with no logs. A kernel check shows the bytes' calls send no value, and the source
+  and leaves the contract's storage and logs unchanged. The other accounts need distinct addresses
+  below `2^160`, neither the contract's nor the caller's, and may hold any code, so a callee may
+  reenter. A run is admitted only if it returns an observation and, whenever the contract's frame
+  ends normally or reverts, that frame's log array is empty before any rollback; the premise puts
+  no condition on an exceptional halt. A kernel check shows the bytes' calls send no value, and the source
   check refuses more than two calls on a path, calls in loops, static and delegate calls. The
   theorem does not relate the bytes' call requests to the source's, does not prove that a run
   ends, and relates a failure only on the contract's own storage and logs; both specifications
