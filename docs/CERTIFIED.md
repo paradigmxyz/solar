@@ -479,9 +479,9 @@ Checks the listed receipts lack:
   refuses whole. Each spec-check target, of which a function can have several, shares solver time
   of four times the query timeout across its samples; once that is spent, a spec the sample's
   values do not settle is left undetermined, which is no evidence either way. It is sampled
-  testing of a component the results do not trust, since the kernel re-checks every obligation. No record
-  requires a mutation run of its own contract yet, and surviving spec mutants fail nothing; making
-  that a gate before a record is written is open.
+  testing of a component the results do not trust, since the kernel re-checks every obligation.
+  No record requires a mutation run of its own contract yet, and surviving spec mutants fail
+  nothing; making that a gate before a record is written is open.
 
 Coverage, in the order the corpus measurement ranks it:
 
