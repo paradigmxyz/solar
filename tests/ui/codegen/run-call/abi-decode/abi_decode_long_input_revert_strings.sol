@@ -3,9 +3,9 @@
 //@ run-call: structLen 0x000000000000000000000000000000000000000000000000ffffffffffffffff => 0
 //@ run-call: structLen 0x0000000000000000000000000000000000000000000000010000000000000000 => 0
 //@ run-call: fixedBytesLen 0x0000000000000000000000000000000000000000000000010000000000000000 => 0
-//@[mir] run-call-fail: fixedBytesWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => 0x
-//@[gas] run-call-fail: fixedBytesWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => 0x
-//@[size] run-call-fail: fixedBytesWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => 0x
+//@[mir,gas,size] run-call-fail: structWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => 0x
+//@[debug] run-call-fail: structWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => Error("ABI decoding: invalid tuple offset")
+//@[mir,gas,size] run-call-fail: fixedBytesWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => 0x
 //@[debug] run-call-fail: fixedBytesWrap 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 => Error("ABI decoding: invalid tuple offset")
 
 // Assembly sets the length of an `abi.decode` input, and revert strings must not change which
@@ -32,6 +32,11 @@ contract AbiDecodeLongInputRevertStrings {
             input.length := sub(shl(255, 1), 69)
         }
         return abi.decode(input, (bytes[2]))[0].length;
+    }
+
+    // An offset of `-64` would put the struct at calldata offset 4.
+    function structWrap(bytes calldata data) external pure returns (uint256) {
+        return abi.decode(data, (S)).b.length;
     }
 
     // An offset of `-64` would put the array's element heads at calldata offset 4.
