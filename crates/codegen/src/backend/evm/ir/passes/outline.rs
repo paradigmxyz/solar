@@ -693,7 +693,8 @@ fn choose_groups(
         debug_assert!(sites.is_sorted_by_key(|site| (site.block, site.start)));
         debug_assert!(sites.iter().all(|site| site.len == sites[0].len));
         for site in sites {
-            // Only the last free site can overlap.
+            // Sites are sorted and equally long, so overlapping an earlier free site implies
+            // overlapping the last.
             if claimed.contains_any(flat(&site))
                 || free.last().is_some_and(|other| {
                     other.block == site.block && site.start < other.start + other.len
