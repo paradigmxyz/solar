@@ -299,9 +299,8 @@ These hold for every result above, and each record lists its own:
 - **The source subset.** A contract outside it is refused with `BLOCKED: <feature>` before any
   build ([the supported subset](../tools/certify/README.md#the-generic-drivers-supported-subset),
   [SUPPORTED_ENVELOPE.md](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/docs/SUPPORTED_ENVELOPE.md)). Refused today: imports, external
-  calls, contract creation, inline assembly, dynamic ABI parameters, dynamic results other than
-  one `bytes` or `string`, `bytesN` below 32 bytes except as a whole parameter of a public or
-  external function, value transfer, `fallback` and `receive`, immutables, account and
+  calls, contract creation, inline assembly, dynamic ABI parameters and results, `bytesN` below
+  32 bytes except as a whole parameter of a public or external function, value transfer, `fallback` and `receive`, immutables, account and
   environment reads, and recursion beyond the one supported pattern. Constructor parameters are inside the subset only when every
   one is a static `uintN` or `address` word and the contract has no specification: the
   runtime statement is then `Compiled`, against the source deployed with each argument list on
@@ -359,9 +358,9 @@ G1 to G7 are checks to add; C1 to C7 widen the subset.
 
 Checks the driver and checker do not make yet:
 
-- **G1, premises.** The pinned `check-final` makes this check with its premise audit (above),
-  but no record listed here was checked with it: each was written before the audit existed.
-  Until the records are regenerated, review of each `shape.json` covers whether a statement's
+- **G1, premises.** The pinned `check-final` implements this check for the premises its audit
+  (above) recognizes, but no receipt listed here uses it: each was written before the audit
+  existed. Until the records are regenerated, review of each `shape.json` covers whether a statement's
   runner premises are discharged and whether its named assumptions (such as storage-hash
   premises) can hold together.
 - **G2 and G3, provenance and toolchain.** The loop route checks the source and runtime digests;
@@ -407,7 +406,11 @@ Coverage, in the order the corpus measurement ranks it:
   bytes as a whole parameter of a public or external function: the generic stage reverts with
   empty data, as the compiler's code does, when a byte past the first n is not zero, and holds
   the word as its top n bytes. Inside an array or a struct, as a result and as a constructor
-  parameter it stays refused, and no record has such a parameter yet.
+  parameter it stays refused, and no record has such a parameter yet. The driver's preflight
+  also admits one `bytes` or `string` result, but the pinned generic source stage takes only
+  word, `int256` and `bytes32` results
+  ([SourceCall.lean:84-90](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/SolidCore/Refinement/Generic/SourceCall.lean#L84-L90)),
+  so dynamic results stay outside what is proved.
 - **C3** external calls in an open-world call-trace model, value transfer, `fallback` and
   `receive`.
   solidity-lean's [call-trace slice 1](https://github.com/paradigmxyz/solidity-lean/blob/14cae3423449db536dbe44dc8c1fecf0a5941e15/docs/CALL_TRACE_SLICE1.md)
