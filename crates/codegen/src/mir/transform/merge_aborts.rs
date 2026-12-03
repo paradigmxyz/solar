@@ -27,10 +27,10 @@
 //!
 //! Two tests that an addition wrapped, `s1 < s0` for `s1 = s0 + a1` and then
 //! `s2 < s1` for `s2 = s1 + a2`, combine into `s2 < s0` instead when `a1 + a2`
-//! cannot reach `2^256`, as for loop counters the target's trip-count limit
-//! bounds: the sum then wraps at most once, and exactly when it falls below
-//! `s0`. The overflow checks of an unrolled accumulation of counters become a
-//! single comparison.
+//! cannot reach the modulus of the additions' width, as for loop counters the
+//! target's trip-count limit bounds: the sum then wraps at most once, and
+//! exactly when it falls below `s0`. The overflow checks of an unrolled
+//! accumulation of counters become a single comparison.
 //!
 //! Safety: when the first test fails, the original code aborts at once, and the
 //! merged code first runs the continuation's instructions, then aborts on the
@@ -76,7 +76,7 @@ use crate::{
     mir::{
         BlockId, Callee, EffectKind, Function, FunctionId, Immediate, InstKind, MirType, Module,
         Terminator, Value, ValueId,
-        analysis::{CfgInfo, aborts},
+        analysis::{CfgInfo, aborts, integers::integer_max},
         pass::{MirPass, run_function_pass},
         utils::{append_value_inst, rebuild_predecessors, replace_terminator},
     },
@@ -529,8 +529,8 @@ fn addend(func: &Function, sum: ValueId, base: ValueId) -> Option<ValueId> {
 }
 
 /// The wrap test that stands for both a wrap test of `s1 = s0 + a1` and the following one of
-/// `s2 = s1 + a2`, when `a1 + a2` cannot reach `2^256`: then the sum wraps at most once, exactly
-/// when `s2 < s0`, as either test reports.
+/// `s2 = s1 + a2`, when `a1 + a2` cannot reach the modulus of the additions' width: then the sum
+/// wraps at most once, exactly when `s2 < s0`, as either test reports.
 fn fused_wrap(
     func: &Function,
     first: ValueId,
@@ -549,7 +549,7 @@ fn fused_wrap(
         return None;
     }
     let bound = wrap.bound.checked_add(upper_bound(func, addend(func, next, sum)?, 8)?)?;
-    Some(Wrap { sum: next, base: wrap.base, bound })
+    (bound <= integer_max(func, next)).then_some(Wrap { sum: next, base: wrap.base, bound })
 }
 
 /// The largest value a word can take: literals, sums of bounded words, comparisons, masks,
