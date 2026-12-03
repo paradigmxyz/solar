@@ -22,7 +22,9 @@
 //! of a storage-array load's validated unsigned elements, and the full word
 //! for any other object ABI decoding produces. A pointer nothing tracks, which inline
 //! assembly may have offset into another array's words, gets a bound past the full word.
-//! Storage-array loads initialize fresh private arrays.
+//! Storage-array loads initialize fresh private arrays. An allocation's first word is its length,
+//! never an element, and a store there keeps the array's bound only when the length fits the
+//! allocation, since a larger one lets an index pass the bounds check past it.
 //! A mask on an element load is dropped when its width covers both the array's
 //! origin bound and the transitive bound
 //! of the function reading it. Widths are tracked per function rather than
@@ -291,8 +293,7 @@ fn is_header_length(func: &Function, object: ValueId, length: ValueId) -> bool {
     let Value::Inst(alloc) = *func.value(object) else { return false };
     let InstKind::Alloc { size, semantics } = func.inst(alloc).kind else { return false };
     let Some(size) = func.value_u64(size) else { return scaled_root(func, size) == length };
-    let capacity = size.saturating_sub(32);
-    let capacity = if semantics.byte_length { capacity } else { capacity / 32 };
+    let capacity = size.saturating_sub(32) / if semantics.byte_length { 1 } else { 32 };
     unsigned_bounds(func, length).1 <= U256::from(capacity)
 }
 

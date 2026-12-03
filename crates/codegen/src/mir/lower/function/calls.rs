@@ -218,19 +218,21 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             let len = self.lower_typed_expr(arg, uint256)?.clean(self, uint256);
             let ty = self.cx.gcx.type_of_expr(expr.id)?;
             let layout = self.types.memory_layout(ty)?;
-            let mut semantics = AllocationSemantics::SOLIDITY_ZEROED;
-            let size = match layout {
-                MemoryObjectLayout::Bytes => {
-                    semantics = AllocationSemantics::SOLIDITY_ZEROED_BYTES;
-                    self.builder.checked_padded_size(len)
-                }
+            let (size, semantics) = match layout {
+                MemoryObjectLayout::Bytes => (
+                    self.builder.checked_padded_size(len),
+                    AllocationSemantics::SOLIDITY_ZEROED_BYTES,
+                ),
                 MemoryObjectLayout::DynamicArray { element_words } => {
                     let stride = self.builder.imm(u64::from(element_words));
                     let payload = self.builder.checked_mul(len, stride);
                     let one = self.builder.imm(1);
                     let words = self.builder.checked_add(payload, one);
                     let word_size = self.builder.imm(32);
-                    self.builder.checked_mul(words, word_size)
+                    (
+                        self.builder.checked_mul(words, word_size),
+                        AllocationSemantics::SOLIDITY_ZEROED,
+                    )
                 }
                 _ => return self.cx.report_unsupported(expr.span, "allocation type"),
             };
