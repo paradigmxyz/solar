@@ -86,7 +86,7 @@ struct HeapPrefixCache {
     offsets: FxHashMap<ValueId, (Option<Reach>, Box<[ValueId]>)>,
     /// The values still being derived that a cycle reached again.
     cuts: Vec<ValueId>,
-    /// The derivations since the root started.
+    /// The derivations and cut list entries visited since the root started.
     steps: usize,
 }
 
@@ -1356,6 +1356,7 @@ impl<'gcx> EvmCodegen<'gcx> {
         visiting: &mut DenseBitSet<ValueId>,
         memo: &mut HeapPrefixCache,
     ) -> Option<u64> {
+        memo.offsets.clear();
         memo.steps = 0;
         let reach = Self::heap_prefix_reach(
             func,
@@ -1379,24 +1380,25 @@ impl<'gcx> EvmCodegen<'gcx> {
         visiting: &mut DenseBitSet<ValueId>,
         memo: &mut HeapPrefixCache,
     ) -> Option<Reach> {
-        if let Some((offset, reached)) = memo.offsets.get(&value)
-            && reached.iter().all(|&cut| visiting.contains(cut))
-        {
-            memo.cuts.extend_from_slice(reached);
-            return *offset;
+        // A value derives again on each path that reaches it after a cut it depends on has
+        // finished, which can repeat exponentially often, so a root that visits more than a few
+        // derivations and cut list entries per value gets the most conservative reach.
+        if memo.steps > 4 * func.num_values() {
+            return Some(Reach::bound(i128::from(u64::MAX)));
+        }
+        if let Some((offset, reached)) = memo.offsets.get(&value) {
+            memo.steps += reached.len();
+            if reached.iter().all(|&cut| visiting.contains(cut)) {
+                memo.cuts.extend_from_slice(reached);
+                return *offset;
+            }
         }
         if let Some(component) = projections.and_then(|values| values.get(&value))
             && let Some(&offset) = returned_offsets.get(component)
         {
             return Some(Reach::bound(i128::from(offset)));
         }
-        // A value derives again on each path that reaches it after a cut it depends on has
-        // finished, which can repeat exponentially often, so a root that takes more than a few
-        // derivations per value gets the most conservative reach.
         memo.steps += 1;
-        if memo.steps > 4 * func.num_values() {
-            return Some(Reach::bound(i128::from(u64::MAX)));
-        }
         if !visiting.insert(value) {
             memo.cuts.push(value);
             return None;
