@@ -73,12 +73,41 @@ private def checkBank (hex : String) : IO (UInt32 × Array (String × JVal)) := 
     ("fresh", .str s!"FRESH {ns ++ `runtimeBytes} = the {hex.length / 2} bytes this run emitted"),
     ("modules", .arr (rows.map (·.toJson)))])
 
+/-- Replay the exact ERC20Mock sequence statement against the emitted runtime. -/
+private def replayERC20Mock (hex : String) : IO UInt32 := do
+  let stmtMod := `erc20_mock_paths.Statement
+  let finalMod := `erc20_mock_paths.Final
+  let ns := `Certified.erc20_mock_paths
+  let stmt := ns ++ `Statement
+  let theoremName := ns ++ `final
+  let env ← importEnv #[stmtMod]
+  let bytes := ns ++ `runtimeBytes
+  let some bytesDef := (env.find? bytes).bind ConstantInfo.value?
+    | return ← refuse "native-replay" "missing ERC20Mock runtime byte list"
+  let some expected := CheckFinal.hexBytes? hex
+    | return ← refuse "native-replay" "fresh-byte gate: invalid runtime hex"
+  unless !expected.isEmpty && CheckFinal.natList? bytesDef == some expected do
+    return ← refuse "native-replay" "fresh-byte gate: ERC20Mock runtime differs"
+  unless env.getModuleIdxFor? stmt == env.getModuleIdx? stmtMod &&
+      env.getModuleIdxFor? bytes == env.getModuleIdx? stmtMod &&
+      (env.getModuleIdx? finalMod).isNone do
+    return ← refuse "native-replay" "the ERC20Mock statement must be independent of its proof"
+  let some statement := (env.find? stmt).bind ConstantInfo.value?
+    | return ← refuse "native-replay" "missing ERC20Mock statement definition"
+  let used := statement.getUsedConstants
+  unless used.contains bytes && used.contains `SolarTV.ERC20MockPaths.agrees &&
+      used.contains `SolarTV.ERC20MockPaths.target do
+    return ← refuse "native-replay" "the statement does not bind the ERC20Mock executions"
+  replayNative finalMod theoremName stmt #[
+    ("fresh", .str s!"FRESH {bytes} = the {expected.length} bytes this run emitted")]
+
 /-- Audit the freshly bound statement and replay its closure in one native worker. The witness
 route replays a separate, exactly named theorem that is outside the final's closure. -/
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["witness", mod, theoremName, statement] =>
     replayNative mod.toName theoremName.toName statement.toName #[]
+  | ["erc20-mock-paths", hex] => replayERC20Mock hex
   | ["bank-mapping", hex] =>
     let (status, fields) ← checkBank hex
     if status != 0 then return ← emit status fields

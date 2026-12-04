@@ -174,7 +174,7 @@ The runner records the proof, replay and differential reports.
 The EVM2 check uses the exact certified runtime for the Solar leg and compares it with solc's
 runtime and SolidCore on the same sampled calls.
 
-### ERC20Mock EVM2 sequence
+### Native ERC20Mock path certificate
 
 Run `solar-certify-diff check --erc20-mock-paths` on the pinned OpenZeppelin
 ERC20Mock. Supply the extracted project via `--project-root`, the original
@@ -186,6 +186,24 @@ The sequence funds the owner with `mint`, then checks `transfer`, `approve`, and
 remaining allowance and must revert. Each step uses the agreed storage from
 the previous step. The report records the callers, calldata, return or revert
 data, logs, and full resulting storage for all five calls.
+
+On macOS, run the certificate and the native kernel replay with the pinned solc
+and solidity-lean checkout. Build `solar` and the EVM2 runner as above, and have
+`forge` and `cast` on your path.
+
+```sh
+uv run --no-project python tools/certify/native_erc20_mock.py \
+  --lean-dir /path/to/solidity-lean --solar target/debug/solar \
+  --solc /path/to/solc-0.8.35 --diff tools/certify/diff/target/debug/solar-certify-diff \
+  --out target/certify/erc20-mock-native
+```
+
+The theorem binds these concrete calls and the starting storage to the exact
+Osaka runtime. It checks each observation in SolidCore and in EthLib, with
+EthLib's frame gas fixed at 10,000,000. This covers the sampled calls and their
+state transitions. A separate EVM2 check covers deployment. The runner
+requires the fresh-byte gate to reject a changed byte and writes the input,
+runtime and kernel replay fingerprints to `record.json`.
 
 ## Around Lean
 
