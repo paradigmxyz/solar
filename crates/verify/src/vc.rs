@@ -10071,7 +10071,10 @@ impl<'p, 'a> Vc<'p, 'a> {
             return true;
         }
         let guard = self.guard.clone();
-        matches!(self.smt.check(&guard, &t, &[]), Res::Unsat)
+        // A side query: unknown and sat both leave the lock taken as open, the sound choice, so
+        // z3 runs alone without MBQI rather than searching for a model under quantified facts.
+        let ms = self.smt.timeout_ms();
+        matches!(self.smt.check_side(&guard, &t, ms), Res::Unsat)
     }
 
     /// State names (constants included) a guard expression mentions: an entry point that reaches
