@@ -1954,8 +1954,9 @@ dependencies = [
 
 [[package]]
 name = "evm2"
-version = "0.1.0"
-source = "git+https://github.com/alloy-rs/evm2?rev=7c9f3b6deb23005fc84596ba1b13a6492d942014#7c9f3b6deb23005fc84596ba1b13a6492d942014"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98278115ebae2ab2e5c169e55fdb5698f23ec1aef3438e62b94e24171a9cf646"
 dependencies = [
  "alloy-consensus",
  "alloy-eip7928",
@@ -1990,8 +1991,9 @@ dependencies = [
 
 [[package]]
 name = "evm2-macros"
-version = "0.1.0"
-source = "git+https://github.com/alloy-rs/evm2?rev=7c9f3b6deb23005fc84596ba1b13a6492d942014#7c9f3b6deb23005fc84596ba1b13a6492d942014"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4435338995008484abe702c73c351e2b1510aa52426c958ae852cc881e9f3167"
 dependencies = [
  "proc-macro2",
  "quote",
