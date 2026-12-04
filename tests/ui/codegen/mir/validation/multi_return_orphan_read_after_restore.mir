@@ -1,0 +1,15 @@
+//~ ERROR: codegen cannot lower `entry`: multi-word call result through memory
+//@ compile-flags: --emit=bin -O gas
+// A memory copy after the write may put the caller's word back, so the write no longer defines the
+// pointer word, and the read after the copy is rejected.
+@module MultiReturnOrphanReadAfterRestore
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    mstore 0x20, 5
+    mcopy 0x20, 0x40, 32
+    v0 = frame_load multi_return, word, 0
+    mstore 0x200, v0
+    returndata 0x200, 32
+}

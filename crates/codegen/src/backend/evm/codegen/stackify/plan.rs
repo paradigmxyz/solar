@@ -606,7 +606,7 @@ impl PlannerBase {
                     if unbound_buffer_read(func, &skipped, inst) && !defined {
                         return Err("multi-word call result through memory");
                     }
-                    defined |= defines_buffer_pointer(func, &projections, inst);
+                    defined = buffer_pointer_effect(func, &projections, inst).unwrap_or(defined);
                 }
             }
         }
@@ -4014,28 +4014,49 @@ fn reaches_unbound_buffer_read(
     false
 }
 
-/// Whether `inst` is a multi-word call or writes the whole word of the multi-return buffer pointer,
-/// so that a read after it sees a word of this function.
-fn defines_buffer_pointer(
+/// What `inst` does to whether a read of the multi-return buffer pointer sees a word of this
+/// function: a multi-word call or an independent write defines it, and a write of the whole word
+/// that may carry a caller's bytes, such as a memory copy, may restore the caller's word.
+fn buffer_pointer_effect(
     func: &Function,
     calls: &FxHashMap<InstId, SmallVec<[Option<ValueId>; 4]>>,
     inst: InstId,
-) -> bool {
-    calls.contains_key(&inst) || overwrites_buffer_pointer(func, inst)
+) -> Option<bool> {
+    if calls.contains_key(&inst) || overwrites_buffer_pointer(func, inst) {
+        return Some(true);
+    }
+    let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
+    let word = EvmMemoryLayout::WORD_SIZE;
+    let (dest, len) = match func.inst(inst).kind {
+        InstKind::Store(addr, _, PtrLocation::Memory) => {
+            return (func.value_u64(addr) == Some(slot)).then_some(false);
+        }
+        InstKind::Copy(dest, _, len, _)
+        | InstKind::CodeCopy(dest, _, len)
+        | InstKind::DataCopy(_, dest, len) => (dest, len),
+        _ => return None,
+    };
+    func.value_u64(dest)
+        .zip(func.value_u64(len))
+        .is_some_and(|(dest, len)| dest <= slot && slot + word <= dest.saturating_add(len))
+        .then_some(false)
 }
 
-/// Marks the blocks that every path from the entry reaches after a multi-word call or a write of
-/// the multi-return buffer pointer.
+/// Marks the blocks that every path from the entry reaches with the multi-return buffer pointer
+/// defined by this function.
 fn defined_blocks(
     func: &Function,
     cfg: &CfgInfo,
     calls: &FxHashMap<InstId, SmallVec<[Option<ValueId>; 4]>>,
 ) -> IndexVec<BlockId, bool> {
-    let has_def = func
+    let effect = func
         .blocks
         .iter()
         .map(|block| {
-            block.instructions.iter().any(|&inst| defines_buffer_pointer(func, calls, inst))
+            block
+                .instructions
+                .iter()
+                .fold(None, |effect, &inst| buffer_pointer_effect(func, calls, inst).or(effect))
         })
         .collect::<IndexVec<BlockId, _>>();
     let mut defined = IndexVec::from_vec(vec![true; func.blocks.len()]);
@@ -4048,7 +4069,7 @@ fn defined_blocks(
                 && cfg
                     .predecessors(block)
                     .iter()
-                    .all(|&pred| !cfg.is_reachable(pred) || has_def[pred] || defined[pred]);
+                    .all(|&pred| !cfg.is_reachable(pred) || effect[pred].unwrap_or(defined[pred]));
             if defined[block] != before {
                 defined[block] = before;
                 changed = true;

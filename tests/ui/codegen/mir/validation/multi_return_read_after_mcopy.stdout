@@ -1,0 +1,23 @@
+- ; === ROOT/tests/ui/codegen/mir/validation/multi_return_read_after_mcopy.mir (before none) ===
++ ; === ROOT/tests/ui/codegen/mir/validation/multi_return_read_after_mcopy.mir (after none) ===
+  @module MultiReturnReadAfterMcopy
+  @phase lowered
+  ; runtime dispatch entry
+  fn @entry() [entry] {
+    bb0:
+      mstore 32, 0
+      v0 = icall @pair
+      mcopy 0, 32, 32
+      mcopy 32, 0, 32
+      v1 = frame_load multi_return, word, 0
+      v2 = add v1, 32
+      v3 = mload v2
+      mstore 512, v3
+      returndata 512, 32
+  }
+  
+  fn @pair() [return_abi=[i256, i256]] {
+    bb0:
+      ret 3, 7
+  }
+  
