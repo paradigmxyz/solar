@@ -145,6 +145,7 @@ import SolarTV.MIR.Transforms.CallContext
 import SolarTV.MIR.Transforms.CallDebit
 import SolarTV.MIR.Transforms.CallHandoff
 import SolarTV.MIR.Transforms.CallOperands
+import SolarTV.MIR.Transforms.CallerCut
 import SolarTV.MIR.Transforms.CarrierCopies
 import SolarTV.MIR.Transforms.Casts
 import SolarTV.MIR.Transforms.CfgFlow
