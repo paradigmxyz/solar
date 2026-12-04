@@ -82,6 +82,12 @@ The report counts resource-limited calls separately.
 
 [while_sum.sol]: ../../tools/certify/examples/while_sum.sol
 
+With `--diff-tool` and `--diff-solc`, the driver gives the runner the exact runtime bytes from
+its request. It requires agreement for the same contract, source, solc pin, and runtime hash.
+The agreed report and runner fingerprint go in `Certified/NAME/diff.json`, which a full run
+includes in its receipt manifest. A failed check prints the work directory with the report and
+diagnostics. This compares sampled calls and is independent of what the Lean theorem proves.
+
 ### Native Counter certification
 
 The Counter pilot compiles the pinned Solidity on macOS, generates an independent statement
@@ -111,11 +117,29 @@ guest so the verifier sees the guest's native executables and cgroups.
 
 [Linux resource admission]: ../../tools/certify/admit.sh
 
-With `--diff-tool` and `--diff-solc`, the driver gives the runner the exact runtime bytes from
-its request. It requires agreement for the same contract, source, solc pin, and runtime hash.
-The agreed report and runner fingerprint go in `Certified/NAME/diff.json`, which a full run
-includes in its receipt manifest. A failed check prints the work directory with the report and
-diagnostics. This compares sampled calls and is independent of what the Lean theorem proves.
+### Native WhileSum certification
+
+The WhileSum example uses the annotated while-loop route. It regenerates the loop obligations
+and NatSpec proof from the Solidity, exports the current compiler stages, and checks the
+published theorem and its separate success witness in native Lean. The work directory is a
+fresh clone of the pinned solidity-lean tree, seeded with the supplied checkout's Lake cache.
+
+Use the official [solc 0.8.35 macOS binary] and a native Z3. The runner checks the solc digest.
+Build the spec exporter from the same branch and record its digest in the run's spec receipt.
+
+[solc 0.8.35 macOS binary]: https://github.com/argotorg/solidity/releases/tag/v0.8.35
+
+```sh
+cargo +1.100.0 build --locked -j1 --bin solar
+cargo +1.100.0 build --locked -j1 -p solar-verify --bin solar-verify
+uv run --no-project python tools/certify/native_while_sum.py \
+  --lean-dir /path/to/solidity-lean --solar target/debug/solar \
+  --solar-verify target/debug/solar-verify --solc /path/to/solc-0.8.35 \
+  --z3 "$(command -v z3)" --out target/certify/while-sum-native
+```
+
+The record names the iteration and gas bounds, the exact runtime fingerprint, and the two
+kernel replay receipts. The final replay also requires Lean to refuse a changed runtime byte.
 
 ## Around Lean
 
