@@ -250,6 +250,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// While computing what entry points open under the reentrancy lock may write: their external
     /// calls run under the same lock, so they reach only those entry points again.
     lock_modset: std::cell::Cell<bool>,
+    /// While `calls_out` asks only for outside code that is not static: run by no view or pure
+    /// function, and by no call `static_callee` admits.
+    calls_out_static_quiet: std::cell::Cell<bool>,
     /// Every name each body `modset_raw` or `mem_param_writes` is walking declares, innermost
     /// last; empty while `effects` walks the running body, whose names are `frame_names`.
     effect_frames: std::cell::RefCell<Vec<FxHashSet<String>>>,
@@ -507,6 +510,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             halt_ok: false,
             delegate: false,
             lock_modset: std::cell::Cell::new(false),
+            calls_out_static_quiet: std::cell::Cell::new(false),
             effect_frames: Default::default(),
             walk_scope: Default::default(),
             decl_scopes: vec![],
@@ -630,6 +634,18 @@ impl<'p, 'a> Vc<'p, 'a> {
         if !seen.insert(item as *const _ as usize) {
             return false;
         }
+        // The compiler's analysis, which passed where it gave names, checks that a view or pure
+        // function writes no storage and calls out only statically, its modifiers and the
+        // functions it calls included.
+        if self.calls_out_static_quiet.get()
+            && self.prog.names.is_some()
+            && matches!(
+                item.header.state_mutability(),
+                ast::StateMutability::View | ast::StateMutability::Pure
+            )
+        {
+            return false;
+        }
         let mut stmts: Vec<&'a Stmt<'a>> = item.body.iter().flat_map(|b| b.stmts.iter()).collect();
         let mut hdr: Vec<&'a ast::VariableDefinition<'a>> =
             item.header.parameters.iter().chain(item.header.returns()).collect();
@@ -751,6 +767,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                 }
                 if matches!(base.kind, ExprKind::Type(_)) && m == "concat" {
+                    return false;
+                }
+                if self.calls_out_static_quiet.get() && self.static_callee(callee.span) {
                     return false;
                 }
                 if external_name(m) {
@@ -5500,6 +5519,23 @@ impl<'p, 'a> Vc<'p, 'a> {
             }
         }
         found
+    }
+
+    /// Whether the call whose callee is at `callee` is one the type checker resolves to a view or
+    /// pure function, other than one `using for` attaches: the compiler makes such an external
+    /// call by `STATICCALL`, whose code writes no storage.
+    fn static_callee(&self, callee: Span) -> bool {
+        let Some(r) = self.prog.names.as_ref().and_then(|ns| ns.callee(callee)) else {
+            return false;
+        };
+        !r.attached
+            && !r.item.is_dummy()
+            && self
+                .prog
+                .contracts
+                .iter()
+                .flat_map(|c| c.funcs.iter().chain(&c.overridden))
+                .any(|f| f.span == r.item && f.is_static())
     }
 
     /// What a call to `f` may write when this contract's reentrancy lock is held at the call and
@@ -12644,7 +12680,8 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// Before a call to f: the index values of each storage argument, for writing it back. A
     /// storage parameter is modelled as a copy written back after the call, which is exact
     /// only when nothing else reaches the same storage during the call, so two storage
-    /// arguments with one root, or a callee that names an argument's root, are refused.
+    /// arguments with one root, or a callee that names an argument's root or may run outside
+    /// code that is not static, are refused.
     fn storage_arg_caps(
         &mut self,
         f: &'p Func<'a>,
@@ -12746,12 +12783,15 @@ impl<'p, 'a> Vc<'p, 'a> {
                 ));
             }
             // Outside code the callee runs may reenter and change the argument's storage; the
-            // copy written back after the call would then overwrite that change.
-            if self
+            // copy written back after the call would then overwrite that change. Code a static
+            // call runs writes no storage, so such calls are no concern.
+            self.calls_out_static_quiet.set(true);
+            let out = self
                 .prog
                 .contract(&f.contract)
-                .is_none_or(|c| self.calls_out(c, f.item, &mut FxHashSet::default()))
-            {
+                .is_none_or(|c| self.calls_out(c, f.item, &mut FxHashSet::default()));
+            self.calls_out_static_quiet.set(false);
+            if out {
                 return Err((
                     span,
                     format!(

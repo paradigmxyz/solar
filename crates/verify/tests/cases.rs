@@ -2396,6 +2396,11 @@ fn storage_arg_reach() {
     check("tests/cases/storage_arg_reach.sol")
 }
 
+#[test]
+fn storage_arg_view_refused() {
+    check("tests/cases/storage_arg_view_refused.sol")
+}
+
 /// Calls through `this` run this contract's own function; from the constructor, where this
 /// address holds no code yet, the call keeps the model of any external call.
 #[test]
