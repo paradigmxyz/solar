@@ -229,7 +229,7 @@ impl<'gcx> EvmCodegen<'gcx> {
                     let Some(protocol) = call_projection(func, block_id, index, arity) else {
                         continue;
                     };
-                    if protocol.extras.iter().any(Option::is_some) || !published.contains(&inst) {
+                    if !published.contains(&inst) {
                         self.stack_return_sites.insert(
                             (func_id, inst),
                             StackReturn {

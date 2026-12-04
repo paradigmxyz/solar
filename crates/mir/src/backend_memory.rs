@@ -271,6 +271,12 @@ impl StackReturn {
                 {
                     return Err("backend projection crosses a memory or call effect".into());
                 }
+                // A pointer read the record omits would still run and see a stale word.
+                if block.instructions[previous + 1..position].iter().any(|&between| {
+                    func.inst(between).kind.semantics() == Some(Semantics::ReturnBuffer)
+                }) {
+                    return Err("backend projection skips a return buffer read".into());
+                }
                 previous = position;
             }
         }

@@ -1,0 +1,30 @@
+//~ ERROR: codegen cannot lower `reader`: multi-word call result through memory
+//@ compile-flags: --emit=bin -O gas
+// A read of the multi-return buffer pointer that follows no call of its function would see a word
+// its caller left, which the backend does not track, so it rejects the function.
+@module MultiReturnOrphanRead
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    v0 = icall @pair
+    v1 = frame_load multi_return, word, 0
+    v2 = add v1, 32
+    v3 = mload v2
+    v4 = icall @reader
+    v5 = add v0, v3
+    v6 = add v5, v4
+    mstore 0, v6
+    returndata 0, 32
+}
+
+fn @reader() -> i256 {
+  bb0:
+    v0 = frame_load multi_return, word, 0
+    ret v0
+}
+
+fn @pair() [return_abi=[i256, i256]] {
+  bb0:
+    ret 3, 7
+}

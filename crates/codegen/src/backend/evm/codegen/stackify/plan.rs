@@ -584,8 +584,17 @@ impl PlannerBase {
                 .filter(|(_, extras)| extras.iter().all(Option::is_none))
                 .map(|(&inst, _)| inst)
                 .collect::<FxHashSet<_>>();
+            let mut reachable = DenseBitSet::new_empty(func.num_insts());
             for (&inst, extras) in &projections {
-                if !reaches_unbound_buffer_read(func, cfg, &skipped, &blocks, &owners, inst) {
+                if !reached_unbound_buffer_reads(
+                    func,
+                    cfg,
+                    &skipped,
+                    &blocks,
+                    &owners,
+                    inst,
+                    &mut reachable,
+                ) {
                     continue;
                 }
                 // A call that returns an extra on the stack leaves the buffer unwritten.
@@ -593,6 +602,13 @@ impl PlannerBase {
                     return Err("multi-word call result through memory");
                 }
                 publish.insert(inst);
+            }
+            // A read that follows no call of this function would see a word a caller left.
+            if func
+                .instructions()
+                .any(|inst| unbound_buffer_read(func, &skipped, inst) && !reachable.contains(inst))
+            {
+                return Err("multi-word call result through memory");
             }
         }
         // icall f(args); return results -> jump f with the inherited return address
@@ -3956,53 +3972,62 @@ fn unbound_buffer_read(func: &Function, skipped: &DenseBitSet<InstId>, inst: Ins
 /// Whether a read of the multi-return buffer pointer that no call binds is reachable from
 /// `call` along a path that does not first overwrite the whole word or reach a call that owns it
 /// from there, because it has no extra on the stack and publishes its own results. Only such reads
-/// can observe the call's results, so a call that reaches none need not publish them.
-fn reaches_unbound_buffer_read(
+/// can observe the call's results, so a call that reaches none need not publish them. Adds every
+/// read reachable from `call`, past overwrites too, to `reachable`.
+fn reached_unbound_buffer_reads(
     func: &Function,
     cfg: &CfgInfo,
     skipped: &DenseBitSet<InstId>,
     blocks: &IndexVec<InstId, Option<BlockId>>,
     owners: &FxHashSet<InstId>,
     call: InstId,
+    reachable: &mut DenseBitSet<InstId>,
 ) -> bool {
-    let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
-    // Scans `insts`: Some(true) at a read, Some(false) at a full overwrite of the word or an
-    // owning call, None when control leaves the block with the word unchanged.
-    let scan = |insts: &[InstId]| {
-        insts.iter().find_map(|&inst| {
+    let mut found = false;
+    // Scans `insts` while the word still holds the call's results if `live`, returning whether it
+    // does when control leaves the block.
+    let mut scan = |insts: &[InstId], mut live: bool| {
+        for &inst in insts {
             if unbound_buffer_read(func, skipped, inst) {
-                return Some(true);
+                reachable.insert(inst);
+                found |= live;
+            } else if overwrites_buffer_pointer(func, inst) || owners.contains(&inst) {
+                live = false;
             }
-            match func.inst(inst).kind {
-                InstKind::Store(addr, _, PtrLocation::Memory)
-                    if func.value_u64(addr) == Some(slot) =>
-                {
-                    Some(false)
-                }
-                _ if owners.contains(&inst) => Some(false),
-                _ => None,
-            }
-        })
+        }
+        live
     };
     let block = blocks[call].expect("a projected call is in a block");
     let insts = &func.blocks[block].instructions;
     let position = insts.iter().position(|&inst| inst == call).unwrap();
-    if let Some(found) = scan(&insts[position + 1..]) {
-        return found;
-    }
-    let mut visited = DenseBitSet::new_empty(func.blocks.len());
-    let mut worklist = cfg.successors(block).to_vec();
-    while let Some(block) = worklist.pop() {
-        if !visited.insert(block) {
-            continue;
-        }
-        match scan(&func.blocks[block].instructions) {
-            Some(true) => return true,
-            Some(false) => {}
-            None => worklist.extend_from_slice(cfg.successors(block)),
+    let live = scan(&insts[position + 1..], true);
+    let mut visited =
+        [DenseBitSet::new_empty(func.blocks.len()), DenseBitSet::new_empty(func.blocks.len())];
+    let mut worklist = cfg.successors(block).iter().map(|&block| (block, live)).collect::<Vec<_>>();
+    while let Some((block, live)) = worklist.pop() {
+        if visited[usize::from(live)].insert(block) {
+            let live = scan(&func.blocks[block].instructions, live);
+            worklist.extend(cfg.successors(block).iter().map(|&block| (block, live)));
         }
     }
-    false
+    found
+}
+
+/// Whether `inst` writes the whole word of the multi-return buffer pointer, by a store to it or a
+/// constant-range copy that covers it.
+fn overwrites_buffer_pointer(func: &Function, inst: InstId) -> bool {
+    let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
+    let word = EvmMemoryLayout::WORD_SIZE;
+    let (dest, len) = match func.inst(inst).kind {
+        InstKind::Store(addr, _, PtrLocation::Memory) => return func.value_u64(addr) == Some(slot),
+        InstKind::Copy(dest, _, len, _)
+        | InstKind::CodeCopy(dest, _, len)
+        | InstKind::DataCopy(_, dest, len) => (dest, len),
+        _ => return false,
+    };
+    func.value_u64(dest)
+        .zip(func.value_u64(len))
+        .is_some_and(|(dest, len)| dest <= slot && slot + word <= dest.saturating_add(len))
 }
 
 /// Values computed by stable single-opcode arithmetic, calldata loads, and casts from words
