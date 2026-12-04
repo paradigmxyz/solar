@@ -94,7 +94,7 @@ def cross_check(args, checkout, solc_sha, env):
     flat.write_bytes(command(["forge", "flatten", UNIT], project, env, capture=True))
     export = []
     mode = "--erc20-mock-paths"
-    if args.symbolic_backend:
+    if args.symbolic_backend or args.symbolic_source:
         export = [
             f"-Zemit-lean-stages={args.out / 'stages'}",
             f"-Zlean-stages-namespace=SolarTV.Export.{SYMBOLIC_NAME}",
@@ -143,7 +143,7 @@ def cross_check(args, checkout, solc_sha, env):
     )
     report = json.loads(report_path.read_bytes())
     sequence = report["sequence"]
-    if args.symbolic_backend:
+    if args.symbolic_backend or args.symbolic_source:
         checked = {(step["function"], step["expected"]["success"]) for step in sequence}
         required = {(function, success) for function, _, success in SCENARIO} | {
             ("transfer(address,uint256)", False),
@@ -204,8 +204,8 @@ def storage_term(items):
     return "[" + ", ".join(f"(0x{k}, 0x{v})" for k, v in entries) + "]"
 
 
-def statement(root, flat, hex_code, report, checkout, solc, env):
-    ns = f"Certified.{NAME}"
+def import_source(root, flat, name, checkout, solc, env):
+    ns = f"Certified.{name}"
     imported = command(
         [
             sys.executable,
@@ -224,6 +224,11 @@ def statement(root, flat, hex_code, report, checkout, solc, env):
         capture=True,
     ).decode()
     (root / "Source.lean").write_text(generic.source_lean(imported))
+
+
+def statement(root, flat, hex_code, report, checkout, solc, env):
+    ns = f"Certified.{NAME}"
+    import_source(root, flat, NAME, checkout, solc, env)
     steps = []
     for i, row in enumerate(report["sequence"]):
         call, observed = row["call"], row["expected"]
@@ -450,8 +455,7 @@ end {ns}
     (root / "Jumps.lean").write_text("".join(output))
 
 
-def generate_final(root, project, solc, source_hashes, env):
-    """Compose the independent source run and the checked bytecode run per step."""
+def selector_tables(project, solc, env):
     abi_doc = json.loads(
         command(
             [solc, "--combined-json", "abi,hashes", "--evm-version", "osaka", UNIT],
@@ -476,6 +480,14 @@ def generate_final(root, project, solc, source_hashes, env):
             else:
                 selectors[signature] = digest[:10]
 
+    return generic.kernel_table(
+        *generic.SELECTOR_TABLE, sorted(selectors.items())
+    ) + generic.kernel_table(*generic.DIGEST_TABLE, sorted(events.items()))
+
+
+def generate_final(root, project, solc, source_hashes, env):
+    """Compose the independent source run and the checked bytecode run per step."""
+    tables = selector_tables(project, solc, env)
     ns = f"Certified.{NAME}"
     output = [
         (
@@ -485,8 +497,7 @@ def generate_final(root, project, solc, source_hashes, env):
             "set_option Elab.async false\nset_option maxRecDepth 100000\n"
             "set_option maxHeartbeats 4000000\n\n"
         ),
-        generic.kernel_table(*generic.SELECTOR_TABLE, sorted(selectors.items())),
-        generic.kernel_table(*generic.DIGEST_TABLE, sorted(events.items())),
+        tables,
     ]
     word_hash = "SolidCore.Solidity.Source.keccakWord"
     for i, (key, digest) in enumerate(source_hashes):
@@ -556,6 +567,26 @@ def symbolic_backend(root, export, hex_code):
     shutil.copyfile(HERE / "ERC20MockBackend.lean", root / "Final.lean")
 
 
+def symbolic_source(root, flat, checkout, solc, project, env):
+    """Import the source and install the proved rules at the pinned model revision."""
+    sources = HERE / "erc20-source"
+    command(["git", "apply", sources / "solidity-lean.patch"], checkout, env)
+    import_source(root, flat, SYMBOLIC_NAME, checkout, solc, env)
+    for name in (
+        "TokenTrees",
+        "TokenTreeBehavior",
+        "SourceChecks",
+        "SourceStatement",
+        "SourceFinal",
+    ):
+        shutil.copyfile(sources / f"{name}.lean", root / f"{name}.lean")
+    model = (sources / "SourceModel.lean").read_text()
+    model = model.replace(
+        "-- GENERATED SELECTOR AND TOPIC TABLES", selector_tables(project, solc, env)
+    )
+    (root / "SourceModel.lean").write_text(model)
+
+
 def certify(args):
     if sys.platform != "darwin":
         raise ValueError("native ERC20Mock replay requires macOS Seatbelt")
@@ -569,15 +600,28 @@ def certify(args):
     solc = spec_connect.pinned_solc(args.lean_dir, str(args.solc))
     if isinstance(solc, str):
         raise ValueError(solc)
-    name = SYMBOLIC_NAME if args.symbolic_backend else NAME
+    symbolic = args.symbolic_backend or args.symbolic_source
+    name = SYMBOLIC_NAME if symbolic else NAME
     checkout, root, pin = setup(args, env, name)
     flat, hex_code, report, files = cross_check(args, checkout, solc[2], env)
     print(f"ERC20Mock: {report['compared']} EVM2 comparisons agreed.", flush=True)
     memory = str(args.memory_mb)
     lake = ["lake", "-R", f"-KleanMemory={memory}", "build"]
-    if args.symbolic_backend:
+    final = "Final"
+    statement_name = "Statement"
+    scope = "concrete-source-to-runtime"
+    if symbolic:
         symbolic_backend(root, args.out / "stages" / CONTRACT, hex_code)
         replay_mode = "erc20-mock-symbolic-backend"
+        scope = "symbolic-token-effects-to-runtime"
+        if args.symbolic_source:
+            symbolic_source(
+                root, flat, checkout, args.solc, args.out / "openzeppelin", env
+            )
+            replay_mode = "erc20-mock-symbolic-source"
+            scope = "symbolic-solidity-to-runtime"
+            final = "SourceFinal"
+            statement_name = "SourceStatement"
     else:
         statement(root, flat, hex_code, report, checkout, args.solc, env)
         command(
@@ -587,7 +631,7 @@ def certify(args):
         jumps(root, hex_code)
         generate_final(root, args.out / "openzeppelin", args.solc, source_hashes, env)
         replay_mode = "erc20-mock-paths"
-    command([*lake, f"+{name}.Final:olean", "+Certify.Audit:olean"], checkout, env)
+    command([*lake, f"+{name}.{final}:olean", "+Certify.Audit:olean"], checkout, env)
     audit = NativeAudit(checkout, env, args.memory_mb, args.out / "commands.log")
     changed = f"{int(hex_code[:2], 16) ^ 1:02x}" + hex_code[2:]
     script = HERE / "native_replay.lean"
@@ -604,9 +648,7 @@ def certify(args):
     )
     receipt = {
         "contract": CONTRACT,
-        "scope": "symbolic-token-effects-to-runtime"
-        if args.symbolic_backend
-        else "concrete-source-to-runtime",
+        "scope": scope,
         "archive_sha256": PIN,
         "source_files": files,
         "solidcore_source_sha256": sha_file(flat),
@@ -614,10 +656,14 @@ def certify(args):
         "solar_sha256": sha_file(args.solar),
         "solc_sha256": solc[2],
         "runtime_sha256": sha(bytes.fromhex(hex_code)),
-        "statement_sha256": sha_file(root / "Statement.lean"),
+        "statement_sha256": sha_file(root / f"{statement_name}.lean"),
         "evm2_sha256": sha_file(args.out / "evm2.json"),
         "replay": replay,
     }
+    if args.symbolic_source:
+        receipt["solidity_lean_patch_sha256"] = sha_file(
+            HERE / "erc20-source/solidity-lean.patch"
+        )
     record = args.out / "record.json"
     record.write_text(json.dumps(receipt, indent=2) + "\n")
     print(f"ERC20Mock {receipt['scope']} certified and replayed. {record}", flush=True)
@@ -628,10 +674,16 @@ def main():
     for name in ("lean-dir", "solar", "solc", "diff", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--cache", type=Path)
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--symbolic-backend",
         action="store_true",
         help="prove the final EVM IR to emitted runtime for symbolic calls and run the EVM2 matrix",
+    )
+    modes.add_argument(
+        "--symbolic-source",
+        action="store_true",
+        help="prove the symbolic Solidity to emitted runtime for the three token paths",
     )
     parser.add_argument("--memory-mb", type=int, default=10000)
     args = parser.parse_args()

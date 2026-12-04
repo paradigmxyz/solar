@@ -74,13 +74,15 @@ private def checkBank (hex : String) : IO (UInt32 × Array (String × JVal)) := 
     ("modules", .arr (rows.map (·.toJson)))])
 
 /-- Replay an ERC20Mock theorem only for the freshly emitted runtime. -/
-private def replayERC20Mock (hex : String) (symbolic : Bool) : IO UInt32 := do
+private def replayERC20Mock (hex : String) (symbolic : Bool) (source : Bool := false) :
+    IO UInt32 := do
   let lib := if symbolic then `ERC20Symbolic else `erc20_mock_paths
-  let stmtMod := lib ++ `Statement
-  let finalMod := lib ++ `Final
+  let stmtMod := lib ++ (if source then `SourceStatement else `Statement)
+  let finalMod := lib ++ (if source then `SourceFinal else `Final)
   let ns := `Certified ++ lib
-  let stmt := ns ++ `Statement
-  let theoremName := ns ++ `final
+  let proofNs := if source then ns ++ `SourceProof else ns
+  let stmt := proofNs ++ `Statement
+  let theoremName := proofNs ++ `final
   let env ← importEnv #[stmtMod]
   let runtimeBytes := ns ++ `runtimeBytes
   let bytes := if symbolic then `SolarTV.Export.ERC20Symbolic.ERC20Mock.bytecode else runtimeBytes
@@ -100,10 +102,21 @@ private def replayERC20Mock (hex : String) (symbolic : Bool) : IO UInt32 := do
   let used := statement.getUsedConstants
   if symbolic then
     unless (env.find? runtimeBytes).bind ConstantInfo.value? == some (mkConst bytes) &&
-        used.contains runtimeBytes && used.contains (ns ++ `Single) &&
-        used.contains (ns ++ `Delegated) && used.contains (ns ++ `TokenEffects) &&
-        used.contains (ns ++ `ApprovalFeedsTransfer) do
-      return ← refuse "native-replay" "the ERC20Mock statement does not bind the symbolic paths"
+        used.contains runtimeBytes && used.contains (ns ++ `ApprovalFeedsTransfer) do
+      return ← refuse "native-replay" "the ERC20Mock statement does not bind the runtime and storage link"
+    if source then
+      let some runs := (env.find? (proofNs ++ `runs)).bind ConstantInfo.value?
+        | return ← refuse "native-replay" "missing Solidity execution predicate"
+      let executions := runs.getUsedConstants
+      unless used.contains (proofNs ++ `Transfer) && used.contains (proofNs ++ `Approve) &&
+          used.contains (proofNs ++ `TransferFrom) &&
+          used.contains (proofNs ++ `ApproveThenTransferFrom) &&
+          executions.contains (proofNs ++ `sourceResult) && executions.contains (ns ++ `agrees) do
+        return ← refuse "native-replay" "the ERC20Mock statement does not bind the Solidity paths"
+    else
+      unless used.contains (ns ++ `Single) && used.contains (ns ++ `Delegated) &&
+          used.contains (ns ++ `TokenEffects) do
+        return ← refuse "native-replay" "the ERC20Mock statement does not bind the symbolic paths"
   else
     unless used.contains runtimeBytes && used.contains `SolarTV.ERC20MockPaths.agrees &&
         used.contains `SolarTV.ERC20MockPaths.target do
@@ -119,6 +132,7 @@ def main (args : List String) : IO UInt32 := do
     replayNative mod.toName theoremName.toName statement.toName #[]
   | ["erc20-mock-paths", hex] => replayERC20Mock hex false
   | ["erc20-mock-symbolic-backend", hex] => replayERC20Mock hex true
+  | ["erc20-mock-symbolic-source", hex] => replayERC20Mock hex true true
   | ["bank-mapping", hex] =>
     let (status, fields) ← checkBank hex
     if status != 0 then return ← emit status fields

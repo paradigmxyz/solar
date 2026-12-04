@@ -224,8 +224,20 @@ The mode runs the same calls in solidity-lean and on both solc's and Solar's
 bytecode in EVM2, with two sequences starting from the deployment state. Cases include
 self-transfer, zero spender, insufficient balance, allowance exhaustion,
 rollback after an allowance write, and the unlimited allowance sentinel.
-The symbolic Solidity-to-MIR proof is still open. The source eraser needs rules
-for these custom errors and unchecked storage updates.
+
+Add `--symbolic-source` in place of `--symbolic-backend` to replay the
+Solidity-to-runtime theorem. The driver imports the pinned ERC20Mock source and
+applies the source checker patch in its scratch solidity-lean checkout. The
+patch proves the ABI encoding of static custom errors and the wrapping storage
+updates in the token paths against the SolidCore interpreter.
+
+The theorem covers canonical, nonpayable ABI calls with symbolic callers,
+addresses, amounts and starting storage. It connects SolidCore to final EVM IR
+and the exact Osaka runtime through the same token observations. The existing
+caller and gas bounds apply. The second call in the approval sequence uses
+the full observed storage of the first call. The EVM2 matrix independently
+compares sampled calls and deployment on the original Solidity inputs. The
+receipt binds both the model patch and the kernel replay to the emitted bytes.
 
 ## Around Lean
 
