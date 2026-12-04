@@ -4062,18 +4062,15 @@ fn defined_blocks(
 }
 
 /// Whether `inst` writes the whole word of the multi-return buffer pointer with bytes that cannot
-/// depend on it or on memory a caller left: a store of a constant or a calldata word, or a
-/// constant-range copy from calldata, code, or data. A memory copy, a returndata copy, or a stored
-/// value computed elsewhere may carry the pointer, so none counts.
+/// depend on it or on memory a caller left: a store of a value computed from constants and
+/// calldata, or a constant-range copy from calldata, code, or data. A memory copy, a returndata
+/// copy, or a stored function argument or memory read may carry the pointer, so none counts.
 fn overwrites_buffer_pointer(func: &Function, inst: InstId) -> bool {
     let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
     let word = EvmMemoryLayout::WORD_SIZE;
     let (dest, len) = match func.inst(inst).kind {
         InstKind::Store(addr, value, PtrLocation::Memory) => {
-            return func.value_u64(addr) == Some(slot)
-                && (func.value_u256(value).is_some()
-                    || matches!(func.value(value), &Value::Inst(source)
-                        if matches!(func.inst(source).kind, InstKind::Load(_, PtrLocation::Calldata))));
+            return func.value_u64(addr) == Some(slot) && independent_of_memory(func, value, 8);
         }
         InstKind::Copy(dest, _, len, PtrLocation::Calldata) => (dest, len),
         InstKind::CodeCopy(dest, _, len) | InstKind::DataCopy(_, dest, len) => (dest, len),
@@ -4082,6 +4079,22 @@ fn overwrites_buffer_pointer(func: &Function, inst: InstId) -> bool {
     func.value_u64(dest)
         .zip(func.value_u64(len))
         .is_some_and(|(dest, len)| dest <= slot && slot + word <= dest.saturating_add(len))
+}
+
+/// Whether `value` is computed from constants and calldata by pure instructions, at most `depth`
+/// deep.
+fn independent_of_memory(func: &Function, value: ValueId, depth: u32) -> bool {
+    match func.value(value) {
+        Value::Immediate(_) => true,
+        &Value::Inst(inst) => {
+            let kind = &func.inst(inst).kind;
+            matches!(kind, InstKind::Load(_, PtrLocation::Calldata))
+                || depth > 0
+                    && kind.effect_kind() == EffectKind::Pure
+                    && kind.operands().iter().all(|&op| independent_of_memory(func, op, depth - 1))
+        }
+        _ => false,
+    }
 }
 
 /// Values computed by stable single-opcode arithmetic, calldata loads, and casts from words

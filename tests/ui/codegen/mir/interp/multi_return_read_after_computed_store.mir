@@ -1,0 +1,19 @@
+//@ revisions: none gas size
+//@[none] compile-flags: -O none
+//@[gas] compile-flags: -O gas
+//@[size] compile-flags: -O size
+//@ run-call: 0x0000000000000000000000000000000000000000000000000000000000000029 => 0x000000000000000000000000000000000000000000000000000000000000002a
+// A store of a value computed from calldata defines the pointer word, so the read after the store
+// is not a read of a word a caller left.
+@module MultiReturnReadAfterComputedStore
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    v0 = calldataload 0
+    v1 = add v0, 1
+    mstore 0x20, v1
+    v2 = frame_load multi_return, word, 0
+    mstore 0x200, v2
+    returndata 0x200, 32
+}
