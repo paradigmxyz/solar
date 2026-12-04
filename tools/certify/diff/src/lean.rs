@@ -4,7 +4,7 @@
 //! side, evaluated by Lean. This is testing, not proof: `#eval` runs the compiled interpreter.
 
 use crate::obs::{Call, Obs, Outcome, hex, parse_word, unhex, word_hex};
-use revm::primitives::U256;
+use alloy_primitives::U256;
 use std::{
     collections::BTreeMap,
     os::unix::process::CommandExt,
@@ -602,7 +602,8 @@ fn run_lean(
     std::fs::write(&path, src).map_err(|e| e.to_string())?;
     let (out_file, err_file) = (work.join(format!("{name}.out")), work.join(format!("{name}.err")));
     let time = Path::new("/usr/bin/time");
-    let mut cmd = if time.exists() {
+    // The RSS field comes from GNU time. BSD time on macOS does not accept -v.
+    let mut cmd = if cfg!(target_os = "linux") && time.exists() {
         let mut c = Command::new(time);
         c.arg("-v").arg(lake);
         c
@@ -781,4 +782,25 @@ pub(crate) fn parse_output(
         results: all(results)?,
         runtime: all(runtime)?,
     })
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    #[test]
+    fn launches_lean_on_the_host() {
+        let work = tempfile::tempdir().unwrap();
+        let run = run_lean(
+            work.path(),
+            Path::new("/usr/bin/true"),
+            work.path(),
+            "Host",
+            "",
+            256,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert!(run.ok, "{}", run.err);
+    }
 }
