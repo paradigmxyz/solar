@@ -703,6 +703,15 @@ fn asm_struct_ref_field() {
     check("tests/cases/asm_struct_ref_field.sol")
 }
 
+/// A calldata struct pointed at calldata bytes in assembly reads as their abi.decode, in both
+/// modes.
+#[test]
+fn asm_calldata_struct() {
+    let file = "tests/cases/asm_calldata_struct.sol";
+    check(file);
+    check_name_mode(file);
+}
+
 #[test]
 fn asm_symbolic_copy() {
     check("tests/cases/asm_symbolic_copy.sol")

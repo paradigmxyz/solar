@@ -545,6 +545,14 @@ assigned in assembly must be shown to get one of its variants, and `byte` takes 
 within its object's contents, and the destination, which must name its variable, gets a new value,
 as a write in place gives it. A copy within one object, of a symbolic length, or from or into
 other memory is not supported.
+A calldata struct whose fields are all value types (its ABI head is the whole tuple) may be
+pointed at the start of calldata bytes in assembly (`s := data.offset`), to read it in place rather
+than decode it into memory. The bytes must be proved to hold the struct's words (`data.length` at
+least 32 per field), and `s` then reads as `abi.decode(data, (S))` does: each field any value of its
+type. The block reads `s` and the words at it as any words, so its own checks of them (an address
+word with bits above 160 reverts, as decode would) may revert on any path and never help a
+`succeeds-if`. Any other assignment to a calldata struct is not supported. Elsewhere a calldata
+struct in assembly is its calldata offset, any word (the same within the block).
 A memory struct's struct or array field holds a pointer in memory, so assembly reads that word as
 some word (the same within one block), never as the field's contents. A copy into memory
 (`returndatacopy`, `calldatacopy`, `codecopy`, `extcodecopy`, a call's output buffer) at a
