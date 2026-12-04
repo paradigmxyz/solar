@@ -30,55 +30,53 @@ fn @entry() [entry] {
 ; function search(uint256[] memory a, uint256 needle) external pure returns (bool found, uint256 index) [selector 0xd43fc471]
 fn @search() {
   bb0:
-    v50 = calldataload 36
-    v51 = icall @decode_calldata_type
-    v0 = mload v51
-    v60 = add v51, 32
+    v41 = calldataload 36
+    v42 = icall @decode_calldata_type
+    v0 = mload v42
+    v51 = add v42, 32
     jump bb1
-  bb1:                                            ; preds = bb0, bb6
-    v5 = phi [bb0: 1], [bb6: v27]
-    v6 = phi [bb0: v0], [bb6: v28]
+  bb1:                                            ; preds = bb0, bb7
+    v5 = phi [bb0: 1], [bb7: v27]
+    v6 = phi [bb0: v0], [bb7: v28]
     v7 = lt v6, v5
     jumpi v7, bb2, bb3
   bb3:                                            ; preds = bb1
     v35 = add v5, v6
     v36 = lt v35, v5
+    jumpi v36, bb8, bb9
+  bb9:                                            ; preds = bb3
     v10 = shr v35, 1
-    v37 = sub v10, 1
-    v38 = eq v10, 0
-    v61 = or v36, v38
-    jumpi v61, bb7, bb8
-  bb8:                                            ; preds = bb3
-    v15 = shl v37, 5
-    v58 = add v60, v15
-    v18 = mload v58
-    v19 = eq v18, v50
-    jumpi v19, bb9, bb4
-  bb4:                                            ; preds = bb8
-    v23 = lt v18, v50
-    jumpi v23, bb5, bb6
-  bb5:                                            ; preds = bb4
-    v43 = add v10, 1
-    jump bb6
-  bb6:                                            ; preds = bb4, bb5
-    v27 = phi [bb4: v5], [bb5: v43]
-    v28 = phi [bb4: v37], [bb5: v6]
+    v11 = sub v10, 1
+    v15 = shl v11, 5
+    v49 = add v51, v15
+    v18 = mload v49
+    v19 = eq v18, v41
+    jumpi v19, bb4, bb5
+  bb5:                                            ; preds = bb9
+    v23 = lt v18, v41
+    jumpi v23, bb6, bb7
+  bb6:                                            ; preds = bb5
+    v26 = add v10, 1
+    jump bb7
+  bb7:                                            ; preds = bb5, bb6
+    v27 = phi [bb5: v5], [bb6: v26]
+    v28 = phi [bb5: v11], [bb6: v6]
     jump bb1
-  bb9:                                            ; preds = bb8
+  bb4:                                            ; preds = bb9
     mstore 0, 1
-    mstore 32, v37 !metadata(memory=scratch)
+    mstore 32, v11 !metadata(memory=scratch)
     returndata 0, 64
-  bb7 [cold]:                                     ; preds = bb3
+  bb8 [cold]:                                     ; preds = bb3
     mstore 32, 17 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
     revert 28, 36
   bb2:                                            ; preds = bb1
     v30 = sub v6, 1
     v29 = ne v6, 0
-    v46 = zext i1 v29 to i256
-    v47 = mul v30, v46
+    v37 = zext i1 v29 to i256
+    v38 = mul v30, v37
     mstore 0, 0
-    mstore 32, v47 !metadata(memory=scratch)
+    mstore 32, v38 !metadata(memory=scratch)
     returndata 0, 64
 }
 
