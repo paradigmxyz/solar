@@ -1,0 +1,6 @@
+@module SymbolicStride
+fn @f(arg0: i256) -> i256 {
+bb0:
+    v0 = storage_array_element_slot 3, arg0, 0
+    ret v0
+}
