@@ -7358,7 +7358,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                         if let (Ok(bx), Ok(k)) = (x.parse::<BigInt>(), y.parse::<u64>()) {
                             return Ok(Self::val(ty, num(&(bx >> k))));
                         }
-                        if self.spec || a.ty.bounds().is_none() {
+                        // The table's quotient is exact for an operand in a word or an amount
+                        // below 256. Where the interval analysis shows either, keep code's term
+                        // (which the bitvector lowering reads as a shift); a spec's integer may
+                        // be past a word (spec math, a ghost's update), so otherwise guard it.
+                        let w = pow2(256);
+                        let exact = self.iv(&x).is_some_and(|(lo, hi)| lo >= -w.clone() && hi < w)
+                            || self.iv(&y).is_some_and(|(lo, hi)| {
+                                lo >= BigInt::from(0) && hi < BigInt::from(256)
+                            });
+                        if !exact && (self.spec || a.ty.bounds().is_none()) {
                             // (ite (and (<= 0 y) (or (< y 256) (and (<= (- 2^256) x) (< x 2^256))))
                             //   (div x (|pow2| y))
                             //   (sv_shr x y))
