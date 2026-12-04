@@ -82,7 +82,8 @@ The report counts resource-limited calls separately.
 
 [while_sum.sol]: ../../tools/certify/examples/while_sum.sol
 
-Full certificate generation and kernel replay use a Linux host or a Linux VM on the Mac.
+Full certificate generation and kernel replay use an x86-64 Linux host or guest with the
+current toolchain and solc pins.
 Build the binaries in that environment and run under the existing [Linux resource admission].
 Omit `--prepare-only` and `--diff-solc-sha256` there. The full driver uses the repository's
 solc binary pin. Keep the checkout, pinned Lean toolchain and proof work directory inside the
@@ -113,9 +114,10 @@ diagnostics. This compares sampled calls and is independent of what the Lean the
   wrapper does the same and then ends it with that signal. Before any lake process starts, the run is
   admitted against its own cgroup as `admit.sh JOBS MB` admits it: not the root cgroup, its
   `memory.max` a byte count of at least `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MiB and its
-  `memory.swap.max` 0, one job included; the proof steps start after admission. A `--prepare-only` run needs no cgroup and starts
-  lake only for an explicitly requested differential check. The package's oleans are snapshotted before the builds and
-  any change outside the module list Lean's report names fails the run (`guard_build.py`).
+  `memory.swap.max` 0, one job included. A `--prepare-only` run needs no cgroup and starts
+  lake only for an explicitly requested differential check. The package's oleans are snapshotted
+  before the builds and any change outside the module list Lean's report names fails the run
+  (`guard_build.py`).
 - The kernel replay's receipt is checked once, by `run::check_replay`, wherever it is read (the
   proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem
   and statement, allow exactly `propext`, `Classical.choice` and `Quot.sound`, and account for the
