@@ -1,15 +1,14 @@
-//! The real-EVM legs: revm (the EVM Foundry's forge runs), set up as the published statement's
-//! `Target.run` is: the code at the fixed callee with the call's storage, one call from the fixed
-//! caller that holds exactly the call value, the Osaka rules, chain 1, block 1 at time 1.
+//! Run both compiled legs in EVM2 under the published statement's Osaka environment.
 
 use crate::obs::{Call, Obs, Outcome};
-use revm::{
-    Context, ExecuteEvm, MainBuilder, MainContext,
+use alloy_consensus::{TxLegacy, transaction::Recovered};
+use alloy_primitives::{Address, Bytes, TxKind, U256};
+use evm2::{
+    BaseEvmTypes, Evm, Precompiles, SpecId,
     bytecode::Bytecode,
-    context::{TxEnv, result::ExecutionResult},
-    database::{CacheDB, EmptyDB},
-    primitives::{Address, B256, Bytes, TxKind, U256, hardfork::SpecId},
-    state::AccountInfo,
+    ethereum::{TxEnvelope, ethereum_tx_registry},
+    evm::{AccountInfo, InMemoryDB, env::BlockEnv},
+    interpreter::InstrStop,
 };
 use std::collections::BTreeMap;
 
@@ -17,101 +16,97 @@ use std::collections::BTreeMap;
 pub const CALLER: u64 = 0x2000;
 /// The account the contract runs at (Statement.lean's `selfAddress`).
 pub const SELF: u64 = 0x1000;
-/// The gas the message carries (Statement.lean's `gasLimit`), plus room for the transaction's
-/// intrinsic cost, which a message call does not pay.
-pub const GAS: u64 = 10_000_000 + 1_000_000;
+/// The message's gas plus room for the transaction's intrinsic charge.
+const GAS: u64 = 10_000_000 + 1_000_000;
 
-pub fn address(n: u64) -> Address {
-    let mut b = [0u8; 20];
-    b[12..].copy_from_slice(&n.to_be_bytes());
-    Address::from(b)
+fn address(n: u64) -> Address {
+    let mut bytes = [0; 20];
+    bytes[12..].copy_from_slice(&n.to_be_bytes());
+    Address::from(bytes)
 }
 
-/// Runs `call` against `code` installed at the callee.
+/// Run one fresh transaction from the exact supplied storage and value.
 pub fn run(code: &[u8], call: &Call) -> Result<Outcome, String> {
-    let mut db = CacheDB::new(EmptyDB::default());
-    let bytecode = Bytecode::new_raw(Bytes::copy_from_slice(code));
+    let caller = address(CALLER);
+    let callee = address(SELF);
+    let mut db = InMemoryDB::default();
     db.insert_account_info(
-        address(SELF),
-        AccountInfo {
-            nonce: 1,
-            balance: U256::ZERO,
-            code_hash: bytecode.hash_slow(),
-            code: Some(bytecode),
-            ..Default::default()
-        },
+        &callee,
+        AccountInfo::default()
+            .with_nonce(1)
+            .with_code(Bytecode::new_legacy(Bytes::copy_from_slice(code))),
     );
-    for (k, v) in &call.storage {
-        db.insert_account_storage(address(SELF), *k, *v).map_err(|e| format!("{e:?}"))?;
+    for (slot, value) in &call.storage {
+        db.insert_account_storage(&callee, slot, value);
     }
-    db.insert_account_info(
-        address(CALLER),
-        AccountInfo { nonce: 0, balance: call.value, ..Default::default() },
-    );
-    let mut evm = Context::mainnet()
-        .with_db(db)
-        .modify_cfg_chained(|c| {
-            c.spec = SpecId::OSAKA;
-            c.chain_id = 1;
-            c.disable_nonce_check = true;
-            c.tx_gas_limit_cap = Some(u64::MAX);
-        })
-        .modify_block_chained(|b| {
-            b.number = U256::from(1);
-            b.timestamp = U256::from(1);
-            b.beneficiary = Address::ZERO;
-            b.gas_limit = 30_000_000;
-            b.basefee = 0;
-            b.difficulty = U256::ZERO;
-            b.prevrandao = Some(B256::ZERO);
-        })
-        .build_mainnet();
-    let tx = TxEnv {
-        caller: address(CALLER),
-        gas_limit: GAS,
-        gas_price: 0,
-        kind: TxKind::Call(address(SELF)),
-        value: call.value,
-        data: Bytes::copy_from_slice(&call.data),
-        nonce: 0,
-        chain_id: Some(1),
+    db.insert_account_info(&caller, AccountInfo::default().with_balance(call.value));
+    let spec = SpecId::OSAKA;
+    let block = BlockEnv::<BaseEvmTypes> {
+        number: U256::ONE,
+        timestamp: U256::ONE,
+        gas_limit: U256::from(30_000_000),
         ..Default::default()
     };
-    let out = evm.transact(tx).map_err(|e| format!("revm refused the transaction: {e:?}"))?;
-    let initial = call.storage_map();
-    let obs = match out.result {
-        ExecutionResult::Success { logs, output, .. } => {
-            let mut storage = initial;
-            if let Some(acct) = out.state.get(&address(SELF)) {
-                for (k, slot) in &acct.storage {
-                    storage.insert(*k, slot.present_value);
-                }
-            }
-            storage.retain(|_, v| !v.is_zero());
-            let logs = logs
-                .into_iter()
-                .filter(|l| l.address == address(SELF))
-                .map(|l| {
-                    (
-                        l.data.topics().iter().map(|t| U256::from_be_bytes(t.0)).collect(),
-                        l.data.data.to_vec(),
-                    )
-                })
-                .collect();
-            Obs { success: true, output: output.data().to_vec(), logs, storage }
-        }
-        ExecutionResult::Revert { output, .. } => {
-            Obs { success: false, output: output.to_vec(), logs: vec![], storage: initial }
-        }
-        ExecutionResult::Halt { reason, .. } => {
-            let r = format!("{reason:?}");
-            if r.contains("OutOfGas") || r.contains("StackOverflow") || r.contains("CallTooDeep") {
-                return Ok(Outcome::Resource(r));
-            }
-            Obs { success: false, output: vec![], logs: vec![], storage: initial }
-        }
+    let initial = db.cache.clone();
+    let mut evm = Evm::<BaseEvmTypes>::new(
+        spec,
+        block,
+        ethereum_tx_registry(spec),
+        db,
+        Precompiles::base(spec),
+    );
+    evm.overlay_db_mut().cache = initial;
+    let tx = Recovered::new_unchecked(
+        TxEnvelope::Legacy(TxLegacy {
+            chain_id: Some(1),
+            gas_limit: GAS,
+            to: TxKind::Call(callee),
+            value: call.value,
+            input: Bytes::copy_from_slice(&call.data),
+            ..Default::default()
+        }),
+        caller,
+    );
+    let result = evm
+        .transact(&tx)
+        .map(evm2::ExecutedTx::commit)
+        .map_err(|e| format!("EVM2 refused the transaction: {e}"))?;
+    if result.stop.is_out_of_gas()
+        || matches!(result.stop, InstrStop::StackOverflow | InstrStop::CallTooDeep)
+    {
+        return Ok(Outcome::Resource(format!("{:?}", result.stop)));
+    }
+    let success = result.stop.is_success();
+    let (storage, logs) = if success {
+        let storage = evm
+            .overlay_db()
+            .cache
+            .storage
+            .get(&callee)
+            .into_iter()
+            .flat_map(|account| &account.slots)
+            .filter(|(_, value)| !value.is_zero())
+            .map(|(slot, value)| (*slot, *value))
+            .collect();
+        let logs = result
+            .logs
+            .into_iter()
+            .filter(|log| log.address == callee)
+            .map(|log| {
+                let topics = log
+                    .data
+                    .topics()
+                    .iter()
+                    .map(|topic| U256::from_be_slice(topic.as_slice()))
+                    .collect();
+                (topics, log.data.data.to_vec())
+            })
+            .collect();
+        (storage, logs)
+    } else {
+        (call.storage_map(), Vec::new())
     };
-    Ok(Outcome::Done(obs))
+    Ok(Outcome::Done(Obs { success, output: result.output.to_vec(), logs, storage }))
 }
 
 /// A deployment: the creation code run as the callee's code with no storage (so `address(this)`
@@ -130,5 +125,60 @@ pub fn deploy(initcode: &[u8]) -> Result<Deployed, String> {
         }
         Outcome::Resource(r) => Err(format!("the constructor hit a resource limit ({r})")),
         Outcome::NoResult => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commits_storage_logs_and_return_data() {
+        let call =
+            Call { data: vec![], value: U256::ZERO, storage: vec![(U256::ONE, U256::from(7))] };
+        let code = alloy_primitives::hex::decode("60025f55602a5f52600160205fa160205ff3").unwrap();
+        let word = U256::from(42).to_be_bytes::<32>().to_vec();
+        assert_eq!(
+            run(&code, &call).unwrap(),
+            Outcome::Done(Obs {
+                success: true,
+                output: word.clone(),
+                logs: vec![(vec![U256::ONE], word)],
+                storage: BTreeMap::from([(U256::ZERO, U256::from(2)), (U256::ONE, U256::from(7))]),
+            }),
+        );
+    }
+
+    #[test]
+    fn rolls_back_storage_and_logs_on_revert() {
+        let call =
+            Call { data: vec![], value: U256::ZERO, storage: vec![(U256::ZERO, U256::from(7))] };
+        let code = alloy_primitives::hex::decode("60025f55602a5f52600160205fa160205ffd").unwrap();
+        assert_eq!(
+            run(&code, &call).unwrap(),
+            Outcome::Done(Obs {
+                success: false,
+                output: U256::from(42).to_be_bytes::<32>().to_vec(),
+                logs: vec![],
+                storage: call.storage_map(),
+            }),
+        );
+    }
+
+    #[test]
+    fn forwards_value_and_reports_gas_exhaustion() {
+        let call = Call { data: vec![], value: U256::from(123), storage: vec![] };
+        let code = alloy_primitives::hex::decode("345f5260205ff3").unwrap();
+        assert_eq!(
+            run(&code, &call).unwrap(),
+            Outcome::Done(Obs {
+                success: true,
+                output: call.value.to_be_bytes::<32>().to_vec(),
+                logs: vec![],
+                storage: BTreeMap::new(),
+            }),
+        );
+        let code = alloy_primitives::hex::decode("5f63ffffffff52").unwrap();
+        assert!(matches!(run(&code, &call).unwrap(), Outcome::Resource(_)));
     }
 }

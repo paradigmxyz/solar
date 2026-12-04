@@ -4,7 +4,7 @@
 //! too. Dynamic arrays of words, `bytes` and `string` are encoded as the ABI lays them out.
 
 use crate::obs::Call;
-use revm::primitives::U256;
+use alloy_primitives::U256;
 use serde::Deserialize;
 
 /// One parameter of solc's JSON ABI.
