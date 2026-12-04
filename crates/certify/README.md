@@ -205,6 +205,28 @@ state transitions. A separate EVM2 check covers deployment. The runner
 requires the fresh-byte gate to reject a changed byte and writes the input,
 runtime and kernel replay fingerprints to `record.json`.
 
+For the symbolic backend check, add `--symbolic-backend` and choose a fresh
+output directory. Lean compares the final EVM IR with the exact emitted bytes
+for `transfer`, `approve`, and `transferFrom` from every caller below `2^160`
+other than the contract, with arbitrary calldata and storage and gas from
+26,078,021. Lean checks that these calls never reach the dynamic string getter
+blocks outside the assembly check's scope.
+
+For nonpayable calls with enough calldata and canonical addresses, Lean also
+checks the exact token effects. This covers the balance debit and credit,
+approval, finite allowance spending, the unlimited allowance sentinel, logs,
+custom-error payloads, and rollback. The sequence proof uses the complete
+storage observed after approval as the starting storage of `transferFrom`.
+It checks that a successful approval sets the next call's initial allowance
+when the owner and spender match.
+
+The mode runs the same calls in solidity-lean and on both solc's and Solar's
+bytecode in EVM2, with two sequences starting from the deployment state. Cases include
+self-transfer, zero spender, insufficient balance, allowance exhaustion,
+rollback after an allowance write, and the unlimited allowance sentinel.
+The symbolic Solidity-to-MIR proof is still open. The source eraser needs rules
+for these custom errors and unchecked storage updates.
+
 ## Around Lean
 
 - `CERTIFY_CLEAN_BUILD=1` removes every build directory of the checkout and its path dependencies

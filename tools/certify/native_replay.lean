@@ -73,15 +73,18 @@ private def checkBank (hex : String) : IO (UInt32 × Array (String × JVal)) := 
     ("fresh", .str s!"FRESH {ns ++ `runtimeBytes} = the {hex.length / 2} bytes this run emitted"),
     ("modules", .arr (rows.map (·.toJson)))])
 
-/-- Replay the exact ERC20Mock sequence statement against the emitted runtime. -/
-private def replayERC20Mock (hex : String) : IO UInt32 := do
-  let stmtMod := `erc20_mock_paths.Statement
-  let finalMod := `erc20_mock_paths.Final
-  let ns := `Certified.erc20_mock_paths
+/-- Replay an ERC20Mock theorem only for the freshly emitted runtime. -/
+private def replayERC20Mock (hex : String) (symbolic : Bool) : IO UInt32 := do
+  let lib := if symbolic then `ERC20Symbolic else `erc20_mock_paths
+  let stmtMod := lib ++ `Statement
+  let finalMod := lib ++ `Final
+  let ns := `Certified ++ lib
   let stmt := ns ++ `Statement
   let theoremName := ns ++ `final
   let env ← importEnv #[stmtMod]
-  let bytes := ns ++ `runtimeBytes
+  let runtimeBytes := ns ++ `runtimeBytes
+  let bytes := if symbolic then `SolarTV.Export.ERC20Symbolic.ERC20Mock.bytecode else runtimeBytes
+  let bytesMod := if symbolic then lib ++ `Bytecode else stmtMod
   let some bytesDef := (env.find? bytes).bind ConstantInfo.value?
     | return ← refuse "native-replay" "missing ERC20Mock runtime byte list"
   let some expected := CheckFinal.hexBytes? hex
@@ -89,15 +92,22 @@ private def replayERC20Mock (hex : String) : IO UInt32 := do
   unless !expected.isEmpty && CheckFinal.natList? bytesDef == some expected do
     return ← refuse "native-replay" "fresh-byte gate: ERC20Mock runtime differs"
   unless env.getModuleIdxFor? stmt == env.getModuleIdx? stmtMod &&
-      env.getModuleIdxFor? bytes == env.getModuleIdx? stmtMod &&
+      env.getModuleIdxFor? bytes == env.getModuleIdx? bytesMod &&
       (env.getModuleIdx? finalMod).isNone do
     return ← refuse "native-replay" "the ERC20Mock statement must be independent of its proof"
   let some statement := (env.find? stmt).bind ConstantInfo.value?
     | return ← refuse "native-replay" "missing ERC20Mock statement definition"
   let used := statement.getUsedConstants
-  unless used.contains bytes && used.contains `SolarTV.ERC20MockPaths.agrees &&
-      used.contains `SolarTV.ERC20MockPaths.target do
-    return ← refuse "native-replay" "the statement does not bind the ERC20Mock executions"
+  if symbolic then
+    unless (env.find? runtimeBytes).bind ConstantInfo.value? == some (mkConst bytes) &&
+        used.contains runtimeBytes && used.contains (ns ++ `Single) &&
+        used.contains (ns ++ `Delegated) && used.contains (ns ++ `TokenEffects) &&
+        used.contains (ns ++ `ApprovalFeedsTransfer) do
+      return ← refuse "native-replay" "the ERC20Mock statement does not bind the symbolic paths"
+  else
+    unless used.contains runtimeBytes && used.contains `SolarTV.ERC20MockPaths.agrees &&
+        used.contains `SolarTV.ERC20MockPaths.target do
+      return ← refuse "native-replay" "the statement does not bind the ERC20Mock executions"
   replayNative finalMod theoremName stmt #[
     ("fresh", .str s!"FRESH {bytes} = the {expected.length} bytes this run emitted")]
 
@@ -107,7 +117,8 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | ["witness", mod, theoremName, statement] =>
     replayNative mod.toName theoremName.toName statement.toName #[]
-  | ["erc20-mock-paths", hex] => replayERC20Mock hex
+  | ["erc20-mock-paths", hex] => replayERC20Mock hex false
+  | ["erc20-mock-symbolic-backend", hex] => replayERC20Mock hex true
   | ["bank-mapping", hex] =>
     let (status, fields) ← checkBank hex
     if status != 0 then return ← emit status fields
