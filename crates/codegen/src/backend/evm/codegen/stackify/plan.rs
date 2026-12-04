@@ -531,6 +531,21 @@ impl PlannerBase {
         let mut projections = FxHashMap::default();
         let mut publish = DenseBitSet::new_empty(func.num_insts());
         if info.publish_all {
+            // A published buffer lives in the frame of the callee that returned it, which the
+            // frame of a function that reads it without a call of its own can overlay.
+            if info.internal.contains(func_id) {
+                for block in &func.blocks {
+                    let mut called = false;
+                    for &inst in &block.instructions {
+                        called |= buffer.calls.iter().any(|&(call, _)| call == inst);
+                        if !called
+                            && func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
+                        {
+                            return Err("multi-word call result through memory");
+                        }
+                    }
+                }
+            }
             for &(inst, arity) in &buffer.calls {
                 projections.insert(inst, smallvec![None; arity - 1]);
                 publish.insert(inst);

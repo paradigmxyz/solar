@@ -1,11 +1,8 @@
-//@ revisions: none gas size
-//@[none] compile-flags: -O none
-//@[gas] compile-flags: -O gas
-//@[size] compile-flags: -O size
-//@ run-call: 0x00000001 => 0x0000000000000000000000000000000000000000000000000000000000000011
-// A callee reads the pointer without a call of its own, so the read may observe the results of any
-// call. The entry binds the protocol of its own call, yet it publishes, because a function of the
-// module has an unbound read.
+//~ ERROR: codegen cannot lower `reader`: multi-word call result through memory
+//@ compile-flags: --emit=bin -O gas
+// A callee reads the pointer without a call of its own. The caller's results sit in the frame of
+// the function it called, which the reader's own frame can overlay, so the backend rejects the
+// reader rather than let it read a word its locals or spills have overwritten.
 @module MultiReturnCalleeRead
 @phase lowered
 
