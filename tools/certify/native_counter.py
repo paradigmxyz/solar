@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import uuid
@@ -56,9 +57,15 @@ def replay(args):
     # Read the Solidity and audited theorem recipe from the pinned tree.
     source = git("show", "HEAD:Certified/counter/counter.sol")
     shape = json.loads(git("show", "HEAD:Certified/counter/shape.json"))
+    spec = shape.pop("spec_export")
+    shape["spec_modules"].append("Verify.ShapeBundle")
     shape.update(
         pinned_module="counter.gen.Counter.Bytecode",
         pinned_bytes="SolarTV.Export.Counter.bytecode",
+        post=(
+            "SolidCore.Refinement.Shapes.bundlePost "
+            f"SolidCore.Refinement.Solar.Counter.Headline.spec ({spec['ctx']}) ({spec['step']})"
+        ),
     )
 
     out = args.out.resolve()
@@ -147,12 +154,14 @@ def replay(args):
         command([*lake, "which", "lean"], lean_dir, env, capture=True).decode().strip()
     )
     lean = lean.resolve(strict=True)
+    # The sandboxed audit resolves imports without spawning a second Lean.
+    env["LEAN_SYSROOT"] = str(lean.parent.parent)
     paths = (
         command([*lake, "printenv", "LEAN_PATH"], lean_dir, env, capture=True)
         .decode()
         .strip()
     )
-    env["LEAN_PATH"] = os.pathsep.join([*(str(d) for d in dirs), paths])
+    env["LEAN_PATH"] = os.pathsep.join([str(dirs[0]), paths])
     launcher = "/usr/bin/sandbox-exec"
     policy = "(version 1) (allow default) (deny network*) (deny process-fork) (deny file-write*)"
 
@@ -176,6 +185,10 @@ def replay(args):
     for path, module in zip(dirs, (statement, final), strict=True):
         olean = path / name / module.with_suffix(".olean").name
         worker(["-R", source_root, "-o", olean, module], path)
+    # Lean selects a search root by the first component of the module name.
+    # Merge the compiled modules after both isolated build steps have stopped.
+    shutil.copy2(dirs[0] / name / "Statement.olean", dirs[1] / name)
+    env["LEAN_PATH"] = os.pathsep.join([str(dirs[1]), paths])
     audit = [
         "-R",
         HERE,
@@ -188,6 +201,9 @@ def replay(args):
     control = json.loads(worker([*audit, changed], expected_exit=1))
     if not control.get("error", "").startswith("fresh-byte gate:"):
         raise ValueError(f"wrong runtime was refused for a different reason: {control}")
+    print(
+        "Lean refused the changed runtime. Replaying the original closure.", flush=True
+    )
     payload = json.loads(worker([*audit, runtime]))
     if payload["audit"]["ok"] is not True or not payload["audit"]["fresh"]:
         raise ValueError("the worker did not audit the freshly emitted bytes")
@@ -206,6 +222,7 @@ def replay(args):
         "runtime_sha256": manifest["bytecode"]["sha256"],
         "solar": manifest["compiler"],
         "lean_sha256": sha_file(lean),
+        "audit_source_sha256": sha_file(HERE / "native_replay.lean"),
         "memory_mb": args.memory_mb,
         "runtime_negative_control": control["error"],
         "replay": payload,
