@@ -54,10 +54,10 @@ straight-line i256 certificate. Their broken variants still require matching
 Lean and native counterexamples. This expands certified import coverage; the
 separate real-contract sampling denominator below is unchanged.
 
-The compiler parser, Rust source normalizer/schema exporter, opcode mapping and
-backend placement remain trusted. Independent replay checks concrete witnesses
-against the original interpreters. It is additional evidence, not an all-input
-proof of those implementations. The permitted proof axioms remain `propext`,
+The compiler parser, Rust source normalizer/schema exporter, and opcode mapping
+remain trusted. Backend placement has checked bindings for the fragments below.
+Independent replay checks concrete witnesses against the original interpreters.
+The permitted proof axioms remain `propext`,
 `Classical.choice` and `Quot.sound`; generated positive proofs reject others.
 
 ### Checked typed MIR tables
@@ -101,6 +101,18 @@ binding.
 
 The certificate checks graph data. The compiler text format, independent
 decoder and shared node handlers remain within its stated boundary.
+
+### Checked finalized artifact bindings
+
+The independent typed MIR and reachable EVM IR graph checks cover the compiled
+`AmsterdamStateful` module. Lean also assembles its finalized EVM IR and the
+four-selector `AdapterRoutes` runtime. Assembly derives concrete label offsets
+and PUSH widths, then compares the complete runtime image. The ABI check reads
+selector cases from both the MIR switch and the bytecode and checks that each
+physical case points to a decoded `JUMPDEST`. The joint adapter theorem connects
+the actual taken routes to the translated MIR stage. The capture assumptions,
+negative controls, Rust observations, and pinned Lean receipts are recorded in
+the [backend handoff](BACKEND_HANDOFF.md#exact-captures-and-physical-layout).
 
 ### Checked emitted relocations
 
@@ -2306,6 +2318,11 @@ checked hashes with direct Keccak for every input. The final equality
 checks the roots computed from the execution, the replay observations,
 and the supplied header comparison.
 
+For longer encodings and runtime images, the generator proposes one
+Keccak state per rate block. The kernel checks each absorption and binds
+the full sequence to the padded bytes and the resulting digest. This
+uses the same Keccak model as the shorter direct hash checks.
+
 The full 261-job Lean build completed and all 41 serial transaction tests
 passed. The block receipt is in `target/tv-m4-block-commitments.json`. The
 compiler SHA-256 is `f996616dcf2ebacf05fc5cc439f4814dc38fe953fad90b698754281c59ef139c`.
@@ -2473,6 +2490,77 @@ schema checks. The Lean build completed 267 jobs. The reruns use a
 360-second limit for the composed block and check decimal history keys
 through the corrected decoder. See `target/tv-m4-verification.txt` for
 the evidence paths and executable and fixture fingerprints.
+
+### Symbolic stateful cuts and compiled Amsterdam block
+
+`Stateful.lean` relates a funded decoded SSTORE to the increment of its live
+storage word. The cut requires the decoded slot and increment on the stack,
+the current journal's price, and the SSTORE sentry. The counter theorem
+composes these effects for any iteration count and starting word. A query
+at a different account, slot, or storage kind retains its initial value.
+The nested counter theorem uses `Child.finish` to publish the carried
+counter on success or read the caller's checkpoint on rollback. Account
+and slot identities, the starting journal and the count are symbolic.
+
+The MIR and Amsterdam bytecode copy theorems use the same pre-write byte
+snapshot. The read-window result specifies which bytes come from that
+snapshot, which stay unchanged, and which read as zero. The theorems admit
+overlap in either direction and require the modeled memory expansions at
+both cuts. The Amsterdam theorem checks the execution charge and preserves
+the state-gas pools. The sibling refill theorem proves repayment and rollback
+for symbolic execution balances, a symbolic inherited reservoir and a
+state charge large enough to exhaust that reservoir.
+
+`AmsterdamStateful.sol` supplies the fresh compiler capture. The first
+child writes a new slot with a 97,920 state charge, using the 50,000-gas
+reservoir and spilling 47,920 into execution gas. The second child clears
+the same slot. Lean checks its negative ledger and the parent's restored
+reservoir. If that child reverts, the first child's write and spill survive.
+If the parent reverts, the root checkpoint restores all call and loop
+writes and removes their logs. The bytecode cases include a high-bit
+address operand, the same slot number in different accounts, both copy
+directions, growth with overlap, and execution exhaustion.
+
+The compiled block runs commit, child rollback, and root rollback in
+order. The loop counter advances from 10 to 15. The child keeps the
+value 42 from the second transaction, and a separate account retains 99
+in the same slot. The transaction checker compares fees, nonce increments,
+receipt gas, logs and the committed accounts. The decoded block also checks
+the state, receipt and withdrawals roots, logs bloom, both block gas
+components, and rejection one gas below the initial state admission limit.
+Its execution and state totals are 143,097 and 97,920. The header records
+143,097, and receipts cumulatively charge 231,429.
+The outer signers and complete finite pre-state are supplied. The new
+block uses decoded envelopes and the existing 512-step transaction bound.
+
+The same driver recompiles the pinned Solady WETH archive for Amsterdam
+and compares ABI and bytecode with capture enabled and disabled. Its
+block deposits seven wei through `receive`, withdraws seven wei through
+the emitted value-bearing CALL, and then attempts a second withdrawal.
+The deposit creates two storage cells. The withdrawal clears them and
+returns the ether. The third receipt reverts and still pays fees. The
+successful mint and burn each have one token Transfer log and one
+Amsterdam ether transfer log. The final WETH balance and storage are
+empty. The 195,840 state-gas total determines the header gas. The
+execution total is 115,798, and the cumulative receipt charge is 301,471.
+
+The symbolic theorems certify the individual cuts and their stated
+compositions. The compiled block certificate executes concrete calldata
+and accounts through settlement. Automatic discovery and an all-input
+correspondence proof for the entire parent and its children remain open.
+
+Lean 4.34.1 checked the symbolic laws and the concrete certificates. The
+reported laws use `propext`, `Classical.choice` and `Quot.sound`. The
+compiler and Rust 1.100 replay use the pinned corpus executables. Both
+captures preserve ABI and creation and runtime bytecode.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Compiler | `ce872f0809c59fa08554e8b2b97c1f3897c1ba0b481a67c9df8c5f47edb06f48` |
+| Rust replay | `e6c90a2f73d91585e9a384b96cbf618f4f875b34f408929bfb95ed792c143973` |
+| Amsterdam WETH compiler input | `d8ceb9b0092170fd24a55a7761080850d83cbade5e24285e15719ca6acfb65c6` |
+| Amsterdam WETH runtime | `e345d0b35e2214a77e287b1505dcfd3b03443210874904a452bf0339c1681ad5` |
+| `target/tv-m4-stateful.xH8iQl/verified-final/report.json` | `80605b2a6d8561c3ccf54a20289e4b3852c9308f7f35312cdb82f3cd31f526b7` |
 
 ### Full corpus after MIR and backend coverage
 
@@ -6637,8 +6725,12 @@ smaller activation. Its continuation starts at the callee's exact return
 cut. Strong induction gives the paired physical and MIR paths even when
 the current arguments and suspended stack differ at every depth. The
 contract can index different functions and a body can sequence multiple
-calls. Each artifact still needs proofs of its cut correspondence and
-rank decrease. Automatic inference of these obligations remains open.
+calls. For a guarded direct self-call, the driver finds the caller and
+callee cuts and proposes the guarded rank from the imported MIR. Lean
+checks the actual guard, its recursive predecessor, the decrement, and
+the recursive call operands. A call under `n != 0` with argument `n - 1`
+strictly decreases the unsigned rank. Inferring a cut relation and rank
+for other recursion shapes remains open.
 
 The `ChangingRecursion` regression sends `n-1` to the recursive helper
 and adds the suspended caller's `n` after the child returns. The proof
@@ -6668,6 +6760,58 @@ previous placement run. The report in
 `target/tv-recursive-calls-final/report.json` includes the image, MIR and
 proof fingerprints. Its SHA-256 is
 `56a83b03f4251db48376058b236a6a0426cda4c4f3d5db0548ef48843db1f3c2`.
+
+#### Fresh recursive captures
+
+The rank-inference regression changes the raw MIR base result from 7 to
+257, which moves both emitted continuations. The same driver finds the
+new transfers and checks the symbolic theorem from runtime PC zero for
+depths 0 through 126 and all starting gas budgets. At depth two the
+computed result is 260. Redirecting the recursive return to the outer
+continuation bypasses the addition and gives 257 in Rust.
+
+The Solidity regression widens two literals, changing the emitted
+layout. The driver derives the recursion branch at PC 185, spill slots
+1824 and 1216, and outer and inner continuations at PCs 569 and 674.
+The kernel checks the preserved stack suffix and the exact save and
+restore windows. The two restored word ranges must be disjoint. The
+child may overwrite both slots before the parent restores them from
+its suspended stack. A separate graph check covers dynamic writes that
+overlap a live word. [Dynamic spill aliases](#discovered-call-paths-and-dynamic-spill-aliases)
+
+`SpilledABI.abiWithSpills` starts at the first lowered MIR dispatcher
+and bytecode PC zero for the depth-two ABI input. It proves agreement
+on the result at every starting gas budget and checks the same path's
+ordered arguments, recursive guard values, spill saves, restores and
+computed return targets. The rank sequence is `2, 1, 0`. The computed
+transfers resume first at PC 674 and then at PC 569. The theorem uses the Cancun
+model, concrete calldata, and the declared starting world. The separate
+symbolic recursion theorem quantifies over the admitted depth and
+journal domain of the raw MIR fixture. The spill theorem still needs
+a symbolic ABI input relation to generalize to other depths.
+
+Pinned Rust replays the Solidity helper at depths 0, 1, 4 and 12.
+For the composed ABI path, it checks the depth-two result and the
+boundary at 1,916 gas. At 1,915 gas the execution exhausts gas. At
+1,916 or 1,933 gas the emitted code returns 1,076, matching MIR.
+Changing the saved outer continuation to PC 694 makes Rust revert.
+The ABI checker rejects that outcome against the unchanged MIR, and
+Lean checks that the changed bytes also break the original ABI path's
+stack or cut evidence. Capturing preserves the ABI, creation bytecode
+and runtime bytecode in both fresh runs.
+
+Lean 4.34.1 checked the three reports below. The ABI and ranked
+composition theorems depend on `propext`, `Classical.choice` and
+`Quot.sound`. The compiler binary SHA-256 is
+`ce872f0809c59fa08554e8b2b97c1f3897c1ba0b481a67c9df8c5f47edb06f48`.
+The pinned Rust 1.100 replay SHA-256 is
+`e6c90a2f73d91585e9a384b96cbf618f4f875b34f408929bfb95ed792c143973`.
+
+| Report under `target/tv-m3-composition.ytR3ji` | SHA-256 |
+| --- | --- |
+| `recursion-final/report.json` | `6a49bfed4b454b5a3f11ed90a9b9a0be2e881ff621c2b29326046506ad86e2bb` |
+| `spill-final/report.json` | `1a2892f1d10b90bdf190a680f88a33779971b0d39bc507333d8951a8870fe2ac` |
+| `aliases/report.json` | `3a83c6eeaf97ec52b13a4a79c3b425092121aa5846d4c6ba79d8934e647a04c2` |
 
 ### Generated ABI-to-bytecode certificates
 
@@ -7935,6 +8079,540 @@ compiler, replay, MIR and runtime fingerprints. It uses Lean 4.34.1 and
 Rust 1.100 with evm2 `7c9f3b6deb23005fc84596ba1b13a6492d942014`. Its
 SHA-256 is `3092fc45f2f0023b1fecd2114d7381bdc842ca87a2b1cb16b9f942eb11b47231`.
 
+### Amsterdam reentry bound to captured MIR
+
+When given child captures, `CallerTrace.scan` traces nested bytecode frames
+using the entered journal, environment, execution meter, reservoir, and
+remaining work. `scan_children_sound` proves that each nested record returns
+the ordinary raw child outcome at that entry. The trace erases to ordinary
+Amsterdam execution, including each parent’s settlement.
+
+`AmsterdamCaller.checkRoot` selects child MIR by the entered owner, code
+address and calldata prefix, then checks the actual runtime against the
+capture. It checks the raw child journal, stop, and data before settlement.
+Unmatched children still execute in the Amsterdam model, including their
+nested calls. A mismatched runtime, ambiguous entry, or disagreeing child
+MIR fails the check.
+
+Lean checked the emitted `ValueReentry` runtime against the first lowered
+MIR with a callback at depth two. Pinned Rust replay agrees on callback
+commit, parent rollback, and root exhaustion. In the rollback case the
+child’s raw journal contains the write, and the settled root journal does
+not retain it. Recompiling with slot 8 in place of slot 7 changes Rust’s
+final storage. Both the original captured MIR and the stale image fail
+their respective Lean checks. The certificates use `propext` and
+`Quot.sound`.
+
+The report at `target/tv-m2-reentry.dRt5Z8/run/report.json` records the
+compiler, replay, MIR and runtime fingerprints. Its SHA-256 is
+`654e0750458d90944d14a0e42744b5ebb224269ecb4fa41ccfcde1d7b7e7e1e4`.
+For this callback capture, the nested receipt is checked per execution.
+The [mixed-caller ABI theorem](#abi-entry-through-amsterdam-caller-settlement)
+accepts checked child receipts at its matching root entry and outcome.
+
+### Derived symbolic caller prefix
+
+The Cancun symbolic output-offset regression derives the reached prefix,
+GAS and CALL PCs, and prefix debit from the emitted runtime. A concrete
+execution proposes the path. The kernel checks each proposed transition
+for every 256-bit output offset, journal and starting balance in the
+admitted 32-byte calldata shape. The path supports the adjacent zero-value
+CALL and its output expansion. The guarded callback route and the
+full direct MIR comparison are exercised by concrete replay.
+
+The `-Onone` and `-Ogas` builds have different runtime bytes and the same
+reached prefix, from PC zero through GAS at PC 24 and CALL at PC 25.
+Each passed 13 pinned Rust replays. The compiler, runtime, MIR and replay
+fingerprints are in `target/tv-m2-symbolic-route.ZFumsp/{none,gas}/report.json`.
+
+The same discovery now stops before the first reached message. Lean
+proves that resuming this cut gives ordinary execution and that the
+signed debits account for the remaining gas. The value-bearing caller
+uses the discovered PCs and costs on both sides of GAS. The typed MIR
+export proposes the GAS instruction index, which Lean checks against
+the reached instruction for symbolic calldata words and gas.
+
+An additional 64-byte calldata guard shifts the value caller's GAS from
+PC 11 to PC 19 and CALL from PC 32 to PC 40. The tool discovered the new
+62-gas entry charge and 40-gas charge between the sample and call.
+Lean checked the new symbolic prefix and the lowered MIR binding. Pinned
+Rust replay matches all ten funded, exhausted, revert, and reentry cases.
+The source, bytecode, and replay fingerprints are in
+`target/tv-m2-proposed-callers.MwJfAp/guarded-value/report.json` with SHA-256
+`3e206bb901b23854dbb637df53aab488738a4817ae0f49320aa613675c80de68`.
+The generated Cancun proof assumes the specified calldata shape and call
+operands. The [Amsterdam mixed-caller proof](#abi-entry-through-amsterdam-caller-settlement)
+checks its own symbolic selector, repeated calls, and creation paths
+from ABI entry.
+
+### Symbolic Amsterdam creation boundaries
+
+The mixed caller reaches CREATE at PC 63 and CREATE2 at PC 113. The
+checker binds each reached opcode to its operand list in the first lowered
+MIR. Lean proves that, when the environment, ordered operands, journal,
+memory and returndata match, physical and MIR preparation agree for
+every execution balance, reservoir and signed ledger. Preparation
+retains the resumed result or the exact entered child. The proof permits
+distinct private continuation PCs, code, and stack tails.
+
+`MessageAgreement` composes preparation with ordinary child execution.
+The two preparations run the same child under the same split budget.
+Lean also checks that the raw child reply produces the same resumed
+result, journal, memory, returndata and meter after deposit, refund or
+rollback. The certificate leaves symbolic reachability and placement at
+the creation site as premises.
+
+The mixed-caller audit has eight executions matching pinned Rust.
+Lean checked four complete root receipts and the symbolic creation
+boundary on each of the six executions that reached one. The report at
+`target/tv-m2-final.s15vGl/check_caller_budgets/report.json` records
+both evidence levels and has SHA-256
+`11264e8ad6bb09c4a95abe53be1dc4f2b80820b6b41a6ea4a2aa424a15e43dd4`.
+
+### Symbolic Amsterdam caller branches
+
+The checker reads the emitted instruction boundaries and literal jumps to
+find two branch segments. The first starts after the post-CALL MSTORE and
+reaches CREATE or CREATE2 according to the symbolic selector. The second
+starts after STATICCALL and follows the loop backedge to the next GAS or
+exits to the first result store, according to the symbolic loop index.
+The segment entry stack layouts are stated in the generator. The checker
+derives the intermediate stacks, fetched opcodes, jump destinations and
+exact execution charges from the emitted bytes.
+
+For all symbolic stack words, journals, memory, returndata and meters, Lean
+checks both edges of each branch. A funded segment passes the exact remaining
+execution balance, reservoir and signed ledger to its continuation. A short
+budget stops at the first unpaid instruction. Root settlement from that cut
+restores its entry journal and settles the meter with zero execution gas.
+
+| Segment endpoint | Execution gas before endpoint |
+| --- | ---: |
+| CREATE | 40 |
+| CREATE2 | 44 |
+| Repeated GAS | 65 |
+| Loop exit store | 58 |
+
+The serial audit matched pinned Rust on eight executions, including the
+creation exhaustion and parent rollback cases. In each completed loop the
+observed balance at the second GAS is exactly 65 below the first STATICCALL
+resumption, with the other meter fields equal. Lean checked the six symbolic
+branch and budget theorems and four concrete root receipts. The retained
+report `target/tv-m2-cuts.4BpRoT/report.json` records the compiler, replay,
+runtime and MIR fingerprints and has SHA-256
+`cf2d9e573715c46a93cc24d4385fdd20603b5e22d2467a2765a5c7a9b5a1e6b6`.
+
+The creation split also has a correspondence proof. Starting with the
+selector in the stated live MIR local and EVM stack slot, the kernel steps
+the lowered MIR through the masked switch. On either edge the first reached
+MIR creation matches the emitted opcode, ordered input words, journal,
+memory and returndata. The checker locates the switch, its selector local
+and both creation blocks in the typed capture. The MIR observation spends
+the same work budget as the direct MIR interpreter. The
+[ABI theorem](#abi-entry-through-amsterdam-caller-settlement) derives this
+cut from the first CALL reply and continues through terminal settlement.
+
+The combined run records all eight Rust outcomes and the creation
+correspondence certificate in
+`target/tv-m2-matched-creation.YmDiMf/report.json`, SHA-256
+`41ad210b91a3a5652ebc3ee8ad993ba928f4d7a9d386d39e49dafb5fd3c886a1`.
+With the emitted selector mask at PC 48 changed from one to zero, pinned
+Rust returns a different created address for selector one at execution gas
+160,000 and reservoir 350,000. The changed bytecode still has valid local
+debit proofs. Lean rejects its correspondence to the original MIR switch
+because the branch predicates differ. The replay and checker output are in
+the run's `changed-creation-guard` directory.
+
+The repeated-call certificate proposes both paths from the captured MIR
+control-flow graph. Lean checks the reply widening, index update and phis,
+and matches the loop-exit store or next GAS to the emitted bytecode.
+At GAS, a budget below two halts both sides. A funded sample charges two
+execution gas and supplies the same request and arguments at STATICCALL.
+The input is a matched post-call cut with a one-bit call reply and a live
+induction index. The funded theorem reaches the call before its effects.
+
+Both the two- and three-iteration captures matched pinned Rust on all eight
+cases. Their reports record the normalized capture, runtime and binary
+fingerprints, with SHA-256 values below.
+
+| Capture | Report | SHA-256 |
+| --- | --- | --- |
+| Two iterations | `target/tv-m2-loop.lkzFrx/bound-2/report.json` | `5080b5096bb0f8e45d1ce7ac567ace6fd52ffa2205e2eee55a37af258d5c745b` |
+| Three iterations | `target/tv-m2-loop.lkzFrx/bound-3/report.json` | `86cca2938920556bfe166e5692139eabc878aad1b0dc838b69354d1a98dbfa59` |
+
+### Symbolic Amsterdam call preparation
+
+The Amsterdam call model prepares the message from the execution meter,
+journal, environment, memory and ordered operands. It restores the private
+parent continuation after preparation. Lean proves that removing the
+private stack tail and changing the continuation position and code preserve
+the prepared message. The relation also checks actual child execution and
+the effect of settling its reply. This covers the explicit gas operand of
+CALL, CALLCODE, DELEGATECALL and STATICCALL.
+
+The mixed caller checks the reached raw CALL and STATICCALL sites in the
+typed capture. Their boundary theorems take matching frame state and
+decoded operands as premises. The repeated-call certificate discharges
+the operand premise for its funded GAS sample and instantiates the full
+message agreement, including the child run and settlement. The first CALL
+now uses a matching MIR derivation of its live frame from entry.
+
+Pinned Rust matched all 21 Amsterdam message fixtures, all eight cases for
+each loop capture, and the adjacent terminal gas budgets for both captures.
+The reports include the compiler and replay fingerprints and the checked
+call sites.
+
+| Run under `target/tv-m2-call-preparation.KFVBpF` | Report SHA-256 |
+| --- | --- |
+| `messages/report.json` | `6f88f0ac5a25ef1238c32ecb9668872aacc1e90a5d820057819db274bdb409fc` |
+| `bound-2/report.json` | `0868a4edc2df100abeb5aa5427310c7f9f84e9ebc4207aa7303cdb8bad40e551` |
+| `bound-3/report.json` | `fdb7aa672c11547dfc4ed98865c7f00cf64b65750d2a787b048559fa34cffc38` |
+
+### Symbolic Amsterdam bytecode entry
+
+The checker follows the emitted dispatcher from PC zero, with empty stack
+and memory. Lean checks the nonpayable guard, the calldata word read, three
+memory stores, and both earlier GAS samples. For zero call value and at
+least 72 execution gas, the proof reaches CALL with the derived memory,
+operand stack, and remaining gas for any calldata. At lower budgets it
+halts before CALL, keeps the state ledger, and spends the execution pool.
+For nonzero call value Lean checks both an empty revert at a funded guard
+and exhaustion at a short guard.
+
+For the funded entry path, the checker follows the exported lowered MIR
+from its dispatch entry. Lean checks each transition, derives the two MIR
+GAS sites and proves that their pre-charge budgets equal the budgets from
+the emitted path. The word results, ordered CALL operands, active memory,
+environment and journal agree at the first CALL. The message agreement
+there covers the prepared child, its execution and settlement, including
+rollback. This proof admits any calldata, journal and reservoir for the
+captured layout under the zero-value and entry gas conditions above.
+
+The Amsterdam call interpreter also proves the continuation layout for
+every resumed CALL, CALLCODE, DELEGATECALL and STATICCALL. A rejected call
+or a settled child resumes at the following instruction with the result
+word above the original stack tail. On the two captured callers this
+derives PC 31 and the original calldata selector below that word.
+
+The call operands give the input and output memory windows. Lean checks
+both expansions and proves that copying the reply preserves their active
+extent and that the resulting CALL flag is zero or one. For the mixed
+caller the input stays inside 96 active bytes and the output expands to
+128. The checker follows the resumed bytecode through the 14-gas initcode
+store prefix and composes it with both creation branches. The call proof
+supplies the memory extent and stack entering each branch.
+
+The captured MIR continuation assigns the call reply to its `i1`, reads
+it through the word conversion, stores the same initcode and takes the
+selector branch. Lean checks these transitions from the actual reached
+MIR instruction and caller state. Both creation cuts agree on the opcode,
+operands, memory, returndata and journal with the corresponding emitted
+path. The proof quantifies over the settled frame and uses the call
+interpreter to derive the premises for both a rejected call and a child
+settled with an arbitrary outcome.
+Given the matching preparation equations for both children, Lean also
+proves their executions equal and connects the logical child's reply
+directly to the same captured MIR continuation and creation observation.
+
+Both loop captures pass the symbolic MIR and bytecode entry proof.
+Executable Lean and pinned Rust agree on all eight mixed cases and the
+adjacent terminal budgets. Lean's kernel checks whole receipts for the
+three exhaustion cases, the rejected value call, and entry budgets 19,
+21, 71 and 72 with a 181-bit calldata word. At 71 gas the second GAS
+halts. At 72 the caller samples zero and reaches CALL, which exhausts.
+The reports also retain capture neutrality and the compiler and replay
+fingerprints.
+
+| Run under `target/tv-m2-mir-resume.BstcNO` | Report SHA-256 |
+| --- | --- |
+| `bound-2/report.json` | `d8e889b64f23bbf3a004409f9d0b8f2276933b59bb45fb1a5caad965f7a32c30` |
+| `bound-3/report.json` | `78e45b522306e11988101664c96f5480f5d8bab7abcb459b651615930ee312e4` |
+| `matched-creation.json` | `62db4f2603a7c0b88cfef7aaf1d9adc44ff924c3322b017ce3ce28505fc187a6` |
+
+### Amsterdam creation continuation into the loop
+
+The creation proof now carries the exact reached MIR machine, including
+its SSA locals and cursor. On the emitted side, Lean derives the return
+PC, preserved stack tail and expanded memory from CREATE and CREATE2.
+These facts apply both to a rejected creation that resumes immediately
+and after a child's settlement.
+
+The checker follows the resulting bytecode to the first loop call. In
+both captures the two creation paths charge 1 and 12 gas respectively to
+reach the first GAS. PUSH charges 3 gas between that sample and SSTORE.
+Lean checks SSTORE's stipend guard, execution and state debits, refill,
+refund and journal update using the reached slot and sample. The funded
+store leaves an execution-only path that charges 41 gas to the next GAS,
+which supplies the first STATICCALL request. Both GAS proofs cover
+exhaustion at the sample as well as a funded sample.
+
+On the MIR side, the certificate applies the creation result, follows
+the selected phi edge, and matches the first GAS result and the SSTORE
+operands to the emitted path. On a funded SSTORE, the direct MIR journal
+update agrees with the emitted write. The metered settlement supplies the
+refund, as in the Amsterdam caller interpreter.
+
+The loop-entry certificate starts with the same live MIR frame after the
+funded store, including the metered journal. It derives the loop header
+and conditional edge from captured MIR and carries all locals through
+the parallel phi assignments. Lean checks the MIR fuel for those
+assignments and the emitted execution debit through the second GAS.
+If the post-store meter funds that prefix, the captured STATICCALL uses
+the same requested gas, address, input and output ranges, memory,
+returndata and journal as the emitted call. Its preparation and child
+settlement agree for every child interpreter fuel. The continuation from
+the first reply through all loop iterations and the final exit remains
+open.
+
+For a post-store budget below the prefix charge plus two, the emitted
+continuation runs out of gas before or at the second GAS. Lean checks
+that settlement restores the original journal, rolls back the state-gas
+meter, and leaves zero execution gas. The original checkpoint can differ
+from the journal after the store.
+
+The replay compares the final outcomes and verifies that slot 7 contains
+the first sample after success and returns to zero after revert. The
+Lean execution trace also matches the certified PC and execution debit
+on each segment, including the state-spill case.
+
+The two serial replays each cover eight mixed cases, four entry budgets,
+and adjacent funded and exhausted budgets for both terminal routes. The
+reports fingerprint the compiler, replay executable, MIR and runtime.
+
+| Run under `target/tv-m2-first-loop.2pexIZ` | Report SHA-256 |
+| --- | --- |
+| `bound-2/report.json` | `25071a1f60f5fe051c21809ef45882ac34832b4f36d030cf1962def8ce60fa94` |
+| `bound-3/report.json` | `35d57e62a7e84feb266c9143d4e042887a8d6df49a69a895150dcab38c3fc1f0` |
+
+Both captures also have a boundary run at root budgets 36,316, 36,318,
+and 36,319 gas. The Lean trace locates exhaustion at PCs 124, 127, and
+128 respectively. At the last budget GAS samples zero and reaches
+STATICCALL. Pinned Rust confirms out-of-gas and storage rollback in all
+six cases. The kernel checks the symbolic post-store exhaustion theorem.
+The concrete boundary reports use executable Lean for the receipt
+comparison. Whole-receipt kernel reduction at 36,316 gas exceeded the
+240-second test limit.
+
+| Boundary run under `target/tv-m2-first-loop.2pexIZ` | Report SHA-256 |
+| --- | --- |
+| `bound-2/after-store-replay/report.json` | `17ead78cb04e58afb3a74a55de0fb9aa60d8459ea6d9ce6bf725a7800a274a59` |
+| `bound-3/after-store-replay/report.json` | `933129c38fd3e26486826534af5f74f23537b8597050c14ae302252067dd478d` |
+
+### Amsterdam repeated-call continuation
+
+The loop certificate starts from the reached MIR machine and the settled
+STATICCALL frame. Lean derives the return PC and private stack tail from
+the emitted call and applies its zero or one result to the actual typed
+SSA destination. The resumed frame retains the settled journal,
+returndata, memory, and execution gas. The proof covers immediate
+rejection and a settled child. The same expansion windows preserve the
+aligned memory domain for the next call.
+
+Lean follows the induction update and parallel phis in the captured MIR
+with all unrelated locals still present. The backedge consumes 15 units
+of MIR work and charges 65 execution gas on the emitted prefix. When
+that prefix and the next GAS are funded, the checked continuation
+supplies the exact next MIR machine and the physical instruction,
+execution gas, and meter. It applies the same call-preparation and
+settlement agreement to another iteration. The exit edge consumes 17
+units of MIR work and charges 58 execution gas. Both sides reach the
+first output MSTORE with the same address and word.
+
+The certificate uses the stated live induction word and aligned memory
+of at most 64 KiB. The first-iteration proof derives the initial index
+from the actual reached MIR state. Matching the first output-store word
+also requires the live initial CALL reply. The remaining output stores,
+SLOAD, and connection to the terminal proof are checked in the output
+continuation below. `CallerLoopRun.proves` composes those results across
+loop backedges and all execution meters in its admitted domain.
+
+Both serial runs checked nine mixed cases, including an entered child
+that reverts on empty calldata. The initial value-bearing CALL succeeds
+and the loop calls return zero. Pinned Rust and executable Lean agree
+that the outer caller succeeds and returns that zero in its last output
+word. Both reports retain the entry and terminal gas boundaries, the
+post-store exhaustion checks, artifact fingerprints, and the ABI and
+bytecode capture-neutrality check.
+
+| Run under `target/tv-m2-loop-reply.A1Rk4U` | Report SHA-256 |
+| --- | --- |
+| `bound-2/report.json` | `9c73c7299dfd97969d3948432073ba31c879f25d0128363cdabb877977720b7d` |
+| `bound-3/report.json` | `fd67930bb650b9469e24cb3fede017c7642ca0ffac3ee912b49ea55e39ddda6a` |
+
+### ABI entry through Amsterdam caller settlement
+
+`CallerWholeRun.fromABI` connects the two entry GAS samples to the
+first captured MIR CALL. It follows the actual CALL reply through the
+emitted initcode store and `CREATE` or `CREATE2` branch. It checks the
+creation operands, child run and reply, and then composes the captured
+MIR creation phi, GAS and SSTORE with the recursive loop proof below.
+At every reached cut the physical prefix fixes the next meter. The
+theorem handles short prefixes, call and creation halts, an SSTORE
+halt, and the loop and terminal exits. The nonpayable entry guard
+either reverts or exhausts gas at its priced prefix.
+
+The theorem quantifies over calldata, transaction value, journal,
+execution gas, and the reservoir for completed interpreter runs. The
+compiler's captured first-lowered MIR, emitted runtime, opcode table,
+and supported layout define the admission domain. The checker derives
+physical paths from the runtime and checks them against the reached MIR
+machine. Its current mixed-caller shape has one initial value CALL,
+two creation branches, and a repeated STATICCALL site. Unsupported
+layouts remain outside this certificate.
+
+`CallerWholeRun.fromMIRReceipt` ties the same theorem to an accepted
+MIR receipt, including any checked nested captures. The nested
+reentry checker checks the child at the reached code address, image,
+and calldata prefix before settlement. [Nested reentry](#amsterdam-reentry-bound-to-captured-mir)
+
+Lean 4.34.1 checked the original two-iteration caller and a fresh caller
+with five iterations and CALL value 7. The creation and ABI
+theorems depend on `propext`, `Classical.choice`, and `Quot.sound`.
+Both captures preserved ABI and creation and runtime bytecode with the
+capture hook enabled. Pinned Rust and executable Lean agreed on nine
+mixed cases and 18 gas-boundary checks per capture. The fresh run checks
+exhaustion before the fifth GAS, at that GAS, and at its STATICCALL at
+37,047, 37,049, and 37,050 gas. The final return and revert are funded
+at 37,374 and 37,375 gas. Lean rejects a changed SSTORE destination.
+
+The reentry run checks the captured MIR at depth two and matches Rust
+on callback commit, parent rollback, and root exhaustion. It also
+rejects a stale image and a changed child storage destination.
+
+| Report under `target/tv-m2-whole-run.TFT85F` | SHA-256 |
+| --- | --- |
+| `standard/report.json` | `3ed33b32a3ca509627bb1e7c1671812bad0b61d30e2441a497fbdefdd6257d95` |
+| `fresh/report.json` | `d553a392f5ae945b9f2bf62526d55b074755381ddfedf7e70de65849896a977e` |
+| `reentry/report.json` | `654e0750458d90944d14a0e42744b5ebb224269ecb4fa41ccfcde1d7b7e7e1e4` |
+
+### Recursive Amsterdam caller replay
+
+`CallerLoopRun.fromFirstCall` starts at the emitted first `STATICCALL`
+and its matching captured MIR continuation. It derives the first MIR
+request from the loop-entry phis and the emitted `GAS` sample. The input
+frame has aligned memory within the checked call window and holds the
+first CALL result, creation result, and selector in their live MIR
+locals. The nonpayable path has zero transaction value.
+
+`CallerLoopRun.proves` inducts over interpreter work. A funded backedge
+preserves the three live values, evaluates the captured MIR phis, and
+matches the next `GAS` and `STATICCALL` request. The message agreement
+applies the same child execution and settlement to both preparations.
+A rejected call resumes directly. An entered child resumes after its
+actual work and reply. The exit checks the stop, output bytes, settled
+journal and meter, using the captured MIR terminal execution when the
+exit is funded. A short backedge or exit applies root rollback.
+
+The theorem applies to any completed Amsterdam interpreter run at
+these cuts and quantifies over execution gas, reservoir, and journal.
+The Lean proof uses work only to justify recursion. The separate
+interpreter lemma shows that increasing work fuel preserves a completed
+outcome at the same meter.
+
+`CallerAfterStore.continuation` starts immediately after a reached SSTORE.
+It takes the earlier CALL and creation replies, an aligned creation
+memory extent within the loop window, and a boolean first-call result.
+It checks the captured MIR storage transition and derives the first
+result, creation result, and selector locals from the reached MIR
+state. The local MIR write retains its refund field. The priced
+continuation uses the emitted Amsterdam journal and meter. The emitted
+prefix and GAS sample determine the meter entering the first call,
+which is then checked by `fromFirstCall`. A budget short in this prefix
+or at GAS rolls back to the caller checkpoint. The ABI theorem uses
+this result after checking the reached creation and storage steps.
+
+The two- and four-iteration captures passed the kernel checks on the
+pinned Lean 4.34.1 toolchain. The three exported theorems depend only on
+`propext`, `Classical.choice`, and `Quot.sound`. Executable Lean and
+pinned Rust agreed on nine mixed cases and 18 boundary budgets per
+capture. Both runs checked ABI and bytecode equality with capture on
+and off and rejected a changed storage destination. The four-iteration
+run exhausts before GAS, at GAS, and at the next STATICCALL at 36,865,
+36,867, and 36,868 gas. It checks the two SLOAD and two output-store
+boundaries between 37,152 and 37,168 gas.
+
+The strengthened storage theorem also checks the direct MIR storage
+transition. The two-iteration version was rechecked against the same
+capture in `bound-2-strengthened/CallerAfterStore.lean`. The
+four-iteration run includes the strengthened theorem directly.
+
+| Artifact under `target/tv-m2-after-store.R2XEbK` | SHA-256 |
+| --- | --- |
+| `bound-2/report.json` | `7b5adc3d3c34918f05ff8a96f9cbcc01436313b7c2900758de1f3b2e4b635b9c` |
+| `bound-4/report.json` | `70e7f4c984ad6de73b8cd167a117cfbebcf02d61916ae9c49dac06eaba723b0a` |
+| `bound-2-strengthened/CallerAfterStore.lean` | `31647ccc5dff30d9d5c9a6a6428c49fadc9172753c6d3f96538c2bb61ff4ac43` |
+
+### Amsterdam output continuation from the settled loop reply
+
+For the exit branch, the certificate carries the exact reached MIR
+frame over four output stores and one SLOAD. It proves that the first
+CALL reply, creation result, and selector survive the loop. It derives
+the final reply word from the last loop phi and the active memory extent
+from the STATICCALL output window. It assumes those three earlier live
+words at the call and a pre-call memory extent within the output
+window's 160 bytes.
+
+The checker derives the emitted paths to and from SLOAD from the
+runtime. Lean checks 12 gas for the initial stores and stack steps,
+the slot's warm or cold read charge, and 15 gas through the last two
+stores. The read uses the same current slot and warming in both models.
+The resulting exact MIR frame and 192-byte output memory enter the
+existing terminal proof. From a settled reply that selects the exit,
+one theorem compares returned bytes and the final journal. It computes
+the settled meter from the checked execution debits. It proves
+exhaustion and rollback to the original checkpoint at every short
+execution budget on the exit path. For the other branch, a separate
+theorem checks rollback if the emitted backedge or its GAS cannot be
+funded.
+
+The pinned replay agrees with executable Lean in nine mixed cases per
+capture and in the entry, loop, and terminal boundary runs. In the
+two-iteration capture, 36,788 gas exhausts at SLOAD and 36,789 funds
+the read before exhausting at PC 89. At 36,803 execution exhausts at
+the final MSTORE, and at 36,804 it reaches the terminal test. The
+three-iteration capture checks the same four outcomes at 36,970,
+36,971, 36,985, and 36,986 gas. Rust confirms storage rollback at all
+eight budgets. At 36,501, 36,503, and 36,504 gas both captures also
+check exhaustion in the repeated prefix, at GAS, and at the next
+STATICCALL respectively.
+
+| Run under `target/tv-m2-output-tail.ZpyfAS` | Report SHA-256 |
+| --- | --- |
+| `bound-2/report.json` | `c3a97182f4fbe9117d5e630df38847d4bfedf31a58413a56a5e3a689fb9e97f3` |
+| `bound-3/report.json` | `ccd95cad5015577befcb72aa64ac5c24878bb590d2b4c577775f8b92b63ffd2c` |
+
+### Symbolic Amsterdam terminal settlement
+
+From the cut after the final MSTORE, Lean matches the MIR selector test
+and its returned or reverted bytes to the emitted terminal branches. The
+certificate assumes the live selector and memory agree at that cut. The
+192-byte output slice is already resident in word-aligned memory within
+the model's memory limit. The physical prefixes charge 24 gas before
+RETURN and 25 before REVERT for every admitted selector and meter.
+
+For a funded suffix, Lean checks that success finalizes the current journal
+and revert restores the original checkpoint while returning the revert data.
+For an underfunded suffix, the first unpaid instruction halts, the journal
+rolls back to the original checkpoint, and the meter settles with zero
+execution gas. The checkpoint may differ from the journal at the cut.
+
+Pinned Rust replay checks adjacent root budgets for each terminal route.
+In the two-iteration capture, selector zero exhausts at PC 103 with 36,827
+gas and returns at 36,828. Selector two exhausts at PC 146 with 36,828
+gas and reverts with data at 36,829. The Lean caller checker finds the same
+terminal outcomes and locates the emitted exhaustion PCs. The full report
+`target/tv-m2-terminal.ip9rbt/bound-2/report.json` has SHA-256
+`ed0960d3d576f45d052c0aa314ce0863479e462b91dc27170f68aa8d281b5b84`.
+The three-iteration capture checks the same boundaries at 37,009 and
+37,010 gas for return, and 37,010 and 37,011 for revert. Its report
+`target/tv-m2-terminal.ip9rbt/bound-3/report.json` has SHA-256
+`30f46075535d7457340e94e11b38c43bc18b8dae4f03178540d890ebff9a4073`.
+Changing the emitted shift amount at PC 96 from one to zero turns a
+funded return for selector one into a revert with the same bytes in pinned
+Rust. Lean still checks the local debit proofs and rejects the terminal
+correspondence to the original MIR. The control is retained in the
+two-iteration run's `changed-terminal-guard` directory.
+
 ## Rebased coverage recovery
 
 The serial recovery starts from the 2,228 captures in the rebased census.
@@ -8076,6 +8754,10 @@ warm `burn` on the same fixtures. The final-bytecode receipt is
 `69b701cf56017f2af7df67c6654ff362705d530aca3d6f91baecfd3993667fd4`.
 
 ### Effect on the original pinned corpus
+
+The [refreshed pinned corpus baseline](docs/pinned-corpus-baseline.md) includes
+StatefulRoutes, with current proof results and per-pass counts for all four
+contracts.
 
 Recapturing the three pinned contracts checked that toggling capture
 preserves their ABIs and creation and runtime bytes. The layout change

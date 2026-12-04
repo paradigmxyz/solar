@@ -380,7 +380,8 @@ def mir_leaf(proof_name, run_name, entry_name, hypotheses, exit):
         normalize = normalize.replace(f"{term}, ", "")
     simplify = f"""-List.reduceReplicate, {run_name}, mirCfg, mirFrame, {entry_name},
 BackendEntry.observeMir, BackendEntry.funded, settle, Exit.result,
-    {normalize}, ↓MIR.State.reduceOpcode, Evm.add, BitVec.add_comm, highAddressBits, ultFalse,
+    {normalize}, ↓MIR.State.reduceOpcode, Evm.add, Evm.sub, Evm.xor, BitVec.add_comm,
+    BitVec.xor_comm, highAddressBits, ultFalse,
 show expand [] 0 0 = .ok [] from rfl,
 show expand [] 0 32 = .ok (List.replicate 32 0#8) from rfl,
 storeScratch, expandScratch, expandWord, readWordBytes, Except.toOption, Option.bind"""
@@ -503,9 +504,18 @@ def inputs(name):
         yield "short-address", plus_one + word(4)[:-1], "revert", b""
         yield "dirty-address", plus_one + word(1 << 160), "revert", b""
         yield "increment", plus_one + word((1 << 160) - 1), "success", word(1 << 160)
+    if name == "AdapterRoutes":
+        address = bytes.fromhex("a75967e4")
+        difference = bytes.fromhex("a95cb7f7")
+        exclusive = bytes.fromhex("d8ec574c")
+        yield "address", address + word((1 << 160) - 1), "success", word(1 << 160)
+        yield "dirty-address", address + word(1 << 160), "revert", b""
+        yield "difference", difference + word(3) + word(7), "success", word(2**256 - 4)
+        yield "xor", exclusive + word(0x12) + word(0xF0), "success", word(0xE2)
+        yield "short-xor", exclusive + word(0x12) + word(0xF0)[:-1], "revert", b""
 
 
-def replay_inputs(directory, name, solar, replay, text, image):
+def replay_inputs(directory, name, solar, replay, text, image, *, measure=None):
     cases = []
     proposal = "import SymbolicAbi\nimport Lean.Data.Json\nopen SolarTV EvmRules Execution EVM.State Lean\n"
     for label, data, status, output in inputs(name):
@@ -522,9 +532,13 @@ def replay_inputs(directory, name, solar, replay, text, image):
         fixture = world.read(path, str(solar), "exact")
         cases.append((path, fixture, label, status, list(output)))
         proposal += f"#eval IO.println (toJson (BudgetedPath.required (fees ({world.environment_expression(fixture)})))).compress\n"
-    budgets = entry_proof.success(
-        entry_proof.lean(directory, "ReplayBudgets", proposal, TIMEOUT),
-        "symbolic ABI budgets",
+    budgets = (
+        measure(proposal)
+        if measure
+        else entry_proof.success(
+            entry_proof.lean(directory, "ReplayBudgets", proposal, TIMEOUT),
+            "symbolic ABI budgets",
+        )
     ).splitlines()
     records = {}
     for debit, (path, fixture, label, status, data) in zip(
@@ -552,12 +566,12 @@ def replay_inputs(directory, name, solar, replay, text, image):
     return records
 
 
-def value_replay(directory, solar, replay, image):
+def value_replay(directory, solar, replay, image, *, payable="f31264bb"):
     # Forward one wei, preserve the child's flag and return one word of its data.
     wrapper = bytes.fromhex("365f5f3760206080365f6001620222225af160605260406060f3")
     cases = (
         ("nonpayable-value", SELECTOR + word(1) + word(97), 0, 0),
-        ("payable-value", bytes.fromhex("f31264bb") + word(9), 1, 10),
+        ("payable-value", bytes.fromhex(payable) + word(9), 1, 10),
     )
     records = {}
     for label, calldata, flag, output in cases:

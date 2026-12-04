@@ -282,10 +282,10 @@ The admitted forms below have Lean and independent Rust replay regressions.
 
 | Families | Admitted boundary | Remaining restriction | Regression coverage |
 | --- | --- | --- | --- |
-| `extcall`, `call`, `callcode`, `staticcall`, `delegatecall` | The reached caller trace supplies full-width requests and pre-op budgets. With Amsterdam metering, the checker matches typed operands and message preparation against emitted bytes, including input, value, forwarded execution and reservoir, and child settlement in an ordered sequence. An implicit request checks that the emitted operand reaches the same cap as a full word-sized budget. | Abstract MIR work remains unpriced. The standalone checker without a physical caller trace still needs an explicit funded request. Admission across all symbolic inputs of a new capture needs its own correspondence proof. | [Address calls](tests/test_mir_address_calls.py), [implicit gas](tests/test_mir_implicit_gas.py), [message gas](tests/test_mir_message_gas.py), [Amsterdam entries](tools/check_amsterdam_messages.py), [composed callers](tools/check_caller_budgets.py) |
-| `create`, `create2` | Checked emitted traces supply caller gas and bind operands, initcode, forwarding, result, returndata and resumed gas across multiple messages. Amsterdam checks account reservations, code deposits, spill and nested rollback. | Automatic all-input compiler refinement still needs a correspondence proof for each caller capture. | [Messages and creation](tests/test_mir_messages.py), [message gas](tests/test_mir_message_gas.py), [Cancun creation](tools/check_priced_creation.py), [composed callers](tools/check_caller_budgets.py) |
-| `icall` | Direct/dispatcher calls, typed products, aggregate/slice return buffers and builtin recipes. Decoded paths derive ordered arguments, active spill lifetimes, direct results and buffered result leaves for a supplied cut. The PC-zero graph discovers encoded internal transfers and return cuts. Cross-frame proofs compose exact MIR and metered bytecode cuts by induction on a supplied activation rank, including when the argument and suspended stack change at each call. | Automatic discovery of recursive cut correspondence and ranks, general call-site pricing, and symbolic spill-slot identities | [Calls](tests/test_mir_calls.py), [aggregate returns](tests/test_mir_aggregate_returns.py), [return buffers](tests/test_mir_return_buffers.py), [emitted layout](tools/check_internal_call_layout.py), [recursive spills](tools/check_recursive_placement.py), [ranked recursion](tools/check_recursive_calls.py), [derived placement](tools/check_call_placement.py), [call discovery and aliases](tools/check_call_discovery.py), [builtins](tests/test_mir_builtins.py) |
-| `gas` | The physical interpreter derives ordered pre-op budgets for reached sites, including revisits through backedges. The Amsterdam sampling theorem covers every starting meter. Checked Cancun and Amsterdam callers cover samples before and between messages and exhaustion during backend-only work. | A symbolic correspondence proof must connect all routes of a new capture to its exact emitted layout. | [Layout windows and traces](tests/test_mir_layout.py), [non-adjacent GAS and reentry](tools/check_payload_reentry.py), [composed callers](tools/check_caller_budgets.py) |
+| `extcall`, `call`, `callcode`, `staticcall`, `delegatecall` | The reached caller trace supplies full-width requests and pre-op budgets. With Amsterdam metering, the checker matches typed operands and message preparation against emitted bytes, including input, value, forwarded execution and reservoir, and child settlement in an ordered sequence. An implicit request checks that the emitted operand reaches the same cap as a full word-sized budget. The mixed caller checks value CALL and repeated STATICCALL from symbolic ABI entry through root settlement. | Abstract MIR work remains unpriced. The standalone checker without a physical caller trace still needs an explicit funded request. Other caller layouts need a matching correspondence proof. | [Address calls](tests/test_mir_address_calls.py), [implicit gas](tests/test_mir_implicit_gas.py), [message gas](tests/test_mir_message_gas.py), [Amsterdam entries](tools/check_amsterdam_messages.py), [composed callers](tools/check_caller_budgets.py) |
+| `create`, `create2` | Checked emitted traces supply caller gas and bind operands, initcode, forwarding, result, returndata and resumed gas across multiple messages. Amsterdam checks account reservations, code deposits, spill and nested rollback. The mixed-caller checker derives both symbolic creation branches and composes their settlement with the subsequent MIR. | The ABI theorem admits the layouts detected by the mixed-caller checker. | [Messages and creation](tests/test_mir_messages.py), [message gas](tests/test_mir_message_gas.py), [Cancun creation](tools/check_priced_creation.py), [composed callers](tools/check_caller_budgets.py) |
+| `icall` | Direct/dispatcher calls, typed products, aggregate/slice return buffers and builtin recipes. Decoded paths derive ordered arguments, active spill lifetimes, direct results and buffered result leaves. The PC-zero graph discovers encoded internal transfers and return cuts. For direct recursion guarded by a nonzero word, the checker derives a unit-decrement rank from the captured MIR. Cross-frame proofs compose exact MIR and metered bytecode cuts even when the argument and suspended stack change on each call. | Recursive shapes beyond the supported guarded decrement, symbolic ABI composition for recursive spills, general call-site pricing, and symbolic spill-slot identities | [Calls](tests/test_mir_calls.py), [aggregate returns](tests/test_mir_aggregate_returns.py), [return buffers](tests/test_mir_return_buffers.py), [emitted layout](tools/check_internal_call_layout.py), [recursive spills](tools/check_recursive_placement.py), [ranked recursion](tools/check_recursive_calls.py), [derived placement](tools/check_call_placement.py), [call discovery and aliases](tools/check_call_discovery.py), [builtins](tests/test_mir_builtins.py) |
+| `gas` | The physical interpreter derives ordered pre-op budgets for reached sites, including revisits through backedges. The Amsterdam sampling theorem covers every starting meter. Checked Cancun and Amsterdam callers cover samples before and between messages and exhaustion during backend-only work. The mixed-caller ABI theorem connects each reached sample to captured MIR, including the loop backedge. | Other caller layouts need symbolic correspondence to their exact emitted routes. | [Layout windows and traces](tests/test_mir_layout.py), [non-adjacent GAS and reentry](tools/check_payload_reentry.py), [composed callers](tools/check_caller_budgets.py) |
 
 The serial family audit used Lean 4.34.1 and the Rust 1.100 replay pinned
 to evm2 `7c9f3b6deb23005fc84596ba1b13a6492d942014`. It exercised typed
@@ -356,9 +356,11 @@ Indirect continuation certificates require a complete map of the admitted
 destinations and a checked MIR transition at each mapped edge.
 [Proof details](CORRECTNESS.md#inferred-physical-frame-layout)
 Identical independently exported stateful graphs have a separate structural
-certificate for every execution bound; opcode and physical-layout bindings
-remain trusted. See
-the [region examples](README.md#multi-block-evm-ir-regions).
+certificate for every execution bound. The finalized Amsterdam fixture also has
+a checked physical image binding using the fork opcode catalog. The fragment
+admits direct labels and shortest PUSH encodings. General physical layout and
+arbitrary stateful rewrites remain open.
+[Backend handoff](BACKEND_HANDOFF.md#exact-captures-and-physical-layout)
 
 Complete unused MIR type-table erasure also has a module-level structural
 certificate. It checks independently resolved typed data for every retained
@@ -366,17 +368,18 @@ function and preserves globals, phase and source text. This does not relax
 normal GAS execution or prove primitive instruction implementations; see
 the [type-pruning example](README.md#removing-unused-mir-type-declarations).
 
-1. Generalize fixed-world proofs to arbitrary symbolic accounts and aliases.
-   Prove that all symbolic routes of a caller capture are admitted by the
-   priced path checker. Connect its recursive bytecode execution to MIR entry
-   proofs for general reentry.
+1. Extend the symbolic account, copy and storage-loop cut proofs to whole
+   caller captures. Prove that all symbolic routes of a caller capture are
+   admitted by the priced path checker. Connect its recursive bytecode
+   execution to MIR entry proofs for general reentry.
+   [Stateful cut coverage](CORRECTNESS.md#symbolic-stateful-cuts-and-compiled-amsterdam-block)
 2. Extend transaction and block proofs beyond the admitted fork and
    fixture sizes, using the checked envelope and commitment interfaces.
 3. Generalize calldata/returndata/program-data access and physical code layout
    from complete-entry execution to arbitrary local windows.
-4. Extend the per-import correspondence certificates beyond acyclic EVM regions
-   and acyclic typed scalar MIR. Connect explicit placement assumptions to
-   actual backend layout decisions. Fresh-heap direct SSA proofs now preserve
+4. Extend the per-import correspondence certificates to more stateful rewrites
+   and connect placement assumptions to the corresponding backend decisions.
+   Fresh-heap direct SSA proofs now preserve
    complete bodies under a named placement/FMP producer condition, with proved
    explicit initialization and non-vacuity. Establishing that condition at
    every caller remains open. Direct MIR semantics and independent replay do

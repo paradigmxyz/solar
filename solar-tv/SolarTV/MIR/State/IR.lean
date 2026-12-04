@@ -271,6 +271,24 @@ def readBits (width : Nat) (frame : Frame) (operand : Operand) : Except String (
 def put (locals : List (Nat × α)) (id : Nat) (value : α) : List (Nat × α) :=
   (id,value) :: locals.filter (·.1 != id)
 
+theorem find_put (locals : List (Nat × α)) (key target : Nat) (value : α) :
+    (put locals key value).find? (fun x => x.1 == target) =
+      if key = target then some (key,value) else locals.find? (fun x => x.1 == target) := by
+  by_cases same : key = target
+  · simp [put, List.find?_cons, same]
+  · have outer : (key == target) = false := by simp [same]
+    simp only [put, List.find?_cons, outer, same, ite_false]
+    induction locals with
+    | nil => rfl
+    | cons head tail ih =>
+      obtain ⟨id, old⟩ := head
+      by_cases hit : id = target
+      · have retain : (id != key) = true := by simp [show id ≠ key by omega]
+        have present : (id == target) = true := by simp [hit]
+        simp only [List.filter, List.find?_cons, retain, present]
+      · have absent : (id == target) = false := by simp [hit]
+        cases kept : id != key <;> simp only [List.filter, List.find?_cons, kept, absent, ih]
+
 def enter (predecessor : Option Nat) (phis : List Phi) (frame : Frame) : Except String Frame := do
   -- Read every incoming value from the old environment before assigning any phi.
   let values ← phis.mapM fun phi => do

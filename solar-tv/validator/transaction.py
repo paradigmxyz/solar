@@ -629,15 +629,40 @@ def block_replay_theorem(observed, hash_tables=()):
     )
 
 
-def digest_certificate(name, function, result_type, entries):
+def keccak_walk_certificate(theorem, data, digest, walk):
+    input_name = f"{theorem}Input"
+    declarations = [f"def {input_name} : List Byte := {list(data)}"]
+    steps = []
+    previous = "(List.replicate 25 0)"
+    for index, (block, state) in enumerate(walk):
+        name = f"{theorem}State{index}"
+        step = f"{theorem}Step{index}"
+        declarations.append(f"""def {name} : Keccak.State := {state}
+theorem {step} : Keccak.absorb {previous} {block} = {name} := by decide +kernel""")
+        previous = name
+        steps.append(step)
+    proof = f"(.done {previous})"
+    for step in reversed(steps):
+        proof = f"(.step {step} {proof})"
+    declarations.append(f"""theorem {theorem} : Keccak.hash {input_name} = {digest} := by
+  exact (Keccak.hash_of_walk {input_name} {previous} {proof}).trans (by decide +kernel)""")
+    return "\n".join(declarations)
+
+
+def digest_certificate(name, function, result_type, entries, walks):
     declarations = []
     rows = []
     checked = "True.intro"
     for index, (data, digest) in enumerate(entries.items()):
         theorem = f"bound{name}{index}"
-        declarations.append(
-            f"theorem {theorem} : {function} {list(data)} = {digest} := by decide +kernel"
-        )
+        if data in walks:
+            declarations.append(
+                keccak_walk_certificate(theorem, data, digest, walks[data])
+            )
+        else:
+            declarations.append(
+                f"theorem {theorem} : {function} {list(data)} = {digest} := by decide +kernel"
+            )
         rows.append(f"({list(data)},{digest})")
     for index in reversed(range(len(rows))):
         checked = f"⟨bound{name}{index},{checked}⟩"
@@ -659,6 +684,13 @@ def block_certificate(directory, source, observed, timeout, *, trace_rejection):
   let digest := Keccak.hash input
   let data := Lean.toJson (input.map BitVec.toNat, digest.toNat)
   dbg_trace s!"TV_HASH {data.compress}"
+  if input.length < 272 then digest else
+  let (_, walk) := (Keccak.rateBlocks input).foldl (fun (state, rows) block =>
+    let after := Keccak.absorb state block
+    (after,rows.push (block.map BitVec.toNat, after.map BitVec.toNat)))
+    (List.replicate 25 0, #[])
+  let report := Lean.toJson (input.map BitVec.toNat, walk)
+  dbg_trace s!"TV_KECCAK_WALK {report.compress}"
   digest
 def tracedSha (input : List Byte) : List Byte :=
   let digest := Precompiles.SHA256.hash input
@@ -672,6 +704,7 @@ def tracedSha (input : List Byte) : List Byte :=
     entry_proof.success(result, "discover block hashes")
     hashes = {}
     shas = {}
+    walks = {}
     for line in (result.stdout + result.stderr).splitlines():
         _, prefix, data = line.partition("TV_HASH ")
         if prefix:
@@ -681,6 +714,10 @@ def tracedSha (input : List Byte) : List Byte :=
         if prefix:
             values, digest = json.loads(data)
             shas[bytes(values)] = digest
+        _, prefix, data = line.partition("TV_KECCAK_WALK ")
+        if prefix:
+            values, walk = json.loads(data)
+            walks[bytes(values)] = walk
     if not hashes and observed["admitted"]:
         raise Unsupported("missing block hash trace")
     tables = []
@@ -689,7 +726,9 @@ def tracedSha (input : List Byte) : List Byte :=
         ("Sha", "Precompiles.SHA256.hash", "List Byte", shas),
     ):
         if entries:
-            source += digest_certificate(name, function, result_type, entries)
+            source += digest_certificate(
+                name, function, result_type, entries, walks if name == "Keccak" else {}
+            )
             tables.append((name, function))
     return source + block_replay_theorem(observed, tables)
 

@@ -327,7 +327,8 @@ the child code and replies they rely on. [Symbolic call profiles and replay](COR
 
 The emitted Cancun caller proof starts at PC zero with a 32-byte calldata word,
 zero call value, a symbolic journal, and a symbolic starting gas balance.
-The kernel checks the prefix and derives its 68-gas charge. The calldata word
+The tool discovers the prefix and its GAS and CALL sites from the emitted
+runtime. The kernel checks the prefix and its 68-gas charge. The calldata word
 selects the full 256-bit output offset of the zero-value, empty-input CALL.
 The proof charges GAS, account access, and output expansion before deriving the
 EIP-150 cap. When the CALL is unaffordable, no output allocation or child
@@ -346,9 +347,10 @@ The regression independently replays success, revert, gas exhaustion,
 and bytecode reentry with both committed and rolled-back storage. It also
 replays the funded lowered MIR and compares it against the emitted bytes.
 
-The value-bearing caller spends 40 gas between GAS and CALL. Lean
-checks the intervening stack and memory instructions and matches the 64-byte
-payload and symbolic transfer value to captured MIR. The same runtime has a
+The value-bearing caller spends 40 gas between GAS and CALL. The tool
+discovers both sites and the intervening instructions from the runtime.
+Lean checks the discovered stack and memory changes and matches the
+64-byte payload and symbolic transfer value to captured MIR. The same runtime has a
 callback path whose slot write is proved for a symbolic payload. The nested
 replay checks that the actual callback enters the captured MIR route through
 both commit and rollback. [Proof scope](CORRECTNESS.md#non-adjacent-gas-and-value-bearing-reentry)
@@ -365,12 +367,66 @@ to lowered MIR in order, including repeated sites. Child execution is shared
 after the checker compares the message inputs, initial journal and forwarded
 pools. The regression compiles a caller with both creation opcodes, a loop and
 a rollback branch, and compares its observations with pinned Rust replay.
+It also proves symbolic preparation and child settlement for the captured
+CREATE and CREATE2 sites, under their stated frame correspondence.
+From stated live stack layouts, it discovers both creation branches and both
+edges of the repeated-call loop. Lean checks the exact execution charge and
+out-of-gas settlement of each segment and the creation split's agreement
+with lowered MIR. The repeated-call proof follows the lowered MIR phis,
+checks both loop edges, and checks how the `GAS` result becomes the next
+`STATICCALL` request. Use `--loop-bound 3` with a fresh output directory to
+repeat the check on a three-iteration capture.
+For explicit call requests with matched operands and frame state, Lean
+checks preparation, child execution and settlement. The funded loop sample
+supplies those operands directly at the captured `STATICCALL`.
+The emitted dispatcher proof starts with empty entry memory and stack. It
+derives calldata, memory and both `GAS` samples through the first `CALL`,
+and checks nonpayable rejection and earlier exhaustion. On the funded entry
+path, the checker discovers the lowered MIR dispatch and proves each step up
+to the same `CALL`. The sampled gas, message operands and memory agree for
+any calldata, so the call preparation and settlement proofs apply there.
+After CALL, Lean derives the result flag and active memory from settlement
+and checks the emitted path through the initcode store to either creation
+opcode. The resumed MIR assigns the same result and reaches the same
+creation operands, memory, returndata and journal.
+From either creation settlement, the emitted proof checks the two gas
+samples and `SSTORE` that precede the first `STATICCALL`.
+The resumed MIR matches the first sample and the storage write. From a
+funded store, it carries the live MIR frame through the loop entry phis
+and matches the first STATICCALL's gas request, operands and settlement.
+The settled call reply drives the exact next MIR frame. A funded
+backedge reaches another matched STATICCALL. The other edge reaches the
+output stores and SLOAD, then carries the same live MIR frame through
+return or revert. `CallerWholeRun.fromABI` composes these steps from ABI
+entry through root settlement for symbolic calldata and budgets. It
+uses the actual settled CALL and creation replies to reach the store
+and loop in MIR. The theorem covers completed runs in the admitted
+caller layout and checks the stop, output bytes, journal, and meter.
+The replay includes a child that reverts on every loop call while the
+caller returns normally. It also checks the GAS, SLOAD, output-store,
+and terminal gas boundaries.
 [Proof scope](CORRECTNESS.md#composed-caller-gas-traces)
 
 ```sh
 PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 python solar-tv/tools/check_caller_budgets.py \
   --solar target/debug/solar --replay target/debug/solar-tv-replay \
   --output target/tv-caller-budgets
+```
+
+Use `--loop-bound 5 --call-value 7` to compile and check a variant with
+different loop and call operands.
+
+Supplying child captures to the Amsterdam checker lets it match a reached
+reentry frame to the child's MIR and check its raw result before settlement.
+`CallerWholeRun.fromMIRReceipt` composes a checked receipt with the ABI
+theorem for the same capture and root outcome.
+The replay covers a value-bearing call, callback commit, parent rollback,
+and root exhaustion. [Proof scope](CORRECTNESS.md#amsterdam-reentry-bound-to-captured-mir)
+
+```sh
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 python solar-tv/tools/check_amsterdam_reentry.py \
+  --solar target/debug/solar --replay target/debug/solar-tv-replay \
+  --output target/tv-amsterdam-reentry
 ```
 
 ### EVM rewrites after precompiles
@@ -820,16 +876,21 @@ PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
 
 [Proof scope](CORRECTNESS.md#discovered-call-paths-and-dynamic-spill-aliases)
 
-The recursive call certificate pairs the MIR continuations with the emitted
-stack and return PCs. It uses a decreasing activation rank, so the argument
-and suspended stack can change on every call. The regression checks all
-admitted depths and gas budgets in Lean and replays the output and gas
-boundaries in Rust. [Proof scope](CORRECTNESS.md#cross-frame-proofs-for-changing-internal-calls)
+The recursive call checker derives call sites from the decoded bytecode and a
+unit-decrement rank from the nonzero guard in captured MIR. The symbolic MIR
+fixture checks all admitted depths and gas budgets in Lean. The Solidity
+fixture derives the two spill slots and computed continuations, then certifies
+the full ABI path at depth two for every starting gas budget. Both replay the
+output and gas boundaries in Rust. The Solidity driver also checks that the
+ABI certificate rejects a changed continuation. [Proof scope](CORRECTNESS.md#cross-frame-proofs-for-changing-internal-calls)
 
 ```sh
 PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
   solar-tv/tools/check_recursive_calls.py --solar target/debug/solar \
   --replay target/debug/solar-tv-replay --output target/tv-recursive-calls
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_recursive_placement.py --solar target/debug/solar \
+  --replay target/debug/solar-tv-replay --output target/tv-recursive-placement
 ```
 
 ```sh
@@ -1391,6 +1452,23 @@ fixture carries committed accounts and fresh journals between transactions. It
 checks both block admission limits and compares header gas and cumulative
 receipt gas with independent replay. The header uses the maximum of the two
 block gas counters.
+
+The compiled `AmsterdamStateful` fixture combines a storage loop,
+overlapping `MCOPY`, and sibling calls that allocate and clear a slot.
+The checker runs the exact emitted bytes through standalone settlement
+and a three-transaction block. It checks the intermediate split meters
+in Lean and compares final balances, logs, storage, and commitments
+with pinned Rust replay. The same run compiles the pinned Solady WETH
+archive for Amsterdam and checks a block that deposits, withdraws, and
+then reverts on another withdrawal from the empty balance.
+
+```sh
+PYTHONPATH=solar-tv LEAN_NUM_THREADS=1 uv run --locked --all-packages python \
+  solar-tv/tools/check_amsterdam_stateful.py --solar target/debug/solar \
+  --replay target/debug/solar-tv-replay --output target/tv-amsterdam-stateful
+```
+
+[Stateful proof scope](CORRECTNESS.md#symbolic-stateful-cuts-and-compiled-amsterdam-block)
 
 Block observations include the computed `state_root`, `receipts_root` and
 `logs_bloom`. Supply any of `header_state_root`, `header_receipts_root` and
@@ -2615,8 +2693,15 @@ proof budgets and scopes used by the component runs.
 
 The ABI-to-bytecode handoff gives the generated Lean theorem and the
 checked adapters to `solidity-lean` lowered MIR and EthLib's Cancun runtime
-interpreter. The joint certificate uses Lean 4.35.0.
+interpreter. The four-route joint certificate uses Lean 4.35.0 and binds
+the exact MIR capture, ABI dispatch and finalized EVM IR to the runtime.
+A separate Amsterdam fixture checks stateful imports and the emitted image.
 [Backend handoff](BACKEND_HANDOFF.md)
+
+The fresh-program campaign compares the emitted runtimes from solc and
+all three Solar optimization modes using SolSmith and Fandango. Solar TV
+checks sampled MIR and EVM IR pass pairs from the same generated inputs.
+[Campaign receipt and replay commands](docs/fresh-program-campaign.md)
 
 All 368 pinned EVM IR `block-layout` captures have proofs. Eight
 module-entry certificates with a 120-second per-stage budget cover the
