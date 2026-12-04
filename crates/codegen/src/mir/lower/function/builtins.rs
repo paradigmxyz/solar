@@ -611,16 +611,16 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 }
                 if let Some((callee, encode_args, _)) = value.as_call()
                     && self.cx.gcx.resolved_builtin(callee) == Some(Builtin::AbiEncodePacked)
-                    && let Some(hash) = self.lower_keccak_abi_encode_packed(*encode_args)
+                    && let Some(exprs) = self.scratch_packed_args(*encode_args)
                 {
-                    return Some(hash);
+                    return self.lower_keccak_abi_encode_packed(exprs);
                 }
                 if let Some((callee, encode_args, _)) = value.as_call()
                     && self.cx.gcx.resolved_builtin(callee) == Some(Builtin::AbiEncode)
                 {
                     let exprs = self.variadic_builtin_args(Builtin::AbiEncode, encode_args)?;
-                    if let Some(hash) = self.lower_keccak_abi_encode_words(exprs) {
-                        return Some(hash);
+                    if self.is_keccak_abi_encode_words(exprs) {
+                        return self.lower_keccak_abi_encode_words(exprs);
                     }
                     let encoded = self.lower_abi_encode_scratch(exprs, None)?;
                     let pointer = self.builder.slice_ptr(encoded);

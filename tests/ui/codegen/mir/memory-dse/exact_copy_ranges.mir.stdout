@@ -96,21 +96,20 @@ fn @loopRead(arg0: i256) -> i256 [selector=0xe24ad65f, pure, abi_params=[uint256
 fn @proxy(arg0: i256, arg1: i1) -> i256 [selector=0xe05fde19, view, abi_params=[uint256, bool], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
-    v2 = zext i1 arg1 to i256
-    v3 = abi_encode [word, word<bool>], object, selector 0x387a04f900000000000000000000000000000000000000000000000000000000, args arg0, v2
-    v4 = extcall static v0, v3, gas v1
-    v5 = icall returndata_bytes<>
-    v6 = zext i1 v4 to i256
-    v7 = ptrtoint ptr<memory> v5 to i256
-    v8 = add v7, 32
-    v9 = ptrtoint ptr<memory> v5 to i256
-    v10 = mload v5
-    switch v6, default bb3, [0 => bb2]
+    v1 = zext i1 arg1 to i256
+    v2 = abi_encode [word, word<bool>], object, selector 0x387a04f900000000000000000000000000000000000000000000000000000000, args arg0, v1
+    v3 = extcall static v0, v2
+    v4 = icall returndata_bytes<>
+    v5 = zext i1 v3 to i256
+    v6 = ptrtoint ptr<memory> v4 to i256
+    v7 = add v6, 32
+    v8 = ptrtoint ptr<memory> v4 to i256
+    v9 = mload v4
+    switch v5, default bb3, [0 => bb2]
   bb2:                                            ; preds = bb0
-    revert v8, v10
+    revert v7, v9
   bb3:                                            ; preds = bb0
-    returndata v8, v10
+    returndata v7, v9
   bb1:
     ret 0
 }

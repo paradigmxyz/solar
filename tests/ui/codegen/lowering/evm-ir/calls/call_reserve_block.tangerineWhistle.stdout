@@ -84,31 +84,31 @@ bb4 [cold]:
 bb9 [entry]:                                      ; function pointer() external returns (uint256) [selector 0x2f5f3b3c]
   push 0
   sload
-  push 0xffffffffffffffffffffffffffffffffffffffff
-  dup 2
-  and
-  gas
   push 128
+  push 160
+  push 64
+  mstore
   push 0x3fa4f24500000000000000000000000000000000000000000000000000000000
   dup 2
   mstore
-  swap 2
+  push 0xffffffffffffffffffffffffffffffffffffffff
+  dup 3
+  and
   extcodesize
   iszero
   push bb4
   jumpi
   push 32
-  dup 3
+  dup 2
   push 4
   dup 2
   push 0
-  dup 8
   dup 7
+  gas
   call
   iszero
   push bb4
   jumpi
-  pop
   mload
   push 0
   mstore

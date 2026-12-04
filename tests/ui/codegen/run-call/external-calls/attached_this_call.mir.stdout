@@ -60,8 +60,8 @@ fn @selfAddress(arg0: i160) -> i160 [pure] {
 ; function addValue(AttachedThisCall receiver, uint256 value) internal pure returns (uint256)
 fn @addValue(arg0: i160, arg1: i256) -> i256 [pure] {
   bb0:
-    v0 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v0 = gas
     v1 = zext i160 arg0 to i256
     v2 = staticcall v0, v1, 28, 4, 0, 32
     jumpi v2, bb2, bb1

@@ -62,7 +62,6 @@ fn @hotA() {
     v145 = ne v162, 0
     jumpi v145, bb3, bb5
   bb5:                                            ; preds = bb0
-    v0 = gas
     v135 = heap_floor !metadata(alloc_ptr)
     mstore v135, 0x79aa521a00000000000000000000000000000000000000000000000000000000
     v30 = add v135, 4
@@ -84,11 +83,12 @@ fn @hotA() {
     v152 = calldataload 4
     v130 = sub v39, v30
     v131 = add v130, 4
-    v5 = extcodesize v152
-    v6 = eq v5, 0
-    jumpi v6, bb3, bb4
+    v4 = extcodesize v152
+    v5 = eq v4, 0
+    jumpi v5, bb3, bb4
   bb4:                                            ; preds = bb8
-    v8 = call v0, v152, 0, v135, v131, 0, 0
+    v6 = gas
+    v8 = call v6, v152, 0, v135, v131, 0, 0
     jumpi v8, bb2, bb1
   bb1 [cold]:                                     ; preds = bb4
     v9 = returndatasize
@@ -222,7 +222,6 @@ fn @hotB() {
     v146 = ne v163, 0
     jumpi v146, bb3, bb5
   bb5:                                            ; preds = bb0
-    v0 = gas
     v136 = heap_floor !metadata(alloc_ptr)
     mstore v136, 0xd9ca7f9400000000000000000000000000000000000000000000000000000000
     v30 = add v136, 4
@@ -246,11 +245,12 @@ fn @hotB() {
     mstore v130, 1
     v131 = sub v39, v30
     v132 = add v131, 4
-    v5 = extcodesize v153
-    v6 = eq v5, 0
-    jumpi v6, bb3, bb4
+    v4 = extcodesize v153
+    v5 = eq v4, 0
+    jumpi v5, bb3, bb4
   bb4:                                            ; preds = bb8
-    v8 = call v0, v153, 0, v136, v132, 0, 0
+    v6 = gas
+    v8 = call v6, v153, 0, v136, v132, 0, 0
     jumpi v8, bb2, bb1
   bb1 [cold]:                                     ; preds = bb4
     v9 = returndatasize
@@ -444,7 +444,6 @@ fn @hotC() {
   bb5:                                            ; preds = bb0
     v16 = calldataload 36
     v17 = icall @decode_calldata_type, 68
-    v0 = gas
     v62 = mload 64 !metadata(memory=scratch, alloc_ptr)
     v21 = add v62, 32
     v22 = add v21, 64
@@ -488,11 +487,12 @@ fn @hotC() {
     mcopy v47, v57, v44 !metadata(memory=heap, disjoint)
     v51 = sub v50, v41
     v52 = add v51, 4
-    v6 = extcodesize v70
-    v7 = eq v6, 0
-    jumpi v7, bb3, bb4
+    v5 = extcodesize v70
+    v6 = eq v5, 0
+    jumpi v6, bb3, bb4
   bb4:                                            ; preds = bb7
-    v9 = call v0, v70, 0, v64, v52, 0, 0
+    v7 = gas
+    v9 = call v7, v70, 0, v64, v52, 0, 0
     jumpi v9, bb2, bb1
   bb1 [cold]:                                     ; preds = bb4
     v10 = returndatasize
@@ -523,7 +523,6 @@ fn @hotD() {
   bb7:                                            ; preds = bb0
     v19 = calldataload 36
     v20 = icall @decode_calldata_type, 68
-    v0 = gas
     v11 = add v19, 1
     v12 = eq v11, 0
     jumpi v12, bb5, bb6
@@ -571,11 +570,12 @@ fn @hotD() {
     mcopy v50, v60, v47 !metadata(memory=heap, disjoint)
     v54 = sub v53, v44
     v55 = add v54, 4
-    v7 = extcodesize v73
-    v8 = eq v7, 0
-    jumpi v8, bb3, bb4
+    v6 = extcodesize v73
+    v7 = eq v6, 0
+    jumpi v7, bb3, bb4
   bb4:                                            ; preds = bb9
-    v10 = call v0, v73, 0, v67, v55, 0, 0
+    v8 = gas
+    v10 = call v8, v73, 0, v67, v55, 0, 0
     jumpi v10, bb2, bb1
   bb1 [cold]:                                     ; preds = bb4
     v13 = returndatasize
@@ -694,7 +694,6 @@ fn @mixedHot() {
     jumpi v180, bb4, bb7
   bb7:                                            ; preds = bb0
     v38 = icall @decode_calldata_type, 100
-    v0 = gas
     v165 = mload 64 !metadata(memory=scratch, alloc_ptr)
     mstore v165, 0x7733222800000000000000000000000000000000000000000000000000000000
     v42 = add v165, 4
@@ -716,15 +715,15 @@ fn @mixedHot() {
     v184 = calldataload 4
     v115 = sub v51, v42
     v116 = add v115, 4
-    v5 = extcodesize v184
-    v6 = eq v5, 0
-    jumpi v6, bb4, bb5
+    v4 = extcodesize v184
+    v5 = eq v4, 0
+    jumpi v5, bb4, bb5
   bb5:                                            ; preds = bb10
-    v8 = call v0, v184, 0, v165, v116, 0, 0
+    v6 = gas
+    v8 = call v6, v184, 0, v165, v116, 0, 0
     jumpi v8, bb2, bb1
   bb2:                                            ; preds = bb5
     v185 = calldataload 68
-    v9 = gas
     v164 = mload 64 !metadata(memory=scratch, alloc_ptr)
     v120 = add v164, 32
     v121 = add v120, 96
@@ -769,11 +768,12 @@ fn @mixedHot() {
     mcopy v147, v157, v144 !metadata(memory=heap, disjoint)
     v151 = sub v150, v141
     v152 = add v151, 4
-    v15 = extcodesize v184
-    v16 = eq v15, 0
-    jumpi v16, bb4, bb6
+    v14 = extcodesize v184
+    v15 = eq v14, 0
+    jumpi v15, bb4, bb6
   bb6:                                            ; preds = bb19
-    v18 = call v9, v184, 0, v167, v152, 0, 0
+    v16 = gas
+    v18 = call v16, v184, 0, v167, v152, 0, 0
     jumpi v18, bb3, bb1
   bb1 [cold]:                                     ; preds = bb5, bb6
     v19 = returndatasize

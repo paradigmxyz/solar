@@ -16,14 +16,19 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         &mut self,
         expr: &'gcx hir::Expr<'gcx>,
     ) -> Option<LValuePlace<'gcx>> {
+        self.enter_expr(expr, |this| this.resolve_lvalue_place_inner(expr))
+    }
+
+    fn resolve_lvalue_place_inner(
+        &mut self,
+        expr: &'gcx hir::Expr<'gcx>,
+    ) -> Option<LValuePlace<'gcx>> {
         let expr = expr.peel_parens();
         if let ExprKind::YulMember(receiver, name) = &expr.kind {
             return self.resolve_yul_suffix_place(receiver, *name, expr.span);
         }
-        if let Some(place) = self.resolve_storage_byte_place(expr) {
-            return Some(place);
-        }
-        if let Some(access) = self.storage_access(expr) {
+        if let Some(place) = self.storage_place(expr) {
+            let access = self.lower_storage_place(expr, place)?;
             let ty = self.type_of_expr_or_variable(expr)?;
             return Some(LValuePlace::Storage { ty, access, span: expr.span });
         }
@@ -188,47 +193,6 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         let zero = self.builder.imm(U256::ZERO);
         let value = self.builder.byte(zero, value);
         self.builder.memory_store_byte(object, index, value);
-    }
-
-    pub(super) fn resolve_storage_byte_place(
-        &mut self,
-        expr: &'gcx hir::Expr<'gcx>,
-    ) -> Option<LValuePlace<'gcx>> {
-        let expr = expr.peel_parens();
-        if let Some((callee, arguments, _)) = expr.as_call()
-            && arguments.is_empty()
-            && self.cx.gcx.resolved_builtin(callee) == Some(Builtin::ArrayPush0)
-            && let ExprKind::Member(receiver, _) = &callee.kind
-            && self.cx.gcx.type_of_expr(receiver.id).is_some_and(|ty| {
-                ty.is_ref_at(DataLocation::Storage)
-                    && matches!(ty.peel_refs().kind, TyKind::Elementary(ElementaryType::Bytes))
-            })
-        {
-            let access = self.require_storage_access(receiver)?;
-            let access = self.grow_storage_bytes(access.slot);
-            let ty = self.type_of_expr_or_variable(expr)?;
-            return Some(LValuePlace::Storage { ty, access, span: expr.span });
-        }
-
-        let ExprKind::Index(receiver, Some(index)) = &expr.kind else { return None };
-        let receiver_ty = self.cx.gcx.type_of_expr(receiver.id)?;
-        if !receiver_ty.is_ref_at(DataLocation::Storage)
-            || !matches!(
-                receiver_ty.peel_refs().kind,
-                TyKind::Elementary(ElementaryType::Bytes | ElementaryType::String)
-            )
-        {
-            return None;
-        }
-        let Some(access) = self.storage_access(receiver) else {
-            return self.cx.report_unsupported(receiver.span, "storage access");
-        };
-        // The index is the raw word, as in via-IR.
-        let index = self.lower_expr(index)?.raw_operand();
-        let index = self.builder.cast(index, MirType::I256);
-        let ty = self.type_of_expr_or_variable(expr)?;
-        let access = self.storage_bytes_byte_access(access.slot, index);
-        Some(LValuePlace::Storage { ty, access, span: expr.span })
     }
 
     /// Reads the binding `id` as it is stored, which for a raw carrier is the raw word.
@@ -523,8 +487,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
     pub(super) fn delete_lvalue(&mut self, expr: &'gcx hir::Expr<'gcx>) -> Option<()> {
         let ty = self.cx.gcx.type_of_expr(expr.id)?;
         if ty.is_ref_at(DataLocation::Storage)
-            && let Some(access) = self.storage_access(expr)
+            && let Some(place) = self.storage_place(expr)
         {
+            let access = self.lower_storage_place(expr, place)?;
             return self.clear_storage_access(ty, access, expr.span);
         }
         if self.types.memory_layout(ty).is_none() {

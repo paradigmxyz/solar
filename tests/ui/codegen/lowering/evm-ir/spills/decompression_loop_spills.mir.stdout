@@ -132,16 +132,15 @@ fn @run() -> i256 [selector=0xc0406226, abi_params=[], abi_returns=[word], abi_r
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
-    v5 = alloc 64 !metadata(preserves_fmp)
-    mstore v5, 4
-    v6 = ptradd v5, 32
-    mstore v6, 0xff80ff8000000000000000000000000000000000000000000000000000000000
-    v7 = extcall v2, v5, gas v4
-    v8 = icall returndata_bytes<>
-    icall require<short_string>, v7, 4, 0x63616c6c00000000000000000000000000000000000000000000000000000000
-    v9 = abi_decode [bytes32], v8
-    v10 = eq v9, 0xd397b3b043d87fcd6fad1291ff0bfd16401c274896d8c63a923727f077b8e0b5
-    icall require<short_string>, v10, 6, 0x6f75747075740000000000000000000000000000000000000000000000000000
+    v4 = alloc 64 !metadata(preserves_fmp)
+    mstore v4, 4
+    v5 = ptradd v4, 32
+    mstore v5, 0xff80ff8000000000000000000000000000000000000000000000000000000000
+    v6 = extcall v2, v4
+    v7 = icall returndata_bytes<>
+    icall require<short_string>, v6, 4, 0x63616c6c00000000000000000000000000000000000000000000000000000000
+    v8 = abi_decode [bytes32], v7
+    v9 = eq v8, 0xd397b3b043d87fcd6fad1291ff0bfd16401c274896d8c63a923727f077b8e0b5
+    icall require<short_string>, v9, 6, 0x6f75747075740000000000000000000000000000000000000000000000000000
     ret 1
 }

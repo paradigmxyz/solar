@@ -42,9 +42,9 @@ fn @fill() {
     v27 = keccak256 0, 64 !metadata(memory=scratch)
     sstore v27, 0x10000000000000000000000000000010001
     v13: i256 = address
-    v14 = gas
     mstore 0, 0x302e678f !metadata(memory=scratch)
     mstore 32, v24
+    v14 = gas
     v16 = staticcall v14, v13, 28, 36, 0, 32
     jumpi v16, bb2, bb1
   bb1 [cold]:                                     ; preds = bb5
@@ -80,9 +80,9 @@ fn @callBetween() {
     v3 = or v2, 1
     sstore v33, v3
     v4: i256 = address
-    v5 = gas
     mstore 0, 0x7861d269 !metadata(memory=scratch)
     mstore 32, v32
+    v5 = gas
     v7 = staticcall v5, v4, 28, 36, 0, 32
     jumpi v7, bb2, bb1
   bb2:                                            ; preds = bb7
@@ -98,9 +98,9 @@ fn @callBetween() {
     v19 = and v17, 0xffffffffffffffffffffffffffffffffff
     v20 = or v19, 0x10000000000000000000000000000000000
     sstore v33, v20
-    v22 = gas
     mstore 0, 0x302e678f !metadata(memory=scratch)
     mstore 32, v32
+    v22 = gas
     v24 = staticcall v22, v4, 28, 36, 0, 32
     jumpi v24, bb3, bb1
   bb1 [cold]:                                     ; preds = bb5, bb7
@@ -147,9 +147,9 @@ fn @twoSlots() {
     v10 = or v9, 0x70000
     sstore v33, v10
     v11: i256 = address
-    v12 = gas
     mstore 0, 0x302e678f !metadata(memory=scratch)
     mstore 32, v31
+    v12 = gas
     v14 = staticcall v12, v11, 28, 36, 0, 32
     jumpi v14, bb2, bb1
   bb2:                                            ; preds = bb7
@@ -158,9 +158,9 @@ fn @twoSlots() {
     jumpi v16, bb4, bb5
   bb5:                                            ; preds = bb2
     v17 = mload 0 !metadata(memory=scratch)
-    v19 = gas
     mstore 0, 0x302e678f !metadata(memory=scratch)
     mstore 32, v32
+    v19 = gas
     v21 = staticcall v19, v11, 28, 36, 0, 32
     jumpi v21, bb3, bb1
   bb1 [cold]:                                     ; preds = bb5, bb7
@@ -207,9 +207,9 @@ fn @guarded() {
   bb2:                                            ; preds = bb1, bb7
     sstore v34, 0x10000000000000000000000000000010001
     v17: i256 = address
-    v18 = gas
     mstore 0, 0x302e678f !metadata(memory=scratch)
     mstore 32, v39
+    v18 = gas
     v20 = staticcall v18, v17, 28, 36, 0, 32
     jumpi v20, bb4, bb3
   bb3 [cold]:                                     ; preds = bb2

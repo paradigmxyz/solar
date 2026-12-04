@@ -81,7 +81,13 @@ impl<'sess, 'ast, 'cb> Parser<'sess, 'ast, 'cb> {
         } else if self.eat_keyword(kw::Event) {
             self.parse_event().map(ItemKind::Event)
         } else if self.is_contract_like() {
-            self.parse_contract().map(ItemKind::Contract)
+            // Contracts cannot nest; only the invalid nested ones need a recursion bound.
+            if self.in_contract {
+                self.with_recursion_limit("contract", Self::parse_contract)
+            } else {
+                self.parse_contract()
+            }
+            .map(ItemKind::Contract)
         } else if self.eat_keyword(kw::Enum) {
             self.parse_enum().map(ItemKind::Enum)
         } else if self.eat_keyword(kw::Type) {

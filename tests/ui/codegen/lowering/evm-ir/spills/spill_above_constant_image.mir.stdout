@@ -62,12 +62,12 @@ fn @run() -> i256 [selector=0xc0406226, abi_params=[], abi_returns=[word], abi_r
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
-    v5 = abi_encode [word<uint160>, word, word, word<uint160>, word], scratch, selector 0x8a54c52f00000000000000000000000000000000000000000000000000000000, args 0x1111111111111111111111111111111111111111, 0x2200000000000000000000000000000000000000000000000000000000000033, 0x7a69, 0x4444444444444444444444444444444444444444, 0x5555
-    v6 = extract_value slice<memory>, v5, 0
-    v7 = extract_value slice<memory>, v5, 1
+    v4 = abi_encode [word<uint160>, word, word, word<uint160>, word], scratch, selector 0x8a54c52f00000000000000000000000000000000000000000000000000000000, args 0x1111111111111111111111111111111111111111, 0x2200000000000000000000000000000000000000000000000000000000000033, 0x7a69, 0x4444444444444444444444444444444444444444, 0x5555
+    v5 = extract_value slice<memory>, v4, 0
+    v6 = extract_value slice<memory>, v4, 1
+    v7 = gas
     v8 = zext i160 v2 to i256
-    v9 = call v4, v8, 0, v6, v7, 0, 32
+    v9 = call v7, v8, 0, v5, v6, 0, 32
     jumpi v9, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata

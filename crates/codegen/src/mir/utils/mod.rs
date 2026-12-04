@@ -5,5 +5,5 @@ mod call;
 pub(crate) mod eval;
 mod gas;
 pub(crate) use call::emit_call;
-pub(crate) use gas::pre_tangerine_call_gas;
+pub(crate) use gas::forwarded_call_gas;
 pub(crate) use solar_mir::utils::*;
