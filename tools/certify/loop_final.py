@@ -2250,6 +2250,8 @@ def attach(
     lake_env,
     plain,
     log,
+    spec_tool=None,
+    replay=None,
 ):
     """The loop branch of tools/certify/generic.py, after the loop cut hook (loop_cuts.hook) built the
     obligations in the run's clone LEAN_DIR: export this run's stages (solar -Zemit-lean-stages) and
@@ -2262,6 +2264,7 @@ def attach(
 
     import generic
 
+    replay = replay if replay is not None else replay_closure
     lean_dir = pathlib.Path(lean_dir)
     d = lean_dir / "Certified" / name
     try:
@@ -2385,7 +2388,7 @@ def attach(
         # The exported spec through the bridge, with the pinned solar-verify; a refusal of the
         # bridge keeps True and is recorded, but a missing or foreign exporter or receipt refuses
         # the final.
-        verify, verify_pin = spec_exporter(run)
+        verify, verify_pin = spec_tool if spec_tool is not None else spec_exporter(run)
         # Any refusal of the export or the bridge refuses the final: a part is True only by the
         # checked no-spec determination below (spec_gate, NAME.LoopSpecInventory), never by a refusal.
         specs = spec_step(
@@ -2608,7 +2611,7 @@ def attach(
                 + ", ".join(stray[:10]),
             )
         # The kernel replays the final's whole constant closure before it is accepted.
-        replayed = replay_closure(run, lean_dir, name, lake_env)
+        replayed = replay(run, lean_dir, name, lake_env)
         log(
             f"loop final: kernel replay of the closure: {replayed['closure']} constants"
         )
@@ -2618,7 +2621,7 @@ def attach(
         for p in parts:
             if p.get("nonvac") is True:
                 mnv = modules(name, p["fname"] if multi else None)["nonvac"]
-                succ_replays[p["fname"]] = replay_closure(
+                succ_replays[p["fname"]] = replay(
                     run,
                     lean_dir,
                     name,

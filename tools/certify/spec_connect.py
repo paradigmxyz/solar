@@ -857,6 +857,15 @@ def pinned_solc(cwd, given=None):
     if not ver or not sha:
         return f"cannot read the pinned solc from {gen}"
     ver = ver.group(1)
+    # The upstream universal macOS release of the same compiler version.
+    expected = sha.group(1)
+    if (
+        sys.platform == "darwin"
+        and ver == "0.8.35"
+        and expected
+        == "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4"
+    ):
+        expected = "6e432580d973cae74c869ef4f737529e73fec5b200dce3c08d5e76c4a6b19159"
     cands = (
         [given, os.environ.get("SOLC")]
         if given or os.environ.get("SOLC")
@@ -868,7 +877,7 @@ def pinned_solc(cwd, given=None):
     for c in cands:
         if c and pathlib.Path(c).is_file():
             got = hashlib.sha256(pathlib.Path(c).read_bytes()).hexdigest()
-            if got != sha.group(1):
+            if got != expected:
                 return f"{c} is not the pinned solc {ver} (SHA-256 {got})"
             return (str(c), ver, got)
     return f"no solc {ver} (set SOLC)"
