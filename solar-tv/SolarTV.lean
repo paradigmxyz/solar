@@ -536,3 +536,8 @@ import SolarTV.EVMIR.Transforms.SpilledReturn
 /-- info: 'SolarTV.MIR.StorageWordLoop.fullWordsThenPartial' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms SolarTV.MIR.StorageWordLoop.fullWordsThenPartial
+import SolarTV.EVMIR.State.Transactions.MeteredPrefix
+import SolarTV.EVMIR.State.Transactions.Stateful
+import SolarTV.EVMIR.State.Transactions.TerminalPrefix
+import SolarTV.KeccakBlocks
+import SolarTV.MIR.Transforms.CallerCut
