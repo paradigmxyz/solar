@@ -280,10 +280,15 @@ impl BackendMemory {
                 .collect::<FxHashSet<_>>();
             if seen.iter().any(|&function| {
                 let func = &module.functions[function];
-                func.instructions().any(|inst| {
-                    func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
-                        && !listed.contains(&(function, inst))
-                })
+                let cfg = CfgInfo::new(func);
+                func.blocks
+                    .iter_enumerated()
+                    .filter(|&(block, _)| cfg.is_reachable(block))
+                    .flat_map(|(_, block)| block.instructions.iter().copied())
+                    .any(|inst| {
+                        func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
+                            && !listed.contains(&(function, inst))
+                    })
             }) {
                 return Err("backend projection skips a return buffer read".into());
             }
