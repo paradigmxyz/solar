@@ -5,8 +5,8 @@
 //! block order rather than SSA IDs, which the textual parser may renumber.
 
 use crate::{
-    Callee, Function, FunctionId, InstId, Module, Semantics, Value, ValueId, analysis::CfgInfo,
-    memory::EvmMemoryLayout,
+    Callee, Function, FunctionId, InstId, Module, Semantics, Terminator, Value, ValueId,
+    analysis::CfgInfo, memory::EvmMemoryLayout,
 };
 use alloy_primitives::U256;
 use solar_data_structures::map::{FxHashMap, FxHashSet};
@@ -218,11 +218,46 @@ impl BackendMemory {
                 _ => return Err("unknown backend memory record".into()),
             }
         }
+        // Calls in unreachable blocks get a record in every mode, so only a record of a reachable
+        // call shows that the planner returned calls on the stack.
         if let Some(memory) = &layout
-            && !memory.stack_returns.is_empty()
+            && memory.stack_returns.keys().any(|&(function, call)| {
+                let func = &module.functions[function];
+                let cfg = CfgInfo::new(func);
+                func.blocks.iter_enumerated().any(|(block, data)| {
+                    cfg.is_reachable(block) && data.instructions.contains(&call)
+                })
+            })
         {
-            // A module with calls that return on the stack has bound every pointer read it makes,
-            // so a read that no record lists would run against a stale word.
+            // The functions that share calls with a recorded one are planned together, and the
+            // planner binds every pointer read of a group whose calls return on the stack, so a
+            // read that no record lists would run against a stale word.
+            let mut linked = FxHashMap::<FunctionId, Vec<FunctionId>>::default();
+            for (function, func) in module.functions.iter_enumerated() {
+                let tails = func.blocks.iter().filter_map(|block| match &block.terminator {
+                    Some(Terminator::TailCall { function, .. }) => Some(*function),
+                    _ => None,
+                });
+                let calls =
+                    func.instructions().filter_map(|inst| match func.inst(inst).kind.semantics() {
+                        Some(Semantics::Call(Callee::Function(callee), _)) => Some(*callee),
+                        _ => None,
+                    });
+                for callee in tails.chain(calls) {
+                    linked.entry(function).or_default().push(callee);
+                    linked.entry(callee).or_default().push(function);
+                }
+            }
+            let mut group =
+                memory.stack_returns.keys().map(|&(function, _)| function).collect::<Vec<_>>();
+            let mut seen = group.iter().copied().collect::<FxHashSet<_>>();
+            while let Some(function) = group.pop() {
+                for &next in linked.get(&function).into_iter().flatten() {
+                    if seen.insert(next) {
+                        group.push(next);
+                    }
+                }
+            }
             let listed = memory
                 .stack_returns
                 .iter()
@@ -230,7 +265,8 @@ impl BackendMemory {
                     protocol.elided.iter().map(move |&inst| (function, inst))
                 })
                 .collect::<FxHashSet<_>>();
-            if module.functions.iter_enumerated().any(|(function, func)| {
+            if seen.iter().any(|&function| {
+                let func = &module.functions[function];
                 func.instructions().any(|inst| {
                     func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
                         && !listed.contains(&(function, inst))
