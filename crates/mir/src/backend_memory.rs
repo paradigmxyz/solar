@@ -225,13 +225,15 @@ impl BackendMemory {
             // so a read that no record lists would run against a stale word.
             let listed = memory
                 .stack_returns
-                .values()
-                .flat_map(|protocol| protocol.elided.iter().copied())
+                .iter()
+                .flat_map(|(&(function, _), protocol)| {
+                    protocol.elided.iter().map(move |&inst| (function, inst))
+                })
                 .collect::<FxHashSet<_>>();
-            if module.functions.iter().any(|func| {
+            if module.functions.iter_enumerated().any(|(function, func)| {
                 func.instructions().any(|inst| {
                     func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
-                        && !listed.contains(&inst)
+                        && !listed.contains(&(function, inst))
                 })
             }) {
                 return Err("backend projection skips a return buffer read".into());

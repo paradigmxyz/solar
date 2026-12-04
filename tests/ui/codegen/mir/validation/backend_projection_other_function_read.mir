@@ -1,4 +1,5 @@
-// A pointer read in another function of the module must be listed by a record too.
+// A pointer read in another function of the module must be listed by a record of that function,
+// even when the read has the same instruction index as a listed one of the caller.
 //~? ERROR: backend projection skips a return buffer read
 @module BackendProjectionOtherFunctionRead
 @phase lowered
@@ -19,6 +20,7 @@ fn @entry() [entry] {
 
 fn @reader() -> i256 {
   bb0:
+    v9 = add 1, 2
     v0 = frame_load multi_return, word, 0
     ret v0
 }
