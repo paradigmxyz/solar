@@ -98,7 +98,7 @@ impl Caveats {
 
 // --- the solar binary ---
 
-/// Checks that `solar` is an executable regular file and an ELF executable, never a script that
+/// Checks that `solar` is a regular executable with the host's native format, never a script that
 /// could answer `--version` for one binary and compile with another.
 pub fn check_solar_binary(solar: &Path) -> Result<()> {
     let meta = std::fs::metadata(solar)
@@ -109,8 +109,16 @@ pub fn check_solar_binary(solar: &Path) -> Result<()> {
     }
     let mut magic = [0u8; 4];
     let read = std::fs::File::open(solar).and_then(|mut f| f.read_exact(&mut magic));
-    if read.is_err() || magic != ELF_MAGIC {
-        return Err(die(format!("{} is not an ELF executable", solar.display())));
+    let (valid, format) = if cfg!(target_os = "macos") {
+        (
+            matches!(magic, [0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe | 0xbf]),
+            "a Mach-O executable",
+        )
+    } else {
+        (magic == ELF_MAGIC, "an ELF executable")
+    };
+    if read.is_err() || !valid {
+        return Err(die(format!("{} is not {format}", solar.display())));
     }
     Ok(())
 }
@@ -805,22 +813,27 @@ None
     fn solar_binaries() {
         let tmp = tempfile::tempdir().unwrap();
         let p = |n: &str| tmp.path().join(n);
-        put(&p("elf"), b"\x7fELF\x02\x01\x01");
-        chmod(&p("elf"), 0o755);
+        let (magic, format) = if cfg!(target_os = "macos") {
+            ([0xcf, 0xfa, 0xed, 0xfe], "a Mach-O executable")
+        } else {
+            (ELF_MAGIC, "an ELF executable")
+        };
+        put(&p("native"), &magic);
+        chmod(&p("native"), 0o755);
         put(&p("script"), b"#!/bin/false\n");
         chmod(&p("script"), 0o755);
         put(&p("plain"), b"\x7fELF");
         chmod(&p("plain"), 0o644);
-        check_solar_binary(&p("elf")).unwrap();
+        check_solar_binary(&p("native")).unwrap();
         let errs: Vec<String> = ["script", "plain", "none"]
             .iter()
             .map(|n| check_solar_binary(&p(n)).unwrap_err().to_string())
-            .map(|e| e.replace(tmp.path().to_str().unwrap(), "<tmp>"))
+            .map(|e| e.replace(tmp.path().to_str().unwrap(), "<tmp>").replace(format, "<native>"))
             .collect();
         snapbox::assert_data_eq!(
             errs.join("\n"),
             snapbox::str![[r#"
-certify: error: <tmp>/script is not an ELF executable
+certify: error: <tmp>/script is not <native>
 certify: error: no solar binary at <tmp>/plain
 certify: error: no solar binary at <tmp>/none
 "#]]
@@ -840,14 +853,18 @@ certify: error: no solar binary at <tmp>/none
             solar_commit(Path::new("/nonexistent"), Some(&compiler)).unwrap(),
             "d".repeat(40)
         );
+        let false_bin = if cfg!(target_os = "macos") { "/usr/bin/false" } else { "/bin/false" };
         let errs = [
-            solar_commit(Path::new("/bin/false"), None).unwrap_err().to_string(),
+            solar_commit(Path::new(false_bin), None)
+                .unwrap_err()
+                .to_string()
+                .replace(false_bin, "false"),
             solar_commit(Path::new("/bin/echo"), None).unwrap_err().to_string(),
         ];
         snapbox::assert_data_eq!(
             errs.join("\n"),
             snapbox::str![[r#"
-certify: error: /bin/false --version fails
+certify: error: false --version fails
 certify: error: cannot read the compiler commit from /bin/echo --version
 "#]]
         );

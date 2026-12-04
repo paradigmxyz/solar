@@ -21,7 +21,8 @@ cargo run -p solar-certify -- run FILE.sol [--contract C] [--name NAME] [--loops
 `solar-verify.pin` and `toolchain.sha256`; `solar-certify pins --write DIR` regenerates it from a
 solidity-lean checkout at the pin.
 
-`run --prepare-only` stops after the request, prints the `PREPARED` line and exits 0. Otherwise
+`run --prepare-only` stops after the request and any requested differential check, prints the
+`PREPARED` line and exits 0. Otherwise
 `run` then builds solidity-lean's certify executable once and runs that frozen copy,
 `.lake/certify-tool/certify`, by absolute path under `lake env`: its `modules` step, then the
 builds of the module list Lean's report names, the kernel replay (`replay`) and the final check
@@ -45,7 +46,7 @@ prints `certify: error: MESSAGE` and exits non-zero:
    solar options (`options`, one per line, checked as `check_options` did), `loops`,
    `heartbeats` and `recdepth`.
 5. solar: `SOLAR`, else this checkout's `target/debug/solar` (built unless
-   `CERTIFY_SKIP_BUILD`); an ELF executable whose commit's compiler sources are this checkout's.
+   `CERTIFY_SKIP_BUILD`); a native executable whose commit's compiler sources are this checkout's.
 6. The compile (`--emit=bin-runtime`) and the export (`-Zemit-lean-stages` and
    `-Zemit-certify-facts`, under the namespace a `shape.json` names in `export_ns`, whose last
    segment must be the contract): the export must leave the bytecode as it is, the bytecode must
@@ -53,6 +54,47 @@ prints `certify: error: MESSAGE` and exits non-zero:
    with its SHA-256, the bytecode with its SHA-256, and every stage file with its own.
 7. The `certify_request`, naming every document with its SHA-256, the pins
    (`tools/certify/pins.json`, checked against the files it comes from) among them.
+
+## macOS and Linux
+
+On macOS, use the Rust driver's `--prepare-only` mode to compile, export stages and write a proof
+request. The optional EVM2 cross-check also runs natively and compares SolidCore with the two
+compilers' bytecode. Build both binaries with Rust 1.100 and use a solidity-lean checkout at the
+repository's pin, with the two modules listed in the [differential runner guide] already built.
+
+[differential runner guide]: ../../tools/certify/diff/README.md
+
+```sh
+cargo +1.100.0 build --locked -j1 --bin solar --bin solar-certify
+cargo +1.100.0 build --locked -j1 --manifest-path tools/certify/diff/Cargo.toml
+
+solc_bin="$(command -v solc)"
+solc_sha="$(shasum -a 256 "$solc_bin" | cut -d ' ' -f 1)"
+SOLAR="$PWD/target/debug/solar" SOLIDITY_LEAN_DIR=/path/to/solidity-lean \
+  target/debug/solar-certify run tools/certify/examples/counter.sol --prepare-only \
+  --name counter_experiment \
+  --diff-tool tools/certify/diff/target/debug/solar-certify-diff \
+  --diff-solc "$solc_bin" --diff-solc-sha256 "$solc_sha"
+```
+
+Use [while_sum.sol] with `--name while_sum_experiment` for the loop example.
+The report counts resource-limited calls separately.
+
+[while_sum.sol]: ../../tools/certify/examples/while_sum.sol
+
+Full certificate generation and kernel replay use a Linux host or a Linux VM on the Mac.
+Build the binaries in that environment and run under the existing [Linux resource admission].
+Omit `--prepare-only` and `--diff-solc-sha256` there. The full driver uses the repository's
+solc binary pin. Keep the checkout, pinned Lean toolchain and proof work directory inside the
+guest so the verifier sees the guest's native executables and cgroups.
+
+[Linux resource admission]: ../../tools/certify/admit.sh
+
+With `--diff-tool` and `--diff-solc`, the driver gives the runner the exact runtime bytes from
+its request. It requires agreement for the same contract, source, solc pin, and runtime hash.
+The agreed report and runner fingerprint go in `Certified/NAME/diff.json`, which a full run
+includes in its receipt manifest. A failed check prints the work directory with the report and
+diagnostics. This compares sampled calls and is independent of what the Lean theorem proves.
 
 ## Around Lean
 
@@ -71,8 +113,8 @@ prints `certify: error: MESSAGE` and exits non-zero:
   wrapper does the same and then ends it with that signal. Before any lake process starts, the run is
   admitted against its own cgroup as `admit.sh JOBS MB` admits it: not the root cgroup, its
   `memory.max` a byte count of at least `CERTIFY_LAKE_JOBS * LEAN_MEMORY` MiB and its
-  `memory.swap.max` 0, one job included; the refusals before Lean and `--prepare-only` start no
-  lake, so they need no such cgroup. The package's oleans are snapshotted before the builds and
+  `memory.swap.max` 0, one job included; the proof steps start after admission. A `--prepare-only` run needs no cgroup and starts
+  lake only for an explicitly requested differential check. The package's oleans are snapshotted before the builds and
   any change outside the module list Lean's report names fails the run (`guard_build.py`).
 - The kernel replay's receipt is checked once, by `run::check_replay`, wherever it is read (the
   proof's `lake::check_receipt` and the decision alike): it must be of the run's published theorem

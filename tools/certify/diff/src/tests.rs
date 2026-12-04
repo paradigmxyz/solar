@@ -5,6 +5,7 @@
 //! - `DIFF_SOLC`: the pinned solc;
 //! - `DIFF_SOLAR`: solar;
 //! - `DIFF_LAKE`: lake.
+//! - `DIFF_SOLC_SHA256` (optional): a native solc digest for development checks.
 
 use super::*;
 use std::time::SystemTime;
@@ -51,6 +52,9 @@ fn opts(name: &str, extra: &[String]) -> Opts {
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if let Ok(sha) = std::env::var("DIFF_SOLC_SHA256") {
+        a.extend(["--solc-sha256".into(), sha]);
+    }
     a.extend(extra.iter().cloned());
     parse(&a).0
 }
