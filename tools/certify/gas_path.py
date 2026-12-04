@@ -531,28 +531,31 @@ def paths(program, sentry=True):
                 jd = price("jumpdest")
                 debits = debits + [(jd, jd)]
         instrs = blocks[b].instrs
+
+        # The helpers read the walk's current instruction j and stack when called, which is
+        # always within the iteration that calls them.
+        def step(c, pops=0, push=None):
+            nonlocal stack, debits
+            if len(stack) < pops:
+                raise PathError(f"error: block {b} instruction {j} pops an empty stack")
+            stack = stack[: len(stack) - pops] + ([push] if push is not False else [])
+            debits = debits + [(c, c)]
+
+        def memory(d):
+            nonlocal mem
+            off = stack[-1] if stack else None
+            if off is None:
+                raise PathError(f"error: block {b} instruction {j}: {d} at an offset no push fixes")
+            words = max(mem, (off + 32 + 31) // 32)
+            c = price(d) + mem_cost(words) - mem_cost(mem)
+            mem = words
+            if d == "mstore":
+                step(c, 2, False)
+            else:
+                step(c, 1, None)
+
         for j in range(idx, len(instrs)):
             i = instrs[j]
-
-            def step(c, pops=0, push=None):
-                nonlocal stack, debits
-                if len(stack) < pops:
-                    raise PathError(f"error: block {b} instruction {j} pops an empty stack")
-                stack = stack[: len(stack) - pops] + ([push] if push is not False else [])
-                debits = debits + [(c, c)]
-
-            def memory(d):
-                nonlocal mem
-                off = stack[-1] if stack else None
-                if off is None:
-                    raise PathError(f"error: block {b} instruction {j}: {d} at an offset no push fixes")
-                words = max(mem, (off + 32 + 31) // 32)
-                c = price(d) + mem_cost(words) - mem_cost(mem)
-                mem = words
-                if d == "mstore":
-                    step(c, 2, False)
-                else:
-                    step(c, 1, None)
 
             if i.name == "op" and i.op.name == "stack":
                 o = i.op.op
