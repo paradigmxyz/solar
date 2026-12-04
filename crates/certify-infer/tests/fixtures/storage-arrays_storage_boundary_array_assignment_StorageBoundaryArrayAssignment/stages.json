@@ -1,0 +1,143 @@
+{
+  "schema": "solar-certify",
+  "version": "2.0",
+  "kind": "stage_manifest",
+  "body": {
+    "arguments": [
+      "storage_boundary_array_assignment.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=gen"
+    ],
+    "bytecode": {
+      "code_end": 176,
+      "hex": "34609a575f3560e01c8063f8a8fd6d03609a5760806101c060405260018152600260a052600360c052600460e052600561010052600661012052600761014052600860e08201526009610100820152600a6101208201525f606b565b8060051b82015160058203556001015b600a8110605b5750505f5f608b565b60058103548201918210609e576001015b600a8110607a57505f5260205ff35b5f5ffd5b6011602052634e487b715f526024601cfd",
+      "sha256": "7aa177325ef06ea5ec213b5fb8990df95d821b8461c6be4335c58706c8bcea84"
+    },
+    "compiler": {
+      "binary_sha256": "493802e87fa06764eeaf497fbbd0c6cb9640fbedcdb7ac5653a5953ce451a508",
+      "commit": "fa8fd6eccd2e354865c70143369fe9e97fc1648f",
+      "profile": "debug",
+      "tree_clean": false,
+      "version": "0.8.39+commit.fa8fd6ec.solar.0.3.1-dev"
+    },
+    "contract": "StorageBoundaryArrayAssignment",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.StorageBoundaryArrayAssignment",
+    "optimization": "gas",
+    "remappings": [],
+    "source_closure_sha256": null,
+    "sources": [
+      {
+        "path": "storage_boundary_array_assignment.sol",
+        "sha256": "ab4004b7db02445957b49b31b15229e4b42eecfb5d0d9411ecbd8247f3ce1114"
+      }
+    ],
+    "stages": [
+      {
+        "definition": "stage0",
+        "file": "Stage0.json",
+        "index": 0,
+        "kind": "mir",
+        "pass": "lower-evm-shaped",
+        "pass_run": 0,
+        "previous": null,
+        "sha256": "e2cc644e8daf2321561655a1f7f759ed08e708f2a6910679a147fd9fa9f12e4f"
+      },
+      {
+        "definition": "mir1",
+        "file": "Mir1.json",
+        "index": 1,
+        "kind": "mir",
+        "pass": "evm-inst-schedule",
+        "pass_run": 0,
+        "previous": "Stage0.json",
+        "sha256": "f216d05cd57fd233791f4e8c57c29e99e6a00f6613de6804dcba112223c76292"
+      },
+      {
+        "definition": "sched",
+        "file": "Sched.json",
+        "index": 0,
+        "kind": "sched",
+        "pass": "stack-schedule",
+        "pass_run": 0,
+        "previous": "Mir1.json",
+        "sha256": "9750b39e3a8d17bce74cf37faed32475131773ddb3b82bfaec4d9cd2be339488"
+      },
+      {
+        "definition": "evm1",
+        "file": "Evm1.json",
+        "index": 1,
+        "kind": "evm",
+        "pass": "peephole-early",
+        "pass_run": 0,
+        "previous": "Sched.json",
+        "sha256": "5e122b06a0293bfd5d350ef414b61f35d6103ced2fcc62dd3e14937400baa818"
+      },
+      {
+        "definition": "evm2",
+        "file": "Evm2.json",
+        "index": 2,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 0,
+        "previous": "Evm1.json",
+        "sha256": "4d852b7c30596803c3101f6a897011b5d08a23201e583e5d0f4d8dda7f86fdae"
+      },
+      {
+        "definition": "evm3",
+        "file": "Evm3.json",
+        "index": 3,
+        "kind": "evm",
+        "pass": "block-layout",
+        "pass_run": 0,
+        "previous": "Evm2.json",
+        "sha256": "2a880156e82a7f3512634bfa0cdf7b3f568707b95abd9a557805a78a7dd472c8"
+      },
+      {
+        "definition": "evm4",
+        "file": "Evm4.json",
+        "index": 4,
+        "kind": "evm",
+        "pass": "share-reverts",
+        "pass_run": 0,
+        "previous": "Evm3.json",
+        "sha256": "9b25782572251a873ad34dbf2e98fafbe240f61b064d3b3527441bac4b2fdd34"
+      },
+      {
+        "definition": "evm5",
+        "file": "Evm5.json",
+        "index": 5,
+        "kind": "evm",
+        "pass": "cfg-simplify-early",
+        "pass_run": 1,
+        "previous": "Evm4.json",
+        "sha256": "85f5eeae07719a4d00116b89465812e8faf8179bf389c27ca99665c8bd137810"
+      },
+      {
+        "definition": "evm6",
+        "file": "Evm6.json",
+        "index": 6,
+        "kind": "evm",
+        "pass": "block-layout",
+        "pass_run": 1,
+        "previous": "Evm5.json",
+        "sha256": "ab6075e9354f6e5a2c2cf9677cfa0505fe3d47f539a078e8863f45e4cfc19186"
+      },
+      {
+        "definition": "evm7",
+        "file": "Evm7.json",
+        "index": 7,
+        "kind": "evm",
+        "pass": "loop-layout",
+        "pass_run": 0,
+        "previous": "Evm6.json",
+        "sha256": "c28408d59488c1a26a3282ba669e585b6abc377dab29ec89043aba4b6404d32f"
+      }
+    ]
+  }
+}

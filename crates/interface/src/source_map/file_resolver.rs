@@ -612,7 +612,7 @@ fn strip_file_url(path: &Path) -> &Path {
 }
 
 /// Joins `path` with the current directory, if any, and normalizes it.
-pub(crate) fn absolute_path(current_dir: Option<&Path>, path: &Path) -> PathBuf {
+pub fn absolute_path(current_dir: Option<&Path>, path: &Path) -> PathBuf {
     match current_dir {
         Some(current_dir) if !path.is_absolute() => lexical_normalize(&current_dir.join(path)),
         _ => lexical_normalize(path),

@@ -1,0 +1,58 @@
+{
+  "I": [
+    [
+      "le",
+      [
+        "arg",
+        2
+      ],
+      [
+        "arg",
+        1
+      ]
+    ]
+  ],
+  "I_math": [
+    "x2 <= x1"
+  ],
+  "exit": 2,
+  "failed": [
+    {
+      "counterexample": {
+        "a1": "1",
+        "a2": "0"
+      },
+      "goal": "(x2 + 1) <= (x1 - 1)",
+      "hyps": [
+        "x2 <= x1",
+        "iszero((x1 == 0)) != 0"
+      ],
+      "kind": "preservation: I[0] after iteration back edge li[0]",
+      "status": "invalid"
+    },
+    {
+      "counterexample": {
+        "a0": "1",
+        "a1": "0",
+        "a2": "0"
+      },
+      "goal": "x2 = x0",
+      "hyps": [
+        "x2 <= x1",
+        "iszero((x1 == 0)) == 0"
+      ],
+      "kind": "sufficiency: iteration exit li[1] is the property",
+      "status": "invalid"
+    }
+  ],
+  "fn": "ok_transfer",
+  "format": "loop infer 1",
+  "mu": [
+    "arg",
+    1
+  ],
+  "mu_math": "x1",
+  "sequents": 36,
+  "source": "candidate",
+  "target": "returns-arg:0"
+}

@@ -1,0 +1,44 @@
+[
+  {
+    "fuel": {
+      "err": "calls of selector 0xf166ad4 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0xf166ad4"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xf166ad4 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 1,
+    "sel": "0xf166ad4"
+  },
+  {
+    "fuel": {
+      "err": "calls of selector 0xf166ad4 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 2,
+    "sel": "0xf166ad4"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 6)"
+    },
+    "nargs": 0,
+    "sel": "0xa92100cb"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 6)"
+    },
+    "nargs": 1,
+    "sel": "0xa92100cb"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('pushLabel', 6)"
+    },
+    "nargs": 2,
+    "sel": "0xa92100cb"
+  }
+]

@@ -1,0 +1,23 @@
+[
+  {
+    "fuel": {
+      "err": "calls of selector 0x40e58ee5 reach 0 loop headers; the restriction takes exactly one"
+    },
+    "nargs": 0,
+    "sel": "0x40e58ee5"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('load',)"
+    },
+    "nargs": 1,
+    "sel": "0x40e58ee5"
+  },
+  {
+    "fuel": {
+      "err": "instruction ('load',)"
+    },
+    "nargs": 2,
+    "sel": "0x40e58ee5"
+  }
+]

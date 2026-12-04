@@ -1,0 +1,278 @@
+{
+  "dyn": {
+    "ok": {
+      "bail": [],
+      "cert": {
+        "costs": [
+          "97",
+          "43",
+          "3",
+          "4",
+          "2",
+          "8",
+          "25",
+          "19",
+          "77",
+          "25",
+          "19"
+        ],
+        "env": true,
+        "maxs": [
+          "0",
+          "6",
+          "1",
+          "6",
+          "8",
+          "9",
+          "6",
+          "6",
+          "1",
+          "6",
+          "6"
+        ],
+        "needs": [
+          "0",
+          "3",
+          "0",
+          "6",
+          "8",
+          "7",
+          "6",
+          "6",
+          "1",
+          "6",
+          "6"
+        ],
+        "offsets": [
+          "0",
+          "135",
+          "191",
+          "195",
+          "201",
+          "204",
+          "220",
+          "248",
+          "271",
+          "373",
+          "402"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "1393796574908163946345982392040522594123776",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        ]
+      }
+    }
+  },
+  "fuel10": {
+    "err": "the final EVM IR has 2 loops; the fixed-fuel stage takes exactly one"
+  },
+  "outside": true,
+  "outside_dyn": true,
+  "route": {
+    "ok": {
+      "cert": {
+        "costs": [
+          "97",
+          "9",
+          "3",
+          "4",
+          "2",
+          "8",
+          "25",
+          "8",
+          "77",
+          "25",
+          "8"
+        ],
+        "env": true,
+        "maxs": [
+          "0",
+          "6",
+          "1",
+          "6",
+          "8",
+          "9",
+          "6",
+          "6",
+          "1",
+          "6",
+          "6"
+        ],
+        "needs": [
+          "0",
+          "3",
+          "0",
+          "6",
+          "8",
+          "7",
+          "6",
+          "6",
+          "1",
+          "6",
+          "6"
+        ],
+        "offsets": [
+          "0",
+          "135",
+          "191",
+          "195",
+          "201",
+          "204",
+          "220",
+          "248",
+          "271",
+          "373",
+          "402"
+        ],
+        "reads": false,
+        "rets": [],
+        "top": "192",
+        "turned": [],
+        "types": [
+          [],
+          [
+            false,
+            false,
+            false
+          ],
+          [],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        ]
+      },
+      "route": "loop"
+    }
+  },
+  "stage": "Evm16.json"
+}

@@ -1,0 +1,112 @@
+{
+  "mutants": {
+    "evm-add-sub": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first add as sub"
+    },
+    "evm-call-kind": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first external call, static as delegate or delegate as static"
+    },
+    "evm-jump-table": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first jump table's first two entries swapped"
+    },
+    "evm-log-offset": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first log's data offset N as N + 32"
+    },
+    "evm-log-swap-topics": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the two topics under the first log's signature swapped"
+    },
+    "evm-log-topic": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first log's signature topic plus one"
+    },
+    "evm-loop-add-sub": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: in the first block on a cycle, its first add as sub"
+    },
+    "evm-loop-exit": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: in the first block on a cycle, its first conditional jump's test inverted"
+    },
+    "evm-mapping-key": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the key the first hash reads at offset 0 plus one"
+    },
+    "evm-mapping-slot": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the slot N the first hash reads at offset 32 as N + 1"
+    },
+    "evm-mul-add": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first mul as add"
+    },
+    "evm-nested-mapping-key": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the inner key of the first nested mapping read plus one"
+    },
+    "evm-no-all-ones-branch": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first branch on the all-ones word dropped"
+    },
+    "evm-no-call-check": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the check of the first external call's success dropped"
+    },
+    "evm-no-callvalue-check": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the call value check dropped (the jumpi after callvalue pops its condition)"
+    },
+    "evm-no-keccak": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first keccak256 as an add of its offset and size"
+    },
+    "evm-no-log": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first log dropped, its operands popped"
+    },
+    "evm-no-narrow-check": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first range test of a narrow product as push 0"
+    },
+    "evm-no-overflow-check": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the jump to the Panic(0x11) block pops its condition"
+    },
+    "evm-no-storage-check": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the first revert on a word read from storage dropped"
+    },
+    "evm-sstore-key": {
+      "expected_class": "mismatch",
+      "description": "EVM IR: the key N the first sstore pushes as N + 1"
+    },
+    "mir-swap-results": {
+      "expected_class": "mismatch",
+      "description": "last MIR: the values of the first return of several words in reverse order"
+    },
+    "mir-unbound-result": {
+      "expected_class": "mismatch",
+      "description": "last MIR: the first further result a call binds left unbound"
+    },
+    "mir-wrote": {
+      "expected_class": "mismatch",
+      "description": "MIR pass output: the first branch it wrote taken the other way, else a folded branch folded the other way, else its first calldata read at the next word, else its first constant plus one"
+    },
+    "mir-wrote-cast": {
+      "expected_class": "mismatch",
+      "description": "MIR pass output: its first cast as the constant 1 (0 for a constant 1), else its first select with its arms swapped"
+    },
+    "mir-wrote-op": {
+      "expected_class": "mismatch",
+      "description": "MIR pass output: the first pure operation it added as another one"
+    },
+    "mir-wrote-phi": {
+      "expected_class": "mismatch",
+      "description": "MIR pass output: the first two-input phi it added with its inputs swapped"
+    }
+  }
+}

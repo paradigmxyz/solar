@@ -1,0 +1,729 @@
+== A/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "A",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "A",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "f",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 48,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 4,
+              "start": 34
+            },
+            "tag": "notice",
+            "text": "from A"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 70,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 5,
+              "start": 57
+            },
+            "tag": "dev",
+            "text": "dev of A"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 101,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 6,
+              "start": 79
+            },
+            "tag": "custom:ensures",
+            "text": "x == 1"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 135,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 7,
+              "start": 110
+            },
+            "tag": "return",
+            "text": "r the result of A"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "r",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 638722032,
+        "signature": "f()",
+        "span": {
+          "column": 5,
+          "end": 212,
+          "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+          "line": 8,
+          "start": 140
+        }
+      },
+      {
+        "declared_in": "A",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "k",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "g",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 236,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 12,
+              "start": 222
+            },
+            "tag": "notice",
+            "text": "g of A"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 261,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 13,
+              "start": 245
+            },
+            "tag": "param",
+            "text": "k the key"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 295,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 14,
+              "start": 270
+            },
+            "tag": "custom:succeeds-if",
+            "text": "k > 0"
+          }
+        ],
+        "outputs": [],
+        "selector": 3827312202,
+        "signature": "g(uint256)",
+        "span": {
+          "column": 5,
+          "end": 358,
+          "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+          "line": 15,
+          "start": 300
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "A"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "A",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== A/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "A",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== B/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "B",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "B",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "f",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 401,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 21,
+              "start": 388
+            },
+            "tag": "inheritdoc",
+            "text": "A"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 48,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 4,
+              "start": 34
+            },
+            "tag": "notice",
+            "text": "from A"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 70,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 5,
+              "start": 57
+            },
+            "tag": "dev",
+            "text": "dev of A"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 135,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 7,
+              "start": 110
+            },
+            "tag": "return",
+            "text": "the result of A"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 638722032,
+        "signature": "f()",
+        "span": {
+          "column": 5,
+          "end": 485,
+          "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+          "line": 22,
+          "start": 406
+        }
+      },
+      {
+        "declared_in": "B",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "k",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "g",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 236,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 12,
+              "start": 222
+            },
+            "tag": "notice",
+            "text": "g of A"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 261,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 13,
+              "start": 245
+            },
+            "tag": "param",
+            "text": "k the key"
+          }
+        ],
+        "outputs": [],
+        "selector": 3827312202,
+        "signature": "g(uint256)",
+        "span": {
+          "column": 5,
+          "end": 562,
+          "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+          "line": 26,
+          "start": 491
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "B",
+      "A"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "A",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== B/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "B",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== C/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "C",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "C",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "f",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 605,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 32,
+              "start": 592
+            },
+            "tag": "inheritdoc",
+            "text": "B"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 627,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 33,
+              "start": 614
+            },
+            "tag": "dev",
+            "text": "dev of C"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 48,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 4,
+              "start": 34
+            },
+            "tag": "notice",
+            "text": "from A"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 135,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 7,
+              "start": 110
+            },
+            "tag": "return",
+            "text": "s the result of A"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "s",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 638722032,
+        "signature": "f()",
+        "span": {
+          "column": 5,
+          "end": 705,
+          "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+          "line": 34,
+          "start": 632
+        }
+      },
+      {
+        "declared_in": "C",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "k",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "g",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 728,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 38,
+              "start": 715
+            },
+            "tag": "inheritdoc",
+            "text": "A"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 236,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 12,
+              "start": 222
+            },
+            "tag": "notice",
+            "text": "g of A"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 261,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 13,
+              "start": 245
+            },
+            "tag": "param",
+            "text": "k the key"
+          }
+        ],
+        "outputs": [],
+        "selector": 3827312202,
+        "signature": "g(uint256)",
+        "span": {
+          "column": 5,
+          "end": 796,
+          "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+          "line": 39,
+          "start": 733
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "C",
+      "B",
+      "A"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "A",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== C/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "C",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== G/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "G",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "G",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "v",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 960,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 51,
+              "start": 947
+            },
+            "tag": "inheritdoc",
+            "text": "I"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 839,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 45,
+              "start": 822
+            },
+            "tag": "notice",
+            "text": "the value"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 870,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 46,
+              "start": 848
+            },
+            "tag": "custom:ensures",
+            "text": "v == 0"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2083454138,
+        "signature": "v()",
+        "span": {
+          "column": 5,
+          "end": 1017,
+          "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+          "line": 53,
+          "start": 995
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "G",
+      "I"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "G",
+        "name": "v",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== G/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "G",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== I/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": false,
+    "constructor": null,
+    "contract": "I",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "I",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "view",
+        "name": "v",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 839,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 45,
+              "start": 822
+            },
+            "tag": "notice",
+            "text": "the value"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 870,
+              "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+              "line": 46,
+              "start": 848
+            },
+            "tag": "custom:ensures",
+            "text": "v == 0"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2083454138,
+        "signature": "v()",
+        "span": {
+          "column": 5,
+          "end": 917,
+          "file": "crates/solar/tests/it/certify_facts/inheritdoc.sol",
+          "line": 47,
+          "start": 875
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "I"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== I/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "I",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}

@@ -1,0 +1,406 @@
+== B/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "B",
+    "events": [],
+    "fallback": null,
+    "functions": [],
+    "immutables": [],
+    "linearization": [
+      "B"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "B",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== B/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "B",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "the contract has no external functions",
+        "feature": "no functions",
+        "span": {
+          "column": 1,
+          "end": 68,
+          "file": "crates/solar/tests/it/certify_facts/base_ctor_call.sol",
+          "line": 1,
+          "start": 0
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== C/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "C",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "C",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "f",
+        "natspec": [],
+        "outputs": [],
+        "selector": 638722032,
+        "signature": "f()",
+        "span": {
+          "column": 5,
+          "end": 138,
+          "file": "crates/solar/tests/it/certify_facts/base_ctor_call.sol",
+          "line": 10,
+          "start": 94
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "C",
+      "B"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "B",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== C/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "C",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== D/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "D",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "D",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "f",
+        "natspec": [],
+        "outputs": [],
+        "selector": 638722032,
+        "signature": "f()",
+        "span": {
+          "column": 5,
+          "end": 234,
+          "file": "crates/solar/tests/it/certify_facts/base_ctor_call.sol",
+          "line": 18,
+          "start": 190
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "D",
+      "B"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "B",
+        "name": "x",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== D/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "D",
+    "features": [],
+    "loops": [],
+    "recursion": []
+  }
+}
+== E/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "E",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "E",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "f",
+        "natspec": [],
+        "outputs": [],
+        "selector": 638722032,
+        "signature": "f()",
+        "span": {
+          "column": 5,
+          "end": 383,
+          "file": "crates/solar/tests/it/certify_facts/base_ctor_call.sol",
+          "line": 32,
+          "start": 339
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "E",
+      "P"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "P",
+        "name": "y",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== E/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "E",
+    "features": [
+      {
+        "creation_only": true,
+        "detail": "E passes arguments to the base constructor P: base constructor arguments are not handled yet",
+        "feature": "inheritance: base constructor arguments",
+        "span": {
+          "column": 15,
+          "end": 332,
+          "file": "crates/solar/tests/it/certify_facts/base_ctor_call.sol",
+          "line": 31,
+          "start": 328
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== F/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "F",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "F",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "f",
+        "natspec": [],
+        "outputs": [],
+        "selector": 638722032,
+        "signature": "f()",
+        "span": {
+          "column": 5,
+          "end": 480,
+          "file": "crates/solar/tests/it/certify_facts/base_ctor_call.sol",
+          "line": 40,
+          "start": 436
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "F",
+      "P"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "P",
+        "name": "y",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== F/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "F",
+    "features": [
+      {
+        "creation_only": true,
+        "detail": "F's constructor passes arguments to the base constructor P: base constructor arguments are not handled yet",
+        "feature": "inheritance: base constructor arguments",
+        "span": {
+          "column": 19,
+          "end": 427,
+          "file": "crates/solar/tests/it/certify_facts/base_ctor_call.sol",
+          "line": 38,
+          "start": 423
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
+== P/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "v",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "P",
+    "events": [],
+    "fallback": null,
+    "functions": [],
+    "immutables": [],
+    "linearization": [
+      "P"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "P",
+        "name": "y",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}
+== P/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "P",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "the contract has no external functions",
+        "feature": "no functions",
+        "span": {
+          "column": 1,
+          "end": 312,
+          "file": "crates/solar/tests/it/certify_facts/base_ctor_call.sol",
+          "line": 23,
+          "start": 238
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": []
+  }
+}
