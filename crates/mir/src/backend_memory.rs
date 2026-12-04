@@ -242,14 +242,20 @@ impl BackendMemory {
             // read that no record lists would run against a stale word.
             let mut linked = FxHashMap::<FunctionId, Vec<FunctionId>>::default();
             for (function, func) in module.functions.iter_enumerated() {
-                let tails = func.blocks.iter().filter_map(|block| match &block.terminator {
+                // Calls in unreachable blocks never run, so they link no group.
+                let cfg = CfgInfo::new(func);
+                let blocks =
+                    func.blocks.iter_enumerated().filter(|&(block, _)| cfg.is_reachable(block));
+                let tails = blocks.clone().filter_map(|(_, block)| match &block.terminator {
                     Some(Terminator::TailCall { function, .. }) => Some(*function),
                     _ => None,
                 });
                 let calls =
-                    func.instructions().filter_map(|inst| match func.inst(inst).kind.semantics() {
-                        Some(Semantics::Call(Callee::Function(callee), _)) => Some(*callee),
-                        _ => None,
+                    blocks.flat_map(|(_, block)| block.instructions.iter()).filter_map(|&inst| {
+                        match func.inst(inst).kind.semantics() {
+                            Some(Semantics::Call(Callee::Function(callee), _)) => Some(*callee),
+                            _ => None,
+                        }
                     });
                 for callee in tails.chain(calls) {
                     linked.entry(function).or_default().push(callee);

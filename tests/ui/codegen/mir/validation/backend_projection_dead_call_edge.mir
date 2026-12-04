@@ -1,0 +1,30 @@
+//@ check-pass
+// A call in an unreachable block never runs, so it does not link its callee to the recorded group,
+// and the callee's unlisted pointer read is not checked against the records.
+@module BackendProjectionDeadCallEdge
+@phase lowered
+// backend-memory-v1
+// backend-stack 0 0 1,2,3 3
+fn @entry() [entry] {
+  bb0:
+    v0 = icall @pair
+    v1 = frame_load multi_return, word, 0
+    v2 = add v1, 32
+    v3 = mload v2
+    mstore 0, v3
+    stop
+  bb1:
+    v4 = icall @orphan
+    stop
+}
+
+fn @orphan() -> i256 {
+  bb0:
+    v0 = frame_load multi_return, word, 0
+    ret v0
+}
+
+fn @pair() [return_abi=[i256, i256]] {
+  bb0:
+    ret 7, 8
+}
