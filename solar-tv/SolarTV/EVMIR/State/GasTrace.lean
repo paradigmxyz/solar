@@ -76,6 +76,10 @@ def Exit.at (target : Nat) : Exit → Prop
   | .reached _ _ frame _ => frame.pc = target
   | .halted _ => True
 
+def Exit.atCut (cut : Frame → Bool) : Exit → Prop
+  | .reached _ _ frame _ => cut frame = true
+  | .halted _ => True
+
 def Exit.addWork (work : Nat) : Exit → Exit
   | .reached remaining world frame spent => .reached remaining world frame (spent+work)
   | .halted result => .halted {result with work := result.work+work}
@@ -188,9 +192,9 @@ theorem run_signal (fuel : Nat) {cfg : Config} {world : Journal} {frame : Frame}
 
 /-- The cut itself executes no instruction. Child evaluation uses the same
 executor and work accounting as the full bytecode interpreter. -/
-def toBoundary (cfg : Config) (target : Nat) (fuel : Nat) (world : Journal) (frame : Frame) :
+def toCut (cfg : Config) (atCut : Frame → Bool) (fuel : Nat) (world : Journal) (frame : Frame) :
     Except String Report := do
-  if frame.pc = target then
+  if atCut frame then
     return ⟨.reached fuel world frame 0,[]⟩
   match fuel with
   | 0 => .error "world instruction/depth evaluation limit"
@@ -203,7 +207,7 @@ def toBoundary (cfg : Config) (target : Nat) (fuel : Nat) (world : Journal) (fra
         [⟨frame.pc,op,frame.gas,result.gas,callDebit cfg signal result.gas,none,none,
           stateEvent cfg op world frame signal none,some result.stop⟩]⟩
     | .inr (spent,nextWorld,next) =>
-      let rest ← toBoundary cfg target (work-spent) nextWorld next
+      let rest ← toCut cfg atCut (work-spent) nextWorld next
       let sample := if op == 0x5a then next.stack.head? else none
       return ⟨rest.exit.addWork (spent+1),
         ⟨frame.pc,op,frame.gas,next.gas,callDebit cfg signal next.gas,
@@ -211,19 +215,24 @@ def toBoundary (cfg : Config) (target : Nat) (fuel : Nat) (world : Journal) (fra
 termination_by fuel
 decreasing_by omega
 
+def toBoundary (cfg : Config) (target : Nat) (fuel : Nat) (world : Journal) (frame : Frame) :
+    Except String Report :=
+  toCut cfg (fun current => current.pc == target) fuel world frame
+
 /-- Resuming a reached cut, or consuming a terminal result, is equivalent
 to uninterrupted execution, even when arbitrary children call back. -/
-theorem resume_until (cfg : Config) (target fuel : Nat) (world : Journal) (frame : Frame) :
-    ((toBoundary cfg target fuel world frame) >>= fun report => report.exit.resume cfg) =
+theorem resume_cut (cfg : Config) (atCut : Frame → Bool) (fuel : Nat) (world : Journal) (frame : Frame) :
+    ((toCut cfg atCut fuel world frame) >>= fun report => report.exit.resume cfg) =
       run fuel cfg world frame := by
   induction fuel using Nat.strongRecOn generalizing world frame with
   | ind fuel ih =>
-    rw [toBoundary.eq_def]
-    by_cases cut : frame.pc = target
+    rw [toCut.eq_def]
+    by_cases cut : atCut frame = true
     · simp only [cut,ite_true,Bind.bind,Except.bind,Exit.resume]
       cases result : run fuel cfg world frame <;>
         simp [result,Pure.pure,Except.pure]
-    · simp only [cut,ite_false]
+    · have missed : atCut frame = false := by cases h : atCut frame <;> simp_all
+      simp only [missed, Bool.false_eq_true, ite_false]
       cases fuel with
       | zero => simp [run,Bind.bind,Except.bind]
       | succ work =>
@@ -240,29 +249,36 @@ theorem resume_until (cfg : Config) (target fuel : Nat) (world : Journal) (frame
             | inr pending =>
               obtain ⟨spent,nextWorld,next⟩ := pending
               have step := ih (work-spent) (by omega) nextWorld next
-              cases found : toBoundary cfg target (work-spent) nextWorld next with
+              cases found : toCut cfg atCut (work-spent) nextWorld next with
               | error _ =>
                 simp only [found,Bind.bind,Except.bind] at step ⊢
                 simp [← step]
               | ok rest =>
                 simp only [found,Bind.bind,Except.bind] at step ⊢
-                simp only [Pure.pure,Except.pure,Exit.resume_addWork,← step]
+                simp only [Pure.pure,Except.pure]
+                rw [Exit.resume_addWork, ← step]
                 cases rest.exit.resume cfg <;> simp [Except.map,Nat.add_assoc]
+
+theorem resume_until (cfg : Config) (target fuel : Nat) (world : Journal) (frame : Frame) :
+    ((toBoundary cfg target fuel world frame) >>= fun report => report.exit.resume cfg) =
+      run fuel cfg world frame :=
+  resume_cut cfg (fun current => current.pc == target) fuel world frame
 
 /-- Sum of exact instruction debits plus the available gas equals the ABI
 frame's starting gas. Signed debits preserve credits such as value stipends. -/
-theorem until_accounted (cfg : Config) (target fuel : Nat) (world : Journal) (frame : Frame)
-    (report : Report) (checked : toBoundary cfg target fuel world frame = .ok report) :
-    report.exit.at target ∧
+theorem cut_accounted (cfg : Config) (atCut : Frame → Bool) (fuel : Nat) (world : Journal) (frame : Frame)
+    (report : Report) (checked : toCut cfg atCut fuel world frame = .ok report) :
+    report.exit.atCut atCut ∧
       (report.debits.map Debit.net).sum + (report.exit.gas : Int) = (frame.gas : Int) := by
   induction fuel using Nat.strongRecOn generalizing world frame report with
   | ind fuel ih =>
-    rw [toBoundary.eq_def] at checked
-    by_cases cut : frame.pc = target
+    rw [toCut.eq_def] at checked
+    by_cases cut : atCut frame = true
     · simp only [cut,ite_true,Pure.pure,Except.pure,Except.ok.injEq] at checked
       rw [← checked]
-      simp [Exit.gas,Exit.at,cut]
-    · simp only [cut,ite_false] at checked
+      simp [Exit.gas,Exit.atCut,cut]
+    · have missed : atCut frame = false := by cases h : atCut frame <;> simp_all
+      simp only [missed, Bool.false_eq_true, ite_false] at checked
       cases fuel with
       | zero => contradiction
       | succ work =>
@@ -278,10 +294,10 @@ theorem until_accounted (cfg : Config) (target fuel : Nat) (world : Journal) (fr
             | inl terminal =>
               simp only [Pure.pure,Except.pure,Except.ok.injEq] at checked
               rw [← checked]
-              simp [Debit.net,Exit.gas,Exit.at]
+              simp [Debit.net,Exit.gas,Exit.atCut]
             | inr pending =>
               obtain ⟨spent,nextWorld,next⟩ := pending
-              cases found : toBoundary cfg target (work-spent) nextWorld next with
+              cases found : toCut cfg atCut (work-spent) nextWorld next with
               | error _ => simp [found] at checked
               | ok rest =>
                 have tail := ih (work-spent) (by omega) nextWorld next rest found
@@ -290,8 +306,19 @@ theorem until_accounted (cfg : Config) (target fuel : Nat) (world : Journal) (fr
                 obtain ⟨atCut,balanced⟩ := tail
                 constructor
                 · cases h : rest.exit <;>
-                    simp [Exit.at,Exit.addWork,h] at atCut ⊢ <;> exact atCut
+                    simp [Exit.atCut,Exit.addWork,h] at atCut ⊢ <;> exact atCut
                 · cases h : rest.exit <;>
                     simp [Debit.net,Exit.gas,Exit.addWork,h] at balanced ⊢ <;> omega
+
+theorem until_accounted (cfg : Config) (target fuel : Nat) (world : Journal) (frame : Frame)
+    (report : Report) (checked : toBoundary cfg target fuel world frame = .ok report) :
+    report.exit.at target ∧
+      (report.debits.map Debit.net).sum + (report.exit.gas : Int) = (frame.gas : Int) := by
+  obtain ⟨atCut,balanced⟩ := cut_accounted cfg (fun current => current.pc == target)
+    fuel world frame report checked
+  refine ⟨?_,balanced⟩
+  cases reached : report.exit with
+  | halted _ => trivial
+  | reached _ _ _ _ => simpa [reached, Exit.at, Exit.atCut] using atCut
 
 end SolarTV.EVM.State.GasTrace
