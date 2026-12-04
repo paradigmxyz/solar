@@ -40,7 +40,7 @@ use std::{
 struct Opts {
     source: PathBuf,
     project_root: Option<PathBuf>,
-    erc20_mock_paths: bool,
+    erc20_mock: Option<erc20_mock::Mode>,
     contract: String,
     lean_source: Option<PathBuf>,
     lean_dir: PathBuf,
@@ -66,7 +66,7 @@ fn usage() -> ! {
         "usage: solar-certify-diff check --source F.sol --contract C --lean-dir DIR --solc SOLC --solar SOLAR \\
            [--lake LAKE] [--solc-sha256 HEX] [--solar-option OPT]... [--solar-runtime HEX] [--lean-source F.sol]
            [--seed N] [--random N] [--sequences N] [--fuel N] [--lean-mem-mb N] [--lean-timeout SECS]
-           [--solc-via-ir] [--project-root DIR] [--erc20-mock-paths] [--work DIR] [--out REPORT.json]
+           [--solc-via-ir] [--project-root DIR] [--erc20-mock-paths|--erc20-mock-matrix] [--work DIR] [--out REPORT.json]
        solar-certify-diff corpus --list LIST.tsv --out-dir DIR --jobs N (same options; LIST rows: id, source, contract)"
     );
     std::process::exit(2)
@@ -76,7 +76,7 @@ fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
     let mut o = Opts {
         source: PathBuf::new(),
         project_root: None,
-        erc20_mock_paths: false,
+        erc20_mock: None,
         contract: String::new(),
         lean_source: None,
         lean_dir: PathBuf::new(),
@@ -103,8 +103,15 @@ fn parse(args: &[String]) -> (Opts, Vec<(String, String)>) {
         match a.as_str() {
             "--source" => o.source = v().into(),
             "--project-root" => o.project_root = Some(absolute(&PathBuf::from(v()))),
-            "--erc20-mock-paths" => {
-                o.erc20_mock_paths = true;
+            "--erc20-mock-paths" | "--erc20-mock-matrix" => {
+                if o.erc20_mock.is_some() {
+                    usage();
+                }
+                o.erc20_mock = Some(if a == "--erc20-mock-paths" {
+                    erc20_mock::Mode::Certificate
+                } else {
+                    erc20_mock::Mode::Matrix
+                });
                 continue;
             }
             "--contract" => o.contract = v(),
@@ -529,7 +536,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         let s_high: Vec<(U256, U256)> =
             slots.iter().map(|k| (*k, U256::MAX - U256::from(rng.below(4)))).collect();
         starts.push((s0.clone(), ws.clone()));
-        for f in fns.iter().filter(|_| !o.erc20_mock_paths) {
+        for f in fns.iter().filter(|_| o.erc20_mock.is_none()) {
             let Ok(params) = &f.params else { continue };
             let lists = abi::arg_lists(params, o.random, &mut rng);
             for a in &lists {
@@ -555,7 +562,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
     for (_, c, _) in &calls {
         legs_solc.push(evm::run(&solc_runtime, c)?);
     }
-    for n in 0..if o.erc20_mock_paths { 0 } else { o.sequences } {
+    for n in 0..if o.erc20_mock.is_some() { 0 } else { o.sequences } {
         if usable.is_empty() {
             break;
         }
@@ -582,12 +589,12 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         }
     }
     let mut sequence = vec![];
-    if o.erc20_mock_paths {
+    if let Some(mode) = o.erc20_mock {
         if o.contract != "ERC20Mock" || !ctor.is_empty() {
             return Err("ERC20Mock paths require the zero-argument ERC20Mock deployment".into());
         }
         for (signature, call, observed) in
-            erc20_mock::run(&fns, &solc_runtime, storage_pairs(&first.1.storage))?
+            erc20_mock::run(mode, &fns, &solc_runtime, storage_pairs(&first.1.storage))?
         {
             sequence.push(SequenceStep {
                 function: signature.clone(),
@@ -747,7 +754,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         });
     }
     let mut fn_reports = vec![];
-    let scoped = fns.iter().filter(|f| !o.erc20_mock_paths || per_fn.contains_key(&f.signature));
+    let scoped = fns.iter().filter(|f| o.erc20_mock.is_none() || per_fn.contains_key(&f.signature));
     for f in scoped.clone() {
         let (n, c) = per_fn.get(&f.signature).cloned().unwrap_or((0, 0));
         fn_reports.push(FunctionDoc {
@@ -765,7 +772,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         Verdict::Diverge
     } else if !incomplete.is_empty()
         || compared == 0
-        || (o.erc20_mock_paths && compared != calls.len())
+        || (o.erc20_mock.is_some() && compared != calls.len())
     {
         Verdict::Incomplete
     } else {
