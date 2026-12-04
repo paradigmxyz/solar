@@ -5,8 +5,8 @@
 //! block order rather than SSA IDs, which the textual parser may renumber.
 
 use crate::{
-    Callee, Function, FunctionId, InstId, InstKind, Module, Semantics, Value, ValueId,
-    analysis::CfgInfo, memory::EvmMemoryLayout,
+    Callee, Function, FunctionId, InstId, Module, Semantics, Value, ValueId, analysis::CfgInfo,
+    memory::EvmMemoryLayout,
 };
 use alloy_primitives::U256;
 use solar_data_structures::map::{FxHashMap, FxHashSet};
@@ -218,6 +218,27 @@ impl BackendMemory {
                 _ => return Err("unknown backend memory record".into()),
             }
         }
+        if let Some(memory) = &layout {
+            // A function whose calls return on the stack has bound every pointer read it makes, so
+            // a read that no record lists would run against a stale word.
+            for &function in
+                memory.stack_returns.keys().map(|(function, _)| function).collect::<FxHashSet<_>>()
+            {
+                let func = &module.functions[function];
+                let listed = memory
+                    .stack_returns
+                    .iter()
+                    .filter(|((owner, _), _)| *owner == function)
+                    .flat_map(|(_, protocol)| protocol.elided.iter().copied())
+                    .collect::<FxHashSet<_>>();
+                if func.instructions().any(|inst| {
+                    func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
+                        && !listed.contains(&inst)
+                }) {
+                    return Err("backend projection skips a return buffer read".into());
+                }
+            }
+        }
         Ok(layout)
     }
 }
@@ -278,16 +299,6 @@ impl StackReturn {
                     return Err("backend projection skips a return buffer read".into());
                 }
                 previous = position;
-            }
-            // A pointer read after the last elided instruction, before the next call, would too.
-            for &after in &block.instructions[previous + 1..] {
-                let kind = &func.inst(after).kind;
-                if matches!(kind, InstKind::ICall { .. }) {
-                    break;
-                }
-                if kind.semantics() == Some(Semantics::ReturnBuffer) {
-                    return Err("backend projection skips a return buffer read".into());
-                }
             }
         }
         let mut offsets = FxHashMap::default();
