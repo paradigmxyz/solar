@@ -115,12 +115,12 @@ fn @test() -> i1 [selector=0xf8a8fd6d, view, abi_params=[], abi_returns=[word<bo
     mstore v27, v26
     v28 = sload 0 !metadata(storage=slot(0))
     v29 = trunc i256 v28 to i160
-    v30 = gas
-    v31 = abi_encode [memory_array<function>], scratch, selector 0xbf8d45f00000000000000000000000000000000000000000000000000000000, args v0
-    v32 = extract_value slice<memory>, v31, 0
-    v33 = extract_value slice<memory>, v31, 1
+    v30 = abi_encode [memory_array<function>], scratch, selector 0xbf8d45f00000000000000000000000000000000000000000000000000000000, args v0
+    v31 = extract_value slice<memory>, v30, 0
+    v32 = extract_value slice<memory>, v30, 1
+    v33 = gas
     v34 = zext i160 v29 to i256
-    v35 = staticcall v30, v34, v32, v33, 0, 0
+    v35 = staticcall v33, v34, v31, v32, 0, 0
     jumpi v35, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata

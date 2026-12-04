@@ -158,13 +158,13 @@ fn @runAll() -> ptr<memory> [selector=0x34ba89a6, abi_params=[], abi_returns=[me
     v45 = and v44, 0xffffffff
     v46 = shl v45, 224
     v47 = shr v44, 32
-    v48 = gas
-    v49 = shr v46, 224
-    mstore 0, v49 !metadata(memory=scratch)
-    v50 = extcodesize v47
-    v51 = eq v50, 0
-    icall revert_if<target_contract_has_no_code>, v51
-    v52 = call v48, v47, 0, 28, 4, 0, 0
+    v48 = shr v46, 224
+    mstore 0, v48 !metadata(memory=scratch)
+    v49 = extcodesize v47
+    v50 = eq v49, 0
+    icall revert_if<target_contract_has_no_code>, v50
+    v51 = gas
+    v52 = call v51, v47, 0, 28, 4, 0, 0
     jumpi v52, bb10, bb9
   bb9:                                            ; preds = bb8
     revert_returndata
@@ -181,28 +181,28 @@ fn @runAll() -> ptr<memory> [selector=0x34ba89a6, abi_params=[], abi_returns=[me
     v61 = and v60, 0xffffffff
     v62 = shl v61, 224
     v63 = shr v60, 32
-    v64 = gas
-    v65 = shr v62, 224
-    mstore 0, v65 !metadata(memory=scratch)
-    v66 = extcodesize v63
-    v67 = eq v66, 0
-    icall revert_if<target_contract_has_no_code>, v67
-    v68 = call v64, v63, 0, 28, 4, 0, 0
+    v64 = shr v62, 224
+    mstore 0, v64 !metadata(memory=scratch)
+    v65 = extcodesize v63
+    v66 = eq v65, 0
+    icall revert_if<target_contract_has_no_code>, v66
+    v67 = gas
+    v68 = call v67, v63, 0, 28, 4, 0, 0
     jumpi v68, bb12, bb11
   bb11:                                           ; preds = bb10
     revert_returndata
   bb12:                                           ; preds = bb10
     v69 = address
-    v70 = gas
-    v71 = abi_encode [memory_array<function>], scratch, selector 0x6aabe1c400000000000000000000000000000000000000000000000000000000, args v0
-    v72 = extract_value slice<memory>, v71, 0
-    v73 = extract_value slice<memory>, v71, 1
-    v74 = zext i160 v69 to i256
-    v75 = extcodesize v74
-    v76 = eq v75, 0
-    icall revert_if<target_contract_has_no_code>, v76
+    v70 = abi_encode [memory_array<function>], scratch, selector 0x6aabe1c400000000000000000000000000000000000000000000000000000000, args v0
+    v71 = extract_value slice<memory>, v70, 0
+    v72 = extract_value slice<memory>, v70, 1
+    v73 = zext i160 v69 to i256
+    v74 = extcodesize v73
+    v75 = eq v74, 0
+    icall revert_if<target_contract_has_no_code>, v75
+    v76 = gas
     v77 = zext i160 v69 to i256
-    v78 = call v70, v77, 0, v72, v73, 0, 0
+    v78 = call v76, v77, 0, v71, v72, 0, 0
     jumpi v78, bb14, bb13
   bb13:                                           ; preds = bb12
     revert_returndata
@@ -218,13 +218,13 @@ fn @runAll() -> ptr<memory> [selector=0x34ba89a6, abi_params=[], abi_returns=[me
     v86 = and v85, 0xffffffff
     v87 = shl v86, 224
     v88 = shr v85, 32
-    v89 = gas
-    v90 = shr v87, 224
-    mstore 0, v90 !metadata(memory=scratch)
-    v91 = extcodesize v88
-    v92 = eq v91, 0
-    icall revert_if<target_contract_has_no_code>, v92
-    v93 = call v89, v88, 0, 28, 4, 0, 0
+    v89 = shr v87, 224
+    mstore 0, v89 !metadata(memory=scratch)
+    v90 = extcodesize v88
+    v91 = eq v90, 0
+    icall revert_if<target_contract_has_no_code>, v91
+    v92 = gas
+    v93 = call v92, v88, 0, 28, 4, 0, 0
     jumpi v93, bb16, bb15
   bb15:                                           ; preds = bb14
     revert_returndata
@@ -241,13 +241,13 @@ fn @runAll() -> ptr<memory> [selector=0x34ba89a6, abi_params=[], abi_returns=[me
     v102 = and v101, 0xffffffff
     v103 = shl v102, 224
     v104 = shr v101, 32
-    v105 = gas
-    v106 = shr v103, 224
-    mstore 0, v106 !metadata(memory=scratch)
-    v107 = extcodesize v104
-    v108 = eq v107, 0
-    icall revert_if<target_contract_has_no_code>, v108
-    v109 = call v105, v104, 0, 28, 4, 0, 0
+    v105 = shr v103, 224
+    mstore 0, v105 !metadata(memory=scratch)
+    v106 = extcodesize v104
+    v107 = eq v106, 0
+    icall revert_if<target_contract_has_no_code>, v107
+    v108 = gas
+    v109 = call v108, v104, 0, 28, 4, 0, 0
     jumpi v109, bb18, bb17
   bb17:                                           ; preds = bb16
     revert_returndata
@@ -307,13 +307,13 @@ fn @runAll() -> ptr<memory> [selector=0x34ba89a6, abi_params=[], abi_returns=[me
     v162 = and v161, 0xffffffff
     v163 = shl v162, 224
     v164 = shr v161, 32
-    v165 = gas
-    v166 = shr v163, 224
-    mstore 0, v166 !metadata(memory=scratch)
-    v167 = extcodesize v164
-    v168 = eq v167, 0
-    icall revert_if<target_contract_has_no_code>, v168
-    v169 = call v165, v164, 0, 28, 4, 0, 0
+    v165 = shr v163, 224
+    mstore 0, v165 !metadata(memory=scratch)
+    v166 = extcodesize v164
+    v167 = eq v166, 0
+    icall revert_if<target_contract_has_no_code>, v167
+    v168 = gas
+    v169 = call v168, v164, 0, 28, 4, 0, 0
     jumpi v169, bb31, bb30
   bb30:                                           ; preds = bb29
     revert_returndata
@@ -330,13 +330,13 @@ fn @runAll() -> ptr<memory> [selector=0x34ba89a6, abi_params=[], abi_returns=[me
     v178 = and v177, 0xffffffff
     v179 = shl v178, 224
     v180 = shr v177, 32
-    v181 = gas
-    v182 = shr v179, 224
-    mstore 0, v182 !metadata(memory=scratch)
-    v183 = extcodesize v180
-    v184 = eq v183, 0
-    icall revert_if<target_contract_has_no_code>, v184
-    v185 = call v181, v180, 0, 28, 4, 0, 0
+    v181 = shr v179, 224
+    mstore 0, v181 !metadata(memory=scratch)
+    v182 = extcodesize v180
+    v183 = eq v182, 0
+    icall revert_if<target_contract_has_no_code>, v183
+    v184 = gas
+    v185 = call v184, v180, 0, 28, 4, 0, 0
     jumpi v185, bb33, bb32
   bb32:                                           ; preds = bb31
     revert_returndata

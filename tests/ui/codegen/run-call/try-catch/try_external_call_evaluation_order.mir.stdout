@@ -76,27 +76,26 @@ fn @arg() -> i256 {
 fn @f() -> i256 [selector=0x26121ff0, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = icall @receiver
-    v1 = gas
-    v2 = icall @gasOpt
-    v3 = icall @valueOpt
-    v4 = icall @arg
+    v1 = icall @gasOpt
+    v2 = icall @valueOpt
+    v3 = icall @arg
     mstore 0, 0x773acdef !metadata(memory=scratch)
-    mstore 32, v4 !metadata(memory=scratch)
-    v5 = zext i160 v0 to i256
-    v6 = call v2, v5, v3, 28, 36, 0, 32
-    jumpi v6, bb1, bb2
+    mstore 32, v3 !metadata(memory=scratch)
+    v4 = zext i160 v0 to i256
+    v5 = call v1, v4, v2, 28, 36, 0, 32
+    jumpi v5, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4
   bb4 [cold_hint]:                                ; preds = bb2
-    v11 = sload 0 !metadata(storage=slot(0))
-    ret v11
-  bb1:                                            ; preds = bb0
-    v7 = returndatasize
-    v8 = lt v7, 32
-    icall revert_if<tuple_data_too_short>, v8
-    v9 = mload 0 !metadata(memory=scratch)
     v10 = sload 0 !metadata(storage=slot(0))
     ret v10
+  bb1:                                            ; preds = bb0
+    v6 = returndatasize
+    v7 = lt v6, 32
+    icall revert_if<tuple_data_too_short>, v7
+    v8 = mload 0 !metadata(memory=scratch)
+    v9 = sload 0 !metadata(storage=slot(0))
+    ret v9
   bb3:
     ret 0
   bb5 [cold_hint]:

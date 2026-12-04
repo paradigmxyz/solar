@@ -48,8 +48,8 @@ fn @twice(arg0: i256) -> struct2 [selector=0x3cf3bbf4, abi_params=[uint256], abi
     v1 = extract_value struct1, v0, 0
     v2 = extract_value struct1, v0, 1
     v3 = address
-    v4 = gas
     mstore 0, 0x7c2efcba !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v3 to i256
     v6 = call v4, v5, 0, 28, 4, 0, 64
     jumpi v6, bb2, bb1

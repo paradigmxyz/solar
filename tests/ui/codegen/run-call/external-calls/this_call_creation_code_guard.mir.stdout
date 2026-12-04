@@ -18,14 +18,14 @@ fn @seen() -> i256 [selector=0xd99aa8e2, view, abi_params=[], abi_returns=[word]
 fn @helper() {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5fb11492 !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -48,14 +48,14 @@ fn @setIt() [selector=0x5fb11492, abi_params=[], abi_returns=[], abi_return_para
 fn @constructor() [constructor] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5fb11492 !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -85,14 +85,14 @@ fn @setIt() [selector=0x5fb11492, abi_params=[], abi_returns=[], abi_return_para
 fn @constructor() [constructor] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5fb11492 !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb3, bb2
   bb2:                                            ; preds = bb0
     revert_returndata
@@ -126,14 +126,14 @@ fn @setIt() [selector=0x5fb11492, abi_params=[], abi_returns=[], abi_return_para
 fn @constructor() [constructor] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5fb11492 !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -163,14 +163,14 @@ fn @setIt() [selector=0x5fb11492, abi_params=[], abi_returns=[], abi_return_para
 fn @constructor() [constructor] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5fb11492 !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb3, bb2
   bb2:                                            ; preds = bb0
     revert_returndata
@@ -226,14 +226,14 @@ fn @x() -> i256 [selector=0x0c55699c, view, abi_params=[], abi_returns=[word], a
 fn @init() -> i256 {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5fb11492 !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -256,14 +256,14 @@ fn @setIt() [selector=0x5fb11492, abi_params=[], abi_returns=[], abi_return_para
 fn @constructor() [constructor] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5fb11492 !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4
@@ -307,14 +307,14 @@ fn @seen() -> i256 [selector=0xd99aa8e2, view, abi_params=[], abi_returns=[word]
 fn @helper() {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5fb11492 !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -365,14 +365,14 @@ fn @seen() -> i256 [selector=0xd99aa8e2, view, abi_params=[], abi_returns=[word]
 fn @helper() {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5fb11492 !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata

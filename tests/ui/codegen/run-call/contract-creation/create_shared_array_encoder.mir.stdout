@@ -129,8 +129,8 @@ fn @createPair() -> struct0 [selector=0x9e78fb4f, abi_params=[], abi_returns=[wo
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v27 = gas
     mstore 0, 0xbe9a6555 !metadata(memory=scratch)
+    v27 = gas
     v28 = zext i160 v25 to i256
     v29 = staticcall v27, v28, 28, 4, 0, 32
     jumpi v29, bb4, bb3
@@ -141,8 +141,8 @@ fn @createPair() -> struct0 [selector=0x9e78fb4f, abi_params=[], abi_returns=[wo
     v31 = lt v30, 32
     icall revert_if<tuple_data_too_short>, v31
     v32 = mload 0 !metadata(memory=scratch)
-    v33 = gas
     mstore 0, 0x3602175c !metadata(memory=scratch)
+    v33 = gas
     v34 = zext i160 v25 to i256
     v35 = staticcall v33, v34, 28, 4, 0, 32
     jumpi v35, bb6, bb5
@@ -153,8 +153,8 @@ fn @createPair() -> struct0 [selector=0x9e78fb4f, abi_params=[], abi_returns=[wo
     v37 = lt v36, 32
     icall revert_if<tuple_data_too_short>, v37
     v38 = mload 0 !metadata(memory=scratch)
-    v39 = gas
     mstore 0, 0xee495002 !metadata(memory=scratch)
+    v39 = gas
     v40 = zext i160 v25 to i256
     v41 = staticcall v39, v40, 28, 4, 0, 32
     jumpi v41, bb8, bb7
@@ -165,8 +165,8 @@ fn @createPair() -> struct0 [selector=0x9e78fb4f, abi_params=[], abi_returns=[wo
     v43 = lt v42, 32
     icall revert_if<tuple_data_too_short>, v43
     v44 = mload 0 !metadata(memory=scratch)
-    v45 = gas
     mstore 0, 0x659621b5 !metadata(memory=scratch)
+    v45 = gas
     v46 = zext i160 v25 to i256
     v47 = staticcall v45, v46, 28, 4, 0, 32
     jumpi v47, bb10, bb9
@@ -221,8 +221,8 @@ fn @createSingle() -> struct0 [selector=0xebef2b99, abi_params=[], abi_returns=[
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v19 = gas
     mstore 0, 0xbe9a6555 !metadata(memory=scratch)
+    v19 = gas
     v20 = zext i160 v17 to i256
     v21 = staticcall v19, v20, 28, 4, 0, 32
     jumpi v21, bb4, bb3
@@ -233,8 +233,8 @@ fn @createSingle() -> struct0 [selector=0xebef2b99, abi_params=[], abi_returns=[
     v23 = lt v22, 32
     icall revert_if<tuple_data_too_short>, v23
     v24 = mload 0 !metadata(memory=scratch)
-    v25 = gas
     mstore 0, 0x3602175c !metadata(memory=scratch)
+    v25 = gas
     v26 = zext i160 v17 to i256
     v27 = staticcall v25, v26, 28, 4, 0, 32
     jumpi v27, bb6, bb5
@@ -245,8 +245,8 @@ fn @createSingle() -> struct0 [selector=0xebef2b99, abi_params=[], abi_returns=[
     v29 = lt v28, 32
     icall revert_if<tuple_data_too_short>, v29
     v30 = mload 0 !metadata(memory=scratch)
-    v31 = gas
     mstore 0, 0xee495002 !metadata(memory=scratch)
+    v31 = gas
     v32 = zext i160 v17 to i256
     v33 = staticcall v31, v32, 28, 4, 0, 32
     jumpi v33, bb8, bb7
@@ -257,8 +257,8 @@ fn @createSingle() -> struct0 [selector=0xebef2b99, abi_params=[], abi_returns=[
     v35 = lt v34, 32
     icall revert_if<tuple_data_too_short>, v35
     v36 = mload 0 !metadata(memory=scratch)
-    v37 = gas
     mstore 0, 0x659621b5 !metadata(memory=scratch)
+    v37 = gas
     v38 = zext i160 v17 to i256
     v39 = staticcall v37, v38, 28, 4, 0, 32
     jumpi v39, bb10, bb9

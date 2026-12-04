@@ -274,8 +274,8 @@ fn @f() -> i256 [selector=0x26121ff0, abi_params=[], abi_returns=[word], abi_ret
   bb4:                                            ; preds = bb3
     revert_returndata
   bb5:                                            ; preds = bb3
-    v47 = gas
     mstore 0, 0x57de26a4 !metadata(memory=scratch)
+    v47 = gas
     v48 = zext i160 v45 to i256
     v49 = staticcall v47, v48, 28, 4, 0, 32
     jumpi v49, bb7, bb6

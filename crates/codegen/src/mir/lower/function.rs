@@ -253,14 +253,13 @@ struct FunctionLowerer<'gcx, 'ctx> {
 /// The lowered `{gas: ..., value: ...}` options of an external call.
 #[derive(Clone, Copy)]
 struct LoweredCallOptions {
-    /// The `gas` operand, or `None` when the call forwards the gas left on a target that predates
-    /// EIP-150.
+    /// The `gas` operand, or `None` when the call forwards the gas left.
     ///
-    /// Such a target aborts a call whose gas argument exceeds the gas left, so the operand has to
-    /// withhold the call's own costs and only [`FunctionLowerer::call_gas`] materializes it,
-    /// immediately before the call. Every other case is materialized here: an explicit
-    /// `{gas: ...}` because its expression must run in source order, and `gas()` because
-    /// EIP-150 caps the forwarded gas anyway.
+    /// An explicit `{gas: ...}` is materialized here because its expression must run in source
+    /// order. The gas left is read immediately before the call, by
+    /// [`FunctionLowerer::call_gas`] or `emit_call`, as solc reads it: a target that predates
+    /// EIP-150 aborts a call whose gas argument exceeds the gas left, so there the operand also
+    /// withholds the call's own costs.
     gas: Option<ValueId>,
     /// The `value` operand, zero when the call sends no value.
     value: ValueId,
@@ -802,12 +801,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
     /// Lowers the options of a call that sets none.
     fn default_call_options(&mut self) -> LoweredCallOptions {
         // zero = 0
-        // gas = gas() if can_overcharge_gas_for_call
         // value = zero
         let zero = self.builder.imm(U256::ZERO);
-        let evm_version = self.cx.gcx.sess.opts.evm_version;
-        let gas = evm_version.can_overcharge_gas_for_call().then(|| self.builder.gas());
-        LoweredCallOptions { gas, value: zero, value_set: false, zero }
+        LoweredCallOptions { gas: None, value: zero, value_set: false, zero }
     }
 
     fn validate_enum(&mut self, ty: Ty<'gcx>, value: ValueId) {
