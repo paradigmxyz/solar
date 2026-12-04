@@ -58,9 +58,9 @@ fn @memoryLoop() -> i256 [selector=0x0f61b86c, abi_params=[], abi_returns=[word]
     jump bb1
   bb1:                                            ; preds = bb0, bb3
     v9 = phi [bb0: 0], [bb3: v9]
-    v10 = phi [bb0: ptr<memory> 96], [bb3: v36]
-    v11 = phi [bb0: v0], [bb3: v37]
-    v12 = phi [bb0: 0], [bb3: v42]
+    v10 = phi [bb0: ptr<memory> 96], [bb3: v35]
+    v11 = phi [bb0: v0], [bb3: v36]
+    v12 = phi [bb0: 0], [bb3: v41]
     v13 = lt v12, 2
     jumpi v13, bb4, bb5
   bb5:                                            ; preds = bb1
@@ -70,48 +70,47 @@ fn @memoryLoop() -> i256 [selector=0x0f61b86c, abi_params=[], abi_returns=[word]
   bb4:                                            ; preds = bb1
     v14 = abi_encode [memory_bytes, memory_array<word>], object, selector 0x1403c78f00000000000000000000000000000000000000000000000000000000, args v10, v11
     v15 = address
-    v16 = gas
-    v17 = extcall v15, v14, gas v16
-    v18 = icall returndata_bytes<>
-    v19 = eq v17, false
-    icall revert_if<empty>, v19
-    v20 = abi_decode [bytes32], v18
-    v21 = abi_encode [memory_bytes, memory_array<word>], scratch, args v10, v11
-    v22 = extract_value slice<memory>, v21, 0
-    v23 = extract_value slice<memory>, v21, 1
-    v24 = keccak256 v22, v23
-    v25 = eq v20, v24
-    v26 = eq v25, false
-    icall revert_if<empty>, v26
-    v27 = address
-    v28 = gas
+    v16 = extcall v15, v14
+    v17 = icall returndata_bytes<>
+    v18 = eq v16, false
+    icall revert_if<empty>, v18
+    v19 = abi_decode [bytes32], v17
+    v20 = abi_encode [memory_bytes, memory_array<word>], scratch, args v10, v11
+    v21 = extract_value slice<memory>, v20, 0
+    v22 = extract_value slice<memory>, v20, 1
+    v23 = keccak256 v21, v22
+    v24 = eq v19, v23
+    v25 = eq v24, false
+    icall revert_if<empty>, v25
+    v26 = address
     mstore 0, 0x4c8fe526 !metadata(memory=scratch)
-    v29 = zext i160 v27 to i256
-    v30 = staticcall v28, v29, 28, 4, 0, 0
-    jumpi v30, bb8, bb7
+    v27 = gas
+    v28 = zext i160 v26 to i256
+    v29 = staticcall v27, v28, 28, 4, 0, 0
+    jumpi v29, bb8, bb7
   bb7:                                            ; preds = bb4
     revert_returndata
   bb8:                                            ; preds = bb4
-    v31 = returndatasize
-    v32 = add v31, 31
-    v33 = and v32, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
-    v34 = alloc v33
-    returndatacopy v34, 0, v31
-    v35 = make_memory_slice v34, v31
-    v36 = abi_decode [bytes], v35
-    v37 = alloc zeroed checked 128
-    mstore v37, 3
-    v38 = mload v37
-    v39 = gt v38, 2
-    v40 = eq v39, false
-    icall panic_if<0x32>, v40
-    v41 = ptradd v37, 96
-    mstore v41, 123
+    v30 = returndatasize
+    v31 = add v30, 31
+    v32 = and v31, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v33 = alloc v32
+    returndatacopy v33, 0, v30
+    v34 = make_memory_slice v33, v30
+    v35 = abi_decode [bytes], v34
+    v36 = alloc zeroed checked 128
+    mstore v36, 3
+    v37 = mload v36
+    v38 = gt v37, 2
+    v39 = eq v38, false
+    icall panic_if<0x32>, v39
+    v40 = ptradd v36, 96
+    mstore v40, 123
     jump bb6
   bb6:                                            ; preds = bb8
     jump bb3
   bb3:                                            ; preds = bb6
-    v42 = checked_add uint256, v12, 1
+    v41 = checked_add uint256, v12, 1
     jump bb1
 }
 

@@ -1,0 +1,61 @@
+; === ROOT/tests/ui/codegen/run-call/modifiers/constructor_modifier_twice.sol:ConstructorModifierTwiceBase ===
+@module ConstructorModifierTwiceBase
+; constructor() counted [creation entry]
+fn @constructor() [constructor] {
+  bb0:
+    v0 = sload 0 !metadata(storage=slot(0))
+    v1 = checked_add uint256, v0, 1
+    sstore 0, v1 !metadata(storage=slot(0))
+    jump bb2
+  bb2:                                            ; preds = bb0
+    v2 = sload 0 !metadata(storage=slot(0))
+    v3 = checked_add uint256, v2, 1
+    sstore 0, v3 !metadata(storage=slot(0))
+    jump bb1
+  bb1:                                            ; preds = bb2
+    ret
+}
+
+; getter for `uint256 public count` [selector 0x06661abd]
+fn @count() -> i256 [selector=0x06661abd, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = sload 0 !metadata(storage=slot(0))
+    ret v0
+}
+
+; === ROOT/tests/ui/codegen/run-call/modifiers/constructor_modifier_twice.sol:ConstructorModifierTwice ===
+@module ConstructorModifierTwice
+; constructor() counted [creation entry]
+fn @constructor() [constructor] {
+  bb0:
+    v0 = sload 0 !metadata(storage=slot(0))
+    v1 = checked_add uint256, v0, 1
+    sstore 0, v1 !metadata(storage=slot(0))
+    jump bb3
+  bb3:                                            ; preds = bb0
+    v2 = sload 0 !metadata(storage=slot(0))
+    v3 = checked_add uint256, v2, 1
+    sstore 0, v3 !metadata(storage=slot(0))
+    jump bb2
+  bb2:                                            ; preds = bb3
+    jump bb1
+  bb1:                                            ; preds = bb2
+    v4 = sload 0 !metadata(storage=slot(0))
+    v5 = checked_add uint256, v4, 1
+    sstore 0, v5 !metadata(storage=slot(0))
+    jump bb5
+  bb5:                                            ; preds = bb1
+    v6 = sload 0 !metadata(storage=slot(0))
+    v7 = checked_add uint256, v6, 1
+    sstore 0, v7 !metadata(storage=slot(0))
+    jump bb4
+  bb4:                                            ; preds = bb5
+    ret
+}
+
+; getter for `uint256 public count` [selector 0x06661abd]
+fn @count() -> i256 [selector=0x06661abd, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
+  bb0:
+    v0 = sload 0 !metadata(storage=slot(0))
+    ret v0
+}

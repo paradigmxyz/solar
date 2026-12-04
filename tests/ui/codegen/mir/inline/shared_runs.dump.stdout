@@ -38,9 +38,9 @@ fn @paint() {
 ; function paintUint(uint256 value) private pure returns (string memory)
 fn @paintUint(arg0: i256) -> i256 [may_return_memory] {
   bb0:
-    v0 = gas
     mstore 0, 0xb6eb6316 !metadata(memory=scratch)
     mstore 32, arg0 !metadata(memory=scratch)
+    v0 = gas
     v1 = staticcall v0, 0x7109709ecfa91a80626ff3989d68f67f5b1dd12d, 28, 36, 0, 0
     jumpi v1, bb2, bb1
   bb1 [cold]:                                     ; preds = bb0
@@ -65,10 +65,10 @@ fn @paintUint(arg0: i256) -> i256 [may_return_memory] {
 ; function paintBool(bool value) private pure returns (string memory)
 fn @paintBool() -> i256 [may_return_memory] {
   bb0:
-    v0 = gas
     mstore 0, 0x57177c8e !metadata(memory=scratch)
     mstore 32, 1
-    v2 = staticcall v0, 0x7109709ecfa91a80626ff3989d68f67f5b1dd12d, 28, 36, 0, 0
+    v1 = gas
+    v2 = staticcall v1, 0x7109709ecfa91a80626ff3989d68f67f5b1dd12d, 28, 36, 0, 0
     jumpi v2, bb2, bb1
   bb1 [cold]:                                     ; preds = bb0
     v12 = returndatasize

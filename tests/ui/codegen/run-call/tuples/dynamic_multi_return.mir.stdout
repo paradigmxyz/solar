@@ -92,8 +92,8 @@ fn @strAndNum() -> struct0 [selector=0x713d228b, abi_params=[], abi_returns=[wor
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x713d228b !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb4, bb3
@@ -131,8 +131,8 @@ fn @numAndStr() -> struct0 [selector=0xed19722c, abi_params=[], abi_returns=[wor
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0xed19722c !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb4, bb3
@@ -170,8 +170,8 @@ fn @twoStrings() -> struct0 [selector=0x477be19f, abi_params=[], abi_returns=[wo
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x477be19f !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb4, bb3
@@ -210,8 +210,8 @@ fn @mixed() -> struct4 [selector=0x354df1f9, abi_params=[], abi_returns=[word, w
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x354df1f9 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb4, bb3

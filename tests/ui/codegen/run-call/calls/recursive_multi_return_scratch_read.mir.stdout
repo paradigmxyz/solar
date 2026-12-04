@@ -52,8 +52,8 @@ fn @branch(arg0: i256) -> i256 [selector=0x1c13c0f4, abi_params=[uint256], abi_r
     jump bb3
   bb1:                                            ; preds = bb0
     v1 = address
-    v2 = gas
     mstore 0, 0x7c2efcba !metadata(memory=scratch)
+    v2 = gas
     v3 = zext i160 v1 to i256
     v4 = call v2, v3, 0, 28, 4, 0, 64
     jumpi v4, bb5, bb4
@@ -85,8 +85,8 @@ fn @sequence(arg0: i256) -> struct2 [selector=0x711e3215, abi_params=[uint256], 
     v1 = extract_value struct1, v0, 0
     v2 = extract_value struct1, v0, 1
     v3 = address
-    v4 = gas
     mstore 0, 0x7c2efcba !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v3 to i256
     v6 = call v4, v5, 0, 28, 4, 0, 64
     jumpi v6, bb2, bb1
@@ -129,8 +129,8 @@ fn @loop(arg0: i256) -> struct2 [selector=0x0b7d796e, abi_params=[uint256], abi_
     ret v25
   bb4:                                            ; preds = bb1
     v5 = address
-    v6 = gas
     mstore 0, 0x7c2efcba !metadata(memory=scratch)
+    v6 = gas
     v7 = zext i160 v5 to i256
     v8 = call v6, v7, 0, 28, 4, 0, 64
     jumpi v8, bb8, bb7
@@ -174,8 +174,8 @@ fn @sum(arg0: i256) -> struct1 {
     v5 = extract_value struct1, v4, 0
     v6 = extract_value struct1, v4, 1
     v7 = address
-    v8 = gas
     mstore 0, 0x7c2efcba !metadata(memory=scratch)
+    v8 = gas
     v9 = zext i160 v7 to i256
     v10 = call v8, v9, 0, 28, 4, 0, 64
     jumpi v10, bb5, bb4

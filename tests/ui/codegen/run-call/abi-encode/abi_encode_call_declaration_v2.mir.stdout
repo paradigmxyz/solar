@@ -33,120 +33,115 @@ fn @constructor() [constructor] {
 fn @test() -> i256 [selector=0xf8a8fd6d, view, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
-    v2 = abi_encode [word], object, selector 0xf0fdf83400000000000000000000000000000000000000000000000000000000, args 1
-    v3 = extcall static v0, v2, gas v1
-    v4 = icall returndata_bytes<>
-    jumpi v3, bb1, bb2
+    v1 = abi_encode [word], object, selector 0xf0fdf83400000000000000000000000000000000000000000000000000000000, args 1
+    v2 = extcall static v0, v1
+    v3 = icall returndata_bytes<>
+    jumpi v2, bb1, bb2
   bb2:                                            ; preds = bb0
     jump bb3
   bb1:                                            ; preds = bb0
-    v5 = mload v4
-    v6 = eq v5, 32
+    v4 = mload v3
+    v5 = eq v4, 32
     jump bb3
   bb3:                                            ; preds = bb1, bb2
-    v7 = phi [bb1: v6], [bb2: false]
-    v8 = eq v7, false
-    icall revert_if<empty>, v8
-    v9 = abi_decode [uint256], v4
-    v10 = checked_add uint256, 0, v9
-    v11 = eq v10, 2
-    v12 = eq v11, false
-    icall revert_if<empty>, v12
-    v13 = address
-    v14 = gas
-    v15 = abi_encode [word], object, selector 0xcd580ff300000000000000000000000000000000000000000000000000000000, args 10
-    v16 = extcall static v13, v15, gas v14
-    v17 = icall returndata_bytes<>
-    jumpi v16, bb4, bb5
+    v6 = phi [bb1: v5], [bb2: false]
+    v7 = eq v6, false
+    icall revert_if<empty>, v7
+    v8 = abi_decode [uint256], v3
+    v9 = checked_add uint256, 0, v8
+    v10 = eq v9, 2
+    v11 = eq v10, false
+    icall revert_if<empty>, v11
+    v12 = address
+    v13 = abi_encode [word], object, selector 0xcd580ff300000000000000000000000000000000000000000000000000000000, args 10
+    v14 = extcall static v12, v13
+    v15 = icall returndata_bytes<>
+    jumpi v14, bb4, bb5
   bb5:                                            ; preds = bb3
     jump bb6
   bb4:                                            ; preds = bb3
-    v18 = mload v17
-    v19 = eq v18, 32
+    v16 = mload v15
+    v17 = eq v16, 32
     jump bb6
   bb6:                                            ; preds = bb4, bb5
-    v20 = phi [bb4: v19], [bb5: false]
-    v21 = eq v20, false
-    icall revert_if<empty>, v21
-    v22 = abi_decode [uint256], v17
-    v23 = checked_add uint256, v10, v22
-    v24 = eq v23, 13
-    v25 = eq v24, false
-    icall revert_if<empty>, v25
-    v26 = address
-    v27 = gas
-    v28 = abi_encode [word], object, selector 0xf0fdf83400000000000000000000000000000000000000000000000000000000, args 100
-    v29 = extcall static v26, v28, gas v27
-    v30 = icall returndata_bytes<>
-    jumpi v29, bb7, bb8
+    v18 = phi [bb4: v17], [bb5: false]
+    v19 = eq v18, false
+    icall revert_if<empty>, v19
+    v20 = abi_decode [uint256], v15
+    v21 = checked_add uint256, v9, v20
+    v22 = eq v21, 13
+    v23 = eq v22, false
+    icall revert_if<empty>, v23
+    v24 = address
+    v25 = abi_encode [word], object, selector 0xf0fdf83400000000000000000000000000000000000000000000000000000000, args 100
+    v26 = extcall static v24, v25
+    v27 = icall returndata_bytes<>
+    jumpi v26, bb7, bb8
   bb8:                                            ; preds = bb6
     jump bb9
   bb7:                                            ; preds = bb6
-    v31 = mload v30
-    v32 = eq v31, 32
+    v28 = mload v27
+    v29 = eq v28, 32
     jump bb9
   bb9:                                            ; preds = bb7, bb8
-    v33 = phi [bb7: v32], [bb8: false]
-    v34 = eq v33, false
-    icall revert_if<empty>, v34
-    v35 = abi_decode [uint256], v30
-    v36 = checked_add uint256, v23, v35
-    v37 = eq v36, 114
-    v38 = eq v37, false
-    icall revert_if<empty>, v38
-    v39 = address
-    v40 = gas
-    v41 = abi_encode [word], object, selector 0xf0fdf83400000000000000000000000000000000000000000000000000000000, args 0x3e8
-    v42 = extcall static v39, v41, gas v40
-    v43 = icall returndata_bytes<>
-    jumpi v42, bb10, bb11
+    v30 = phi [bb7: v29], [bb8: false]
+    v31 = eq v30, false
+    icall revert_if<empty>, v31
+    v32 = abi_decode [uint256], v27
+    v33 = checked_add uint256, v21, v32
+    v34 = eq v33, 114
+    v35 = eq v34, false
+    icall revert_if<empty>, v35
+    v36 = address
+    v37 = abi_encode [word], object, selector 0xf0fdf83400000000000000000000000000000000000000000000000000000000, args 0x3e8
+    v38 = extcall static v36, v37
+    v39 = icall returndata_bytes<>
+    jumpi v38, bb10, bb11
   bb11:                                           ; preds = bb9
     jump bb12
   bb10:                                           ; preds = bb9
-    v44 = mload v43
-    v45 = eq v44, 32
+    v40 = mload v39
+    v41 = eq v40, 32
     jump bb12
   bb12:                                           ; preds = bb10, bb11
-    v46 = phi [bb10: v45], [bb11: false]
+    v42 = phi [bb10: v41], [bb11: false]
+    v43 = eq v42, false
+    icall revert_if<empty>, v43
+    v44 = abi_decode [uint256], v39
+    v45 = checked_add uint256, v33, v44
+    v46 = eq v45, 0x45b
     v47 = eq v46, false
     icall revert_if<empty>, v47
-    v48 = abi_decode [uint256], v43
-    v49 = checked_add uint256, v36, v48
-    v50 = eq v49, 0x45b
-    v51 = eq v50, false
-    icall revert_if<empty>, v51
-    v52 = address
-    v53 = gas
-    v54 = abi_encode [word], object, selector 0xcd580ff300000000000000000000000000000000000000000000000000000000, args 0x2710
-    v55 = extcall static v52, v54, gas v53
-    v56 = icall returndata_bytes<>
-    jumpi v55, bb13, bb14
+    v48 = address
+    v49 = abi_encode [word], object, selector 0xcd580ff300000000000000000000000000000000000000000000000000000000, args 0x2710
+    v50 = extcall static v48, v49
+    v51 = icall returndata_bytes<>
+    jumpi v50, bb13, bb14
   bb14:                                           ; preds = bb12
     jump bb15
   bb13:                                           ; preds = bb12
-    v57 = mload v56
-    v58 = eq v57, 32
+    v52 = mload v51
+    v53 = eq v52, 32
     jump bb15
   bb15:                                           ; preds = bb13, bb14
-    v59 = phi [bb13: v58], [bb14: false]
-    v60 = eq v59, false
-    icall revert_if<empty>, v60
-    v61 = abi_decode [uint256], v56
-    v62 = checked_add uint256, v49, v61
-    v63 = eq v62, 0x2b6c
-    v64 = eq v63, false
-    icall revert_if<empty>, v64
-    ret v62
+    v54 = phi [bb13: v53], [bb14: false]
+    v55 = eq v54, false
+    icall revert_if<empty>, v55
+    v56 = abi_decode [uint256], v51
+    v57 = checked_add uint256, v45, v56
+    v58 = eq v57, 0x2b6c
+    v59 = eq v58, false
+    icall revert_if<empty>, v59
+    ret v57
 }
 
 ; function b(uint value) external view returns (uint) [selector 0xcd580ff3]
 fn @b(arg0: i256) -> i256 [selector=0xcd580ff3, view, abi_params=[uint256], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0xf0fdf834 !metadata(memory=scratch)
     mstore 32, arg0 !metadata(memory=scratch)
+    v1 = gas
     v2 = zext i160 v0 to i256
     v3 = staticcall v1, v2, 28, 36, 0, 32
     jumpi v3, bb2, bb1

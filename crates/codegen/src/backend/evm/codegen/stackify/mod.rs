@@ -393,8 +393,8 @@ impl ModuleInfo {
         if !self.returning.contains(func) {
             return None;
         }
-        let inputs = u8::try_from(self.params[func] + 1).ok()?;
-        let outputs = u8::try_from(self.returns[func]).ok()?;
+        let inputs = u16::try_from(self.params[func] + 1).ok()?;
+        let outputs = u16::try_from(self.returns[func]).ok()?;
         Some(CallEffect { ret: 0, effect: StackEffect::new(inputs, outputs) })
     }
 }

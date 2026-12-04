@@ -167,7 +167,10 @@ impl<'gcx> EvmCodegen<'gcx> {
             let label = self.function_labels[&func_id];
             match info.call_effect(func_id) {
                 Some(effect) => self.asm.define_function_label(label, effect),
-                None => self.asm.define_label(label),
+                None => {
+                    debug_assert!(!info.returning.contains(func_id));
+                    self.asm.define_label(label);
+                }
             }
             self.asm.mark_function_entry(label);
             self.mark_block_label_origin(label, &func.blocks[BlockId::ENTRY].label_metadata);
