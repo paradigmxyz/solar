@@ -79,8 +79,10 @@ passes between them stay small and keep SSA and type invariants;
 `lower-evm-shaped` checks legality and advances the phase. Conversion errors
 stop the pipeline, even with `-Zmir-pipeline`; never skip a lowering silently.
 Add instruction legality to `Instruction::unlowered_reason` and type and module
-rules to the phase verifier, and test them under `tests/ui/codegen/mir/`. See
-[docs/MIR.md](docs/MIR.md#phase-model).
+rules to the phase verifier, and test them under `tests/ui/codegen/mir/`.
+Passes may rely on the pipeline order, so never add checks for orders it does
+not produce; a guard goes in the phase verifier only when the rule holds for
+the whole phase. See [docs/MIR.md](docs/MIR.md#phase-model).
 
 ### Operation Schema and ISLE Rules
 
