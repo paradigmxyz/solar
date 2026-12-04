@@ -1146,6 +1146,7 @@ impl FunctionAttributes {
             array_element_bits,
             array_return_element_bits: _,
             cold_hint: _,
+            assembly_writes_memory: _,
             hotness: _,
         } = self;
         *array_element_bits = std::mem::take(array_element_bits)
