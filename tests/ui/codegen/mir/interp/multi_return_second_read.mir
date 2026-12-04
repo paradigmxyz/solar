@@ -1,7 +1,10 @@
-//~ ERROR: codegen cannot lower `entry`: multi-word call result through memory
-//@ compile-flags: --emit=bin -O gas
-// A second read of the multi-return buffer pointer after a call that returns an extra on the stack
-// would load a stale word, so the backend rejects it.
+//@ revisions: none gas size
+//@[none] compile-flags: -O none
+//@[gas] compile-flags: -O gas
+//@[size] compile-flags: -O size
+//@ run-call: 0x00000001 => 0x0000000000000000000000000000000000000000000000000000000000000011
+// Two reads of the multi-return buffer pointer follow one call, so the call publishes its results
+// and both reads find them.
 @module MultiReturnSecondRead
 @phase lowered
 

@@ -380,6 +380,10 @@ struct ModuleInfo {
     /// Whether `entry` is the runtime dispatch entry, whose switch leaves its selector on the
     /// stack.
     emitting_entry: bool,
+    /// Whether a function reads the multi-return buffer pointer without a call binding the read.
+    /// The read may then observe the results of any call, so every multi-word call publishes
+    /// its results.
+    publish_all: bool,
 }
 
 impl ModuleInfo {
@@ -594,16 +598,22 @@ impl<'gcx> EvmCodegen<'gcx> {
         } else {
             DenseBitSet::new_empty(functions)
         };
+        let returns: IndexVec<FunctionId, usize> =
+            module.functions.iter().map(|func| func.return_components().len()).collect();
+        let publish_all = bodies
+            .iter()
+            .any(|&func_id| plan::has_unbound_buffer_read(&module.functions[func_id], &returns));
         let info = ModuleInfo {
             repeated,
             internal,
             returning,
             components,
-            returns: module.functions.iter().map(|func| func.return_components().len()).collect(),
+            returns,
             params: module.functions.iter().map(|func| func.params.len()).collect(),
             objectives: module.functions.iter().map(|func| func.attributes.optimization).collect(),
             entry,
             emitting_entry,
+            publish_all,
         };
 
         // Writes that may reach the spill area. A call into a function that may make one, itself

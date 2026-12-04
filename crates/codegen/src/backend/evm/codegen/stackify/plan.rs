@@ -501,15 +501,7 @@ impl PlannerBase {
         let gas_mode = target.optimization().is_gas();
         let args = argument_values(func)?;
 
-        let mut use_counts = index_vec![0u32; func.num_values()];
-        for block in &func.blocks {
-            for &inst in &block.instructions {
-                func.inst(inst).kind.visit_operands(|operand| use_counts[operand] += 1);
-            }
-            if let Some(term) = &block.terminator {
-                term.visit_operands(|operand| use_counts[operand] += 1);
-            }
-        }
+        let use_counts = use_counts(func);
         let mut remat = DenseBitSet::new_empty(func.num_values());
         let mut skipped = DenseBitSet::new_empty(func.num_insts());
         for value in func.live_values() {
@@ -533,81 +525,24 @@ impl PlannerBase {
             }
         }
 
+        // A pointer read that no call binds may observe the results of any call in the module, so
+        // then every multi-word call publishes its results and no protocol read is elided.
+        let buffer = buffer_calls(func, &info.returns, &use_counts);
         let mut projections = FxHashMap::default();
-        for (block_id, block) in func.blocks.iter_enumerated() {
-            for (idx, &inst) in block.instructions.iter().enumerate() {
-                let Some((callee, _)) = icall(&func.inst(inst).kind) else { continue };
-                let arity = info.returns[callee];
-                if arity <= 1 {
-                    continue;
-                }
-                let Some(Projection { elided, extras, tracked }) =
-                    call_projection(func, block_id, idx, arity)
-                else {
-                    // The reads stay ordinary instructions, so the pointer read is unbound and
-                    // the call publishes its results.
-                    projections.insert(inst, smallvec![None; arity - 1]);
-                    continue;
-                };
-                // The protocol's pointer and addresses have no readers beyond the elided
-                // instructions.
-                let protocol_reads = elided
-                    .iter()
-                    .map(|&inst| {
-                        let operands = func.inst(inst).kind.operands();
-                        operands.iter().filter(|op| tracked.contains(op)).count() as u32
-                    })
-                    .sum::<u32>();
-                let escapes =
-                    tracked.iter().map(|&value| use_counts[value]).sum::<u32>() != protocol_reads;
-                if escapes {
-                    // The reads stay ordinary instructions, so the pointer read is unbound and
-                    // the call publishes its results.
-                    projections.insert(inst, smallvec![None; arity - 1]);
-                    continue;
-                }
-                for &inst in &elided {
-                    skipped.insert(inst);
-                }
-                projections.insert(inst, extras);
-            }
-        }
-        // A read of the multi-return buffer that no call binds may observe the results of a
-        // call whose protocol is not adjacent to it, so such calls publish their results. A
-        // recursive callee publishes to the return area of its fixed frame too: its activations
-        // return on the stack and never use that area, and the frame's spills and locals lie
-        // above it.
         let mut publish = DenseBitSet::new_empty(func.num_insts());
-        if func.instructions().any(|inst| unbound_buffer_read(func, &skipped, inst)) {
-            let blocks = func.inst_block_table();
-            // A call that returns no extra on the stack publishes whenever a read follows it, so
-            // the scan from an earlier call ends there.
-            let owners = projections
-                .iter()
-                .filter(|(_, extras)| extras.iter().all(Option::is_none))
-                .map(|(&inst, _)| inst)
-                .collect::<FxHashSet<_>>();
-            for (&inst, extras) in &projections {
-                if !reaches_unbound_buffer_read(func, cfg, &skipped, &blocks, &owners, inst) {
-                    continue;
-                }
-                // A call that returns an extra on the stack leaves the buffer unwritten.
-                if extras.iter().any(Option::is_some) {
-                    return Err("multi-word call result through memory");
-                }
+        if info.publish_all {
+            for &(inst, arity) in &buffer.calls {
+                projections.insert(inst, smallvec![None; arity - 1]);
                 publish.insert(inst);
             }
-            // A read that some path reaches with no call of this function or write of the word
-            // before it would see a word a caller left.
-            let defined = defined_blocks(func, cfg, &projections);
-            for (block_id, block) in func.blocks.iter_enumerated() {
-                let mut defined = defined[block_id];
-                for &inst in &block.instructions {
-                    if unbound_buffer_read(func, &skipped, inst) && !defined {
-                        return Err("multi-word call result through memory");
-                    }
-                    defined = buffer_pointer_effect(func, &projections, inst).unwrap_or(defined);
+        } else if buffer.unbound {
+            return Err("multi-word call result through memory");
+        } else {
+            for (inst, projection) in buffer.bound {
+                for &inst in &projection.elided {
+                    skipped.insert(inst);
                 }
+                projections.insert(inst, projection.extras);
             }
         }
         // icall f(args); return results -> jump f with the inherited return address
@@ -3963,170 +3898,79 @@ pub(super) fn call_projection(
     Some(Projection { elided, extras, tracked })
 }
 
-/// Whether `inst` reads the multi-return buffer pointer outside the protocol of any call.
-fn unbound_buffer_read(func: &Function, skipped: &DenseBitSet<InstId>, inst: InstId) -> bool {
-    !skipped.contains(inst) && func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
+/// The operand uses of each value of `func`.
+fn use_counts(func: &Function) -> IndexVec<ValueId, u32> {
+    let mut use_counts = index_vec![0u32; func.num_values()];
+    for block in &func.blocks {
+        for &inst in &block.instructions {
+            func.inst(inst).kind.visit_operands(|operand| use_counts[operand] += 1);
+        }
+        if let Some(term) = &block.terminator {
+            term.visit_operands(|operand| use_counts[operand] += 1);
+        }
+    }
+    use_counts
 }
 
-/// Whether a read of the multi-return buffer pointer that no call binds is reachable from
-/// `call` along a path that does not first overwrite the whole word or reach a call that owns it
-/// from there, because it has no extra on the stack and publishes its own results. Only such reads
-/// can observe the call's results, so a call that reaches none need not publish them.
-fn reaches_unbound_buffer_read(
+/// The multi-word calls of a function and what the planner can bind of their protocol.
+struct BufferCalls {
+    /// Each multi-word call, with its number of result words.
+    calls: Vec<(InstId, usize)>,
+    /// The calls whose protocol the planner binds, with its instructions and the values bound to
+    /// the extra results.
+    bound: Vec<(InstId, Projection)>,
+    /// Whether a pointer read of the multi-return buffer stays that no call binds.
+    unbound: bool,
+}
+
+fn buffer_calls(
     func: &Function,
-    cfg: &CfgInfo,
-    skipped: &DenseBitSet<InstId>,
-    blocks: &IndexVec<InstId, Option<BlockId>>,
-    owners: &FxHashSet<InstId>,
-    call: InstId,
-) -> bool {
-    // Scans `insts`: Some(true) at a read, Some(false) at a full overwrite of the word or an
-    // owning call, None when control leaves the block with the word unchanged.
-    let scan = |insts: &[InstId]| {
-        insts.iter().find_map(|&inst| {
-            if unbound_buffer_read(func, skipped, inst) {
-                Some(true)
-            } else if overwrites_buffer_pointer(func, inst) || owners.contains(&inst) {
-                Some(false)
-            } else {
-                None
+    returns: &IndexVec<FunctionId, usize>,
+    use_counts: &IndexVec<ValueId, u32>,
+) -> BufferCalls {
+    let mut buffer = BufferCalls { calls: Vec::new(), bound: Vec::new(), unbound: false };
+    for (block_id, block) in func.blocks.iter_enumerated() {
+        for (idx, &inst) in block.instructions.iter().enumerate() {
+            let Some((callee, _)) = icall(&func.inst(inst).kind) else { continue };
+            let arity = returns[callee];
+            if arity <= 1 {
+                continue;
             }
-        })
-    };
-    let block = blocks[call].expect("a projected call is in a block");
-    let insts = &func.blocks[block].instructions;
-    let position = insts.iter().position(|&inst| inst == call).unwrap();
-    if let Some(found) = scan(&insts[position + 1..]) {
-        return found;
-    }
-    let mut visited = DenseBitSet::new_empty(func.blocks.len());
-    let mut worklist = cfg.successors(block).to_vec();
-    while let Some(block) = worklist.pop() {
-        if !visited.insert(block) {
-            continue;
-        }
-        match scan(&func.blocks[block].instructions) {
-            Some(true) => return true,
-            Some(false) => {}
-            None => worklist.extend_from_slice(cfg.successors(block)),
-        }
-    }
-    false
-}
-
-/// What `inst` does to whether a read of the multi-return buffer pointer sees a word of this
-/// function: a multi-word call or an independent write defines it, and a write of the whole word
-/// that may carry a caller's bytes, such as a memory copy, may restore the caller's word.
-fn buffer_pointer_effect(
-    func: &Function,
-    calls: &FxHashMap<InstId, SmallVec<[Option<ValueId>; 4]>>,
-    inst: InstId,
-) -> Option<bool> {
-    if calls.contains_key(&inst) || overwrites_buffer_pointer(func, inst) {
-        return Some(true);
-    }
-    let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
-    let word = EvmMemoryLayout::WORD_SIZE;
-    let (dest, len) = match func.inst(inst).kind {
-        InstKind::Store(addr, _, PtrLocation::Memory) => {
-            return (func.value_u64(addr) == Some(slot)).then_some(false);
-        }
-        InstKind::Copy(dest, _, len, _)
-        | InstKind::CodeCopy(dest, _, len)
-        | InstKind::DataCopy(_, dest, len) => (dest, len),
-        _ => return None,
-    };
-    func.value_u64(dest)
-        .zip(func.value_u64(len))
-        .is_some_and(|(dest, len)| dest <= slot && slot + word <= dest.saturating_add(len))
-        .then_some(false)
-}
-
-/// Marks the blocks that every path from the entry reaches with the multi-return buffer pointer
-/// defined by this function.
-fn defined_blocks(
-    func: &Function,
-    cfg: &CfgInfo,
-    calls: &FxHashMap<InstId, SmallVec<[Option<ValueId>; 4]>>,
-) -> IndexVec<BlockId, bool> {
-    let effect = func
-        .blocks
-        .iter()
-        .map(|block| {
-            block
-                .instructions
+            buffer.calls.push((inst, arity));
+            let Some(projection) = call_projection(func, block_id, idx, arity) else {
+                buffer.unbound = true;
+                continue;
+            };
+            let Projection { elided, tracked, .. } = &projection;
+            // The protocol's pointer and addresses have no readers beyond the elided instructions.
+            let protocol_reads = elided
                 .iter()
-                .fold(None, |effect, &inst| buffer_pointer_effect(func, calls, inst).or(effect))
-        })
-        .collect::<IndexVec<BlockId, _>>();
-    let mut defined = IndexVec::from_vec(vec![true; func.blocks.len()]);
-    let entry = cfg.rpo().first().copied();
-    // Starts from every block defined and lowers the entry and what it reaches until stable.
-    loop {
-        let mut changed = false;
-        for &block in cfg.rpo() {
-            let before = Some(block) != entry
-                && cfg
-                    .predecessors(block)
-                    .iter()
-                    .all(|&pred| !cfg.is_reachable(pred) || effect[pred].unwrap_or(defined[pred]));
-            if defined[block] != before {
-                defined[block] = before;
-                changed = true;
+                .map(|&inst| {
+                    let operands = func.inst(inst).kind.operands();
+                    operands.iter().filter(|op| tracked.contains(op)).count() as u32
+                })
+                .sum::<u32>();
+            if tracked.iter().map(|&value| use_counts[value]).sum::<u32>() != protocol_reads {
+                buffer.unbound = true;
+                continue;
             }
-        }
-        if !changed {
-            break;
+            buffer.bound.push((inst, projection));
         }
     }
-    defined
+    buffer.unbound |= func.instructions().any(|inst| {
+        func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
+            && !buffer.bound.iter().any(|(_, projection)| projection.elided.contains(&inst))
+    });
+    buffer
 }
 
-/// Whether `inst` writes the whole word of the multi-return buffer pointer with bytes that cannot
-/// depend on it or on memory a caller left: a store of a value computed from constants and
-/// calldata, or a constant-range copy from calldata, code, or data at such an offset. A memory
-/// copy, a returndata copy, or a stored function argument or memory read may carry the pointer, so
-/// none counts.
-fn overwrites_buffer_pointer(func: &Function, inst: InstId) -> bool {
-    let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
-    let word = EvmMemoryLayout::WORD_SIZE;
-    let (dest, len) = match func.inst(inst).kind {
-        InstKind::Store(addr, value, PtrLocation::Memory) => {
-            return func.value_u64(addr) == Some(slot) && independent_of_memory(func, value, 8);
-        }
-        InstKind::Copy(dest, src, len, PtrLocation::Calldata)
-        | InstKind::CodeCopy(dest, src, len)
-            if independent_of_memory(func, src, 8) =>
-        {
-            (dest, len)
-        }
-        InstKind::DataCopy(_, dest, len) => (dest, len),
-        _ => return false,
-    };
-    func.value_u64(dest)
-        .zip(func.value_u64(len))
-        .is_some_and(|(dest, len)| dest <= slot && slot + word <= dest.saturating_add(len))
-}
-
-/// Whether `value` is computed from constants and calldata at constant-derived offsets by pure
-/// instructions, at most `depth` deep.
-fn independent_of_memory(func: &Function, value: ValueId, depth: u32) -> bool {
-    match func.value(value) {
-        Value::Immediate(_) => true,
-        &Value::Inst(inst) => {
-            let kind = &func.inst(inst).kind;
-            // A phi's input depends on the branch that chose it, which the operands do not show.
-            depth > 0
-                && !matches!(kind, InstKind::Phi(_))
-                && (kind.effect_kind() == EffectKind::Pure
-                    || matches!(
-                        kind,
-                        InstKind::Load(_, PtrLocation::Calldata) | InstKind::CalldataSize
-                    ))
-                && kind.operands().iter().all(|&op| independent_of_memory(func, op, depth - 1))
-        }
-        _ => false,
-    }
+/// Whether `func` reads the multi-return buffer pointer outside the protocol the planner binds to
+/// a call.
+pub(super) fn has_unbound_buffer_read(
+    func: &Function,
+    returns: &IndexVec<FunctionId, usize>,
+) -> bool {
+    buffer_calls(func, returns, &use_counts(func)).unbound
 }
 
 /// Values computed by stable single-opcode arithmetic, calldata loads, and casts from words
