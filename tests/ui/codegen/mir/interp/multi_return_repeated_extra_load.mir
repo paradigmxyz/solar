@@ -1,0 +1,29 @@
+//@ revisions: none gas size
+//@[none] compile-flags: -O none
+//@[gas] compile-flags: -O gas
+//@[size] compile-flags: -O size
+//@ run-call: 0x00000001 => 0x0000000000000000000000000000000000000000000000000000000000000011
+// The extra result is loaded twice, which the stack projection does not bind, so the call
+// publishes its results and both loads read them.
+@module MultiReturnRepeatedExtraLoad
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    v0 = icall @pair
+    v1 = mload 0
+    v2 = frame_load multi_return, word, 0
+    v3 = add v2, 32
+    v4 = mload v3
+    v5 = mload v3
+    v6 = add v0, v4
+    v7 = add v6, v5
+    v8 = add v7, v1
+    mstore 0x200, v8
+    returndata 0x200, 32
+}
+
+fn @pair() [return_abi=[i256, i256]] {
+  bb0:
+    ret 3, 7
+}

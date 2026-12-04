@@ -544,7 +544,10 @@ impl PlannerBase {
                 let Some(Projection { elided, extras, tracked }) =
                     call_projection(func, block_id, idx, arity)
                 else {
-                    return Err("multi-word call result through memory");
+                    // The reads stay ordinary instructions, so the pointer read is unbound and
+                    // the call publishes its results.
+                    projections.insert(inst, smallvec![None; arity - 1]);
+                    continue;
                 };
                 // The protocol's pointer and addresses have no readers beyond the elided
                 // instructions.
@@ -4058,27 +4061,18 @@ fn defined_blocks(
     defined
 }
 
-/// Whether `inst` writes the whole word of the multi-return buffer pointer, by a store to it or a
-/// constant-range copy that covers it. A memory copy counts only when its source is a constant
-/// range that does not touch the word, since it could read the word it writes.
+/// Whether `inst` writes the whole word of the multi-return buffer pointer with bytes that cannot
+/// depend on it: a store of a constant, or a constant-range copy from calldata, returndata, code,
+/// or data. A memory copy or a stored value may carry the pointer, so neither counts.
 fn overwrites_buffer_pointer(func: &Function, inst: InstId) -> bool {
     let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
     let word = EvmMemoryLayout::WORD_SIZE;
     let (dest, len) = match func.inst(inst).kind {
-        InstKind::Store(addr, _, PtrLocation::Memory) => return func.value_u64(addr) == Some(slot),
-        InstKind::Copy(dest, src, len, PtrLocation::Memory) => {
-            let reads_word = func
-                .value_u64(src)
-                .zip(func.value_u64(len))
-                .is_none_or(|(src, len)| src < slot + word && slot < src.saturating_add(len));
-            if reads_word {
-                return false;
-            }
-            (dest, len)
+        InstKind::Store(addr, value, PtrLocation::Memory) => {
+            return func.value_u64(addr) == Some(slot) && func.value_u64(value).is_some();
         }
-        InstKind::Copy(dest, _, len, _)
-        | InstKind::CodeCopy(dest, _, len)
-        | InstKind::DataCopy(_, dest, len) => (dest, len),
+        InstKind::Copy(dest, _, len, location) if location != PtrLocation::Memory => (dest, len),
+        InstKind::CodeCopy(dest, _, len) | InstKind::DataCopy(_, dest, len) => (dest, len),
         _ => return false,
     };
     func.value_u64(dest)
