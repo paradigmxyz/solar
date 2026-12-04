@@ -30,11 +30,11 @@ fn @eval(arg0: i256) -> i256 [selector=0xd54e4ce7, abi_params=[function], abi_re
     v0 = and arg0, 0xffffffff
     v1 = shl v0, 224
     v2 = shr arg0, 32
-    v3 = gas
-    v4 = shr v1, 224
-    mstore 0, v4 !metadata(memory=scratch)
+    v3 = shr v1, 224
+    mstore 0, v3 !metadata(memory=scratch)
     mstore 32, 7 !metadata(memory=scratch)
-    v5 = call v3, v2, 0, 28, 36, 0, 32
+    v4 = gas
+    v5 = call v4, v2, 0, 28, 36, 0, 32
     jumpi v5, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -54,28 +54,28 @@ fn @t() -> i256 [selector=0x92d0d153, abi_params=[], abi_returns=[word], abi_ret
     v2 = or v1, 1
     sstore 0, v2 !metadata(storage=slot(0))
     v3 = address
-    v4 = gas
-    v5 = datasize ExternalFunctionPointerHigherOrderTarget_creation_code_0
-    v6 = fmp
-    datacopy ExternalFunctionPointerHigherOrderTarget_creation_code_0, v6, v5
-    v7 = create 0, v6, v5
-    v8 = ne v7, i160 0
-    jumpi v8, bb2, bb1
+    v4 = datasize ExternalFunctionPointerHigherOrderTarget_creation_code_0
+    v5 = fmp
+    datacopy ExternalFunctionPointerHigherOrderTarget_creation_code_0, v5, v4
+    v6 = create 0, v5, v4
+    v7 = ne v6, i160 0
+    jumpi v7, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v9 = zext i160 v7 to i256
-    v10 = shl v9, 32
-    v11 = or v10, 0xcae57913
+    v8 = zext i160 v6 to i256
+    v9 = shl v8, 32
+    v10 = or v9, 0xcae57913
     mstore 0, 0xf018a0a7 !metadata(memory=scratch)
-    v12 = shl v11, 64
-    mstore 32, v12 !metadata(memory=scratch)
-    v13 = zext i160 v3 to i256
-    v14 = extcodesize v13
-    v15 = eq v14, 0
-    icall revert_if<target_contract_has_no_code>, v15
+    v11 = shl v10, 64
+    mstore 32, v11 !metadata(memory=scratch)
+    v12 = zext i160 v3 to i256
+    v13 = extcodesize v12
+    v14 = eq v13, 0
+    icall revert_if<target_contract_has_no_code>, v14
+    v15 = gas
     v16 = zext i160 v3 to i256
-    v17 = call v4, v16, 0, 28, 36, 0, 0
+    v17 = call v15, v16, 0, 28, 36, 0, 0
     jumpi v17, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata

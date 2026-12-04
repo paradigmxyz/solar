@@ -29,20 +29,20 @@ fn @constructor(arg0: i160) [constructor, abi_params=[address]] {
 ; function recordFirst(DynamicSink sink) internal
 fn @recordFirst(arg0: i160) {
   bb0:
-    v0 = gas
-    v1 = alloc 64
-    mstore v1, 5
-    v2 = ptradd v1, 32
-    mstore v2, 0x6669727374000000000000000000000000000000000000000000000000000000
-    v3 = abi_encode [word<uint160>, memory_bytes], scratch, selector 0x1b2c69800000000000000000000000000000000000000000000000000000000, args 1, v1
-    v4 = extract_value slice<memory>, v3, 0
-    v5 = extract_value slice<memory>, v3, 1
-    v6 = zext i160 arg0 to i256
-    v7 = extcodesize v6
-    v8 = eq v7, 0
-    icall revert_if<target_contract_has_no_code>, v8
+    v0 = alloc 64
+    mstore v0, 5
+    v1 = ptradd v0, 32
+    mstore v1, 0x6669727374000000000000000000000000000000000000000000000000000000
+    v2 = abi_encode [word<uint160>, memory_bytes], scratch, selector 0x1b2c69800000000000000000000000000000000000000000000000000000000, args 1, v0
+    v3 = extract_value slice<memory>, v2, 0
+    v4 = extract_value slice<memory>, v2, 1
+    v5 = zext i160 arg0 to i256
+    v6 = extcodesize v5
+    v7 = eq v6, 0
+    icall revert_if<target_contract_has_no_code>, v7
+    v8 = gas
     v9 = zext i160 arg0 to i256
-    v10 = call v0, v9, 0, v4, v5, 0, 0
+    v10 = call v8, v9, 0, v3, v4, 0, 0
     jumpi v10, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -53,20 +53,20 @@ fn @recordFirst(arg0: i160) {
 ; function recordSecond(DynamicSink sink) internal
 fn @recordSecond(arg0: i160) {
   bb0:
-    v0 = gas
-    v1 = alloc 64
-    mstore v1, 6
-    v2 = ptradd v1, 32
-    mstore v2, 0x7365636f6e640000000000000000000000000000000000000000000000000000
-    v3 = abi_encode [word<uint160>, memory_bytes], scratch, selector 0x1b2c69800000000000000000000000000000000000000000000000000000000, args 2, v1
-    v4 = extract_value slice<memory>, v3, 0
-    v5 = extract_value slice<memory>, v3, 1
-    v6 = zext i160 arg0 to i256
-    v7 = extcodesize v6
-    v8 = eq v7, 0
-    icall revert_if<target_contract_has_no_code>, v8
+    v0 = alloc 64
+    mstore v0, 6
+    v1 = ptradd v0, 32
+    mstore v1, 0x7365636f6e640000000000000000000000000000000000000000000000000000
+    v2 = abi_encode [word<uint160>, memory_bytes], scratch, selector 0x1b2c69800000000000000000000000000000000000000000000000000000000, args 2, v0
+    v3 = extract_value slice<memory>, v2, 0
+    v4 = extract_value slice<memory>, v2, 1
+    v5 = zext i160 arg0 to i256
+    v6 = extcodesize v5
+    v7 = eq v6, 0
+    icall revert_if<target_contract_has_no_code>, v7
+    v8 = gas
     v9 = zext i160 arg0 to i256
-    v10 = call v0, v9, 0, v4, v5, 0, 0
+    v10 = call v8, v9, 0, v3, v4, 0, 0
     jumpi v10, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -105,8 +105,8 @@ fn @run() -> i256 [selector=0xc0406226, abi_params=[], abi_returns=[word], abi_r
   bb3:                                            ; preds = bb2
     revert_returndata
   bb4:                                            ; preds = bb2
-    v12 = gas
     mstore 0, 0x305f72b7 !metadata(memory=scratch)
+    v12 = gas
     v13 = zext i160 v2 to i256
     v14 = staticcall v12, v13, 28, 4, 0, 32
     jumpi v14, bb6, bb5

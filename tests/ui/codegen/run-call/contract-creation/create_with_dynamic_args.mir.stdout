@@ -61,8 +61,8 @@ fn @makeAndRead() -> struct0 [selector=0x42c589ac, abi_params=[], abi_returns=[w
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v11 = gas
     mstore 0, 0x6fdde03 !metadata(memory=scratch)
+    v11 = gas
     v12 = zext i160 v9 to i256
     v13 = staticcall v11, v12, 28, 4, 0, 0
     jumpi v13, bb4, bb3
@@ -77,8 +77,8 @@ fn @makeAndRead() -> struct0 [selector=0x42c589ac, abi_params=[], abi_returns=[w
     v18 = make_memory_slice v17, v14
     v19 = abi_decode [bytes], v18
     v20 = mload v19
-    v21 = gas
     mstore 0, 0x313ce567 !metadata(memory=scratch)
+    v21 = gas
     v22 = zext i160 v9 to i256
     v23 = staticcall v21, v22, 28, 4, 0, 32
     jumpi v23, bb6, bb5

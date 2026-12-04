@@ -11,22 +11,22 @@ fn @f(arg0: slice<calldata>) -> ptr<memory> [selector=0x5dc12891, pure, abi_para
 fn @g(arg0: slice<calldata>, arg1: i256) -> ptr<memory> [selector=0x1fd55338, view, abi_params=[array<2, array<3, uint256>>, uint256], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
   bb0:
     v0 = address
-    v1 = gas
-    v2 = extract_value slice<calldata>, arg0, 1
-    v3 = lt arg1, v2
-    v4 = eq v3, false
-    icall panic_if<0x32>, v4
-    v5 = extract_value slice<calldata>, arg0, 0
-    v6 = mul arg1, 96
-    v7 = ptrtoint ptr<calldata> v5 to i256
-    v8 = add v7, v6
-    v9 = inttoptr i256 v8 to ptr<calldata>
-    v10 = make_calldata_slice v9, 3
-    v11 = abi_encode [array<3, word>], scratch, selector 0x5dc1289100000000000000000000000000000000000000000000000000000000, args v10
-    v12 = extract_value slice<memory>, v11, 0
-    v13 = extract_value slice<memory>, v11, 1
+    v1 = extract_value slice<calldata>, arg0, 1
+    v2 = lt arg1, v1
+    v3 = eq v2, false
+    icall panic_if<0x32>, v3
+    v4 = extract_value slice<calldata>, arg0, 0
+    v5 = mul arg1, 96
+    v6 = ptrtoint ptr<calldata> v4 to i256
+    v7 = add v6, v5
+    v8 = inttoptr i256 v7 to ptr<calldata>
+    v9 = make_calldata_slice v8, 3
+    v10 = abi_encode [array<3, word>], scratch, selector 0x5dc1289100000000000000000000000000000000000000000000000000000000, args v9
+    v11 = extract_value slice<memory>, v10, 0
+    v12 = extract_value slice<memory>, v10, 1
+    v13 = gas
     v14 = zext i160 v0 to i256
-    v15 = staticcall v1, v14, v12, v13, 0, 0
+    v15 = staticcall v13, v14, v11, v12, 0, 0
     jumpi v15, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -78,29 +78,29 @@ fn @h(arg0: slice<calldata>) -> ptr<memory> [selector=0x94e17704, pure, abi_para
 fn @i(arg0: slice<calldata>, arg1: i256) -> ptr<memory> [selector=0x18e849a4, view, abi_params=[array<2, array<3, uint8>>, uint256], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
   bb0:
     v0 = address
-    v1 = gas
-    v2 = extract_value slice<calldata>, arg0, 1
-    v3 = lt arg1, v2
-    v4 = eq v3, false
-    icall panic_if<0x32>, v4
-    v5 = extract_value slice<calldata>, arg0, 0
-    v6 = mul arg1, 96
-    v7 = ptrtoint ptr<calldata> v5 to i256
-    v8 = add v7, v6
-    v9 = inttoptr i256 v8 to ptr<calldata>
-    v10 = make_calldata_slice v9, 3
-    v11 = extract_value slice<calldata>, v10, 0
+    v1 = extract_value slice<calldata>, arg0, 1
+    v2 = lt arg1, v1
+    v3 = eq v2, false
+    icall panic_if<0x32>, v3
+    v4 = extract_value slice<calldata>, arg0, 0
+    v5 = mul arg1, 96
+    v6 = ptrtoint ptr<calldata> v4 to i256
+    v7 = add v6, v5
+    v8 = inttoptr i256 v7 to ptr<calldata>
+    v9 = make_calldata_slice v8, 3
+    v10 = extract_value slice<calldata>, v9, 0
     jump bb1
   bb1:                                            ; preds = bb0, bb2
-    v12 = phi [bb0: 0], [bb2: v19]
-    v13 = lt v12, 3
-    jumpi v13, bb2, bb3
+    v11 = phi [bb0: 0], [bb2: v18]
+    v12 = lt v11, 3
+    jumpi v12, bb2, bb3
   bb3:                                            ; preds = bb1
-    v20 = abi_encode [array<3, word<uint8>>], scratch, selector 0x94e1770400000000000000000000000000000000000000000000000000000000, args v10
-    v21 = extract_value slice<memory>, v20, 0
-    v22 = extract_value slice<memory>, v20, 1
+    v19 = abi_encode [array<3, word<uint8>>], scratch, selector 0x94e1770400000000000000000000000000000000000000000000000000000000, args v9
+    v20 = extract_value slice<memory>, v19, 0
+    v21 = extract_value slice<memory>, v19, 1
+    v22 = gas
     v23 = zext i160 v0 to i256
-    v24 = staticcall v1, v23, v21, v22, 0, 0
+    v24 = staticcall v22, v23, v20, v21, 0, 0
     jumpi v24, bb5, bb4
   bb4:                                            ; preds = bb3
     revert_returndata
@@ -114,12 +114,12 @@ fn @i(arg0: slice<calldata>, arg1: i256) -> ptr<memory> [selector=0x18e849a4, vi
     v30 = abi_decode [bytes], v29
     ret v30
   bb2:                                            ; preds = bb1
-    v14 = mul v12, 32
-    v15 = ptrtoint ptr<calldata> v11 to i256
-    v16 = add v15, v14
-    v17 = calldataload v16
-    v18 = gt v17, 255
-    icall revert_if<empty>, v18
-    v19 = add v12, 1
+    v13 = mul v11, 32
+    v14 = ptrtoint ptr<calldata> v10 to i256
+    v15 = add v14, v13
+    v16 = calldataload v15
+    v17 = gt v16, 255
+    icall revert_if<empty>, v17
+    v18 = add v11, 1
     jump bb1
 }

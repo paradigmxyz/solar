@@ -31,12 +31,12 @@ fn @noop() [selector=0x5dfc2e4a, abi_params=[], abi_returns=[], abi_return_param
 ; function direct() external [selector 0x222b1407]
 fn @direct() [selector=0x222b1407, abi_params=[], abi_returns=[], abi_return_params=[]] {
   bb0:
-    v0 = gas
     mstore 0, 0x5dfc2e4a !metadata(memory=scratch)
-    v1 = extcodesize 0
-    v2 = eq v1, 0
-    icall revert_if<target_contract_has_no_code>, v2
-    v3 = call v0, 0, 0, 28, 4, 0, 0
+    v0 = extcodesize 0
+    v1 = eq v0, 0
+    icall revert_if<target_contract_has_no_code>, v1
+    v2 = gas
+    v3 = call v2, 0, 0, 28, 4, 0, 0
     jumpi v3, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -47,12 +47,12 @@ fn @direct() [selector=0x222b1407, abi_params=[], abi_returns=[], abi_return_par
 ; function pointer() external [selector 0x2f5f3b3c]
 fn @pointer() [selector=0x2f5f3b3c, abi_params=[], abi_returns=[], abi_return_params=[]] {
   bb0:
-    v0 = gas
     mstore 0, 0x5dfc2e4a !metadata(memory=scratch)
-    v1 = extcodesize 0
-    v2 = eq v1, 0
-    icall revert_if<target_contract_has_no_code>, v2
-    v3 = call v0, 0, 0, 28, 4, 0, 0
+    v0 = extcodesize 0
+    v1 = eq v0, 0
+    icall revert_if<target_contract_has_no_code>, v1
+    v2 = gas
+    v3 = call v2, 0, 0, 28, 4, 0, 0
     jumpi v3, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -64,11 +64,11 @@ fn @pointer() [selector=0x2f5f3b3c, abi_params=[], abi_returns=[], abi_return_pa
 fn @libraryCall() [selector=0x239b86e9, abi_params=[], abi_returns=[], abi_return_params=[]] {
   bb0:
     mstore 0, 0x5dfc2e4a !metadata(memory=scratch)
-    v0 = gas
-    v1 = extcodesize 0x1111111111111111111111111111111111111111
-    v2 = eq v1, 0
-    icall revert_if<target_contract_has_no_code>, v2
-    v3 = delegatecall v0, 0x1111111111111111111111111111111111111111, 28, 4, 0, 0
+    v0 = extcodesize 0x1111111111111111111111111111111111111111
+    v1 = eq v0, 0
+    icall revert_if<target_contract_has_no_code>, v1
+    v2 = gas
+    v3 = delegatecall v2, 0x1111111111111111111111111111111111111111, 28, 4, 0, 0
     jumpi v3, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -79,12 +79,12 @@ fn @libraryCall() [selector=0x239b86e9, abi_params=[], abi_returns=[], abi_retur
 ; function tryDirect() external [selector 0x45eca8af]
 fn @tryDirect() [selector=0x45eca8af, abi_params=[], abi_returns=[], abi_return_params=[]] {
   bb0:
-    v0 = gas
     mstore 0, 0x5dfc2e4a !metadata(memory=scratch)
-    v1 = extcodesize 0
-    v2 = eq v1, 0
-    icall revert_if<target_contract_has_no_code>, v2
-    v3 = call v0, 0, 0, 28, 4, 0, 0
+    v0 = extcodesize 0
+    v1 = eq v0, 0
+    icall revert_if<target_contract_has_no_code>, v1
+    v2 = gas
+    v3 = call v2, 0, 0, 28, 4, 0, 0
     jumpi v3, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4
@@ -102,12 +102,12 @@ fn @tryDirect() [selector=0x45eca8af, abi_params=[], abi_returns=[], abi_return_
 ; function tryPointer() external [selector 0xce20ef7a]
 fn @tryPointer() [selector=0xce20ef7a, abi_params=[], abi_returns=[], abi_return_params=[]] {
   bb0:
-    v0 = gas
     mstore 0, 0x5dfc2e4a !metadata(memory=scratch)
-    v1 = extcodesize 0
-    v2 = eq v1, 0
-    icall revert_if<target_contract_has_no_code>, v2
-    v3 = call v0, 0, 0, 28, 4, 0, 0
+    v0 = extcodesize 0
+    v1 = eq v0, 0
+    icall revert_if<target_contract_has_no_code>, v1
+    v2 = gas
+    v3 = call v2, 0, 0, 28, 4, 0, 0
     jumpi v3, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4
@@ -125,12 +125,12 @@ fn @tryPointer() [selector=0xce20ef7a, abi_params=[], abi_returns=[], abi_return
 ; function tryStatic() external view [selector 0x54f223e3]
 fn @tryStatic() [selector=0x54f223e3, view, abi_params=[], abi_returns=[], abi_return_params=[]] {
   bb0:
-    v0 = gas
     mstore 0, 0x5dfc2e4a !metadata(memory=scratch)
-    v1 = extcodesize 0
-    v2 = eq v1, 0
-    icall revert_if<target_contract_has_no_code>, v2
-    v3 = staticcall v0, 0, 28, 4, 0, 0
+    v0 = extcodesize 0
+    v1 = eq v0, 0
+    icall revert_if<target_contract_has_no_code>, v1
+    v2 = gas
+    v3 = staticcall v2, 0, 28, 4, 0, 0
     jumpi v3, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4
@@ -149,14 +149,14 @@ fn @tryStatic() [selector=0x54f223e3, view, abi_params=[], abi_returns=[], abi_r
 fn @trySelf() -> i1 [selector=0xf948cf5e, abi_params=[], abi_returns=[word<bool>], abi_return_params=[bool]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5dfc2e4a !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4
@@ -174,23 +174,22 @@ fn @trySelf() -> i1 [selector=0xf948cf5e, abi_params=[], abi_returns=[word<bool>
 ; function lowLevel() external returns (bool success) [selector 0x5e4fa723]
 fn @lowLevel() -> i1 [selector=0x5e4fa723, abi_params=[], abi_returns=[word<bool>], abi_return_params=[bool]] {
   bb0:
-    v0 = gas
-    v1 = extcall i160 0, ptr<memory> 96, gas v0
-    ret v1
+    v0 = extcall i160 0, ptr<memory> 96
+    ret v0
 }
 
 ; function selfCall() external returns (bool) [selector 0x8dae0159]
 fn @selfCall() -> i1 [selector=0x8dae0159, abi_params=[], abi_returns=[word<bool>], abi_return_params=[bool]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5dfc2e4a !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -230,14 +229,14 @@ fn @deploy() [selector=0x775c300c, abi_params=[], abi_returns=[], abi_return_par
 fn @constructor() [constructor] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x5dfc2e4a !metadata(memory=scratch)
-    v2 = zext i160 v0 to i256
-    v3 = extcodesize v2
-    v4 = eq v3, 0
-    icall revert_if<target_contract_has_no_code>, v4
+    v1 = zext i160 v0 to i256
+    v2 = extcodesize v1
+    v3 = eq v2, 0
+    icall revert_if<target_contract_has_no_code>, v3
+    v4 = gas
     v5 = zext i160 v0 to i256
-    v6 = call v1, v5, 0, 28, 4, 0, 0
+    v6 = call v4, v5, 0, 28, 4, 0, 0
     jumpi v6, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4
