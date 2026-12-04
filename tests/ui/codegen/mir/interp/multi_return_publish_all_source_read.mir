@@ -1,0 +1,28 @@
+//@ revisions: none gas size
+//@[none] compile-flags: -O none
+//@[gas] compile-flags: -O gas
+//@[size] compile-flags: -O size
+//@ run-call: 0x00000001 => 0x0000000000000000000000000000000000000000000000000000000000000080
+// The buffer address escapes, so the planner cannot bind the call and every call of the module
+// publishes. A source read of scratch word 0x20 after the call then sees the published pointer
+// where solc leaves the word alone (CODEGEN-034).
+@module MultiReturnPublishAllSourceRead
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    mstore 0x20, 0x2a
+    v0 = icall @pair
+    v1 = frame_load multi_return, word, 0
+    mstore 0x100, v1
+    v2 = add v1, 32
+    v3 = mload v2
+    v4 = mload 0x20
+    mstore 0x200, v4
+    returndata 0x200, 32
+}
+
+fn @pair() [return_abi=[i256, i256]] {
+  bb0:
+    ret 3, 7
+}
