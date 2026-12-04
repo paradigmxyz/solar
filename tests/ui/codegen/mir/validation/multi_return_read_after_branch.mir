@@ -1,0 +1,27 @@
+//~ ERROR: codegen cannot lower `entry`: multi-word call result through memory
+//@ compile-flags: --emit=bin -O gas
+// One branch reaches the pointer read after a call and the other straight from the entry, where it
+// would see a word no call published, so the backend rejects the function.
+@module MultiReturnReadAfterBranch
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    v0 = calldataload 0
+    v3 = ne v0, 0
+    jumpi v3, bb1, bb2
+  bb1:
+    v1 = icall @pair
+    jump bb3
+  bb2:
+    jump bb3
+  bb3:
+    v2 = frame_load multi_return, word, 0
+    mstore 0, v2
+    returndata 0, 32
+}
+
+fn @pair() [return_abi=[i256, i256]] {
+  bb0:
+    ret 3, 7
+}
