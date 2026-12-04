@@ -205,7 +205,7 @@ pub struct RunArgs {
     /// The tier to ask for.
     #[arg(long, value_enum, default_value = "certified")]
     pub tier: TierArg,
-    /// Stops after the request: prints the PREPARED line, runs no proof.
+    /// Stops after preparing the request and any requested differential check.
     #[arg(long)]
     pub prepare_only: bool,
     /// Skips the negative controls, a caveat that keeps the run below CERTIFIED.

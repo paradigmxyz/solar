@@ -4,7 +4,10 @@
 use super::{DRIVER, Scratch, solar};
 use snapbox::{assert_data_eq, str};
 use solar_certify::provenance::{CleanTree, clean_tree};
-use std::process::{Command, Output};
+use std::{
+    os::unix::fs::PermissionsExt,
+    process::{Command, Output},
+};
 
 impl Scratch {
     /// Runs `run --prepare-only` on `counter.sol` with the escape hatches a scratch checkout
@@ -81,8 +84,6 @@ fn a_prepared_run_exits_zero() {
 
 #[test]
 fn a_requested_cross_check_binds_the_source_and_runtime() {
-    use std::os::unix::fs::PermissionsExt;
-
     let Some(solar) = solar() else {
         assert!(std::env::var_os("CI").is_none(), "no solar binary: cargo build --bin solar");
         return;

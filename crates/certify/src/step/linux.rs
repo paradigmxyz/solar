@@ -8,7 +8,7 @@ use crate::{
     util,
 };
 use solar_certify_schema::Body;
-use std::process::Command;
+use std::{os::unix::process::ExitStatusExt, process::Command};
 
 /// Runs `argv` as the step describes and returns its exit status (128 + the signal when a
 /// signal ended it, as a shell reports it). However the step ends, its cgroup is released
@@ -102,7 +102,6 @@ fn run_in(
         }
         util::write(path, admission.write())?;
     }
-    use std::os::unix::process::ExitStatusExt;
     Ok(Ran::Exited(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))))
 }
 
