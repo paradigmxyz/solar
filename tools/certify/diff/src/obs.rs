@@ -6,9 +6,11 @@
 use alloy_primitives::U256;
 use std::{collections::BTreeMap, fmt::Write as _};
 
-/// One external call from the fixed caller to the fixed callee.
+/// One external call to the fixed callee.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
+    /// The account sending the call.
+    pub caller: u64,
     /// The call data.
     pub data: Vec<u8>,
     /// The call value.

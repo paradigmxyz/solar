@@ -47,6 +47,8 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallDoc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
     pub calldata: String,
     pub value: String,
     pub storage: Vec<String>,
@@ -131,6 +133,25 @@ pub struct LeanDoc {
     pub log: String,
 }
 
+/// One step of a targeted sequence, including the initial state and the agreed result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceStep {
+    pub function: String,
+    pub call: CallDoc,
+    pub expected: SequenceResult,
+}
+
+/// The reference observation checked by each leg.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceResult {
+    pub success: bool,
+    pub output: String,
+    pub logs: Vec<(Vec<String>, String)>,
+    pub storage: Vec<String>,
+}
+
 /// A check that ran its legs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -156,6 +177,8 @@ pub struct Report {
     pub solc_resource_limited: usize,
     pub functions: Vec<FunctionDoc>,
     pub incomplete_functions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequence: Vec<SequenceStep>,
     pub deployment: Deployment,
     pub divergences: Vec<Divergence>,
     pub lean: LeanDoc,
