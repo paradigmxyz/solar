@@ -1,0 +1,38 @@
+//@ revisions: none gas size
+//@[none] compile-flags: -O none
+//@[gas] compile-flags: -O gas
+//@[size] compile-flags: -O size
+//@ run-call: 0x00000001 => 0x000000000000000000000000000000000000000000000000000000000000000a
+// An internal helper calls a multi-word function, branches, and reads the pointer in a successor.
+// The call dominates the read, so the read belongs to the helper's own call and is accepted.
+@module MultiReturnBranchRead
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    v0 = calldataload 0
+    v1 = icall @helper, v0
+    mstore 0, v1
+    returndata 0, 32
+}
+
+fn @helper(arg0: i256) -> i256 {
+  bb0:
+    v0 = icall @pair
+    mstore 0x100, 5
+    v1 = ne arg0, 0
+    jumpi v1, bb1, bb2
+  bb1:
+    v2 = frame_load multi_return, word, 0
+    v3 = add v2, 32
+    v4 = mload v3
+    v5 = add v4, v0
+    ret v5
+  bb2:
+    ret 0
+}
+
+fn @pair() [return_abi=[i256, i256]] {
+  bb0:
+    ret 3, 7
+}

@@ -111,7 +111,8 @@ impl PlanKey {
             u64::from(info.internal.contains(func_id))
                 | u64::from(info.returning.contains(func_id)) << 1
                 | u64::from(component.is_some()) << 2
-                | u64::from(func_id == info.entry && info.emitting_entry) << 3,
+                | u64::from(func_id == info.entry && info.emitting_entry) << 3
+                | u64::from(info.publish_all) << 4,
         );
         key.word(info.returns[func_id] as u64);
         key.word(info.params[func_id] as u64);

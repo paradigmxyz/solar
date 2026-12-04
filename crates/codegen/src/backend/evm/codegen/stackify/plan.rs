@@ -534,10 +534,12 @@ impl PlannerBase {
             // A published buffer lives in the frame of the callee that returned it, which the
             // frame of a function that reads it without a call of its own can overlay.
             if info.internal.contains(func_id) {
-                for block in &func.blocks {
-                    let mut called = false;
+                let calls = buffer.calls.iter().map(|&(call, _)| call).collect::<FxHashSet<_>>();
+                let called = called_blocks(func, cfg, &calls);
+                for (block_id, block) in func.blocks.iter_enumerated() {
+                    let mut called = called[block_id];
                     for &inst in &block.instructions {
-                        called |= buffer.calls.iter().any(|&(call, _)| call == inst);
+                        called |= calls.contains(&inst);
                         if !called
                             && func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
                         {
@@ -3911,6 +3913,40 @@ pub(super) fn call_projection(
         }
     }
     Some(Projection { elided, extras, tracked })
+}
+
+/// Marks the blocks that every path from the entry reaches after one of `calls`.
+fn called_blocks(
+    func: &Function,
+    cfg: &CfgInfo,
+    calls: &FxHashSet<InstId>,
+) -> IndexVec<BlockId, bool> {
+    let has_call = func
+        .blocks
+        .iter()
+        .map(|block| block.instructions.iter().any(|inst| calls.contains(inst)))
+        .collect::<IndexVec<BlockId, _>>();
+    let mut called = IndexVec::from_vec(vec![true; func.blocks.len()]);
+    let entry = cfg.rpo().first().copied();
+    // Starts from every block called and clears the entry and what it reaches until stable.
+    loop {
+        let mut changed = false;
+        for &block in cfg.rpo() {
+            let before = Some(block) != entry
+                && cfg
+                    .predecessors(block)
+                    .iter()
+                    .all(|&pred| !cfg.is_reachable(pred) || has_call[pred] || called[pred]);
+            if called[block] != before {
+                called[block] = before;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    called
 }
 
 /// The operand uses of each value of `func`.
