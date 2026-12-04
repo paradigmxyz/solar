@@ -4879,3 +4879,13 @@ fn loop_heads_closure_names_listed_files() {
     assert!(stderr.contains("not a file of the manifest's closure"), "{stderr}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn memalias_flow() {
+    check("tests/cases/memalias_flow.sol")
+}
+
+#[test]
+fn memalias_flow_name_mode() {
+    check_name_mode("tests/cases/memalias_flow.sol")
+}

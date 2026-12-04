@@ -324,9 +324,9 @@ pub(crate) struct Vc<'p, 'a> {
     /// every name the running body declares (parameters, returns, locals), which may shadow a
     /// state variable of the same name
     frame_names: FxHashSet<String>,
-    /// Memory references of the running body that an assignment may have made share memory
-    /// (see `memalias::check`).
-    mem_shared: FxHashSet<String>,
+    /// Memory references of the running body that an assignment may have made share memory,
+    /// each with the calls whose result alone makes it share (see `memalias::check`).
+    mem_shared: FxHashMap<String, Option<Vec<Span>>>,
     /// Memory locals that are only another name for a memory reference (see
     /// `memalias::must_alias`): each declaration's key, to the key of the reference it names,
     /// which every identifier of the local resolves to (`resolve_at`).
@@ -538,7 +538,7 @@ impl<'p, 'a> Vc<'p, 'a> {
             slocals: FxHashSet::default(),
             cd_params: FxHashSet::default(),
             frame_names: FxHashSet::default(),
-            mem_shared: FxHashSet::default(),
+            mem_shared: FxHashMap::default(),
             mem_rename: FxHashMap::default(),
             mem_havoc_ok: false,
             mem_havoc: None,
@@ -4709,7 +4709,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         && f.item
                             .body
                             .as_ref()
-                            .is_some_and(|b| self.name_written(b, n, Span::DUMMY))
+                            .is_some_and(|b| self.name_written(b, n, Span::DUMMY, None))
                 };
                 if runs > 0
                     && let Some((_, (n, _))) =
@@ -9242,8 +9242,18 @@ impl<'p, 'a> Vc<'p, 'a> {
                     }
                     walk::root(e).into_iter().filter(|r| mem.contains_key(r)).collect()
                 }
+                // a callee may return a reference into any memory argument, the receiver of
+                // `v.f(..)` (`using for`) included
                 ExprKind::Call(callee, args) if vc.user_call(callee) => {
-                    args.exprs().flat_map(walk::root).filter(|r| mem.contains_key(r)).collect()
+                    let receiver = match &callee.peel_parens().kind {
+                        ExprKind::Member(b, _) => Some(&**b),
+                        _ => None,
+                    };
+                    receiver
+                        .into_iter()
+                        .chain(args.exprs())
+                        .flat_map(|a| held(vc, mem, a))
+                        .collect()
                 }
                 // a struct constructor or an array literal holds references to its members'
                 // objects.
@@ -9257,14 +9267,85 @@ impl<'p, 'a> Vc<'p, 'a> {
                 ExprKind::Ternary(_, a, b) => {
                     sources(vc, mem, a).into_iter().chain(sources(vc, mem, b)).collect()
                 }
+                ExprKind::Tuple(xs) => xs
+                    .iter()
+                    .filter_map(|x| x.as_ref().unspan())
+                    .flat_map(|x| sources(vc, mem, x))
+                    .collect(),
                 _ => vec![],
+            }
+        }
+        // the memory names an argument may hand a callee a reference into: none for a value
+        // read out of memory, and every name in an expression of another kind
+        fn held<'a>(vc: &Vc<'_, 'a>, mem: &FxHashMap<String, Ty>, e: &'a Expr<'a>) -> Vec<String> {
+            match &e.peel_parens().kind {
+                ExprKind::Ident(_)
+                | ExprKind::Member(..)
+                | ExprKind::Index(..)
+                | ExprKind::Array(_)
+                | ExprKind::Ternary(..) => sources(vc, mem, e),
+                ExprKind::Call(callee, _)
+                    if vc.user_call(callee)
+                        || matches!(&callee.peel_parens().kind, ExprKind::Ident(i)
+                            if vc.prog.struct_fields(i.as_str()).is_some()) =>
+                {
+                    sources(vc, mem, e)
+                }
+                ExprKind::Lit(..) | ExprKind::Binary(..) => vec![],
+                _ => {
+                    let mut out = vec![];
+                    walk::sub_exprs(e, &mut |x| {
+                        if let ExprKind::Ident(i) = &x.kind
+                            && mem.contains_key(i.as_str())
+                        {
+                            out.push(i.as_str().to_string());
+                        }
+                    });
+                    out
+                }
             }
         }
         let sources = |e: &'a Expr<'a>| sources(self, &mem, e);
         // Locals that name another reference again (`memalias::must_alias`) are no new
         // reference; a write through one is a write through what it names, and the reverse.
         let mut class: Vec<(String, String)> = vec![];
-        let mut pairs: Vec<(String, String, Span)> = vec![];
+        // each alias: the two names, the span of what made it, and where it holds from (see
+        // `name_written`)
+        let mut pairs: Vec<(String, String, Span, (Span, Span))> = vec![];
+        // `l = r` in statement `st` at `at`: `n = r`, or bytes stored into a memory object
+        // (`n.f = r`, `n[i] = r`), which then shares them (`crate::memalias` follows struct
+        // and array references stored into containers); a tuple binds its components one by one
+        let assign = |l: &'a Expr<'a>,
+                      r: &'a Expr<'a>,
+                      at: Span,
+                      st: Span,
+                      pairs: &mut Vec<(String, String, Span, (Span, Span))>| {
+            let ls: Vec<Option<&'a Expr<'a>>> = match &l.peel_parens().kind {
+                ExprKind::Tuple(xs) => {
+                    xs.iter().map(|x| x.as_ref().unspan().map(|x| &**x)).collect()
+                }
+                _ => vec![Some(l)],
+            };
+            let rs: Option<Vec<Option<&'a Expr<'a>>>> = match &r.peel_parens().kind {
+                ExprKind::Tuple(xs) if ls.len() > 1 && xs.len() == ls.len() => {
+                    Some(xs.iter().map(|x| x.as_ref().unspan().map(|x| &**x)).collect())
+                }
+                _ => None,
+            };
+            for (j, c) in ls.into_iter().enumerate() {
+                let Some(c) = c else { continue };
+                let Some(rc) = rs.as_ref().map_or(Some(r), |rs| rs[j]) else { continue };
+                let into_bytes = !matches!(c.peel_parens().kind, ExprKind::Ident(_))
+                    && path_ty(self, &mem, c).is_none_or(|t| t == Ty::Opaque);
+                if matches!(c.peel_parens().kind, ExprKind::Ident(_)) || into_bytes {
+                    for n in walk::root(c).into_iter().filter(|n| mem.contains_key(n)) {
+                        for src in sources(rc) {
+                            pairs.push((n.clone(), src, at, (st, r.span)));
+                        }
+                    }
+                }
+            }
+        };
         for s in body.stmts.iter() {
             walk::all_stmts(s, &mut |s| {
                 if let StmtKind::DeclSingle(v) = &s.kind
@@ -9281,38 +9362,31 @@ impl<'p, 'a> Vc<'p, 'a> {
                     && let Some(i) = v.initializer.as_deref()
                 {
                     for r in sources(i) {
-                        pairs.push((n.as_str().to_string(), r, s.span));
+                        pairs.push((n.as_str().to_string(), r, s.span, (s.span, i.span)));
                     }
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| {
                         if let ExprKind::Assign(l, None, r) = &x.kind {
-                            // `n = r`; or bytes stored into a memory object (`n.f = r`,
-                            // `n[i] = r`), which then shares them (`crate::memalias` follows
-                            // struct and array references stored into containers).
-                            let into_bytes = !matches!(l.peel_parens().kind, ExprKind::Ident(_))
-                                && path_ty(self, &mem, l).is_none_or(|t| t == Ty::Opaque);
-                            if matches!(l.peel_parens().kind, ExprKind::Ident(_)) || into_bytes {
-                                for n in walk::root(l).into_iter().filter(|n| mem.contains_key(n)) {
-                                    for src in sources(r) {
-                                        pairs.push((n.clone(), src, x.span));
-                                    }
-                                }
-                            }
+                            assign(l, r, x.span, s.span, &mut pairs);
                         }
                     })
                 });
             });
         }
-        for (a, b, span) in pairs {
+        // A body a modifier may run more than once has no statement that surely runs before
+        // another: every write counts.
+        let reruns = crate::memalias::body_reruns(self.prog, self.c, f);
+        for (a, b, span, site) in pairs {
             if a == b {
                 continue;
             }
+            let site = (!reruns).then_some(site);
             for n in [&a, &b] {
-                let written = self.name_written(body, n, span)
+                let written = self.name_written(body, n, span, site)
                     || class.iter().any(|(x, y)| {
-                        (x == n && self.name_written(body, y, span))
-                            || (y == n && self.name_written(body, x, span))
+                        (x == n && self.name_written(body, y, span, site))
+                            || (y == n && self.name_written(body, x, span, site))
                     });
                 if written {
                     return Err((
@@ -9332,8 +9406,39 @@ impl<'p, 'a> Vc<'p, 'a> {
     /// or an internal call whose callee writes the memory parameter `n` is passed as. Rebinding
     /// `n` itself writes no object, and a value read out of `n` (`n.f` of a value type), an
     /// external call (which ABI-copies its arguments) and a builtin write nothing.
-    /// The assignment at `except` (the one that made the alias) does not count.
-    fn name_written(&self, body: &'a ast::Block<'a>, n: &str, except: Span) -> bool {
+    /// The assignment at `except` (the one that made the alias) does not count, and with
+    /// `after` (the statement that made the alias and the right-hand side it bound) neither
+    /// does a write that runs before the alias holds and never again after it: one in that
+    /// right-hand side or in an earlier statement, outside every loop around the alias. Such a
+    /// write changed the object that one name held then, and the alias copies its value as it
+    /// stands once bound.
+    fn name_written(
+        &self,
+        body: &'a ast::Block<'a>,
+        n: &str,
+        except: Span,
+        after: Option<(Span, Span)>,
+    ) -> bool {
+        let mut loops: Vec<Span> = vec![];
+        if after.is_some() {
+            for s in body.stmts.iter() {
+                walk::all_stmts(s, &mut |s| {
+                    if matches!(
+                        s.kind,
+                        StmtKind::For { .. } | StmtKind::While(..) | StmtKind::DoWhile(..)
+                    ) {
+                        loops.push(s.span);
+                    }
+                });
+            }
+        }
+        // a loop around both runs the write again after the alias, wherever it is
+        let counts = |w: Span| {
+            after.is_none_or(|(st, rhs)| {
+                loops.iter().any(|l| l.contains(w) && l.contains(st))
+                    || (!rhs.contains(w) && w.lo() >= st.lo())
+            })
+        };
         // A local run as another name for `n`'s object (`memalias::must_alias`) writes it too;
         // by name, so a local of another body may count as well.
         let mut ns = vec![n.to_string()];
@@ -9354,13 +9459,16 @@ impl<'p, 'a> Vc<'p, 'a> {
                 // Assembly that names `n` may write it; one that does not may still write memory
                 // through an address it computes, unless it writes only the scratch space and
                 // binds no Solidity variable (see `yul::asm_keeps_memory`).
-                if let StmtKind::Assembly(a) = &s.kind {
+                if let StmtKind::Assembly(a) = &s.kind
+                    && counts(s.span)
+                {
                     hit |= yul::asm_names(&a.block).iter().any(|r| is_n(r))
                         || !yul::asm_keeps_memory(&a.block, n, &|_| Some(true));
                 }
                 walk::stmt_exprs(s, &mut |e| {
                     walk::sub_exprs(e, &mut |x| match &x.kind {
                         ExprKind::Assign(..) if x.span == except => {}
+                        _ if !counts(x.span) => {}
                         ExprKind::Assign(l, _, _) => match &l.peel_parens().kind {
                             ExprKind::Tuple(xs) => {
                                 for x in xs.iter().filter_map(|x| x.as_ref().unspan()) {
@@ -9656,6 +9764,11 @@ impl<'p, 'a> Vc<'p, 'a> {
     ) -> bool {
         let is_n =
             |e: &Expr<'_>| matches!(&e.peel_parens().kind, ExprKind::Ident(i) if i.as_str() == n);
+        // Storing `n` in another reference writes `n`'s object only if that reference may then
+        // be written (see `memalias::stash_keeps`).
+        let stash_keeps = std::cell::OnceCell::new();
+        let stash_writes =
+            || !*stash_keeps.get_or_init(|| crate::memalias::stash_keeps(self.prog, self.c, f, n));
         let mut hit = false;
         let mut out = BTreeSet::new();
         let mut all = false;
@@ -9678,7 +9791,7 @@ impl<'p, 'a> Vc<'p, 'a> {
                         hit = true;
                     }
                 }
-                ExprKind::Assign(_, _, r) if is_n(r) => hit = true,
+                ExprKind::Assign(_, _, r) if is_n(r) && stash_writes() => hit = true,
                 ExprKind::Ternary(_, a, b) if is_n(a) || is_n(b) => hit = true,
                 _ => {}
             }
@@ -12505,8 +12618,12 @@ impl<'p, 'a> Vc<'p, 'a> {
                     let pn = f.params[i].0.clone();
                     // The callee's write through its parameter reaches every reference that
                     // shares the argument's memory, which the copy written back does not.
-                    if self.mem_shared.iter().any(|m| Self::any_named(&r, m))
-                        && self.mem_param_written(f, &pn)
+                    // (a reference shared only through this call's own result shares nothing
+                    // while the call runs)
+                    if self.mem_shared.iter().any(|(m, calls)| {
+                        Self::any_named(&r, m)
+                            && calls.as_ref().is_none_or(|cs| cs.iter().any(|c| *c != span))
+                    }) && self.mem_param_written(f, &pn)
                         && !self.mem_havoc_call(f)
                     {
                         let r = crate::hir::Names::display(Self::unq(&r));
