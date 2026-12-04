@@ -1,0 +1,39 @@
+//@ check-pass
+// One group returns on the stack. Another publishes its results and has a recorded call in an
+// unreachable block, which does not make that group check its live pointer read.
+@module BackendProjectionDeadRecordGroup
+@phase lowered
+// backend-memory-v1
+// backend-stack 0 0 1,2,3 3
+// backend-stack 1 4 - -
+fn @entry() [entry] {
+  bb0:
+    v0 = icall @pair
+    v1 = frame_load multi_return, word, 0
+    v2 = add v1, 32
+    v3 = mload v2
+    mstore 0, v3
+    stop
+}
+
+fn @other() -> i256 {
+  bb0:
+    v0 = icall @pair2
+    v1 = frame_load multi_return, word, 0
+    v2 = add v1, 32
+    v3 = mload v2
+    ret v3
+  bb1:
+    v4 = icall @pair2
+    ret 0
+}
+
+fn @pair() [return_abi=[i256, i256]] {
+  bb0:
+    ret 7, 8
+}
+
+fn @pair2() [return_abi=[i256, i256]] {
+  bb0:
+    ret 7, 8
+}

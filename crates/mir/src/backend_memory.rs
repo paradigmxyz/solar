@@ -220,14 +220,22 @@ impl BackendMemory {
         }
         // Calls in unreachable blocks get a record in every mode, so only a record of a reachable
         // call shows that the planner returned calls on the stack.
-        if let Some(memory) = &layout
-            && memory.stack_returns.keys().any(|&(function, call)| {
-                let func = &module.functions[function];
-                let cfg = CfgInfo::new(func);
-                func.blocks.iter_enumerated().any(|(block, data)| {
-                    cfg.is_reachable(block) && data.instructions.contains(&call)
+        let reachable_records = layout.as_ref().map_or_else(Vec::new, |memory| {
+            memory
+                .stack_returns
+                .keys()
+                .filter(|&&(function, call)| {
+                    let func = &module.functions[function];
+                    let cfg = CfgInfo::new(func);
+                    func.blocks.iter_enumerated().any(|(block, data)| {
+                        cfg.is_reachable(block) && data.instructions.contains(&call)
+                    })
                 })
-            })
+                .map(|&(function, _)| function)
+                .collect()
+        });
+        if let Some(memory) = &layout
+            && !reachable_records.is_empty()
         {
             // The functions that share calls with a recorded one are planned together, and the
             // planner binds every pointer read of a group whose calls return on the stack, so a
@@ -248,8 +256,7 @@ impl BackendMemory {
                     linked.entry(callee).or_default().push(function);
                 }
             }
-            let mut group =
-                memory.stack_returns.keys().map(|&(function, _)| function).collect::<Vec<_>>();
+            let mut group = reachable_records;
             let mut seen = group.iter().copied().collect::<FxHashSet<_>>();
             while let Some(function) = group.pop() {
                 for &next in linked.get(&function).into_iter().flatten() {
