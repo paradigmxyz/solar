@@ -1,0 +1,70 @@
+//@ compile-flags: -Zmir-pipeline=check-elim
+@module CheckedResultRanges
+
+// A checked quotient is at most its dividend over the divisor's lower bound, so doubling a
+// half-word quotient cannot overflow.
+fn @quotient(arg0: i256) -> i256 {
+  bb0:
+    v0 = checked_div uint256, arg0, 2
+    v1 = checked_add uint256, v0, v0
+    ret v1
+}
+
+// A checked remainder stays below its divisor, so the next index cannot overflow a byte.
+fn @remainder(arg0: i8) -> i8 {
+  bb0:
+    v0 = checked_rem uint8, arg0, i8 64
+    v1 = checked_add uint8, v0, i8 1
+    ret v1
+}
+
+// A checked product is at least the product of its operands' lower bounds, so it is a nonzero
+// divisor once both operands are.
+fn @product(arg0: i256, arg1: i256) -> i256 {
+  bb0:
+    v0 = gt arg0, 0
+    jumpi v0, bb1, bb2
+  bb1:
+    v1 = checked_mul uint256, arg0, 3
+    v2 = checked_div uint256, arg1, v1
+    ret v2
+  bb2:
+    ret 0
+}
+
+// One shifted by a bit index is nonzero.
+fn @bit(arg0: i256, arg1: i256) -> i256 {
+  bb0:
+    v0 = lt arg0, 256
+    jumpi v0, bb1, bb2
+  bb1:
+    v1 = shl 1, arg0
+    v2 = checked_div uint256, arg1, v1
+    ret v2
+  bb2:
+    ret 0
+}
+
+// A checked sum never wraps below its operands, so its wrap test folds.
+fn @wrap_flag(arg0: i256, arg1: i256) -> i256 {
+  bb0:
+    v0 = checked_add uint256, arg0, arg1
+    v1 = lt v0, arg0
+    jumpi v1, bb1, bb2
+  bb1:
+    ret 1
+  bb2:
+    ret v0
+}
+
+// Without a nonzero lower bound the product may be zero, and a count that may reach the width
+// may shift the bit out: those divisions stay checked.
+fn @kept(arg0: i256, arg1: i256) -> i256 {
+  bb0:
+    v0 = checked_mul uint256, arg0, 3
+    v1 = checked_div uint256, arg1, v0
+    v2 = shl 1, arg0
+    v3 = checked_div uint256, arg1, v2
+    v4 = add v1, v3
+    ret v4
+}

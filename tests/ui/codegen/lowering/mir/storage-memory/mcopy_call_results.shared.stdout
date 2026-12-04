@@ -217,12 +217,12 @@ fn @digits(arg0: i256) -> i256 [may_return_memory] {
     v5 = gt v3, 9
     jumpi v5, bb3, bb2
   bb2:                                            ; preds = bb1
-    v45 = add v2, 63
-    v10 = and v45, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
-    v42 = icall @alloc, v10
-    v44 = calldatasize
-    calldatacopy v42, v44, v10
-    mstore v42, v2
+    v43 = add v2, 63
+    v10 = and v43, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v40 = icall @alloc, v10
+    v42 = calldatasize
+    calldatacopy v40, v42, v10
+    mstore v40, v2
     jump bb4
   bb4:                                            ; preds = bb2, bb8
     v13 = phi [bb2: arg0], [bb8: v31]
@@ -230,12 +230,12 @@ fn @digits(arg0: i256) -> i256 [may_return_memory] {
     v18 = ne v17, 0
     jumpi v18, bb6, bb5
   bb5:                                            ; preds = bb4
-    ret v42
+    ret v40
   bb6:                                            ; preds = bb4
     v19 = mod v13, 10
-    v35 = add v19, 48
+    v20 = add v19, 48
     v24 = sub v17, 1
-    v25 = mload v42
+    v25 = mload v40
     v26 = lt v24, v25
     jumpi v26, bb8, bb7
   bb7 [cold]:                                     ; preds = bb6
@@ -243,9 +243,9 @@ fn @digits(arg0: i256) -> i256 [may_return_memory] {
     mstore 0, 0x4e487b71
     revert 28, 36
   bb8:                                            ; preds = bb6
-    v38 = add v42, v24
-    v39 = add v38, 32
-    mstore8 v39, v35
+    v36 = add v40, v24
+    v37 = add v36, 32
+    mstore8 v37, v20
     v31 = div v13, 10
     jump bb4
   bb3:                                            ; preds = bb1
