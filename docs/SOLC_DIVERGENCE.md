@@ -1503,20 +1503,22 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
 
 - ID: CODEGEN-034
 - Status: intentional
-- Difference: an internal call that returns several words usually hands its extra results
-  back on the stack, and assembly that reads `mload(0x20)` after it sees the word the program
-  left there, as with `solc`. When a function of the module reads the multi-return buffer
-  pointer in a way the planner cannot bind to its call, every multi-word call of that module
-  publishes the buffer pointer at `0x20`, and a source `mload(0x20)` after one returns that
-  frame address. Ordinary Solidity reaches this only through the rare shapes that defeat the
-  binding, such as an address of the buffer that escapes.
+- Difference: an internal call that returns several words hands its extra results back on the
+  stack, and assembly that reads `mload(0x20)` after it sees the word the program left there,
+  as with `solc`. When a function of the module reads the multi-return buffer pointer in a
+  way the planner cannot bind to its call, every multi-word call of that module publishes the
+  buffer pointer at `0x20`, and a source `mload(0x20)` after one returns that frame address.
+  No Solidity source reaches this: the pointer reads that lowering emits always follow
+  their own call in the same block, and no module of the UI suite (7,666 emission groups from
+  1,488 `.sol` tests), the project corpus (2,032) or the Foundry suite (1,017) takes the
+  path. Only hand-written lowered MIR does.
 - Rationale: the read may observe the results of any call, and proving which one would take
   an analysis of what every write and copy carries. Publishing every call is simple and
   correct for the pointer read, and costs only the stack-return form of calls in those
-  modules, with no change to the gas or size of the benchmark suite.
+  modules.
 - Coverage: `tests/ui/codegen/mir/interp/multi_return_publish_all_source_read.mir` pins the
   value; `tests/ui/codegen/run-call/assembly/multi_return_scratch_word.sol` and
-  `multi_return_scratch_word_successor.sol` show `solc`'s value in the ordinary case.
+  `multi_return_scratch_word_successor.sol` show `solc`'s value for Solidity.
 
 ### CODEGEN-035: Assigning a storage value to itself loads and rewrites it
 
