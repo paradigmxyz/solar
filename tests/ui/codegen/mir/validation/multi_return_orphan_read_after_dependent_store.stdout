@@ -1,0 +1,15 @@
+- ; === ROOT/tests/ui/codegen/mir/validation/multi_return_orphan_read_after_dependent_store.mir (before none) ===
++ ; === ROOT/tests/ui/codegen/mir/validation/multi_return_orphan_read_after_dependent_store.mir (after none) ===
+  @module MultiReturnOrphanReadAfterDependentStore
+  @phase lowered
+  ; runtime dispatch entry
+  fn @entry() [entry] {
+    bb0:
+      v0 = mload 32
+      v1 = calldataload v0
+      mstore 32, v1
+      v2 = frame_load multi_return, word, 0
+      mstore 512, v2
+      returndata 512, 32
+  }
+  

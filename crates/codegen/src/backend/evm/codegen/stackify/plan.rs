@@ -4081,17 +4081,17 @@ fn overwrites_buffer_pointer(func: &Function, inst: InstId) -> bool {
         .is_some_and(|(dest, len)| dest <= slot && slot + word <= dest.saturating_add(len))
 }
 
-/// Whether `value` is computed from constants and calldata by pure instructions, at most `depth`
-/// deep.
+/// Whether `value` is computed from constants and calldata at constant-derived offsets by pure
+/// instructions, at most `depth` deep.
 fn independent_of_memory(func: &Function, value: ValueId, depth: u32) -> bool {
     match func.value(value) {
         Value::Immediate(_) => true,
         &Value::Inst(inst) => {
             let kind = &func.inst(inst).kind;
-            matches!(kind, InstKind::Load(_, PtrLocation::Calldata))
-                || depth > 0
-                    && kind.effect_kind() == EffectKind::Pure
-                    && kind.operands().iter().all(|&op| independent_of_memory(func, op, depth - 1))
+            depth > 0
+                && (kind.effect_kind() == EffectKind::Pure
+                    || matches!(kind, InstKind::Load(_, PtrLocation::Calldata)))
+                && kind.operands().iter().all(|&op| independent_of_memory(func, op, depth - 1))
         }
         _ => false,
     }
