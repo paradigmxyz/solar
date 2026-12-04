@@ -3986,7 +3986,7 @@ fn reaches_unbound_buffer_read(
         insts.iter().find_map(|&inst| {
             if unbound_buffer_read(func, skipped, inst) {
                 Some(true)
-            } else if overwrites_buffer_pointer(func, inst) || owners.contains(&inst) {
+            } else if writes_buffer_pointer(func, inst, true) || owners.contains(&inst) {
                 Some(false)
             } else {
                 None
@@ -4021,7 +4021,7 @@ fn defines_buffer_pointer(
     calls: &FxHashMap<InstId, SmallVec<[Option<ValueId>; 4]>>,
     inst: InstId,
 ) -> bool {
-    calls.contains_key(&inst) || overwrites_buffer_pointer(func, inst)
+    calls.contains_key(&inst) || writes_buffer_pointer(func, inst, false)
 }
 
 /// Marks the blocks that every path from the entry reaches after a multi-word call or a write of
@@ -4061,17 +4061,23 @@ fn defined_blocks(
     defined
 }
 
-/// Whether `inst` writes the whole word of the multi-return buffer pointer with bytes that cannot
-/// depend on it: a store of a constant, or a constant-range copy from calldata, code, or data. A
-/// memory copy, a returndata copy, or a stored value may carry the pointer, so none counts.
-fn overwrites_buffer_pointer(func: &Function, inst: InstId) -> bool {
+/// Whether `inst` writes the whole word of the multi-return buffer pointer: a store to it or a
+/// constant-range copy that covers it. With `independent`, only a write whose bytes cannot depend
+/// on the pointer counts: a store of a constant, or a copy from calldata, code, or data. A memory
+/// copy, a returndata copy, or a stored runtime value may carry the pointer.
+fn writes_buffer_pointer(func: &Function, inst: InstId, independent: bool) -> bool {
     let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
     let word = EvmMemoryLayout::WORD_SIZE;
     let (dest, len) = match func.inst(inst).kind {
         InstKind::Store(addr, value, PtrLocation::Memory) => {
-            return func.value_u64(addr) == Some(slot) && func.value_u256(value).is_some();
+            return func.value_u64(addr) == Some(slot)
+                && (!independent || func.value_u256(value).is_some());
         }
-        InstKind::Copy(dest, _, len, PtrLocation::Calldata) => (dest, len),
+        InstKind::Copy(dest, _, len, location)
+            if !independent || location == PtrLocation::Calldata =>
+        {
+            (dest, len)
+        }
         InstKind::CodeCopy(dest, _, len) | InstKind::DataCopy(_, dest, len) => (dest, len),
         _ => return false,
     };
