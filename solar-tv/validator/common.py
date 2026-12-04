@@ -34,6 +34,13 @@ class Program:
     scope: str | None = None
     following: str | None = None
     world: dict | None = None
+    region_code: str = ""
+    import_certificate: str = ""
+    import_obligation: str = ""
+    import_evidence: dict | None = None
+    symbolic_mir: dict | None = None
+    stack_peak: int = 0
+    stack_required: int = 0
 
 
 def lines(text: str) -> list[str]:

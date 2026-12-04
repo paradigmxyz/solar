@@ -28,12 +28,14 @@ class RegionTests(unittest.TestCase):
         self.audits = self.directory / "tv"
 
     def run_command(self, command):
+        # An audited compile of the Solidity examples now runs and proves about 20
+        # region and function checks in sequence, several of them over 20 s.
         return subprocess.run(
             command,
             env={**os.environ, "SOLAR_TV": CLI, "SOLAR": SOLAR},
             text=True,
             capture_output=True,
-            timeout=180,
+            timeout=600,
             check=False,
         )
 
@@ -64,15 +66,17 @@ class RegionTests(unittest.TestCase):
         after = self.compile("functions.sol", flags, audit=True)
         self.assertEqual(json.loads(before.stdout), json.loads(after.stdout))
         records = self.records()
-        proved = [record for record in records if record["status"] == "verified"]
-        self.assertTrue(
-            any(record.get("region", {}).get("name") == "helper" for record in proved)
-        )
-        self.assertTrue(any(record["status"] == "unsupported" for record in records))
+        proved_functions = [
+            record["region"]["name"]
+            for record in records
+            if record["status"] == "verified"
+            and record["layer"] == "mir"
+            and record.get("region", {}).get("kind") == "function"
+        ]
+        self.assertIn("helper", proved_functions)
+        # Every pass on this contract now has a proof; none may stay unsupported.
+        self.assertTrue(all(record["status"] == "verified" for record in records))
         self.assertTrue(all(record["whole_pass"] is False for record in records))
-        self.assertTrue(
-            all(record["region"]["kind"] == "function" for record in proved)
-        )
 
     def test_solidity_evm_windows_keep_bytecode(self):
         flags = [
@@ -153,7 +157,16 @@ class RegionTests(unittest.TestCase):
         before = self.compile("windows.sol", ["--emit=bin,bin-runtime"])
         after = self.compile("windows.sol", ["--emit=bin,bin-runtime"], audit=True)
         self.assertEqual(json.loads(before.stdout), json.loads(after.stdout))
-        self.assertIn("window boundaries changed", after.stderr)
+        # Terminal deduplication shares the terminal blocks. It is now checked
+        # with the physical-entry certificate rather than as a local region,
+        # and that check must verify.
+        dedup = [
+            record
+            for record in self.records()
+            if record["layer"] == "evmir" and "`terminal-dedup`" in record["context"]
+        ]
+        self.assertTrue(dedup)
+        self.assertTrue(all(record["status"] == "verified" for record in dedup))
         self.assertNotIn(": counterexample", after.stderr)
 
     def test_join_with_multiple_heights_is_unsupported(self):
@@ -182,7 +195,13 @@ bb2:
             ]
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("incoming EVM stack height is unknown", result.stderr)
+        self.assertIn("universal prefix proof did not close", result.stderr)
+        self.assertTrue(
+            any(
+                record.get("region", {}).get("proof") == "universal-stack-prefix"
+                for record in self.records()
+            )
+        )
         self.assertFalse(
             any(record["status"] == "verified" for record in self.records())
         )
@@ -222,7 +241,33 @@ bb2 [stack=0]:
                     ]
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("incoming EVM stack height is unknown", result.stderr)
+                records = [
+                    json.loads(path.read_text())
+                    for path in (self.audits / name / "audits").glob("*.json")
+                ]
+                self.assertTrue(records)
+                self.assertTrue(
+                    all(record["region"]["stack_height"] is None for record in records)
+                )
+                if name == "cycle":
+                    # The drifting loop has no fixed entry height, so no stack-height
+                    # proof applies. The edit inside it is local, and the contextual
+                    # peephole proof covers every incoming stack without a loop
+                    # invariant.
+                    self.assertIn(": verified", result.stderr)
+                    self.assertTrue(
+                        all(
+                            record["status"] == "verified"
+                            and record["region"]["proof"]
+                            == "kernel-checked-contextual-peephole"
+                            for record in records
+                        )
+                    )
+                else:
+                    self.assertIn("universal prefix proof did not close", result.stderr)
+                    self.assertTrue(
+                        all(record["status"] == "unsupported" for record in records)
+                    )
 
     def test_non_dense_successors_keep_their_identity(self):
         source = """@module Labels

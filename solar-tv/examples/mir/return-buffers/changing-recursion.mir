@@ -1,0 +1,23 @@
+@module ChangingRecursion
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    v0 = calldataload 0
+    v1 = icall @sum, v0
+    mstore 0, v1
+    returndata 0, 32
+}
+
+fn @sum(arg0: i256) [return_abi=[i256]] {
+  bb0:
+    v0 = ne arg0, 0
+    jumpi v0, bb1, bb2
+  bb1:
+    v1 = sub arg0, 1
+    v2 = icall @sum, v1
+    v3 = add v2, arg0
+    ret v3
+  bb2:
+    ret 7
+}

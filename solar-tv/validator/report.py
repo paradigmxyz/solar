@@ -12,10 +12,21 @@ from .common import Program, ReplayTimeout
 
 
 def region(program: Program) -> str:
+    if program.scope == "effectful-prefix":
+        return f"EVM IR prefix {program.selector}, every incoming stack and live world"
+    if program.scope == "universal-region":
+        return f"EVM IR region {program.selector}, every incoming stack and projected memory"
+    if program.symbolic_mir is not None:
+        return f"MIR function @{program.selector}, arbitrary caller state"
     if program.world is not None:
         return f"{program.interface[1].upper()} world {f'function @{program.selector}' if program.world.get('direct_mir') else 'entry'} (fixture {program.world['fixture_sha256'][:12]})"
-    if program.interface[0] == "evm-window":
-        region = f"EVM IR window {program.selector or 'bb0'}, entry stack height {program.interface[1]}"
+    if program.interface[0] in {"evm-window", "evm-region", "evm-cyclic-region"}:
+        kind = (
+            "region"
+            if program.scope in {"region", "cyclic-region", "universal-region"}
+            else "window"
+        )
+        region = f"EVM IR {kind} {program.selector or 'bb0'}, entry stack height {program.interface[1]}"
         if program.gas is not None:
             region += f" (gas={program.gas}, evm={program.evm_version})"
         return region
@@ -34,6 +45,8 @@ def difference(before: str, after: str) -> str:
                 ("returndata", "Live return data changed"),
                 ("warm_addresses", "Live account access warmth changed"),
                 ("warm_slots", "Live storage access warmth changed"),
+                ("boundary_budgets", "Boundary gas budget consumption changed"),
+                ("message_gas", "Remaining caller gas at a message boundary changed"),
                 ("logs", "Emitted logs changed"),
             ):
                 if a.get(key) != b.get(key):
@@ -55,12 +68,17 @@ def difference(before: str, after: str) -> str:
     if before.startswith('["') and after.startswith('["'):
         try:
             a, b = json.loads(before), json.loads(after)
-            if len(a) == len(b) == 6 and a[0] in {
-                "success",
-                "revert",
-                "exception",
-                "out-of-gas",
-            }:
+            if (
+                len(a) == len(b)
+                and len(a) in {6, 7}
+                and a[0]
+                in {
+                    "success",
+                    "revert",
+                    "exception",
+                    "out-of-gas",
+                }
+            ):
                 if a[0] != b[0]:
                     return f"Execution changed from {a[0]} to {b[0]}"
                 if a[1] != b[1]:
@@ -90,6 +108,8 @@ def difference(before: str, after: str) -> str:
                     return f"Remaining gas changed from {a[2]} to {b[2]}"
                 if a[3] != b[3]:
                     return f"Gas refund changed from {a[3]} to {b[3]}"
+                if len(a) == 7 and a[6] != b[6]:
+                    return f"Amsterdam meter changed from {a[6]} to {b[6]}"
         except (ValueError, TypeError, KeyError) as _:
             pass
     if before.startswith("out-of-gas") or after.startswith("out-of-gas"):
@@ -186,9 +206,22 @@ def replay_command(
     evm_version: str | None = None,
     replay: str | None = None,
     function: str | None = None,
+    storage_loop: str | None = None,
     window: str | None = None,
+    region: str | None = None,
     stack_height: int | None = None,
     world: Path | None = None,
+    prefix: str | None = None,
+    funded_call: str | None = None,
+    stack_schedule: str | None = None,
+    return_path: str | None = None,
+    erc20_layout: str | None = None,
+    prune: bool = False,
+    debug_reverts: bool = False,
+    interaction_trace: bool = False,
+    entry_trace: bool = False,
+    entry_stack: bool = False,
+    valid_heap: bool = False,
 ) -> str:
     checker = Path(__file__).resolve().parents[1] / "solar-tv"
     argv = [
@@ -201,6 +234,28 @@ def replay_command(
         "--timeout",
         str(timeout),
     ]
+    if prefix is not None:
+        argv.extend(["--prefix", prefix])
+    if funded_call is not None:
+        argv.extend(["--funded-call", funded_call])
+    if stack_schedule is not None:
+        argv.extend(["--stack-schedule", stack_schedule])
+    if return_path is not None:
+        argv.extend(["--return-path", return_path])
+    if erc20_layout:
+        argv.append(f"--{erc20_layout}-layout")
+    if prune:
+        argv.append("--prune")
+    if debug_reverts:
+        argv.append("--debug-reverts")
+    if interaction_trace:
+        argv.append("--interaction-trace")
+    if entry_trace:
+        argv.append("--entry-trace")
+    if entry_stack:
+        argv.append("--entry-stack")
+    if valid_heap:
+        argv.append("--valid-heap")
     if world is not None:
         argv.extend(["--world", str(world.resolve())])
     if gas is not None:
@@ -211,10 +266,14 @@ def replay_command(
         argv.extend(["--replay", replay])
     if function is not None:
         argv.extend(["--function", function])
+    if storage_loop is not None:
+        argv.extend(["--storage-loop", storage_loop])
     if window is not None:
         argv.extend(["--window", window])
-        if stack_height is not None:
-            argv.extend(["--stack-height", str(stack_height)])
+    if region is not None:
+        argv.extend(["--region", region])
+    if (window is not None or region is not None) and stack_height is not None:
+        argv.extend(["--stack-height", str(stack_height)])
     if sys.platform == "win32":
         argv = [sys.executable, *argv]
         return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
