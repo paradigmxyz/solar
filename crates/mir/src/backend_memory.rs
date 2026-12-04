@@ -5,8 +5,8 @@
 //! block order rather than SSA IDs, which the textual parser may renumber.
 
 use crate::{
-    Callee, Function, FunctionId, InstId, Module, Semantics, Value, ValueId, analysis::CfgInfo,
-    memory::EvmMemoryLayout,
+    Callee, Function, FunctionId, InstId, InstKind, Module, Semantics, Value, ValueId,
+    analysis::CfgInfo, memory::EvmMemoryLayout,
 };
 use alloy_primitives::U256;
 use solar_data_structures::map::{FxHashMap, FxHashSet};
@@ -278,6 +278,16 @@ impl StackReturn {
                     return Err("backend projection skips a return buffer read".into());
                 }
                 previous = position;
+            }
+            // A pointer read after the last elided instruction, before the next call, would too.
+            for &after in &block.instructions[previous + 1..] {
+                let kind = &func.inst(after).kind;
+                if matches!(kind, InstKind::ICall { .. }) {
+                    break;
+                }
+                if kind.semantics() == Some(Semantics::ReturnBuffer) {
+                    return Err("backend projection skips a return buffer read".into());
+                }
             }
         }
         let mut offsets = FxHashMap::default();
