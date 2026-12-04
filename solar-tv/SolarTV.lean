@@ -76,12 +76,15 @@ import SolarTV.EVMIR.State.Transactions.AmsterdamSystem
 import SolarTV.EVMIR.State.Transactions.BlockAccess
 import SolarTV.EVMIR.State.Transactions.BlockGas
 import SolarTV.EVMIR.State.Transactions.CallerTrace
+import SolarTV.EVMIR.State.Transactions.MeteredPrefix
 import SolarTV.EVMIR.State.Transactions.NestedReservoir
 import SolarTV.EVMIR.State.Transactions.Reservoir
 import SolarTV.EVMIR.State.Transactions.SetCode
 import SolarTV.EVMIR.State.Transactions.Settlement
 import SolarTV.EVMIR.State.Transactions.SignedEnvelope
+import SolarTV.EVMIR.State.Transactions.Stateful
 import SolarTV.EVMIR.State.Transactions.Storage
+import SolarTV.EVMIR.State.Transactions.TerminalPrefix
 import SolarTV.EVMIR.State.Transactions.TrieRoots
 import SolarTV.EVMIR.State.Transactions.Validation
 import SolarTV.EVMIR.State.Transactions.Withdrawals
@@ -123,6 +126,7 @@ import SolarTV.EVMIR.Transforms.SuccessBudget
 import SolarTV.EVMIR.Transforms.SwapPairs
 import SolarTV.EVMIR.Transforms.TailMerge
 import SolarTV.Keccak
+import SolarTV.KeccakBlocks
 import SolarTV.KeccakSafety
 import SolarTV.MIR.Effects
 import SolarTV.MIR.Import
