@@ -1,0 +1,30 @@
+//@ revisions: none gas size
+//@[none] compile-flags: -O none
+//@[gas] compile-flags: -O gas
+//@[size] compile-flags: -O size
+//@ run-call: 0x00000001 => 0x0000000000000000000000000000000000000000000000000000000000000034
+// A memory copy over the pointer word from a source that does not touch it ends the call's reach,
+// so the read after it sees the copied word and the call, whose extra stays on the stack, does not
+// publish.
+@module MultiReturnReadAfterMcopy
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    v0 = icall @pair
+    v1 = frame_load multi_return, word, 0
+    v2 = add v1, 32
+    v3 = mload v2
+    mstore 0x100, 0x2a
+    mcopy 0x20, 0x100, 32
+    v4 = frame_load multi_return, word, 0
+    v5 = add v0, v3
+    v6 = add v5, v4
+    mstore 0x200, v6
+    returndata 0x200, 32
+}
+
+fn @pair() [return_abi=[i256, i256]] {
+  bb0:
+    ret 3, 7
+}

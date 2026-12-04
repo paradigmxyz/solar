@@ -594,16 +594,16 @@ impl PlannerBase {
                 }
                 publish.insert(inst);
             }
-            // A read that some path reaches without a call of this function would see a word a
-            // caller left.
-            let called = called_blocks(func, cfg, &projections);
+            // A read that some path reaches with no call of this function or write of the word
+            // before it would see a word a caller left.
+            let defined = defined_blocks(func, cfg, &projections);
             for (block_id, block) in func.blocks.iter_enumerated() {
-                let mut called = called[block_id];
+                let mut defined = defined[block_id];
                 for &inst in &block.instructions {
-                    if unbound_buffer_read(func, &skipped, inst) && !called {
+                    if unbound_buffer_read(func, &skipped, inst) && !defined {
                         return Err("multi-word call result through memory");
                     }
-                    called |= projections.contains_key(&inst);
+                    defined |= defines_buffer_pointer(func, &projections, inst);
                 }
             }
         }
@@ -4011,20 +4011,33 @@ fn reaches_unbound_buffer_read(
     false
 }
 
-/// Marks the blocks that every path from the entry reaches after a multi-word call.
-fn called_blocks(
+/// Whether `inst` is a multi-word call or writes the whole word of the multi-return buffer pointer,
+/// so that a read after it sees a word of this function.
+fn defines_buffer_pointer(
+    func: &Function,
+    calls: &FxHashMap<InstId, SmallVec<[Option<ValueId>; 4]>>,
+    inst: InstId,
+) -> bool {
+    calls.contains_key(&inst) || overwrites_buffer_pointer(func, inst)
+}
+
+/// Marks the blocks that every path from the entry reaches after a multi-word call or a write of
+/// the multi-return buffer pointer.
+fn defined_blocks(
     func: &Function,
     cfg: &CfgInfo,
     calls: &FxHashMap<InstId, SmallVec<[Option<ValueId>; 4]>>,
 ) -> IndexVec<BlockId, bool> {
-    let has_call = func
+    let has_def = func
         .blocks
         .iter()
-        .map(|block| block.instructions.iter().any(|inst| calls.contains_key(inst)))
+        .map(|block| {
+            block.instructions.iter().any(|&inst| defines_buffer_pointer(func, calls, inst))
+        })
         .collect::<IndexVec<BlockId, _>>();
-    let mut called = IndexVec::from_vec(vec![true; func.blocks.len()]);
+    let mut defined = IndexVec::from_vec(vec![true; func.blocks.len()]);
     let entry = cfg.rpo().first().copied();
-    // Starts from every block called and lowers the entry and what it reaches until stable.
+    // Starts from every block defined and lowers the entry and what it reaches until stable.
     loop {
         let mut changed = false;
         for &block in cfg.rpo() {
@@ -4032,9 +4045,9 @@ fn called_blocks(
                 && cfg
                     .predecessors(block)
                     .iter()
-                    .all(|&pred| !cfg.is_reachable(pred) || has_call[pred] || called[pred]);
-            if called[block] != before {
-                called[block] = before;
+                    .all(|&pred| !cfg.is_reachable(pred) || has_def[pred] || defined[pred]);
+            if defined[block] != before {
+                defined[block] = before;
                 changed = true;
             }
         }
@@ -4042,19 +4055,30 @@ fn called_blocks(
             break;
         }
     }
-    called
+    defined
 }
 
 /// Whether `inst` writes the whole word of the multi-return buffer pointer, by a store to it or a
-/// constant-range copy that covers it. A memory copy may read the word it writes, so it does not
-/// count.
+/// constant-range copy that covers it. A memory copy counts only when its source is a constant
+/// range that does not touch the word, since it could read the word it writes.
 fn overwrites_buffer_pointer(func: &Function, inst: InstId) -> bool {
     let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
     let word = EvmMemoryLayout::WORD_SIZE;
     let (dest, len) = match func.inst(inst).kind {
         InstKind::Store(addr, _, PtrLocation::Memory) => return func.value_u64(addr) == Some(slot),
-        InstKind::Copy(dest, _, len, location) if location != PtrLocation::Memory => (dest, len),
-        InstKind::CodeCopy(dest, _, len) | InstKind::DataCopy(_, dest, len) => (dest, len),
+        InstKind::Copy(dest, src, len, PtrLocation::Memory) => {
+            let reads_word = func
+                .value_u64(src)
+                .zip(func.value_u64(len))
+                .is_none_or(|(src, len)| src < slot + word && slot < src.saturating_add(len));
+            if reads_word {
+                return false;
+            }
+            (dest, len)
+        }
+        InstKind::Copy(dest, _, len, _)
+        | InstKind::CodeCopy(dest, _, len)
+        | InstKind::DataCopy(_, dest, len) => (dest, len),
         _ => return false,
     };
     func.value_u64(dest)
