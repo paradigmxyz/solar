@@ -6720,8 +6720,26 @@ impl<'p, 'a> Vc<'p, 'a> {
                             let f = self.sum_fn(&self.key(id), &mty);
                             let inr = k.range(&i.t).unwrap_or_else(|| "true".into());
                             let fact = format!("(=> {inr} (<= {t} ({f} {})))", b.t);
+                            let binders = self
+                                .bound
+                                .iter()
+                                .filter_map(|n| self.env.get(n).map(|v| v.t.clone()))
+                                .collect::<Vec<_>>();
                             if self.bound.is_empty() {
                                 self.smt.send(&format!("(assert (=> {} {fact}))\n", self.guard));
+                            } else if !binders.iter().any(|x| b.t.contains(x.as_str())) {
+                                // A mapping value the binders do not build gets the bound at every
+                                // key, as an axiom: guarding the body with it would weaken a
+                                // quantified assumption to the keys already known to be bounded.
+                                self.n += 1;
+                                let x = format!("|sum.key!{}|", self.n);
+                                let inr = k.range(&x).unwrap_or_else(|| "true".into());
+                                let sel = format!("(select {} {x})", b.t);
+                                self.smt.send(&format!(
+                                    "(assert (forall (({x} {})) (! (=> {inr} (<= {sel} ({f} {}))) :pattern ({sel}))))\n",
+                                    k.sort(),
+                                    b.t
+                                ));
                             } else if let Some(top) = self.quant_facts.last_mut() {
                                 top.push(fact);
                             }

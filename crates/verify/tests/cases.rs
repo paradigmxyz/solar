@@ -2983,7 +2983,11 @@ fn real_check() {
 /// empty mapping, and one that writes the mapping alone does not.
 #[test]
 fn mapping_sum() {
-    for file in ["tests/cases/mapping_sum.sol", "tests/cases/mapping_sum_frame.sol"] {
+    for file in [
+        "tests/cases/mapping_sum.sol",
+        "tests/cases/mapping_sum_frame.sol",
+        "tests/cases/mapping_sum_quantified.sol",
+    ] {
         check(file);
         check_name_mode(file);
     }
