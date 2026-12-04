@@ -280,6 +280,13 @@ import SolarTV.MIR.Transforms.CalldataInduction
 import SolarTV.MIR.Transforms.FlashCallback
 import SolarTV.MIR.Transforms.InternalCallComposition
 import SolarTV.MIR.Transforms.StorageInduction
+import SolarTV.EVMIR.State.ArtifactLayout
+import SolarTV.EVMIR.State.RelocatedPricing
+import SolarTV.EVMIR.Transforms.CallInputs
+import SolarTV.EVMIR.Transforms.FlashTokenPair
+import SolarTV.EVMIR.Transforms.SpillLayout
+import SolarTV.Examples.AbiBytecode
+import SolarTV.MIR.Transforms.JournalEffects
 
 -- Keep the transitive axiom sets visible on the pinned toolchain. An admitted
 -- proof introduces sorryAx and fails the build even if it lives in an import.

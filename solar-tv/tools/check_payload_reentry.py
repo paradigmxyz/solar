@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
@@ -10,12 +11,14 @@ from check_backend_entry import bindings
 from check_spill_join import checked_module
 from validator import (
     amsterdam_storage,
+    caller_gas,
     entry_proof,
     heap_entry,
     native,
     type_prune,
     world,
 )
+from validator.call_budget import decode_runtime
 from validator.check import build_model
 
 MODULE = "SolarTV.EVMIR.Transforms.SampledPayload"
@@ -25,40 +28,108 @@ FIXTURE = (
 SELECTOR = bytes([1, 2, 3, 4])
 OWNER = 65536
 TARGET = 8738
-GAS_PC, CALL_PC = 11, 32
-PREFIX_COST, BETWEEN_COST = 38, 40
 
-# Each row proposes the physical stack and memory immediately before this
-# instruction. The step theorem checks the actual bytes and all starting gas.
-PREFIX = [
-    (0, "", "[]"),
-    (2, "36", "[]"),
-    (3, "64,36", "[]"),
-    (4, "0", "[]"),
-    (6, "38,0", "[]"),
-    (7, "", "[]"),
-    (8, "0", "[]"),
-    (10, "64,0", "[]"),
-    (11, "", "boot"),
-]
-BETWEEN = [
-    (12, "request", "boot"),
-    (13, "request,request", "boot"),
-    (14, "0,request,request", "boot"),
-    (15, "request", "header request"),
-    (16, "0,request", "header request"),
-    (17, "payload,request", "header request"),
-    (19, "32,payload,request", "header request"),
-    (20, "request", "body request payload"),
-    (21, "0,request", "body request payload"),
-    (22, "0,0,request", "body request payload"),
-    (24, "64,0,0,request", "body request payload"),
-    (25, "0,64,0,0,request", "body request payload"),
-    (27, "32,0,64,0,0,request", "body request payload"),
-    (28, "value,0,64,0,0,request", "body request payload"),
-    (31, "8738,value,0,64,0,0,request", "body request payload"),
-    (32, "request,8738,value,0,64,0,0,request", "body request payload"),
-]
+
+@dataclass(frozen=True)
+class Stage:
+    pc: int
+    stack: str
+    memory: str
+    gas: int
+
+
+@dataclass(frozen=True)
+class CallerPath:
+    before: tuple[Stage, ...]
+    between: tuple[Stage, ...]
+
+    @property
+    def sample(self):
+        return self.before[-1].pc
+
+    @property
+    def call(self):
+        return self.between[-1].pc
+
+    @property
+    def prefix_cost(self):
+        return self.before[0].gas - self.before[-1].gas
+
+    @property
+    def between_cost(self):
+        return self.between[0].gas - self.between[-1].gas
+
+
+def discover_path(directory, image, catalog, base, executable):
+    inputs = ((2**200 + 19, 7, 4096), (2**220 + 35, 13, 8192))
+    fixtures = [
+        {
+            **base,
+            "gas": gas,
+            "calldata": list(payload.to_bytes(32, "big") + value.to_bytes(32, "big")),
+        }
+        for payload, value, gas in inputs
+    ]
+    debits = caller_gas.cancun_path_to_message(
+        directory, image, catalog, fixtures[0], priced.TIMEOUT
+    )
+    samples = [index for index, debit in enumerate(debits) if debit.opcode == 0x5A]
+    entry_proof.require(
+        debits[0].pc == 0 and debits[-1].opcode == 0xF1 and len(samples) == 1,
+        "expected one GAS sample before the value CALL",
+    )
+    (sample,) = samples
+    entry_proof.require(
+        0 < sample < len(debits) - 2 and len({row.pc for row in debits}) == len(debits),
+        "expected separate finite prefixes before and after GAS",
+    )
+    prefix_cost = debits[0].before - debits[sample].before
+    requests = tuple(gas - prefix_cost - 2 for _, _, gas in inputs)
+    words = {
+        tuple(payload for payload, _, _ in inputs): "payload",
+        tuple(value for _, value, _ in inputs): "value",
+        requests: "request",
+    }
+    memories = {
+        (b"", b""): "[]",
+        (bytes(96), bytes(96)): "boot",
+        tuple(
+            request.to_bytes(32, "big") + bytes(64) for request in requests
+        ): "(header request)",
+        tuple(
+            request.to_bytes(32, "big") + payload.to_bytes(32, "big") + bytes(32)
+            for (payload, _, _), request in zip(inputs, requests, strict=True)
+        ): "(body request payload)",
+    }
+    stages = []
+    for debit in debits:
+        left, right = (
+            heap_entry.observe(
+                image, fixture, priced.FORK, executable, priced.TIMEOUT, pc=debit.pc
+            )
+            for fixture in fixtures
+        )
+        entry_proof.require(
+            left["gas"] == debit.before
+            and inputs[1][2] - right["gas"] == inputs[0][2] - left["gas"],
+            "caller probes produced different pre-message debits",
+        )
+        stack = []
+        for a, b in zip(left["stack"], right["stack"], strict=True):
+            if a == b:
+                stack.append(str(int(a)))
+            else:
+                word = words.get((int(a), int(b)))
+                entry_proof.require(
+                    word is not None, "cannot propose a symbolic stack word"
+                )
+                stack.append(word)
+        memory = memories.get((bytes(left["memory"]), bytes(right["memory"])))
+        entry_proof.require(memory is not None, "cannot propose symbolic caller memory")
+        stages.append(Stage(debit.pc, ",".join(stack), memory, debit.before))
+    return CallerPath(tuple(stages[: sample + 1]), tuple(stages[sample + 1 :]))
+
+
 BINDERS = "(payload value request : Word)"
 ARGS = "payload value request"
 
@@ -68,17 +139,18 @@ def path_source(name, rows, image, catalog):
     definitions = []
     steps = []
     costs = []
-    for pc, stack, mem in rows:
+    for row in rows:
         definitions.append(f"""
-def stage{pc} {BINDERS} : Frame :=
-  ⟨env payload value,image,{pc},[{stack}],{mem},[],0⟩
+def stage{row.pc} {BINDERS} : Frame :=
+  ⟨env payload value,image,{row.pc},[{row.stack}],{row.memory},[],0⟩
 """)
-    for (pc, _, _), (successor, _, _) in pairwise(rows):
+    for before, after in pairwise(rows):
+        pc, successor = before.pc, after.pc
         opcode = image[pc]
         row = code[opcode]
         inputs, outputs = row["stack"]
         cost = row["forks"][priced.FORK]["base_gas"]
-        charge = cost + (9 if pc == 10 else 0)
+        charge = before.gas - after.gas
         costs.append(charge)
         names = [
             "frameSize",
@@ -88,6 +160,7 @@ def stage{pc} {BINDERS} : Frame :=
             "EVM.step",
             "stages",
             "Evm.eq",
+            "Evm.iszero",
             "next",
             "fork",
             "Fork.atLeast",
@@ -120,7 +193,7 @@ def stage{pc} {BINDERS} : Frame :=
             for i in ([pc, successor] if name == "stages" else [0])
         )
         if opcode == 0x52:
-            simp += {10: ", boot", 14: ", header", 19: ", body"}[pc]
+            simp += ", boot, header, body"
         definitions.append(f"""
 theorem step{pc} (journal : Journal) {BINDERS} :
     MeteredPrefix cfg journal (stage{pc} {ARGS}) journal
@@ -137,17 +210,22 @@ theorem step{pc} (journal : Journal) {BINDERS} :
         chain = f"({chain}).append {step}"
     definitions.append(f"""
 theorem {name} (journal : Journal) {BINDERS} :
-    MeteredPrefix cfg journal (stage{rows[0][0]} {ARGS}) journal
-      (stage{rows[-1][0]} {ARGS}) {len(steps)} {sum(costs)} :=
+    MeteredPrefix cfg journal (stage{rows[0].pc} {ARGS}) journal
+      (stage{rows[-1].pc} {ARGS}) {len(steps)} {sum(costs)} :=
   {chain}
 """)
     return "".join(definitions), sum(costs)
 
 
-def image_source(model, catalog, image, mir, fixture):
-    head, cost = path_source("beforeGas", PREFIX, image, catalog)
-    tail, later = path_source("afterGas", BETWEEN, image, catalog)
-    assert (cost, later) == (PREFIX_COST, BETWEEN_COST)
+def image_source(model, catalog, image, mir, fixture, path):
+    head, cost = path_source("beforeGas", path.before, image, catalog)
+    tail, later = path_source("afterGas", path.between, image, catalog)
+    assert (cost, later) == (path.prefix_cost, path.between_cost)
+    (cold_call,) = (
+        row["forks"][priced.FORK]["base_gas"]
+        for row in catalog["evmir"]
+        if row["opcode"] == 0xF1
+    )
     return (
         f"import {MODULE}\nimport {priced.MODULE}\n"
         "import SolarTV.EVMIR.Transforms.SpillLayout\nimport SolarTV.EVMIR.State.Observe\n"
@@ -207,20 +285,25 @@ theorem payloadBytes (request payload : Word) :
 """
         + head
         + tail
-        + """
+        + f"""
+def samplePC : Nat := {path.sample}
+def sampleCost : Nat := {path.prefix_cost + 2}
+def callCost : Nat := {path.prefix_cost + 2 + path.between_cost}
+def callStage := stage{path.call}
+
 def liveSite (value : Word) (request : Word) : Site :=
   ⟨8738,value,0,64,0,0,[request]⟩
 
 def emittedEntry (journal : Journal) (payload value : Word) (fuel gas : Nat) :=
-  fromEntry (beforeGas journal payload value 0) (stage32 payload value)
-    (fun word => show MeteredPrefix cfg journal (stage12 payload value word) journal
-        (stage32 payload value word) 15 40 from afterGas journal payload value word)
+  fromEntry (beforeGas journal payload value 0) (callStage payload value)
+    (fun word => show MeteredPrefix cfg journal (stage{path.between[0].pc} payload value word) journal
+        (callStage payload value word) {len(path.between) - 1} {path.between_cost} from afterGas journal payload value word)
     rfl rfl (by change 0 < 1024; decide) fuel gas
 
 theorem decodedCall (journal : Journal) (payload value request : Word) (gas : Nat) :
-    instruction cfg journal {stage32 payload value request with gas} =
-      (liveSite value request).action cfg journal {stage32 payload value request with gas} request :=
-  (liveSite value request).decoded cfg journal _ request 2600 rfl rfl rfl rfl rfl
+    instruction cfg journal {{callStage payload value request with gas}} =
+      (liveSite value request).action cfg journal {{callStage payload value request with gas}} request :=
+  (liveSite value request).decoded cfg journal _ request {cold_call} rfl rfl rfl rfl rfl
     (by change 8 ≤ 1024; decide)
 
 #print axioms emittedEntry
@@ -250,7 +333,7 @@ def initial (journal : Journal) : MIR.State.Frame :=
 def reachedMessage (journal : Journal) (payload value : Word) (gas : Nat) := do
   let cfg := mirConfig (env payload value)
   let frame ← MIR.State.start functions entry [] (initial journal)
-  let cut ← MIR.PricedEntry.toMessage cfg functions 32 ⟨{function := entry},[],frame⟩ [(11,gas)]
+  let cut ← MIR.PricedEntry.toMessage cfg functions 32 ⟨{function := entry},[],frame⟩ [(samplePC,gas)]
   let some ⟨_,_,_,.external op,operands⟩ :=
     MIR.TransferFromEntry.instAt functions cut.machine.cursor | throw "missing CALL"
   let (opcode,args,frame,request) ← MIR.State.messageArguments cfg cut.machine.frame op operands
@@ -269,7 +352,18 @@ REDUCE_EXECUTION = """  run_tac
 """
 
 
-def mir_source():
+def mir_source(model):
+    sites = [
+        (function["id"], block_index, index)
+        for function in model["functions"]
+        for block_index, block in enumerate(function["blocks"])
+        for index, instruction in enumerate(block["instructions"])
+        if instruction["operation"].get("name") == "gas"
+    ]
+    entry_proof.require(
+        len(sites) == 1, "expected one GAS instruction in the captured MIR"
+    )
+    ((function, block, instruction),) = sites
     return (
         MIR_PROOF
         + f"""
@@ -278,7 +372,7 @@ attribute [local irreducible] wordBytes readWord
 theorem reachedAfterGas (journal : Journal) (payload value : Word) (gas : Nat) :
     reachedMessage journal payload value (gas+2) =
       .ok (0xf1,[8738,value,0,64,0,0],body (BitVec.ofNat 256 gas) payload,
-        journal,[],some (BitVec.ofNat 256 gas),[⟨1,2,1,11,gas+2⟩]) := by
+        journal,[],some (BitVec.ofNat 256 gas),[⟨{function},{block},{instruction},samplePC,gas+2⟩]) := by
 {REDUCE_EXECUTION}
   simp [MIR.State.Scalar.word, MIR.State.Scalar.ofWord, MIR.State.ValueType.width,
     MIR.State.wordBits, MIR.State.widenBits, MIR.State.branch, MIR.State.advance, entry,
@@ -290,7 +384,7 @@ theorem reachedAfterGas (journal : Journal) (payload value : Word) (gas : Nat) :
 theorem reached (journal : Journal) (payload value : Word) (gas : Nat) (paid : 2 ≤ gas) :
     reachedMessage journal payload value gas =
       .ok (0xf1,[8738,value,0,64,0,0],body (BitVec.ofNat 256 (gas-2)) payload,
-        journal,[],some (BitVec.ofNat 256 (gas-2)),[⟨1,2,1,11,gas⟩]) := by
+        journal,[],some (BitVec.ofNat 256 (gas-2)),[⟨{function},{block},{instruction},samplePC,gas⟩]) := by
   simpa only [Nat.sub_add_cancel paid] using reachedAfterGas journal payload value (gas-2)
 
 def callbackInput (payload : Word) : List Byte := [1,2,3,4] ++ wordBytes payload
@@ -314,19 +408,19 @@ theorem callbackMIR (journal : Journal) (payload : Word) :
   rfl
 
 def pricedBudgets (journal : Journal) (payload value : Word) (gas : Nat) (word : gas < 2^256) :=
-  let request := BitVec.ofNat 256 (gas-40)
-  let cut : Frame := {{stage32 payload value request with gas := gas-80}}
+  let request := BitVec.ofNat 256 (gas-sampleCost)
+  let cut : Frame := {{callStage payload value request with gas := gas-callCost}}
   let logical : MIR.State.Frame := {{(initial journal) with memory := body request payload}}
-  let priced : MIR.State.Config := {{(mirConfig cut.environment) with messageGas := some [gas-80]}}
-  have exactWord : request.toNat = gas-40 := by
-    simp [request, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : gas-40 < 2^256)]
-  have ample : cut.gas ≤ request.toNat := by rw [exactWord]; change gas-80 ≤ gas-40; omega
+  let priced : MIR.State.Config := {{(mirConfig cut.environment) with messageGas := some [gas-callCost]}}
+  have exactWord : request.toNat = gas-sampleCost := by
+    simp [request, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : gas-sampleCost < 2^256)]
+  have ample : cut.gas ≤ request.toNat := by rw [exactWord]; change gas-callCost ≤ gas-sampleCost; unfold callCost sampleCost; omega
   have input : expand (body request payload) 0 64 = .ok (body request payload) := by
     simp [expand, requiredWords, memoryWords, memoryLimit]
   have output : expand (body request payload) 0 0 = .ok (body request payload) := by
     simp [expand, requiredWords, memoryWords, memoryLimit]
   (liveSite value request).boundary cfg journal cut request
-    (body request payload) (body request payload) priced logical [gas-80]
+    (body request payload) (body request payload) priced logical [gas-callCost]
     rfl rfl rfl rfl rfl rfl rfl ample input output
 
 #print axioms reached
@@ -425,6 +519,8 @@ def replay_case(
     gas,
     child,
     stop,
+    path,
+    opcode_definitions,
     *,
     callback=False,
     warm=False,
@@ -446,14 +542,14 @@ def replay_case(
     actual = heap_entry.observe(image, fixture, priced.FORK, executable, priced.TIMEOUT)
     entry_proof.require(actual[0] == stop, f"{label} reached an unexpected exit")
     cuts = None
-    if gas >= PREFIX_COST + 2 + BETWEEN_COST:
+    if gas >= path.prefix_cost + 2 + path.between_cost:
         cuts = heap_entry.observe(
-            image, fixture, priced.FORK, executable, priced.TIMEOUT, pc=CALL_PC
+            image, fixture, priced.FORK, executable, priced.TIMEOUT, pc=path.call
         )
-        request = gas - PREFIX_COST - 2
+        request = gas - path.prefix_cost - 2
         entry_proof.require(
-            cuts["samples"] == [gas - PREFIX_COST]
-            and cuts["gas"] == request - BETWEEN_COST
+            cuts["samples"] == [gas - path.prefix_cost]
+            and cuts["gas"] == request - path.between_cost
             and list(map(int, cuts["stack"]))
             == [request, TARGET, value, 0, 64, 0, 0, request]
             and bytes(cuts["memory"][:64])
@@ -465,7 +561,12 @@ def replay_case(
             available = cuts["gas"] - fee
             forwarded = available - available // 64 + (2300 if value else 0)
             reply = heap_entry.observe(
-                image, fixture, priced.FORK, executable, priced.TIMEOUT, pc=CALL_PC + 1
+                image,
+                fixture,
+                priced.FORK,
+                executable,
+                priced.TIMEOUT,
+                pc=path.call + 1,
             )
             entry_proof.require(
                 int.from_bytes(bytes(reply["returndata"]), "big") == forwarded - 2,
@@ -478,7 +579,7 @@ def replay_case(
                 100 - value,
                 {"7": str(payload)} if payload else {},
             )
-            assert states[TARGET] == (value, {"9": str(gas - PREFIX_COST - 2)})
+            assert states[TARGET] == (value, {"9": str(gas - path.prefix_cost - 2)})
         else:
             assert states[OWNER] == (100, {}) and states[TARGET] == (0, {})
     axioms = checked_module(
@@ -497,8 +598,14 @@ def replay_case(
         "axioms": axioms,
     }
     if label == "nested-commit":
-        assert image[42:45] == bytes.fromhex("600755")
-        changed = image[:43] + bytes([8]) + image[44:]
+        decoded = decode_runtime(image, opcode_definitions)
+        pcs = list(decoded)
+        [slot] = [
+            a
+            for a, b in pairwise(pcs)
+            if decoded[a] == ("push1", 7) and image[b] == 0x55
+        ]
+        changed = image[: slot + 1] + bytes([8]) + image[slot + 2 :]
         different = heap_entry.observe(
             changed, fixture, priced.FORK, executable, priced.TIMEOUT
         )
@@ -525,13 +632,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("solar", "replay", "output"):
         parser.add_argument(f"--{key}", required=True, type=Path)
+    parser.add_argument("--source", type=Path, default=FIXTURE)
+    parser.add_argument("--contract", default="ValueReentry")
+    parser.add_argument(
+        "--optimization", choices=("none", "gas", "size"), default="none"
+    )
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True)
     solar, executable = str(args.solar.resolve()), str(args.replay.resolve())
-    artifact, compiler = priced.compile_fixture(solar, output, FIXTURE)
+    artifact, compiler = priced.compile_fixture(
+        solar,
+        output,
+        args.source.resolve(),
+        contract_name=args.contract,
+        optimization=args.optimization,
+    )
     image = bytes.fromhex(artifact["bin-runtime"])
-    mir = priced.captured_mir(output, "ValueReentry")
+    mir = priced.captured_mir(output, args.contract)
     catalog = native.catalog(executable, priced.TIMEOUT)
     model = type_prune.export(mir, executable, priced.TIMEOUT)
     request = output / "world.json"
@@ -549,22 +667,27 @@ def main():
     fixture = world.read(request, solar, "exact")
     for module in (MODULE, priced.MODULE):
         entry_proof.success(build_model(180, module), module)
+    path = discover_path(output, image, catalog, fixture, executable)
     image_axioms = checked_module(
         output,
         "PayloadImage",
-        image_source(model, catalog, image, mir, fixture),
+        image_source(model, catalog, image, mir, fixture, path),
         3,
         timeout=180,
     )
     mir_axioms = checked_module(
-        output, "PayloadMIR", mir_source(), 3, timeout=180, memory=6144
+        output, "PayloadMIR", mir_source(model), 3, timeout=180, memory=6144
     )
     echo = bytes.fromhex("5a5f5260205ff3")
+    opcode_definitions = {row["name"]: row for row in catalog["evmir"]}
+    cold_call = opcode_definitions["call"]["forks"][priced.FORK]["base_gas"]
+    sample_paid = path.prefix_cost + 2
+    setup_paid = sample_paid + path.between_cost
     cases = {
-        "unpaid-prefix": (17, 0, 37, b"\0", "out-of-gas"),
-        "unpaid-gas": (17, 0, 39, b"\0", "out-of-gas"),
-        "unpaid-between": (17, 0, 79, b"\0", "out-of-gas"),
-        "unpaid-call": (17, 0, 2679, b"\0", "out-of-gas"),
+        "unpaid-prefix": (17, 0, path.prefix_cost - 1, b"\0", "out-of-gas"),
+        "unpaid-gas": (17, 0, sample_paid - 1, b"\0", "out-of-gas"),
+        "unpaid-between": (17, 0, setup_paid - 1, b"\0", "out-of-gas"),
+        "unpaid-call": (17, 0, setup_paid + cold_call - 1, b"\0", "out-of-gas"),
         "cold-zero-cap": (2**256 - 1, 0, 50_000, echo, "success"),
         "warm-value-cap": (42, 7, 51_000, echo, "success"),
         "excess-value": (1, 2**256 - 1, 51_000, echo, "revert"),
@@ -580,6 +703,8 @@ def main():
             executable,
             label,
             *case,
+            path,
+            opcode_definitions,
             callback=label.startswith("nested-"),
             warm=label == "warm-value-cap",
         )
@@ -594,11 +719,14 @@ def main():
                 "runtime_sha256": priced.digest(image),
                 "mir_sha256": priced.digest(mir.encode()),
                 "world_sha256": priced.digest(request.read_bytes()),
+                "source_sha256": priced.digest(args.source.read_bytes()),
                 "abi_and_bytecode_capture_neutral": True,
-                "gas_pc": GAS_PC,
-                "call_pc": CALL_PC,
-                "prefix_gas": PREFIX_COST,
-                "between_gas": BETWEEN_COST,
+                "optimization": args.optimization,
+                "entry_path": [stage.pc for stage in path.before + path.between],
+                "gas_pc": path.sample,
+                "call_pc": path.call,
+                "prefix_gas": path.prefix_cost,
+                "between_gas": path.between_cost,
                 "axioms": image_axioms + mir_axioms,
                 "cases": results,
             },

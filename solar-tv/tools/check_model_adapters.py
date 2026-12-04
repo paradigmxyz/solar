@@ -7,7 +7,16 @@ import re
 import subprocess
 from pathlib import Path
 
-from check_abi_bytecode import ROOT, TIMEOUT, digest
+from check_abi_bytecode import FORK, ROOT, TIMEOUT, digest
+from check_artifact_import import (
+    IMPORTS,
+    abi_source,
+    changed_byte,
+    finalized_capture,
+    graph_source,
+    layout_source,
+    mutation_source,
+)
 from check_spill_layout import captured_mir, compile_fixture
 from check_symbolic_abi import (
     FIXTURES,
@@ -16,8 +25,16 @@ from check_symbolic_abi import (
     branches,
     compile_proof,
     leaves,
+    replay_inputs,
+    value_replay,
 )
-from validator import entry_proof, native, type_prune
+from validator import (
+    entry_proof,
+    heap_entry,
+    native,
+    type_prune,
+    world,
+)
 
 SOURCE_PIN = "16728c1ade1dd0733a358dcf874dd12ef193b11f"
 ETHLIB_PIN = "2cd5d14a6a2f6fd22ef6b68423e45cfa3a21001a"
@@ -133,6 +150,11 @@ OPCODES = {
         "or",
         "binaryOp OPCODE_OR bitwiseOr",
         "binaryOp, OPCODE_OR, bitwiseOr, Evm.or",
+    ),
+    0x18: (
+        "xor",
+        "binaryOp OPCODE_XOR bitwiseXor",
+        "binaryOp, OPCODE_XOR, bitwiseXor, Evm.xor",
     ),
     0x1C: (
         "shr",
@@ -365,7 +387,7 @@ MIR_REDUCE = """
     SolarTV.MIR.Lowered.evalPure, SolarTV.MIR.Lowered.Env.set, SolarTV.MIR.Lowered.Operand.eval,
     SolarTV.MIR.Lowered.halt, SolarTV.Machine.Effect.apply, SolarTV.EVM.step,
     EvmRules.Evm.lt, EvmRules.Evm.gt, EvmRules.Evm.ne, EvmRules.Evm.or,
-    EvmRules.Evm.shr, EvmRules.Evm.add, BitVec.add_comm,
+    EvmRules.Evm.shr, EvmRules.Evm.add, EvmRules.Evm.sub, EvmRules.Evm.xor, BitVec.add_comm,
     mir_load, environment, callOf, length_bytes, readStored, readEmpty,
     completion, *, BitVec.ult_iff_toNat_lt]
 """
@@ -390,7 +412,9 @@ def mir_check(index, record):
     )
     if "Evm.add" in exit.data:
         reduce = reduce.replace("BitVec.add_comm", "Evm.add, BitVec.add_comm")
+    # Rejection paths may split a combined ABI guard before reducing both branches.
     return f"""
+set_option maxHeartbeats 18000000 in
 theorem mirPath{index} (msg : Message .dencun) (oracle : SolarTV.Machine.Oracle)
     (storage : List (Nat × Nat)) {binders} :
     (stage.run oracle (callOf msg storage) 8).map mirStateView =
@@ -613,6 +637,75 @@ end BackendAdapter
 """
 
 
+HANDOFF = f"""
+theorem artifact_composition {CONTEXT} (codeBound : msg.code = runtime)
+    (oracle : SolarTV.Machine.Oracle) (storage : List (Nat × Nat)) (journal : Journal)
+    (limit gas : Nat) (children : MessageRunner .dencun Nat limit) (fits : gas ≤ limit) :
+    (SolarTVBackend.EVM.ArtifactLayout.assemble finalizedParts).map Prod.fst = some code.bytes ∧
+    finalizedExport = finalizedSource ∧ functions = sourceFunctions ∧
+    Mir.translate sourceFunctions entry = some stage ∧
+    physicalRoutes.map Prod.fst = logicalRoutes.map Prod.fst ∧
+    ((run limit children (startFrame msg state substate gas) fits).map observe).toOption =
+      meterSource msg oracle storage gas :=
+  ⟨layout_bound, evm_import_bound, sourceFunctions_bound, stage_bound, abi_routes_bound.2.1,
+    full_composition msg codeBound state substate oracle storage journal limit gas children fits⟩
+
+#print axioms artifact_composition
+"""
+
+
+def layout_binding(args, folder, source, name, artifact, mir, model, image, catalog):
+    finalized = finalized_capture(
+        folder, args.solar, source, name, artifact, FORK, "gas"
+    )
+    opcodes = {row["name"]: row for row in catalog["evmir"]}
+    changed = changed_byte(image, len(image) - 1, 0xF3, 0xFD)
+    proof = (
+        "import SymbolicAbi\n"
+        + IMPORTS
+        + "open SolarTV EvmRules Execution EVM.ArtifactLayout\nset_option Elab.async false\n"
+        + graph_source(finalized, opcodes, FORK, args.replay)
+        + layout_source(finalized, changed, "code.bytes", opcodes, FORK)
+        + mutation_source(mir, model, "sub v3, v4", "add v3, v4", "inst.opcode")
+        + abi_source(model)
+    )
+    file = folder / "ArtifactBinding.lean"
+    file.write_text(renamed(proof))
+    return file, {
+        "evmir_sha256": digest(finalized.encode()),
+        "layout_proof_sha256": digest(file.read_bytes()),
+    }
+
+
+def replay_adapter(args, folder, name, mir, image, lean, search):
+    def measure(proposal):
+        file = folder / "ReplayBudgets.lean"
+        file.write_text(renamed(proposal))
+        return lean(file, folder, search)
+
+    records = replay_inputs(
+        folder, name, args.solar, args.replay, mir, image, measure=measure
+    )
+    fixture = world.read(folder / "xor.world.json", str(args.solar), "exact")
+    gas = records["xor"]["required"]
+    altered = changed_byte(image, len(image) - 1, 0xF3, 0xFD)
+    actual = heap_entry.observe(
+        altered, {**fixture, "gas": gas}, FORK, args.replay, TIMEOUT
+    )
+    original = records["xor"]["runtime"][gas]
+    entry_proof.require(
+        original[0] == "success" and actual[:3] == ["revert", original[1], 0],
+        "changed runtime did not alter the reached outcome",
+    )
+    return {
+        "inputs": records,
+        "value_calls": value_replay(
+            folder, args.solar, args.replay, image, payable="a75967e4"
+        ),
+        "changed_runtime": {"sha256": digest(altered), "observation": actual},
+    }
+
+
 def checked(command, folder, log, *, env=None):
     with log.open("w") as output:
         result = subprocess.run(
@@ -643,7 +736,9 @@ def main():
         parser.add_argument(
             f"--{name}", required=True, type=lambda path: Path(path).resolve()
         )
-    parser.add_argument("--fixture", choices=("Entry", "Routes"), action="append")
+    parser.add_argument(
+        "--fixture", choices=("Entry", "Routes", "AdapterRoutes"), action="append"
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True)
     upstream = args.solidity_lean
@@ -656,7 +751,13 @@ def main():
     os.environ["ELAN_TOOLCHAIN"] = TOOLCHAIN
     backend = stage_backend(args.backend_cache)
     checked(
-        ["lake", "build", "+SolarTVBackend.EVMIR.State.SymbolicEntry"],
+        [
+            "lake",
+            "build",
+            "+SolarTVBackend.EVMIR.State.SymbolicEntry",
+            "+SolarTVBackend.EVMIR.State.ArtifactLayout",
+            "+SolarTVBackend.EVMIR.SourceGraph",
+        ],
         backend,
         args.output / "backend-build.log",
     )
@@ -707,11 +808,12 @@ def main():
         file.write_bytes((PROOFS / file.name).read_bytes())
         lean(file, proof_path, (proof_path, local_path))
     catalog = native.catalog(args.replay, TIMEOUT)
-    for name in args.fixture or ("Entry", "Routes"):
+    for name in args.fixture or ("Entry", "Routes", "AdapterRoutes"):
         folder = args.output / name
         folder.mkdir()
+        fixture = FIXTURES / f"{name}.sol"
         artifact, compiler = compile_fixture(
-            args.solar, folder, FIXTURES / f"{name}.sol", optimization="gas"
+            args.solar, folder, fixture, optimization="gas"
         )
         image = bytes.fromhex(artifact["bin-runtime"])
         mir = captured_mir(folder, name)
@@ -728,9 +830,21 @@ def main():
         paths_file = folder / "ModelPaths.lean"
         paths_file.write_text(paths_source)
         checks += lean(paths_file, folder, search, axioms=2)
+        binding = {}
+        extra, suffix, count = "", "", 1
+        if name == "AdapterRoutes":
+            bound_file, binding = layout_binding(
+                args, folder, fixture, name, artifact, mir, model, image, catalog
+            )
+            checks += lean(bound_file, folder, search, axioms=7)
+            extra, suffix, count = (
+                "import ArtifactBinding\n",
+                SCOPE + HANDOFF + "\nend BackendAdapter\n",
+                2,
+            )
         adapter = folder / "ModelAdapters.lean"
-        adapter.write_text("import ModelPaths\n" + SCOPE + COMPOSITION)
-        output = lean(adapter, folder, (folder, proof_path, local_path), axioms=1)
+        adapter.write_text("import ModelPaths\n" + extra + SCOPE + COMPOSITION + suffix)
+        output = lean(adapter, folder, search, axioms=count)
         report = {
             "lean": TOOLCHAIN,
             "solidity_lean": SOURCE_PIN,
@@ -739,13 +853,21 @@ def main():
             "compiler_sha256": digest(args.solar.read_bytes()),
             "replay_sha256": digest(args.replay.read_bytes()),
             "runtime_sha256": digest(image),
+            "creation_sha256": digest(bytes.fromhex(artifact["bin"])),
+            "source_sha256": digest(fixture.read_bytes()),
+            "capture_neutral": True,
             "first_lowered_mir_sha256": digest(mir.encode()),
             "model_steps_sha256": digest(steps_file.read_bytes()),
             "model_paths_sha256": digest(paths_file.read_bytes()),
             "adapter_proof_sha256": digest(adapter.read_bytes()),
             "paths": len(paths),
             "axioms": (checks + output).splitlines(),
+            **binding,
         }
+        if name == "AdapterRoutes":
+            report["rust_replay"] = replay_adapter(
+                args, folder, name, mir, image, lean, search
+            )
         (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         print(f"{name}: checked both model adapters and full composition", flush=True)
 

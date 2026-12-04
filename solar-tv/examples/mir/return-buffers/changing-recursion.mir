@@ -19,5 +19,5 @@ fn @sum(arg0: i256) [return_abi=[i256]] {
     v3 = add v2, arg0
     ret v3
   bb2:
-    ret 7
+    ret 257
 }

@@ -708,9 +708,7 @@ def route_functions(text, name):
     }
 
 
-def binding(
-    text, model, *, functions="functions", entry="entry", label="source", selected=None
-):
+def table(text, model, *, selected=None):
     module = parse(text)
     bodies = model["functions"]
     expected = [
@@ -741,12 +739,19 @@ def binding(
         model["dispatch_entry"] == (entries[0] if entries else None),
         "dispatch entry differs",
     )
+    return seq(rows), entries[0] if entries else None
+
+
+def binding(
+    text, model, *, functions="functions", entry="entry", label="source", selected=None
+):
+    rows, root = table(text, model, selected=selected)
     proof = f"""
-def {label}Functions : MIR.State.Functions := {seq(rows)}
+def {label}Functions : MIR.State.Functions := {rows}
 theorem {label}Functions_bound : {functions} = {label}Functions := rfl
 """
-    if entries and entry is not None:
-        proof += f"theorem {label}Entry_bound : {entry} = {entries[0]} := rfl\n"
+    if root is not None and entry is not None:
+        proof += f"theorem {label}Entry_bound : {entry} = {root} := rfl\n"
     return proof
 
 

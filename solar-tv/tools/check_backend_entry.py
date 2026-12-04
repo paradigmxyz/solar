@@ -199,11 +199,16 @@ theorem abiToBytecode (fuel gas : Nat) :
     return steps, "\n\n".join(declarations)
 
 
-def certify(directory, source):
+def propose(directory, source):
     proposal = entry_proof.lean(
         directory, "Propose", source + REPORT, TIMEOUT, memory=4096
     )
     (directory / "Propose.log").write_text(proposal.stdout + proposal.stderr)
+    return proposal
+
+
+def certify(directory, source):
+    proposal = propose(directory, source)
     observed = json.loads(entry_proof.success(proposal, "physical and MIR execution"))
     steps, proof = segment_proof(observed)
     header = source
