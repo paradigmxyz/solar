@@ -1,0 +1,145 @@
+//! Optional source-model cross-check, bound to the bytes in the proof request.
+
+use crate::{Error, Result, run::Export, util};
+use serde::Deserialize;
+use solar_certify_schema::Sha256;
+use std::{path::Path, process::Command};
+
+pub(crate) const RECEIPT: &str = "diff.json";
+
+pub(crate) struct Check<'a> {
+    pub tool: &'a Path,
+    pub source: &'a Path,
+    pub source_sha256: Sha256,
+    pub lean_dir: &'a Path,
+    pub lake: &'a Path,
+    pub lean_memory_mb: Option<u64>,
+    pub solar: &'a Path,
+    pub solc: &'a Path,
+    pub solc_sha256: Sha256,
+    pub options: &'a [String],
+    pub export: &'a Export,
+}
+
+#[derive(Deserialize)]
+struct Report {
+    engine: String,
+    contract: String,
+    source_sha256: Sha256,
+    solidcore_source: std::path::PathBuf,
+    solc_sha256: Sha256,
+    solar_runtime_sha256: Sha256,
+    solar_runtime_overridden: bool,
+    solar_deployed_runtime_matches: bool,
+    compared: usize,
+    functions: Vec<Function>,
+    incomplete_functions: Vec<String>,
+    deployment: Deployment,
+    divergences: Vec<serde_json::Value>,
+    verdict: String,
+}
+
+#[derive(Deserialize)]
+struct Function {
+    compared: usize,
+}
+
+#[derive(Deserialize)]
+struct Deployment {
+    divergences: Vec<serde_json::Value>,
+}
+
+impl Report {
+    fn agrees_with(&self, check: &Check<'_>, source: &Path) -> bool {
+        self.engine == "evm2"
+            && self.contract == check.export.contract
+            && self.source_sha256 == check.source_sha256
+            && self.solidcore_source == source
+            && self.solc_sha256 == check.solc_sha256
+            && self.solar_runtime_sha256 == check.export.manifest.bytecode.sha256
+            && self.solar_runtime_overridden
+            && self.solar_deployed_runtime_matches
+            && self.compared > 0
+            && !self.functions.is_empty()
+            && self.functions.iter().all(|function| function.compared > 0)
+            && self.incomplete_functions.is_empty()
+            && self.deployment.divergences.is_empty()
+            && self.divergences.is_empty()
+            && self.verdict == "agree"
+    }
+}
+
+/// Run the operator's cross-check binary and write its evidence only after checking its bindings.
+pub(crate) fn run(dir: &Path, check: &Check<'_>) -> Result<usize> {
+    if check.export.manifest.evm_version != "osaka" {
+        return Err(Error::refused("the differential runner requires Osaka bytecode"));
+    }
+    let source =
+        check.source.canonicalize().map_err(|e| Error::io("locating differential source", e))?;
+    let tool_sha256 = util::sha256_file(check.tool)?;
+    let scratch = tempfile::Builder::new()
+        .prefix("solar-certify-diff-")
+        .tempdir()
+        .map_err(|e| Error::io("creating differential work directory", e))?;
+    let report_path = scratch.path().join("report.json");
+
+    let mut command = Command::new(
+        check.tool.canonicalize().map_err(|e| Error::io("locating differential runner", e))?,
+    );
+    command
+        .arg("check")
+        .arg("--source")
+        .arg(&source)
+        .arg("--contract")
+        .arg(&check.export.contract)
+        .arg("--lean-dir")
+        .arg(check.lean_dir)
+        .arg("--lake")
+        .arg(check.lake)
+        .arg("--solar")
+        .arg(check.solar)
+        .arg("--solc")
+        .arg(check.solc)
+        .arg("--solc-sha256")
+        .arg(check.solc_sha256.to_string())
+        .arg("--solar-runtime")
+        .arg(&check.export.bytecode)
+        .arg("--work")
+        .arg(scratch.path().join("work"))
+        .arg("--out")
+        .arg(&report_path);
+    if let Some(memory) = check.lean_memory_mb {
+        command.arg("--lean-mem-mb").arg(memory.to_string());
+    }
+    for option in check.options {
+        command.arg("--solar-option").arg(option);
+    }
+    let output = command.output().map_err(|e| Error::io("running the differential check", e))?;
+    if !output.status.success() {
+        let work = scratch.keep();
+        return Err(Error::refused(format!(
+            "differential check failed ({}), see {}\n{}{}",
+            output.status,
+            work.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        )));
+    }
+    let document = util::read(&report_path)?;
+    let report: Report = serde_json::from_slice(&document)
+        .map_err(|e| Error::refused(format!("invalid differential report: {e}")))?;
+    if util::sha256_file(check.tool)? != tool_sha256 || !report.agrees_with(check, &source) {
+        let work = scratch.keep();
+        return Err(Error::refused(format!(
+            "differential report does not attest agreement for the request's inputs, see {}",
+            work.display(),
+        )));
+    }
+    let report_json: serde_json::Value = serde_json::from_slice(&document)
+        .map_err(|e| Error::refused(format!("invalid differential report: {e}")))?;
+    let receipt = serde_json::json!({ "tool_sha256": tool_sha256, "report": report_json });
+    let receipt = serde_json::to_string_pretty(&receipt)
+        .map_err(|e| Error::refused(format!("encoding differential receipt: {e}")))?;
+    util::write(&dir.join(RECEIPT), format!("{receipt}\n"))?;
+    Ok(report.compared)
+}

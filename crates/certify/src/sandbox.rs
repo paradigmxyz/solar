@@ -1,32 +1,28 @@
 //! Process isolation for steps that may run code of an untrusted Lean module, and the check of
 //! the package build directory around them.
 //!
-//! [`sandboxed`] makes a [`Command`] enter, before it executes, new user and mount namespaces (and
-//! optionally a PID namespace it is killed with), mapped to the caller's uid and gid, where the
-//! mounts of a [`SandboxConfig`] are made in order: read-only and writable bind mounts and fresh
-//! temporary directories; the command then executes as the caller's uid in a further user
-//! namespace, with no capability to change those mounts (`drop_privileges`).
+//! On Linux, `sandboxed` makes a [`Command`] enter, before it executes, new user and mount
+//! namespaces (and optionally a PID namespace it is killed with), mapped to the caller's uid and
+//! gid, where the mounts of a [`SandboxConfig`] are made in order: read-only and writable bind
+//! mounts and fresh temporary directories; the command then executes as the caller's uid in a
+//! further user namespace, with no capability to change those mounts (`drop_privileges`).
 //! [`SandboxConfig::home`] is `tools/certify/sandbox.sh`'s isolation and
 //! [`SandboxConfig::lean_iso`] `tools/certify/lean_iso.sh`'s. [`BuildSnapshot`] is
 //! `tools/certify/guard_build.py`'s `snap` and `check`: the files of a build tree before a step,
 //! and which of them the step was allowed to change.
 
 use crate::{Error, Result, util};
-use nix::{
-    errno::Errno,
-    mount::{MsFlags, mount},
-    sched::{CloneFlags, unshare},
-    sys::wait::{WaitStatus, waitpid},
-    unistd::{ForkResult, fork},
-};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::{CStr, CString, OsStr, OsString},
+    ffi::{OsStr, OsString},
     io,
-    os::unix::{ffi::OsStrExt, process::CommandExt},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::Command,
 };
+
+#[cfg(not(target_os = "linux"))]
+use std::process::Child;
 
 /// The temporary directories every sandbox gets fresh, when they exist.
 pub const TEMP_DIRS: [&str; 4] = ["/tmp", "/dev/shm", "/var/tmp", "/run/user"];
@@ -92,313 +88,15 @@ impl SandboxConfig {
     }
 }
 
-/// A mount, ready to be made after the fork without allocating.
-#[derive(Debug)]
-enum Prepared {
-    Bind { path: CString, remount: MsFlags },
-    Tmpfs { path: CString },
-}
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{check_userns, sandboxed, spawn};
 
-/// Everything the hook needs, made before the fork.
-#[derive(Debug)]
-struct Plan {
-    mounts: Vec<Prepared>,
-    uid_map: Vec<u8>,
-    gid_map: Vec<u8>,
-    /// The maps of the user namespace the command executes in: the caller's ids, not root.
-    inner_uid_map: Vec<u8>,
-    inner_gid_map: Vec<u8>,
-    cwd: CString,
-    pid_namespace: bool,
-}
-
-/// A path as a C string.
-fn c_path(path: &Path) -> Result<CString> {
-    CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| Error::Other(format!("{} holds a NUL byte", path.display())))
-}
-
-/// The flags of the mount `path` is on that a remount in a user namespace must keep: the kernel
-/// refuses to clear them there.
-fn locked_flags(path: &CStr) -> Result<MsFlags> {
-    // SAFETY: statvfs writes only the struct it is given, which is zeroed and large enough.
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
-        return Err(Error::io(
-            format!("reading the mount flags of {}", path.to_string_lossy()),
-            io::Error::last_os_error(),
-        ));
-    }
-    let f = st.f_flag;
-    let mut out = MsFlags::empty();
-    for (st_flag, ms) in [
-        (libc::ST_NOSUID, MsFlags::MS_NOSUID),
-        (libc::ST_NODEV, MsFlags::MS_NODEV),
-        (libc::ST_NOEXEC, MsFlags::MS_NOEXEC),
-        (libc::ST_NOATIME, MsFlags::MS_NOATIME),
-        (libc::ST_NODIRATIME, MsFlags::MS_NODIRATIME),
-        (libc::ST_RELATIME, MsFlags::MS_RELATIME),
-    ] {
-        if f & st_flag != 0 {
-            out |= ms;
-        }
-    }
-    if f & (libc::ST_NOATIME | libc::ST_RELATIME) == 0 {
-        out |= MsFlags::MS_STRICTATIME;
-    }
-    Ok(out)
-}
-
-impl Plan {
-    fn new(cfg: &SandboxConfig, cmd: &Command) -> Result<Self> {
-        let mut mounts = Vec::with_capacity(cfg.mounts.len());
-        for m in &cfg.mounts {
-            match m {
-                Mount::Bind { path, writable, hardened } => {
-                    let c = c_path(path)?;
-                    let mut remount = MsFlags::MS_BIND | MsFlags::MS_REMOUNT | locked_flags(&c)?;
-                    if !writable {
-                        remount |= MsFlags::MS_RDONLY;
-                    }
-                    if *hardened {
-                        remount |= MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
-                    }
-                    mounts.push(Prepared::Bind { path: c, remount });
-                }
-                Mount::Tmpfs(path) if path.is_dir() => {
-                    mounts.push(Prepared::Tmpfs { path: c_path(path)? })
-                }
-                Mount::Tmpfs(_) => {}
-            }
-        }
-        let cwd = match (&cfg.cwd, cmd.get_current_dir()) {
-            (Some(d), _) => d.clone(),
-            (None, Some(d)) => d.to_owned(),
-            (None, None) => std::env::current_dir()
-                .map_err(|e| Error::io("reading the current directory", e))?,
-        };
-        // SAFETY: getuid and getgid cannot fail.
-        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-        Ok(Self {
-            mounts,
-            uid_map: format!("0 {uid} 1\n").into_bytes(),
-            gid_map: format!("0 {gid} 1\n").into_bytes(),
-            inner_uid_map: format!("{uid} 0 1\n").into_bytes(),
-            inner_gid_map: format!("{gid} 0 1\n").into_bytes(),
-            cwd: c_path(&cwd)?,
-            pid_namespace: cfg.pid_namespace,
-        })
-    }
-}
-
-/// The last OS error, without allocating.
-fn last_error() -> io::Error {
-    io::Error::from_raw_os_error(Errno::last_raw())
-}
-
-/// Writes all of `data` to `path` with async-signal-safe calls only.
-fn write_file(path: &CStr, data: &[u8]) -> io::Result<()> {
-    // SAFETY: open, write and close on a valid C string and buffer.
-    unsafe {
-        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-        if fd < 0 {
-            return Err(last_error());
-        }
-        let n = libc::write(fd, data.as_ptr().cast(), data.len());
-        let err = last_error();
-        libc::close(fd);
-        if n < 0 || n as usize != data.len() {
-            return Err(err);
-        }
-    }
-    Ok(())
-}
-
-/// Enters new user and mount namespaces mapped to the caller's uid and gid, with every mount
-/// private. Async-signal-safe.
-fn enter_namespaces(extra: CloneFlags, uid_map: &[u8], gid_map: &[u8]) -> io::Result<()> {
-    unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNS | extra)?;
-    match write_file(c"/proc/self/setgroups", b"deny") {
-        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
-        r => r?,
-    }
-    write_file(c"/proc/self/uid_map", uid_map)?;
-    write_file(c"/proc/self/gid_map", gid_map)?;
-    mount(
-        None::<&CStr>,
-        c"/",
-        None::<&CStr>,
-        MsFlags::MS_REC | MsFlags::MS_PRIVATE,
-        None::<&CStr>,
-    )?;
-    Ok(())
-}
-
-/// Leaves the sandbox's mounts to the command without the power to change them: it enters a
-/// further user namespace, where it is the caller's uid and gid rather than root, so that it
-/// executes with no capability, and sets no_new_privs, so that no set-user-ID program gives one
-/// back. Its mount namespace stays the sandbox's, which only the sandbox's user namespace may
-/// change; one the command makes itself gets every mount locked, so it can neither remount a
-/// read-only directory writable nor unmount what hides another. Async-signal-safe.
-fn drop_privileges(uid_map: &[u8], gid_map: &[u8]) -> io::Result<()> {
-    unshare(CloneFlags::CLONE_NEWUSER)?;
-    match write_file(c"/proc/self/setgroups", b"deny") {
-        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
-        r => r?,
-    }
-    write_file(c"/proc/self/uid_map", uid_map)?;
-    write_file(c"/proc/self/gid_map", gid_map)?;
-    // SAFETY: prctl with integer arguments.
-    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
-        return Err(last_error());
-    }
-    Ok(())
-}
-
-/// Closes every file descriptor from 3 up. Async-signal-safe.
-fn close_from_3() {
-    // SAFETY: close_range and close only close descriptors.
-    unsafe {
-        if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) != 0 {
-            for fd in 3..4096 {
-                libc::close(fd);
-            }
-        }
-    }
-}
-
-/// Forks the first process of the new PID namespace. The calling process waits for it and exits
-/// as it does; it never returns. The new process is killed when the waiting one dies, mounts a
-/// fresh `/proc` and returns. Async-signal-safe.
-fn fork_into_pid_namespace() -> io::Result<()> {
-    // SAFETY: the process is single-threaded here (the child of a fork), and both sides only
-    // make async-signal-safe calls.
-    match unsafe { fork() }? {
-        ForkResult::Child => {
-            // SAFETY: prctl with integer arguments.
-            if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 {
-                return Err(last_error());
-            }
-            let flags = MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC;
-            mount(Some(c"proc"), c"/proc", Some(c"proc"), flags, None::<&CStr>)?;
-            Ok(())
-        }
-        ForkResult::Parent { child } => {
-            // The waiting process holds no descriptor but the standard ones, so that the spawner's
-            // pipes see their end when the command closes them.
-            close_from_3();
-            let code = loop {
-                match waitpid(child, None) {
-                    Ok(WaitStatus::Exited(_, code)) => break code,
-                    Ok(WaitStatus::Signaled(_, sig, _)) => {
-                        let sig = sig as libc::c_int;
-                        // SAFETY: resetting a handler and signalling oneself.
-                        unsafe {
-                            libc::signal(sig, libc::SIG_DFL);
-                            libc::kill(libc::getpid(), sig);
-                        }
-                        break 128 + sig;
-                    }
-                    Ok(_) | Err(Errno::EINTR) => {}
-                    Err(_) => break 1,
-                }
-            };
-            // SAFETY: _exit ends the process without running anything of the parent's.
-            unsafe { libc::_exit(code) }
-        }
-    }
-}
-
-/// The hook that runs in the spawned process before it executes. Async-signal-safe.
-fn enter(plan: &Plan) -> io::Result<()> {
-    let extra = if plan.pid_namespace { CloneFlags::CLONE_NEWPID } else { CloneFlags::empty() };
-    enter_namespaces(extra, &plan.uid_map, &plan.gid_map)?;
-    if plan.pid_namespace {
-        fork_into_pid_namespace()?;
-    }
-    for m in &plan.mounts {
-        match m {
-            Prepared::Bind { path, remount } => {
-                let p = path.as_c_str();
-                mount(Some(p), p, None::<&CStr>, MsFlags::MS_BIND, None::<&CStr>)?;
-                mount(Some(p), p, None::<&CStr>, *remount, None::<&CStr>)?;
-            }
-            Prepared::Tmpfs { path } => {
-                let p = path.as_c_str();
-                mount(Some(c"tmpfs"), p, Some(c"tmpfs"), MsFlags::empty(), None::<&CStr>)?;
-            }
-        }
-    }
-    // Entered again so that it resolves through the new mounts.
-    // SAFETY: chdir on a valid C string.
-    if unsafe { libc::chdir(plan.cwd.as_ptr()) } != 0 {
-        return Err(last_error());
-    }
-    drop_privileges(&plan.inner_uid_map, &plan.inner_gid_map)
-}
-
-/// The refusal when user namespaces cannot be used.
-fn userns_refusal(e: &io::Error) -> Error {
-    Error::refused(format!(
-        "unprivileged user namespaces are unavailable ({e}), so steps that may run untrusted Lean code cannot be sandboxed"
-    ))
-}
-
-/// Checks, in a short-lived child, that this process may enter user and mount namespaces and
-/// map its uid there; refuses with a clear message otherwise.
-pub fn check_userns() -> Result<()> {
-    // SAFETY: getuid and getgid cannot fail.
-    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    let uid_map = format!("0 {uid} 1\n").into_bytes();
-    let gid_map = format!("0 {gid} 1\n").into_bytes();
-    // SAFETY: the child only makes async-signal-safe calls and exits.
-    match unsafe { fork() }.map_err(|e| Error::io("forking", e.into()))? {
-        ForkResult::Child => {
-            let code = match enter_namespaces(CloneFlags::empty(), &uid_map, &gid_map) {
-                Ok(()) => 0,
-                Err(e) => e.raw_os_error().unwrap_or(libc::EPERM),
-            };
-            // SAFETY: ends the child.
-            unsafe { libc::_exit(code) }
-        }
-        ForkResult::Parent { child } => loop {
-            match waitpid(child, None) {
-                Ok(WaitStatus::Exited(_, 0)) => return Ok(()),
-                Ok(WaitStatus::Exited(_, code)) => {
-                    return Err(userns_refusal(&io::Error::from_raw_os_error(code)));
-                }
-                Ok(WaitStatus::Signaled(..)) => {
-                    return Err(userns_refusal(&io::Error::other("the probe was killed")));
-                }
-                Ok(_) | Err(Errno::EINTR) => {}
-                Err(e) => return Err(Error::io("waiting for the probe", e.into())),
-            }
-        },
-    }
-}
-
-/// Makes `cmd` run in the sandbox `cfg` describes: its process enters the namespaces and makes
-/// the mounts before it executes. Everything the hook needs is prepared here, before the fork.
-/// Register a cgroup move ([`crate::resources::StepCgroup::attach`]) before this.
-pub fn sandboxed(cmd: &mut Command, cfg: &SandboxConfig) -> Result<()> {
-    let plan = Plan::new(cfg, cmd)?;
-    // SAFETY: the hook allocates nothing and makes only async-signal-safe calls.
-    unsafe {
-        cmd.pre_exec(move || enter(&plan));
-    }
-    Ok(())
-}
-
-/// Checks user namespaces, then spawns `cmd` in the sandbox `cfg` describes.
-pub fn spawn(cmd: &mut Command, cfg: &SandboxConfig) -> Result<Child> {
-    check_userns()?;
-    sandboxed(cmd, cfg)?;
-    cmd.spawn().map_err(|e| {
-        Error::refused(format!(
-            "cannot start {} in the sandbox: {e}",
-            cmd.get_program().to_string_lossy()
-        ))
-    })
+/// Refuse to start a proof process on a host without the certification sandbox.
+#[cfg(not(target_os = "linux"))]
+pub fn spawn(_cmd: &mut Command, _cfg: &SandboxConfig) -> Result<Child> {
+    Err(crate::linux_required())
 }
 
 /// The arguments of a sandboxed lean with its outputs redirected to a scratch directory, and
@@ -715,11 +413,7 @@ impl BuildSnapshot {
 mod tests {
     use super::*;
     use snapbox::{assert_data_eq, str};
-    use std::{
-        fmt::Write as _,
-        process::Stdio,
-        time::{Duration, Instant},
-    };
+    use std::fmt::Write as _;
 
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
@@ -914,146 +608,155 @@ a link to a directory: ok
         );
     }
 
-    /// Whether this host lets the tests enter user namespaces.
-    fn userns() -> bool {
-        match check_userns() {
-            Ok(()) => true,
-            Err(e) => {
-                eprintln!("skipped: {e}");
-                false
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::*;
+        use std::{
+            process::Stdio,
+            time::{Duration, Instant},
+        };
+
+        /// Whether this host lets the tests enter user namespaces.
+        fn userns() -> bool {
+            match check_userns() {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("skipped: {e}");
+                    false
+                }
             }
         }
-    }
 
-    #[test]
-    fn read_only_home() {
-        if !userns() {
-            return;
+        #[test]
+        fn read_only_home() {
+            if !userns() {
+                return;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path().join("home");
+            let rw = home.join("build");
+            std::fs::create_dir_all(&rw).unwrap();
+            let cfg = SandboxConfig {
+                mounts: vec![
+                    Mount::Bind { path: home.clone(), writable: false, hardened: false },
+                    Mount::Bind { path: rw.clone(), writable: true, hardened: true },
+                ],
+                pid_namespace: true,
+                cwd: Some(rw.clone()),
+            };
+            let status = |args: &[&Path]| {
+                let mut cmd = Command::new("touch");
+                cmd.args(args).stderr(Stdio::null());
+                spawn(&mut cmd, &cfg).unwrap().wait().unwrap().success()
+            };
+            assert!(!status(&[&home.join("x")]));
+            assert!(status(&[&rw.join("y"), Path::new("relative")]));
+            assert!(!home.join("x").exists());
+            assert!(rw.join("y").exists() && rw.join("relative").exists());
+
+            // The command is the first process of its PID namespace, with its own /proc.
+            let out = Command::new("readlink").arg("/proc/self").output_sandboxed(&cfg);
+            assert_eq!(out.trim(), "1");
         }
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home");
-        let rw = home.join("build");
-        std::fs::create_dir_all(&rw).unwrap();
-        let cfg = SandboxConfig {
-            mounts: vec![
-                Mount::Bind { path: home.clone(), writable: false, hardened: false },
-                Mount::Bind { path: rw.clone(), writable: true, hardened: true },
-            ],
-            pid_namespace: true,
-            cwd: Some(rw.clone()),
-        };
-        let status = |args: &[&Path]| {
-            let mut cmd = Command::new("touch");
-            cmd.args(args).stderr(Stdio::null());
-            spawn(&mut cmd, &cfg).unwrap().wait().unwrap().success()
-        };
-        assert!(!status(&[&home.join("x")]));
-        assert!(status(&[&rw.join("y"), Path::new("relative")]));
-        assert!(!home.join("x").exists());
-        assert!(rw.join("y").exists() && rw.join("relative").exists());
 
-        // The command is the first process of its PID namespace, with its own /proc.
-        let out = Command::new("readlink").arg("/proc/self").output_sandboxed(&cfg);
-        assert_eq!(out.trim(), "1");
-    }
-
-    #[test]
-    fn spawn_returns_while_the_command_runs() {
-        if !userns() {
-            return;
+        #[test]
+        fn spawn_returns_while_the_command_runs() {
+            if !userns() {
+                return;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let cfg = SandboxConfig {
+                mounts: vec![Mount::Bind {
+                    path: tmp.path().to_owned(),
+                    writable: false,
+                    hardened: false,
+                }],
+                pid_namespace: true,
+                cwd: None,
+            };
+            let start = Instant::now();
+            let mut child = spawn(Command::new("sleep").arg("2"), &cfg).unwrap();
+            assert!(start.elapsed() < Duration::from_millis(1500));
+            assert!(child.wait().unwrap().success());
+            let mut missing = Command::new("/nonexistent/program");
+            let e = spawn(&mut missing, &cfg).unwrap_err();
+            assert_data_eq!(
+                e.to_string(),
+                str![
+                    "cannot start /nonexistent/program in the sandbox: No such file or directory (os error 2)"
+                ]
+            );
+            let mut fails = Command::new("false");
+            assert_eq!(spawn(&mut fails, &cfg).unwrap().wait().unwrap().code(), Some(1));
         }
-        let tmp = tempfile::tempdir().unwrap();
-        let cfg = SandboxConfig {
-            mounts: vec![Mount::Bind {
-                path: tmp.path().to_owned(),
-                writable: false,
-                hardened: false,
-            }],
-            pid_namespace: true,
-            cwd: None,
-        };
-        let start = Instant::now();
-        let mut child = spawn(Command::new("sleep").arg("2"), &cfg).unwrap();
-        assert!(start.elapsed() < Duration::from_millis(1500));
-        assert!(child.wait().unwrap().success());
-        let mut missing = Command::new("/nonexistent/program");
-        let e = spawn(&mut missing, &cfg).unwrap_err();
-        assert_data_eq!(
-            e.to_string(),
-            str![
-                "cannot start /nonexistent/program in the sandbox: No such file or directory (os error 2)"
-            ]
-        );
-        let mut fails = Command::new("false");
-        assert_eq!(spawn(&mut fails, &cfg).unwrap().wait().unwrap().code(), Some(1));
-    }
 
-    #[test]
-    fn home_sandbox_has_fresh_temporary_directories() {
-        if !userns() {
-            return;
+        #[test]
+        fn home_sandbox_has_fresh_temporary_directories() {
+            if !userns() {
+                return;
+            }
+            // Outside /tmp, which the sandbox replaces.
+            let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+            let tmp = tempfile::tempdir_in(target).unwrap();
+            let home = tmp.path().to_owned();
+            let rw = home.join("build");
+            std::fs::create_dir_all(&rw).unwrap();
+            let mut cfg = SandboxConfig::home(&home, &rw);
+            cfg.cwd = Some(rw.clone());
+            let marker = format!("/tmp/certify-sandbox-{}", std::process::id());
+            let run = |args: &[&OsStr]| {
+                let mut cmd = Command::new("touch");
+                cmd.args(args).stderr(Stdio::null());
+                spawn(&mut cmd, &cfg).unwrap().wait().unwrap().success()
+            };
+            assert!(run(&[OsStr::new(&marker), OsStr::new("out")]));
+            assert!(!Path::new(&marker).exists());
+            assert!(rw.join("out").exists());
+            assert!(!run(&[home.join("x").as_os_str()]));
+            assert!(!home.join("x").exists());
         }
-        // Outside /tmp, which the sandbox replaces.
-        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
-        let tmp = tempfile::tempdir_in(target).unwrap();
-        let home = tmp.path().to_owned();
-        let rw = home.join("build");
-        std::fs::create_dir_all(&rw).unwrap();
-        let mut cfg = SandboxConfig::home(&home, &rw);
-        cfg.cwd = Some(rw.clone());
-        let marker = format!("/tmp/certify-sandbox-{}", std::process::id());
-        let run = |args: &[&OsStr]| {
-            let mut cmd = Command::new("touch");
-            cmd.args(args).stderr(Stdio::null());
-            spawn(&mut cmd, &cfg).unwrap().wait().unwrap().success()
-        };
-        assert!(run(&[OsStr::new(&marker), OsStr::new("out")]));
-        assert!(!Path::new(&marker).exists());
-        assert!(rw.join("out").exists());
-        assert!(!run(&[home.join("x").as_os_str()]));
-        assert!(!home.join("x").exists());
-    }
 
-    #[test]
-    fn a_sandboxed_command_cannot_remount() {
-        if !userns() {
-            return;
+        #[test]
+        fn a_sandboxed_command_cannot_remount() {
+            if !userns() {
+                return;
+            }
+            // Outside /tmp, which the sandbox replaces.
+            let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+            let tmp = tempfile::tempdir_in(target).unwrap();
+            let home = tmp.path().to_owned();
+            let rw = home.join("build");
+            std::fs::create_dir_all(&rw).unwrap();
+            let mut cfg = SandboxConfig::home(&home, &rw);
+            cfg.cwd = Some(rw.clone());
+            // The read-only home remounted writable, by the command and from a namespace of its
+            // own; the build directory remounted read-only and written.
+            let h = home.display();
+            let script = format!(
+                "mount -o remount,bind,rw '{h}' 2>/dev/null; touch '{h}/x' 2>/dev/null
+                unshare -r -m sh -c \"mount -o remount,bind,rw '{h}' && touch '{h}/y'\" 2>/dev/null
+                umount '{h}/build' 2>/dev/null; mount -o remount,bind,ro '{h}/build' 2>/dev/null
+                id -u > out"
+            );
+            let status = Command::new("sh").args(["-c", &script]).output_sandboxed(&cfg);
+            assert_eq!(status, "");
+            assert!(!home.join("x").exists() && !home.join("y").exists());
+            // SAFETY: getuid cannot fail.
+            let uid = unsafe { libc::getuid() };
+            assert_eq!(util::read_to_string(&rw.join("out")).unwrap().trim(), uid.to_string());
         }
-        // Outside /tmp, which the sandbox replaces.
-        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
-        let tmp = tempfile::tempdir_in(target).unwrap();
-        let home = tmp.path().to_owned();
-        let rw = home.join("build");
-        std::fs::create_dir_all(&rw).unwrap();
-        let mut cfg = SandboxConfig::home(&home, &rw);
-        cfg.cwd = Some(rw.clone());
-        // The read-only home remounted writable, by the command and from a namespace of its own;
-        // the build directory remounted read-only and written.
-        let h = home.display();
-        let script = format!(
-            "mount -o remount,bind,rw '{h}' 2>/dev/null; touch '{h}/x' 2>/dev/null
-            unshare -r -m sh -c \"mount -o remount,bind,rw '{h}' && touch '{h}/y'\" 2>/dev/null
-            umount '{h}/build' 2>/dev/null; mount -o remount,bind,ro '{h}/build' 2>/dev/null
-            id -u > out"
-        );
-        let status = Command::new("sh").args(["-c", &script]).output_sandboxed(&cfg);
-        assert_eq!(status, "");
-        assert!(!home.join("x").exists() && !home.join("y").exists());
-        // SAFETY: getuid cannot fail.
-        let uid = unsafe { libc::getuid() };
-        assert_eq!(util::read_to_string(&rw.join("out")).unwrap().trim(), uid.to_string());
-    }
 
-    trait OutputSandboxed {
-        fn output_sandboxed(&mut self, cfg: &SandboxConfig) -> String;
-    }
+        trait OutputSandboxed {
+            fn output_sandboxed(&mut self, cfg: &SandboxConfig) -> String;
+        }
 
-    impl OutputSandboxed for Command {
-        fn output_sandboxed(&mut self, cfg: &SandboxConfig) -> String {
-            self.stdout(Stdio::piped());
-            let child = spawn(self, cfg).unwrap();
-            let out = child.wait_with_output().unwrap();
-            String::from_utf8(out.stdout).unwrap()
+        impl OutputSandboxed for Command {
+            fn output_sandboxed(&mut self, cfg: &SandboxConfig) -> String {
+                self.stdout(Stdio::piped());
+                let child = spawn(self, cfg).unwrap();
+                let out = child.wait_with_output().unwrap();
+                String::from_utf8(out.stdout).unwrap()
+            }
         }
     }
 }
