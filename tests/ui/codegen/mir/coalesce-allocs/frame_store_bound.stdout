@@ -1,0 +1,16 @@
+- ; === ROOT/tests/ui/codegen/mir/coalesce-allocs/frame_store_bound.mir (before coalesce-allocs) ===
++ ; === ROOT/tests/ui/codegen/mir/coalesce-allocs/frame_store_bound.mir (after coalesce-allocs) ===
+  @module CoalesceFrameStoreBound
+  fn @frame_store_between() -> i256 {
+    bb0:
+      v0 = alloc 32
+      v1 = ptrtoint ptr<memory> v0 to i256
+      v2 = internal_frame_addr 64
+      v3 = ptrtoint ptr<memory> v2 to i256
+      v4 = sub v3, 64
+      mstore v4, 0x10000
+      v5 = alloc 32
+      v6 = ptrtoint ptr<memory> v5 to i256
+      ret v6
+  }
+  
