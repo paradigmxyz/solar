@@ -4094,7 +4094,9 @@ fn independent_of_memory(func: &Function, value: ValueId, depth: u32) -> bool {
         Value::Immediate(_) => true,
         &Value::Inst(inst) => {
             let kind = &func.inst(inst).kind;
+            // A phi's input depends on the branch that chose it, which the operands do not show.
             depth > 0
+                && !matches!(kind, InstKind::Phi(_))
                 && (kind.effect_kind() == EffectKind::Pure
                     || matches!(kind, InstKind::Load(_, PtrLocation::Calldata)))
                 && kind.operands().iter().all(|&op| independent_of_memory(func, op, depth - 1))

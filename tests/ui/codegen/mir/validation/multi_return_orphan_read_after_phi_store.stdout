@@ -1,0 +1,22 @@
+- ; === ROOT/tests/ui/codegen/mir/validation/multi_return_orphan_read_after_phi_store.mir (before none) ===
++ ; === ROOT/tests/ui/codegen/mir/validation/multi_return_orphan_read_after_phi_store.mir (after none) ===
+  @module MultiReturnOrphanReadAfterPhiStore
+  @phase lowered
+  ; runtime dispatch entry
+  fn @entry() [entry] {
+    bb0:
+      v0 = mload 32
+      v1 = ne v0, 0
+      jumpi v1, bb1, bb2
+    bb2:                                            ; preds = bb0
+      jump bb3
+    bb1:                                            ; preds = bb0
+      jump bb3
+    bb3:                                            ; preds = bb1, bb2
+      v2 = phi [bb1: 1], [bb2: 2]
+      mstore 32, v2
+      v3 = frame_load multi_return, word, 0
+      mstore 512, v3
+      returndata 512, 32
+  }
+  
