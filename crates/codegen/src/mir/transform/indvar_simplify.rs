@@ -38,7 +38,9 @@
 //! must not wrap between the start and the bound: its base is a heap address,
 //! bounded by the memory a call can afford, and a loop cannot run
 //! `2^MAX_TRIP_COUNT_BITS` iterations, the trip-count assumption the loop split
-//! also makes, so a scaled bound below that stays far from the word size.
+//! also makes, so a scaled bound below that stays far from the word size. Its
+//! constant offset must not be negative: for a bound below the start, which
+//! enters no iteration, the end would otherwise fall below the base and wrap.
 //!
 //! A pointer with any other base, such as a calldata array element, may wrap,
 //! so it takes over the test only from a counter that starts at a literal below
@@ -114,7 +116,7 @@ use crate::{
         ArithmeticKind, BlockId, CheckedOp, Function, FunctionBuilder, Immediate, InstId, InstKind,
         Instruction, MemoryRegion, MirType, Module, Terminator, Value, ValueId,
         analysis::{
-            AffineTerm, AliasAnalysis, CfgInfo, InductionVariable, Loop, LoopAnalyzer,
+            AffineTerm, AliasAnalysis, CfgInfo, InductionVariable, Loop, LoopAnalyzer, MemoryBase,
             ScalarEvolution, integers::unsigned_bounds,
         },
         pass::{MirPass, run_selected_function_pass_with_alias_and_cfg},
@@ -256,12 +258,12 @@ impl AddressKey {
     /// the add, and often not even that when the loop shares the sum with a
     /// bounds check.
     fn use_cost(&self, offset_shared: bool) -> usize {
-        let scaling = if self.scale.abs() == 1 { 0 } else { 2 };
+        let scaling = if self.scale.unsigned_abs() == 1 { 0 } else { 2 };
         let base = if self.base.is_some() { 2 } else { 0 };
         let invariants = self
             .invariants
             .iter()
-            .map(|term| if term.scale.abs() == 1 { 2 } else { 4 })
+            .map(|term| if term.scale.unsigned_abs() == 1 { 2 } else { 4 })
             .sum::<usize>();
         let offset = if self.constant != 0 && !offset_shared { 2 } else { 0 };
         1 + scaling + base + invariants + offset
@@ -460,7 +462,11 @@ impl IndVarSimplifier {
         for members in &mut families {
             // The most used offset carries the pointer; ties go to the smallest offset.
             members.sort_by_key(|(key, values)| {
-                (std::cmp::Reverse(values.len()), key.constant.abs(), values.iter().min().copied())
+                (
+                    std::cmp::Reverse(values.len()),
+                    key.constant.unsigned_abs(),
+                    values.iter().min().copied(),
+                )
             });
         }
         // Hash iteration order follows value numbering; order families by their first value so
@@ -532,6 +538,9 @@ impl IndVarSimplifier {
                         && key.scale <= 1 << 62
                         && key.invariants.is_empty()
                         && key.base.is_some_and(|base| self.is_heap_address(func, base))
+                        // `end` is the pointer at an unclamped bound, which may be below the
+                        // start: a negative offset would put it below the base and wrap.
+                        && key.constant >= 0
                         && step > 0
                         && step <= 1 << 64
                         && max_bits_with_args(func, iv.init, 4, &|_| 256) <= 64
@@ -1296,11 +1305,27 @@ impl IndVarSimplifier {
         }
     }
 
-    /// Whether `value` has proven heap provenance, so scaling a bounded index cannot wrap.
+    /// Whether `value` is a constant offset from a heap root: an allocation, a read of the free
+    /// memory pointer or a heap pointer stored in memory, or the heap floor, all far below the
+    /// wrap point, so adding a bounded scaled index cannot wrap. A heap address whose base adds a
+    /// symbolic word, such as `mload(64)` plus a calldata word, may lie anywhere.
+    // NOTE: Allocations keep the free memory pointer below 2^64 and revert past it, so a pointer
+    // that assembly moves near the wrap point breaks the memory model this test relies on.
     fn is_heap_address(&self, func: &Function, value: ValueId) -> bool {
-        self.alias
-            .memory_address(func, value)
-            .is_some_and(|address| address.region == MemoryRegion::Heap)
+        self.alias.memory_address(func, value).is_some_and(|address| {
+            address.region == MemoryRegion::Heap
+                && match address.base {
+                    MemoryBase::Allocation(_)
+                    | MemoryBase::DynamicAllocation(_)
+                    | MemoryBase::FreeMemory(_) => true,
+                    MemoryBase::Value(root) => matches!(
+                        func.value(root),
+                        Value::Inst(inst)
+                            if matches!(func.inst(*inst).kind, InstKind::Load(..) | InstKind::HeapFloor)
+                    ),
+                    _ => false,
+                }
+        })
     }
 
     /// Appends to `block` the pointer's value at `index`:
@@ -1417,7 +1442,7 @@ impl IndVarSimplifier {
     /// primary use, an add per sibling use, the latch update, and the carried word.
     fn family_cost_after(members: &[(AddressKey, Vec<ValueId>)], carried: usize) -> usize {
         let carry = 2 + carried.saturating_sub(Target::SHALLOW_CARRIED_WORDS);
-        let byte_pointer = if members[0].0.scale.abs() == 1 { 2 } else { 0 };
+        let byte_pointer = if members[0].0.scale.unsigned_abs() == 1 { 2 } else { 0 };
         members
             .iter()
             .enumerate()
