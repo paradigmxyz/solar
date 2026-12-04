@@ -562,6 +562,20 @@ havocs every memory reference of the verified function once it returns, instead 
 when the function (body and modifiers) has no loop or assembly, the call is not under a `_` run, and
 the callee has one memory parameter and returns no memory reference (HIR mode).
 
+Memory values are copies in the executor, so two names for one memory object are accepted only
+where no write can tell the models apart. A write counts only from the statement that made the
+names share on (or anywhere in a loop around it, or in a body a modifier may run more than once):
+a write before `b = a` changed the object `b` held then. A container that receives a reference
+(`w.f = a`, `w[i] = a`) shares what it holds there, so replacing what it holds (`w[j] = c`,
+`w.g = 1`) writes only its own object, while a write into the object at `w.f` (or any element of
+`w`) is refused. Values read out of memory (`S(p.x, p.y)`), memory copies of calldata, and
+arguments of an internal function that never stores, returns, rebinds or hands on its parameter
+share nothing. An argument shares memory with a call's result only once the call returns, so the
+call itself may write it, unless the call is in a loop or the argument is a parameter. A callee
+that stores its memory parameter in another reference, and then never writes, passes on, or uses
+that reference as a value, does not write the parameter's object. Tuple assignments bind each
+component to the reference it receives.
+
 Library code runs in its caller's storage context: `tload` and `tstore` in an inlined library
 function act on the calling contract's transient storage, and a library function verified on its
 own starts from an arbitrary transient storage that its external calls (and `transfer`/`send`,

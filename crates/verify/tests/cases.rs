@@ -4000,3 +4000,13 @@ fn interface_id_dump_lean() {
     assert!(raw.is_empty(), "{raw:#?}");
     assert!(lean.contains("(.num 33540519)"), "{lean}");
 }
+
+#[test]
+fn memalias_flow() {
+    check("tests/cases/memalias_flow.sol")
+}
+
+#[test]
+fn memalias_flow_name_mode() {
+    check_name_mode("tests/cases/memalias_flow.sol")
+}
