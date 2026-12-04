@@ -20,6 +20,7 @@ import SolarTV.EVMIR.SourceGraph
 import SolarTV.EVMIR.StackGraph
 import SolarTV.EVMIR.StackReachability
 import SolarTV.EVMIR.StackSafety
+import SolarTV.EVMIR.State.ArtifactLayout
 import SolarTV.EVMIR.State.BackendEntry
 import SolarTV.EVMIR.State.CallRefinement
 import SolarTV.EVMIR.State.FundedTrace

@@ -2,12 +2,22 @@
 
 import argparse
 import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from check_abi_bytecode import TIMEOUT, digest, replay_mir
 from check_internal_call_layout import compile_mir
+from check_recursive_shape import infer_unit_rank, rank_source, recursive_sites, unique
 from check_spill_join import checked_module, follow
-from check_spill_layout import BINDERS, FORK, HEADER, Trace, group_source, image_source
+from check_spill_layout import (
+    ARGS,
+    BINDERS,
+    FORK,
+    HEADER,
+    Trace,
+    group_source,
+    image_source,
+)
 from validator import (
     entry_proof,
     heap_entry,
@@ -17,6 +27,7 @@ from validator import (
     type_prune,
     world,
 )
+from validator.call_budget import decode_runtime
 from validator.check import build_model
 
 MODULE = "SolarTV.MIR.Transforms.InternalCallComposition"
@@ -24,7 +35,90 @@ SOURCE = (
     Path(__file__).resolve().parents[1]
     / "examples/mir/return-buffers/changing-recursion.mir"
 )
-HELPER, BRANCH, OUTER, INNER, HALT = 7, 11, 18, 35, 24
+
+
+@dataclass(frozen=True)
+class Transfer:
+    key: int
+    width: int
+    jump: int
+    target: int
+    continuation: int
+
+
+@dataclass(frozen=True)
+class Layout:
+    root: Transfer
+    recursive: Transfer
+    branch: int
+    halt: int
+
+
+def discover_layout(image, catalog):
+    decoded = decode_runtime(image, {row["name"]: row for row in catalog["evmir"]})
+    points = list(decoded)
+    transfers = []
+    for key, target, jump in zip(points, points[1:], points[2:]):
+        continuation = decoded[key][1]
+        callee = decoded[target][1]
+        if (
+            decoded[jump][0] == "jump"
+            and decoded.get(continuation, (None,))[0] == "jumpdest"
+            and decoded.get(callee, (None,))[0] == "jumpdest"
+        ):
+            transfers.append(
+                Transfer(key, target - key - 1, jump, callee, continuation)
+            )
+    root = unique(
+        (site for site in transfers if site.jump < site.target),
+        "cannot derive the root transfer into the recursive helper",
+    )
+    nested = unique(
+        (
+            site
+            for site in transfers
+            if site.target == root.target and site.key > site.target
+        ),
+        "cannot derive the emitted recursive transfer",
+    )
+    branch = unique(
+        (
+            pc
+            for pc, (name, _) in decoded.items()
+            if name == "jumpi" and root.target < pc < root.continuation
+        ),
+        "cannot derive the recursive entry guard",
+    )
+    halt = unique(
+        (
+            pc
+            for pc, (name, _) in decoded.items()
+            if name == "return" and root.continuation < pc < nested.key
+        ),
+        "cannot derive the ABI return",
+    )
+    return Layout(root, nested, branch, halt)
+
+
+def recurrence(model):
+    outer, recursive = recursive_sites(model)
+    helper = unique(
+        (body for body in model["functions"] if body["id"] == recursive.function),
+        "missing recursive function body",
+    )
+    rank = infer_unit_rank(helper, recursive)
+    entry_proof.require(
+        rank.argument == 0 and len(helper["params"]) == 1,
+        "expected one decreasing word argument",
+    )
+    base = helper["blocks"][rank.base]["terminator"]
+    entry_proof.require(
+        base["kind"] == "return"
+        and len(base["args"]) == 1
+        and base["args"][0]["kind"] == "constant",
+        "expected a literal base return",
+    )
+    return outer, recursive, rank, int(base["args"][0]["value"])
 
 
 class ActivationTrace(Trace):
@@ -47,16 +141,24 @@ class ActivationTrace(Trace):
         )
 
 
-def checked_paths(directory, image, catalog):
+def checked_paths(directory, image, catalog, layout):
     checked_module(directory, "RecursionImage", image_source(image, catalog))
     opcodes = {row["opcode"]: row for row in catalog["evmir"]}
     paths = {}
+    helper = layout.root.target
     for name, start, end, stack, take, jumps in (
-        ("RootEnter", 0, HELPER, [], None, [6]),
-        ("Base", HELPER, "ret.toNat", ["ret", "0"], False, []),
-        ("Descend", HELPER, HELPER, ["ret", "(args 0)"], True, [34]),
-        ("Resume", INNER, "ret.toNat", ["(args 1)", "ret", "(args 0)"], None, []),
-        ("RootFinish", OUTER, HALT, ["(args 0)"], None, []),
+        ("RootEnter", 0, helper, [], None, [layout.root.jump]),
+        ("Base", helper, "ret.toNat", ["ret", "0"], False, []),
+        ("Descend", helper, helper, ["ret", "(args 0)"], True, [layout.recursive.jump]),
+        (
+            "Resume",
+            layout.recursive.continuation,
+            "ret.toNat",
+            ["(args 1)", "ret", "(args 0)"],
+            None,
+            [],
+        ),
+        ("RootFinish", layout.root.continuation, layout.halt, ["(args 0)"], None, []),
     ):
         guard = ([], [])
         cls = Trace
@@ -73,7 +175,7 @@ def checked_paths(directory, image, catalog):
         branches = (
             {}
             if take is None
-            else {BRANCH: (take, "exact positive" if take else "rfl")}
+            else {layout.branch: (take, "exact positive" if take else "rfl")}
         )
         trace = cls(
             image,
@@ -84,6 +186,7 @@ def checked_paths(directory, image, catalog):
             branches=branches,
             static_jumps=frozenset(jumps),
         )
+        initial = trace.frame()
         if start == end:
             trace.step()
         follow(trace, end)
@@ -92,14 +195,19 @@ def checked_paths(directory, image, catalog):
         checked_module(
             directory,
             name,
-            f"{imports}\n{HEADER}\nnamespace {name}\n{body}\nend {name}\n",
+            f"""{imports}
+{HEADER}
+namespace {name}
+{body}
+theorem initialFrame {trace.binders} : frame{start} {ARGS} = {initial} := rfl
+end {name}
+""",
         )
         paths[name] = trace
     return paths
 
 
-def checked_composition(directory, text, catalog, replay):
-    model = type_prune.export(text, replay, TIMEOUT)
+def checked_composition(directory, text, catalog, model, layout, recursive, rank, base):
     operations = {row["name"]: row for row in catalog["evmir"]}
     functions = ",\n".join(
         mir_state.function_body(body, operations) for body in model["functions"]
@@ -116,12 +224,22 @@ set_option maxHeartbeats 10000000
 def functions : MIR.State.Functions := [{functions}]
 def entry : Nat := {model["dispatch_entry"]}
 {source_mir.binding(text, model)}
+abbrev helperPC : Nat := {layout.root.target}
+abbrev haltPC : Nat := {layout.halt}
+abbrev outerPC : Nat := {layout.root.continuation}
+abbrev outerAddress : Word := {layout.root.continuation}
+abbrev recursiveAddress : Word := {layout.recursive.continuation}
+abbrev baseWord : Word := {base}
 """
-    source = header + SOURCE.with_suffix(".lean").read_text()
-    return checked_module(directory, "CheckedRecursion", source, 3, timeout=180)
+    source = (
+        header
+        + rank_source(recursive, rank, "functions")
+        + SOURCE.with_suffix(".lean").read_text()
+    )
+    return checked_module(directory, "CheckedRecursion", source, 6, timeout=180)
 
 
-def replay_cases(directory, solar, replay, text, image, paths):
+def replay_cases(directory, solar, replay, text, image, paths, layout, base):
     rows = []
     case_file = directory / "world.json"
     pcs = {name: [step[0] for step in trace.steps] for name, trace in paths.items()}
@@ -130,7 +248,9 @@ def replay_cases(directory, solar, replay, text, image, paths):
         case_file.write_text(json.dumps({"version": 1, "calldata": calldata}))
         fixture = world.read(case_file, solar, "exact")
         mir = replay_mir(text, world.read(case_file, solar, None, kind="mir"), replay)
-        expected = list((7 + depth * (depth + 1) // 2).to_bytes(32, "big"))
+        expected = list(
+            ((base + depth * (depth + 1) // 2) % (2**256)).to_bytes(32, "big")
+        )
         assert (mir["outcome"], mir["data"]) == ("success", expected)
         gas = 69 + 62 * depth
         funded = heap_entry.observe(
@@ -155,7 +275,12 @@ def replay_cases(directory, solar, replay, text, image, paths):
         trace_checked = len(route) < 2048
         if trace_checked:
             reached = heap_entry.observe(
-                image, {**fixture, "gas": gas}, FORK, replay, TIMEOUT, pc=OUTER
+                image,
+                {**fixture, "gas": gas},
+                FORK,
+                replay,
+                TIMEOUT,
+                pc=layout.root.continuation,
             )
             assert reached["pcs"] == route
             assert list(map(int, reached["stack"])) == [
@@ -176,16 +301,19 @@ def replay_cases(directory, solar, replay, text, image, paths):
     return rows
 
 
-def changed_continuation(directory, solar, replay, image):
-    push = 30
-    assert image[push : push + 2] == bytes([0x60, INNER])
-    changed = image[: push + 1] + bytes([OUTER]) + image[push + 2 :]
+def changed_continuation(directory, solar, replay, image, layout, base):
+    site = layout.recursive
+    outer = layout.root.continuation
+    start = site.key + 1
+    changed = (
+        image[:start] + outer.to_bytes(site.width, "big") + image[start + site.width :]
+    )
     source = f"""import SolarTV.EVMIR.Transforms.CallDiscovery
 open SolarTV EvmRules Execution EVM.State EVM.InternalCallLayout.CallDiscovery
 {entry_proof.image_definitions(changed)}
-theorem rejectsExpectedContinuation : callAt code {push} ≠ some ⟨{push},{HELPER},{INNER}⟩ :=
+theorem rejectsExpectedContinuation : callAt code {site.key} ≠ some ⟨{site.key},{site.target},{site.continuation}⟩ :=
   by decide +kernel
-theorem reachesDifferentContinuation : callAt code {push} = some ⟨{push},{HELPER},{OUTER}⟩ :=
+theorem reachesDifferentContinuation : callAt code {site.key} = some ⟨{site.key},{site.target},{outer}⟩ :=
   by decide +kernel
 #print axioms rejectsExpectedContinuation
 #print axioms reachesDifferentContinuation
@@ -199,7 +327,7 @@ theorem reachesDifferentContinuation : callAt code {push} = some ⟨{push},{HELP
     original = heap_entry.observe(image, fixture, FORK, replay, TIMEOUT)
     observed = heap_entry.observe(changed, fixture, FORK, replay, TIMEOUT)
     assert original[0] == observed[0] == "success" and original[1] != observed[1]
-    assert int.from_bytes(bytes(observed[1]), "big") == 7
+    assert int.from_bytes(bytes(observed[1]), "big") == base
     return {
         "runtime_sha256": digest(changed),
         "axioms": axioms,
@@ -212,20 +340,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("solar", "replay", "output"):
         parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--source", type=Path, default=SOURCE)
     args = parser.parse_args()
     solar, replay, directory = (
         path.resolve() for path in (args.solar, args.replay, args.output)
     )
     directory.mkdir(parents=True)
     entry_proof.success(build_model(TIMEOUT, MODULE), MODULE)
-    compiler, artifact = compile_mir(str(solar), directory, SOURCE)
+    compiler, artifact = compile_mir(str(solar), directory, args.source.resolve())
     image = bytes.fromhex(artifact["bin-runtime"])
     catalog = native.catalog(str(replay), TIMEOUT)
-    text = SOURCE.read_text()
-    paths = checked_paths(directory, image, catalog)
-    axioms = checked_composition(directory, text, catalog, str(replay))
-    cases = replay_cases(directory, str(solar), str(replay), text, image, paths)
-    mutation = changed_continuation(directory, str(solar), str(replay), image)
+    text = args.source.read_text()
+    model = type_prune.export(text, str(replay), TIMEOUT)
+    layout = discover_layout(image, catalog)
+    outer, recursive, rank, base = recurrence(model)
+    paths = checked_paths(directory, image, catalog, layout)
+    axioms = checked_composition(
+        directory, text, catalog, model, layout, recursive, rank, base
+    )
+    cases = replay_cases(
+        directory, str(solar), str(replay), text, image, paths, layout, base
+    )
+    mutation = changed_continuation(
+        directory, str(solar), str(replay), image, layout, base
+    )
     report = {
         "compiler": compiler,
         "compiler_sha256": digest(solar.read_bytes()),
@@ -236,6 +374,9 @@ def main():
         "capture_neutral": True,
         "import_correspondence": source_mir.evidence(),
         "axioms": axioms,
+        "layout": asdict(layout),
+        "mir_calls": {"outer": asdict(outer), "recursive": asdict(recursive)},
+        "rank": asdict(rank),
         "replays": cases,
         "changed_continuation": mutation,
     }
