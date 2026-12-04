@@ -114,7 +114,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         // argument expressions still form the input frame used by each `_`.
         self.restore_bindings(&context.incoming_returns);
         self.modifiers.push(context);
-        let result = self.lower_block(modifier_body);
+        // Each invocation inlines the modifier body again, and one constructor can inline the
+        // same modifier for itself and for a base.
+        let result = self.new_lowering_instance(|this| this.lower_block(modifier_body));
         self.modifiers.pop();
         result
     }
@@ -172,9 +174,12 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         let Some(context) = self.modifiers.pop() else {
             return self.cx.report_unsupported(span, "modifier placeholder");
         };
-        self.lower_return_frame(span, |this| {
-            this.restore_bindings(&context.returns);
-            this.lower_nested_modifier(context.modifiers, context.body, context.next)
+        // Each `_` lowers the rest of the chain again.
+        self.new_lowering_instance(|this| {
+            this.lower_return_frame(span, |this| {
+                this.restore_bindings(&context.returns);
+                this.lower_nested_modifier(context.modifiers, context.body, context.next)
+            })
         })?;
         self.modifiers.push(context);
         Some(())

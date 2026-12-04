@@ -68,8 +68,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                     // storage slot as if it were a memory pointer.
                     let ty = self.cx.gcx.type_of_item(id.into());
                     ty.is_ref_at(DataLocation::Storage) || ty.is_ref_at(DataLocation::Memory)
-                }) && let Some(values) = self.lower_storage_reference_values(expr.peel_parens())
+                }) && self.returns_storage_references(expr.peel_parens())
                 {
+                    let values = self.lower_storage_reference_values(expr.peel_parens())?;
                     if values.len() != ids.len() {
                         return self.cx.report_unsupported(expr.span, "storage reference tuple");
                     }
@@ -316,7 +317,8 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
     pub(super) fn lower_discarded_expr(&mut self, expr: &'gcx hir::Expr<'gcx>) -> Option<()> {
         let previous = self.builder.replace_source_span(expr.span);
         let previous_modifier_depth = self.builder.replace_modifier_depth(self.modifier_depth);
-        let result = self.lower_discarded_expr_inner(expr.peel_parens());
+        let result =
+            self.enter_expr(expr, |this| this.lower_discarded_expr_inner(expr.peel_parens()));
         self.builder.replace_modifier_depth(previous_modifier_depth);
         self.builder.replace_source_span(previous);
         result
@@ -364,7 +366,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                     && self.type_of_expr_or_variable(lhs)?.is_ref_at(DataLocation::Storage)
                     && self.cx.gcx.type_of_expr(rhs.id)?.is_ref_at(DataLocation::Storage)
                 {
-                    self.storage_access(expr).map(drop)
+                    self.require_storage_access(expr).map(drop)
                 } else if let Some(ty) = self.cx.gcx.type_of_expr(expr.id)
                     && ty.is_value_type()
                 {
@@ -516,7 +518,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 let parameter_ty = this.cx.gcx.type_of_item(parameters[index].into());
                 Some(match this.lower_abi_call_argument(argument, parameter_ty)? {
                     Step::Done((value, abi_type @ AbiType::Word(_))) => {
-                        Step::Done((this.lower_word_value(parameter_ty, argument, value), abi_type))
+                        Step::Done((this.lower_word_value(parameter_ty, value), abi_type))
                     }
                     operand => operand,
                 })
@@ -662,7 +664,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                         let length = self.builder.slice_len(encoded);
                         topics.push(self.builder.keccak256(pointer, length));
                     }
-                    _ => topics.push(self.lower_word_value(parameter_ty, argument, value)),
+                    _ => topics.push(self.lower_word_value(parameter_ty, value)),
                 }
             } else {
                 // data_values += argument
@@ -670,7 +672,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
                 self.check_calldata_array_size(value, parameter_ty, &abi_type);
                 self.validate_calldata_static_argument(value, parameter_ty);
                 if matches!(abi_type, AbiType::Word(_)) {
-                    value = self.lower_word_value(parameter_ty, argument, value);
+                    value = self.lower_word_value(parameter_ty, value);
                 }
                 data_values.push(value);
                 data_types.push(abi_type);
@@ -713,14 +715,14 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             if self.is_terminated() {
                 break;
             }
-            if let Some((args, hash_span)) =
+            if let Some((exprs, hash_span)) =
                 self.immediate_packed_hash_return_args(stmt, stmts.peek().copied())
             {
                 // The fused operation replaces the hash call, whose location solc sets in
                 // `ExpressionCompiler.cpp` L636. The erased bytes declaration contributes no
                 // location; the return keeps its own statement context.
                 let previous = self.builder.replace_source_span(hash_span);
-                let hash = self.lower_keccak_abi_encode_packed(args)?;
+                let hash = self.lower_keccak_abi_encode_packed(exprs)?;
                 self.builder.replace_source_span(stmts.peek().unwrap().span);
                 self.builder.ret(vec![hash]);
                 self.builder.replace_source_span(previous);
@@ -735,7 +737,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         &self,
         stmt: &'gcx hir::Stmt<'gcx>,
         next: Option<&'gcx hir::Stmt<'gcx>>,
-    ) -> Option<(hir::CallArgs<'gcx>, Span)> {
+    ) -> Option<(&'gcx [hir::Expr<'gcx>], Span)> {
         if !self.return_targets.is_empty() {
             return None;
         }
@@ -752,10 +754,7 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         if self.cx.gcx.resolved_builtin(callee) != Some(Builtin::AbiEncodePacked) {
             return None;
         }
-        let exprs = self.variadic_builtin_args(Builtin::AbiEncodePacked, args)?;
-        if !exprs.iter().all(|expr| self.is_scratch_packed_expr(expr)) {
-            return None;
-        }
+        let exprs = self.scratch_packed_args(*args)?;
 
         let StmtKind::Return(Some(expr)) = &next?.kind else { return None };
         let (callee, hash_args, _) = expr.peel_parens().as_call()?;
@@ -763,19 +762,13 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             (Some(Builtin::Keccak256), hir::CallArgsKind::Unnamed([arg]), [_])
                 if self.cx.gcx.resolved_variable(arg) == Some(id) =>
             {
-                Some((*args, expr.span))
+                Some((exprs, expr.span))
             }
             _ => None,
         }
     }
 
-    pub(super) fn lower_word_value(
-        &mut self,
-        ty: Ty<'gcx>,
-        expr: &'gcx hir::Expr<'gcx>,
-        value: ValueId,
-    ) -> ValueId {
-        let expr = expr.peel_parens();
+    pub(super) fn lower_word_value(&mut self, ty: Ty<'gcx>, value: ValueId) -> ValueId {
         if let TyKind::Fn(function) = ty.peel_refs().kind
             && function.is_external()
         {
@@ -789,9 +782,6 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
             } else {
                 value
             };
-        }
-        if let Some(value) = self.lower_fixed_bytes_literal(ty, expr) {
-            return value;
         }
         if matches!(self.builder.func().value_ty(value), Some(MirType::MEMPTR)) {
             let zero = self.builder.imm(0);
