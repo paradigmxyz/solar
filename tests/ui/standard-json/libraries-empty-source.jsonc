@@ -1,0 +1,42 @@
+//@ filecheck:
+// A library under the empty source key matches only a library in a source
+// named `""`, so both `L`s stay unlinked, as in solc.
+// CHECK: \"libraries\":{\":L\":\"0x1111111111111111111111111111111111111111\"}
+// CHECK-LABEL: "linkReferences": {
+// CHECK-NEXT: "a/L.sol": {
+// CHECK-NEXT: "L": [
+// CHECK: "b/L.sol": {
+// CHECK-NEXT: "L": [
+{
+  "language": "Solidity",
+  "sources": {
+    "a/L.sol": {
+      "content": "library L { function f(uint x) public pure returns (uint) { return x + 1; } }"
+    },
+    "b/L.sol": {
+      "content": "library L { function g(uint x) public pure returns (uint) { return x + 2; } }"
+    },
+    "src/C.sol": {
+      "content": "import {L as LA} from \"a/L.sol\";\nimport {L as LB} from \"b/L.sol\";\ncontract C { function h(uint x) external pure returns (uint) { return LA.f(x) + LB.g(x); } }"
+    }
+  },
+  "settings": {
+    "optimizer": {
+      "enabled": true,
+      "runs": 200
+    },
+    "libraries": {
+      "": {
+        "L": "0x1111111111111111111111111111111111111111"
+      }
+    },
+    "outputSelection": {
+      "src/C.sol": {
+        "C": [
+          "evm.deployedBytecode.linkReferences",
+          "metadata"
+        ]
+      }
+    }
+  }
+}
