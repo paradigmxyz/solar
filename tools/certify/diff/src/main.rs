@@ -1,8 +1,8 @@
 //! `solar-certify-diff`: every valid call of a contract through three legs that must agree byte
 //! for byte (success, return or revert data, logs, final storage):
 //!
-//! 1. the pinned solc's bytecode on revm (a real EVM, the one forge runs),
-//! 2. solar's runtime bytecode (the bytes a certificate binds) on revm,
+//! 1. the pinned solc's bytecode on EVM2,
+//! 2. solar's runtime bytecode (the bytes a certificate binds) on EVM2,
 //! 3. SolidCore: solidity-lean's solc-AST front end and `SolidCore.Refinement.Source.result?`, the
 //!    source side of the published statement.
 //!
@@ -24,12 +24,12 @@ mod report;
 #[cfg(test)]
 mod tests;
 
+use alloy_primitives::U256;
 use obs::{Call, Outcome, hex, word_hex};
 use report::{
     CallDoc, ConstructStatus, DeployRun, Deployed, Deployment, Divergence, Doc, FunctionDoc, Kind,
     LeanDoc, Pipeline, Report, Reverted, Stopped, Verdict,
 };
-use revm::primitives::U256;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -723,6 +723,7 @@ fn check_inner(o: &Opts) -> Result<(Doc, i32), String> {
         _ => 3,
     };
     let report = Report {
+        engine: "evm2".into(),
         contract: o.contract.clone(),
         source_sha256: compile::sha256_file(&source)?,
         source,

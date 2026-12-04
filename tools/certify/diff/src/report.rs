@@ -135,6 +135,7 @@ pub struct LeanDoc {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
+    pub engine: String,
     pub contract: String,
     pub source: PathBuf,
     pub source_sha256: String,
