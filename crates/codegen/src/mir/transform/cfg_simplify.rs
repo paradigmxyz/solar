@@ -18,6 +18,11 @@
 //! unreachable-block removal. It leaves block merging and terminal sharing to the backend to
 //! preserve stack lifetimes.
 //!
+//! ## `-O none`
+//! The pass merges no block, forwards no empty block, shares no equal terminal blocks and folds no
+//! branch except on a constant, so each statement keeps its block and its jump. It still removes
+//! unreachable blocks and trivial phis. It decides this by the optimization level alone.
+//!
 //! ## Dead Function Elimination
 //! Remove functions that are never called, starting from entry points
 //! (public/external functions, constructor, fallback, receive).
@@ -72,7 +77,9 @@ impl MirPass for CfgSimplify {
         module: &mut Module,
         analyses: &mut crate::mir::pass::ModuleAnalyses,
     ) -> bool {
-        run_function_pass(module, analyses, |func, _| simplify_function(func))
+        run_function_pass(module, analyses, |func, analyses| {
+            run_to_fixpoint(func, analyses.optimization().is_none())
+        })
     }
 }
 
@@ -91,7 +98,7 @@ impl MirPass for BranchSimplify {
         analyses: &mut crate::mir::pass::ModuleAnalyses,
     ) -> bool {
         run_function_pass(module, analyses, |func, _| {
-            let changed = simplify_degenerate_terminators(func);
+            let changed = simplify_degenerate_terminators(func, false);
             if changed {
                 let _ = remove_unreachable_blocks(func);
             }
@@ -102,7 +109,7 @@ impl MirPass for BranchSimplify {
 
 /// Cleans a function after a local transform changes its control flow.
 pub(super) fn simplify_function(func: &mut Function) -> bool {
-    run_to_fixpoint(func)
+    run_to_fixpoint(func, false)
 }
 
 /// Function pass that only replaces trivial phis by their unique incoming value.
@@ -235,8 +242,14 @@ pub(super) fn remove_unreachable_blocks(func: &mut Function) -> usize {
 }
 
 /// Runs one round of CFG simplification on a function and returns whether it rewrote anything.
-fn run(func: &mut Function) -> bool {
-    let mut changed = simplify_degenerate_terminators(func);
+///
+/// `unoptimized` is the `-O none` mode: every block and branch stays, except the branches on a
+/// constant, the unreachable code and the trivial phis.
+fn run(func: &mut Function, unoptimized: bool) -> bool {
+    let mut changed = simplify_degenerate_terminators(func, unoptimized);
+    if unoptimized {
+        return changed | simplify_trivial_phis(func);
+    }
     changed |= merge_blocks(func);
     changed |= eliminate_empty_blocks(func);
     changed |= deduplicate_terminal_blocks(func);
@@ -463,12 +476,14 @@ fn trivial_phi_replacement(
     incoming_values.all(|value| value == phi_value || value == first).then_some(first)
 }
 
-fn simplify_degenerate_terminators(func: &mut Function) -> bool {
+fn simplify_degenerate_terminators(func: &mut Function, constant_only: bool) -> bool {
     let mut changed = false;
     for block_id in func.blocks.indices() {
         let Some(term) = &func.blocks[block_id].terminator else { continue };
-        let terminator = if let Some(target) = known_branch_target(func, block_id) {
+        let terminator = if let Some(target) = known_branch_target(func, block_id, constant_only) {
             Terminator::Jump(target)
+        } else if constant_only {
+            continue;
         } else {
             match term {
                 Terminator::Branch { then_block, else_block, .. } if then_block == else_block => {
@@ -501,7 +516,7 @@ fn simplify_degenerate_terminators(func: &mut Function) -> bool {
     changed
 }
 
-fn known_branch_target(func: &Function, block: BlockId) -> Option<BlockId> {
+fn known_branch_target(func: &Function, block: BlockId, constant_only: bool) -> Option<BlockId> {
     let Terminator::Branch { condition, then_block, else_block } =
         func.blocks[block].terminator.as_ref()?
     else {
@@ -509,6 +524,8 @@ fn known_branch_target(func: &Function, block: BlockId) -> Option<BlockId> {
     };
     let taken = if let Some(value) = func.value_u256(*condition) {
         !value.is_zero()
+    } else if constant_only {
+        return None;
     } else {
         let definition = match func.value(*condition) {
             Value::Inst(id) => Some(*id),
@@ -542,7 +559,7 @@ fn known_branch_target(func: &Function, block: BlockId) -> Option<BlockId> {
 }
 
 /// Runs CFG simplification iteratively until no more changes.
-fn run_to_fixpoint(func: &mut Function) -> bool {
+fn run_to_fixpoint(func: &mut Function, unoptimized: bool) -> bool {
     if func.blocks.len() == 1
         && !func.block_has_phi(BlockId::ENTRY)
         && !matches!(
@@ -554,7 +571,7 @@ fn run_to_fixpoint(func: &mut Function) -> bool {
     }
 
     let mut changed = false;
-    while run(func) {
+    while run(func, unoptimized) {
         changed = true;
     }
     changed | (remove_unreachable_blocks(func) != 0)
@@ -563,16 +580,58 @@ fn run_to_fixpoint(func: &mut Function) -> bool {
 /// Merges blocks where A unconditionally jumps to B and B has only A as predecessor.
 ///
 /// A merge only changes the merged block's terminator and the predecessors of its new successors,
-/// so it cannot make an earlier block mergeable, and one forward sweep reaches the fixpoint.
+/// so it cannot make an earlier block mergeable, and one forward sweep reaches the fixpoint. The
+/// uses of the folded phis are replaced after the sweep, since a rewrite of the function per merge
+/// costs quadratic time in a function with many of them.
 fn merge_blocks(func: &mut Function) -> bool {
-    let mut merged = false;
+    let mut merges = 0;
+    // The value each folded phi takes and the merge that folded it.
+    let mut folds = FxHashMap::default();
     for block_id in func.blocks.indices() {
         while let Some(target) = can_merge(func, block_id) {
-            do_merge(func, block_id, target);
-            merged = true;
+            do_merge(func, block_id, target, merges, &mut folds);
+            merges += 1;
         }
     }
-    merged
+    replace_folded_phis(func, &folds);
+    merges != 0
+}
+
+/// Replaces the uses of the folded phis as a rewrite after each merge would: an instruction takes
+/// the replacements of one merge at a time, in order, and goes back to canonical operand order
+/// after each, which can order its operands differently from replacing them all at once.
+fn replace_folded_phis(func: &mut Function, folds: &FxHashMap<ValueId, (ValueId, u32)>) {
+    if folds.is_empty() {
+        return;
+    }
+    for block in func.blocks.indices() {
+        for index in 0..func.blocks[block].instructions.len() {
+            let inst = func.blocks[block].instructions[index];
+            let mut applied = None;
+            loop {
+                let mut next = None::<u32>;
+                func.inst(inst).kind.visit_operands(|value| {
+                    if let Some(&(_, merge)) = folds.get(&value)
+                        && applied.is_none_or(|applied| merge > applied)
+                    {
+                        next = Some(next.map_or(merge, |next| next.min(merge)));
+                    }
+                });
+                let Some(merge) = next else { break };
+                func.rewrite_inst_operands(inst, |value| {
+                    if let Some(&(folded, by)) = folds.get(value)
+                        && by == merge
+                    {
+                        *value = folded;
+                    }
+                });
+                applied = Some(merge);
+            }
+        }
+    }
+    // Terminators keep their operand order, so they take the end of each chain at once.
+    let ends = folds.iter().map(|(&phi, &(value, _))| (phi, value)).collect();
+    func.replace_uses_canonicalized(&ends);
 }
 
 /// Checks if block_id can be merged with its successor.
@@ -609,9 +668,16 @@ fn can_merge(func: &Function, block_id: BlockId) -> Option<BlockId> {
     Some(*target)
 }
 
-/// Merges block_id with target, appending target's instructions and terminator to block_id.
-fn do_merge(func: &mut Function, block_id: BlockId, target: BlockId) {
-    let phi_replacements = fold_target_phis_for_merge(func, block_id, target);
+/// Merges block_id with target, appending target's instructions and terminator to block_id, and
+/// records the values of target's phis in `folds` as folded by `merge`.
+fn do_merge(
+    func: &mut Function,
+    block_id: BlockId,
+    target: BlockId,
+    merge: u32,
+    folds: &mut FxHashMap<ValueId, (ValueId, u32)>,
+) {
+    fold_target_phis_for_merge(func, block_id, target, merge, folds);
     let mut target_instructions = std::mem::take(&mut func.blocks[target].instructions);
     target_instructions.retain(|&inst_id| !matches!(func.inst(inst_id).kind, InstKind::Phi(_)));
     let (terminator, metadata) = func.blocks[target].take_terminator();
@@ -625,16 +691,15 @@ fn do_merge(func: &mut Function, block_id: BlockId, target: BlockId) {
 
     func.blocks[target].terminator = Some(Terminator::Invalid);
     func.blocks[target].predecessors.clear();
-
-    func.replace_uses(&phi_replacements);
 }
 
 fn fold_target_phis_for_merge(
     func: &Function,
     pred: BlockId,
     target: BlockId,
-) -> FxHashMap<ValueId, ValueId> {
-    let mut replacements = FxHashMap::default();
+    merge: u32,
+    folds: &mut FxHashMap<ValueId, (ValueId, u32)>,
+) {
     for &inst_id in &func.blocks[target].instructions {
         let InstKind::Phi(incoming) = &func.inst(inst_id).kind else {
             continue;
@@ -647,9 +712,15 @@ fn fold_target_phis_for_merge(
         else {
             continue;
         };
-        replacements.insert(phi_value, *incoming_value);
+        // The incoming value as the earlier merges' rewrites leave it.
+        let mut value = *incoming_value;
+        while let Some(&(folded, _)) = folds.get(&value)
+            && folded != value
+        {
+            value = folded;
+        }
+        folds.insert(phi_value, (value, merge));
     }
-    replacements
 }
 
 /// Eliminates empty blocks that only contain an unconditional jump.
