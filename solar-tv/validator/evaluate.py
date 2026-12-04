@@ -19,7 +19,7 @@ from collections import defaultdict
 from itertools import zip_longest
 from pathlib import Path
 
-from . import abi_group, audit
+from . import abi_group, audit, native
 from .check import run
 from .common import Unsupported
 
@@ -195,9 +195,6 @@ def final_call_case(case, row):
 
 
 def audit_command(solar, row, target, timeout):
-    replay = Path(solar).with_name(
-        "solar-tv-replay" + (".exe" if os.name == "nt" else "")
-    )
     return [
         str(TV / "solar-tv"),
         row["layer"],
@@ -205,7 +202,7 @@ def audit_command(solar, row, target, timeout):
         "--solar",
         solar,
         "--replay",
-        str(replay),
+        native.default(solar),
         "--timeout",
         str(timeout),
         "--evm-version",
@@ -301,9 +298,11 @@ def evaluate_case(
     capture_ids=(),
     valid_heap=False,
     funded_calls=False,
+    source=None,
 ):
     folder.mkdir()
-    source = inputs(case)
+    if source is None:
+        source = inputs(case)
     (folder / "input.json").write_text(json.dumps(source))
     baseline, baseline_seconds = compile_input(solar, source, folder)
     captured, capture_seconds = compile_input(solar, source, folder, capture=True)
@@ -448,9 +447,7 @@ def evaluate_case(
                     "--solar",
                     solar,
                     "--replay",
-                    Path(solar).with_name(
-                        "solar-tv-replay" + (".exe" if os.name == "nt" else "")
-                    ),
+                    native.default(solar),
                     "--output",
                     bundle,
                     "--timeout",
@@ -617,9 +614,7 @@ def evaluate_case(
             and candidate["region"]
             and check["status"] == "verified"
         ]
-        replay = Path(solar).with_name(
-            "solar-tv-replay" + (".exe" if os.name == "nt" else "")
-        )
+        replay = native.default(solar)
         start = time.monotonic()
         try:
             record = abi_group.compose(
@@ -751,11 +746,7 @@ def main():
     report = {
         "version": 1,
         "compiler_sha256": digest(Path(solar).read_bytes()),
-        "replay_sha256": digest(
-            Path(solar)
-            .with_name("solar-tv-replay" + (".exe" if os.name == "nt" else ""))
-            .read_bytes()
-        ),
+        "replay_sha256": digest(Path(native.default(solar)).read_bytes()),
         "compiler_version": subprocess.check_output(
             [solar, "--version"], text=True
         ).strip(),

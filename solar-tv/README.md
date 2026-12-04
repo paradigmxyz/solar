@@ -2695,6 +2695,11 @@ the exact MIR capture, ABI dispatch and finalized EVM IR to the runtime.
 A separate Amsterdam fixture checks stateful imports and the emitted image.
 [Backend handoff](BACKEND_HANDOFF.md)
 
+The fresh-program campaign compares the emitted runtimes from solc and
+all three Solar optimization modes using SolSmith and Fandango. Solar TV
+checks sampled MIR and EVM IR pass pairs from the same generated inputs.
+[Campaign receipt and replay commands](docs/fresh-program-campaign.md)
+
 All 368 pinned EVM IR `block-layout` captures have proofs. Eight
 module-entry certificates with a 120-second per-stage budget cover the
 72 captures left open by the three-second audit. The certificates check
