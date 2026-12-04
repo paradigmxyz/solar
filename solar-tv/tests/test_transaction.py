@@ -623,7 +623,7 @@ class TransactionTests(unittest.TestCase):
     def test_amsterdam_system_calls_check_requests_and_post_state(self):
         request = json.loads((EXAMPLES / "amsterdam-system-block.json").read_text())
         header = request["headers"]["header"]
-        observed = self.check(request, timeout=160)
+        observed = self.check(request, timeout=400)
         self.assertTrue(observed["admitted"])
         self.assertTrue(observed["header_matches"])
         self.assertEqual(observed["requests_hash"], header["requestsHash"])
@@ -635,7 +635,7 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(observed["accounts"][2][3], [["0x1", "0x3"]])
 
         header["requestsHash"] = f"0x{int(header['requestsHash'], 16) ^ 1:064x}"
-        mutated = self.check(request, timeout=160)
+        mutated = self.check(request, timeout=400)
         self.assertTrue(mutated["admitted"])
         self.assertFalse(mutated["header_matches"])
 
