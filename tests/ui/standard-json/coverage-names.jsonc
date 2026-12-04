@@ -1,0 +1,36 @@
+//@ filecheck:
+// A Yul function is named after the function that holds it, so it never takes the name of a
+// Solidity function. Names that still collide get the offset of the record in its own file, so
+// another source does not change them.
+// CHECK: "name": "A.sol:C.g(uint256)::plus",
+// CHECK: "name": "A.sol:C.plus(uint256,uint256)",
+// CHECK: "name": "A.sol:C.f(uint256)",
+// CHECK: "name": "A.sol:C.f(uint256)@435",
+{
+  "language": "Solidity",
+  "sources": {
+    "0.sol": {
+      "content": "function zero() pure returns (uint256) {\n    return 0;\n}\n"
+    },
+    "A.sol": {
+      "content": "type U is uint256;\n\ncontract C {\n    function g(uint256 x) public pure returns (uint256 r) {\n        assembly {\n            function plus(a, b) -> c {\n                c := add(a, b)\n            }\n            r := plus(x, 1)\n        }\n    }\n\n    function plus(uint256 a, uint256 b) public pure returns (uint256) {\n        return a + b;\n    }\n\n    function f(U u) internal pure returns (uint256) {\n        return U.unwrap(u);\n    }\n\n    function f(uint256 x) internal pure returns (uint256) {\n        return x;\n    }\n\n    function h(uint256 x) public pure returns (uint256) {\n        return f(U.wrap(x)) + f(x);\n    }\n}\n"
+    }
+  },
+  "settings": {
+    "metadata": {
+      "appendCBOR": false
+    },
+    "solar": {
+      "unstable": [
+        "instrument-coverage"
+      ]
+    },
+    "outputSelection": {
+      "*": {
+        "": [
+          "coverage"
+        ]
+      }
+    }
+  }
+}

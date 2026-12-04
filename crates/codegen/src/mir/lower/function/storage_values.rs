@@ -390,12 +390,18 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         then_expr: &'gcx hir::Expr<'gcx>,
         else_expr: &'gcx hir::Expr<'gcx>,
     ) -> Option<StorageAccess> {
-        let condition = self.operand(condition)?.id();
+        let condition = self.condition_operand(condition)?;
         let (then_branch, else_branch) = self.lower_branches(
             condition,
             true,
-            |this| this.storage_access(then_expr),
-            |this| this.storage_access(else_expr),
+            |this| {
+                this.coverage(Site::Arm(Site::expr(then_expr)));
+                this.storage_access(then_expr)
+            },
+            |this| {
+                this.coverage(Site::Arm(Site::expr(else_expr)));
+                this.storage_access(else_expr)
+            },
         )?;
         let mut incoming = Vec::with_capacity(2);
         if !then_branch.terminated {
