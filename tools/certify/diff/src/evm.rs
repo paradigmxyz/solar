@@ -12,7 +12,7 @@ use evm2::{
 };
 use std::collections::BTreeMap;
 
-/// The account that sends every call (Statement.lean's `callerAddress`).
+/// The default caller (Statement.lean's `callerAddress`).
 pub const CALLER: u64 = 0x2000;
 /// The account the contract runs at (Statement.lean's `selfAddress`).
 pub const SELF: u64 = 0x1000;
@@ -27,7 +27,7 @@ fn address(n: u64) -> Address {
 
 /// Run one fresh transaction from the exact supplied storage and value.
 pub fn run(code: &[u8], call: &Call) -> Result<Outcome, String> {
-    let caller = address(CALLER);
+    let caller = address(call.caller);
     let callee = address(SELF);
     let mut db = InMemoryDB::default();
     db.insert_account_info(
@@ -118,7 +118,7 @@ pub struct Deployed {
 }
 
 pub fn deploy(initcode: &[u8]) -> Result<Deployed, String> {
-    let call = Call { data: vec![], value: U256::ZERO, storage: vec![] };
+    let call = Call { caller: CALLER, data: vec![], value: U256::ZERO, storage: vec![] };
     match run(initcode, &call)? {
         Outcome::Done(o) => {
             Ok(Deployed { returned: o.success, runtime: o.output, storage: o.storage })
@@ -134,8 +134,12 @@ mod tests {
 
     #[test]
     fn commits_storage_logs_and_return_data() {
-        let call =
-            Call { data: vec![], value: U256::ZERO, storage: vec![(U256::ONE, U256::from(7))] };
+        let call = Call {
+            caller: CALLER,
+            data: vec![],
+            value: U256::ZERO,
+            storage: vec![(U256::ONE, U256::from(7))],
+        };
         let code = alloy_primitives::hex::decode("60025f55602a5f52600160205fa160205ff3").unwrap();
         let word = U256::from(42).to_be_bytes::<32>().to_vec();
         assert_eq!(
@@ -151,8 +155,12 @@ mod tests {
 
     #[test]
     fn rolls_back_storage_and_logs_on_revert() {
-        let call =
-            Call { data: vec![], value: U256::ZERO, storage: vec![(U256::ZERO, U256::from(7))] };
+        let call = Call {
+            caller: CALLER,
+            data: vec![],
+            value: U256::ZERO,
+            storage: vec![(U256::ZERO, U256::from(7))],
+        };
         let code = alloy_primitives::hex::decode("60025f55602a5f52600160205fa160205ffd").unwrap();
         assert_eq!(
             run(&code, &call).unwrap(),
@@ -167,7 +175,7 @@ mod tests {
 
     #[test]
     fn forwards_value_and_reports_gas_exhaustion() {
-        let call = Call { data: vec![], value: U256::from(123), storage: vec![] };
+        let call = Call { caller: CALLER, data: vec![], value: U256::from(123), storage: vec![] };
         let code = alloy_primitives::hex::decode("345f5260205ff3").unwrap();
         assert_eq!(
             run(&code, &call).unwrap(),

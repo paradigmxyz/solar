@@ -174,6 +174,19 @@ The runner records the proof, replay and differential reports.
 The EVM2 check uses the exact certified runtime for the Solar leg and compares it with solc's
 runtime and SolidCore on the same sampled calls.
 
+### ERC20Mock EVM2 sequence
+
+Run `solar-certify-diff check --erc20-mock-paths` on the pinned OpenZeppelin
+ERC20Mock. Supply the extracted project via `--project-root`, the original
+`contracts/mocks/token/ERC20Mock.sol` via `--source`, and its flattened source
+for SolidCore via `--lean-source`. Both EVM2 legs compile the original project.
+
+The sequence funds the owner with `mint`, then checks `transfer`, `approve`, and
+`transferFrom` from a distinct spender. A second `transferFrom` exceeds the
+remaining allowance and must revert. Each step uses the agreed storage from
+the previous step. The report records the callers, calldata, return or revert
+data, logs, and full resulting storage for all five calls.
+
 ## Around Lean
 
 - `CERTIFY_CLEAN_BUILD=1` removes every build directory of the checkout and its path dependencies
