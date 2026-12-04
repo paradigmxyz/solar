@@ -15,6 +15,7 @@ use std::{
 const DRIVER: &str = env!("CARGO_BIN_EXE_solar-certify");
 
 mod prepared;
+#[cfg(target_os = "linux")]
 mod step;
 
 fn solar() -> Option<PathBuf> {
@@ -104,6 +105,15 @@ impl Scratch {
         let path = self.tmp.path().join("foreign-solar");
         std::fs::copy(&self.solar, &path).unwrap();
         std::fs::write(&path, bytes).unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
         path.display().to_string()
     }
 
