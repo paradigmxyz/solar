@@ -141,26 +141,30 @@ uv run --no-project python tools/certify/native_while_sum.py \
 The record names the iteration and gas bounds, the exact runtime fingerprint, and the two
 kernel replay receipts. The final replay also requires Lean to refuse a changed runtime byte.
 
-### Native Events certification
+### Native Events and Bank certification
 
-The Events example uses the Solidity and reviewed lowering recipe from the pinned
+Both examples use the Solidity and reviewed lowering recipes from the pinned
 solidity-lean tree. The runner checks the recipe's AST against a fresh import, regenerates the
-NatSpec bridge and backend proofs, then replays the final theorem for the current runtime
-in the native Lean kernel. The proof covers the event topics and data through source-to-bytecode
-equivalence. The NatSpec annotation specifies when the function must succeed.
+backend proofs, then replays the final theorem for the current runtime in the native Lean kernel.
+
+The Events certified tier also checks the NatSpec success condition. Bank's compiled tier covers
+`deposit`, `depositFor`, and `balanceOf` in the fixed call frame, including storage, return data,
+and logs. Bank's NatSpec certification remains open on the quantified mapping postcondition for
+`depositFor`.
 
 Build `solar` and `solar-verify` as above, then build the EVM2 differential runner.
 
 ```sh
 cargo +1.100.0 build --locked -j1 --manifest-path tools/certify/diff/Cargo.toml
-uv run --no-project python tools/certify/native_events.py \
+uv run --no-project python tools/certify/native_runtime.py --contract Bank --tier compiled \
   --lean-dir /path/to/solidity-lean --solar target/debug/solar \
   --solar-verify target/debug/solar-verify --solc /path/to/solc-0.8.35 \
-  --z3 "$(command -v z3)" --out target/certify/events-native \
+  --z3 "$(command -v z3)" --out target/certify/bank-native \
   --diff tools/certify/diff/target/debug/solar-certify-diff
 ```
 
-Use a fresh output directory and a pinned checkout with its Lake cache initialized.
+Choose `--contract Events --tier certified` to run Events. Use a fresh output directory and a
+pinned checkout with its Lake cache initialized.
 `--cache PATH` can seed it from a previous native run's solidity-lean checkout.
 The runner records the proof, replay and differential reports.
 The EVM2 check uses the exact certified runtime for the Solar leg and compares it with solc's
