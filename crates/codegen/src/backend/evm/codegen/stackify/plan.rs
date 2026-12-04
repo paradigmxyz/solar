@@ -4098,7 +4098,10 @@ fn independent_of_memory(func: &Function, value: ValueId, depth: u32) -> bool {
             depth > 0
                 && !matches!(kind, InstKind::Phi(_))
                 && (kind.effect_kind() == EffectKind::Pure
-                    || matches!(kind, InstKind::Load(_, PtrLocation::Calldata)))
+                    || matches!(
+                        kind,
+                        InstKind::Load(_, PtrLocation::Calldata) | InstKind::CalldataSize
+                    ))
                 && kind.operands().iter().all(|&op| independent_of_memory(func, op, depth - 1))
         }
         _ => false,

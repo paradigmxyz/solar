@@ -1,0 +1,19 @@
+//@ revisions: none gas size
+//@[none] compile-flags: -O none
+//@[gas] compile-flags: -O gas
+//@[size] compile-flags: -O size
+//@ run-call: 0x0000000000000000000000000000000000000000000000000000000000000020 => 0x0000000000000000000000000000000000000000000000000000000000000020
+// A calldata copy from an offset computed from the calldata size defines the pointer word, so the
+// read after it is not a read of a word a caller left.
+@module MultiReturnReadAfterCalldatasizeCopy
+@phase lowered
+
+fn @entry() [entry] {
+  bb0:
+    v0 = calldatasize
+    v1 = sub v0, 32
+    calldatacopy 0x20, v1, 32
+    v2 = frame_load multi_return, word, 0
+    mstore 0x200, v2
+    returndata 0x200, 32
+}
