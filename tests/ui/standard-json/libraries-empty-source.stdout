@@ -1,0 +1,54 @@
+{
+  "errors": [
+    {
+      "sourceLocation": null,
+      "secondarySourceLocations": [],
+      "type": "Warning",
+      "component": "general",
+      "severity": "warning",
+      "errorCode": "2264",
+      "message": "code generation is experimental",
+      "formattedMessage": "warning[2264]: code generation is experimental\n\n"
+    }
+  ],
+  "sources": {
+    "a/L.sol": {
+      "id": 0
+    },
+    "b/L.sol": {
+      "id": 1
+    },
+    "src/C.sol": {
+      "id": 2
+    }
+  },
+  "contracts": {
+    "src/C.sol": {
+      "C": {
+        "metadata": "{\"compiler\":{\"name\":\"solar\",\"version\":\"SOLC_VERSION+commit.00000000.solar.VERSION\"},\"language\":\"Solidity\",\"output\":{\"abi\":[{\"inputs\":[{\"internalType\":\"uint256\",\"name\":\"x\",\"type\":\"uint256\"}],\"name\":\"h\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"pure\",\"type\":\"function\"}],\"devdoc\":{\"kind\":\"dev\",\"methods\":{},\"version\":1},\"userdoc\":{\"kind\":\"user\",\"methods\":{},\"version\":1}},\"settings\":{\"compilationTarget\":{\"src/C.sol\":\"C\"},\"evmVersion\":\"osaka\",\"libraries\":{\":L\":\"0x1111111111111111111111111111111111111111\"},\"metadata\":{\"bytecodeHash\":\"ipfs\"},\"optimizer\":{\"enabled\":true,\"runs\":200},\"remappings\":[]},\"sources\":{\"a/L.sol\":{\"keccak256\":\"0x4be0d9b6115fec0f838089624431479f9c5d5458622c6fa5dc47da1c859fc851\",\"urls\":[\"bzz-raw://075384b02f4ca058d326a65e075ee1b317c9b9c6a48c99c7f87c1f7ad5d350d8\",\"dweb:/ipfs/QmR7rvFECsYeejCfNxB3ReptX3VBRF9E3JffiDzpqz6kuu\"]},\"b/L.sol\":{\"keccak256\":\"0x6ac33801cc53588b7e4490e93f6ab01bf890aae02fba4d1d0a312b2df81deb25\",\"urls\":[\"bzz-raw://a085613b4ce8cc70d2a542c8606c6a5d0dcbb526bc8a1e0198c280acbffcc305\",\"dweb:/ipfs/QmYdwZ36XaZtZsMkqxAVJZ3pdpAuLVd1LvMXDK5sofMCz1\"]},\"src/C.sol\":{\"keccak256\":\"0x59f80a74223018201addf45c605575aea422cac6f7ca116fd90d0402026532c7\",\"urls\":[\"bzz-raw://357bc69717a93d4ff152e7f37d26a026114bb40de544bc8f6fc202b4f5e27969\",\"dweb:/ipfs/QmfAfWgTwXCGPnbMkT4ndkvZjnv8wR83UMqCgdmwpdTjsh\"]}},\"version\":1}",
+        "evm": {
+          "deployedBytecode": {
+            "linkReferences": {
+              "a/L.sol": {
+                "L": [
+                  {
+                    "start": 55,
+                    "length": 20
+                  }
+                ]
+              },
+              "b/L.sol": {
+                "L": [
+                  {
+                    "start": 101,
+                    "length": 20
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

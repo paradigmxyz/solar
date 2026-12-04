@@ -448,14 +448,22 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         )
     }
 
+    /// Returns the operands of `abi.encodePacked(args)` when they all pack in scratch space, which
+    /// [`Self::lower_keccak_abi_encode_packed`] hashes.
+    pub(super) fn scratch_packed_args(
+        &self,
+        args: hir::CallArgs<'gcx>,
+    ) -> Option<&'gcx [hir::Expr<'gcx>]> {
+        let hir::CallArgsKind::Unnamed(exprs) = args.kind else { return None };
+        exprs.iter().all(|expr| self.is_scratch_packed_expr(expr)).then_some(exprs)
+    }
+
+    /// Lowers `keccak256(abi.encodePacked(exprs))` for the operands
+    /// [`Self::scratch_packed_args`] returned.
     pub(super) fn lower_keccak_abi_encode_packed(
         &mut self,
-        args: hir::CallArgs<'gcx>,
+        exprs: &'gcx [hir::Expr<'gcx>],
     ) -> Option<ValueId> {
-        let exprs = self.variadic_builtin_args(Builtin::AbiEncodePacked, &args)?;
-        if !exprs.iter().all(|expr| self.is_scratch_packed_expr(expr)) {
-            return None;
-        }
         let parts = self.lower_packed_parts(exprs)?;
         // hash = keccak256_packed(parts)
         Some(
@@ -994,30 +1002,28 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         self.builder.load(scratch, PtrLocation::Memory)
     }
 
+    /// Whether `keccak256(abi.encode(exprs))` hashes one or two words, which
+    /// [`Self::lower_keccak_abi_encode_words`] lowers.
+    pub(super) fn is_keccak_abi_encode_words(&self, exprs: &'gcx [hir::Expr<'gcx>]) -> bool {
+        (1..=2).contains(&exprs.len())
+            && exprs.iter().all(|expr| {
+                self.cx.gcx.type_of_expr(expr.id).is_some_and(|ty| {
+                    ty.is_value_type() && !matches!(ty.kind, TyKind::Fn(_) | TyKind::Super(_))
+                })
+            })
+    }
+
     /// `keccak256(abi.encode(..))` of one or two value-type words, hashed in scratch space like
     /// the packed form. Function values and untyped literals keep the general encoder.
     pub(super) fn lower_keccak_abi_encode_words(
         &mut self,
         exprs: &'gcx [hir::Expr<'gcx>],
     ) -> Option<ValueId> {
-        if !(1..=2).contains(&exprs.len()) {
-            return None;
-        }
-        let tys = exprs
-            .iter()
-            .map(|expr| self.cx.gcx.type_of_expr(expr.id))
-            .collect::<Option<Vec<_>>>()?;
-        if !tys
-            .iter()
-            .all(|ty| ty.is_value_type() && !matches!(ty.kind, TyKind::Fn(_) | TyKind::Super(_)))
-        {
-            return None;
-        }
         // words = clean(evaluate_arguments_in_order(args))
         let parts = exprs
             .iter()
-            .zip(tys)
-            .map(|(expr, ty)| {
+            .map(|expr| {
+                let ty = self.cx.gcx.type_of_expr(expr.id)?;
                 let value = self.lower_typed_expr(expr, ty)?.clean(self, ty);
                 let value = self.canonicalize_abi_value(ty, value);
                 let value = self.builder.cast_word(value);

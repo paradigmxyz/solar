@@ -119,8 +119,8 @@ fn @plain() -> struct0 [selector=0x59748c98, abi_params=[], abi_returns=[word, w
     icall panic_if<0x32>, v20
     v21 = ptradd v0, 96
     v22 = mload v21
-    v23 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v23 = gas
     v24 = zext i160 v4 to i256
     v25 = staticcall v23, v24, 28, 4, 0, 32
     jumpi v25, bb4, bb3
@@ -176,8 +176,8 @@ fn @staticArguments() -> struct0 [selector=0x2295c846, abi_params=[], abi_return
     icall panic_if<0x32>, v23
     v24 = ptradd v0, 96
     v25 = mload v24
-    v26 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v26 = gas
     v27 = zext i160 v7 to i256
     v28 = staticcall v26, v27, 28, 4, 0, 32
     jumpi v28, bb4, bb3
@@ -240,8 +240,8 @@ fn @dynamicArguments() -> struct0 [selector=0xd79ddb88, abi_params=[], abi_retur
     icall panic_if<0x32>, v27
     v28 = ptradd v0, 96
     v29 = mload v28
-    v30 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v30 = gas
     v31 = zext i160 v11 to i256
     v32 = staticcall v30, v31, 28, 4, 0, 32
     jumpi v32, bb4, bb3
@@ -295,8 +295,8 @@ fn @salted() -> struct0 [selector=0x1f981516, abi_params=[], abi_returns=[word, 
     icall panic_if<0x32>, v21
     v22 = ptradd v0, 96
     v23 = mload v22
-    v24 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v24 = gas
     v25 = zext i160 v6 to i256
     v26 = staticcall v24, v25, 28, 4, 0, 32
     jumpi v26, bb4, bb3
@@ -353,8 +353,8 @@ fn @saltedArguments() -> struct0 [selector=0x7776ed59, abi_params=[], abi_return
     icall panic_if<0x32>, v24
     v25 = ptradd v0, 96
     v26 = mload v25
-    v27 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v27 = gas
     v28 = zext i160 v9 to i256
     v29 = staticcall v27, v28, 28, 4, 0, 32
     jumpi v29, bb4, bb3
@@ -386,8 +386,8 @@ fn @repeated() -> struct1 [selector=0xc7642fc4, abi_params=[], abi_returns=[word
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v5 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v5 = gas
     v6 = zext i160 v3 to i256
     v7 = staticcall v5, v6, 28, 4, 0, 32
     jumpi v7, bb4, bb3
@@ -407,8 +407,8 @@ fn @repeated() -> struct1 [selector=0xc7642fc4, abi_params=[], abi_returns=[word
   bb5:                                            ; preds = bb4
     revert_returndata
   bb6:                                            ; preds = bb4
-    v15 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v15 = gas
     v16 = zext i160 v13 to i256
     v17 = staticcall v15, v16, 28, 4, 0, 32
     jumpi v17, bb8, bb7

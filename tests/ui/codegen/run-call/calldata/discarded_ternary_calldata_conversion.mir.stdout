@@ -146,9 +146,8 @@ fn @test(arg0: i1, arg1: i1) -> i1 [selector=0x7442b287, abi_params=[bool, bool]
     jump bb6
   bb6:                                            ; preds = bb4, bb5
     v26 = address
-    v27 = gas
-    v28 = extcall v26, v23, gas v27
-    ret v28
+    v27 = extcall v26, v23
+    ret v27
   bb2:                                            ; preds = bb1
     v3 = shl v1, 5
     v4 = ptradd v0, v3

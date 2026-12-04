@@ -220,8 +220,8 @@ fn @deploy() -> i96 [selector=0x775c300c, abi_params=[], abi_returns=[word<uint9
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v18 = gas
     mstore 0, 0x8ee82b53 !metadata(memory=scratch)
+    v18 = gas
     v19 = zext i160 v16 to i256
     v20 = staticcall v18, v19, 28, 4, 0, 32
     jumpi v20, bb4, bb3
@@ -250,8 +250,8 @@ fn @multiReturn() -> i8 [selector=0xfeb8bba3, abi_params=[], abi_returns=[word<u
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 32
     jumpi v6, bb4, bb3

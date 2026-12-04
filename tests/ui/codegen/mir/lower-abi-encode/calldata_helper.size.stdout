@@ -48,7 +48,6 @@ fn @fa() {
     jumpi v46, bb3, bb5
   bb5:                                            ; preds = bb0
     v47 = calldataload 4
-    v0 = gas
     v43 = heap_floor !metadata(alloc_ptr)
     mstore v43, 0xe9c7a9a00000000000000000000000000000000000000000000000000000000
     v30 = add v43, 4
@@ -58,11 +57,12 @@ fn @fa() {
     v35 = add v31, v34
     v36 = sub v35, v30
     v37 = add v36, 4
-    v5 = extcodesize v47
-    v6 = eq v5, 0
-    jumpi v6, bb3, bb4
+    v4 = extcodesize v47
+    v5 = eq v4, 0
+    jumpi v5, bb3, bb4
   bb4:                                            ; preds = bb5
-    v8 = call v0, v47, 0, v43, v37, 0, 0
+    v6 = gas
+    v8 = call v6, v47, 0, v43, v37, 0, 0
     jumpi v8, bb2, bb1
   bb1 [cold]:                                     ; preds = bb4
     v9 = returndatasize
@@ -98,7 +98,6 @@ fn @fb() {
     jumpi v47, bb3, bb5
   bb5:                                            ; preds = bb0
     v48 = calldataload 4
-    v0 = gas
     v44 = heap_floor !metadata(alloc_ptr)
     mstore v44, 0xf3b450f00000000000000000000000000000000000000000000000000000000
     v30 = add v44, 4
@@ -110,11 +109,12 @@ fn @fb() {
     mstore v36, 1
     v37 = sub v35, v30
     v38 = add v37, 4
-    v5 = extcodesize v48
-    v6 = eq v5, 0
-    jumpi v6, bb3, bb4
+    v4 = extcodesize v48
+    v5 = eq v4, 0
+    jumpi v5, bb3, bb4
   bb4:                                            ; preds = bb5
-    v8 = call v0, v48, 0, v44, v38, 0, 0
+    v6 = gas
+    v8 = call v6, v48, 0, v44, v38, 0, 0
     jumpi v8, bb2, bb1
   bb1 [cold]:                                     ; preds = bb4
     v9 = returndatasize
@@ -149,7 +149,6 @@ fn @fc() {
     v98 = ne v109, 0
     jumpi v98, bb3, bb5
   bb5:                                            ; preds = bb0
-    v0 = gas
     v95 = heap_floor !metadata(alloc_ptr)
     mstore v95, 0xd6c30fce00000000000000000000000000000000000000000000000000000000
     v30 = add v95, 4
@@ -171,11 +170,12 @@ fn @fc() {
     v102 = calldataload 4
     v87 = sub v39, v30
     v88 = add v87, 4
-    v5 = extcodesize v102
-    v6 = eq v5, 0
-    jumpi v6, bb3, bb4
+    v4 = extcodesize v102
+    v5 = eq v4, 0
+    jumpi v5, bb3, bb4
   bb4:                                            ; preds = bb8
-    v8 = call v0, v102, 0, v95, v88, 0, 0
+    v6 = gas
+    v8 = call v6, v102, 0, v95, v88, 0, 0
     jumpi v8, bb2, bb1
   bb1 [cold]:                                     ; preds = bb4
     v9 = returndatasize

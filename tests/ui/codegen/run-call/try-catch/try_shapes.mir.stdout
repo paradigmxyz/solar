@@ -59,8 +59,8 @@ fn @bad() -> i256 [selector=0x9c3674fc, pure, abi_params=[], abi_returns=[word],
 fn @test_try() -> i256 [selector=0x8494fb4a, abi_params=[], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0xd909b403 !metadata(memory=scratch)
+    v1 = gas
     v2 = zext i160 v0 to i256
     v3 = staticcall v1, v2, 28, 4, 0, 32
     jumpi v3, bb1, bb2
@@ -100,8 +100,8 @@ fn @test_try() -> i256 [selector=0x8494fb4a, abi_params=[], abi_returns=[word], 
   bb3:                                            ; preds = bb1, bb4
     v25 = phi [bb1: v6], [bb4: 100]
     v26 = address
-    v27 = gas
     mstore 0, 0x9c3674fc !metadata(memory=scratch)
+    v27 = gas
     v28 = zext i160 v26 to i256
     v29 = staticcall v27, v28, 28, 4, 0, 32
     jumpi v29, bb7, bb8
@@ -149,9 +149,9 @@ fn @test_try() -> i256 [selector=0x8494fb4a, abi_params=[], abi_returns=[word], 
     v56 = phi [bb7: v33], [bb10: v54], [bb13: v55]
     v57 = sload 0 !metadata(storage=slot(0))
     v58 = trunc i256 v57 to i160
-    v59 = gas
     mstore 0, 0xb3de648b !metadata(memory=scratch)
     mstore 32, 3 !metadata(memory=scratch)
+    v59 = gas
     v60 = zext i160 v58 to i256
     v61 = staticcall v59, v60, 28, 36, 0, 32
     jumpi v61, bb15, bb16
@@ -190,9 +190,9 @@ fn @test_try() -> i256 [selector=0x8494fb4a, abi_params=[], abi_returns=[word], 
     v80 = phi [bb15: v65], [bb18: v77], [bb20: v79]
     v81 = sload 0 !metadata(storage=slot(0))
     v82 = trunc i256 v81 to i160
-    v83 = gas
     mstore 0, 0xe420264a !metadata(memory=scratch)
     mstore 32, 4 !metadata(memory=scratch)
+    v83 = gas
     v84 = zext i160 v82 to i256
     v85 = staticcall v83, v84, 28, 36, 0, 64
     jumpi v85, bb22, bb23
@@ -214,71 +214,70 @@ fn @test_try() -> i256 [selector=0x8494fb4a, abi_params=[], abi_returns=[word], 
     v93 = phi [bb22: v91], [bb25: v92]
     v94 = sload 0 !metadata(storage=slot(0))
     v95 = trunc i256 v94 to i160
-    v96 = gas
     mstore 0, 0xb3de648b !metadata(memory=scratch)
     mstore 32, 5 !metadata(memory=scratch)
-    v97 = zext i160 v95 to i256
-    v98 = staticcall 0x186a0, v97, 28, 36, 0, 32
-    jumpi v98, bb27, bb28
+    v96 = zext i160 v95 to i256
+    v97 = staticcall 0x186a0, v96, 28, 36, 0, 32
+    jumpi v97, bb27, bb28
   bb28 [cold_hint]:                               ; preds = bb24
     jump bb30
   bb30 [cold_hint]:                               ; preds = bb28
-    v103 = checked_add uint256, v93, 700
+    v102 = checked_add uint256, v93, 700
     jump bb29
   bb27:                                           ; preds = bb24
-    v99 = returndatasize
-    v100 = lt v99, 32
-    icall revert_if<tuple_data_too_short>, v100
-    v101 = mload 0 !metadata(memory=scratch)
-    v102 = checked_add uint256, v93, v101
+    v98 = returndatasize
+    v99 = lt v98, 32
+    icall revert_if<tuple_data_too_short>, v99
+    v100 = mload 0 !metadata(memory=scratch)
+    v101 = checked_add uint256, v93, v100
     jump bb29
   bb29:                                           ; preds = bb27, bb30
-    v104 = phi [bb27: v102], [bb30: v103]
-    v105 = datasize Callee_creation_code_0
-    v106 = fmp
-    datacopy Callee_creation_code_0, v106, v105
-    v107 = create 0, v106, v105
-    v108 = ne v107, i160 0
-    jumpi v108, bb32, bb33
+    v103 = phi [bb27: v101], [bb30: v102]
+    v104 = datasize Callee_creation_code_0
+    v105 = fmp
+    datacopy Callee_creation_code_0, v105, v104
+    v106 = create 0, v105, v104
+    v107 = ne v106, i160 0
+    jumpi v107, bb32, bb33
   bb33 [cold_hint]:                               ; preds = bb29
     jump bb35
   bb35 [cold_hint]:                               ; preds = bb33
-    v110 = checked_add uint256, v104, 900
+    v109 = checked_add uint256, v103, 900
     jump bb34
   bb32:                                           ; preds = bb29
-    v109 = checked_add uint256, v104, 800
+    v108 = checked_add uint256, v103, 800
     jump bb34
   bb34:                                           ; preds = bb32, bb35
-    v111 = phi [bb32: v109], [bb35: v110]
-    v112 = sload 0 !metadata(storage=slot(0))
-    v113 = trunc i256 v112 to i160
-    v114 = zext i160 v113 to i256
-    v115 = shl v114, 32
-    v116 = or v115, 0xb3de648b
-    v117 = and v116, 0xffffffff
-    v118 = shl v117, 224
-    v119 = shr v116, 32
-    v120 = gas
-    v121 = shr v118, 224
-    mstore 0, v121 !metadata(memory=scratch)
+    v110 = phi [bb32: v108], [bb35: v109]
+    v111 = sload 0 !metadata(storage=slot(0))
+    v112 = trunc i256 v111 to i160
+    v113 = zext i160 v112 to i256
+    v114 = shl v113, 32
+    v115 = or v114, 0xb3de648b
+    v116 = and v115, 0xffffffff
+    v117 = shl v116, 224
+    v118 = shr v115, 32
+    v119 = shr v117, 224
+    mstore 0, v119 !metadata(memory=scratch)
     mstore 32, 6 !metadata(memory=scratch)
-    v122 = call v120, v119, 0, 28, 36, 0, 32
-    jumpi v122, bb37, bb38
+    v120 = gas
+    v121 = call v120, v118, 0, 28, 36, 0, 32
+    jumpi v121, bb37, bb38
   bb38 [cold_hint]:                               ; preds = bb34
     jump bb40
   bb40 [cold_hint]:                               ; preds = bb38
-    v127 = checked_add uint256, v111, 0x3e8
+    v126 = checked_add uint256, v110, 0x3e8
     jump bb39
   bb37:                                           ; preds = bb34
-    v123 = returndatasize
-    v124 = lt v123, 32
-    icall revert_if<tuple_data_too_short>, v124
-    v125 = mload 0 !metadata(memory=scratch)
-    v126 = checked_add uint256, v111, v125
+    v122 = returndatasize
+    v123 = lt v122, 32
+    icall revert_if<tuple_data_too_short>, v123
+    v124 = mload 0 !metadata(memory=scratch)
+    v125 = checked_add uint256, v110, v124
     jump bb39
   bb39:                                           ; preds = bb37, bb40
-    v128 = phi [bb37: v126], [bb40: v127]
-    ret v128
+    v127 = phi [bb37: v125], [bb40: v126]
+    ret v127
   bb14 [cold_hint]:
     revert_returndata
   bb21 [cold_hint]:
