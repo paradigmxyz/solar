@@ -218,25 +218,23 @@ impl BackendMemory {
                 _ => return Err("unknown backend memory record".into()),
             }
         }
-        if let Some(memory) = &layout {
-            // A function whose calls return on the stack has bound every pointer read it makes, so
-            // a read that no record lists would run against a stale word.
-            for &function in
-                memory.stack_returns.keys().map(|(function, _)| function).collect::<FxHashSet<_>>()
-            {
-                let func = &module.functions[function];
-                let listed = memory
-                    .stack_returns
-                    .iter()
-                    .filter(|((owner, _), _)| *owner == function)
-                    .flat_map(|(_, protocol)| protocol.elided.iter().copied())
-                    .collect::<FxHashSet<_>>();
-                if func.instructions().any(|inst| {
+        if let Some(memory) = &layout
+            && !memory.stack_returns.is_empty()
+        {
+            // A module with calls that return on the stack has bound every pointer read it makes,
+            // so a read that no record lists would run against a stale word.
+            let listed = memory
+                .stack_returns
+                .values()
+                .flat_map(|protocol| protocol.elided.iter().copied())
+                .collect::<FxHashSet<_>>();
+            if module.functions.iter().any(|func| {
+                func.instructions().any(|inst| {
                     func.inst(inst).kind.semantics() == Some(Semantics::ReturnBuffer)
                         && !listed.contains(&inst)
-                }) {
-                    return Err("backend projection skips a return buffer read".into());
-                }
+                })
+            }) {
+                return Err("backend projection skips a return buffer read".into());
             }
         }
         Ok(layout)

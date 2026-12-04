@@ -1,0 +1,29 @@
+// A pointer read in another function of the module must be listed by a record too.
+//~? ERROR: backend projection skips a return buffer read
+@module BackendProjectionOtherFunctionRead
+@phase lowered
+@types
+  struct0: {i256, i256}
+// backend-memory-v1
+// backend-stack 0 0 1,2,3 3
+fn @entry() [entry] {
+  bb0:
+    v0 = icall @pair
+    v1 = frame_load multi_return, word, 0
+    v2 = add v1, 32
+    v3 = mload v2
+    v4 = icall @reader
+    mstore 0, v4
+    stop
+}
+
+fn @reader() -> i256 {
+  bb0:
+    v0 = frame_load multi_return, word, 0
+    ret v0
+}
+
+fn @pair() -> struct0 [return_abi=[i256, i256]] {
+  bb0:
+    ret 7, 8
+}
