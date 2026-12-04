@@ -307,13 +307,12 @@ fn call_line(c: &Call, ws: &Option<Vec<U256>>) -> String {
         None => "-".to_string(),
         Some(w) => w.iter().map(word_hex).collect::<Vec<_>>().join(","),
     };
-    format!("\"{}|{}|{}|{}\"", hex(&c.data), word_hex(&c.value), st.join(","), ws)
+    format!("\"{}|{}|{}|{}|{:x}\"", hex(&c.data), word_hex(&c.value), st.join(","), ws, c.caller)
 }
 
 /// The Lean file that evaluates every call. A call with constructor words `ws` runs on the
-/// contract deployed with them (`Source.resultFromArgs?`, the source side of a statement with
-/// constructor arguments); one without runs as `Source.result?`. Every call also runs on the
-/// runtime code alone (`Generic.Loop.runtimeResult?`, the loop route's source side).
+/// contract deployed with them (`Source.resultFromArgs?`); one without uses `Source.resultFrom?`.
+/// Every call also runs on the runtime code alone (`Generic.Loop.runtimeResultFrom?`).
 pub fn file(
     body: &str,
     contract: &str,
@@ -352,7 +351,7 @@ def parsePair (s : String) : Nat × Nat :=
 def parseWords (s : String) : List Nat := ((s.splitOn ",").filter (· ≠ "")).map parseNat
 def parseCall (s : String) : SolarTV.Call :=
   match s.splitOn "|" with
-  | [cd, v, st, _] =>
+  | [cd, v, st, _, _] =>
     {{ calldata := ⟨((parseBytes cd.toList).map UInt8.ofNat).toArray⟩, callvalue := parseNat v,
       storage := ((st.splitOn ",").filter (· ≠ "")).map parsePair }}
   | _ => {{ calldata := ByteArray.empty, callvalue := 0, storage := [] }}
@@ -394,9 +393,9 @@ def deployArgsLine (fuel : Nat) (c : SolidCore.Solidity.TypeCheck.CheckedContrac
 def mainResult (fuel : Nat) (c : SolidCore.Solidity.TypeCheck.CheckedContract) (s : String)
     (call : SolarTV.Call) : Option SolidCore.Solidity.TypeCheck.CoreAbiCallResult :=
   match s.splitOn "|" with
-  | [_, _, _, "-"] => SolidCore.Refinement.Source.result? fuel c call
-  | [_, _, _, ws] =>
-    SolidCore.Refinement.Source.resultFromArgs? callerAddress fuel (parseWords ws) c call
+  | [_, _, _, "-", sender] => SolidCore.Refinement.Source.resultFrom? (parseNat sender) fuel c call
+  | [_, _, _, ws, sender] =>
+    SolidCore.Refinement.Source.resultFromArgs? (parseNat sender) fuel (parseWords ws) c call
   | _ => none
 
 def fuel : Nat := {fuel}
@@ -418,7 +417,8 @@ def main : IO Unit := do
     for s in calls do
       let call := parseCall s
       IO.println ("R " ++ toString i ++ " " ++ showResult call (mainResult fuel c s call) ++ " ## " ++
-        showResult call (SolidCore.Refinement.Generic.Loop.runtimeResult? fuel c call))
+        showResult call (SolidCore.Refinement.Generic.Loop.runtimeResultFrom?
+          (parseNat ((s.splitOn "|").getD 4 "")) fuel c call))
       i := i + 1
     IO.println "END"
 
