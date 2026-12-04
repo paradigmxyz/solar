@@ -1,0 +1,62 @@
+- ; === ROOT/tests/ui/codegen/mir/lowering/lower_abi_decode_zero_size_array.mir (before lower-abi) ===
++ ; === ROOT/tests/ui/codegen/mir/lowering/lower_abi_decode_zero_size_array.mir (after lower-abi) ===
+  @module LowerAbiDecodeZeroSizeArray
+  fn @empty_array(arg0: ptr<memory>) {
+    bb0:
+-     v0 = abi_decode [array<0, uint256>], arg0
++     v1 = ptradd arg0, 32
++     v2 = mload arg0
++     v3 = ptrtoint ptr<memory> v1 to i256
++     v4 = add v3, v2
++     v5 = slt v2, 0
++     jumpi v5, bb1, bb2
++   bb2:                                            ; preds = bb0
++     v6 = alloc 0
++     v7 = make_memory_slice v1, 0
++     v8 = extract_value slice<memory>, v7, 0
++     v9 = extract_value slice<memory>, v7, 1
++     mcopy v6, v8, v9
++     jumpi false, bb1, bb3
++   bb3:                                            ; preds = bb2
+      stop
++   bb1 [cold]:                                     ; preds = bb0, bb2
++     revert 0, 0
+  }
+  
+  fn @empty_elements(arg0: ptr<memory>) {
+    bb0:
+-     v0 = abi_decode [array<2, tuple<>>], arg0
++     v1 = ptradd arg0, 32
++     v2 = mload arg0
++     v3 = ptrtoint ptr<memory> v1 to i256
++     v4 = add v3, v2
++     v5 = slt v2, 0
++     jumpi v5, bb1, bb2
++   bb2:                                            ; preds = bb0
++     v6 = alloc 64
++     jump bb3
++   bb3:                                            ; preds = bb2, bb6
++     v7 = phi [bb2: 0], [bb6: v16]
++     v8 = lt v7, 2
++     jumpi v8, bb4, bb5
++   bb5:                                            ; preds = bb3
++     jumpi false, bb1, bb7
++   bb7:                                            ; preds = bb5
+      stop
++   bb4:                                            ; preds = bb3
++     v9 = mul v7, 0
++     v10 = ptrtoint ptr<memory> v1 to i256
++     v11 = add v10, v9
++     v12 = alloc 0
++     jumpi false, bb1, bb6
++   bb6:                                            ; preds = bb4
++     v13 = shl v7, 5
++     v14 = ptradd v6, v13
++     v15 = ptrtoint ptr<memory> v12 to i256
++     mstore v14, v15
++     v16 = add v7, 1
++     jump bb3
++   bb1 [cold]:                                     ; preds = bb0, bb4, bb5
++     revert 0, 0
+  }
+  

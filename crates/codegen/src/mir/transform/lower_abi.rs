@@ -2682,8 +2682,10 @@ fn decode_tuple(
 
     let mut values = Vec::with_capacity(layout.types.len());
     let static_layout = layout.types.iter().all(|ty| !ty.is_dynamic());
-    // Memory slices hold return data or static buffers, whose length the compiler sets.
+    // Memory slices hold return data or static buffers, whose length the compiler sets. A layout
+    // of zero size, such as `array<0, uint256>` in hand-written MIR, reads nothing.
     if static_layout
+        && head_size > 0
         && data_ty != MirType::Slice(PtrLocation::Memory)
         && layout.types.iter().any(contains_fixed_array)
     {

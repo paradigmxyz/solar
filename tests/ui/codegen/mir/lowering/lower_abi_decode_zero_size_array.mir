@@ -1,0 +1,17 @@
+//@ compile-flags: -Zmir-pipeline=lower-abi
+// A static layout of zero size, which only hand-written MIR can spell because sema rejects
+// `T[0]` and empty structs, reads nothing, so decoding it checks the length like an empty tuple
+// and has no input end check for its fixed arrays.
+@module LowerAbiDecodeZeroSizeArray
+
+fn @empty_array(arg0: ptr<memory>) {
+  bb0:
+    abi_decode [array<0, uint256>], arg0
+    stop
+}
+
+fn @empty_elements(arg0: ptr<memory>) {
+  bb0:
+    abi_decode [array<2, tuple<>>], arg0
+    stop
+}
