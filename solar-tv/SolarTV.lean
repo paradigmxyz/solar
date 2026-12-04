@@ -256,4 +256,8 @@ import SolarTV.State.Trace
 import SolarTV.State.World
 import SolarTV.Word
 import SolarTV.WordSafety
+import SolarTV.EVMIR.State.Transactions.MeteredPrefix
+import SolarTV.EVMIR.State.Transactions.Stateful
+import SolarTV.EVMIR.State.Transactions.TerminalPrefix
+import SolarTV.KeccakBlocks
 import SolarTV.MIR.Transforms.CallerCut

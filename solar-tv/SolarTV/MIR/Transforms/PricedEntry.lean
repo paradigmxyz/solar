@@ -38,20 +38,22 @@ structure MessageCut where
   fuel : Nat
   samples : List Sample
 
+private def samplePricing (cfg : Config) (functions : Functions) (cursor : Cursor)
+    (samples : List (Nat × Nat)) : Except String (Config × List (Nat × Nat) × Option Sample) :=
+  match gasSite functions cursor with
+  | none => .ok (cfg,samples,none)
+  | some (_,index,_) => do
+    let (pc,before) :: pending := samples | throw "missing emitted GAS sample"
+    pure ({cfg with layout := {cfg.layout with gasBefore := some before}},pending,
+      some ⟨cursor.function,cursor.block,index,pc,before⟩)
+
 private def toMessageWithin (cfg : Config) (functions : Functions) :
     Nat → Nat → Machine → List (Nat × Nat) → Except String MessageCut
   | steps+1, fuel+1, machine, samples => do
     if let some ⟨_,_,_,.external _,_⟩ := instAt functions machine.cursor then
       unless samples.isEmpty do throw "unconsumed emitted GAS samples"
       return ⟨machine,fuel,[]⟩
-    let (priced,pending,sample) ←
-      match gasSite functions machine.cursor with
-      | none => pure (cfg,samples,none)
-      | some (_,index,_) =>
-        let (pc,before) :: pending := samples | throw "missing emitted GAS sample"
-        let cursor := machine.cursor
-        pure ({cfg with layout := {cfg.layout with gasBefore := some before}},pending,
-          some ⟨cursor.function,cursor.block,index,pc,before⟩)
+    let (priced,pending,sample) ← samplePricing cfg functions machine.cursor samples
     match ← transition fuel priced functions machine with
     | .next work next =>
       if work > fuel then throw "MIR prefix work limit"
@@ -65,6 +67,89 @@ execution order. The caller still has to check the resulting operands. -/
 def toMessage (cfg : Config) (functions : Functions) (fuel : Nat) (machine : Machine)
     (samples : List (Nat × Nat)) : Except String MessageCut :=
   toMessageWithin cfg functions fuel fuel machine samples
+
+private def ordinarySite (site : Option Instruction) : Bool :=
+  site.all fun inst => match inst.operation with | .external _ => false | _ => true
+
+private theorem toMessageWithin_enough (cfg : Config) (functions : Functions)
+    (fuel steps : Nat) (machine : Machine) (samples : List (Nat × Nat)) (enough : fuel ≤ steps) :
+    toMessageWithin cfg functions steps fuel machine samples =
+      toMessageWithin cfg functions fuel fuel machine samples := by
+  induction fuel using Nat.strongRecOn generalizing steps machine samples with
+  | ind fuel ih =>
+    cases fuel with
+    | zero => cases steps <;> rfl
+    | succ fuel =>
+      cases steps with
+      | zero => omega
+      | succ steps =>
+        simp only [toMessageWithin.eq_1]
+        split
+        · rfl
+        · cases samplePricing cfg functions machine.cursor samples with
+          | error => rfl
+          | ok pricedSample =>
+            obtain ⟨priced,pending,sample⟩ := pricedSample
+            simp only [Bind.bind, Except.bind]
+            cases transition fuel priced functions machine with
+            | error => rfl
+            | ok step =>
+              cases step with
+              | finished => rfl
+              | next work next =>
+                simp only
+                split
+                · rfl
+                · rw [ih (fuel-work) (by omega) steps next pending (by omega),
+                    ih (fuel-work) (by omega) fuel next pending (by omega)]
+
+/-- Enter a block whose parallel phi assignments also consume the shared MIR fuel. -/
+theorem toMessage_work (cfg : Config) (functions : Functions) (fuel work : Nat)
+    (machine next : Machine) (samples : List (Nat × Nat))
+    (localSite : ordinarySite (instAt functions machine.cursor) = true)
+    (noGas : gasSite functions machine.cursor = none)
+    (step : transition (fuel+work) cfg functions machine = .ok (.next work next)) :
+    toMessage cfg functions (fuel+work+1) machine samples = toMessage cfg functions fuel next samples := by
+  unfold toMessage
+  rw [toMessageWithin]
+  split
+  · rename_i external
+    simp [external, ordinarySite] at localSite
+  · have funded : ¬ work > fuel+work := by omega
+    simp [samplePricing, noGas, step, funded, Bind.bind, Except.bind, Pure.pure, Except.pure]
+    rw [toMessageWithin_enough cfg functions fuel (fuel+work) next samples (by omega)]
+    cases toMessageWithin cfg functions fuel fuel next samples <;> rfl
+
+theorem toMessage_step (cfg : Config) (functions : Functions) (fuel : Nat) (machine next : Machine)
+    (samples : List (Nat × Nat))
+    (localSite : ordinarySite (instAt functions machine.cursor) = true)
+    (noGas : gasSite functions machine.cursor = none)
+    (step : transition fuel cfg functions machine = .ok (.next 0 next)) :
+    toMessage cfg functions (fuel+1) machine samples = toMessage cfg functions fuel next samples :=
+  toMessage_work cfg functions fuel 0 machine next samples localSite noGas step
+
+theorem toMessage_sample (cfg : Config) (functions : Functions) (fuel : Nat) (machine next : Machine)
+    (pending : List (Nat × Nat)) (pc before index : Nat) (body : Function) (inst : Instruction)
+    (localSite : ordinarySite (instAt functions machine.cursor) = true)
+    (site : gasSite functions machine.cursor = some (body,index,inst))
+    (step : transition fuel {cfg with layout := {cfg.layout with gasBefore := some before}}
+      functions machine = .ok (.next 0 next)) :
+    toMessage cfg functions (fuel+1) machine ((pc,before) :: pending) =
+      (toMessage cfg functions fuel next pending).map (fun cut =>
+        {cut with samples := ⟨machine.cursor.function,machine.cursor.block,index,pc,before⟩ :: cut.samples}) := by
+  unfold toMessage
+  rw [toMessageWithin]
+  split
+  · rename_i external
+    simp [external, ordinarySite] at localSite
+  · simp [samplePricing, site, step, Bind.bind, Except.bind, Pure.pure, Except.pure]
+    cases toMessageWithin cfg functions fuel fuel next pending <;> rfl
+
+theorem toMessage_atCall (cfg : Config) (functions : Functions) (fuel : Nat) (machine : Machine)
+    (dest opcode : Option Nat) (ty : ValueType) (op : MessageOp) (args : List Operand)
+    (site : instAt functions machine.cursor = some ⟨dest,ty,opcode,.external op,args⟩) :
+    toMessage cfg functions (fuel+1) machine [] = .ok ⟨machine,fuel,[]⟩ := by
+  simp [toMessage, toMessageWithin, site, Pure.pure, Except.pure]
 
 structure Receipt where
   result : EVM.State.Result
