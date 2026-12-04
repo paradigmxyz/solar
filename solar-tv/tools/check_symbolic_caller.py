@@ -2,19 +2,16 @@
 
 import argparse
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import check_priced_entry as priced
 from check_spill_join import checked_module
-from validator import entry_proof, heap_entry, native, type_prune, world
+from validator import caller_gas, entry_proof, heap_entry, native, type_prune, world
 from validator.check import build_model
 
 MODULE = "SolarTV.EVMIR.Transforms.SymbolicCaller"
 DESTINATION = 0x2222
-GAS_PC = 24
-CALL_PC = GAS_PC + 1
-PREFIX_FEE = 68
-ROUTE = [0, 1, 3, 4, 5, 6, 8, 9, 11, 13, 14, 16, 17, 18, 19, 20, 21]
 PROBE = 1024
 SOURCE = """contract Caller {
     fallback() external {
@@ -30,9 +27,36 @@ SOURCE = """contract Caller {
 """
 
 
-def symbolic_source(image, catalog, fixture, replay):
+@dataclass(frozen=True)
+class CallerPath:
+    prefix: tuple[int, ...]
+    gas_pc: int
+    call_pc: int
+    prefix_fee: int
+
+
+def discover_path(directory, image, catalog, fixture):
+    state = fixture_at(fixture, 42, PROBE, "00")
+    trace = caller_gas.cancun_path_to_message(
+        directory, image, catalog, state, priced.TIMEOUT
+    )
+    entry_proof.require(
+        len(trace) >= 3 and trace[0].pc == 0, "caller path must start at PC zero"
+    )
+    prefix, sample, call = trace[:-2], trace[-2], trace[-1]
+    entry_proof.require(
+        sample.opcode == 0x5A and call.opcode == 0xF1,
+        "the symbolic caller requires an adjacent GAS sample and CALL",
+    )
+    return CallerPath(
+        tuple(row.pc for row in prefix), sample.pc, call.pc, PROBE - sample.before
+    )
+
+
+def symbolic_source(image, catalog, fixture, replay, path):
+    route = [*path.prefix, path.gas_pc]
     pairs = []
-    for pc in [*ROUTE, GAS_PC]:
+    for pc in route:
         observed = [
             heap_entry.observe(
                 image,
@@ -57,9 +81,7 @@ def symbolic_source(image, catalog, fixture, replay):
     frames = []
     steps = []
     terms = []
-    for index, (pc, (value, stack)) in enumerate(
-        zip([*ROUTE, GAS_PC], pairs, strict=True)
-    ):
+    for index, (pc, (value, stack)) in enumerate(zip(route, pairs, strict=True)):
         if value["memory"]:
             assert value["memory"] == [0] * 95 + [128]
         memory = "staged" if value["memory"] else "[]"
@@ -71,10 +93,10 @@ def stage{index} (offset : Word) : Frame :=
     memory := {memory}
     gas := {value["gas"]}}}
 """)
-        if index == len(ROUTE):
+        if index == len(path.prefix):
             break
         fee = value["gas"] - pairs[index + 1][0]["gas"]
-        next_pc = [*ROUTE, GAS_PC][index + 1]
+        next_pc = route[index + 1]
         proof = "rfl"
         if image[pc] == 0x52:
             proof = f"""
@@ -124,10 +146,10 @@ def abi (offset : Word) : Frame :=
 def staged : List Byte := writeBytes (List.replicate 96 0) 64 (wordBytes 128)
 def cut (offset : Word) : Frame :=
   {{abi offset with
-    pc := {GAS_PC}
+    pc := {path.gas_pc}
     stack := (site {DESTINATION} offset 32 []).stack .call
     memory := staged
-    gas := {PROBE - PREFIX_FEE}}}
+    gas := {PROBE - path.prefix_fee}}}
 """
         + "".join(frames)
         + "attribute [local irreducible] readWord\n"
@@ -135,10 +157,10 @@ def cut (offset : Word) : Frame :=
         + f"""
 
 theorem checkedPrefix (journal : Journal) (offset : Word) :
-    MeteredPrefix cfg journal (abi offset) journal (cut offset) {len(ROUTE)} {PREFIX_FEE} := by
+    MeteredPrefix cfg journal (abi offset) journal (cut offset) {len(path.prefix)} {path.prefix_fee} := by
   have checked := {chain}
-  rw [show stage{len(ROUTE)} offset = cut offset by
-    simp only [stage{len(ROUTE)}, cut, SymbolicEntry.loadWord]
+  rw [show stage{len(path.prefix)} offset = cut offset by
+    simp only [stage{len(path.prefix)}, cut, SymbolicEntry.loadWord]
     rfl] at checked
   exact checked
 
@@ -148,30 +170,30 @@ def fromEntry (journal : Journal) (offset : Word) (fuel gas : Nat) :=
     rfl (by change 6 < 1024; decide) (by change expand staged 0 0 = .ok staged; rfl)
 
 def capAtEntry (journal : Journal) (offset : Word) (gas : Nat) (grown : List Byte)
-    (payable : charge cfg journal (cut offset) {DESTINATION} offset 32 ≤ gas-{PREFIX_FEE}-2)
+    (payable : charge cfg journal (cut offset) {DESTINATION} offset 32 ≤ gas-{path.prefix_fee}-2)
     (expanded : expand staged offset.toNat 32 = .ok grown)
     (word : gas < 2^256) :=
-  forwards cfg journal {{cut offset with gas := gas-{PREFIX_FEE}}}
+  forwards cfg journal {{cut offset with gas := gas-{path.prefix_fee}}}
     {DESTINATION} offset 32 [] grown rfl rfl payable expanded
-    (by change gas-{PREFIX_FEE} < 2^256; omega) (by change 0 < 1024; decide)
+    (by change gas-{path.prefix_fee} < 2^256; omega) (by change 0 < 1024; decide)
 
 def mirAtEntry (journal : Journal) (offset : Word) (gas : Nat) (grown : List Byte)
     (mirCfg : MIR.State.Config) (mir : MIR.State.Frame) (budgets : List Nat)
     (fork : mirCfg.fork = .cancun)
-    (gasBefore : mirCfg.layout.gasBefore = some (gas-{PREFIX_FEE}))
+    (gasBefore : mirCfg.layout.gasBefore = some (gas-{path.prefix_fee}))
     (ledger : mirCfg.messageGas = some budgets)
-    (selected : budgets[mir.messageGas.length]? = some (gas-{PREFIX_FEE}-2))
+    (selected : budgets[mir.messageGas.length]? = some (gas-{path.prefix_fee}-2))
     (sameWorld : mir.world = journal) (sameMemory : mir.memory = staged)
     (expanded : expand staged offset.toNat 32 = .ok grown)
-    (samplePaid : 2 ≤ gas-{PREFIX_FEE}) (word : gas < 2^256) :=
-  mir_budgets cfg journal {{cut offset with gas := gas-{PREFIX_FEE}}}
+    (samplePaid : 2 ≤ gas-{path.prefix_fee}) (word : gas < 2^256) :=
+  mir_budgets cfg journal {{cut offset with gas := gas-{path.prefix_fee}}}
     {DESTINATION} offset 32 grown mirCfg mir budgets rfl fork gasBefore ledger selected
     sameWorld sameMemory (by change expand staged 0 0 = .ok staged; rfl) expanded samplePaid
-    (by change gas-{PREFIX_FEE} < 2^256; omega)
+    (by change gas-{path.prefix_fee} < 2^256; omega)
 
 theorem unpaidAtEntry (journal : Journal) (offset : Word) (gas : Nat)
-    (short : gas-{PREFIX_FEE}-2 < charge cfg journal (cut offset) {DESTINATION} offset 32) :
-    issue cfg journal {{cut offset with gas := gas-{PREFIX_FEE}}} {DESTINATION} offset 32 [] =
+    (short : gas-{path.prefix_fee}-2 < charge cfg journal (cut offset) {DESTINATION} offset 32) :
+    issue cfg journal {{cut offset with gas := gas-{path.prefix_fee}}} {DESTINATION} offset 32 [] =
       stepExhausted journal :=
   issue_unpaid _ _ _ _ _ _ _ rfl short
 
@@ -197,15 +219,15 @@ def fixture_at(base, offset, gas, child):
     }
 
 
-def replay_cases(output, image, base, replay):
+def replay_cases(output, image, base, replay, path):
     echo = "5a5f5260205ff3"
     reenter = "5f5f5f5f5f620100005af150"
-    cold_call = PREFIX_FEE + 2 + 2600
+    cold_call = path.prefix_fee + 2 + 2600
     # At offset 4096, 129 active words cost 419 gas instead of 9.
     last_unpaid_expansion = cold_call + 419 - 9 - 1
     cases = [
-        (0, PREFIX_FEE - 1, "00", "out-of-gas", False),
-        (0, PREFIX_FEE + 1, "00", "out-of-gas", False),
+        (0, path.prefix_fee - 1, "00", "out-of-gas", False),
+        (0, path.prefix_fee + 1, "00", "out-of-gas", False),
         (0, cold_call - 1, "00", "out-of-gas", False),
         (0, cold_call, "00", "out-of-gas", False),
         (0, cold_call + 16, "00", "success", False),
@@ -227,20 +249,20 @@ def replay_cases(output, image, base, replay):
         )
         owner = next(account for account in observed[4] if int(account[0]) == 65536)
         assert observed[0] == stop and (dict(owner[4]).get("0") == "1") == writes
-        if gas >= PREFIX_FEE + 2:
+        if gas >= path.prefix_fee + 2:
             before = heap_entry.observe(
-                image, fixture, priced.FORK, replay, priced.TIMEOUT, pc=CALL_PC
+                image, fixture, priced.FORK, replay, priced.TIMEOUT, pc=path.call_pc
             )
-            assert before["gas"] == gas - PREFIX_FEE - 2
-            assert before["samples"] == [gas - PREFIX_FEE]
+            assert before["gas"] == gas - path.prefix_fee - 2
+            assert before["samples"] == [gas - path.prefix_fee]
             assert int(before["stack"][5]) == offset
         if child == echo and stop == "success":
             after = heap_entry.observe(
-                image, fixture, priced.FORK, replay, priced.TIMEOUT, pc=CALL_PC + 1
+                image, fixture, priced.FORK, replay, priced.TIMEOUT, pc=path.call_pc + 1
             )
             words = (offset + 63) // 32
             growth = 3 * words + words * words // 512 - 9 if words > 3 else 0
-            available = gas - PREFIX_FEE - 2 - 2600 - growth
+            available = gas - path.prefix_fee - 2 - 2600 - growth
             assert (
                 int.from_bytes(bytes(after["returndata"]), "big")
                 == available - available // 64 - 2
@@ -273,6 +295,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("solar", "replay", "output"):
         parser.add_argument("--" + flag, type=Path, required=True)
+    parser.add_argument(
+        "--optimization", choices=("none", "gas", "size"), default="none"
+    )
     args = parser.parse_args()
     solar, replay, output = (
         args.solar.resolve(),
@@ -282,7 +307,9 @@ def main():
     output.mkdir(parents=True)
     path = output / "Caller.sol"
     path.write_text(SOURCE)
-    artifact, compiler = priced.compile_fixture(solar, output, path)
+    artifact, compiler = priced.compile_fixture(
+        solar, output, path, optimization=args.optimization
+    )
     image = bytes.fromhex(artifact["bin-runtime"])
     world_path = output / "world.json"
     world_path.write_text(
@@ -293,13 +320,14 @@ def main():
     fixture = world.read(world_path, str(solar), "exact")
     catalog = native.catalog(replay, priced.TIMEOUT)
     entry_proof.success(build_model(priced.TIMEOUT, "SolarTV"), "SolarTV")
+    caller_path = discover_path(output, image, catalog, fixture)
     axioms = checked_module(
         output,
         "SymbolicCallerImage",
-        symbolic_source(image, catalog, fixture, replay),
+        symbolic_source(image, catalog, fixture, replay, caller_path),
         4,
     )
-    results = replay_cases(output, image, fixture, replay)
+    results = replay_cases(output, image, fixture, replay, caller_path)
     mir = priced.captured_mir(output, "Caller")
     model = type_prune.export(mir, replay, priced.TIMEOUT)
     same = fixture_at(fixture, 4096, 50000, "5a5f5260205ff3")
@@ -315,9 +343,11 @@ def main():
                 "replay_sha256": priced.digest(Path(replay).read_bytes()),
                 "runtime_sha256": priced.digest(image),
                 "mir_sha256": priced.digest(mir.encode()),
-                "prefix_gas": PREFIX_FEE,
-                "gas_pc": GAS_PC,
-                "call_pc": CALL_PC,
+                "optimization": args.optimization,
+                "entry_path": caller_path.prefix,
+                "prefix_gas": caller_path.prefix_fee,
+                "gas_pc": caller_path.gas_pc,
+                "call_pc": caller_path.call_pc,
                 "axioms": axioms,
                 "cases": results,
                 "lowered_mir": {
