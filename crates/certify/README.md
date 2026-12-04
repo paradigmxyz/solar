@@ -147,16 +147,20 @@ Both examples use the Solidity and reviewed lowering recipes from the pinned
 solidity-lean tree. The runner checks the recipe's AST against a fresh import, regenerates the
 backend proofs, then replays the final theorem for the current runtime in the native Lean kernel.
 
-The Events certified tier also checks the NatSpec success condition. Bank's compiled tier covers
-`deposit`, `depositFor`, and `balanceOf` in the fixed call frame, including storage, return data,
-and logs. Bank's NatSpec certification remains open on the quantified mapping postcondition for
-`depositFor`.
+The Events certificate checks the NatSpec success condition. The Bank certificate
+checks the exported success conditions and postconditions for `deposit`,
+`depositFor`, and `balanceOf` in the fixed call frame. It proves the balance and
+total updates, the returned balances, and the quantified preservation of every
+other account's balance. The mapping proof uses the explicit premise
+`SolidCore.Spec.MapSlotsSeparated [0]`. Native replay records this premise in
+its receipt and rechecks the conditional theorem. The source-to-runtime proof
+also checks logs and covers calls with the certificate's stated gas bound.
 
 Build `solar` and `solar-verify` as above, then build the EVM2 differential runner.
 
 ```sh
 cargo +1.100.0 build --locked -j1 --manifest-path tools/certify/diff/Cargo.toml
-uv run --no-project python tools/certify/native_runtime.py --contract Bank --tier compiled \
+uv run --no-project python tools/certify/native_runtime.py --contract Bank --tier certified \
   --lean-dir /path/to/solidity-lean --solar target/debug/solar \
   --solar-verify target/debug/solar-verify --solc /path/to/solc-0.8.35 \
   --z3 "$(command -v z3)" --out target/certify/bank-native \

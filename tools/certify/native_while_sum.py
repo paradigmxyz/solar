@@ -67,14 +67,14 @@ class NativeAudit:
             return self.worker(self.lean_dir / "Certify/Main.lean", *cmd[i + 2 :])
         return self.logged(cmd, **kw)
 
-    def replay(self, name, runtime, root):
+    def replay(self, name, runtime, root, *, bank_mapping=False):
         script = HERE / "native_replay.lean"
         out = self.log.parent
         if root is None:
             shape = json.loads(
                 (self.lean_dir / "Certified" / name / "shape.json").read_text()
             )
-            args = [name, shape["proof_module"]]
+            args = ["bank-mapping"] if bank_mapping else [name, shape["proof_module"]]
             changed = f"{int(runtime[:2], 16) ^ 1:02x}" + runtime[2:]
             rc, stdout, stderr = self.worker(script, *args, changed)
             control = loop_cuts.certify_result(stdout).get("error", "")
@@ -95,6 +95,10 @@ class NativeAudit:
             raise loop_final.Refused(
                 "replay", report.get("error") or (stderr + stdout).strip()[-500:]
             )
+        audit = report.get("audit", {})
+        premises = audit.get("conditional_premises", [])
+        if bank_mapping and premises != ["SolidCore.Spec.MapSlotsSeparated [0]"]:
+            raise loop_final.Refused("replay", "Bank's mapping premise is missing")
         report.update(
             mode="macos-native-kernel-replay",
             worker_isolation="Seatbelt read-only replay",
@@ -110,7 +114,8 @@ class NativeAudit:
             "trusted_count": 0,
             "receipt": str(receipt),
             "receipt_sha256": sha_file(receipt),
-            "axioms": report.get("audit", {}).get("axioms"),
+            "axioms": audit.get("axioms"),
+            **({"conditional_premises": premises} if premises else {}),
         }
 
 

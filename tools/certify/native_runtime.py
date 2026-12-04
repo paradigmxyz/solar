@@ -165,6 +165,13 @@ def build_proof(checkout, src, gen, plain, runtime_sha, verify, shape, env, memo
             runtime_sha,
         )
         connection = shape_blocks.SpecConnect.decode(shape["generic"])
+        bridge_options = connection.args()[2:]
+        bridge_imports = list(connection.imports)
+        if contract == "Bank":
+            shutil.copyfile(HERE / "BankSpecProof.lean", root / "BankSpecProof.lean")
+            bank_proof = f"{name}.BankSpecProof"
+            bridge_options += ["--bank-proof", "--import", bank_proof]
+            bridge_imports.append(bank_proof)
         build(
             connection.core,
             spec_module,
@@ -176,7 +183,7 @@ def build_proof(checkout, src, gen, plain, runtime_sha, verify, shape, env, memo
             "Verify.Spec.TreeSucceeds",
             "Verify.Spec.TreeSucceedsTry",
             "Verify.VC.KernelIdx",
-            *connection.imports,
+            *bridge_imports,
         )
         bridge = root / "SpecConnect.lean"
         script(
@@ -193,7 +200,7 @@ def build_proof(checkout, src, gen, plain, runtime_sha, verify, shape, env, memo
             f"{name}.SpecConnect",
             "--out",
             bridge,
-            *connection.args()[2:],
+            *bridge_options,
             "--lean",
             f"lake env lean -M {memory}",
             "--cwd",
@@ -380,7 +387,9 @@ def certify(args):
     print(
         f"Lean checked Certified.{name}.Final.final. Replaying its closure.", flush=True
     )
-    replay = audit.replay(name, plain, None)
+    replay = audit.replay(
+        name, plain, None, bank_mapping=contract == "Bank" and args.tier == "certified"
+    )
     print(
         f"Replayed {replay['closure']} constants. Running the EVM2 cross-check.",
         flush=True,
@@ -420,12 +429,12 @@ def main(default_contract=None):
     )
     for option in ("lean-dir", "solar", "solar-verify", "solc", "z3", "diff", "out"):
         parser.add_argument(f"--{option}", type=Path, required=True)
-    parser.add_argument("--tier", choices=("certified", "compiled"))
+    parser.add_argument(
+        "--tier", choices=("certified", "compiled"), default="certified"
+    )
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--memory-mb", type=int, default=12000)
     args = parser.parse_args()
-    if args.tier is None:
-        args.tier = "compiled" if args.contract == "Bank" else "certified"
     if args.memory_mb <= 0:
         parser.error("--memory-mb must be positive")
     try:
