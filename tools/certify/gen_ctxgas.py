@@ -59,7 +59,9 @@ def read_sha256(v, where):
     """A SHA-256 digest: 64 lowercase hex digits."""
     s = read_str(v, where)
     if not re.fullmatch(r"[0-9a-f]{64}", s):
-        raise SchemaError(f"error: {where}: not a SHA-256 digest (64 lowercase hex digits)")
+        raise SchemaError(
+            f"error: {where}: not a SHA-256 digest (64 lowercase hex digits)"
+        )
     return s
 
 
@@ -76,7 +78,9 @@ def read_seq(item):
 
     def read(v, where):
         if not isinstance(v, (list, tuple)):
-            raise SchemaError(f"error: {where}: expected a list, got {type(v).__name__}")
+            raise SchemaError(
+                f"error: {where}: expected a list, got {type(v).__name__}"
+            )
         return tuple(item(x, f"{where}[{i}]") for i, x in enumerate(v))
 
     return read
@@ -115,10 +119,21 @@ class ManifestStage:
 
     @classmethod
     def parse(cls, v, where):
-        return cls(**read_record(v, where, {
-            "file": read_str, "definition": read_str, "kind": read_stage_kind, "index": read_u32,
-            "pass": read_str, "sha256": read_sha256,
-        }, rename={"pass": "pass_"}))
+        return cls(
+            **read_record(
+                v,
+                where,
+                {
+                    "file": read_str,
+                    "definition": read_str,
+                    "kind": read_stage_kind,
+                    "index": read_u32,
+                    "pass": read_str,
+                    "sha256": read_sha256,
+                },
+                rename={"pass": "pass_"},
+            )
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -129,7 +144,11 @@ class DataEntry:
 
     @classmethod
     def parse(cls, v, where):
-        return cls(**read_record(v, where, {"key": read_str, "offset": read_u64, "size": read_u64}))
+        return cls(
+            **read_record(
+                v, where, {"key": read_str, "offset": read_u64, "size": read_u64}
+            )
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,7 +159,11 @@ class ImmutableEntry:
 
     @classmethod
     def parse(cls, v, where):
-        return cls(**read_record(v, where, {"id": read_u32, "start": read_u64, "bytes": read_u32}))
+        return cls(
+            **read_record(
+                v, where, {"id": read_u32, "start": read_u64, "bytes": read_u32}
+            )
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -164,15 +187,29 @@ class Manifest:
 
     @classmethod
     def parse(cls, v, where="manifest.json"):
-        return cls(**read_record(v, where, {
-            "contract": read_str, "sources": read_list(SourceFile.parse), "compiler": read_str,
-            "arguments": read_list(read_str), "evm_version": read_str, "optimization": read_str,
-            "options": read_str, "stages": read_list(ManifestStage.parse), "bytecode": read_hex,
-            "bytecode_sha256": read_sha256,
-        }, optional={
-            "namespace": read_str, "data": read_list(DataEntry.parse),
-            "immutables": read_list(ImmutableEntry.parse),
-        }))
+        return cls(
+            **read_record(
+                v,
+                where,
+                {
+                    "contract": read_str,
+                    "sources": read_list(SourceFile.parse),
+                    "compiler": read_str,
+                    "arguments": read_list(read_str),
+                    "evm_version": read_str,
+                    "optimization": read_str,
+                    "options": read_str,
+                    "stages": read_list(ManifestStage.parse),
+                    "bytecode": read_hex,
+                    "bytecode_sha256": read_sha256,
+                },
+                optional={
+                    "namespace": read_str,
+                    "data": read_list(DataEntry.parse),
+                    "immutables": read_list(ImmutableEntry.parse),
+                },
+            )
+        )
 
     @classmethod
     def load(cls, gen):
@@ -194,16 +231,31 @@ class Ctx:
 
     @classmethod
     def parse(cls, v, where):
-        return cls(**read_record(v, where, {
-            "need": read_nat, "max": read_nat, "types": read_seq(read_optional(read_bool)),
-            "labs": read_seq(read_optional(read_seq(read_nat))), "succ": read_seq(read_pair),
-            "rets": read_seq(read_nat),
-        }))
+        return cls(
+            **read_record(
+                v,
+                where,
+                {
+                    "need": read_nat,
+                    "max": read_nat,
+                    "types": read_seq(read_optional(read_bool)),
+                    "labs": read_seq(read_optional(read_seq(read_nat))),
+                    "succ": read_seq(read_pair),
+                    "rets": read_seq(read_nat),
+                },
+            )
+        )
 
     def for_asm_ctxl(self):
         """This context in asm_ctxl's own shape, for lean_ctx_cert."""
-        return {"need": self.need, "max": self.max, "types": list(self.types),
-                "labs": list(self.labs), "succ": list(self.succ), "rets": list(self.rets)}
+        return {
+            "need": self.need,
+            "max": self.max,
+            "types": list(self.types),
+            "labs": list(self.labs),
+            "succ": list(self.succ),
+            "rets": list(self.rets),
+        }
 
 
 @dataclasses.dataclass(frozen=True)
@@ -222,19 +274,36 @@ class CtxInference:
 
     @classmethod
     def parse(cls, v, where="asm_ctxl.infer_ctx"):
-        return cls(**read_record(v, where, {
-            "offsets": read_seq(read_nat), "turned": read_seq(read_nat), "costs": read_seq(read_nat),
-            "rets": read_seq(read_nat), "env": read_bool, "reads": read_bool, "calls": read_bool,
-            "ctxs": read_seq(read_seq(Ctx.parse)),
-        }))
+        return cls(
+            **read_record(
+                v,
+                where,
+                {
+                    "offsets": read_seq(read_nat),
+                    "turned": read_seq(read_nat),
+                    "costs": read_seq(read_nat),
+                    "rets": read_seq(read_nat),
+                    "env": read_bool,
+                    "reads": read_bool,
+                    "calls": read_bool,
+                    "ctxs": read_seq(read_seq(Ctx.parse)),
+                },
+            )
+        )
 
     def for_asm_ctxl(self):
         """This inference in asm_ctxl's own shape (lists, as infer_ctx built them), for
         lean_ctx_cert, which takes a dict."""
-        return {"offsets": list(self.offsets), "turned": list(self.turned),
-                "costs": list(self.costs), "rets": list(self.rets), "env": self.env,
-                "reads": self.reads, "calls": self.calls,
-                "ctxs": [[x.for_asm_ctxl() for x in row] for row in self.ctxs]}
+        return {
+            "offsets": list(self.offsets),
+            "turned": list(self.turned),
+            "costs": list(self.costs),
+            "rets": list(self.rets),
+            "env": self.env,
+            "reads": self.reads,
+            "calls": self.calls,
+            "ctxs": [[x.for_asm_ctxl() for x in row] for row in self.ctxs],
+        }
 
 
 @dataclasses.dataclass(frozen=True)
@@ -409,7 +478,9 @@ def _generate(gen, module_prefix, contract, final, skip, slice_from, selector):
         for i in blocks[b]
     )
     reads = any(i[0] == "env" for b in range(n) if b not in F for i in blocks[b])
-    cert = asm_ctxl.lean_ctx_cert(dataclasses.replace(inf, costs=tuple(costs)).for_asm_ctxl())
+    cert = asm_ctxl.lean_ctx_cert(
+        dataclasses.replace(inf, costs=tuple(costs)).for_asm_ctxl()
+    )
     # One field per line: the base certificate's flags on one line do not parse after a list.
     cert = cert.replace("top := 2 ^ 140", f"top := {top}")
     cert = re.sub(

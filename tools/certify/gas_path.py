@@ -37,6 +37,7 @@ import re
 import sys
 from typing import NamedTuple
 
+
 @dataclasses.dataclass(frozen=True)
 class Price:
     """One opcode's static price at Fusaka: its mnemonic, its byte, the gas EthLib's step charges
@@ -53,33 +54,65 @@ class Price:
 
 PRICES = (
     Price("stop", 0x00, 0, 0, "end"),
-    Price("add", 0x01, 3, 2), Price("mul", 0x02, 5, 2), Price("sub", 0x03, 3, 2),
-    Price("div", 0x04, 5, 2), Price("sdiv", 0x05, 5, 2), Price("mod", 0x06, 5, 2),
-    Price("smod", 0x07, 5, 2), Price("addmod", 0x08, 8, 3), Price("mulmod", 0x09, 8, 3),
+    Price("add", 0x01, 3, 2),
+    Price("mul", 0x02, 5, 2),
+    Price("sub", 0x03, 3, 2),
+    Price("div", 0x04, 5, 2),
+    Price("sdiv", 0x05, 5, 2),
+    Price("mod", 0x06, 5, 2),
+    Price("smod", 0x07, 5, 2),
+    Price("addmod", 0x08, 8, 3),
+    Price("mulmod", 0x09, 8, 3),
     Price("signextend", 0x0B, 5, 2),
-    Price("lt", 0x10, 3, 2), Price("gt", 0x11, 3, 2), Price("slt", 0x12, 3, 2),
-    Price("sgt", 0x13, 3, 2), Price("eq", 0x14, 3, 2), Price("iszero", 0x15, 3, 1),
-    Price("and", 0x16, 3, 2), Price("or", 0x17, 3, 2), Price("xor", 0x18, 3, 2),
-    Price("not", 0x19, 3, 1), Price("byte", 0x1A, 3, 2), Price("shl", 0x1B, 3, 2),
-    Price("shr", 0x1C, 3, 2), Price("sar", 0x1D, 3, 2), Price("clz", 0x1E, 5, 1),
-    Price("address", 0x30, 2, 0, "env"), Price("origin", 0x32, 2, 0, "env"),
-    Price("caller", 0x33, 2, 0, "env"), Price("callvalue", 0x34, 2, 0, "env"),
-    Price("calldataload", 0x35, 3, 1, "env"), Price("calldatasize", 0x36, 2, 0, "env"),
-    Price("codesize", 0x38, 2, 0, "env"), Price("gasprice", 0x3A, 2, 0, "env"),
-    Price("returndatasize", 0x3D, 2, 0, "env"), Price("blockhash", 0x40, 20, 1, "env"),
-    Price("coinbase", 0x41, 2, 0, "env"), Price("timestamp", 0x42, 2, 0, "env"),
-    Price("number", 0x43, 2, 0, "env"), Price("prevrandao", 0x44, 2, 0, "env"),
-    Price("gaslimit", 0x45, 2, 0, "env"), Price("chainid", 0x46, 2, 0, "env"),
-    Price("selfbalance", 0x47, 5, 0, "env"), Price("basefee", 0x48, 2, 0, "env"),
-    Price("blobhash", 0x49, 3, 1, "env"), Price("blobbasefee", 0x4A, 2, 0, "env"),
+    Price("lt", 0x10, 3, 2),
+    Price("gt", 0x11, 3, 2),
+    Price("slt", 0x12, 3, 2),
+    Price("sgt", 0x13, 3, 2),
+    Price("eq", 0x14, 3, 2),
+    Price("iszero", 0x15, 3, 1),
+    Price("and", 0x16, 3, 2),
+    Price("or", 0x17, 3, 2),
+    Price("xor", 0x18, 3, 2),
+    Price("not", 0x19, 3, 1),
+    Price("byte", 0x1A, 3, 2),
+    Price("shl", 0x1B, 3, 2),
+    Price("shr", 0x1C, 3, 2),
+    Price("sar", 0x1D, 3, 2),
+    Price("clz", 0x1E, 5, 1),
+    Price("address", 0x30, 2, 0, "env"),
+    Price("origin", 0x32, 2, 0, "env"),
+    Price("caller", 0x33, 2, 0, "env"),
+    Price("callvalue", 0x34, 2, 0, "env"),
+    Price("calldataload", 0x35, 3, 1, "env"),
+    Price("calldatasize", 0x36, 2, 0, "env"),
+    Price("codesize", 0x38, 2, 0, "env"),
+    Price("gasprice", 0x3A, 2, 0, "env"),
+    Price("returndatasize", 0x3D, 2, 0, "env"),
+    Price("blockhash", 0x40, 20, 1, "env"),
+    Price("coinbase", 0x41, 2, 0, "env"),
+    Price("timestamp", 0x42, 2, 0, "env"),
+    Price("number", 0x43, 2, 0, "env"),
+    Price("prevrandao", 0x44, 2, 0, "env"),
+    Price("gaslimit", 0x45, 2, 0, "env"),
+    Price("chainid", 0x46, 2, 0, "env"),
+    Price("selfbalance", 0x47, 5, 0, "env"),
+    Price("basefee", 0x48, 2, 0, "env"),
+    Price("blobhash", 0x49, 3, 1, "env"),
+    Price("blobbasefee", 0x4A, 2, 0, "env"),
     Price("pop", 0x50, 2, 1),
-    Price("mload", 0x51, 3, 1, "memory"), Price("mstore", 0x52, 3, 2, "memory"),
-    Price("jump", 0x56, 8, 1, "control"), Price("jumpi", 0x57, 10, 2, "control"),
-    Price("pc", 0x58, 2, 0, "env"), Price("msize", 0x59, 2, 0, "env"),
+    Price("mload", 0x51, 3, 1, "memory"),
+    Price("mstore", 0x52, 3, 2, "memory"),
+    Price("jump", 0x56, 8, 1, "control"),
+    Price("jumpi", 0x57, 10, 2, "control"),
+    Price("pc", 0x58, 2, 0, "env"),
+    Price("msize", 0x59, 2, 0, "env"),
     Price("jumpdest", 0x5B, 1, 0, "control"),
-    Price("push0", 0x5F, 2, 0), Price("push", 0x60, 3, 0), Price("dup", 0x80, 3, 1),
+    Price("push0", 0x5F, 2, 0),
+    Price("push", 0x60, 3, 0),
+    Price("dup", 0x80, 3, 1),
     Price("swap", 0x90, 3, 2),
-    Price("return", 0xF3, 0, 2, "end"), Price("revert", 0xFD, 0, 2, "end"),
+    Price("return", 0xF3, 0, 2, "end"),
+    Price("revert", 0xFD, 0, 2, "end"),
 )
 PRICE = {p.name: p for p in PRICES}
 
@@ -105,10 +138,31 @@ class StoragePrices:
 STORAGE = StoragePrices()
 # Words gas_path tracks through stack operations, by mnemonic: the ones the dispatcher's checks fold.
 FOLDED = {"add", "sub", "mul", "lt", "gt", "eq", "and", "or", "xor", "shl", "shr"}
-REFUSED = {"gas", "call", "callcode", "delegatecall", "staticcall", "create", "create2",
-           "selfdestruct", "exp", "balance", "extcodesize", "extcodehash", "extcodecopy", "keccak256",
-           "log", "tload", "tstore", "calldatacopy", "codecopy", "mcopy", "returndatacopy",
-           "immutable", "mstore8"}
+REFUSED = {
+    "gas",
+    "call",
+    "callcode",
+    "delegatecall",
+    "staticcall",
+    "create",
+    "create2",
+    "selfdestruct",
+    "exp",
+    "balance",
+    "extcodesize",
+    "extcodehash",
+    "extcodecopy",
+    "keccak256",
+    "log",
+    "tload",
+    "tstore",
+    "calldatacopy",
+    "codecopy",
+    "mcopy",
+    "returndatacopy",
+    "immutable",
+    "mstore8",
+}
 MASK = (1 << 256) - 1
 CASES = ("noop", "fresh", "reset")
 
@@ -130,8 +184,15 @@ class SchemaError(PathError):
 
 
 def _kind(v):
-    return {dict: "an object", list: "a list", str: "a string", bool: "a boolean",
-            int: "an integer", float: "a number", type(None): "null"}.get(type(v), type(v).__name__)
+    return {
+        dict: "an object",
+        list: "a list",
+        str: "a string",
+        bool: "a boolean",
+        int: "an integer",
+        float: "a number",
+        type(None): "null",
+    }.get(type(v), type(v).__name__)
 
 
 def read_str(v, where):
@@ -172,7 +233,9 @@ def read_word(v, where):
     """certify-schema's Word: 0x and lowercase hex without leading zeros, below 2^256."""
     s = read_str(v, where)
     if not _WORD.fullmatch(s) or int(s, 16) > MASK:
-        raise SchemaError(f"error: {where}: {s!r} is not a 256-bit word (0x, lowercase hex, no leading zeros)")
+        raise SchemaError(
+            f"error: {where}: {s!r} is not a 256-bit word (0x, lowercase hex, no leading zeros)"
+        )
     return int(s, 16)
 
 
@@ -231,7 +294,9 @@ def read_variant(v, where, units, structs):
             raise SchemaError(f"error: {where}: unknown variant {v!r}")
         return v, None
     if not isinstance(v, dict) or len(v) != 1:
-        raise SchemaError(f"error: {where}: expected a variant name or a one-key object, got {_kind(v)}")
+        raise SchemaError(
+            f"error: {where}: expected a variant name or a one-key object, got {_kind(v)}"
+        )
     ((tag, body),) = v.items()
     if tag not in structs:
         raise SchemaError(f"error: {where}: unknown variant {tag!r}")
@@ -244,13 +309,61 @@ def _struct(fields):
 
 # The EVM IR of a stage document (certify-schema stage::evm, stage::machine::Effect).
 
-OP_UNITS = {"eq", "sub", "add", "mul", "and", "or", "xor", "iszero", "not", "div", "sdiv", "mod",
-            "smod", "exp", "addmod", "mulmod", "signextend", "lt", "gt", "slt", "sgt", "byte",
-            "shl", "shr", "sar", "clz", "calldatasize", "returndatasize", "pop"}
-EFFECT_UNITS = {"mload", "mstore", "mstore8", "msize", "sload", "sstore", "tload", "tstore",
-                "calldataload", "calldatasize", "callvalue", "caller", "address", "returndatasize",
-                "keccak256", "calldatacopy", "mcopy", "returndatacopy", "gas", "codecopy", "create",
-                "create2"}
+OP_UNITS = {
+    "eq",
+    "sub",
+    "add",
+    "mul",
+    "and",
+    "or",
+    "xor",
+    "iszero",
+    "not",
+    "div",
+    "sdiv",
+    "mod",
+    "smod",
+    "exp",
+    "addmod",
+    "mulmod",
+    "signextend",
+    "lt",
+    "gt",
+    "slt",
+    "sgt",
+    "byte",
+    "shl",
+    "shr",
+    "sar",
+    "clz",
+    "calldatasize",
+    "returndatasize",
+    "pop",
+}
+EFFECT_UNITS = {
+    "mload",
+    "mstore",
+    "mstore8",
+    "msize",
+    "sload",
+    "sstore",
+    "tload",
+    "tstore",
+    "calldataload",
+    "calldatasize",
+    "callvalue",
+    "caller",
+    "address",
+    "returndatasize",
+    "keccak256",
+    "calldatacopy",
+    "mcopy",
+    "returndatacopy",
+    "gas",
+    "codecopy",
+    "create",
+    "create2",
+}
 CALL_KINDS = {"call", "callcode", "delegatecall", "staticcall"}
 MEMORY_UNITS = {"load", "store", "storeByte", "size", "copy", "hash"}
 INSTR_UNITS = {"jumpDyn", "jumpiDyn", "stop", "ret", "revert", "invalid"}
@@ -269,12 +382,17 @@ class Op:
 
     @classmethod
     def parse(cls, v, where):
-        name, f = read_variant(v, where, OP_UNITS, {
-            "push": _struct({"value": read_word}),
-            "dup": _struct({"index": read_u8}),
-            "swap": _struct({"index": read_u8}),
-            "exchange": _struct({"first": read_fin32, "second": read_fin32}),
-        })
+        name, f = read_variant(
+            v,
+            where,
+            OP_UNITS,
+            {
+                "push": _struct({"value": read_word}),
+                "dup": _struct({"index": read_u8}),
+                "swap": _struct({"index": read_u8}),
+                "exchange": _struct({"first": read_fin32, "second": read_fin32}),
+            },
+        )
         return cls(name, **(f or {}))
 
 
@@ -287,7 +405,9 @@ class MemoryOp:
 
     @classmethod
     def parse(cls, v, where):
-        name, f = read_variant(v, where, MEMORY_UNITS, {"stack": _struct({"op": Op.parse})})
+        name, f = read_variant(
+            v, where, MEMORY_UNITS, {"stack": _struct({"op": Op.parse})}
+        )
         return cls(name, **(f or {}))
 
 
@@ -301,10 +421,15 @@ class ImmutableRead:
 
     @classmethod
     def parse(cls, v, where):
-        name, f = read_variant(v, where, {"word"}, {
-            "signExtend": _struct({"byte": read_word}),
-            "shiftLeft": _struct({"bits": read_word}),
-        })
+        name, f = read_variant(
+            v,
+            where,
+            {"word"},
+            {
+                "signExtend": _struct({"byte": read_word}),
+                "shiftLeft": _struct({"bits": read_word}),
+            },
+        )
         return cls(name, **(f or {}))
 
 
@@ -327,12 +452,23 @@ class Effect:
 
     @classmethod
     def parse(cls, v, where):
-        name, f = read_variant(v, where, EFFECT_UNITS, {
-            "log": _struct({"topics": read_u32}),
-            "env": lambda b, w: read_record(b, w, {"name": read_str}, rename={"name": "env"}),
-            "call": lambda b, w: read_record(b, w, {"kind": _call_kind}, rename={"kind": "call"}),
-            "immutable": _struct({"id": read_u32, "bytes": read_u32, "read": ImmutableRead.parse}),
-        })
+        name, f = read_variant(
+            v,
+            where,
+            EFFECT_UNITS,
+            {
+                "log": _struct({"topics": read_u32}),
+                "env": lambda b, w: read_record(
+                    b, w, {"name": read_str}, rename={"name": "env"}
+                ),
+                "call": lambda b, w: read_record(
+                    b, w, {"kind": _call_kind}, rename={"kind": "call"}
+                ),
+                "immutable": _struct(
+                    {"id": read_u32, "bytes": read_u32, "read": ImmutableRead.parse}
+                ),
+            },
+        )
         return cls(name, **(f or {}))
 
     @property
@@ -360,14 +496,19 @@ class Instr:
 
     @classmethod
     def parse(cls, v, where):
-        name, f = read_variant(v, where, INSTR_UNITS, {
-            "op": _struct({"op": MemoryOp.parse}),
-            "effect": _struct({"effect": Effect.parse, "arity": read_u32}),
-            "jump": _struct({"target": read_u32}),
-            "jumpi": _struct({"target": read_u32}),
-            "pushLabel": _struct({"target": read_u32}),
-            "jumpTable": _struct({"targets": read_list(read_u32)}),
-        })
+        name, f = read_variant(
+            v,
+            where,
+            INSTR_UNITS,
+            {
+                "op": _struct({"op": MemoryOp.parse}),
+                "effect": _struct({"effect": Effect.parse, "arity": read_u32}),
+                "jump": _struct({"target": read_u32}),
+                "jumpi": _struct({"target": read_u32}),
+                "pushLabel": _struct({"target": read_u32}),
+                "jumpTable": _struct({"targets": read_list(read_u32)}),
+            },
+        )
         return cls(name, **(f or {}))
 
 
@@ -380,7 +521,11 @@ class Block:
 
     @classmethod
     def parse(cls, v, where):
-        return cls(**read_record(v, where, {"label": read_u32, "instrs": read_list(Instr.parse)}))
+        return cls(
+            **read_record(
+                v, where, {"label": read_u32, "instrs": read_list(Instr.parse)}
+            )
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -395,7 +540,9 @@ class Program:
 
 
 def _mir(v, where):
-    raise PathError(f"error: {where}: a lowered MIR stage; gas_path reads EVM IR (evm or sched)")
+    raise PathError(
+        f"error: {where}: a lowered MIR stage; gas_path reads EVM IR (evm or sched)"
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -411,11 +558,22 @@ class Stage:
 
     @classmethod
     def parse(cls, v, where):
-        r = read_record(v, where, {
-            "contract": read_str, "index": read_u32, "pass": read_str,
-            "program": lambda p, w: read_variant(p, w, set(), {
-                "mir": _mir, "sched": Program.parse, "evm": Program.parse}),
-        }, rename={"pass": "pass_"})
+        r = read_record(
+            v,
+            where,
+            {
+                "contract": read_str,
+                "index": read_u32,
+                "pass": read_str,
+                "program": lambda p, w: read_variant(
+                    p,
+                    w,
+                    set(),
+                    {"mir": _mir, "sched": Program.parse, "evm": Program.parse},
+                ),
+            },
+            rename={"pass": "pass_"},
+        )
         kind, program = r.pop("program")
         return cls(kind=kind, program=program, **r)
 
@@ -434,13 +592,23 @@ class Envelope:
         def version(x, w):
             s = read_str(x, w)
             if s not in STAGE_VERSIONS:
-                raise SchemaError(f"error: {w}: no stage decoder at version {s!r} (reads {', '.join(STAGE_VERSIONS)})")
+                raise SchemaError(
+                    f"error: {w}: no stage decoder at version {s!r} (reads {', '.join(STAGE_VERSIONS)})"
+                )
             return s
 
-        return cls(**read_record(v, where, {
-            "schema": read_const(SCHEMA_ID), "version": version, "kind": read_const("stage"),
-            "body": Stage.parse,
-        }))
+        return cls(
+            **read_record(
+                v,
+                where,
+                {
+                    "schema": read_const(SCHEMA_ID),
+                    "version": version,
+                    "kind": read_const("stage"),
+                    "body": Stage.parse,
+                },
+            )
+        )
 
 
 # The paths.
@@ -468,9 +636,15 @@ class GasPath:
     charged: int
 
     def to_json(self):
-        return {"blocks": self.blocks, "branches": self.branches, "cases": self.cases,
-                "end": self.end, "debits": self.debits, "required": self.required,
-                "charged": self.charged}
+        return {
+            "blocks": self.blocks,
+            "branches": self.branches,
+            "cases": self.cases,
+            "end": self.end,
+            "debits": self.debits,
+            "required": self.required,
+            "charged": self.charged,
+        }
 
 
 def mem_cost(words):
@@ -481,10 +655,17 @@ def fold(op, a, b):
     if a is None or b is None:
         return None
     return {
-        "add": (a + b) & MASK, "sub": (a - b) & MASK, "mul": (a * b) & MASK,
-        "lt": int(a < b), "gt": int(a > b), "eq": int(a == b),
-        "and": a & b, "or": a | b, "xor": a ^ b,
-        "shl": (b << a) & MASK if a < 256 else 0, "shr": b >> a if a < 256 else 0,
+        "add": (a + b) & MASK,
+        "sub": (a - b) & MASK,
+        "mul": (a * b) & MASK,
+        "lt": int(a < b),
+        "gt": int(a > b),
+        "eq": int(a == b),
+        "and": a & b,
+        "or": a | b,
+        "xor": a ^ b,
+        "shl": (b << a) & MASK if a < 256 else 0,
+        "shr": b >> a if a < 256 else 0,
     }.get(op)
 
 
@@ -496,7 +677,12 @@ def load(gen, final):
 
 def targets(program):
     """Blocks some JUMP or JUMPI enters: they start with JUMPDEST in the bytes."""
-    return {i.target for b in program.blocks for i in b.instrs if i.name in ("jump", "jumpi")}
+    return {
+        i.target
+        for b in program.blocks
+        for i in b.instrs
+        if i.name in ("jump", "jumpi")
+    }
 
 
 def debit_list(path):
@@ -545,7 +731,9 @@ def paths(program, sentry=True):
             nonlocal mem
             off = stack[-1] if stack else None
             if off is None:
-                raise PathError(f"error: block {b} instruction {j}: {d} at an offset no push fixes")
+                raise PathError(
+                    f"error: block {b} instruction {j}: {d} at an offset no push fixes"
+                )
             words = max(mem, (off + 32 + 31) // 32)
             c = price(d) + mem_cost(words) - mem_cost(mem)
             mem = words
@@ -587,9 +775,13 @@ def paths(program, sentry=True):
                 elif pr is not None and pr.kind == "env":
                     step(pr.gas, pr.pops, None)
                 elif o.name in REFUSED:
-                    raise PathError(f"error: block {b} instruction {j}: {o.name} is outside the straight-line fragment")
+                    raise PathError(
+                        f"error: block {b} instruction {j}: {o.name} is outside the straight-line fragment"
+                    )
                 else:
-                    raise PathError(f"error: block {b} instruction {j}: no gas rule for stack {o.name}")
+                    raise PathError(
+                        f"error: block {b} instruction {j}: no gas rule for stack {o.name}"
+                    )
             elif i.name == "op":
                 # memory: store is MSTORE, load is MLOAD
                 if i.op.name == "store":
@@ -597,7 +789,9 @@ def paths(program, sentry=True):
                 elif i.op.name == "load":
                     memory("mload")
                 else:
-                    raise PathError(f"error: block {b} instruction {j}: no gas rule for memory {i.op.name}")
+                    raise PathError(
+                        f"error: block {b} instruction {j}: no gas rule for memory {i.op.name}"
+                    )
             elif i.name == "effect":
                 d = i.effect.label
                 pr = PRICE.get(d)
@@ -606,39 +800,72 @@ def paths(program, sentry=True):
                 elif d in ("sload", "sstore"):
                     key = stack[-1] if stack else None
                     if key is None:
-                        raise PathError(f"error: block {b} instruction {j}: {d} at a slot no push fixes")
+                        raise PathError(
+                            f"error: block {b} instruction {j}: {d} at a slot no push fixes"
+                        )
                     st = slots.get(key)
                     if d == "sload":
                         step(STORAGE.cold if st is None else STORAGE.warm, 1, None)
                         slots = {**slots, key: st or "read"}
                         continue
                     if st == "written":
-                        raise PathError(f"error: block {b} instruction {j}: slot {key} written twice on a path")
+                        raise PathError(
+                            f"error: block {b} instruction {j}: slot {key} written twice on a path"
+                        )
                     cold = 0 if st == "read" else STORAGE.cold
                     rest = (stack[:-2], slots | {key: "written"})
-                    prices = (cold + STORAGE.warm, cold + STORAGE.set, cold + STORAGE.reset)
+                    prices = (
+                        cold + STORAGE.warm,
+                        cold + STORAGE.set,
+                        cold + STORAGE.reset,
+                    )
                     for case, cost in zip(CASES, prices):
                         m = max(STORAGE.sentry + 1, cost) if sentry else cost
-                        go(b, j + 1, rest[0], debits + [(m, cost)], seen, branches, rest[1], mem,
-                           cases + [Write(key, case)])
+                        go(
+                            b,
+                            j + 1,
+                            rest[0],
+                            debits + [(m, cost)],
+                            seen,
+                            branches,
+                            rest[1],
+                            mem,
+                            cases + [Write(key, case)],
+                        )
                     return
                 elif d in ("mstore", "mload"):
                     memory(d)
                 elif d in REFUSED:
-                    raise PathError(f"error: block {b} instruction {j}: {d} is outside the straight-line fragment")
+                    raise PathError(
+                        f"error: block {b} instruction {j}: {d} is outside the straight-line fragment"
+                    )
                 else:
-                    raise PathError(f"error: block {b} instruction {j}: no gas rule for effect {d}")
+                    raise PathError(
+                        f"error: block {b} instruction {j}: no gas rule for effect {d}"
+                    )
             elif i.name == "jumpi":
                 # The IR's JUMPI names its target; the bytes push it (PUSH, 3) and JUMPI (10)
                 # pops it and the condition, the top of the IR's stack.
                 if not stack:
-                    raise PathError(f"error: block {b} instruction {j}: JUMPI on an empty stack")
+                    raise PathError(
+                        f"error: block {b} instruction {j}: JUMPI on an empty stack"
+                    )
                 cond = stack[-1]
                 ps, ji = price("push"), price("jumpi")
                 taken_debits = debits + [(ps, ps), (ji, ji)]
                 rest = stack[:-1]
                 if cond != 0:
-                    go(i.target, 0, rest, taken_debits, seen, branches + [(b, j, "taken")], slots, mem, cases)
+                    go(
+                        i.target,
+                        0,
+                        rest,
+                        taken_debits,
+                        seen,
+                        branches + [(b, j, "taken")],
+                        slots,
+                        mem,
+                        cases,
+                    )
                 if cond is None or cond == 0:
                     stack, debits = rest, taken_debits
                     branches = branches + [(b, j, "not taken")]
@@ -646,27 +873,52 @@ def paths(program, sentry=True):
                 return
             elif i.name == "jump":
                 ps, jp = price("push"), price("jump")
-                go(i.target, 0, stack, debits + [(ps, ps), (jp, jp)], seen, branches, slots, mem, cases)
+                go(
+                    i.target,
+                    0,
+                    stack,
+                    debits + [(ps, ps), (jp, jp)],
+                    seen,
+                    branches,
+                    slots,
+                    mem,
+                    cases,
+                )
                 return
             elif i.name in ("stop", "revert", "ret"):
                 if i.name != "stop":
                     off = stack[-1] if stack else None
                     size = stack[-2] if len(stack) > 1 else None
                     if off is None or size is None:
-                        raise PathError(f"error: block {b}: {i.name} with an offset or size no push fixes")
+                        raise PathError(
+                            f"error: block {b}: {i.name} with an offset or size no push fixes"
+                        )
                     words = max(mem, (off + size + 31) // 32) if size else mem
-                    c = price("return" if i.name == "ret" else i.name) + mem_cost(words) - mem_cost(mem)
+                    c = (
+                        price("return" if i.name == "ret" else i.name)
+                        + mem_cost(words)
+                        - mem_cost(mem)
+                    )
                     debits = debits + [(c, c)]
                 else:
                     c = price("stop")
                     debits = debits + [(c, c)]
-                out.append(GasPath(blocks=seen, branches=branches, cases=cases,
-                                   end="return" if i.name == "ret" else i.name,
-                                   debits=debit_list(debits), required=required(debits),
-                                   charged=charged(debits)))
+                out.append(
+                    GasPath(
+                        blocks=seen,
+                        branches=branches,
+                        cases=cases,
+                        end="return" if i.name == "ret" else i.name,
+                        debits=debit_list(debits),
+                        required=required(debits),
+                        charged=charged(debits),
+                    )
+                )
                 return
             else:
-                raise PathError(f"error: block {b} instruction {j}: no gas rule for {i.name}")
+                raise PathError(
+                    f"error: block {b} instruction {j}: no gas rule for {i.name}"
+                )
         go(b + 1, 0, stack, debits, seen, branches, slots, mem, cases)
 
     go(0, 0, [], [], [], [], {}, 0, [])
@@ -687,8 +939,10 @@ def check_unique(ps):
     for p in ps:
         k = path_key(p)
         if k in seen:
-            raise PathError(f"error: two paths share branches {list(k[0])} and cases {list(k[1])}: "
-                            f"blocks {seen[k].blocks} and {p.blocks}")
+            raise PathError(
+                f"error: two paths share branches {list(k[0])} and cases {list(k[1])}: "
+                f"blocks {seen[k].blocks} and {p.blocks}"
+            )
         seen[k] = p
 
 
@@ -708,30 +962,43 @@ def lean_check(ps, module):
     for p in writes:
         case = p.cases[0].case
         if case in by:
-            raise PathError(f"error: two write paths have case {case}: blocks {by[case].blocks} "
-                            f"and {p.blocks}; the module states one path per case")
+            raise PathError(
+                f"error: two write paths have case {case}: blocks {by[case].blocks} "
+                f"and {p.blocks}; the module states one path per case"
+            )
         by[case] = p
     if set(by) != set(CASES):
         raise PathError("error: no single write path ending in STOP with one SSTORE")
     if any(p.cases[0].slot != 0 for p in by.values()):
         raise PathError("error: the write path's SSTORE is not at slot 0")
-    out = [f"import {module}", "",
-           "-- Generated by solar's tools/certify/gas_path.py from the final EVM IR; do not edit.",
-           "-- Untrusted numbers: the kernel checks each against the instance module.", "",
-           f"namespace {module}.Paths", f"open {module}", "open EthLib.Base", ""]
+    out = [
+        f"import {module}",
+        "",
+        "-- Generated by solar's tools/certify/gas_path.py from the final EVM IR; do not edit.",
+        "-- Untrusted numbers: the kernel checks each against the instance module.",
+        "",
+        f"namespace {module}.Paths",
+        f"open {module}",
+        "open EthLib.Base",
+        "",
+    ]
     for case, args, ov, close in HYPOTHESES:
         p = by[case]
         ds = p.debits
-        out += [f"/-- The {case} case: debits, required {p.required}, charged {p.charged}. -/",
-                f"theorem {case} {args} :",
-                f"    (debits {ov}).map (fun d => (d.minimum, d.cost)) =",
-                f"      [{', '.join(f'({m}, {c})' for m, c in ds)}] ∧",
-                f"      required {ov} = {p.required} ∧ charged {ov} = {p.charged} := by",
-                f"  refine ⟨?_, ?_, ?_⟩",
-                f"  · simp only [debits, cost_cold, List.map]; {close}",
-                f"  · rw [required_eq]; {close}",
-                f"  · rw [charged_eq]; {close}", "",
-                f"#print axioms {case}", ""]
+        out += [
+            f"/-- The {case} case: debits, required {p.required}, charged {p.charged}. -/",
+            f"theorem {case} {args} :",
+            f"    (debits {ov}).map (fun d => (d.minimum, d.cost)) =",
+            f"      [{', '.join(f'({m}, {c})' for m, c in ds)}] ∧",
+            f"      required {ov} = {p.required} ∧ charged {ov} = {p.charged} := by",
+            "  refine ⟨?_, ?_, ?_⟩",
+            f"  · simp only [debits, cost_cold, List.map]; {close}",
+            f"  · rw [required_eq]; {close}",
+            f"  · rw [charged_eq]; {close}",
+            "",
+            f"#print axioms {case}",
+            "",
+        ]
     out.append(f"end {module}.Paths")
     return "\n".join(out) + "\n"
 
@@ -753,32 +1020,68 @@ def price_check():
             for off in (0, 1024):
                 words = (off + 32 + 31) // 32
                 stack = f"[{off}" + (", 1]" if p.pops == 2 else "]")
-                rows.append((f"{p.name}_{off}", f"[0x{p.byte:02x}]", stack, p.gas + mem_cost(words)))
+                rows.append(
+                    (
+                        f"{p.name}_{off}",
+                        f"[0x{p.byte:02x}]",
+                        stack,
+                        p.gas + mem_cost(words),
+                    )
+                )
             continue
         if p.kind == "end" and p.pops == 2:
             # offset 0, size 64: two words of memory.
-            rows.append((f"{p.name}_64", f"[0x{p.byte:02x}]", "[0, 64]", p.gas + mem_cost(2)))
+            rows.append(
+                (f"{p.name}_64", f"[0x{p.byte:02x}]", "[0, 64]", p.gas + mem_cost(2))
+            )
             rows.append((f"{p.name}_0", f"[0x{p.byte:02x}]", "[0, 0]", p.gas))
             continue
-        code = {"push": "[0x60, 0x01]", "jump": "[0x56, 0x5b]", "jumpi": "[0x57, 0x5b]"}.get(
-            p.name, f"[0x{p.byte:02x}]")
+        code = {
+            "push": "[0x60, 0x01]",
+            "jump": "[0x56, 0x5b]",
+            "jumpi": "[0x57, 0x5b]",
+        }.get(p.name, f"[0x{p.byte:02x}]")
         rows.append((p.name, code, _stack(p.pops), p.gas))
     st = STORAGE
-    out = ["import Verify.Gas.Path.PriceProbe", "",
-           "-- Generated by solar's tools/certify/gas_path.py (--price-check) from its price table; do not edit.",
-           "-- Each number is the table's; the kernel evaluates EthLib's step at Fusaka and checks it.", "",
-           "namespace Verify.Gas.Path.PriceCheck", "open Verify.Gas.Path.PriceProbe", ""]
+    out = [
+        "import Verify.Gas.Path.PriceProbe",
+        "",
+        "-- Generated by solar's tools/certify/gas_path.py (--price-check) from its price table; do not edit.",
+        "-- Each number is the table's; the kernel evaluates EthLib's step at Fusaka and checks it.",
+        "",
+        "namespace Verify.Gas.Path.PriceCheck",
+        "open Verify.Gas.Path.PriceProbe",
+        "",
+    ]
     for name, code, stack, gas in rows:
-        out.append(f"theorem price_{name} : probe {code} {stack} = some {gas} := by decide +kernel")
+        out.append(
+            f"theorem price_{name} : probe {code} {stack} = some {gas} := by decide +kernel"
+        )
     sto = [
         ("sload_cold", "probe [0x54] [0]", f"some {st.cold}"),
         ("sload_warm", "probeAt [0x54] [0] 0 true gasStart", f"some {st.warm}"),
-        ("sstore_noop_warm", "probeAt [0x55] [0, 5] 5 true gasStart", f"some {st.warm}"),
-        ("sstore_noop_cold", "probeAt [0x55] [0, 5] 5 false gasStart", f"some {st.cold + st.warm}"),
+        (
+            "sstore_noop_warm",
+            "probeAt [0x55] [0, 5] 5 true gasStart",
+            f"some {st.warm}",
+        ),
+        (
+            "sstore_noop_cold",
+            "probeAt [0x55] [0, 5] 5 false gasStart",
+            f"some {st.cold + st.warm}",
+        ),
         ("sstore_fresh_cold", "probe [0x55] [0, 1]", f"some {st.cold + st.set}"),
-        ("sstore_reset_cold", "probeAt [0x55] [0, 6] 5 false gasStart", f"some {st.cold + st.reset}"),
+        (
+            "sstore_reset_cold",
+            "probeAt [0x55] [0, 6] 5 false gasStart",
+            f"some {st.cold + st.reset}",
+        ),
         ("sstore_at_sentry", f"probeAt [0x55] [0, 5] 5 true {st.sentry}", "none"),
-        ("sstore_past_sentry", f"probeAt [0x55] [0, 5] 5 true {st.sentry + 1}", f"some {st.warm}"),
+        (
+            "sstore_past_sentry",
+            f"probeAt [0x55] [0, 5] 5 true {st.sentry + 1}",
+            f"some {st.warm}",
+        ),
     ]
     for name, lhs, rhs in sto:
         out.append(f"theorem price_{name} : {lhs} = {rhs} := by decide +kernel")
@@ -792,8 +1095,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("gen", nargs="?")
     ap.add_argument("--final")
-    ap.add_argument("--price-check", metavar="OUT.lean",
-                    help="write the Lean module checking the price table against EthLib and stop")
+    ap.add_argument(
+        "--price-check",
+        metavar="OUT.lean",
+        help="write the Lean module checking the price table against EthLib and stop",
+    )
     ap.add_argument("--json")
     ap.add_argument("--lean-check")
     ap.add_argument("--out")
@@ -806,8 +1112,13 @@ def main(argv=None):
         ap.error("GEN and --final are required without --price-check")
     try:
         ps = paths(load(a.gen, a.final), sentry=not a.no_sentry)
-        text = json.dumps({"paths": [p.to_json() for p in ps],
-                           "max_required": max(p.required for p in ps)}, indent=1)
+        text = json.dumps(
+            {
+                "paths": [p.to_json() for p in ps],
+                "max_required": max(p.required for p in ps),
+            },
+            indent=1,
+        )
         if a.json:
             pathlib.Path(a.json).write_text(text + "\n")
         else:
