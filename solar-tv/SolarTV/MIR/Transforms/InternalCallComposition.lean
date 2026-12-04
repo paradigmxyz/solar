@@ -6,7 +6,21 @@ may describe a different activation at every depth. Its rank proves the
 induction is well-founded, independently of model work and EVM gas. -/
 
 namespace SolarTV.MIR.InternalCallComposition
-open SolarTV.Execution
+open EvmRules SolarTV.Execution
+
+/-- An unsigned rank decreases by one when the recursive guard excludes zero. -/
+theorem unitRankDecreases (word : Word) (nonzero : word ≠ 0#256) :
+    (word - 1).toNat < word.toNat := by
+  have positive : 0 < word.toNat := by
+    by_cases zero : word.toNat = 0
+    · exact False.elim (nonzero (BitVec.eq_of_toNat_eq zero))
+    · omega
+  have enough : (1 : Word) ≤ word := by
+    change 1 ≤ word.toNat
+    omega
+  rw [BitVec.toNat_sub_of_le enough]
+  have one : (1 : Word).toNat = 1 := rfl
+  omega
 
 structure Cut where
   mir : MIR.State.Machine

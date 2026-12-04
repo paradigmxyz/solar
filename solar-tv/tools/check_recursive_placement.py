@@ -2,11 +2,20 @@
 
 import argparse
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from itertools import pairwise
 from pathlib import Path
 
+import check_backend_entry as backend
 from check_abi_bytecode import TIMEOUT, digest, replay_mir
 from check_frame_layout import FIXTURES, fixtures
+from check_recursive_shape import (
+    MirCall,
+    infer_unit_rank,
+    rank_source,
+    recursive_sites,
+    unique,
+)
 from check_spill_join import checked_module
 from check_spill_layout import FORK, captured_mir, compile_fixture
 from validator import (
@@ -25,33 +34,182 @@ MODULE = "SolarTV.EVMIR.Transforms.ContinuationLayout"
 PLACEMENT = "SolarTV.EVMIR.Transforms.SymbolicPlacement"
 FRAME = "SolarTV.EVMIR.State.StackFrame"
 INTERNAL_CALL = "SolarTV.EVMIR.Transforms.InternalCallLayout"
-SELECTOR = bytes.fromhex("d28fd5c4")
-RETURN_SLOT, VALUE_SLOT = 1824, 1216
 
 
 @dataclass(frozen=True)
 class Layout:
     helper: int
     branch: int
+    outer_key: int
+    outer_width: int
     outer_return: int
     recursive_entry: int
     save: int
+    saved: int
     inner_key: int
     inner_return: int
     jump: int
-    inner_block: int
+    return_slot: int
+    value_slot: int
+    rejected: int
 
     @property
-    def saved(self):
-        return self.save + 8
+    def extent(self):
+        return max(self.return_slot, self.value_slot) + 32
 
 
-# Layout proposals for this fixture. Lean checks the actual decoded paths,
-# encoded returns, and matching MIR call sites for whichever proposal is used.
-LAYOUTS = {
-    688: Layout(102, 182, 560, 570, 582, 658, 664, 683, 2),
-    696: Layout(105, 185, 568, 578, 590, 666, 672, 691, 3),
-}
+@dataclass(frozen=True)
+class MirLayout:
+    selector: int
+    outer: MirCall
+    recursive: MirCall
+    argc: int
+    return_position: int
+    return_value: int
+
+
+def discover_layout(image, catalog):
+    """Propose the continuation and spill cuts from decoded bytecode."""
+    decoded = decode_runtime(image, {row["name"]: row for row in catalog["evmir"]})
+    pcs = list(decoded)
+    previous = {after: before for before, after in pairwise(pcs)}
+    following = dict(pairwise(pcs))
+    restore = (
+        "jumpdest",
+        "swap2",
+        "push",
+        "mstore",
+        "push",
+        "mstore",
+        "push",
+        "mload",
+        "add",
+        "push",
+        "mload",
+        "jump",
+    )
+
+    def shape(points):
+        return tuple(
+            "push" if decoded[pc][1] is not None else decoded[pc][0] for pc in points
+        )
+
+    def pushed(pc):
+        return decoded[pc][1]
+
+    for_restore = (
+        pcs[pos : pos + len(restore)]
+        for pos in range(3, len(pcs))
+        if shape(pcs[pos : pos + len(restore)]) == restore
+    )
+    candidates = []
+    for points in for_restore:
+        inner, *_, jump = points
+        call = previous[inner]
+        callee_key = previous[call]
+        inner_key = previous[callee_key]
+        helper = pushed(callee_key)
+        if decoded[call][0] != "jump" or pushed(inner_key) != inner:
+            continue
+        if helper not in previous or decoded[helper][0] != "jumpdest":
+            continue
+        outer_key = previous[helper]
+        if decoded[outer_key][0] == "jump":
+            outer_callee = previous[outer_key]
+            if pushed(outer_callee) != helper:
+                continue
+            outer_key = previous[outer_callee]
+        outer = pushed(outer_key)
+        rejected = following.get(jump)
+        if outer not in decoded or not helper < outer < inner_key:
+            continue
+        if (
+            decoded[outer][0] != "jumpdest"
+            or decoded.get(rejected, (None,))[0] != "jumpdest"
+        ):
+            continue
+        ret_slot, value_slot = pushed(points[2]), pushed(points[4])
+        if (pushed(points[6]), pushed(points[9])) != (value_slot, ret_slot):
+            continue
+        if abs(ret_slot - value_slot) < 32:
+            continue
+        gates = [
+            (pc, pushed(previous[pc]))
+            for pc in pcs
+            if helper < pc < outer and decoded[pc][0] == "jumpi"
+        ]
+        if len(gates) != 1:
+            continue
+        branch, nested = gates[0]
+        if (
+            nested not in decoded
+            or not outer < nested < inner_key
+            or decoded[nested][0] != "jumpdest"
+        ):
+            continue
+        saves = []
+        for i, pc in enumerate(pcs):
+            window = pcs[i : i + 4]
+            if (
+                nested < pc < inner_key
+                and shape(window) == ("push", "mload", "push", "mload")
+                and (pushed(pc), pushed(window[2])) == (ret_slot, value_slot)
+            ):
+                saves.append((pc, following[window[3]]))
+        if len(saves) == 1:
+            save, saved = saves[0]
+            candidates.append(
+                Layout(
+                    helper,
+                    branch,
+                    outer_key,
+                    following[outer_key] - outer_key - 1,
+                    outer,
+                    nested,
+                    save,
+                    saved,
+                    inner_key,
+                    inner,
+                    jump,
+                    ret_slot,
+                    value_slot,
+                    rejected,
+                )
+            )
+    return unique(candidates, "could not isolate a recursive spill save and restore")
+
+
+def discover_mir(model):
+    functions = {body["id"]: body for body in model["functions"]}
+    outer, recursive = recursive_sites(model)
+    helper = recursive.function
+    block = functions[helper]["blocks"][recursive.block]
+    terminal = block["terminator"]
+    entry_proof.require(
+        terminal["kind"] == "return"
+        and len(terminal["args"]) == 1
+        and terminal["args"][0]["kind"] == "local",
+        "unsupported recursive MIR return",
+    )
+    dispatch = functions[model["dispatch_entry"]]["blocks"]
+    selector = unique(
+        (
+            int(key["value"])
+            for region in dispatch
+            if region["terminator"]["kind"] == "switch"
+            for key, target in region["terminator"]["cases"]
+            if dispatch[target]["terminator"].get("function") == outer.function
+        ),
+        "could not associate a selector with the outer MIR call",
+    )
+    return MirLayout(
+        selector,
+        outer,
+        recursive,
+        len(functions[helper]["params"]),
+        len(block["instructions"]),
+        terminal["args"][0]["index"],
+    )
 
 
 def trace(image, catalog, layout, *, save):
@@ -67,11 +225,11 @@ def trace(image, catalog, layout, *, save):
     opcodes = {row["opcode"]: row for row in catalog["evmir"]}
     binders = "(env : World.Environment) (journal : Journal) (memory : List Byte) (ret value result : Word) (tail : List Word)"
     args = "env journal memory ret value result tail"
-    requirements = """(align : memory.length % 32 = 0) (bound : memory.length ≤ memoryLimit)
-    (active : 1856 ≤ memory.length) (height : tail.length ≤ 1018)"""
+    requirements = f"""(align : memory.length % 32 = 0) (bound : memory.length ≤ memoryLimit)
+    (active : {layout.extent} ≤ memory.length) (height : tail.length ≤ 1018)"""
     requirements_args = "align bound active height"
     if save:
-        requirements += f"\n    (savedRet : readWord memory {RETURN_SLOT} = ret) (savedValue : readWord memory {VALUE_SLOT} = value)"
+        requirements += f"\n    (savedRet : readWord memory {layout.return_slot} = ret) (savedValue : readWord memory {layout.value_slot} = value)"
         requirements_args += " savedRet savedValue"
 
     def frame(at):
@@ -107,31 +265,36 @@ def trace(image, catalog, layout, *, save):
             stack.insert(0, f"(Evm.add {left} {right})")
         elif opcode in (0x51, 0x52):
             address = int(stack.pop(0))
-            assert address in (RETURN_SLOT, VALUE_SLOT)
+            assert address in (layout.return_slot, layout.value_slot)
             locals_.append(
                 f"  have ⟨expanded, free⟩ := active_word {memory} {address} (by simpa using align) (by simpa using bound) (by simpa using (show {address} + 32 ≤ memory.length by omega))"
             )
             simp.extend(["withMemory", "expanded", "free", "Bind.bind", "Except.bind"])
             if opcode == 0x52:
                 value = stack.pop(0)
-                assert (address, value) in ((RETURN_SLOT, "ret"), (VALUE_SLOT, "value"))
-                if address == VALUE_SLOT:
+                assert (address, value) in (
+                    (layout.return_slot, "ret"),
+                    (layout.value_slot, "value"),
+                )
+                if address == layout.value_slot:
                     locals_.append("  simp only [firstWrite] at expanded free")
                 memory = (
                     "(firstWrite memory ret)"
-                    if address == RETURN_SLOT
+                    if address == layout.return_slot
                     else "(restored memory ret value)"
                 )
                 simp.extend(["firstWrite", "restored"])
             else:
-                value = "ret" if address == RETURN_SLOT else "value"
+                value = "ret" if address == layout.return_slot else "value"
                 stack.insert(0, value)
                 if save:
-                    simp.append("savedRet" if address == RETURN_SLOT else "savedValue")
+                    simp.append(
+                        "savedRet" if address == layout.return_slot else "savedValue"
+                    )
                 else:
                     simp.append(
                         "restoredRet _ _ _ active"
-                        if address == RETURN_SLOT
+                        if address == layout.return_slot
                         else "restoredValue _ _ _ active"
                     )
         else:
@@ -184,7 +347,8 @@ def trace(image, catalog, layout, *, save):
     return "\n".join(definitions), (len(steps), cost)
 
 
-LAYOUT = f"""
+def layout_source(layout):
+    return f"""
 open SolarTV EvmRules Execution EVM.State EVM.SymbolicPlacement
 set_option autoImplicit false
 set_option Elab.async false
@@ -197,10 +361,10 @@ def atCut (env : World.Environment) (pc : Nat) (stack : List Word) (memory : Lis
   ⟨env,image,pc,stack,memory,[],0⟩
 
 def firstWrite (memory : List Byte) (ret : Word) : List Byte :=
-  writeBytes memory {RETURN_SLOT} (wordBytes ret)
+  writeBytes memory {layout.return_slot} (wordBytes ret)
 
 def restored (memory : List Byte) (ret value : Word) : List Byte :=
-  writeBytes (firstWrite memory ret) {VALUE_SLOT} (wordBytes value)
+  writeBytes (firstWrite memory ret) {layout.value_slot} (wordBytes value)
 
 @[simp] theorem firstLength (memory : List Byte) (ret : Word) :
     (firstWrite memory ret).length = memory.length := by simp [firstWrite]
@@ -208,21 +372,21 @@ def restored (memory : List Byte) (ret value : Word) : List Byte :=
 @[simp] theorem restoredLength (memory : List Byte) (ret value : Word) :
     (restored memory ret value).length = memory.length := by simp [restored]
 
-theorem restoredRet (memory : List Byte) (ret value : Word) (active : 1856 ≤ memory.length) :
-    readWord (restored memory ret value) {RETURN_SLOT} = ret := by
+theorem restoredRet (memory : List Byte) (ret value : Word) (active : {layout.extent} ≤ memory.length) :
+    readWord (restored memory ret value) {layout.return_slot} = ret := by
   unfold restored
   rw [readWord_writeBytes_disjoint _ _ _ _ (by simp), firstWrite]
   exact readWord_writeWord _ _ _ active
 
-theorem restoredValue (memory : List Byte) (ret value : Word) (active : 1856 ≤ memory.length) :
-    readWord (restored memory ret value) {VALUE_SLOT} = value := by
+theorem restoredValue (memory : List Byte) (ret value : Word) (active : {layout.extent} ≤ memory.length) :
+    readWord (restored memory ret value) {layout.value_slot} = value := by
   apply readWord_writeWord
   rw [firstLength]
   omega
 """
 
 
-def mir_routes(model, catalog, layout, paid_save, paid_restore, text):
+def mir_routes(model, catalog, layout, logical, paid_save, paid_restore, text):
     opcodes = {row["name"]: row for row in catalog["evmir"]}
     bodies = ",\n".join(
         mir_state.function_body(body, opcodes) for body in model["functions"]
@@ -235,12 +399,14 @@ def mirEntry : Nat := {model["dispatch_entry"]}
 def mirConfig (env : World.Environment) : MIR.State.Config :=
   {{fork := .cancun, environment := env, context := {{}}, available := [], entry := false}}
 
-def outerRoute : Route := ⟨{layout.outer_return}, {{function := 3, block := 2, next := 1, entered := true}}⟩
-def innerRoute : Route := ⟨{layout.inner_return}, {{function := 2, block := {layout.inner_block}, next := 2, entered := true}}⟩
+def outerRoute : Route := ⟨{layout.outer_return}, {logical.outer.resumed()}⟩
+def innerRoute : Route := ⟨{layout.inner_return}, {logical.recursive.resumed()}⟩
 def routes : List Route := [outerRoute,innerRoute]
 
-theorem emittedCallKeys : code.get? 99 = some 0x61 ∧ code.get? {layout.inner_key} = some 0x61 ∧
-    code.immediate 99 2 = {layout.outer_return} ∧ code.immediate {layout.inner_key} 2 = {layout.inner_return} := by decide +kernel
+theorem emittedCallKeys :
+    ((code.immediate {layout.outer_key} {layout.outer_width}) : Word).toNat = {layout.outer_return} ∧
+    EVM.InternalCallLayout.CallDiscovery.callAt code {layout.inner_key} =
+      some ⟨{layout.inner_key},{layout.helper},{layout.inner_return}⟩ := by decide +kernel
 
 theorem routeCoverage : covers code {layout.jump} [⟨{layout.jump},[some {layout.outer_return}],none⟩,
     ⟨{layout.jump},[some {layout.inner_return}],none⟩] routes = true := by decide +kernel
@@ -248,8 +414,8 @@ theorem routeCoverage : covers code {layout.jump} [⟨{layout.jump},[some {layou
 theorem missingRoute : covers code {layout.jump} [⟨{layout.jump},[some {layout.outer_return}],none⟩,
     ⟨{layout.jump},[some {layout.inner_return}],none⟩] [outerRoute] = false := by decide +kernel
 
-theorem unexpectedRoute : (code.jumps 0).contains {layout.jump + 1} = true ∧
-    lookup routes {layout.jump + 1} = none := by decide +kernel
+theorem unexpectedRoute : (code.jumps 0).contains {layout.rejected} = true ∧
+    lookup routes {layout.rejected} = none := by decide +kernel
 
 theorem validRoute (ret : Word) (route : Route)
     (selected : lookup routes ret.toNat = some route) : validJump image ret = true := by
@@ -268,18 +434,18 @@ It may overwrite both slots. Its return stack must still carry the saved suffix.
 theorem suspendAndResume (env : World.Environment) (journal childWorld : Journal)
     (memory childMemory : List Byte) (ret value result : Word) (suffix : List Word)
     (align : memory.length % 32 = 0) (bound : memory.length ≤ memoryLimit)
-    (active : 1856 ≤ memory.length) (height : suffix.length ≤ 1018)
-    (retSlot : readWord memory {RETURN_SLOT} = ret) (valueSlot : readWord memory {VALUE_SLOT} = value)
+    (active : {layout.extent} ≤ memory.length) (height : suffix.length ≤ 1018)
+    (retSlot : readWord memory {layout.return_slot} = ret) (valueSlot : readWord memory {layout.value_slot} = value)
     (childAlign : childMemory.length % 32 = 0) (childBound : childMemory.length ≤ memoryLimit)
-    (childActive : 1856 ≤ childMemory.length) (count price : Nat)
+    (childActive : {layout.extent} ≤ childMemory.length) (count price : Nat)
     (child : MeteredPrefix cfg journal (atCut env {layout.saved} (value :: ret :: suffix) memory)
       childWorld (atCut env {layout.inner_return} (result :: value :: ret :: suffix) childMemory) count price)
     (route : Route) (selected : lookup routes ret.toNat = some route) :
     MeteredPrefix cfg journal (atCut env {layout.save} suffix memory) childWorld
       (atCut env route.pc (Evm.add value result :: suffix) (restored childMemory ret value))
       ({paid_save[0]} + count + {paid_restore[0]} + 1) ({paid_save[1]} + price + {paid_restore[1]} + 8) ∧
-    readWord (restored childMemory ret value) {RETURN_SLOT} = ret ∧
-    readWord (restored childMemory ret value) {VALUE_SLOT} = value := by
+    readWord (restored childMemory ret value) {layout.return_slot} = ret ∧
+    readWord (restored childMemory ret value) {layout.value_slot} = value := by
   refine ⟨?_, restoredRet _ _ _ childActive, restoredValue _ _ _ childActive⟩
   have head := save env journal memory ret value result suffix align bound active height retSlot valueSlot
   have tail := restore env childWorld childMemory ret value result suffix childAlign childBound childActive height
@@ -299,7 +465,7 @@ theorem suspendAndResume (env : World.Environment) (journal childWorld : Journal
 #print axioms missingRoute
 #print axioms unexpectedRoute
 
-def resultSlot (route : Route) : Nat := if route.pc = {layout.outer_return} then 37 else 56
+def resultSlot (route : Route) : Nat := if route.pc = {layout.outer_return} then {logical.outer.result} else {logical.recursive.result}
 
 def sourceCall (route : Route) : Option (Nat × Nat) := do
   let cursor := route.cursor
@@ -313,8 +479,8 @@ def sourceCall (route : Route) : Option (Nat × Nat) := do
     else none
   | _ => none
 
-theorem sourceCallKeys : sourceCall outerRoute = some (2,resultSlot outerRoute) ∧
-    sourceCall innerRoute = some (2,resultSlot innerRoute) := by decide +kernel
+theorem sourceCallKeys : sourceCall outerRoute = some ({logical.recursive.function},resultSlot outerRoute) ∧
+    sourceCall innerRoute = some ({logical.recursive.function},resultSlot innerRoute) := by decide +kernel
 
 #print axioms sourceCallKeys
 
@@ -323,8 +489,8 @@ def caller (route : Route) (frame : MIR.State.Frame) : MIR.State.Continuation :=
 
 def returning (frame : MIR.State.Frame) (word : Word) (route : Route)
     (parent : MIR.State.Frame) (stack : List MIR.State.Continuation) : MIR.State.Machine :=
-  ⟨{{function := 2, block := {layout.inner_block}, next := 3, entered := true}}, caller route parent :: stack,
-    {{frame with locals := [(57,.scalar ⟨256,word⟩)]}}⟩
+  ⟨{{function := {logical.recursive.function}, block := {logical.recursive.block}, next := {logical.return_position}, entered := true}}, caller route parent :: stack,
+    {{frame with locals := [({logical.return_value},.scalar ⟨256,word⟩)]}}⟩
 
 def resumed (frame : MIR.State.Frame) (word : Word) (route : Route)
     (parent : MIR.State.Frame) (stack : List MIR.State.Continuation) : MIR.State.Machine :=
@@ -424,7 +590,7 @@ def helper_paths(image, catalog, layout):
     }
 
 
-def recursive_suffix(paths):
+def recursive_suffix(paths, argc):
     pcs = "\n".join(f"def {name} : List Nat := {pcs}" for name, pcs in paths.items())
     return (
         pcs
@@ -434,11 +600,11 @@ namespace RecursiveSuffix
 open StackFrame
 open EVM.InternalCallLayout
 
-theorem baseShape : endHeight cfg code basePcs 18 = some 1 := by decide +kernel
-theorem callShape : endHeight cfg code callPcs 18 = some 20 := by decide +kernel
+theorem baseShape : endHeight cfg code basePcs @ENTRY@ = some 1 := by decide +kernel
+theorem callShape : endHeight cfg code callPcs @ENTRY@ = some @SAVED@ := by decide +kernel
 theorem resumeShape : endHeight cfg code restorePcs 3 = some 1 := by decide +kernel
-theorem childEntryShape : endHeight cfg code childEntryPcs 0 = some 18 := by decide +kernel
-theorem undersizedEntry : endHeight cfg code callPcs 17 = none := by decide +kernel
+theorem childEntryShape : endHeight cfg code childEntryPcs 0 = some @ENTRY@ := by decide +kernel
+theorem undersizedEntry : endHeight cfg code callPcs @ARGC@ = none := by decide +kernel
 
 /-- A well-bracketed successful execution of the decoded helper. The paths
 are sequences of actual interpreter steps and can carry arbitrary values. -/
@@ -449,13 +615,13 @@ inductive Helper : Frame → Frame → Prop where
       Path cfg code restorePcs child after → Helper before after
 
 theorem checkedNesting {before after : Frame} (path : Helper before after) :
-    Balanced cfg code 18 1 before after := by
+    Balanced cfg code @ENTRY@ 1 before after := by
   induction path with
   | base path => exact .leaf path baseShape
   | recursive entered _ resumed ih => exact .nested (saved := 2) entered callShape ih resumed resumeShape
 
 theorem suspendedSuffix {before after : Frame} (path : Helper before after) :
-    after.stack.drop 1 = before.stack.drop 18 :=
+    after.stack.drop 1 = before.stack.drop @ENTRY@ :=
   (checkedNesting path).suffix
 
 theorem savedStack {saved childEntry returned : Frame} (value ret : Word) (tail : List Word)
@@ -463,7 +629,7 @@ theorem savedStack {saved childEntry returned : Frame} (value ret : Word) (tail 
     (entry : Path cfg code childEntryPcs saved childEntry)
     (inner : Helper childEntry returned) :
     ∃ result, returned.stack = result :: value :: ret :: tail := by
-  have suffix := (suspendedSuffix inner).trans (entry.suffix 0 18 childEntryShape)
+  have suffix := (suspendedSuffix inner).trans (entry.suffix 0 @ENTRY@ childEntryShape)
   simp only [List.drop_zero] at suffix
   rw [slot] at suffix
   cases stack : returned.stack with
@@ -478,15 +644,21 @@ end RecursiveSuffix
 #print axioms RecursiveSuffix.suspendedSuffix
 #print axioms RecursiveSuffix.savedStack
 #print axioms RecursiveSuffix.undersizedEntry
-"""
+""".replace("@ENTRY@", str(argc + 1))
+        .replace("@SAVED@", str(argc + 3))
+        .replace("@ARGC@", str(argc))
     )
 
 
-def replay(args, image, text, paths, layout):
+def replay(args, image, text, paths, layout, logical):
     rows = []
-    inputs = [[depth, *range(1, 17)] for depth in (0, 1, 4, 12)]
+    inputs = [[depth, *range(1, logical.argc)] for depth in (0, 1, 4, 12)]
     for words, initial in zip(
-        inputs, fixtures(args.output, str(args.solar), SELECTOR, inputs), strict=True
+        inputs,
+        fixtures(
+            args.output, str(args.solar), logical.selector.to_bytes(4, "big"), inputs
+        ),
+        strict=True,
     ):
         depth = words[0]
         raw = heap_entry.observe(image, initial, FORK, args.replay, TIMEOUT)
@@ -513,14 +685,21 @@ def replay(args, image, text, paths, layout):
             saved = heap_entry.observe(
                 image, initial, FORK, args.replay, TIMEOUT, pc=layout.saved
             )
-            assert list(map(int, saved["stack"][:2])) == [16, layout.outer_return]
+            assert list(map(int, saved["stack"][:2])) == [
+                words[-1],
+                layout.outer_return,
+            ]
             restored = heap_entry.observe(
                 image, initial, FORK, args.replay, TIMEOUT, pc=layout.jump
             )
             assert restored["pcs"].count(layout.save) == depth
             assert (
-                int.from_bytes(bytes(restored["memory"][VALUE_SLOT : VALUE_SLOT + 32]))
-                == 16
+                int.from_bytes(
+                    bytes(
+                        restored["memory"][layout.value_slot : layout.value_slot + 32]
+                    )
+                )
+                == words[-1]
             )
             row["saved"] = saved["stack"][:2]
             row["first_return_pc"] = int(restored["stack"][0])
@@ -531,49 +710,233 @@ def replay(args, image, text, paths, layout):
     return rows
 
 
-def replay_changed_return(args, image, layout):
+def checked_changed_return(args, image, layout, fixture, text, model, catalog, proof):
     # Replace only the entry's encoded continuation with the valid revert label.
-    target = layout.jump + 1
-    mutated = image[:100] + target.to_bytes(2, "big") + image[102:]
-    (initial,) = fixtures(args.output, str(args.solar), SELECTOR, [[0, *range(1, 17)]])
-    raw = heap_entry.observe(mutated, initial, FORK, args.replay, TIMEOUT)
+    target = layout.rejected
+    start = layout.outer_key + 1
+    mutated = (
+        image[:start]
+        + target.to_bytes(layout.outer_width, "big")
+        + image[start + layout.outer_width :]
+    )
+    raw = heap_entry.observe(mutated, fixture, FORK, args.replay, TIMEOUT)
     assert raw[0] == "revert" and raw[1] == []
-    return {"target": target, "outcome": raw[0], "runtime_sha256": digest(mutated)}
+    axioms = checked_module(
+        args.output,
+        "ChangedOuterContinuation",
+        f"""import RecursivePlacement
+open SolarTV EvmRules Execution EVM.State
+namespace ChangedOuterContinuation
+{entry_proof.image_definitions(mutated)}
+theorem rejectsContinuation : code.immediate {layout.outer_key} {layout.outer_width} = {target} ∧
+    EVM.ContinuationLayout.lookup routes {target} = none := by decide +kernel
+#print axioms rejectsContinuation
+end ChangedOuterContinuation
+""",
+        1,
+    )
+    negative = args.output / "changed-abi-entry"
+    negative.mkdir()
+    proposal = backend.propose(
+        negative,
+        backend.bindings(model, catalog, mutated, text) + backend.setup(fixture),
+    )
+    mismatch = "MIR completion, data or journal differs from bytecode"
+    entry_proof.require(
+        proposal.returncode != 0 and mismatch in proposal.stdout + proposal.stderr,
+        "changed return did not fail ABI certification with an outcome mismatch",
+    )
+    # ExactPath logs transitions at reads, writes and jumps. A PUSH can
+    # precede all of them in its segment, so compare the next stack as well.
+    segment = next(
+        (
+            index
+            for index, row in enumerate(proof["segments"])
+            if row["next"] and row["next"]["pc"] > layout.outer_key
+        ),
+        None,
+    )
+    entry_proof.require(
+        segment is not None, "ABI path never passes the outer return key"
+    )
+    axioms += checked_module(
+        args.output / "abi-entry",
+        "ChangedABICut",
+        f"""import Certificate
+open SolarTV EvmRules Execution EVM.State BackendEntry
+namespace ChangedABICut
+def changed : List Byte := {list(mutated)}
+def stackAndCuts (segment : ExactPath.Segment) : Option (List Word) × List ExactPath.Cut :=
+  ((match segment.endpoint with
+    | .resume _ frame => some frame.stack
+    | .halt _ => none), segment.cuts)
+theorem rejectsOriginalCut :
+    (ExactPath.walk cfg {backend.SEGMENT_STEPS} journal
+      {{frame{segment} with code := changed}}).map stackAndCuts ≠
+    some (stackAndCuts segment{segment}) := by decide +kernel
+#print axioms rejectsOriginalCut
+end ChangedABICut
+""",
+        1,
+        memory=4096,
+    )
+    return {
+        "depth": 2,
+        "target": target,
+        "outcome": raw[0],
+        "runtime_sha256": digest(mutated),
+        "rejected_abi_segment": segment,
+        "rejection": mismatch,
+        "axioms": axioms,
+    }
+
+
+def checked_spill_cuts(directory, proof, physical, words):
+    segments = " ++ ".join(f"segment{i}.cuts" for i in range(len(proof["segments"])))
+    value = words[-1]
+    decreasing = list(range(words[0], -1, -1))
+    activations = [
+        [
+            physical.outer_return if index == 0 else physical.inner_return,
+            depth,
+            *words[1:],
+        ]
+        for index, depth in enumerate(decreasing)
+    ]
+    return checked_module(
+        directory,
+        "SpilledABI",
+        f"""import Certificate
+open SolarTV EvmRules Execution EVM.State BackendEntry BudgetedPath
+
+namespace SpilledABI
+
+def cuts : List ExactPath.Cut := {segments}
+
+def savedWords : List (Word × Option Word) :=
+  (cuts.filter (fun cut => cut.opcode == 0x51 && decide ({physical.save} ≤ cut.pc ∧ cut.pc < {physical.saved}))).map
+    (fun cut => (cut.beforeStack.headD 0, cut.memoryWord))
+
+def restoredWords : List (Word × Option Word) :=
+  (cuts.filter (fun cut => cut.opcode == 0x52 && decide ({physical.inner_return} ≤ cut.pc ∧ cut.pc < {physical.jump}))).map
+    (fun cut => (cut.beforeStack.headD 0, cut.memoryWord))
+
+def computedTargets : List (Word × Nat) :=
+  (cuts.filter (fun cut => cut.pc == {physical.jump} && cut.opcode == 0x56)).map
+    (fun cut => (cut.beforeStack.headD 0, cut.next))
+
+def rankWords : List Word :=
+  (cuts.filter (fun cut => cut.pc == {physical.branch} && cut.opcode == 0x57)).map
+    (fun cut => cut.beforeStack[1]?.getD 0)
+
+def entryWords : List (List Word) :=
+  (cuts.filter (fun cut => cut.opcode == 0x52 && cut.beforeStack.head? == some {physical.return_slot} &&
+    decide ({physical.helper} ≤ cut.pc ∧ cut.pc < {physical.branch}))).map
+    (fun cut => (cut.beforeStack.drop 1).take {len(words) + 1})
+
+abbrev Saved := savedWords = [({physical.return_slot},some {physical.outer_return}),({physical.value_slot},some {value}),
+  ({physical.return_slot},some {physical.inner_return}),({physical.value_slot},some {value})]
+abbrev Restored := restoredWords = [({physical.return_slot},some {physical.inner_return}),({physical.value_slot},some {value}),
+  ({physical.return_slot},some {physical.outer_return}),({physical.value_slot},some {value})]
+abbrev Returns := computedTargets = [({physical.inner_return},{physical.inner_return}),({physical.outer_return},{physical.outer_return})]
+abbrev Descends := rankWords = {decreasing} ∧ rankWords.Pairwise (fun a b => b.toNat < a.toNat)
+abbrev Placed := entryWords = {activations}
+
+theorem stackAndSpills : Placed ∧ Saved ∧ Restored ∧ Returns ∧ Descends := by decide +kernel
+
+theorem abiWithSpills (fuel gas : Nat) :
+    (EVM.State.execute (fuel + debits0.length) cfg journal {{frame with gas}}).map
+      (fun result => {{result with work := 0}}) = metered journal debits0 (runMir memory) gas ∧
+    Placed ∧ Saved ∧ Restored ∧ Returns ∧ Descends :=
+  ⟨abiToBytecode fuel gas,stackAndSpills⟩
+
+#print axioms stackAndSpills
+#print axioms abiWithSpills
+
+end SpilledABI
+""",
+        2,
+        timeout=240,
+        memory=4096,
+    )
+
+
+def certify_abi(args, image, text, model, catalog, physical, logical):
+    directory = args.output / "abi-entry"
+    directory.mkdir()
+    words = [2, *range(1, logical.argc)]
+    calldata = logical.selector.to_bytes(4, "big") + b"".join(
+        word.to_bytes(32, "big") for word in words
+    )
+    seed = directory / "world.json"
+    seed.write_text(json.dumps({"version": 1, "calldata": "0x" + calldata.hex()}))
+    fixture = world.read(seed, str(args.solar), "exact")
+    proof = backend.certify(
+        directory,
+        backend.bindings(model, catalog, image, text) + backend.setup(fixture),
+    )
+    result = {
+        "calldata": calldata.hex(),
+        "required_gas": proof["required"],
+        "axioms": proof["theorems"],
+        "placement_axioms": checked_spill_cuts(directory, proof, physical, words),
+        "rust": backend.replay(seed, args, text, image, proof),
+    }
+    changed = checked_changed_return(
+        args, image, physical, fixture, text, model, catalog, proof
+    )
+    return result, changed
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("solar", "replay", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--source", type=Path, default=FIXTURES / "RecursiveSpill.sol")
     args = parser.parse_args()
     for name in ("solar", "replay", "output"):
         setattr(args, name, getattr(args, name).resolve())
     args.output.mkdir(parents=True)
-    for module in (MODULE, PLACEMENT, FRAME, INTERNAL_CALL):
+    for module in (
+        MODULE,
+        PLACEMENT,
+        FRAME,
+        INTERNAL_CALL,
+        "SolarTV.EVMIR.Transforms.CallDiscovery",
+        "SolarTV.MIR.Transforms.InternalCallComposition",
+        backend.MODULE,
+    ):
         entry_proof.success(build_model(TIMEOUT, module), module)
     catalog = native.catalog(args.replay, TIMEOUT)
     contract, compiler = compile_fixture(
-        str(args.solar), args.output, FIXTURES / "RecursiveSpill.sol"
+        str(args.solar), args.output, args.source.resolve()
     )
     image = bytes.fromhex(contract["bin-runtime"])
-    layout = LAYOUTS.get(len(image))
-    entry_proof.require(layout is not None, "unrecognized recursive spill layout")
+    layout = discover_layout(image, catalog)
     text = captured_mir(args.output, "RecursiveSpill")
     model = type_prune.export(text, str(args.replay), TIMEOUT)
-    header = (
-        f"""import {MODULE}
+    logical = discover_mir(model)
+    body = unique(
+        (
+            function
+            for function in model["functions"]
+            if function["id"] == logical.recursive.function
+        ),
+        "missing recursive MIR body",
+    )
+    rank = infer_unit_rank(body, logical.recursive)
+    header = f"""import {MODULE}
 import {PLACEMENT}
 import {FRAME}
 import {INTERNAL_CALL}
+import SolarTV.EVMIR.Transforms.CallDiscovery
 import SolarTV.EVMIR.State.MeteredPrefix
 open SolarTV EvmRules Execution EVM.State
 {entry_proof.image_definitions(image)}
 def cfg : Config := {{fork := .cancun, opcodes := {world.opcode_rows(catalog, FORK)}, root := 65536}}
 theorem fork : cfg.fork = .cancun := rfl
 theorem imageSize : code.size = {len(image)} := rfl
-"""
-        + LAYOUT
-    )
+""" + layout_source(layout)
     save, paid_save = trace(image, catalog, layout, save=True)
     restore, paid_restore = trace(image, catalog, layout, save=False)
     paths = helper_paths(image, catalog, layout)
@@ -581,12 +944,21 @@ theorem imageSize : code.size = {len(image)} := rfl
         header
         + save
         + restore
-        + mir_routes(model, catalog, layout, paid_save, paid_restore, text)
-        + recursive_suffix(paths)
+        + mir_routes(model, catalog, layout, logical, paid_save, paid_restore, text)
+        + recursive_suffix(paths, logical.argc)
     )
     axioms = checked_module(args.output, "RecursivePlacement", source, 11, timeout=180)
     axioms += checked_module(args.output, "ComputedRoutes", computed_routes(catalog), 2)
-    rows = replay(args, image, text, paths, layout)
+    axioms += checked_module(
+        args.output,
+        "RecursiveRank",
+        "import RecursivePlacement\nimport SolarTV.MIR.Transforms.InternalCallComposition\n"
+        "open SolarTV EvmRules Execution\n"
+        + rank_source(logical.recursive, rank, "mirFunctions"),
+        3,
+    )
+    rows = replay(args, image, text, paths, layout, logical)
+    abi, changed = certify_abi(args, image, text, model, catalog, layout, logical)
     report = {
         "compiler": compiler,
         "compiler_sha256": digest(args.solar.read_bytes()),
@@ -599,8 +971,12 @@ theorem imageSize : code.size = {len(image)} := rfl
         "axioms": axioms,
         "save_steps_gas": paid_save,
         "restore_steps_gas": paid_restore,
+        "layout": asdict(layout),
+        "mir_layout": asdict(logical),
+        "rank": asdict(rank),
+        "abi_entry": abi,
         "replays": rows,
-        "changed_return": replay_changed_return(args, image, layout),
+        "changed_return": changed,
     }
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(args.output / "report.json")
