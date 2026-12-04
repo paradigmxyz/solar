@@ -54,11 +54,13 @@ Status: intentional.
 
 Difference: `solar` always emits full ethdebug output for the
 `evm.bytecode.ethdebug`, `evm.deployedBytecode.ethdebug` and `ethdebug.*`
-selections. `solc` 0.8.38 emits no semantic debug info for the program outputs
+selections. `solc` 0.8.39 emits no semantic debug info for the program outputs
 unless `settings.debug.debugInfo` contains `ethdebug`, and rejects ethdebug
 outputs and `ethdebug` in `debugInfo` unless `settings.experimental` is set.
 `solar` has no `settings.experimental` and ignores it. It rejects `ethdebug`
-without `ast-id` in `debugInfo` like `solc`.
+without `ast-id` in `debugInfo` like `solc`. It also emits `ethdebug.compilation`
+whenever any ethdebug output is selected, because every program references it,
+where `solc` emits it only when selected.
 
 Rationale: `solar` builds ethdebug output from its own debug info, which does
 not depend on a Yul IR selection, and an experimental flag would only block
@@ -73,7 +75,7 @@ Coverage: `tests/ui/standard-json/debug/ethdebug-output-without-debug-info`,
 Status: intentional.
 
 Difference: contract metadata names the compiler as
-`"compiler": {"name": "solar", "version": "0.8.38+commit.d9f23fbe.solar.0.3.0"}`,
+`"compiler": {"name": "solar", "version": "0.8.39+commit.d9f23fbe.solar.0.3.0"}`,
 where solc writes only `"version": "0.8.28+commit.7893614a"`. The version is
 the solc-compatible form that `SOLC_WRAPPER=1 solar --version` prints: the
 emulated solc version, then the Solar commit and version as build metadata.
@@ -343,6 +345,42 @@ token.
 
 Coverage: `tests/ui/parser/number_literal_too_large.sol`.
 
+### PARSE-007: Expression trees are limited to 2500 levels
+
+Status: intentional.
+
+Difference: `solc` accepts expressions of any depth when it only analyzes them,
+so `--abi` accepts a chain of 30000 `^` operators. `solar` rejects an
+expression tree deeper than 2500 levels during parsing with `expression is too
+deeply nested`. A level is an operand, an operator in a binary chain, a member
+access, call or index in a postfix chain, a prefix or postfix operator, or a
+parenthesis, and nested expressions add up, so one expression can contain any number of
+shallow operands. Code generation in `solc` does not accept such depth either:
+its legacy code generator fails with `Stack too deep` on a chain of 16
+terms, and `--via-ir --optimize` crashes with a segmentation fault on a
+chain of 10000.
+
+Rationale: every pass that walks an expression recurses once per level, and the
+parser builds these chains in a loop, so the recursion limit does not bound
+them. A chain of about 10000 operators overflows the 8 MiB stack of the main
+thread, which `-j1` uses, in a release build. The limit assumes a stack of at
+least 8 MiB: a thread with 2 MiB overflows on chains near the limit, and the
+wasm build, whose stack is 1 MiB, on chains of about 1200 levels. The limit is
+approximate: wrappers such as parentheses and prefix operators add levels
+without a check, bounded by the recursion limit, so a tree can exceed it by a
+few hundred levels.
+
+Coverage: `tests/ui/parser/expr_depth_limit.sol`,
+`tests/ui/parser/expr_depth_limit_max.sol`,
+`tests/ui/parser/expr_depth_limit_postfix.sol`,
+`tests/ui/parser/expr_depth_limit_nested.sol`,
+`tests/ui/parser/expr_depth_limit_stmt_member.sol`,
+`tests/ui/parser/expr_depth_limit_stmt_index_binary.sol`,
+`tests/ui/parser/expr_depth_limit_stmt_max.sol`,
+`tests/ui/parser/expr_depth_limit_decl_max.sol`,
+`tests/ui/parser/expr_depth_limit_reset.sol` and
+`tests/ui/parser/expr_depth_limit_recover.sol`.
+
 ## AST Validation
 
 ### AST-001: Version pragma mismatches are warnings
@@ -490,10 +528,10 @@ Status: intentional.
 Difference: Solar rejects copying or ABI-encoding fixed arrays with more than
 `2^64 - 1` elements during type checking, including arrays nested in structs.
 It still accepts their storage declarations, indexed accesses, and storage
-reference bindings. Solc 0.8.38 compiles the storage-to-storage array, tuple,
+reference bindings. Solc 0.8.39 compiles the storage-to-storage array, tuple,
 and struct copies covered by the fixture, but those copies panic with code
 `0x41` at runtime. ABI-encoding the same array causes an internal compiler
-error in solc 0.8.38. These results hold with optimization enabled or
+error in solc 0.8.39. These results hold with optimization enabled or
 disabled.
 
 Rationale: report unsupported copies at their source during type checking,
@@ -664,7 +702,7 @@ struct's head counts all its members together. The check covers calldata
 variables; parameters of constructors, events, errors and external function
 types; parameters and returns of public and external functions; arguments of
 `abi.encode` and its variants other than `abi.encodePacked`; and `abi.decode`
-types. `solc` 0.8.38 checks only constructor and public callable parameters
+types. `solc` 0.8.39 checks only constructor and public callable parameters
 against calldata, and sizes structs one member at a time, so it accepts, for
 example, an external function that takes a calldata struct with two
 `uint256[134217727]` members.
@@ -992,7 +1030,13 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   call one shared helper, unless a pointer is computed from constants or
   calldata alone, so a memory object that assembly places in that range through
   any other computation can be overwritten by the helper's frame before the
-  copy reads it.
+  copy reads it. Assembly can also step back from the first heap object into the
+  words below it, as far as `0x80` bytes: the compiler keeps room for that step,
+  which lands in the reserved low words under `solc`. A longer step lands in an
+  earlier heap object, or wraps and runs out of gas under `solc`, and the
+  compiler keeps no room for it, so it can land in a frame. A pointer that
+  assembly rounds down with a mask that clears more than a word can fall
+  further back than the compiler keeps room for, which is at most `0x80` bytes.
 - Rationale: The Solidity documentation counts only scratch space, memory
   allocated through the free memory pointer, and memory past the free memory
   pointer within one assembly block as memory-safe. Static frames make internal
@@ -1019,19 +1063,22 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   supplies, or one that a store through a computed address, a copy, or a byte
   store leaves there. A pointer from the heap is proven, also when moved by an
   offset that cannot wrap the address space, or stepped back from by a
-  constant outside a loop. A word that is also read as data, such as one hashed
-  in scratch memory, or loaded and then compared, hashed, encoded, stored, or
-  used as a key, stays in the slot for those reads, and only the pointer reads
-  see the raised value. The raise is `max(word, heap floor)`, where the heap
-  floor is resolved when frames are placed, so a pass that later folds the
-  word, as inlining does for a helper's argument, cannot remove it.
+  constant of at most `0x80` outside a loop. A word that is also read as data,
+  such as one hashed in scratch memory, or loaded and then compared, hashed,
+  encoded, stored, or used as a key, stays in the slot for those reads, and only
+  the pointer reads see the raised value. The raise is `max(word, heap floor)`,
+  where the heap floor is resolved when frames are placed, so a pass that later
+  folds the word, as inlining does for a helper's argument, cannot remove it.
 
   Each entry places its spill slots and frames clear of every fixed memory
   range that the code it runs names, wherever the range lies, when the area,
   its allocations, and its frames would cover it. An entry that runs code
   writing memory at an address computed from calldata, as Seaport lays out a
   basic order's hashes and event data, also keeps them above `0x2080`, unless it
-  places none of them. Other entries keep their memory low unless they share
+  places none of them. An address that a call passes to a parameter, or that a
+  callee returns, counts as computed from calldata when some call or return
+  gives it calldata, but a function's second and later results, which travel in
+  memory, never carry it. Other entries keep their memory low unless they share
   those frames or a function that reads the heap floor, which gives them one
   initial pointer.
 
@@ -1053,10 +1100,13 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   place, so it keeps the code it had before these rules: it trusts the type of a
   memory reference, a word loaded from a memory object, and a call result as
   heap pointers, and raises only constants and calldata words stored into the
-  free memory pointer slot. Such a block cannot store a low address into an
-  object's field without breaking its promise. An unmarked block that writes no
-  memory (no `mstore`, `mstore8`, copy, or call, and no assignment to a memory
-  reference) breaks no promise either, so it does not count.
+  free memory pointer slot, also when a call passes or returns them, and an
+  external function's integer and calldata reference parameters count as
+  calldata words. Such a
+  block cannot store a low address into an object's field without breaking its
+  promise. An unmarked block that writes no memory (no `mstore`, `mstore8`,
+  copy, or call, and no assignment to a memory reference) breaks no promise
+  either, so it does not count.
 - Rationale: The spill slots and internal-call frames below the initial free
   memory pointer (CODEGEN-009) hold values that `solc` keeps on the stack, so
   the next allocation after a lowered pointer, or the absolute layout itself,
@@ -1231,6 +1281,36 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   moving the check to each use cost about a thousand lines of compiler code.
 - Coverage: `tests/ui/codegen/run-call/storage/storage_dirty_enum_load.sol`.
 
+### CODEGEN-023: A forged nested calldata offset reverts a storage copy or revert reason
+
+- ID: CODEGEN-023
+- Status: intentional
+- Difference: assigning a `bytes` or `string` calldata value to storage, pushing
+  it onto a storage array, or using it as a `require` or `revert` reason
+  reverts with empty data in `solar` when its nested ABI offset is `2**255`.
+  Assigning or pushing a calldata array, or assigning a calldata struct, does
+  the same when a negative nested offset wraps its pointer above calldata, such
+  as `-0xa4` for `a[0]` of a `uint256[][]`. `solc` stores an empty value or
+  reverts with `Error("")`. Both reject the same input when the value is copied
+  to memory.
+- Rationale: only malformed calldata reaches it, and `solar` is the stricter
+  of the two. These consumers share the copy to memory that rejects the
+  address; telling them apart would thread a flag through every consumer for
+  input that no ABI encoder produces.
+- Coverage: `tests/ui/codegen/run-call/calldata/calldata_nested_high_offset_storage.sol`.
+
+### CODEGEN-024: A wrapping array range runs out of gas instead of panicking
+
+- ID: CODEGEN-024
+- Status: intentional
+- Difference: copying a calldata array to memory when inline assembly gave it
+  a start and a length whose sum wraps past `2**256` runs out of gas in
+  `solar`. `solc` reverts with `Panic(0x41)` at the allocation.
+- Rationale: only assembly builds such a slice, and the call fails either way.
+  Rejecting a wrapping sum would add two instructions to every calldata range
+  check, which also guards ordinary decoding.
+- Coverage: `tests/ui/codegen/run-call/calldata/calldata_array_wrapping_range.sol`.
+
 ### CODEGEN-025: Writing a value that owns its storage slot clears the dirty padding
 
 - ID: CODEGEN-025
@@ -1337,6 +1417,180 @@ upstream `test/libsolidity/syntaxTests/storageLayoutSpecifier/ternary_operator.s
   the second store, which adds pass complexity for no ordinary Solidity.
 - Coverage: `tests/ui/codegen/run-call/assembly/fmp_slot_self_store.sol`.
 
+### CODEGEN-031: Storage copies of structs and arrays snapshot the source in memory
+
+- ID: CODEGEN-031
+- Status: intentional
+- Difference: a storage-to-storage copy of a struct or array reads the whole
+  source into memory, then writes the target. Three things differ from `solc`
+  0.8.39, which copies directly when the operands are disjoint and takes a
+  memory snapshot only when it finds the source inside the target.
+  - A copy whose source contains its target, such as
+    `root.children[0].children[0] = root` or `root.children.push(root)`,
+    succeeds in `solar` and writes the source's old value. `solc` calls this
+    direction undefined and its tests expect the call to fail.
+  - Every such copy, recursive or not, advances the free memory pointer by the
+    size of the snapshot. `solc` leaves it unchanged for disjoint operands and
+    rewinds it after a snapshot.
+  - A recursive copy whose target contains its source, after assembly forged
+    the length of the target array to a value whose product with the element's
+    slot count overflows 256 bits, such as `2**255` for a two-slot element,
+    runs out of gas in `solar`: the copy has no overlap check and clears the
+    old target elements one by one up to the forged length. `solc` reverts
+    with `Panic(0x11)` from the checked `2 * length` when it clears those
+    elements, if its overlap check finds the source first, as it does for the
+    first child; a source far into the array can make the check run out of gas
+    first. Its test
+    `copy_recursive_struct_overlap_length_mul_overflow_reverts.sol` expects the
+    panic. Smaller lengths behave alike in both compilers, and so does a
+    disjoint copy with the same forged length: both run out of gas.
+- Rationale: reading the source before writing makes every overlap safe,
+  including a target that contains its source, the direction that corrupted
+  storage in `solc` before 0.8.39, without a runtime overlap check. The
+  growth shows in assembly that reads the free memory pointer around the copy,
+  and as extra memory expansion gas, so a transaction that copies often can
+  run out of gas where `solc` completes. Only assembly forges an array length,
+  the call reverts either way, and a length check would add code to every
+  recursive copy.
+- Coverage: `tests/ui/codegen/run-call/storage/recursive_struct_source_contains_target.sol`,
+  `tests/ui/codegen/run-call/storage/recursive_struct_overlap_copy.sol` and
+  `tests/ui/codegen/run-call/storage/recursive_struct_forged_length_copy.sol`.
+  Twelve upstream tests expect a failure, eleven of the
+  `copy_recursive_struct_*source_contains_target*` tests and
+  `copy_recursive_struct_overlap_push_self_parent`, and
+  `copy_recursive_struct_disjoint_copy_memory_growth` expects no growth.
+
+### CODEGEN-032: Packed results store their length before copying the sources
+
+- ID: CODEGEN-032
+- Status: intentional
+- Difference: `abi.encodePacked`, `bytes.concat` and `string.concat` allocate
+  the result and store its length word before they copy the dynamic sources.
+  `solc` copies first and stores the length last. When inline assembly gives a
+  memory `bytes` a length that reaches 32 or more bytes past the free memory
+  pointer, the result's length word lies inside the source's declared bytes and
+  `solar` copies it into the result. With a source of length 77 and a zeroed
+  32-byte allocation that ends at the free memory pointer, byte 63 of the
+  result is `0x4d` in `solar` and `0x00` in `solc`. `abi.encode` of the same
+  source matches `solc`.
+- Rationale: the source claims memory past the free memory pointer, which the
+  Solidity documentation does not reserve for it, so any allocation may
+  overwrite it. In `solc` too, a `new bytes(1)` between the assembly and the use
+  writes into byte 63 of the source. Storing the length last would not make
+  such a source safe, because every other fresh allocation assumes that it
+  overlaps no live object.
+- Coverage: `tests/ui/codegen/run-call/assembly/packed_forged_length_source.sol`.
+
+### CODEGEN-033: `abi.encodeWithSelector` stores a clean selector
+
+- ID: CODEGEN-033
+- Status: intentional
+- Difference: `abi.encodeWithSelector` cleans a `bytes4` to its type before it
+  stores the selector word, and `solc` with `--via-ir` stores the raw word.
+  After `bytes4 sel; assembly { sel := not(0) }`, `abi.encodeWithSelector(sel)`
+  has length 4 and starts with `0xffffffff` in both compilers. The word that
+  `mload(add(r, 0x20))` reads is `0xffffffff` followed by 28 zero bytes in
+  `solar` and all `0xff` in `solc` with `--via-ir`.
+- Rationale: only assembly that forges the selector sees it, by reading past
+  the length of the result, or by pointing an argument at the result's own
+  memory so that the encoder copies the dirty bytes. Calldata validation,
+  storage reads and conversions all clean a `bytes4`, so ordinary Solidity
+  cannot produce a dirty one, and an argument elsewhere overwrites the bytes
+  after the selector.
+- Coverage: `tests/ui/codegen/run-call/assembly/abi_encode_selector_forged_bits.sol`.
+
+### CODEGEN-034: Inline assembly cannot read scratch word `0x20` after a multi-return internal call
+
+- ID: CODEGEN-034
+- Status: intentional
+- Difference: MIR models an internal call that returns several words as a write of
+  the pointer to its result buffer to scratch word `0x20`
+  (`MULTI_RETURN_BUFFER_PTR_SLOT`), and the backend emits that store only when a
+  read of the word needs it. Assembly that calls such a function and then reads
+  `mload(0x20)`, expecting the word the callee's own assembly stored there, is not
+  portable. `solc` leaves the word alone and compiles it, so the read sees the
+  callee's value. We return the same value at `-O none`, because the results
+  come back on the stack and nothing touches the word, and at `-O gas` and
+  `-O size` when the callee is inlined. When it is not, the stack planner takes
+  the first read of the word after the call for the protocol's pointer read. A
+  read whose value has another use makes it reject the function with ``codegen
+  cannot lower `f`: multi-word call result through memory``. A read that uses the
+  word as a pointer, such as `mload(add(mload(0x20), 32))`, binds to the call's
+  own results, and `solc` reads the callee's word as an address instead. When
+  the call uses no result beyond the first, a read in a later block is outside
+  the projection, so the call publishes the pointer to the word and the read
+  returns it, silently, at `-O gas` and `-O size`.
+- Rationale: Solidity promises scratch space only between statements inside one
+  inline assembly block, so a value in it does not survive a Solidity statement.
+  Compiling this code would mean telling the user's read from the protocol's
+  pointer read, or moving the pointer to another word, and both change how every
+  multi-return call is lowered for code that no documented rule supports. We
+  keep the rejection where the planner finds the read, and accept the wrong
+  value where it does not.
+- Coverage: `tests/ui/codegen/run-call/assembly/multi_return_scratch_word.sol` and
+  `tests/ui/codegen/run-call/assembly/multi_return_scratch_word_successor.sol`.
+
+### CODEGEN-035: Assigning a storage value to itself loads and rewrites it
+
+- ID: CODEGEN-035
+- Status: intentional
+- Difference: `data = data` for a `bytes` or `string`, `s = s` for a struct and
+  `arr = arr` for an array load the value and write it back in `solar`. The copy
+  helpers of `solc` return at once when the source and target slots are equal.
+  With valid storage the stored result is the same, but the load advances the
+  free memory pointer, by 64 bytes for a 1-byte `bytes`, where `solc` leaves it
+  unchanged (as in CODEGEN-031). The write-back is a real `SSTORE`, so a
+  `STATICCALL` to a function that runs `data = data` fails in `solar` and
+  succeeds in `solc`. After assembly writes storage, two things differ. A `bytes` or `string` whose short-form header is invalid, such
+  as `sstore(data.slot, 0x40)`, panics with `Panic(0x22)` in `solar` and stays
+  untouched in `solc`. Dirty bits are cleared by `solar` and kept by `solc`:
+  the padding in the last data word of a long `bytes`, such as `0xaaff..ff`
+  becoming `0xaa00..00` for a 65-byte value, the high byte of a slot that holds
+  `uint8[]` elements, and the high byte of the slot of a struct
+  `{uint8 a; uint256 b}`. A struct whose narrow fields share a slot, such as
+  `{uint8 a; uint8 b}`, keeps the unused bytes in both compilers, as in
+  CODEGEN-025. A copy between distinct slots matches `solc` for the
+  invalid header and for the padding of a long `bytes`: both panic, and both
+  write `0xaa00..00`. Dirty bits in the destination are a different case, which
+  CODEGEN-025 covers. A dirty enum panics as CODEGEN-022 describes.
+- Rationale: only assembly-forged storage changes the stored result, and a slot
+  equality check would add a branch to every storage-to-storage copy. No
+  ordinary contract assigns a value to itself inside a static call.
+- Coverage: `tests/ui/codegen/run-call/storage/storage_self_assign_forged.sol`.
+
+### CODEGEN-036: A calldata argument is copied to memory before later arguments are evaluated
+
+- ID: CODEGEN-036
+- Status: intentional
+- Difference: when a struct constructor, an internal call or a tuple converts a
+  calldata argument to memory, `solar` copies it as soon as it evaluates the
+  argument, before the later ones. `solc` evaluates every argument first, then
+  converts. A copy that follows a storage reference waiting for a later
+  state-writing argument waits as well, as in `solc`, and matches it. In the
+  other cases, if assembly moved the calldata slice past the end of calldata,
+  such as `s.offset := 0xffffff` with `s.length := 0`, then
+  `S({a: s, b: x - 1})`,
+  `take(s, x - 1)` with an internal `take(bytes memory, uint256)`, and
+  `(bytes memory m, uint256 y) = (s, x - 1)` revert with empty data in `solar`
+  and with `Panic(0x11)` in `solc` for `x == 0`. For `x == 1` both revert with
+  empty data. For these expressions only the revert data differs. If a later
+  argument ends the frame, with `stop()` in assembly as in
+  `take(s, stopIfZero(x))` for `x == 0`, or with `selfdestruct`, `solc` stops
+  successfully and `solar` reverts with empty data, so the effects of the
+  later argument, such as a `selfdestruct` transfer, happen only in `solc`.
+  With valid calldata, a later argument that reads the free memory pointer in
+  assembly sees the memory the copy allocated, so a successful call can return
+  a different value than in `solc`. A huge forged
+  length fails the copy for another reason, which CODEGEN-014 covers.
+  CODEGEN-015 covers the opposite order, in ABI decoding.
+- Rationale: only a forged or malformed slice fails the copy, both compilers
+  revert, except when a later argument ends the frame, and deferring every
+  conversion would complicate argument lowering. With valid calldata, only
+  assembly sees the allocation, and the copy still runs before a later
+  argument that panics, so a call with a tight gas limit can run out of gas
+  where `solc` panics.
+- Coverage: `tests/ui/codegen/run-call/calldata/calldata_forged_slice_argument_order.sol`.
+
 ### TYPECK-026: `@inheritdoc` references
 
 Status: intentional.
@@ -1358,3 +1612,4 @@ reported.
 
 Coverage: `tests/ui/natspec/inheritdoc/qualified_path.sol` and
 `tests/ui/natspec/inheritdoc/qualified_unresolved.sol`.
+

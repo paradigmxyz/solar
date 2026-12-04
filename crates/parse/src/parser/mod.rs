@@ -7,7 +7,7 @@ use solar_ast::{
 use solar_data_structures::{BumpExt, fmt::or_list};
 use solar_interface::{
     BytePos, Ident, Result, Session, Span, Symbol,
-    diagnostics::DiagCtxt,
+    diagnostics::{Diag, DiagCtxt},
     error_code,
     source_map::{FileName, SourceFile},
 };
@@ -22,6 +22,12 @@ mod yul;
 
 /// Maximum allowed recursive descent depth for selected parser entry points.
 const PARSER_RECURSION_LIMIT: usize = 256;
+
+/// Maximum allowed depth of an expression tree.
+///
+/// The parser builds binary and postfix chains in a loop, so [`PARSER_RECURSION_LIMIT`] does not
+/// bound them, but every pass that walks the tree recurses once per level.
+const PARSER_EXPR_DEPTH_LIMIT: usize = 2500;
 
 /// Solidity and Yul parser.
 ///
@@ -46,6 +52,9 @@ pub struct Parser<'sess, 'ast, 'cb> {
     expected_tokens: Vec<ExpectedToken>,
     /// The span of the last unexpected token.
     last_unexpected_token_span: Option<Span>,
+    /// The error reported at `last_unexpected_token_span` and whether a recovered sequence emitted
+    /// it. Kept only when recovering.
+    last_unexpected_error: Option<(Diag, bool)>,
     /// The current doc-comments.
     docs: Vec<DocComment<'ast>>,
     /// The statements of the blocks being parsed, innermost last.
@@ -72,6 +81,11 @@ pub struct Parser<'sess, 'ast, 'cb> {
 
     /// Current recursion depth for recursive parsing operations.
     recursion_depth: usize,
+    /// Depth of the expression tree under construction, see [`Parser::bump_expr_depth`].
+    expr_depth: usize,
+    /// Height of the tallest type parsed so far inside the type under construction, see
+    /// [`Parser::parse_type`].
+    type_height: usize,
     /// Callback invoked after a top-level import directive is parsed.
     #[allow(clippy::type_complexity)]
     import_callback:
@@ -164,6 +178,7 @@ impl<'sess, 'ast, 'cb> Parser<'sess, 'ast, 'cb> {
             prev_token: Token::DUMMY,
             expected_tokens: Vec::with_capacity(8),
             last_unexpected_token_span: None,
+            last_unexpected_error: None,
             docs: Vec::with_capacity(4),
             stmts: Vec::new(),
             yul_stmts: Vec::new(),
@@ -174,6 +189,8 @@ impl<'sess, 'ast, 'cb> Parser<'sess, 'ast, 'cb> {
             in_modifier: false,
             recover_incomplete_input: sess.opts.unstable.recover_incomplete_input,
             recursion_depth: 0,
+            expr_depth: 0,
+            type_height: 0,
             import_callback: None,
         };
         parser.bump();
@@ -347,6 +364,14 @@ impl<'sess, 'ast, 'cb> Parser<'sess, 'ast, 'cb> {
         if self.token.kind != TokenKind::Eof
             && self.last_unexpected_token_span == Some(self.token.span)
         {
+            // Recovery left the token in place and the parser failed at it again. Return the
+            // error already reported, so the failure unwinds to a sequence that recovers from it
+            // without reporting the token twice.
+            if let Some((diag, _)) = &self.last_unexpected_error {
+                let mut err = self.dcx().err("");
+                *err = diag.clone();
+                return Err(err);
+            }
             panic!("called unexpected twice on the same token");
         }
 
@@ -431,6 +456,9 @@ impl<'sess, 'ast, 'cb> Parser<'sess, 'ast, 'cb> {
             err = err.span_label(self.token.span, "unexpected token");
         }
 
+        if self.recover_incomplete_input {
+            self.last_unexpected_error = Some(((*err).clone(), false));
+        }
         Err(err)
     }
 
@@ -446,7 +474,7 @@ impl<'sess, 'ast, 'cb> Parser<'sess, 'ast, 'cb> {
         match self.expect(TokenKind::Semi) {
             Ok(_) => Ok(()),
             Err(err) if recover => {
-                err.emit();
+                self.emit_recovered(err);
                 Ok(())
             }
             Err(err) => Err(err),
@@ -763,6 +791,9 @@ impl<'sess, 'ast, 'cb> Parser<'sess, 'ast, 'cb> {
         let mut first = true;
         let mut recovered = Recovered::No;
         let mut trailing = false;
+        let is_block = self.recover_incomplete_input
+            && ket == TokenKind::CloseDelim(Delimiter::Brace)
+            && sep.sep.is_none();
 
         loop {
             let required_first = first && !allow_empty;
@@ -794,13 +825,26 @@ impl<'sess, 'ast, 'cb> Parser<'sess, 'ast, 'cb> {
                 }
             }
 
+            let lo = self.token.span;
             match f(self) {
                 Ok(value) => push(self, value),
-                Err(err) if self.can_recover_sequence(ket) => {
-                    err.emit();
-                    if ket == TokenKind::CloseDelim(Delimiter::Brace)
-                        && sep.sep.is_none()
-                        && self.token.kind == TokenKind::Semi
+                Err(err)
+                    if self.can_recover_sequence(ket) || (is_block && self.token.span == lo) =>
+                {
+                    self.emit_recovered(err);
+                    // A block skips the token that it cannot parse a statement at, and a stray `;`,
+                    // `)` or `]` after a failed statement, so that recovery always advances.
+                    if is_block
+                        && self.token.kind != ket
+                        && !self.token.is_eof()
+                        && (self.token.span == lo
+                            || matches!(
+                                self.token.kind,
+                                TokenKind::Semi
+                                    | TokenKind::CloseDelim(
+                                        Delimiter::Parenthesis | Delimiter::Bracket
+                                    )
+                            ))
                     {
                         self.bump();
                         continue;
@@ -835,6 +879,24 @@ impl<'sess, 'ast, 'cb> Parser<'sess, 'ast, 'cb> {
         }
 
         Ok(recovered)
+    }
+
+    /// Emits an error that a sequence recovers from, unless it already emitted the same error.
+    fn emit_recovered(&mut self, err: PErr<'sess>) {
+        if self.is_reported_error(&err) {
+            return err.cancel();
+        }
+        if let Some((diag, emitted)) = &mut self.last_unexpected_error
+            && *diag == *err
+        {
+            *emitted = true;
+        }
+        err.emit();
+    }
+
+    /// Returns `true` if `err` replays the last unexpected-token error, which was already emitted.
+    fn is_reported_error(&self, err: &PErr<'sess>) -> bool {
+        matches!(&self.last_unexpected_error, Some((diag, true)) if *diag == **err)
     }
 
     fn can_recover_sequence(&self, ket: TokenKind) -> bool {
@@ -988,6 +1050,32 @@ impl<'sess, 'ast, 'cb> Parser<'sess, 'ast, 'cb> {
         };
         self.recursion_depth -= 1;
         res
+    }
+
+    /// Adds a level to the depth of the expression under construction, and checks it against
+    /// [`PARSER_EXPR_DEPTH_LIMIT`].
+    ///
+    /// `expr_depth` holds the depth of the expression the current `parse_binary_expr` call has
+    /// built so far, including its nested expressions, which merge their depth in when they finish.
+    #[inline]
+    fn bump_expr_depth(&mut self) -> PResult<'sess, ()> {
+        self.expr_depth += 1;
+        self.check_expr_depth()
+    }
+
+    /// Errors when the depth of the expression under construction exceeds
+    /// [`PARSER_EXPR_DEPTH_LIMIT`].
+    #[inline]
+    fn check_expr_depth(&mut self) -> PResult<'sess, ()> {
+        if self.expr_depth > PARSER_EXPR_DEPTH_LIMIT {
+            return Err(self.expr_depth_limit_reached());
+        }
+        Ok(())
+    }
+
+    #[cold]
+    fn expr_depth_limit_reached(&mut self) -> PErr<'sess> {
+        self.dcx().err_at(self.token.span, "expression is too deeply nested")
     }
 
     #[cold]
@@ -1288,9 +1376,9 @@ fn parse_natspec(
         }
     };
 
-    // Iterate over each line and look for tags.
+    // Iterate over each line and look for tags. As in solc, a line ends at LF, CR LF or a lone CR.
     let mut prev_line_end = 0;
-    for line_end in memchr::memchr_iter(b'\n', bytes).chain(std::iter::once(bytes.len())) {
+    for line_end in memchr::memchr2_iter(b'\n', b'\r', bytes).chain(std::iter::once(bytes.len())) {
         if let Some(tag_offset) = memchr::memchr(b'@', &bytes[line_start..line_end])
             && is_line_start(line_start, line_start + tag_offset)
         {

@@ -1,6 +1,5 @@
 //! Optimization and transformation passes for the Solar compiler.
 
-pub(crate) mod bit_scan;
 pub(crate) mod byte_loops;
 pub(crate) mod byte_run;
 pub(crate) mod call_cleanup;
@@ -61,6 +60,7 @@ pub(crate) mod sroa;
 pub(crate) mod static_alloc;
 pub(crate) mod storage_dse;
 pub(crate) mod storage_promotion;
+pub(crate) mod switch_lookup;
 mod utils;
 
 pub(crate) mod word_sequence;

@@ -20,15 +20,16 @@
 use crate::{
     backend::evm::{ir::compact_pushes, op, select},
     mir::{
-        AbiLayout, AbiType, BlockId, Builtin, CallOutput, CallPolicy, Callee, CheckedOp, Function,
-        FunctionAttributes, Hotness, ImmutableEncoding, InstId, InstKind, MirType, Module, Op,
-        Terminator, ValueId, analysis::AddressSpace, immutable::immutable_push_type_size,
-        memory::EvmMemoryLayout,
+        AbiLayout, AbiParamType, AbiParamTypeRef, AbiType, BlockId, Builtin, CallOutput,
+        CallPolicy, Callee, CheckedOp, Function, FunctionAttributes, Hotness, ImmutableEncoding,
+        InstId, InstKind, MirType, Module, Op, Terminator, ValueId, analysis::AddressSpace,
+        immutable::immutable_push_type_size, memory::EvmMemoryLayout,
     },
 };
 use alloy_primitives::U256;
 use smallvec::SmallVec;
 use solar_config::{EvmVersion, OptimizationMode, Tune};
+use solar_data_structures::map::FxHashMap;
 use solar_evmir::gas::since;
 use solar_sema::Gcx;
 use std::{cmp::Ordering, ops};
@@ -211,6 +212,12 @@ impl Target {
     /// The code size below which a module counts as small when its copies are weighed against
     /// it: a contract built around a loop or two, a sixth of EIP-170's limit.
     pub(crate) const SMALL_CODE_BYTES: u64 = 4_096;
+    /// Bounds cumulative bytecode growth per artifact of the switches the backend lowers under
+    /// the runtime-gas objective without an execution estimate. The external selector switch
+    /// weighs its deposit against its expected calls instead.
+    ///
+    /// Keep this a round policy limit rather than fitting it to a corpus transition.
+    pub(crate) const MAX_SWITCH_GAS_CODE_GROWTH: usize = 192;
 
     /// The optimizer runs from which loop unrolling and peeling pay under [`Tune::Jit`], the
     /// default 200: a JIT compiles the copies to straight-line machine code, so an unrolled loop
@@ -220,6 +227,17 @@ impl Target {
     /// [`Tune::Jit`]: a JIT keeps a 256-bit word in four registers, and a loop that carries more
     /// spills them to the stack on every iteration, as an unrolled sum over an array did.
     pub(crate) const JIT_MAX_UNROLLED_LOOP_WORDS: usize = 3;
+
+    /// Bytes each node of an ABI type adds to its inline decoder under the gas objective, counting
+    /// a byte string, which checks and copies its data, as two nodes: one more `-Ogas` calldata
+    /// decode of a `uint256[]`, two nodes, adds 86 bytes, and one of a
+    /// `(address, uint256, bytes)[]`, six nodes, adds 237.
+    const ABI_DECODE_NODE_BYTES: u64 = 40;
+    /// The most bytes the repeated inline copies of one ABI decoder may add under the gas
+    /// objective, a small module's worth. Below it each copy saves the call of a shared helper;
+    /// above it a type that repeats a dynamic member at every level of a tree would double its
+    /// code with each level.
+    const MAX_ABI_DECODE_COPY_BYTES: u64 = Self::SMALL_CODE_BYTES;
 
     /// The model of the session's EVM version and optimizer runs for code optimized for
     /// `optimization`, resolved by [`OptimizationMode::select`] after any
@@ -542,13 +560,14 @@ impl Target {
 
     /// Whether a width test, that a word fits in `bits` bits when `fits` and that it does not
     /// otherwise, is the shift `x >> bits` against zero rather than the comparison with its limit
-    /// (`x < 2^bits`, `x > 2^bits - 1`). A `branch` reads the word of a test of the other sense
-    /// for free, and a `value` pays for its zero test: an `ISZERO` to turn the word into a fit, or
-    /// [`Self::ne_zero`] to turn it into a boolean. The comparison pays the push of its limit, as
-    /// the compact-push pass leaves it, which grows with `bits`. The shift wins when it is no
-    /// dearer in bytes and gas and cheaper in one; equal prices keep the comparison. A shift that
-    /// saves bytes and costs gas is taken as a compact recipe is, by [`Self::compacts_immediate`].
-    /// Without shifts only the comparison exists.
+    /// (`x < 2^bits`, `x > 2^bits - 1`). A `branch` that jumps when the word is nonzero reads it
+    /// for free: one that jumps when the test holds, for a test that the word does not fit, and
+    /// one that jumps when it fails, for a fits test. Any other read pays for its zero test: an
+    /// `ISZERO` to turn the word into a fit, or [`Self::ne_zero`] to turn it into a boolean. The
+    /// comparison pays the push of its limit, as the compact-push pass leaves it, which grows with
+    /// `bits`. The shift wins when it is no dearer in bytes and gas and cheaper in one; equal
+    /// prices keep the comparison. A shift that saves bytes and costs gas is taken as a compact
+    /// recipe is, by [`Self::compacts_immediate`]. Without shifts only the comparison exists.
     pub(crate) fn shifts_bits_test(
         &self,
         bits: u32,
@@ -560,12 +579,13 @@ impl Target {
             return false;
         }
         let zero_tests = match (fits, branch) {
-            (false, true) => Cost::ZERO,
-            (true, _) => self.opcode(op::ISZERO),
+            (_, true) => Cost::ZERO,
+            (true, false) => self.opcode(op::ISZERO),
             (false, false) => self.ne_zero().0,
         };
         let shift = self.push(U256::from(bits)) + self.opcode(op::SHR) + zero_tests;
-        let compare = if fits {
+        // A branch that jumps when a fits test fails inverts the comparison to `x > 2^bits - 1`.
+        let compare = if fits && !branch {
             self.emitted_push(U256::ONE << bits, in_loop) + self.opcode(op::LT)
         } else {
             self.emitted_push((U256::ONE << bits) - U256::ONE, in_loop) + self.opcode(op::GT)
@@ -1715,6 +1735,161 @@ impl Target {
         let after = self.opcodes(&[op::DUP1, op::NOT, op::SWAP1, op::SUB]);
         self.dominates(after, before)
     }
+
+    /// Whether `copies` inline copies of the decoder of `ty` share one helper instead. The size
+    /// objective and `-O none` share any repeated decoder. The gas objective keeps the copies
+    /// inline, each saving a call, until the bytes of the copies beyond the first pass
+    /// [`Self::MAX_ABI_DECODE_COPY_BYTES`].
+    pub(crate) fn shares_abi_decoder(&self, ty: &AbiParamType, copies: usize) -> bool {
+        let extra = (copies as u64).saturating_sub(1);
+        copies >= 2
+            && (!self.optimization.is_gas()
+                || extra
+                    .saturating_mul(abi_param_type_nodes(ty))
+                    .saturating_mul(Self::ABI_DECODE_NODE_BYTES)
+                    > Self::MAX_ABI_DECODE_COPY_BYTES)
+    }
+
+    /// Whether a packed lookup that costs `lookup` (the gas of one execution and its bytes)
+    /// replaces a switch on the sorted `keys` whose case blocks only pass literals to one join.
+    /// Each entry of `blocks` is one case target: the keys that reach it and the pushes of its
+    /// literals. A default block that the lookup also replaces reaches no key. A case that enters
+    /// the join directly counts as a block too: the scan keeps the switch value on the stack, so
+    /// the edge lands on a block that pops it.
+    ///
+    /// The switch is priced by [`Self::literal_switch`]. Size builds take the fewer bytes. Gas
+    /// builds weigh both over the deployment's lifetime, the gas of each expected execution
+    /// against the deposit of the bytes, with [`Self::UNCOUNTED_LOOP_ITERATIONS`] executions a
+    /// run for a switch that runs repeatedly, inside a loop or in a function that a loop calls,
+    /// so a hot switch at high runs keeps its jump table when the lookup costs more gas each
+    /// time. There, since the trip count is unknown, a gas build never trades more gas per
+    /// execution for bytes: in a decoder's sequence loop, lookups of four and five words saved
+    /// 909 bytes and cost 1.1% more gas at 200 runs. Ties keep the switch.
+    pub(crate) fn switch_lookup_pays(
+        &self,
+        keys: &[U256],
+        blocks: &[(u32, Cost)],
+        lookup: Cost,
+        in_loop: bool,
+    ) -> bool {
+        let switch = self.literal_switch(keys, blocks);
+        if self.optimization.is_size() {
+            return self.cmp(lookup, switch) == Ordering::Less;
+        }
+        // NOTE: Both sides assume the value hits a case, as `literal_switch` prices only hits. A
+        // value outside a stride table's span skips to the default after one bounds check, so a
+        // loop whose values mostly miss can pay more for the lookup: 26 gas per iteration for a
+        // dense 40-key switch.
+        if in_loop && self.runtime_gas(lookup) > self.runtime_gas(switch) {
+            return false;
+        }
+        let iterations = if in_loop { Self::UNCOUNTED_LOOP_ITERATIONS } else { 1 };
+        let lifetime = |cost: Cost| {
+            u128::from(self.runtime_gas(cost))
+                * u128::from(self.expected_executions)
+                * u128::from(iterations)
+                + u128::from(cost.bytes) * u128::from(self.byte_gas())
+        };
+        lifetime(lookup) < lifetime(switch)
+    }
+
+    /// Estimated cost of a switch on the sorted `keys` whose case `blocks`, as in
+    /// [`Self::switch_lookup_pays`], only push literals and reach one join: the bytes of the
+    /// dispatch and the blocks, and the gas of a hit averaged over the keys. The dispatch follows
+    /// the switch planner among three of its shapes: a linear scan, a binary search, and a bounds
+    /// check with an indexed jump into a stride table of `JUMPDEST PUSH2 case JUMP` stubs, which
+    /// the planner prices when it plans with the widest label. Size builds take the fewest bytes;
+    /// gas builds take the least gas among the shapes no more than
+    /// [`Self::MAX_SWITCH_GAS_CODE_GROWTH`] bytes larger than the scan, as the planner does for a
+    /// switch without an execution estimate when the artifact's growth budget is untouched; and
+    /// `-O none` scans. Each block lands, pushes its literals, and jumps to the join, except one
+    /// laid out before the join, which falls through. Misses, the default's own jump, the
+    /// planner's other shapes, and the budget that earlier switches of the artifact spent are
+    /// left out.
+    fn literal_switch(&self, keys: &[U256], blocks: &[(u32, Cost)]) -> Cost {
+        let (Some(&low), Some(&high)) = (keys.first(), keys.last()) else { return Cost::ZERO };
+        let count = keys.len() as u32;
+        // The bytes of `code`, with the gas and steps of `executed` averaged over the keys.
+        let priced = |code: Cost, executed: Cost| Cost {
+            gas: executed.gas / count,
+            bytes: code.bytes,
+            steps: executed.steps / count,
+        };
+        // dup1; push key; eq; push case; jumpi, with `iszero` for a zero key
+        let tests = keys
+            .iter()
+            .map(|&key| {
+                let compare = if key.is_zero() {
+                    self.opcode(op::ISZERO)
+                } else {
+                    self.push(key) + self.opcode(op::EQ)
+                };
+                self.dup() + compare + self.label_push() + self.opcode(op::JUMPI)
+            })
+            .collect::<Vec<_>>();
+        let all_tests = tests.iter().copied().sum::<Cost>();
+        // The i-th key runs the first i + 1 tests.
+        let mut prefix = Cost::ZERO;
+        let mut scanned = Cost::ZERO;
+        for &test in &tests {
+            prefix += test;
+            scanned += prefix;
+        }
+        let linear = priced(all_tests, scanned);
+        // A balanced tree runs an ordering test on each level and an equality test at its leaf,
+        // and holds an ordering test for every key but one besides the equality tests.
+        let depth = count.next_power_of_two().trailing_zeros();
+        let binary =
+            priced(all_tests.times(2).saturating_sub(tests[0]), all_tests.times(depth + 1));
+        // [push low; sub]; dup1; push range; gt; push default; jumpi;
+        // push stride; mul; push table; add; jump; table: (jumpdest; push case; jump) * range
+        let range = high - low + U256::ONE;
+        let normalize =
+            if low.is_zero() { Cost::ZERO } else { self.push(low) + self.opcode(op::SUB) };
+        let stub = self.opcode(op::JUMPDEST) + self.label_push() + self.opcode(op::JUMP);
+        let indexed = normalize
+            + self.dup()
+            + self.push(range)
+            + self.opcode(op::GT)
+            + self.label_push()
+            + self.opcode(op::JUMPI)
+            + self.push(U256::from(stub.bytes))
+            + self.opcode(op::MUL)
+            + self.label_push()
+            + self.opcode(op::ADD)
+            + self.opcode(op::JUMP)
+            + stub;
+        let table = Cost::new(0, stub.bytes).times(u32::try_from(range).unwrap_or(u32::MAX) - 1);
+        let dense = priced(indexed + table, indexed.times(count));
+        let shapes = [linear, binary, dense];
+        let dispatch = match self.optimization {
+            OptimizationMode::None => linear,
+            OptimizationMode::Size => shapes.into_iter().min_by(|&a, &b| self.cmp(a, b)).unwrap(),
+            // The least gas among the shapes at most `MAX_SWITCH_GAS_CODE_GROWTH` bytes larger
+            // than the scan, which always qualifies.
+            _ => {
+                let limit = linear.bytes.saturating_add(Self::MAX_SWITCH_GAS_CODE_GROWTH as u32);
+                shapes
+                    .into_iter()
+                    .filter(|shape| shape.bytes <= limit)
+                    .min_by_key(|&shape| (self.runtime_gas(shape), shape.bytes))
+                    .unwrap()
+            }
+        };
+        // jumpdest; push literals; push join; jump
+        let jump = self.label_push() + self.opcode(op::JUMP);
+        let mut code = Cost::ZERO;
+        let mut executed = Cost::ZERO;
+        for &(reached, literals) in blocks {
+            let block = self.opcode(op::JUMPDEST) + literals + jump;
+            code += block;
+            executed += block.times(reached);
+        }
+        if !blocks.is_empty() {
+            code = code.saturating_sub(jump);
+        }
+        dispatch + priced(code, executed)
+    }
 }
 
 /// Estimates the instructions an `abi_encode` of `ty` expands into after `lower-abi-encode`.
@@ -1739,10 +1914,30 @@ fn abi_layout_expansion(layout: &AbiLayout) -> usize {
     layout.types.iter().map(abi_type_expansion).sum()
 }
 
+/// Returns the number of nodes in `ty`, counting a byte string as two, which sizes its inline
+/// decoder. Each shared node is counted along every path to it, but walked once.
+fn abi_param_type_nodes(ty: &AbiParamType) -> u64 {
+    fn count<'a>(ty: &'a AbiParamType, memo: &mut FxHashMap<&'a AbiParamTypeRef, u64>) -> u64 {
+        let own = if matches!(ty, AbiParamType::Bytes) { 2 } else { 1 };
+        ty.children().fold(own, |sum, child| {
+            let nodes = match memo.get(child) {
+                Some(&nodes) => nodes,
+                None => {
+                    let nodes = count(child, memo);
+                    memo.insert(child, nodes);
+                    nodes
+                }
+            };
+            sum.saturating_add(nodes)
+        })
+    }
+    count(ty, &mut FxHashMap::default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{ExtCallKind, Immediate, Instruction, PtrLocation, Value};
+    use crate::mir::{ExtCallKind, Immediate, Instruction, PtrLocation, Value, ValueLayout};
     use solar_interface::Ident;
     use std::fmt::Write;
 
@@ -1906,6 +2101,12 @@ mod tests {
         // A limit as short as the shift's own push keeps the comparison on equal prices.
         assert!(!gas.shifts_bits_test(8, false, true, false));
         assert!(!gas.shifts_bits_test(1, true, false, false));
+        // A branch that jumps when `x < 2^16` fails reads `x >> 16` for free, a byte shorter than
+        // the inverted `x > 0xffff`; as a value, the shift's `ISZERO` makes it dearer than
+        // `x < 0x10000`. At `2^8` the inverted limit is a `PUSH1` and ties.
+        assert!(gas.shifts_bits_test(16, true, true, false));
+        assert!(!gas.shifts_bits_test(16, true, false, false));
+        assert!(!gas.shifts_bits_test(8, true, true, false));
         // Without shifts only the comparison exists.
         let legacy = Target::with(EvmVersion::Byzantium, OptimizationMode::Gas, 200);
         assert!(!legacy.shifts_bits_test(64, false, true, false));
@@ -2726,5 +2927,87 @@ mod tests {
             target.terminator_estimate(&Terminator::Return { values: smallvec::smallvec![] }),
             target.internal_return(0, 0)
         );
+    }
+
+    #[test]
+    fn abi_decoders_share_by_copy_bytes() {
+        let word = || AbiParamType::Scalar(ValueLayout::Address);
+        let node = AbiParamTypeRef::new;
+        let array = AbiParamType::DynamicArray(node(word()));
+        let call = AbiParamType::DynamicArray(node(AbiParamType::Tuple(
+            [node(word()), node(word()), node(AbiParamType::Bytes)].into(),
+        )));
+        // `struct S { T a; T b; }` over `struct T { uint256[] a; }`, nested ten times: 4,095 nodes.
+        let mut tree = AbiParamType::Tuple([node(array.clone())].into());
+        for _ in 0..10 {
+            let inner = node(tree);
+            tree = AbiParamType::Tuple([inner.clone(), inner].into());
+        }
+        let gas = Target::with(EvmVersion::Cancun, OptimizationMode::Gas, 200);
+        // Two copies of a `uint256[]` or of a `Call[]` decoder add 80 and 240 bytes.
+        assert!(!gas.shares_abi_decoder(&array, 2));
+        assert!(!gas.shares_abi_decoder(&call, 2));
+        // Two copies of the tree add 163,800 bytes.
+        assert!(gas.shares_abi_decoder(&tree, 2));
+        assert!(!gas.shares_abi_decoder(&tree, 1));
+        // 51 extra copies of a `uint256[]` decoder add 4,080 bytes, 52 add 4,160.
+        assert!(!gas.shares_abi_decoder(&array, 52));
+        assert!(gas.shares_abi_decoder(&array, 53));
+        for optimization in [OptimizationMode::Size, OptimizationMode::None] {
+            let target = Target::with(EvmVersion::Cancun, optimization, 200);
+            assert!(target.shares_abi_decoder(&array, 2));
+            assert!(!target.shares_abi_decoder(&tree, 1));
+        }
+    }
+
+    #[test]
+    fn switch_lookups_replace_literal_switches_by_objective() {
+        let target = |optimization, runs| Target::with(EvmVersion::Osaka, optimization, runs);
+        // One case block per key, pushing a literal, and a default pushing zero.
+        let switch = |keys: &[u64]| {
+            let target = target(OptimizationMode::Gas, 200);
+            let mut blocks =
+                keys.iter().map(|&k| (1, target.push(U256::from(k * 300 + 1)))).collect::<Vec<_>>();
+            blocks.push((0, target.push(U256::ZERO)));
+            (keys.iter().copied().map(U256::from).collect::<Vec<_>>(), blocks)
+        };
+        let (keys, blocks) = switch(&(0..30).collect::<Vec<_>>());
+        // Thirty keys take the stride table: a 71-gas hit through 150 bytes of stubs, and 407
+        // bytes with the case blocks.
+        let gas = target(OptimizationMode::Gas, 200);
+        assert_eq!(gas.literal_switch(&keys, &blocks), Cost::new(71, 407).with_steps(17));
+        let size = target(OptimizationMode::Size, 200);
+        assert_eq!(size.literal_switch(&keys, &blocks), Cost::new(71, 407).with_steps(17));
+        // A two-word lookup is smaller and cheaper everywhere.
+        let two_words = Cost::new(60, 80);
+        for in_loop in [false, true] {
+            assert!(gas.switch_lookup_pays(&keys, &blocks, two_words, in_loop));
+            assert!(size.switch_lookup_pays(&keys, &blocks, two_words, in_loop));
+        }
+        // A lookup of more words repays its gas with the deposit at 200 runs, but not inside a
+        // loop or at a million runs.
+        let five_words = Cost::new(100, 220);
+        assert!(gas.switch_lookup_pays(&keys, &blocks, five_words, false));
+        assert!(!gas.switch_lookup_pays(&keys, &blocks, five_words, true));
+        let hot = target(OptimizationMode::Gas, 1_000_000);
+        assert!(!hot.switch_lookup_pays(&keys, &blocks, five_words, false));
+        assert!(size.switch_lookup_pays(&keys, &blocks, five_words, true));
+        // Two keys take a linear scan of 45 gas and 31 bytes; a lookup one byte larger loses a
+        // size build and wins a gas build.
+        let (keys, blocks) = switch(&[0, 1]);
+        assert_eq!(gas.literal_switch(&keys, &blocks), Cost::new(45, 31).with_steps(10));
+        let lookup = Cost::new(40, 32);
+        assert!(!size.switch_lookup_pays(&keys, &blocks, lookup, false));
+        assert!(gas.switch_lookup_pays(&keys, &blocks, lookup, false));
+        // Ties keep the switch.
+        assert!(!gas.switch_lookup_pays(&keys, &blocks, Cost::new(45, 31), false));
+        // Six keys spread over 256 values would need a 1,280-byte stride table, past the planner's
+        // gas growth budget, so a gas build scans or searches them: an 89-gas hit through 96
+        // bytes. A 146-byte lookup of 195 gas, as measured for them, loses under both objectives.
+        let (keys, blocks) = switch(&[0, 50, 100, 150, 200, 255]);
+        assert_eq!(gas.literal_switch(&keys, &blocks), Cost::new(89, 96).with_steps(20));
+        let lookup = Cost::new(195, 146);
+        assert!(!gas.switch_lookup_pays(&keys, &blocks, lookup, false));
+        assert!(!size.switch_lookup_pays(&keys, &blocks, lookup, false));
     }
 }

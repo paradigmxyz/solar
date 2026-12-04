@@ -44,7 +44,7 @@ use thread_local::ThreadLocal;
 pub use crate::natspec::NatSpecView;
 
 mod print;
-pub(crate) use print::{Component, TySolcPrinter};
+pub(crate) use print::{Component, Literal, TySolcPrinter};
 pub use print::{TyAbiPrinter, TyAbiPrinterMode};
 
 mod common;
@@ -122,19 +122,20 @@ pub(crate) struct AstFacts<'gcx> {
     /// The type solc gives an expression where it differs from the type of type checking: the
     /// common type of the operands of a comparison or a logical operation.
     pub(crate) solc_tys: FxHashMap<hir::ExprId, Ty<'gcx>>,
-    /// The Yul identifiers that name a variable, with their suffix, ordered by position.
+    /// The Yul identifiers that name a variable or a library, with their suffix, ordered by
+    /// position.
     pub(crate) yul_references: Vec<YulReference>,
 }
 
-/// A Yul identifier that names a variable, such as `x` or `x.slot`.
+/// A Yul identifier that names a variable or a library, such as `x`, `x.slot` or `L`.
 #[derive(Clone, Copy, Debug)]
 pub struct YulReference {
     /// The span of the identifier, with its suffix.
     pub span: Span,
     /// The suffix of the identifier: `slot`, `offset`, `length`, `address` or `selector`.
     pub suffix: Option<Symbol>,
-    /// The variable the identifier names.
-    pub declaration: hir::VariableId,
+    /// The variable or library the identifier names.
+    pub declaration: hir::ItemId,
 }
 
 /// The target selected for a call callee expression.
@@ -321,6 +322,8 @@ struct StructChains {
     direct_depth: Option<u32>,
     /// Whether a chain of any references reaches a cycle.
     reaches_cycle: bool,
+    /// The strongly connected component of the struct in the graph of any references.
+    component: usize,
 }
 
 /// How an internal call resolves in the most-derived contract.
@@ -336,7 +339,6 @@ pub enum CallDispatch {
 
 /// Reference to the [global context](GlobalCtxt).
 #[derive(Clone, Copy)]
-#[cfg_attr(feature = "nightly", rustc_pass_by_value)]
 pub struct Gcx<'gcx>(&'gcx GlobalCtxt<'gcx>);
 
 impl<'gcx> std::ops::Deref for Gcx<'gcx> {
@@ -1928,11 +1930,11 @@ fn function_call_ops(gcx: _, id: hir::FunctionId) -> &'gcx [call_graph::CallOp] 
     gcx.cached_arena().alloc_slice_fill_iter(call_graph::record_function(gcx, id))
 }
 
-/// Returns what the initializer of the given constant reaches, before a contract resolves the
+/// Returns what the initializer of the given variable reaches, before a contract resolves the
 /// overrides its calls dispatch to.
-fn constant_call_ops(gcx: _, id: hir::VariableId) -> &'gcx [call_graph::CallOp] {
+fn initializer_call_ops(gcx: _, id: hir::VariableId) -> &'gcx [call_graph::CallOp] {
     assert!(gcx.has_typeck_results(), "call operations require type checking");
-    gcx.cached_arena().alloc_slice_fill_iter(call_graph::record_constant(gcx, id))
+    gcx.cached_arena().alloc_slice_fill_iter(call_graph::record_initializer(gcx, id))
 }
 
 fn all_contract_items(gcx: _, id: hir::ContractId) -> &'gcx call_graph::ReferencedItems {
@@ -2182,23 +2184,37 @@ pub fn struct_recursiveness(gcx: _, id: hir::StructId) -> Recursiveness {
     Recursiveness::Infinite(gcx.dcx().emit_err_code(gcx.item_span(id), code, msg))
 }
 
+/// Returns the strongly connected component of the given struct in the graph of structs that hold
+/// structs in storage. Structs on one cycle share a component.
+pub fn struct_component(gcx: _, id: hir::StructId) -> usize {
+    gcx.struct_chains(())[id].component
+}
+
 /// Returns the reference chains of every struct.
 fn struct_chains(gcx: _, key: ()) -> &'gcx IndexSlice<hir::StructId, [StructChains]> {
     type Edges = IndexVec<hir::StructId, SmallVec<[hir::StructId; 2]>>;
 
     /// Returns the number of structs in the longest chain of references from each struct, or
-    /// `None` if the struct reaches a cycle.
-    fn chain_depths(edges: &Edges) -> IndexVec<hir::StructId, Option<u32>> {
+    /// `None` if the struct reaches a cycle, and the component of each struct.
+    fn chain_depths(
+        edges: &Edges,
+    ) -> (IndexVec<hir::StructId, Option<u32>>, IndexVec<hir::StructId, usize>) {
         let mut depths = IndexVec::from_vec(vec![None; edges.len()]);
+        let mut components = IndexVec::from_vec(vec![0; edges.len()]);
         // Components come in reverse topological order, so referenced structs come first.
-        for scc in graph::sccs(edges.len(), |id: hir::StructId| edges[id].iter().copied()) {
+        for (component, scc) in
+            graph::sccs(edges.len(), |id: hir::StructId| edges[id].iter().copied()).iter().enumerate()
+        {
+            for &id in scc {
+                components[id] = component;
+            }
             let id = scc[0];
             if scc.len() == 1 && !edges[id].contains(&id) {
                 depths[id] =
                     edges[id].iter().try_fold(1, |max, &other| Some(max.max(depths[other]? + 1)));
             }
         }
-        depths
+        (depths, components)
     }
 
     let len = gcx.hir.strukt_ids().len();
@@ -2218,10 +2234,41 @@ fn struct_chains(gcx: _, key: ()) -> &'gcx IndexSlice<hir::StructId, [StructChai
         direct.push(direct_refs);
         any.push(any_refs);
     }
-    let chains = chain_depths(&direct).into_iter().zip(chain_depths(&any)).map(|(direct, any)| {
-        StructChains { direct_depth: direct, reaches_cycle: any.is_none() }
-    });
+    let (direct_depths, _) = chain_depths(&direct);
+    let (any_depths, components) = chain_depths(&any);
+    let chains = direct_depths.into_iter().zip(any_depths).zip(components).map(
+        |((direct, any), component)| StructChains {
+            direct_depth: direct,
+            reaches_cycle: any.is_none(),
+            component,
+        },
+    );
     IndexSlice::from_slice(gcx.bump().alloc_from_iter(chains))
+}
+
+/// Returns the position of each source in the order solc parses them, like `CompilerStack::parse`:
+/// the given sources by name, then the sources its import callback loads, each source's new
+/// imports by name as the source is parsed.
+pub(crate) fn source_parse_order(gcx: _, key: ()) -> &'gcx IndexSlice<hir::SourceId, [usize]> {
+    let by_name = |&id: &hir::SourceId| gcx.hir.source(id).file.name.source_unit_name_key();
+    let mut queue =
+        gcx.hir.source_ids().filter(|&id| !gcx.hir.source(id).imported).collect::<Vec<_>>();
+    queue.sort_by_cached_key(by_name);
+    let mut seen = queue.iter().copied().collect::<FxHashSet<_>>();
+    let mut i = 0;
+    while let Some(&id) = queue.get(i) {
+        i += 1;
+        let mut new =
+            gcx.hir.source(id).imports.iter().map(|&(_, import)| import).collect::<Vec<_>>();
+        new.retain(|&import| seen.insert(import));
+        new.sort_by_cached_key(by_name);
+        queue.extend(new);
+    }
+    let mut order = IndexVec::from_vec(vec![usize::MAX; gcx.hir.sources().len()]);
+    for (position, id) in queue.into_iter().enumerate() {
+        order[id] = position;
+    }
+    IndexSlice::from_slice(gcx.bump().alloc_slice_copy(order.as_raw_slice()))
 }
 
 /// Returns the size of the given struct's ABI encoding, or `None` if it is dynamically encoded.
@@ -2300,7 +2347,11 @@ fn interface_function_ty_checked<'gcx>(
             let kind = f.description();
             let msg = format!("{subject} cannot be parameter or return types of public {kind}s");
             let span = gcx.hir.variable(var_id).ty.span;
-            result = Err(gcx.dcx().emit_err(span, msg));
+            let mut diag = gcx.dcx().err(msg).code(error_code!(4103)).span(span);
+            if c.kind.is_library() && subject == "recursive types" {
+                diag = diag.help("pass recursive structs to libraries as storage pointers");
+            }
+            result = Err(diag.emit());
         }
     }
     if result.is_err() {
@@ -2548,7 +2599,6 @@ fn log_cache_query_result(result: &dyn fmt::Debug, hit: bool) {
 mod call_arg_tests {
     use super::*;
     use crate::{Compiler, hir::Visit};
-    use solar_data_structures::Never;
     use solar_interface::{Session, config::CompileOpts};
     use std::{collections::BTreeMap, ops::ControlFlow, path::PathBuf};
 
@@ -2558,7 +2608,7 @@ mod call_arg_tests {
     }
 
     impl<'hir> Visit<'hir> for CallCollector<'hir> {
-        type BreakValue = Never;
+        type BreakValue = !;
 
         fn hir(&self) -> &'hir hir::Hir<'hir> {
             self.hir

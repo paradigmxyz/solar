@@ -97,7 +97,8 @@
 //! increase only when the bytes saved repay it under [`Target::deposit_repays_gas`], so estimated
 //! loop trips alone cannot fund more setup. Size mode reserves a jump's
 //! bytes as a margin: small local savings can disrupt later outlining. Within the defining block,
-//! materialization waits until the first use, or the terminator if only successors need it.
+//! the plan materializes the word at the first use, or the terminator if only successors need it,
+//! and the final hoist below may push it earlier.
 //!
 //! `-O none` takes the first plan: it plans each function once, with preheader loop layouts and
 //! without the operand copy trials, the result swap or constant retention, so the code may use
@@ -134,6 +135,13 @@
 //! Nothing bounds the stack at the EVM's 1024 words: a call chain that grows past it fails at run
 //! time, as in solc. The EVM IR verifier warns about code whose final depth provably exceeds it.
 //!
+//! The planner pushes each materialized word where its consumer needs it, on top of the words the
+//! block computed before, and sinks it with swaps when it belongs below them. Once the function's
+//! plan is final, the `hoist` pass pushes such a word where the stack has the height it ends at,
+//! and renumbers the copies and swaps in between, when the cost model prices the renumbered
+//! operations below the swaps it removes. It runs on the chosen plan only, in blocks that are not
+//! cold, and not at `-O none`.
+//!
 //! A function whose body, module facts, and cost model equal those of a function planned before in
 //! the compilation takes that plan instead of planning again; see `cache`.
 //!
@@ -163,6 +171,7 @@ use solar_data_structures::sync;
 mod cache;
 pub(in crate::backend::evm) use cache::PlanCache;
 mod emit;
+mod hoist;
 mod plan;
 mod rebuild;
 mod shuffle;
@@ -204,6 +213,10 @@ impl Want {
 enum Step {
     /// A physical stack operation.
     Stack(StackOp),
+    /// A `DUP` of the word at the given depth, where `value` is the value that word holds, if any.
+    /// The planner emits every `DUP` as this step. The value only names the copy for debug info:
+    /// it never changes the code.
+    Dup(u8, Option<ValueId>),
     /// Pushes a fresh copy of a value that is materialized at each use.
     Materialize(ValueId),
     /// Pushes a spilled value from its slot.
@@ -218,6 +231,8 @@ enum Step {
     Filler,
     /// Starts an instruction's debug metadata.
     Begin(InstId),
+    /// Starts the debug metadata of the block's terminator.
+    BeginTerminator,
     /// Pushes a retained constant, which serves several readers, under the combined origins of
     /// `origins`, and then restores the origin that was current.
     Shared { value: ValueId, origins: Box<[Reader]> },
@@ -225,8 +240,8 @@ enum Step {
     Op(u8),
     /// Emits the remaining code of an instruction whose operands are prepared.
     Inst(InstId),
-    /// Calls an internal function whose arguments are prepared.
-    Call(FunctionId),
+    /// Calls an internal function whose arguments are prepared, for the call `inst`.
+    Call { callee: FunctionId, inst: InstId },
     /// Stores the extra results below the first result of the call `inst` to the callee's return
     /// area and publishes it as the multi-return buffer.
     Publish { inst: InstId, callee: FunctionId, arity: usize, params: usize },
@@ -285,6 +300,8 @@ struct BlockPlan {
     /// Index of the first step planned for the terminator.
     terminator_start: usize,
     exit: Exit,
+    /// The `eq x, 0` that a branch on `x` computes when it inverts the condition with `ISZERO`.
+    zero_test: Option<InstId>,
 }
 
 /// A word that can leave the stack for memory.
@@ -749,6 +766,9 @@ impl<'gcx> EvmCodegen<'gcx> {
         {
             plan = rebuilt;
         }
+        if target.optimizes_stack_plans() {
+            hoist::hoist_plan(func, info, &target, &mut plan);
+        }
         cache.insert(key, &plan);
         Ok(plan)
     }
@@ -776,7 +796,7 @@ impl<'gcx> EvmCodegen<'gcx> {
         };
         let mut best: Option<FunctionPlan> = None;
         let mut constants = Vec::new();
-        let mut spill_blocks = None;
+        let spill_blocks = SpillBlocks::new(func, &analysis.cfg);
         // Candidate loop header layouts: as the preheader leaves its stack, by first use in the
         // loop, and then repeatedly as the best plan's latches leave their stacks.
         let mut candidates = vec![FxHashMap::default()];
@@ -795,9 +815,6 @@ impl<'gcx> EvmCodegen<'gcx> {
                 continue;
             }
             tried.push(hints.clone());
-            // What the last plan decided before the first block the new hints can change, and
-            // then what the last failed plan under these hints decided before the spills it asked
-            // for.
             // A complete plan made with the same spills, which this round stops against once it
             // reaches a block in that plan's state and cannot beat the best plan from there.
             let rounds_at = restarts;
@@ -813,10 +830,11 @@ impl<'gcx> EvmCodegen<'gcx> {
             };
             let best_cost = best.as_ref().map(|best| best.cost);
             let beats = |cost: Cost| best_cost.is_none_or(|best| target.cmp(cost, best).is_lt());
+            // What the last plan decided before the first block the new hints can change, and
+            // then what the last failed plan under these hints decided before the spills it asked
+            // for.
             let mut progress = last.take().map(|(last_hints, mut progress, _)| {
-                let blocks =
-                    spill_blocks.get_or_insert_with(|| SpillBlocks::new(func, &analysis.cfg));
-                progress.rewind(blocks.first_hinted(func, &last_hints, &hints));
+                progress.rewind(spill_blocks.first_hinted(func, &last_hints, &hints));
                 progress
             });
             let outcome = loop {
@@ -877,10 +895,8 @@ impl<'gcx> EvmCodegen<'gcx> {
                         restarts += 1;
                         match victim {
                             Some(Victim::Value(value)) if !spilled.contains(value) => {
-                                let blocks = spill_blocks
-                                    .get_or_insert_with(|| SpillBlocks::new(func, &analysis.cfg));
                                 spilled.insert(value);
-                                let mut first = blocks.first_affected(func, value);
+                                let mut first = spill_blocks.first_affected(func, value);
                                 // Each restart replans the function from the first block a new
                                 // spill affects; after a few, spill a growing batch of the other
                                 // words beyond reach too.
@@ -888,7 +904,8 @@ impl<'gcx> EvmCodegen<'gcx> {
                                     let batch = 1 << (restarts - single_spills).min(6);
                                     for value in beyond.into_iter().take(batch) {
                                         if spilled.insert(value) {
-                                            first = first.min(blocks.first_affected(func, value));
+                                            first =
+                                                first.min(spill_blocks.first_affected(func, value));
                                         }
                                     }
                                 }
@@ -937,7 +954,6 @@ impl<'gcx> EvmCodegen<'gcx> {
             last = Some((hints, progress, restarts));
         }
         let mut best = best.expect("at least one plan");
-        let blocks = &*spill_blocks.get_or_insert_with(|| SpillBlocks::new(func, &analysis.cfg));
         // A replan resumes from the best plan before the first block its hints can change, when no
         // later round spilled more.
         let reference = best_progress
@@ -962,7 +978,7 @@ impl<'gcx> EvmCodegen<'gcx> {
             };
             let mut progress = reference.as_ref().map(|reference| {
                 let mut progress = reference.progress().clone();
-                progress.rewind(blocks.first_hinted(func, &best_hints, hints));
+                progress.rewind(spill_blocks.first_hinted(func, &best_hints, hints));
                 progress
             });
             #[cfg(debug_assertions)]
@@ -1401,11 +1417,8 @@ impl SpillBlocks {
         old: &FxHashMap<BlockId, Layout>,
         new: &FxHashMap<BlockId, Layout>,
     ) -> usize {
-        let changed = old.iter().filter(|&(block, layout)| new.get(block) != Some(layout));
-        let added = new.iter().filter(|&(block, _)| !old.contains_key(block));
-        changed
-            .chain(added)
-            .flat_map(|(&block, _)| {
+        plan::changed_hints(old, new)
+            .flat_map(|block| {
                 std::iter::once(block).chain(func.blocks[block].predecessors.iter().copied())
             })
             .map(|block| self.positions[block])

@@ -9,6 +9,8 @@ use solar_codegen::{
 use solar_data_structures::map::{FxHashMap, FxHashSet};
 use solar_sema::{Gcx, hir::ContractId};
 
+use crate::source_map::{enters_function, function_entries};
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 enum EthdebugId {
@@ -16,9 +18,42 @@ enum EthdebugId {
     Text(String),
 }
 
+/// The version of the ethdebug/format specification the outputs follow.
+const ETHDEBUG_SPECIFICATION_VERSION: &str = "0.1.0-draft.2";
+
+#[derive(Clone, Debug, Serialize)]
+struct EthdebugStamp {
+    schema: &'static str,
+    version: &'static str,
+}
+
+impl EthdebugStamp {
+    const fn new(schema: &'static str) -> Self {
+        Self { schema, version: ETHDEBUG_SPECIFICATION_VERSION }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum EthdebugReferenceType {
+    Compilation,
+    Source,
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct EthdebugReference {
     id: EthdebugId,
+    r#type: EthdebugReferenceType,
+}
+
+impl EthdebugReference {
+    fn source(id: u32) -> Self {
+        Self { id: EthdebugId::Number(id), r#type: EthdebugReferenceType::Source }
+    }
+
+    fn compilation(id: &str) -> Self {
+        Self { id: EthdebugId::Text(id.to_owned()), r#type: EthdebugReferenceType::Compilation }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -73,6 +108,8 @@ struct EthdebugContext {
     r#return: Option<EthdebugFunctionExit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     revert: Option<EthdebugFunctionExit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    transform: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -105,6 +142,7 @@ enum EthdebugEnvironment {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct EthdebugProgram {
+    ethdebug: EthdebugStamp,
     compilation: EthdebugReference,
     contract: EthdebugContract,
     environment: EthdebugEnvironment,
@@ -134,9 +172,18 @@ pub(crate) struct EthdebugCompilation {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct EthdebugResources {
-    compilation: EthdebugCompilation,
+    ethdebug: EthdebugStamp,
     types: Map<String, Value>,
     pointers: Map<String, Value>,
+}
+
+/// The global ethdebug outputs, shared by the CLI and Standard JSON.
+#[derive(Debug, Default, Serialize)]
+pub(crate) struct EthdebugOutput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) resources: Option<EthdebugResources>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) compilation: Option<EthdebugCompilation>,
 }
 
 impl EthdebugCompilation {
@@ -144,10 +191,12 @@ impl EthdebugCompilation {
         let EthdebugId::Text(id) = &self.id else { unreachable!() };
         id
     }
+}
 
-    pub(crate) fn into_resources(self) -> EthdebugResources {
-        EthdebugResources {
-            compilation: self,
+impl EthdebugResources {
+    pub(crate) fn new() -> Self {
+        Self {
+            ethdebug: EthdebugStamp::new("ethdebug/format/info/resources"),
             types: Default::default(),
             pointers: Default::default(),
         }
@@ -277,6 +326,8 @@ pub(crate) fn make_ethdebug_program(
         .ok()
         .map(|range| EthdebugRange { offset: range.start, length: range.end - range.start });
 
+    let function_entries = function_entries(debug_info, bytecode);
+    let mut previous = None;
     let instructions = debug_info
         .instructions(bytecode)
         .map(|instruction| {
@@ -291,7 +342,15 @@ pub(crate) fn make_ethdebug_program(
                 .map(|argument| format!("0x{}", alloy_primitives::hex::display(argument)))
                 .into_iter()
                 .collect();
-            let context = make_ethdebug_context(gcx, &source_ids, &instruction);
+            let context = make_ethdebug_context(
+                gcx,
+                &source_ids,
+                bytecode,
+                &function_entries,
+                previous.as_ref(),
+                &instruction,
+            );
+            previous = Some(instruction);
             EthdebugInstruction {
                 offset: instruction.offset as usize,
                 operation: EthdebugOperation { mnemonic, arguments },
@@ -301,13 +360,12 @@ pub(crate) fn make_ethdebug_program(
         .collect();
 
     Some(EthdebugProgram {
-        compilation: EthdebugReference { id: EthdebugId::Text(compilation_id.to_owned()) },
+        ethdebug: EthdebugStamp::new("ethdebug/format/program"),
+        compilation: EthdebugReference::compilation(compilation_id),
         contract: EthdebugContract {
             name: contract.name.to_string(),
             definition: EthdebugSourceRange {
-                source: EthdebugReference {
-                    id: EthdebugId::Number(contract.source.index() as u32),
-                },
+                source: EthdebugReference::source(contract.source.index() as u32),
                 range: definition_range,
             },
         },
@@ -329,6 +387,9 @@ fn push_argument<'a>(bytecode: &'a [u8], instruction: &DebugInstruction<'_>) -> 
 fn make_ethdebug_context(
     gcx: Gcx<'_>,
     source_ids: &FxHashMap<u32, u32>,
+    bytecode: &[u8],
+    function_entries: &FxHashSet<u32>,
+    previous: Option<&DebugInstruction<'_>>,
     instruction: &DebugInstruction<'_>,
 ) -> Option<EthdebugContext> {
     let location = instruction.location;
@@ -343,6 +404,7 @@ fn make_ethdebug_context(
             invoke: None,
             r#return: None,
             revert: None,
+            transform: Vec::new(),
         })
         .collect::<Vec<_>>();
     // Several spans are alternatives, one of which holds, unless an optimization folded the work
@@ -363,6 +425,16 @@ fn make_ethdebug_context(
         (Some(DebugFunctionExit::Revert), 0xfd) => (None, Some(EthdebugFunctionExit {})),
         _ => (None, None),
     };
+    // A tail call leaves the caller and enters the callee with one `JUMP`, so that jump carries the
+    // caller's `return` and `transform: ["tailcall"]`. The callee's entry `JUMPDEST` carries its
+    // `invoke`, as for any call, so the jump needs none.
+    let mut transform = Vec::new();
+    if r#return.is_some()
+        && instruction.opcode == op::JUMP
+        && enters_function(bytecode, previous, instruction, function_entries)
+    {
+        transform.push("tailcall");
+    }
     if code.is_none()
         && pick.is_empty()
         && gather.is_empty()
@@ -372,7 +444,7 @@ fn make_ethdebug_context(
     {
         None
     } else {
-        Some(EthdebugContext { code, pick, gather, invoke, r#return, revert })
+        Some(EthdebugContext { code, pick, gather, invoke, r#return, revert, transform })
     }
 }
 
@@ -410,7 +482,7 @@ fn make_ethdebug_source_range(
     let source = gcx.sess.source_map().span_to_source(span).ok()?;
     let source_id = *source_ids.get(&source.file.start_pos.0)?;
     Some(EthdebugSourceRange {
-        source: EthdebugReference { id: EthdebugId::Number(source_id) },
+        source: EthdebugReference::source(source_id),
         range: Some(EthdebugRange {
             offset: source.data.start,
             length: source.data.end - source.data.start,

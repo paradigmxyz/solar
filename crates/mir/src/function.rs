@@ -28,6 +28,9 @@ pub struct Function {
     pub name_span: Span,
     /// Source span of the complete function declaration.
     pub declaration_span: Span,
+    /// Source span where the function exits after its last statement: the closing brace of its
+    /// body, or the declaration when it has no body.
+    pub exit_span: Span,
     /// Source-language identifier retained independently of the MIR symbol.
     pub debug_identifier: Option<Symbol>,
     /// Source signature for the text dumps, set only when a dump is requested. It never affects
@@ -92,6 +95,7 @@ impl Function {
             name: MangledSymbol::new(name.name),
             name_span: name.span,
             declaration_span: name.span,
+            exit_span: name.span,
             debug_identifier: None,
             debug_signature: None,
             selector: None,
@@ -897,8 +901,10 @@ impl Function {
                 let inst = self.blocks[block].instructions[index];
                 self.rewrite_inst_operands(inst, &mut f);
             }
-            if let Some(term) = &mut self.blocks[block].terminator {
+            let block = &mut self.blocks[block];
+            if let Some(term) = &mut block.terminator {
                 term.visit_operands_mut(&mut f);
+                block.terminator_metadata.rewrite_edge_assignments(&mut f);
             }
         }
     }
