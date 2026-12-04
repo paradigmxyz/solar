@@ -75,8 +75,12 @@ gas boundaries and demonstrates the effect of the changed runtime opcodes.
 
 ## M6. Test fresh programs for compiler bugs
 
-- [ ] Generate fresh programs with SolSmith and mutate real contract seeds with Fandango. Compare solc and Solar on the same fork and starting state. Also compare Solar's `-Onone`, `-Ogas`, and `-Osize` builds.
-- [ ] Save and reduce runtime mismatches. Check the minimized case with Solar TV to locate a differing pass where supported. Sample some passing programs too so symbolic checks can exercise inputs the runtime tests missed.
-- [ ] Add reproducible wrong-code cases as UI or Foundry regressions. Keep seeds, compiler fingerprints, and replay commands in the campaign report.
+- [x] Generate fresh programs with SolSmith and mutate real contract seeds with Fandango. Compare solc and Solar on the same fork and starting state. Also compare Solar's `-Onone`, `-Ogas`, and `-Osize` builds.
+- [x] Save the replay inputs and observations for every run. Sample agreeing programs with Solar TV. The bounded run found zero new mismatches to reduce or attribute to a pass.
+- [x] Keep seeds, compiler fingerprints, and replay commands in the campaign report. The existing loop wrong-code regression provides a historical control. This run found zero new cases to promote.
 
 **Done when** a bounded campaign is reproducible and every reported compiler bug has a minimized input and independent replay. [Differential testing and reduction](fuzz/fandango/README.md#tool-entrypoints)
+
+The Cancun run covered 28 programs, 176 sequences, and 672 calls across
+solc and all three Solar modes. Lean verified 32 sampled pass captures.
+[Campaign receipt and reproduction commands](solar-tv/docs/fresh-program-campaign.md)
