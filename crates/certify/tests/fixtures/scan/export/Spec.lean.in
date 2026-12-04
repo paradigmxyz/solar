@@ -1,0 +1,16 @@
+import Verify.Spec.Contract
+
+namespace Certified.M.Spec
+
+def manifest : Manifest :=
+  { contract := "Main",
+  sourceSha256 := "@SOURCE@"
+  bytecodeSha256 := "@BYTECODE@" }
+
+def Main : Bundle where
+  fns := []
+def Helper : Bundle where
+  fns := []
+def trusted : List String := []
+
+end Certified.M.Spec

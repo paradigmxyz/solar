@@ -1,0 +1,260 @@
+== Dec/interface.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": null,
+    "contract": "Dec",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Dec",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "f",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 48,
+              "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+              "line": 2,
+              "start": 23
+            },
+            "tag": "custom:decreases-extra",
+            "text": "n"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3017696395,
+        "signature": "f(uint256)",
+        "span": {
+          "column": 5,
+          "end": 144,
+          "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+          "line": 3,
+          "start": 53
+        }
+      },
+      {
+        "declared_in": "Dec",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "h",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 304,
+              "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+              "line": 12,
+              "start": 279
+            },
+            "tag": "custom:decreases-extra",
+            "text": "n"
+          },
+          {
+            "span": {
+              "column": 9,
+              "end": 336,
+              "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+              "line": 13,
+              "start": 313
+            },
+            "tag": "custom:decreases",
+            "text": "n + 1"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3415689514,
+        "signature": "h(uint256)",
+        "span": {
+          "column": 5,
+          "end": 432,
+          "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+          "line": 14,
+          "start": 341
+        }
+      },
+      {
+        "declared_in": "Dec",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "g",
+        "natspec": [
+          {
+            "span": {
+              "column": 9,
+              "end": 173,
+              "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+              "line": 7,
+              "start": 154
+            },
+            "tag": "custom:decreases",
+            "text": "n"
+          }
+        ],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 3827312202,
+        "signature": "g(uint256)",
+        "span": {
+          "column": 5,
+          "end": 269,
+          "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+          "line": 8,
+          "start": 178
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Dec"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": []
+  }
+}
+== Dec/source_facts.json
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "source_facts",
+  "body": {
+    "contract": "Dec",
+    "features": [
+      {
+        "creation_only": false,
+        "detail": "unsupported: f can call itself (no @custom:decreases measure for its recursive call sites)",
+        "feature": "recursion",
+        "span": {
+          "column": 29,
+          "end": 137,
+          "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+          "line": 4,
+          "start": 129
+        }
+      }
+    ],
+    "loops": [],
+    "recursion": [
+      {
+        "decreases": null,
+        "functions": [
+          "f"
+        ],
+        "span": {
+          "column": 29,
+          "end": 137,
+          "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+          "line": 4,
+          "start": 129
+        }
+      },
+      {
+        "decreases": "n",
+        "functions": [
+          "g"
+        ],
+        "span": {
+          "column": 29,
+          "end": 262,
+          "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+          "line": 9,
+          "start": 254
+        }
+      },
+      {
+        "decreases": "n + 1",
+        "functions": [
+          "h"
+        ],
+        "span": {
+          "column": 29,
+          "end": 425,
+          "file": "crates/solar/tests/it/certify_facts/decreases.sol",
+          "line": 15,
+          "start": 417
+        }
+      }
+    ]
+  }
+}

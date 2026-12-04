@@ -1,0 +1,152 @@
+{
+  "schema": "solar-certify",
+  "version": "2.1",
+  "kind": "loop_leaves",
+  "body": {
+    "cases": [
+      [
+        {
+          "b": true,
+          "e": {
+            "arg": {
+              "i": 0
+            }
+          }
+        }
+      ]
+    ],
+    "entry": [
+      {
+        "facts": [],
+        "out": {
+          "back": {
+            "words": [
+              {
+                "lit": {
+                  "n": "0"
+                }
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "function": "Bump.bump",
+    "header": {
+      "exits": [
+        {
+          "arg": {
+            "i": 0
+          }
+        },
+        {
+          "arg": {
+            "i": 1
+          }
+        }
+      ],
+      "inits": [
+        {
+          "lit": {
+            "n": "0"
+          }
+        },
+        {
+          "lit": {
+            "n": "0"
+          }
+        }
+      ],
+      "names": [
+        "i",
+        "s"
+      ],
+      "params": [
+        "n"
+      ],
+      "steps": [
+        {
+          "bin": {
+            "a": {
+              "arg": {
+                "i": 1
+              }
+            },
+            "b": {
+              "lit": {
+                "n": "1"
+              }
+            },
+            "op": "add"
+          }
+        },
+        {
+          "bin": {
+            "a": {
+              "arg": {
+                "i": 2
+              }
+            },
+            "b": {
+              "arg": {
+                "i": 1
+              }
+            },
+            "op": "add"
+          }
+        }
+      ]
+    },
+    "iteration": [
+      {
+        "facts": [
+          {
+            "b": false,
+            "e": {
+              "arg": {
+                "i": 0
+              }
+            }
+          }
+        ],
+        "out": {
+          "exit": {
+            "tree": {
+              "halt": {
+                "logs": 0,
+                "ok": true,
+                "out": [],
+                "writes": []
+              }
+            }
+          }
+        }
+      }
+    ],
+    "nargs": 1,
+    "nhw": 2,
+    "selector": 1807200729,
+    "tree": {
+      "halt": {
+        "logs": 0,
+        "ok": true,
+        "out": [],
+        "writes": [
+          [
+            {
+              "lit": {
+                "n": "0"
+              }
+            },
+            {
+              "arg": {
+                "i": 2
+              }
+            }
+          ]
+        ]
+      }
+    },
+    "tree_source": "while source"
+  }
+}

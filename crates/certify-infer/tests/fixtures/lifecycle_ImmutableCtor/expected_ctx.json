@@ -1,0 +1,11 @@
+{
+  "ctx": {
+    "err": "error: block 2: .effect (.immutable 0 32 .word) 0 outside the fragment"
+  },
+  "ctxgas": {
+    "err": "error: block 2: .effect (.immutable 0 32 .word) 0 outside the fragment"
+  },
+  "ctxgas_slice2": {
+    "err": "error: block 2: .effect (.immutable 0 32 .word) 0 outside the fragment"
+  }
+}

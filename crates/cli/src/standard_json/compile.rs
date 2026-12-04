@@ -53,15 +53,17 @@ pub fn compile_standard_json(
     out: &mut (dyn Write + Send),
 ) -> io::Result<()> {
     let read_callback = read_callback.filter(|_| !opts.no_import_callback);
-    compile_standard_json_with(input, opts, StandardJsonFileLoader { read_callback }, out)
+    compile_standard_json_with(input, opts, StandardJsonFileLoader { read_callback }, out).map(drop)
 }
 
+/// Compiles Standard JSON input, writes Standard JSON output, and returns whether the output
+/// reports an error.
 fn compile_standard_json_with(
     input: &str,
     mut opts: CompileOpts,
     file_loader: impl FileLoader,
     out: &mut (dyn Write + Send),
-) -> io::Result<()> {
+) -> io::Result<bool> {
     // Library callers bypass CLI argument conflicts. Only outputSelection may
     // select Standard JSON artifacts; never leak a second CLI-shaped document.
     opts.standard_json = true;
@@ -80,29 +82,25 @@ fn compile_standard_json_with(
     };
     let parsed = tracing::debug_span!("parse_input")
         .in_scope(|| serde_json::from_str::<CompilerInput<'_>>(&input));
-    match parsed {
+    let written = match parsed {
         Ok(compiler_input) => {
             if opts.unstable.standard_json_stats {
                 print_standard_json_stats(&input, &compiler_input);
             }
-            return compile(
-                compiler_input,
-                &mut opts,
-                Arc::clone(&source_map),
-                dcx,
-                &diagnostics,
-                out,
-            );
+            compile(compiler_input, &mut opts, Arc::clone(&source_map), dcx, &diagnostics, out)
         }
         Err(e) => {
             dcx.err(format!("JSON parse error: {e}")).emit();
+            write_empty_standard_json_output(Arc::clone(&source_map), &opts, &diagnostics, out)
         }
-    }
-
-    write_empty_standard_json_output(Arc::clone(&source_map), &opts, &diagnostics, out)
+    };
+    // NOTE: the output lists every diagnostic, so it reports an error exactly when one was emitted.
+    written.map(|()| diagnostics.read().iter().any(|diagnostic| diagnostic.is_error()))
 }
 
-pub(crate) fn run(opts: CompileOpts) -> io::Result<()> {
+/// Runs Standard JSON from the command line: writes the output to stdout and returns whether it
+/// reports an error, which does not fail the command, as in solc.
+pub(crate) fn run(opts: CompileOpts) -> io::Result<bool> {
     let mut stdout = io::BufWriter::new(io::stdout());
     let mut input = String::new();
     let result = tracing::debug_span!("read_input").in_scope(|| match opts.input.as_slice() {
@@ -111,19 +109,24 @@ pub(crate) fn run(opts: CompileOpts) -> io::Result<()> {
         [path] => File::open(path).and_then(|mut file| file.read_to_string(&mut input)),
         _ => unreachable!("standard JSON input count is validated during argument parsing"),
     });
-    match result {
-        Ok(_) if opts.no_import_callback => compile_standard_json(&input, opts, None, &mut stdout)?,
+    let reported_error = match result {
+        Ok(_) if opts.no_import_callback => {
+            let loader = StandardJsonFileLoader { read_callback: None };
+            compile_standard_json_with(&input, opts, loader, &mut stdout)?
+        }
         Ok(_) => {
             let reader = FileReader::new(&opts);
             compile_standard_json_with(&input, opts, reader, &mut stdout)?
         }
-        Err(e) => standard_json_error_output(
-            format!("failed to read standard JSON input: {e}"),
-            &mut stdout,
-        )?,
-    }
+        Err(e) => {
+            let message = format!("failed to read standard JSON input: {e}");
+            standard_json_error_output(message, &mut stdout)?;
+            true
+        }
+    };
     stdout.write_all(b"\n")?;
-    stdout.flush()
+    stdout.flush()?;
+    Ok(reported_error)
 }
 
 fn standard_json_error_output(message: String, out: &mut dyn Write) -> io::Result<()> {
@@ -348,6 +351,8 @@ fn compile(
     }
     opts.input = sources.keys().map(ToString::to_string).collect();
     opts.unstable.keep_asts = output_selection.requests_ast();
+    // NOTE: the certification facts are read from the AST JSON, which needs the ASTs.
+    opts.unstable.keep_asts |= opts.unstable.emit_certify_facts.is_some();
 
     let sess = solar_interface::Session::builder()
         .source_map(Arc::clone(&source_map))

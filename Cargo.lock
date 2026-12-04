@@ -3926,8 +3926,21 @@ checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
  "dyn-clone",
  "ref-cast",
+ "schemars_derive",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "schemars_derive"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_derive_internals",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4083,6 +4096,17 @@ name = "serde_derive"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_derive_internals"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4407,6 +4431,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "solar-certify"
+version = "0.3.1"
+dependencies = [
+ "alloy-primitives",
+ "clap",
+ "libc",
+ "nix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "snapbox",
+ "solar-certify-schema",
+ "tempfile",
+]
+
+[[package]]
+name = "solar-certify-infer"
+version = "0.3.1"
+dependencies = [
+ "alloy-primitives",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "snapbox",
+ "solar-certify-schema",
+]
+
+[[package]]
+name = "solar-certify-schema"
+version = "0.3.1"
+dependencies = [
+ "alloy-primitives",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "snapbox",
+ "solar-certify-schema",
+]
+
+[[package]]
 name = "solar-cli"
 version = "0.3.1"
 dependencies = [
@@ -4424,6 +4489,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "solar-certify-schema",
  "solar-codegen",
  "solar-config",
  "solar-data-structures",
@@ -4449,15 +4515,19 @@ dependencies = [
  "derive_more",
  "either",
  "memchr",
+ "serde",
  "serde_json",
+ "sha2 0.11.1",
  "smallvec",
  "snapbox",
  "solar-ast",
+ "solar-certify-schema",
  "solar-config",
  "solar-data-structures",
  "solar-evmir",
  "solar-interface",
  "solar-mir",
+ "solar-parse",
  "solar-sema",
  "tempfile",
  "tracing",
@@ -4470,8 +4540,10 @@ dependencies = [
  "alloy-primitives",
  "idna_adapter",
  "serde_json",
+ "sha2 0.11.1",
  "snapbox",
  "solar-ast",
+ "solar-certify-schema",
  "solar-cli",
  "solar-codegen",
  "solar-config",
@@ -4761,6 +4833,26 @@ dependencies = [
  "solar-mir-interpreter",
  "strum 0.28.0",
  "tempfile",
+]
+
+[[package]]
+name = "solar-verify"
+version = "0.3.1"
+dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "evm2",
+ "libc",
+ "num-bigint 0.5.1",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "snapbox",
+ "solar-certify-schema",
+ "solar-cli",
+ "solar-parse",
+ "solar-sema",
 ]
 
 [[package]]
