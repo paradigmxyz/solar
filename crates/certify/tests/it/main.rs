@@ -139,7 +139,10 @@ impl Scratch {
         assert!(!stdout.lines().any(|l| l.starts_with("CERTIFIED")), "{case}: {stdout}");
         let last = stderr.lines().rfind(|l| l.starts_with("certify: error: ")).unwrap_or("");
         let tmp = self.tmp.path().canonicalize().unwrap().display().to_string();
-        let mut line = last.replace(&tmp, "[TMP]").replace(&self.pin, "[PIN]");
+        let mut line = last
+            .replace(&tmp, "[TMP]")
+            .replace(self.tmp.path().to_str().unwrap(), "[TMP]")
+            .replace(&self.pin, "[PIN]");
         line = line.replace(&self.solar.canonicalize().unwrap().display().to_string(), "[SOLAR]");
         line = redact_commits(&line);
         // NOTE: snapbox's filters turn a backslash into a slash, which would hide the quoting of a

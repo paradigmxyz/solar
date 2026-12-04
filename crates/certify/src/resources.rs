@@ -1131,9 +1131,12 @@ a step that exists: exit 1: cannot create the step cgroup [ROOT]/cgroup/system.s
         let kill = util::read_to_string(&f.path("cgroup/system.slice/step-1/cgroup.kill")).unwrap();
         assert_eq!(kill, "1");
         assert_data_eq!(
-            f.line("a step left populated", Err::<String, _>(e)),
+            f.line("a step left populated", Err::<String, _>(e)).replace(
+                &std::io::Error::from_raw_os_error(libc::ENOTEMPTY).to_string(),
+                "Directory not empty",
+            ),
             str![[r#"
-a step left populated: exit 1: cannot remove the step cgroup [ROOT]/cgroup/system.slice/step-1: Directory not empty (os error 39)
+a step left populated: exit 1: cannot remove the step cgroup [ROOT]/cgroup/system.slice/step-1: Directory not empty
 
 "#]]
         );
