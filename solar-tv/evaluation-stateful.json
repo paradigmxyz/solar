@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "stateful-routes",
+      "source": "solar-tv/examples/solidity/corpus/StatefulRoutes.sol",
+      "sha256": "c238959957f733376ea73430c7974aae53da4ca7abea20885bb6f7dd91ebe94d",
+      "contract": "StatefulRoutes"
+    }
+  ]
+}
