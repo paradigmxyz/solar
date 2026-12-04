@@ -334,7 +334,26 @@ fn clamp_loads(func: &mut Function, plan: &LoadClamps) {
     }
     // op(words) -> op(clamped words)
     for inst in rewritten {
-        func.replace_inst_uses(inst, &copies);
+        match func.inst(inst).kind {
+            InstKind::Div(lhs, _)
+            | InstKind::SDiv(lhs, _)
+            | InstKind::Mod(lhs, _)
+            | InstKind::SMod(lhs, _)
+            | InstKind::Exp(lhs, _) => {
+                // Only the dividend or base reads the clamped word, as in `div clamped, d`.
+                if let Some(&copy) = copies.get(&lhs) {
+                    match &mut func.inst_mut(inst).kind {
+                        InstKind::Div(lhs, _)
+                        | InstKind::SDiv(lhs, _)
+                        | InstKind::Mod(lhs, _)
+                        | InstKind::SMod(lhs, _)
+                        | InstKind::Exp(lhs, _) => *lhs = copy,
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            _ => func.replace_inst_uses(inst, &copies),
+        }
     }
     // original = op(words)
     // copy = op(clamped words)
@@ -918,7 +937,30 @@ fn derives_from(kind: &InstKind, word: ValueId) -> bool {
         InstKind::Sub(lhs, _) | InstKind::CheckedBinary { op: CheckedOp::Sub, lhs, .. } => {
             lhs == word
         }
-        _ => is_derivation(kind),
+        _ => {
+            let mut carries = false;
+            carried_operands(kind, |operand| carries |= operand == word);
+            carries && is_derivation(kind)
+        }
+    }
+}
+
+/// Visits the operands of `kind` that carry a pointer to its result: all of them, but for the
+/// dividend of a division or remainder and the base of a power, whose divisor and exponent are
+/// scalars that stay as they are.
+fn carried_operands(kind: &InstKind, mut f: impl FnMut(ValueId)) {
+    match *kind {
+        InstKind::Div(lhs, _)
+        | InstKind::SDiv(lhs, _)
+        | InstKind::Mod(lhs, _)
+        | InstKind::SMod(lhs, _)
+        | InstKind::Exp(lhs, _)
+        | InstKind::CheckedBinary {
+            op: CheckedOp::Div | CheckedOp::WrappingDiv | CheckedOp::Rem | CheckedOp::Pow,
+            lhs,
+            ..
+        } => f(lhs),
+        _ => kind.visit_operands(f),
     }
 }
 
@@ -1912,7 +1954,7 @@ impl<'a> PointerUses<'a> {
                 continue;
             }
             if let Some(kind) = func.value_inst_kind(value) {
-                kind.visit_operands(|operand| {
+                carried_operands(kind, |operand| {
                     if derived.contains(&operand) {
                         pending.push(operand);
                     }
@@ -1945,7 +1987,7 @@ impl<'a> PointerUses<'a> {
                 continue;
             }
             if let Some(kind) = func.value_inst_kind(value) {
-                kind.visit_operands(|operand| {
+                carried_operands(kind, |operand| {
                     if needed.contains(operand) {
                         pending.push(operand);
                     }

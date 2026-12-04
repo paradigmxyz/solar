@@ -1,0 +1,36 @@
+- ; === ROOT/tests/ui/codegen/mir/heap-floor/divisor_exponent_scalar.mir (before heap-floor) ===
++ ; === ROOT/tests/ui/codegen/mir/heap-floor/divisor_exponent_scalar.mir (after heap-floor) ===
+  @module HeapFloorDivisorExponent
+  fn @divide(arg0: i256, arg1: i256) {
+    bb0:
+      v0 = checked_div uint256, arg0, arg1
+      mstore v0, 1
+      ret
+  }
+  
+  ; selector 0x12345678
+  fn @scalars(arg0: i256) -> i256 [selector=0x12345678] {
+    bb0:
+      v0 = calldataload 4
+      mstore 64, v0
+      v1 = mload 64
++     v7 = heap_floor
++     v8 = lt v1, v7
++     v9 = select v8, v7, v1
+      v2 = div arg0, v1
+      mstore v2, 1
+      v3 = exp arg0, v1
+      mstore v3, 2
+      v4 = checked_pow uint256, arg0, v1
+      mstore v4, 3
+      v5 = checked_div uint256, v1, arg0
+-     mstore v5, 4
+-     v6 = div v1, v1
++     v10 = div v9, arg0
++     mstore v10, 4
++     v6 = div v9, v1
+      mstore v6, 5
+      icall @divide, arg0, v1
+      ret 0
+  }
+  
