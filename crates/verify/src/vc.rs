@@ -7532,6 +7532,21 @@ impl<'p, 'a> Vc<'p, 'a> {
                 if let Some(id) = self.prog.names.as_ref().and_then(|ns| ns.interface_id(t.span)) {
                     return Ok(Self::val(Ty::Bytes(32), id.to_string()));
                 }
+                // The compiler resolves no type name of a spec: read the interface the name means
+                // in the spec's scope, so a spec and its code agree on the id.
+                if self.spec
+                    && let ast::TypeKind::Custom(p) = &t.kind
+                    && p.segments().len() == 1
+                    && let Some(ns) = self.prog.names.as_ref()
+                    && let Some(crate::hir::Meaning::Type(d)) = ns.in_scope(
+                        self.prog.spec_scope(t.span).as_deref(),
+                        self.prog.spec_site(t.span),
+                        &n,
+                    )
+                    && let Some(id) = ns.interface_id_of(*d)
+                {
+                    return Ok(Self::val(Ty::Bytes(32), id.to_string()));
+                }
                 // Declarations of one interface name in several files may have different ids.
                 if self.prog.shared_interfaces.contains(&n) {
                     return Err((

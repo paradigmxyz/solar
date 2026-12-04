@@ -48,4 +48,22 @@ contract C {
     function bad_inherited() external pure returns (bytes4) {
         return type(IChild).interfaceId;
     }
+
+    /// @custom:ensures id == type(IERC165).interfaceId ==> result
+    /// @custom:ensures id != type(IERC165).interfaceId ==> !result
+    function ok_spec_names_interface(bytes4 id) external pure returns (bool) {
+        return id == type(IERC165).interfaceId;
+    }
+
+    /// @custom:ensures type(IPair).interfaceId == 0xc0e668ec
+    /// @custom:ensures type(IChild).interfaceId == 0xc3da42b8
+    function ok_spec_value() external pure {}
+
+    /// @custom:ensures result == type(IPair).interfaceId
+    function bad_spec_names_other() external pure returns (bytes4) {
+        return type(IERC165).interfaceId;
+    }
+
+    /// @custom:ensures type(IERC165).interfaceId == 0
+    function bad_spec_zero() external pure {}
 }
