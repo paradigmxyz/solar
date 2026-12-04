@@ -602,8 +602,11 @@ another reference: the executor models memory values as copies), bytes or string
 struct, array or tuple when either side is then written in place or passed to an internal call, `.slot` and `.offset` of anything else,
 `do`/`while` loops, imports that rename or namespace, storage pointers chosen by conditionals,
 storage pointers indexed through another storage pointer, calls whose storage arguments share a
-root or whose callee (other than a library function) names an argument's root (storage
-parameters are modelled as copies written back after the call),
+root, whose callee (other than a library function) names an argument's root, or whose callee may
+run outside code other than by `STATICCALL` (storage parameters are modelled as copies written
+back after the call; code run by `STATICCALL` writes no storage, the compiler makes every
+external call to a view or pure function by it, and its analysis, where it passes, checks that a
+view or pure function calls out by nothing else),
 function pointer casts that reinterpret a value, external function pointers, assembly `return`,
 the code of other accounts (a call through `this` runs this contract's own, see succeeds-if), and triggers on spec quantifiers (`@custom:trigger` applies to
 broadcast lemmas). Unsupported constructs are reported as errors, never skipped, so a ✔ is never
