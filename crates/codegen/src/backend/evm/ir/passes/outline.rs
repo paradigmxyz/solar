@@ -690,13 +690,14 @@ fn choose_groups(
     let mut chosen = Vec::new();
     for (_, sites) in groups {
         let mut free = SmallVec::<[Site; 2]>::new();
+        debug_assert!(sites.is_sorted_by_key(|site| (site.block, site.start)));
+        debug_assert!(sites.iter().all(|site| site.len == sites[0].len));
         for site in sites {
-            let end = site.start + site.len;
+            // Sites are sorted and equally long, so overlapping an earlier free site implies
+            // overlapping the last.
             if claimed.contains_any(flat(&site))
-                || free.iter().any(|other| {
-                    other.block == site.block
-                        && other.start < end
-                        && site.start < other.start + other.len
+                || free.last().is_some_and(|other| {
+                    other.block == site.block && site.start < other.start + other.len
                 })
             {
                 continue;
