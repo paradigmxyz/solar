@@ -82,8 +82,28 @@ The report counts resource-limited calls separately.
 
 [while_sum.sol]: ../../tools/certify/examples/while_sum.sol
 
-Full certificate generation and kernel replay use an x86-64 Linux host or guest with the
-current toolchain and solc pins.
+### Native Counter certification
+
+The Counter pilot compiles the pinned Solidity on macOS, generates an independent statement
+that binds the fresh runtime bytes, and checks the published proof and its entire closure in
+Lean. It uses the reviewed Counter specification and proof recipe from the pinned solidity-lean
+checkout, including the checked non-vacuity witness.
+
+```sh
+uv run --no-project python tools/certify/native_counter.py \
+  --lean-dir /path/to/solidity-lean \
+  --driver target/debug/solar-certify --solar target/debug/solar \
+  --out target/certify/counter-native
+```
+
+Use a fresh output directory. The runner records the source, proof request, runtime, compiler,
+Lean executable and closure fingerprints in `native-replay.json`. A byte-change control must
+fail the fresh-byte check before the unmodified theorem is replayed.
+
+The native receipt records Seatbelt isolation and a Lean memory limit. The pinned package builds
+can reuse Lake's compiled artifacts. This pilot uses a known Counter proof. The generic
+`solar-certify run` production route and its cgroup-attested receipts use an x86-64 Linux host or
+guest with the current toolchain and solc pins.
 Build the binaries in that environment and run under the existing [Linux resource admission].
 Omit `--prepare-only` and `--diff-solc-sha256` there. The full driver uses the repository's
 solc binary pin. Keep the checkout, pinned Lean toolchain and proof work directory inside the
