@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import gen_ctxgas
 import generic
 import loop_cuts
 import spec_connect
@@ -19,6 +20,7 @@ from native_counter import HERE, command, sha, sha_file
 from native_while_sum import NativeAudit
 
 NAME = "erc20_mock_paths"
+SYMBOLIC_NAME = "ERC20Symbolic"
 CONTRACT = "ERC20Mock"
 UNIT = "contracts/mocks/token/ERC20Mock.sol"
 ARCHIVE = "testdata/projects/openzeppelin-5.6.1.json.gz"
@@ -58,7 +60,7 @@ def extract(project):
     return dict(sorted(files))
 
 
-def setup(args, env):
+def setup(args, env, name):
     base = args.lean_dir
     pin = (HERE / "solidity-lean.rev").read_text().strip()
     if generic.git(base, "rev-parse", "HEAD") != pin:
@@ -73,14 +75,15 @@ def setup(args, env):
         build = cache / folder / ".lake"
         if build.is_dir():
             command(["cp", "-cR", build, checkout / folder / ".lake"], args.out, env)
-    root = checkout / "Certified" / NAME
+    root = checkout / "Certified" / name
     root.mkdir()
     generic.declare_lean_lib(
         checkout / "lakefile.lean",
-        NAME,
-        f'\nlean_lib «{NAME}» where\n  srcDir := "Certified"\n  globs := #[.submodules `{NAME}]\n',
+        name,
+        f'\nlean_lib «{name}» where\n  srcDir := "Certified"\n  globs := #[.submodules `{name}]\n',
     )
-    shutil.copyfile(HERE / "ERC20MockPaths.lean", root / "Model.lean")
+    if name == NAME:
+        shutil.copyfile(HERE / "ERC20MockPaths.lean", root / "Model.lean")
     return checkout, root, pin
 
 
@@ -89,8 +92,16 @@ def cross_check(args, checkout, solc_sha, env):
     files = extract(project)
     flat = args.out / "ERC20Mock.flattened.sol"
     flat.write_bytes(command(["forge", "flatten", UNIT], project, env, capture=True))
+    export = []
+    mode = "--erc20-mock-paths"
+    if args.symbolic_backend:
+        export = [
+            f"-Zemit-lean-stages={args.out / 'stages'}",
+            f"-Zlean-stages-namespace=SolarTV.Export.{SYMBOLIC_NAME}",
+        ]
+        mode = "--erc20-mock-matrix"
     runtime = command(
-        [args.solar, UNIT, *generic.OPTIONS, "--emit=bin-runtime"],
+        [args.solar, UNIT, *generic.OPTIONS, "--emit=bin-runtime", *export],
         project,
         env,
         capture=True,
@@ -101,7 +112,7 @@ def cross_check(args, checkout, solc_sha, env):
         [
             args.diff,
             "check",
-            "--erc20-mock-paths",
+            mode,
             "--source",
             project / UNIT,
             "--project-root",
@@ -131,34 +142,50 @@ def cross_check(args, checkout, solc_sha, env):
         env,
     )
     report = json.loads(report_path.read_bytes())
-    scenarios = tuple(
-        (step["function"], int(step["call"]["caller"], 16), step["expected"]["success"])
-        for step in report["sequence"]
-    )
-    digest = sha(bytes.fromhex(hex_code))
-    storage = report["deployment"]["solidcore"]
-    for step in report["sequence"]:
-        if step["call"]["storage"] != storage:
-            raise ValueError(
-                "the sequence step does not start from the previous storage"
+    sequence = report["sequence"]
+    if args.symbolic_backend:
+        checked = {(step["function"], step["expected"]["success"]) for step in sequence}
+        required = {(function, success) for function, _, success in SCENARIO} | {
+            ("transfer(address,uint256)", False),
+            ("approve(address,uint256)", False),
+        }
+        if not required <= checked:
+            raise ValueError("the EVM2 matrix is missing a required success or revert")
+    else:
+        scenarios = tuple(
+            (
+                step["function"],
+                int(step["call"]["caller"], 16),
+                step["expected"]["success"],
             )
-        storage = step["expected"]["storage"]
+            for step in sequence
+        )
+        if scenarios != SCENARIO:
+            raise ValueError(
+                "the EVM2 report does not attest the five required observations"
+            )
+        storage = report["deployment"]["solidcore"]
+        for step in sequence:
+            if step["call"]["storage"] != storage:
+                raise ValueError(
+                    "the sequence step does not start from the previous storage"
+                )
+            storage = step["expected"]["storage"]
     if (
         report["engine"] != "evm2"
         or report["contract"] != CONTRACT
         or report["verdict"] != "agree"
-        or scenarios != SCENARIO
-        or report["compared"] != len(SCENARIO)
+        or report["compared"] != len(sequence)
         or report["source_sha256"] != files[UNIT]
         or report["solc_sha256"] != solc_sha
-        or report["solar_runtime_sha256"] != digest
+        or report["solar_runtime_sha256"] != sha(bytes.fromhex(hex_code))
         or not report["solar_deployed_runtime_matches"]
         or not report["solar_runtime_overridden"]
         or report["divergences"]
         or report["deployment"]["divergences"]
     ):
         raise ValueError(
-            "the EVM2 report does not attest the five required observations"
+            "the EVM2 report does not attest the emitted runtime and observations"
         )
     (args.out / "runtime.hex").write_text(hex_code + "\n")
     return flat, hex_code, report, files
@@ -511,6 +538,24 @@ def generate_final(root, project, solc, source_hashes, env):
     (root / "Final.lean").write_text("".join(output))
 
 
+def symbolic_backend(root, export, hex_code):
+    """Bind the symbolic backend theorem to this compiler's final stage and runtime."""
+    manifest = gen_ctxgas.Manifest.load(export)
+    if manifest.bytecode.hex() != hex_code:
+        raise ValueError("symbolic export differs from the emitted runtime")
+    for mod in ("Bytecode", "Evm13"):
+        filename = f"{mod}.lean"
+        shutil.copyfile(export / filename, root / filename)
+    # These are the two dynamic string getter blocks. Lean proves no covered call reaches them.
+    context, _ = gen_ctxgas.generate(
+        export, SYMBOLIC_NAME, CONTRACT, "evm13", skip="7,14"
+    )
+    (root / "Context.lean").write_text(context)
+    shutil.copyfile(HERE / "ERC20MockBackendStatement.lean", root / "Statement.lean")
+    shutil.copyfile(HERE / "ERC20MockTokenProofs.lean", root / "TokenProofs.lean")
+    shutil.copyfile(HERE / "ERC20MockBackend.lean", root / "Final.lean")
+
+
 def certify(args):
     if sys.platform != "darwin":
         raise ValueError("native ERC20Mock replay requires macOS Seatbelt")
@@ -524,25 +569,33 @@ def certify(args):
     solc = spec_connect.pinned_solc(args.lean_dir, str(args.solc))
     if isinstance(solc, str):
         raise ValueError(solc)
-    checkout, root, pin = setup(args, env)
+    name = SYMBOLIC_NAME if args.symbolic_backend else NAME
+    checkout, root, pin = setup(args, env, name)
     flat, hex_code, report, files = cross_check(args, checkout, solc[2], env)
-    print("ERC20Mock: five EVM2 comparisons agreed.", flush=True)
-    statement(root, flat, hex_code, report, checkout, args.solc, env)
+    print(f"ERC20Mock: {report['compared']} EVM2 comparisons agreed.", flush=True)
     memory = str(args.memory_mb)
     lake = ["lake", "-R", f"-KleanMemory={memory}", "build"]
-    command([*lake, f"+{NAME}.Statement:olean", "+Certify.Audit:olean"], checkout, env)
-    source_hashes = hashes(root, checkout, hex_code, env, memory)
-    jumps(root, hex_code)
-    generate_final(root, args.out / "openzeppelin", args.solc, source_hashes, env)
-    command([*lake, f"+{NAME}.Final:olean"], checkout, env)
+    if args.symbolic_backend:
+        symbolic_backend(root, args.out / "stages" / CONTRACT, hex_code)
+        replay_mode = "erc20-mock-symbolic-backend"
+    else:
+        statement(root, flat, hex_code, report, checkout, args.solc, env)
+        command(
+            [*lake, f"+{NAME}.Statement:olean", "+Certify.Audit:olean"], checkout, env
+        )
+        source_hashes = hashes(root, checkout, hex_code, env, memory)
+        jumps(root, hex_code)
+        generate_final(root, args.out / "openzeppelin", args.solc, source_hashes, env)
+        replay_mode = "erc20-mock-paths"
+    command([*lake, f"+{name}.Final:olean", "+Certify.Audit:olean"], checkout, env)
     audit = NativeAudit(checkout, env, args.memory_mb, args.out / "commands.log")
     changed = f"{int(hex_code[:2], 16) ^ 1:02x}" + hex_code[2:]
     script = HERE / "native_replay.lean"
-    rc, stdout, stderr = audit.worker(script, "erc20-mock-paths", changed)
+    rc, stdout, stderr = audit.worker(script, replay_mode, changed)
     control = loop_cuts.certify_result(stdout).get("error", "")
     if rc != 1 or not control.startswith("fresh-byte gate:"):
         raise ValueError(f"wrong-byte replay control failed: {control or stderr}")
-    rc, stdout, stderr = audit.worker(script, "erc20-mock-paths", hex_code)
+    rc, stdout, stderr = audit.worker(script, replay_mode, hex_code)
     replay = loop_cuts.certify_result(stdout)
     if rc != 0 or not replay.get("theorem_proofs"):
         raise ValueError(replay.get("error") or stderr or "ERC20Mock replay failed")
@@ -551,6 +604,9 @@ def certify(args):
     )
     receipt = {
         "contract": CONTRACT,
+        "scope": "symbolic-token-effects-to-runtime"
+        if args.symbolic_backend
+        else "concrete-source-to-runtime",
         "archive_sha256": PIN,
         "source_files": files,
         "solidcore_source_sha256": sha_file(flat),
@@ -564,7 +620,7 @@ def certify(args):
     }
     record = args.out / "record.json"
     record.write_text(json.dumps(receipt, indent=2) + "\n")
-    print(f"ERC20Mock sequence certified and replayed. {record}", flush=True)
+    print(f"ERC20Mock {receipt['scope']} certified and replayed. {record}", flush=True)
 
 
 def main():
@@ -572,6 +628,11 @@ def main():
     for name in ("lean-dir", "solar", "solc", "diff", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--cache", type=Path)
+    parser.add_argument(
+        "--symbolic-backend",
+        action="store_true",
+        help="prove the final EVM IR to emitted runtime for symbolic calls and run the EVM2 matrix",
+    )
     parser.add_argument("--memory-mb", type=int, default=10000)
     args = parser.parse_args()
     try:
@@ -579,7 +640,13 @@ def main():
             if isinstance(value, Path):
                 setattr(args, name, value.resolve(strict=name != "out"))
         certify(args)
-    except (ValueError, OSError, subprocess.SubprocessError, generic.Failed) as error:
+    except (
+        ValueError,
+        OSError,
+        subprocess.SubprocessError,
+        generic.Failed,
+        gen_ctxgas.CtxGasError,
+    ) as error:
         parser.exit(1, f"ERC20Mock certification: {error}\n")
 
 
