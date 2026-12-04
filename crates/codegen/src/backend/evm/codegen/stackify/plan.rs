@@ -4063,8 +4063,9 @@ fn defined_blocks(
 
 /// Whether `inst` writes the whole word of the multi-return buffer pointer with bytes that cannot
 /// depend on it or on memory a caller left: a store of a value computed from constants and
-/// calldata, or a constant-range copy from calldata, code, or data. A memory copy, a returndata
-/// copy, or a stored function argument or memory read may carry the pointer, so none counts.
+/// calldata, or a constant-range copy from calldata, code, or data at such an offset. A memory
+/// copy, a returndata copy, or a stored function argument or memory read may carry the pointer, so
+/// none counts.
 fn overwrites_buffer_pointer(func: &Function, inst: InstId) -> bool {
     let slot = EvmMemoryLayout::MULTI_RETURN_BUFFER_PTR_SLOT;
     let word = EvmMemoryLayout::WORD_SIZE;
@@ -4072,8 +4073,13 @@ fn overwrites_buffer_pointer(func: &Function, inst: InstId) -> bool {
         InstKind::Store(addr, value, PtrLocation::Memory) => {
             return func.value_u64(addr) == Some(slot) && independent_of_memory(func, value, 8);
         }
-        InstKind::Copy(dest, _, len, PtrLocation::Calldata) => (dest, len),
-        InstKind::CodeCopy(dest, _, len) | InstKind::DataCopy(_, dest, len) => (dest, len),
+        InstKind::Copy(dest, src, len, PtrLocation::Calldata)
+        | InstKind::CodeCopy(dest, src, len)
+            if independent_of_memory(func, src, 8) =>
+        {
+            (dest, len)
+        }
+        InstKind::DataCopy(_, dest, len) => (dest, len),
         _ => return false,
     };
     func.value_u64(dest)
