@@ -101,7 +101,7 @@ fn @accrue.body(arg0: i256) -> i256 [may_return_memory] {
     sstore 0, v13 !metadata(storage=slot(0))
     jump bb2
   bb2:                                            ; preds = bb4, bb5
-    v8 = sload 0 !metadata(storage=slot(0))
+    v8 = mload 128 !metadata(effect=storage_read)
     v23 = mload 64 !metadata(memory=scratch, alloc_ptr)
     v24 = add v23, 64
     mstore 64, v24 !metadata(memory=scratch)

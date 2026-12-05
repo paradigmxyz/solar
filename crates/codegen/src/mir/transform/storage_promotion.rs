@@ -195,12 +195,11 @@ fn exit_rolls_back(func: &Function, exit: BlockId) -> bool {
 /// A rollback exit must not contain calls: a callee could observe the
 /// unflushed slot and leak that observation into the revert data.
 fn rollback_exit_has_no_observable_effects(func: &Function, exit: BlockId) -> bool {
-    func.blocks[exit].instructions.iter().all(|&inst_id| {
-        !matches!(
-            func.inst(inst_id).kind.effect_kind(),
-            EffectKind::ExternalCall | EffectKind::ICall | EffectKind::Create
-        )
-    })
+    func.blocks[exit].instructions.iter().all(|&inst_id| !is_call(&func.inst(inst_id).kind))
+}
+
+fn is_call(kind: &InstKind) -> bool {
+    matches!(kind.effect_kind(), EffectKind::ExternalCall | EffectKind::ICall | EffectKind::Create)
 }
 
 /// Blocks whose storage accesses are checked and rewritten by promotion:
@@ -393,13 +392,18 @@ fn promote(func: &mut Function, loop_data: &Loop, preheader: BlockId, candidates
         for candidate in candidates {
             let temp_addr = temps[&candidate.slot];
             match dirty {
-                Some((dirty_addr, _)) => insert_conditional_final_store(
-                    func,
-                    exit,
-                    candidate.slot_value,
-                    temp_addr,
-                    dirty_addr,
-                ),
+                Some((dirty_addr, _)) => {
+                    let continuation = insert_conditional_final_store(
+                        func,
+                        exit,
+                        candidate.slot_value,
+                        temp_addr,
+                        dirty_addr,
+                    );
+                    if candidate.needs_initial_load {
+                        forward_exit_loads(func, continuation, candidate.slot, temp_addr);
+                    }
+                }
                 None => insert_final_store(func, exit, candidate.slot_value, temp_addr),
             }
         }
@@ -482,7 +486,7 @@ fn insert_conditional_final_store(
     slot_value: ValueId,
     temp_addr: ValueId,
     dirty_addr: ValueId,
-) {
+) -> BlockId {
     let continuation = func.alloc_block_like(exit);
     let store_block = func.alloc_block_like(exit);
 
@@ -527,6 +531,52 @@ fn insert_conditional_final_store(
     }
 
     redirect_successor_predecessors(func, exit, continuation);
+    continuation
+}
+
+/// Turns the loads of `slot` that follow a dirty-guarded flush into loads of its temporary, along
+/// the chain of single-predecessor blocks from `block` and up to the first call or storage write.
+/// The temporary holds the slot's value on both paths into `block`, which storage load CSE cannot
+/// prove across the join.
+fn forward_exit_loads(
+    func: &mut Function,
+    mut block: BlockId,
+    slot: StorageAlias,
+    temp_addr: ValueId,
+) {
+    let alias = AliasAnalysis::new(func);
+    let mut loads = Vec::new();
+    'chain: loop {
+        for &inst_id in &func.blocks[block].instructions {
+            match &func.inst(inst_id).kind {
+                InstKind::Load(load_slot, PtrLocation::Storage) => {
+                    if func.storage_alias(inst_id, *load_slot) == slot {
+                        loads.push(inst_id);
+                    }
+                }
+                InstKind::Store(_, _, PtrLocation::Storage) => break 'chain,
+                kind if is_call(kind)
+                    || alias
+                        .instruction_mod_ref(func, inst_id)
+                        .writes_space(AddressSpace::Storage) =>
+                {
+                    break 'chain;
+                }
+                _ => {}
+            }
+        }
+        match func.blocks[block].terminator {
+            Some(Terminator::Jump(next))
+                if func.blocks[next].predecessors.as_slice() == [block] =>
+            {
+                block = next;
+            }
+            _ => break,
+        }
+    }
+    for inst_id in loads {
+        retarget_to_temp(func, inst_id, temp_addr);
+    }
 }
 
 // NOTE: The temporary is an absolute address in the entry's local region, and `lower-abi`
@@ -536,9 +586,10 @@ fn insert_conditional_final_store(
 //   helper frames above the local region of each function they reach that writes it at absolute
 //   addresses, so above this address too.
 // - The other words of an entry's local region are its own temporaries, live only inside the
-//   call-free loops promoted here, and the inliner's return staging buffers, read right after the
-//   inlined return. Neither is live across a call to `f.body`, and promoted loops get no code
-//   inlined later because they had no calls to inline.
+//   call-free loops promoted here and the call-free exit tails `forward_exit_loads` reads them in,
+//   and the inliner's return staging buffers, read right after the inlined return. Neither is live
+//   across a call to `f.body`, and promoted loops get no code inlined later because they had no
+//   calls to inline.
 // - No inliner after this pass takes a callee with a frame: all check `internal_frame_size` or need
 //   a single block, which a promoted loop never is. So the address never moves into a caller whose
 //   frame rebasing, which rewrites only `internal_frame_addr`, would miss it.
