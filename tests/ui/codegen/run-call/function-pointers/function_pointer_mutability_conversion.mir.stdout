@@ -75,10 +75,10 @@ fn @testViewToDefault() -> struct0 [selector=0xea84b69f, abi_params=[], abi_retu
     v49 = and v48, 0xffffffff
     v50 = shl v49, 224
     v51 = shr v48, 32
-    v52 = gas
-    v53 = shr v50, 224
-    mstore 0, v53 !metadata(memory=scratch)
-    v54 = call v52, v51, 0, 28, 4, 0, 32
+    v52 = shr v50, 224
+    mstore 0, v52 !metadata(memory=scratch)
+    v53 = gas
+    v54 = call v53, v51, 0, 28, 4, 0, 32
     jumpi v54, bb17, bb16
   bb16:                                           ; preds = bb15
     revert_returndata
@@ -191,10 +191,10 @@ fn @testPureToDefault() -> struct0 [selector=0x77df1859, abi_params=[], abi_retu
     v49 = and v48, 0xffffffff
     v50 = shl v49, 224
     v51 = shr v48, 32
-    v52 = gas
-    v53 = shr v50, 224
-    mstore 0, v53 !metadata(memory=scratch)
-    v54 = call v52, v51, 0, 28, 4, 0, 32
+    v52 = shr v50, 224
+    mstore 0, v52 !metadata(memory=scratch)
+    v53 = gas
+    v54 = call v53, v51, 0, 28, 4, 0, 32
     jumpi v54, bb17, bb16
   bb16:                                           ; preds = bb15
     revert_returndata
@@ -307,10 +307,10 @@ fn @testPureToView() -> struct0 [selector=0x78f13937, abi_params=[], abi_returns
     v49 = and v48, 0xffffffff
     v50 = shl v49, 224
     v51 = shr v48, 32
-    v52 = gas
-    v53 = shr v50, 224
-    mstore 0, v53 !metadata(memory=scratch)
-    v54 = staticcall v52, v51, 28, 4, 0, 32
+    v52 = shr v50, 224
+    mstore 0, v52 !metadata(memory=scratch)
+    v53 = gas
+    v54 = staticcall v53, v51, 28, 4, 0, 32
     jumpi v54, bb17, bb16
   bb16:                                           ; preds = bb15
     revert_returndata

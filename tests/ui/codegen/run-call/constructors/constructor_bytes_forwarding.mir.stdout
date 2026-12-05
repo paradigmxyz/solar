@@ -147,8 +147,8 @@ fn @f(arg0: i256, arg1: ptr<memory>) -> struct0 [selector=0xcdc9dc79, abi_params
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v9 = gas
     mstore 0, 0x3fa4f245 !metadata(memory=scratch)
+    v9 = gas
     v10 = zext i160 v7 to i256
     v11 = staticcall v9, v10, 28, 4, 0, 32
     jumpi v11, bb4, bb3
@@ -159,9 +159,9 @@ fn @f(arg0: i256, arg1: ptr<memory>) -> struct0 [selector=0xcdc9dc79, abi_params
     v13 = lt v12, 32
     icall revert_if<tuple_data_too_short>, v13
     v14 = mload 0 !metadata(memory=scratch)
-    v15 = gas
     mstore 0, 0x710422c6 !metadata(memory=scratch)
     mstore 32, arg0 !metadata(memory=scratch)
+    v15 = gas
     v16 = zext i160 v7 to i256
     v17 = staticcall v15, v16, 28, 36, 0, 32
     jumpi v17, bb6, bb5

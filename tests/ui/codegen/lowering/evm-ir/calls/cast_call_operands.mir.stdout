@@ -178,15 +178,15 @@ fn @invokeWideCall(arg0: i160, arg1: i160, arg2: i256) {
     jump bb6
   bb6:                                            ; preds = bb4, bb5
     v28 = phi [bb4: arg1], [bb5: arg0]
-    v29 = gas
-    v30 = sload 0 !metadata(storage=slot(0))
-    v31 = trunc i256 v30 to i160
-    v32 = zext i160 v31 to i256
-    v33 = abi_encode [word<uint160>, word], scratch, selector 0xcd67571c00000000000000000000000000000000000000000000000000000000, args v32, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    v34 = extract_value slice<memory>, v33, 0
-    v35 = extract_value slice<memory>, v33, 1
+    v29 = sload 0 !metadata(storage=slot(0))
+    v30 = trunc i256 v29 to i160
+    v31 = zext i160 v30 to i256
+    v32 = abi_encode [word<uint160>, word], scratch, selector 0xcd67571c00000000000000000000000000000000000000000000000000000000, args v31, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    v33 = extract_value slice<memory>, v32, 0
+    v34 = extract_value slice<memory>, v32, 1
+    v35 = gas
     v36 = zext i160 v27 to i256
-    v37 = staticcall v29, v36, v34, v35, 0, 32
+    v37 = staticcall v35, v36, v33, v34, 0, 32
     jumpi v37, bb8, bb7
   bb7:                                            ; preds = bb6
     revert_returndata
@@ -197,15 +197,15 @@ fn @invokeWideCall(arg0: i160, arg1: i160, arg2: i256) {
     v40 = mload 0 !metadata(memory=scratch)
     v41 = gt v40, 1
     icall revert_if<empty>, v41
-    v42 = gas
-    v43 = sload 0 !metadata(storage=slot(0))
-    v44 = trunc i256 v43 to i160
-    v45 = zext i160 v44 to i256
-    v46 = abi_encode [word<uint160>, word], scratch, selector 0xcd67571c00000000000000000000000000000000000000000000000000000000, args v45, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-    v47 = extract_value slice<memory>, v46, 0
-    v48 = extract_value slice<memory>, v46, 1
+    v42 = sload 0 !metadata(storage=slot(0))
+    v43 = trunc i256 v42 to i160
+    v44 = zext i160 v43 to i256
+    v45 = abi_encode [word<uint160>, word], scratch, selector 0xcd67571c00000000000000000000000000000000000000000000000000000000, args v44, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    v46 = extract_value slice<memory>, v45, 0
+    v47 = extract_value slice<memory>, v45, 1
+    v48 = gas
     v49 = zext i160 v28 to i256
-    v50 = staticcall v42, v49, v47, v48, 0, 32
+    v50 = staticcall v48, v49, v46, v47, 0, 32
     jumpi v50, bb10, bb9
   bb9:                                            ; preds = bb8
     revert_returndata
@@ -274,15 +274,15 @@ fn @invokeWideCall(arg0: i160, arg1: i160, arg2: i256) {
     jump bb22
   bb22:                                           ; preds = bb20, bb21
     v88 = phi [bb20: v85], [bb21: v87]
-    v89 = gas
-    v90 = zext i160 v27 to i256
-    v91 = zext i160 v28 to i256
-    v92 = zext i160 v62 to i256
-    v93 = abi_encode [word<uint160>, word<uint160>, word<uint24>, word<uint160>], scratch, selector 0xe235109200000000000000000000000000000000000000000000000000000000, args v90, v91, 0x2710, v92
-    v94 = extract_value slice<memory>, v93, 0
-    v95 = extract_value slice<memory>, v93, 1
+    v89 = zext i160 v27 to i256
+    v90 = zext i160 v28 to i256
+    v91 = zext i160 v62 to i256
+    v92 = abi_encode [word<uint160>, word<uint160>, word<uint24>, word<uint160>], scratch, selector 0xe235109200000000000000000000000000000000000000000000000000000000, args v89, v90, 0x2710, v91
+    v93 = extract_value slice<memory>, v92, 0
+    v94 = extract_value slice<memory>, v92, 1
+    v95 = gas
     v96 = zext i160 v56 to i256
-    v97 = call v89, v96, 0, v94, v95, 0, 32
+    v97 = call v95, v96, 0, v93, v94, 0, 32
     jumpi v97, bb24, bb23
   bb23:                                           ; preds = bb22
     revert_returndata
@@ -293,29 +293,29 @@ fn @invokeWideCall(arg0: i160, arg1: i160, arg2: i256) {
     v100 = mload 0 !metadata(memory=scratch)
     v101 = gt v100, 0xffffffffffffffffffffffffffffffffffffffff
     icall revert_if<empty>, v101
-    v102 = gas
-    v103 = alloc 192
-    v104 = zext i160 v27 to i256
-    v105 = zext i160 v28 to i256
-    v106 = sext i24 v77 to i256
-    v107 = sext i24 v78 to i256
-    mstore v103, v104
-    v108 = ptradd v103, 32
+    v102 = alloc 192
+    v103 = zext i160 v27 to i256
+    v104 = zext i160 v28 to i256
+    v105 = sext i24 v77 to i256
+    v106 = sext i24 v78 to i256
+    mstore v102, v103
+    v107 = ptradd v102, 32
+    mstore v107, v104
+    v108 = ptradd v102, 64
     mstore v108, v105
-    v109 = ptradd v103, 64
+    v109 = ptradd v102, 96
     mstore v109, v106
-    v110 = ptradd v103, 96
-    mstore v110, v107
-    v111 = ptradd v103, 128
-    mstore v111, v83
-    v112 = ptradd v103, 160
-    mstore v112, v88
-    v113 = abi_encode [tuple<word<uint160>, word<uint160>, word<int24>, word<int24>, word, word>], scratch, selector 0x353abfa400000000000000000000000000000000000000000000000000000000, args v103
-    v114 = extract_value slice<memory>, v113, 0
-    v115 = extract_value slice<memory>, v113, 1
-    v116 = fmp
+    v110 = ptradd v102, 128
+    mstore v110, v83
+    v111 = ptradd v102, 160
+    mstore v111, v88
+    v112 = abi_encode [tuple<word<uint160>, word<uint160>, word<int24>, word<int24>, word, word>], scratch, selector 0x353abfa400000000000000000000000000000000000000000000000000000000, args v102
+    v113 = extract_value slice<memory>, v112, 0
+    v114 = extract_value slice<memory>, v112, 1
+    v115 = fmp
+    v116 = gas
     v117 = zext i160 v56 to i256
-    v118 = staticcall v102, v117, v114, v115, v116, 128
+    v118 = staticcall v116, v117, v113, v114, v115, 128
     jumpi v118, bb26, bb25
   bb25:                                           ; preds = bb24
     revert_returndata
@@ -323,16 +323,16 @@ fn @invokeWideCall(arg0: i160, arg1: i160, arg2: i256) {
     v119 = returndatasize
     v120 = lt v119, 128
     icall revert_if<tuple_data_too_short>, v120
-    v121 = mload v116
-    v122 = ptrtoint ptr<memory> v116 to i256
+    v121 = mload v115
+    v122 = ptrtoint ptr<memory> v115 to i256
     v123 = add v122, 32
     v124 = mload v123
     v125 = gt v124, 0xffffffffffffffffffffffffffffffff
     icall revert_if<empty>, v125
-    v126 = ptrtoint ptr<memory> v116 to i256
+    v126 = ptrtoint ptr<memory> v115 to i256
     v127 = add v126, 64
     v128 = mload v127
-    v129 = ptrtoint ptr<memory> v116 to i256
+    v129 = ptrtoint ptr<memory> v115 to i256
     v130 = add v129, 96
     v131 = mload v130
     v132 = trunc i256 v124 to i128

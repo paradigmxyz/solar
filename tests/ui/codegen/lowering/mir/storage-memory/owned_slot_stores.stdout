@@ -168,8 +168,8 @@ fn @setMapping(arg0: i256, arg1: i160) [selector=0x1c134315, abi_params=[uint256
 ; function fromCall(Ext e) external [selector 0xc02a6b8e]
 fn @fromCall(arg0: i160) [selector=0xc02a6b8e, abi_params=[address], abi_returns=[], abi_return_params=[]] {
   bb0:
-    v0 = gas
     mstore 0, 0x6d4ce63c !metadata(memory=scratch)
+    v0 = gas
     v1 = zext i160 arg0 to i256
     v2 = call v0, v1, 0, 28, 4, 0, 32
     jumpi v2, bb2, bb1

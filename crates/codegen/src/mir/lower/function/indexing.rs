@@ -44,12 +44,9 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         receiver: &'gcx hir::Expr<'gcx>,
         index: Option<&'gcx hir::Expr<'gcx>>,
     ) -> Option<ValueId> {
-        if let Some(place) = self.resolve_storage_byte_place(expr) {
-            // value = load_storage_byte(place)
-            return self.load_lvalue_place(&place);
-        }
-        if let Some(access) = self.storage_access(expr) {
+        if let Some(place) = self.storage_place(expr) {
             // value = load_storage(access)
+            let access = self.lower_storage_place(expr, place)?;
             return self.load_storage_access(expr, access);
         }
         let Some(index) = index else {

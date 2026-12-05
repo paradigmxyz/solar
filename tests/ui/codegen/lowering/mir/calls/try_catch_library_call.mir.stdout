@@ -50,12 +50,12 @@ fn @empty() [selector=0xf2a75fe4, pure, abi_params=[], abi_returns=[], abi_retur
 ; function direct(bool fail) external pure returns (uint256) [selector 0xa8f96c85]
 fn @direct(arg0: i1) -> i256 [selector=0xa8f96c85, pure, abi_params=[bool], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
-    v1 = zext i1 arg0 to i256
-    v2 = abi_encode [word, word<bool>], scratch, selector 0x52db688500000000000000000000000000000000000000000000000000000000, args 8, v1
-    v3 = extract_value slice<memory>, v2, 0
-    v4 = extract_value slice<memory>, v2, 1
-    v5 = delegatecall v0, 0x1111111111111111111111111111111111111111, v3, v4, 0, 32
+    v0 = zext i1 arg0 to i256
+    v1 = abi_encode [word, word<bool>], scratch, selector 0x52db688500000000000000000000000000000000000000000000000000000000, args 8, v0
+    v2 = extract_value slice<memory>, v1, 0
+    v3 = extract_value slice<memory>, v1, 1
+    v4 = gas
+    v5 = delegatecall v4, 0x1111111111111111111111111111111111111111, v2, v3, 0, 32
     jumpi v5, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v9 = returndatasize
@@ -97,12 +97,12 @@ fn @direct(arg0: i1) -> i256 [selector=0xa8f96c85, pure, abi_params=[bool], abi_
 ; function attached(bool fail) external returns (uint256) [selector 0x42425916]
 fn @attached(arg0: i1) -> i256 [selector=0x42425916, abi_params=[bool], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
-    v1 = zext i1 arg0 to i256
-    v2 = abi_encode [word, word, word<bool>], scratch, selector 0x280ac7e900000000000000000000000000000000000000000000000000000000, args 0, 9, v1
-    v3 = extract_value slice<memory>, v2, 0
-    v4 = extract_value slice<memory>, v2, 1
-    v5 = delegatecall v0, 0x1111111111111111111111111111111111111111, v3, v4, 0, 32
+    v0 = zext i1 arg0 to i256
+    v1 = abi_encode [word, word, word<bool>], scratch, selector 0x280ac7e900000000000000000000000000000000000000000000000000000000, args 0, 9, v0
+    v2 = extract_value slice<memory>, v1, 0
+    v3 = extract_value slice<memory>, v1, 1
+    v4 = gas
+    v5 = delegatecall v4, 0x1111111111111111111111111111111111111111, v2, v3, 0, 32
     jumpi v5, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v9 = returndatasize
@@ -144,12 +144,12 @@ fn @attached(arg0: i1) -> i256 [selector=0x42425916, abi_params=[bool], abi_retu
 ; function attachedValue(uint256 self, bool fail) external pure returns (uint256) [selector 0xcece4c7f]
 fn @attachedValue(arg0: i256, arg1: i1) -> i256 [selector=0xcece4c7f, pure, abi_params=[uint256, bool], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
-    v1 = zext i1 arg1 to i256
-    v2 = abi_encode [word, word, word<bool>], scratch, selector 0x7f6a6c200000000000000000000000000000000000000000000000000000000, args arg0, 10, v1
-    v3 = extract_value slice<memory>, v2, 0
-    v4 = extract_value slice<memory>, v2, 1
-    v5 = delegatecall v0, 0x1111111111111111111111111111111111111111, v3, v4, 0, 32
+    v0 = zext i1 arg1 to i256
+    v1 = abi_encode [word, word, word<bool>], scratch, selector 0x7f6a6c200000000000000000000000000000000000000000000000000000000, args arg0, 10, v0
+    v2 = extract_value slice<memory>, v1, 0
+    v3 = extract_value slice<memory>, v1, 1
+    v4 = gas
+    v5 = delegatecall v4, 0x1111111111111111111111111111111111111111, v2, v3, 0, 32
     jumpi v5, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v9 = returndatasize
@@ -191,12 +191,12 @@ fn @attachedValue(arg0: i256, arg1: i1) -> i256 [selector=0xcece4c7f, pure, abi_
 ; function emptyCode() external pure [selector 0xddb3636e]
 fn @emptyCode() [selector=0xddb3636e, pure, abi_params=[], abi_returns=[], abi_return_params=[]] {
   bb0:
-    v0 = gas
     mstore 0, 0xf2a75fe4 !metadata(memory=scratch)
-    v1 = extcodesize 0x1111111111111111111111111111111111111111
-    v2 = eq v1, 0
-    icall revert_if<target_contract_has_no_code>, v2
-    v3 = delegatecall v0, 0x1111111111111111111111111111111111111111, 28, 4, 0, 0
+    v0 = extcodesize 0x1111111111111111111111111111111111111111
+    v1 = eq v0, 0
+    icall revert_if<target_contract_has_no_code>, v1
+    v2 = gas
+    v3 = delegatecall v2, 0x1111111111111111111111111111111111111111, 28, 4, 0, 0
     jumpi v3, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4

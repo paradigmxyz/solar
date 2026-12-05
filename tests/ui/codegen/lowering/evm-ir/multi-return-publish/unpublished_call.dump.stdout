@@ -80,8 +80,8 @@ fn @twice() {
     v27 = calldataload 4
     v33 = icall @rec, v27
     v3: i256 = address
-    v4 = gas
     mstore 0, 0x7c2efcba !metadata(memory=scratch)
+    v4 = gas
     v6 = call v4, v3, 0, 28, 4, 0, 64
     jumpi v6, bb2, bb1
   bb1 [cold]:                                     ; preds = bb6

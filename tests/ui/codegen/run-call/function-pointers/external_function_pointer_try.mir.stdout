@@ -9,14 +9,14 @@ fn @invoke(arg0: i256, arg1: ptr<memory>) {
     v0 = and arg0, 0xffffffff
     v1 = shl v0, 224
     v2 = shr arg0, 32
-    v3 = gas
-    v4 = abi_encode [tuple<word>], scratch, selector v1, args arg1
-    v5 = extract_value slice<memory>, v4, 0
-    v6 = extract_value slice<memory>, v4, 1
-    v7 = extcodesize v2
-    v8 = eq v7, 0
-    icall revert_if<target_contract_has_no_code>, v8
-    v9 = call v3, v2, 0, v5, v6, 0, 0
+    v3 = abi_encode [tuple<word>], scratch, selector v1, args arg1
+    v4 = extract_value slice<memory>, v3, 0
+    v5 = extract_value slice<memory>, v3, 1
+    v6 = extcodesize v2
+    v7 = eq v6, 0
+    icall revert_if<target_contract_has_no_code>, v7
+    v8 = gas
+    v9 = call v8, v2, 0, v4, v5, 0, 0
     jumpi v9, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     v10 = returndatasize
@@ -73,11 +73,11 @@ fn @invokePair(arg0: i256, arg1: ptr<memory>) -> struct0 {
     v0 = and arg0, 0xffffffff
     v1 = shl v0, 224
     v2 = shr arg0, 32
-    v3 = gas
-    v4 = abi_encode [tuple<word>], scratch, selector v1, args arg1
-    v5 = extract_value slice<memory>, v4, 0
-    v6 = extract_value slice<memory>, v4, 1
-    v7 = call v3, v2, 0, v5, v6, 0, 0
+    v3 = abi_encode [tuple<word>], scratch, selector v1, args arg1
+    v4 = extract_value slice<memory>, v3, 0
+    v5 = extract_value slice<memory>, v3, 1
+    v6 = gas
+    v7 = call v6, v2, 0, v4, v5, 0, 0
     jumpi v7, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4

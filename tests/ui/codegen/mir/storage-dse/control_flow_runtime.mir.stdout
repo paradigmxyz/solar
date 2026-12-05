@@ -4,17 +4,17 @@
 fn @halted(arg0: i256, arg1: i1) -> i256 [selector=0x85726af7, abi_params=[uint256, bool], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
-    v2 = zext i1 arg1 to i256
-    v3 = abi_encode [word, word<bool>], scratch, selector 0x4db2264e00000000000000000000000000000000000000000000000000000000, args arg0, v2
-    v4 = extract_value slice<memory>, v3, 0
-    v5 = extract_value slice<memory>, v3, 1
-    v6 = zext i160 v0 to i256
-    v7 = extcodesize v6
-    v8 = eq v7, 0
-    icall revert_if<target_contract_has_no_code>, v8
+    v1 = zext i1 arg1 to i256
+    v2 = abi_encode [word, word<bool>], scratch, selector 0x4db2264e00000000000000000000000000000000000000000000000000000000, args arg0, v1
+    v3 = extract_value slice<memory>, v2, 0
+    v4 = extract_value slice<memory>, v2, 1
+    v5 = zext i160 v0 to i256
+    v6 = extcodesize v5
+    v7 = eq v6, 0
+    icall revert_if<target_contract_has_no_code>, v7
+    v8 = gas
     v9 = zext i160 v0 to i256
-    v10 = call v1, v9, 0, v4, v5, 0, 0
+    v10 = call v8, v9, 0, v3, v4, 0, 0
     jumpi v10, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -101,8 +101,8 @@ fn @observer() -> i256 [selector=0xeb70e498, abi_params=[], abi_returns=[word], 
   bb0:
     sstore 0, 1 !metadata(storage=slot(0))
     v0 = address
-    v1 = gas
     mstore 0, 0x5cd82f4 !metadata(memory=scratch)
+    v1 = gas
     v2 = zext i160 v0 to i256
     v3 = staticcall v1, v2, 28, 4, 0, 32
     jumpi v3, bb2, bb1

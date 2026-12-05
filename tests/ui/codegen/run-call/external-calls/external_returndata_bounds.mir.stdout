@@ -89,11 +89,11 @@ fn @staticAggregate() -> i256 [selector=0x9982aedb, abi_params=[], abi_returns=[
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
-    v5 = alloc 96
+    v4 = alloc 96
     mstore 0, 0xaf36778b !metadata(memory=scratch)
+    v5 = gas
     v6 = zext i160 v2 to i256
-    v7 = staticcall v4, v6, 28, 4, v5, 96
+    v7 = staticcall v5, v6, 28, 4, v4, 96
     jumpi v7, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
@@ -101,7 +101,7 @@ fn @staticAggregate() -> i256 [selector=0x9982aedb, abi_params=[], abi_returns=[
     v8 = returndatasize
     v9 = lt v8, 96
     icall revert_if<tuple_data_too_short>, v9
-    v10 = make_memory_slice v5, 96
+    v10 = make_memory_slice v4, 96
     v11 = abi_decode [tuple<tuple<array<2, uint256>>, uint256>], v10
     v12 = icall @check, v11
     ret v12
@@ -119,11 +119,11 @@ fn @projectedAggregate() -> i256 [selector=0xec2041b8, abi_params=[], abi_return
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
-    v5 = alloc 96
+    v4 = alloc 96
     mstore 0, 0xaf36778b !metadata(memory=scratch)
+    v5 = gas
     v6 = zext i160 v2 to i256
-    v7 = staticcall v4, v6, 28, 4, v5, 96
+    v7 = staticcall v5, v6, 28, 4, v4, 96
     jumpi v7, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
@@ -131,7 +131,7 @@ fn @projectedAggregate() -> i256 [selector=0xec2041b8, abi_params=[], abi_return
     v8 = returndatasize
     v9 = lt v8, 96
     icall revert_if<tuple_data_too_short>, v9
-    v10 = make_memory_slice v5, 96
+    v10 = make_memory_slice v4, 96
     v11 = abi_decode [tuple<tuple<array<2, uint256>>, uint256>], v10
     v12 = mload v11, ptr<memory>
     v13 = mload v12, ptr<memory>
@@ -161,11 +161,11 @@ fn @functionPointerAggregate() -> i256 [selector=0xebe6d175, abi_params=[], abi_
     v7 = and v6, 0xffffffff
     v8 = shl v7, 224
     v9 = shr v6, 32
-    v10 = gas
-    v11 = alloc 96
-    v12 = shr v8, 224
-    mstore 0, v12 !metadata(memory=scratch)
-    v13 = staticcall v10, v9, 28, 4, v11, 96
+    v10 = alloc 96
+    v11 = shr v8, 224
+    mstore 0, v11 !metadata(memory=scratch)
+    v12 = gas
+    v13 = staticcall v12, v9, 28, 4, v10, 96
     jumpi v13, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
@@ -173,7 +173,7 @@ fn @functionPointerAggregate() -> i256 [selector=0xebe6d175, abi_params=[], abi_
     v14 = returndatasize
     v15 = lt v14, 96
     icall revert_if<tuple_data_too_short>, v15
-    v16 = make_memory_slice v11, 96
+    v16 = make_memory_slice v10, 96
     v17 = abi_decode [tuple<tuple<array<2, uint256>>, uint256>], v16
     v18 = icall @check, v17
     ret v18
@@ -191,8 +191,8 @@ fn @dirtyAddressBoundary() -> i256 [selector=0x2986c9cc, abi_params=[], abi_retu
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0x986597e5 !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 32
     jumpi v6, bb4, bb3
@@ -223,8 +223,8 @@ fn @truncated() -> i256 [selector=0xfc1dad0b, abi_params=[], abi_returns=[word],
   bb1:                                            ; preds = bb0
     revert_returndata
   bb2:                                            ; preds = bb0
-    v4 = gas
     mstore 0, 0xa39e7bc !metadata(memory=scratch)
+    v4 = gas
     v5 = zext i160 v2 to i256
     v6 = staticcall v4, v5, 28, 4, 0, 0
     jumpi v6, bb4, bb3

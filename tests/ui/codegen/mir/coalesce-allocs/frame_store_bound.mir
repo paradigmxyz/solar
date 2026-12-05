@@ -1,0 +1,18 @@
+//@compile-flags: -Zmir-pipeline=coalesce-allocs
+@module CoalesceFrameStoreBound
+
+// A fixed internal frame sits below the heap start by the frame header that MIR offsets include,
+// so `internal_frame_addr 64 - 64` may be the free memory pointer's slot and the allocations do
+// not fuse across the store.
+fn @frame_store_between() -> i256 {
+  bb0:
+    v0 = alloc 32
+    v1 = ptrtoint ptr<memory> v0 to i256
+    v2 = internal_frame_addr 64
+    v3 = ptrtoint ptr<memory> v2 to i256
+    v4 = sub v3, 64
+    mstore v4, 65536
+    v5 = alloc 32
+    v6 = ptrtoint ptr<memory> v5 to i256
+    ret v6
+}
