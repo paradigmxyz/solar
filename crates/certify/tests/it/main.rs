@@ -544,7 +544,10 @@ fn no_run_reaches_the_request_without_the_pinned_solc() {
     for (case, solc) in cases {
         let mut envs = s.allow();
         envs.extend([("SOLC", solc), ("HOME", s.path("home"))]);
-        let args = [s.path("counter.sol"), "--prepare-only".into()];
+        // The compiled tier, as `prepare` uses: counter.sol has no spec, which a spec tier
+        // refuses before it looks for solc.
+        let args =
+            [s.path("counter.sol"), "--prepare-only".into(), "--tier".into(), "compiled".into()];
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         lines.push(s.expect(case, &envs, &args));
         assert!(!s.counter_dir().join("certify_request.json").exists(), "{case}: a request");
