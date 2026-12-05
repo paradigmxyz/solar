@@ -848,7 +848,54 @@ fn checks_the_bases() {
     let mut inventory = s.inventory();
     inventory.bases[0].commit = "7".repeat(40);
     let why = check_bases(&s.checkout(), &inventory);
-    assert!(why[1].contains("is not an ancestor of HEAD"), "{why:?}");
+    assert!(why[1].contains("HEAD's stored history is"), "{why:?}");
+}
+
+#[test]
+fn refuses_rewritten_history() {
+    // HEAD is the patch, a hidden commit and a listed one; a replacement or graft that makes the
+    // listed commit's parent the patch hides the middle commit from `git rev-list`.
+    let hidden_history = || {
+        let s = Scratch::new();
+        let checkout = s.checkout();
+        git(&checkout, &["commit", "-q", "--allow-empty", "-m", "hidden"]);
+        git(&checkout, &["commit", "-q", "--allow-empty", "-m", "listed"]);
+        let listed = git(&checkout, &["rev-parse", "HEAD"]);
+        let mut inventory = s.inventory();
+        let patch = inventory.allowed_patches[0].clone();
+        inventory.allowed_patches.push(AllowedPatch { commit: listed.clone(), ..patch });
+        assert!(!check_bases(&checkout, &inventory).is_empty());
+        (s, inventory, listed)
+    };
+    let (s, inventory, listed) = hidden_history();
+    let checkout = s.checkout();
+    git(&checkout, &["replace", "--graft", &listed, &s.patch]);
+    let shown = git(&checkout, &["rev-list", "--reverse", &format!("{}..HEAD", s.base)]);
+    assert_eq!(shown, format!("{}\n{listed}", s.patch));
+    let why = check_bases(&checkout, &inventory);
+    assert!(why.iter().any(|w| w.contains("replacement refs")), "{why:?}");
+    let bound = s.run_plain(inventory);
+    assert_refused(&bound, &bound.report.why, "replacement refs");
+
+    let (s, inventory, listed) = hidden_history();
+    let checkout = s.checkout();
+    util::write(&checkout.join(".git/info/grafts"), format!("{listed} {}\n", s.patch)).unwrap();
+    let why = check_bases(&checkout, &inventory);
+    assert!(why.iter().any(|w| w.contains("grafts file")), "{why:?}");
+
+    // A merge in the patches is refused even when its first parent chain matches.
+    let s = Scratch::new();
+    let checkout = s.checkout();
+    git(&checkout, &["checkout", "-q", "-b", "side", &s.base]);
+    git(&checkout, &["commit", "-q", "--allow-empty", "-m", "side"]);
+    git(&checkout, &["checkout", "-q", "-"]);
+    git(&checkout, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    let merge = git(&checkout, &["rev-parse", "HEAD"]);
+    let mut inventory = s.inventory();
+    let patch = inventory.allowed_patches[0].clone();
+    inventory.allowed_patches.push(AllowedPatch { commit: merge, ..patch });
+    let why = check_bases(&checkout, &inventory);
+    assert!(why.iter().any(|w| w.contains("has 2 parents, not one")), "{why:?}");
 }
 
 #[test]

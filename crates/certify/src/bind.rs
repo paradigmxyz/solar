@@ -457,8 +457,22 @@ pub fn load(path: &Path) -> Result<Loaded> {
     Ok(Loaded { sha256, inventory, dir })
 }
 
+/// Runs git in `dir` on the repository found there alone: the caller's `GIT_*` variables and
+/// global and system configuration are dropped, and replacement objects are off.
 fn git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
-    let out = Command::new("git")
+    let mut cmd = Command::new("git");
+    cmd.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        cmd.env("PATH", path);
+    }
+    let out = cmd
+        .envs([
+            ("LC_ALL", "C"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_NO_REPLACE_OBJECTS", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+        ])
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -474,40 +488,100 @@ fn git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Why the checkout's history may not be the history its objects store: replacement refs, a
+/// grafts file or a shallow clone each make git report parents a commit does not have.
+fn rewritten_history(checkout: &Path) -> Vec<String> {
+    let mut why = Vec::new();
+    match git(checkout, &["for-each-ref", "--format=%(refname)", "refs/replace/"]) {
+        Ok(refs) if refs.is_empty() => {}
+        Ok(refs) => why.push(format!(
+            "the solar checkout has replacement refs [{}]",
+            refs.lines().collect::<Vec<_>>().join(", ")
+        )),
+        Err(e) => why.push(format!("the solar checkout: {e}")),
+    }
+    match git(checkout, &["rev-parse", "--git-path", "info/grafts"]) {
+        Ok(grafts) => {
+            let grafts = checkout.join(grafts);
+            if std::fs::symlink_metadata(&grafts).is_ok() {
+                why.push(format!("the solar checkout has a grafts file {}", grafts.display()));
+            }
+        }
+        Err(e) => why.push(format!("the solar checkout: {e}")),
+    }
+    match git(checkout, &["rev-parse", "--is-shallow-repository"]) {
+        Ok(shallow) if shallow == "false" => {}
+        Ok(_) => why.push("the solar checkout is a shallow clone".to_string()),
+        Err(e) => why.push(format!("the solar checkout: {e}")),
+    }
+    why
+}
+
+/// The parents `commit`'s stored object lists (`git cat-file commit`), whatever a replacement
+/// or graft says.
+fn stored_parents(checkout: &Path, commit: &str) -> std::result::Result<Vec<String>, String> {
+    let object = git(checkout, &["cat-file", "commit", commit])?;
+    Ok(object
+        .lines()
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| l.strip_prefix("parent "))
+        .map(str::to_string)
+        .collect())
+}
+
 /// Checks that the checkout's `HEAD` is one of the bases plus exactly the allowed patches of its
-/// repository, in order (`git rev-list --reverse BASE..HEAD`); returns why not.
+/// repository, in order, reading each commit's parent from its stored object: from `HEAD`, each
+/// allowed patch, last first, has that one parent, and the first's is the base. A checkout with
+/// replacement refs, grafts or a shallow history is refused. Returns why not.
 pub fn check_bases(checkout: &Path, inventory: &BindingInventory) -> Vec<String> {
-    let head = match git(checkout, &["rev-parse", "HEAD"]) {
+    let head = match git(checkout, &["rev-parse", "--verify", "HEAD^{commit}"]) {
         Ok(h) => h,
         Err(e) => return vec![format!("the solar checkout: {e}")],
     };
+    let rewritten = rewritten_history(checkout);
+    if !rewritten.is_empty() {
+        return rewritten;
+    }
     let mut tried = Vec::new();
-    for base in &inventory.bases {
+    'bases: for base in &inventory.bases {
         let patches: Vec<&str> = inventory
             .allowed_patches
             .iter()
             .filter(|p| p.repository == base.repository)
             .map(|p| p.commit.as_str())
             .collect();
-        let ancestor = git(checkout, &["merge-base", "--is-ancestor", &base.commit, "HEAD"]);
-        let range = format!("{}..HEAD", base.commit);
-        match (ancestor, git(checkout, &["rev-list", "--reverse", &range])) {
-            (Ok(_), Ok(list)) => {
-                let on_top: Vec<&str> = list.lines().filter(|l| !l.is_empty()).collect();
-                if on_top == patches {
-                    return Vec::new();
+        // The commits above the base, newest first, as their stored objects chain them.
+        let mut above = Vec::new();
+        let mut at = head.clone();
+        while at != base.commit && above.len() < patches.len() {
+            let parents = match stored_parents(checkout, &at) {
+                Ok(p) => p,
+                Err(e) => {
+                    tried.push(format!("over base {}: {e}", base.commit));
+                    continue 'bases;
                 }
+            };
+            let [parent] = parents.as_slice() else {
                 tried.push(format!(
-                    "over base {} HEAD has [{}], the allowed patches are [{}]",
+                    "over base {} commit {at} has {} parents, not one",
                     base.commit,
-                    on_top.join(", "),
-                    patches.join(", ")
+                    parents.len()
                 ));
-            }
-            (Err(e), _) | (_, Err(e)) => {
-                tried.push(format!("base {} is not an ancestor of HEAD: {e}", base.commit))
-            }
+                continue 'bases;
+            };
+            above.push(at);
+            at = parent.clone();
         }
+        above.reverse();
+        if at == base.commit && above == patches {
+            return Vec::new();
+        }
+        tried.push(format!(
+            "over base {} HEAD's stored history is [{}] above {at}, the allowed patches are [{}]",
+            base.commit,
+            above.join(", "),
+            patches.join(", ")
+        ));
     }
     let mut why = vec![format!("HEAD {head} is not a base plus exactly the allowed patches")];
     why.extend(tried);
