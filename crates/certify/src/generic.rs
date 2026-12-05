@@ -890,7 +890,28 @@ pub fn decide_route(
 /// counted `for` loop or a `while` loop the shape scan admits takes the erasure or the while route
 /// (loop_cuts.py `loop_shapes`, `while_functions`). Only external functions holding a loop in
 /// their own body are routed; a loop function the envelope blocks has no route.
-pub fn routes(facts: &SourceFacts, iface: &Interface, env: &Envelope) -> Vec<FunctionRoute> {
+///
+/// A loop belongs to the function of its name whose definition's span holds it, so an override
+/// that holds no loop takes no route from the definition it overrides. A loop whose name more
+/// than one external function shares is refused: the facts name a loop's function `Contract.f`
+/// without its signature, and a route by that name would be every overload's.
+pub fn routes(
+    facts: &SourceFacts,
+    iface: &Interface,
+    env: &Envelope,
+) -> Result<Vec<FunctionRoute>, String> {
+    for l in facts.loops.iter().filter(|l| !l.creation_only) {
+        let name = bare(&l.function);
+        let mut same = iface.functions.iter().filter(|f| f.name == name);
+        if let (Some(a), Some(b)) = (same.next(), same.next()) {
+            return Err(format!(
+                "the loop at {} is in `{name}`, which names more than one external function ({}, {}): the route cannot tell which one holds it",
+                line_of(&l.span),
+                a.signature,
+                b.signature
+            ));
+        }
+    }
     let mut out = Vec::new();
     for f in &iface.functions {
         let function = format!("{}.{}", iface.contract, f.name);
@@ -898,7 +919,9 @@ pub fn routes(facts: &SourceFacts, iface: &Interface, env: &Envelope) -> Vec<Fun
             .loops
             .iter()
             .enumerate()
-            .filter(|(_, l)| !l.creation_only && bare(&l.function) == f.name)
+            .filter(|(_, l)| {
+                !l.creation_only && bare(&l.function) == f.name && within(&l.span, &f.span)
+            })
             .collect();
         let Some(&(first, l)) = mine.first() else { continue };
         let route = if let Some(u) = env.unrolled.iter().find(|u| u.index == first) {
@@ -912,7 +935,15 @@ pub fn routes(facts: &SourceFacts, iface: &Interface, env: &Envelope) -> Vec<Fun
         };
         out.push(FunctionRoute { function, selector: f.selector, route });
     }
-    out
+    Ok(out)
+}
+
+/// Whether the span `inner` lies within `outer`, in the same file.
+fn within(
+    inner: &solar_certify_schema::interface::Span,
+    outer: &solar_certify_schema::interface::Span,
+) -> bool {
+    inner.file == outer.file && outer.start <= inner.start && inner.end <= outer.end
 }
 
 /// The constructor's argument widths in bits, when it takes word arguments.
@@ -1098,7 +1129,7 @@ bump: outside the source erasure's counted loop: a nested loop: the erasure cove
         assert_eq!(env.unrolled.len(), 1);
         assert_eq!(env.unrolled[0].function, "bump");
         assert_data_eq!(
-            serde_json::to_string(&routes(&f, &iface(), &env)).unwrap(),
+            serde_json::to_string(&routes(&f, &iface(), &env).unwrap()).unwrap(),
             str![[
                 r#"[{"function":"Bump.bump","selector":1,"route":{"unrolled":{"loop":0,"iterations":"4"}}}]"#
             ]]
@@ -1220,7 +1251,7 @@ BLOCKED: constructor parameters (1x, first parameter value of type contract D: o
         let f = facts();
         let env = envelope(&f, &iface(), &Options::default());
         assert_data_eq!(
-            serde_json::to_string(&routes(&f, &iface(), &env)).unwrap(),
+            serde_json::to_string(&routes(&f, &iface(), &env).unwrap()).unwrap(),
             str![[r#"[{"function":"Bump.bump","selector":1,"route":{"loopErasure":{"loop":0}}}]"#]]
         );
         let f = with(|v| {
@@ -1228,11 +1259,37 @@ BLOCKED: constructor parameters (1x, first parameter value of type contract D: o
             v["loops"][0]["counter"] = Value::Null;
         });
         assert_data_eq!(
-            serde_json::to_string(&routes(&f, &iface(), &env)).unwrap(),
+            serde_json::to_string(&routes(&f, &iface(), &env).unwrap()).unwrap(),
             str![[r#"[{"function":"Bump.bump","selector":1,"route":{"while":{"loop":0}}}]"#]]
         );
         let f = with(|v| v["loops"][0]["kind"] = json!("doWhile"));
-        assert!(routes(&f, &iface(), &env).is_empty());
+        assert!(routes(&f, &iface(), &env).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_loop_routes_only_the_function_that_holds_it() {
+        let f = with(|v| v["loops"][0]["trip_count"] = json!("4"));
+        let env = envelope(&f, &iface(), &Options::default());
+        // An override whose definition does not hold the loop takes no route from it.
+        let mut moved = iface();
+        moved.functions[0].span.start = 300;
+        moved.functions[0].span.end = 400;
+        assert!(routes(&f, &moved, &env).unwrap().is_empty());
+        let mut other = iface();
+        other.functions[0].span.file = "Other.sol".into();
+        assert!(routes(&f, &other, &env).unwrap().is_empty());
+        // Two overloads of the loop's function: the facts cannot tell which holds it.
+        let mut two = iface();
+        let mut overload = two.functions[0].clone();
+        overload.signature = "bump(bytes32)".into();
+        overload.selector = 9;
+        two.functions.push(overload);
+        assert_data_eq!(
+            routes(&f, &two, &env).unwrap_err(),
+            str![
+                "the loop at line 7 is in `bump`, which names more than one external function (bump(uint256), bump(bytes32)): the route cannot tell which one holds it"
+            ]
+        );
     }
 
     #[test]

@@ -587,6 +587,8 @@ pub fn run_prepare(
         let _ = writeln!(out, "{}", verdict.line);
         return Ok(verdict.exit);
     }
+    // The routes, before any build: a loop the route cannot place refuses the run.
+    let routes = generic::routes(&facts, &iface, &envelope).map_err(Error::refused)?;
     // The pins travel with the request, so Lean checks the same inputs the driver did.
     let pins_path = root.join(pins::PINS_PATH);
     let pins_text = util::read_to_string(&pins_path)?;
@@ -609,7 +611,7 @@ pub fn run_prepare(
         &layout,
     );
     // The routes and constructor widths, as the generic route decides them from the facts.
-    request.routes = generic::routes(&facts, &iface, &envelope);
+    request.routes = routes;
     request.constructor_widths = generic::constructor_widths(&envelope);
     // solc's compact AST of the source, from the pinned solc, for Lean's source front end: a run
     // without the pinned solc stops here, before its request.
