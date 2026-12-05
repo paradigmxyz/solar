@@ -598,7 +598,9 @@ pub fn bind_command(
     let settings = LakeSettings::from_env(|k| env.0.get(k).cloned())?;
     let cgroup_parent = env.get("CERTIFY_CGROUP_PARENT").map(str::to_string);
     let unadmitted = bind_unadmitted(env, &settings);
-    let work = args.work.clone().unwrap_or_else(|| report.with_extension("d"));
+    // NOTE: every compile and Lean check runs in a directory of its own, so the paths it is given
+    // are absolute: a relative one would name another file there.
+    let work = absolute_path(&args.work.clone().unwrap_or_else(|| report.with_extension("d")))?;
     let runner = bind::StepRunner {
         cgroup_parent,
         memory_mb: settings.memory_mb.saturating_mul(settings.jobs),
@@ -607,7 +609,7 @@ pub fn bind_command(
         roots: crate::resources::Roots::system(),
     };
     let solar = match &args.solar {
-        Some(s) => s.clone(),
+        Some(s) => absolute_path(s)?,
         None => {
             build_solar(root, env)?;
             built_solar(root, env)
@@ -618,11 +620,14 @@ pub fn bind_command(
     let mut snapshot = work.clone().into_os_string();
     snapshot.push(".solar");
     let compile = bind::Solar::snapshot(&solar, Path::new(&snapshot), runner.clone())?;
-    let wpgate = args.wp_dir.clone().map(|wp_dir| bind::Wpgate {
-        lake: args.lake.clone(),
-        wp_dir,
-        runner: runner.clone(),
-    });
+    let wpgate = match &args.wp_dir {
+        Some(wp_dir) => Some(bind::Wpgate {
+            lake: absolute_path(&args.lake)?,
+            wp_dir: absolute_path(wp_dir)?,
+            runner: runner.clone(),
+        }),
+        None => None,
+    };
     let opts = bind::Options {
         inventory: inventory.clone(),
         report: report.clone(),
@@ -662,6 +667,15 @@ pub fn bind_command(
     Ok(bound.report.exit)
 }
 
+/// `path` as an absolute path from the current directory, unless it is a bare program name,
+/// which `PATH` resolves wherever it runs.
+pub fn absolute_path(path: &Path) -> Result<PathBuf> {
+    if path.components().count() == 1 && path.is_relative() {
+        return Ok(path.to_path_buf());
+    }
+    std::path::absolute(path).map_err(|e| Error::io(format!("resolving {}", path.display()), e))
+}
+
 /// `bind discover`: writes the inventory a set of compiles implies; prints what it found.
 pub fn discover_command(
     env: &Env,
@@ -679,8 +693,12 @@ pub fn discover_command(
         sandbox: !args.no_sandbox,
         roots: crate::resources::Roots::system(),
     };
-    let compile = bind::Solar::new(args.solar.clone(), runner.clone())?;
-    let wpgate = bind::Wpgate { lake: args.lake.clone(), wp_dir: args.wp_dir.clone(), runner };
+    let compile = bind::Solar::new(absolute_path(&args.solar)?, runner.clone())?;
+    let wpgate = bind::Wpgate {
+        lake: absolute_path(&args.lake)?,
+        wp_dir: absolute_path(&args.wp_dir)?,
+        runner,
+    };
     let opts = bind::discover::Options {
         jobs: args.jobs.clone(),
         base: args.base.clone(),
@@ -1825,6 +1843,30 @@ Certified/foo/sub/bytecode.hex: ["provenance: the solidity-lean checkout is not 
         snapbox::assert_data_eq!(
             refused.lines().next().unwrap(),
             snapbox::str!["error: invalid value 'open-functional' for '--tier <TIER>'"]
+        );
+    }
+
+    /// A bind run's programs and directories are absolute, as the steps that run in other
+    /// directories need; a bare program name stays for `PATH`.
+    #[test]
+    fn bind_paths_are_absolute() {
+        let cwd = std::env::current_dir().unwrap();
+        let shown: Vec<String> = ["lake", "../target/debug/solar", "./wpg", "work/run", "/abs/x"]
+            .iter()
+            .map(|p| {
+                let a = absolute_path(Path::new(p)).unwrap();
+                format!("{p}: {}", a.display().to_string().replace(cwd.to_str().unwrap(), "<cwd>"))
+            })
+            .collect();
+        snapbox::assert_data_eq!(
+            shown.join("\n"),
+            snapbox::str![[r#"
+lake: lake
+../target/debug/solar: <cwd>/../target/debug/solar
+./wpg: <cwd>/wpg
+work/run: <cwd>/work/run
+/abs/x: /abs/x
+"#]]
         );
     }
 }
