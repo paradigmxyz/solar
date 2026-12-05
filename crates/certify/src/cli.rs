@@ -620,10 +620,15 @@ pub fn bind_command(
     let mut snapshot = work.clone().into_os_string();
     snapshot.push(".solar");
     let compile = bind::Solar::snapshot(&solar, Path::new(&snapshot), runner.clone())?;
+    // NOTE: every check runs a read-only copy of wpgate in a view of the package, a new
+    // directory beside the run's, so the checker it hashed is the checker that runs.
+    let mut view = work.clone().into_os_string();
+    view.push(".wpgate");
     let wpgate = match &args.wp_dir {
         Some(wp_dir) => Some(bind::Wpgate::new(
             &absolute_path(&args.lake)?,
-            absolute_path(wp_dir)?,
+            wp_dir,
+            Path::new(&view),
             runner.clone(),
         )?),
         None => None,
@@ -694,8 +699,10 @@ pub fn discover_command(
         roots: crate::resources::Roots::system(),
     };
     let compile = bind::Solar::new(absolute_path(&args.solar)?, runner.clone())?;
+    let mut view = args.work.clone().into_os_string();
+    view.push(".wpgate");
     let wpgate =
-        bind::Wpgate::new(&absolute_path(&args.lake)?, absolute_path(&args.wp_dir)?, runner)?;
+        bind::Wpgate::new(&absolute_path(&args.lake)?, &args.wp_dir, Path::new(&view), runner)?;
     let opts = bind::discover::Options {
         jobs: args.jobs.clone(),
         base: args.base.clone(),
@@ -1025,6 +1032,7 @@ pub fn run_prepare(
             // puts in front of the wrapper's `--` (LakeLean::build_invocation).
             request: None,
             outputs: Vec::new(),
+            ..Default::default()
         };
         step_prefix(&exe, &step)
     };
@@ -1239,6 +1247,7 @@ pub fn step_command(args: &StepArgs) -> Result<i32> {
         run_fd: args.run_fd,
         request,
         outputs,
+        ..Default::default()
     };
     step::run(&step, &crate::resources::Roots::system(), &args.command).map_err(refused)
 }

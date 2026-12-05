@@ -53,6 +53,12 @@ pub struct Step {
     /// The directories of the run's directory the step writes, each with the descriptor,
     /// inherited from the driver, it is open at.
     pub outputs: Vec<(String, i32)>,
+    /// The directory the command starts in; the caller's when unset. Only a step run in this
+    /// process ([`run()`]) has one: `solar-certify step` takes no such flag.
+    pub cwd: Option<PathBuf>,
+    /// The only variables the command gets, when set; the caller's otherwise. Only a step run in
+    /// this process ([`run()`]) has them: `solar-certify step` takes no such flag.
+    pub env: Option<Vec<(String, String)>>,
 }
 
 impl Step {
@@ -137,6 +143,18 @@ pub fn run(step: &Step, roots: &Roots, argv: &[String]) -> Result<i32> {
         cmd.args(rest);
         cmd
     };
+    // The directory and the variables are set on the process the step starts, which a held
+    // command inherits, never by a program named on the command line. In the sandbox the
+    // directory is entered once the sandbox is set up (run_in), so the step's other paths keep
+    // resolving from the caller's directory.
+    if let Some(cwd) = &step.cwd
+        && step.rw.is_none()
+    {
+        cmd.current_dir(cwd);
+    }
+    if let Some(env) = &step.env {
+        cmd.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
+    }
     if let Some(fd) = step.run_fd {
         if step.rw.is_none() {
             return Err(Error::refused("step: --run-fd mounts the run only in a sandbox (--rw)"));
@@ -213,6 +231,7 @@ fn run_in(
     let mut child = match &step.rw {
         Some(rw) => {
             let mut cfg = SandboxConfig::home_from_env(rw)?;
+            cfg.cwd = step.cwd.clone();
             // The request's inputs, read through the run's descriptor and checked, as a sealed
             // copy; a build's Lean writes its per-module reports in the run's out directory, the
             // one the driver holds, mounted from the descriptor it passed.
@@ -376,6 +395,7 @@ mod tests {
             run_fd: Some(7),
             request: Some(("certify_request.json".into(), Sha256([0xab; 32]))),
             outputs: vec![("out".into(), 8), ("replay".into(), 9)],
+            ..Default::default()
         };
         assert_data_eq!(
             step.args().join(" "),

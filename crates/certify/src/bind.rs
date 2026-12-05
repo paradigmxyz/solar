@@ -655,23 +655,36 @@ impl StepRunner {
         }
     }
 
-    /// Runs `argv` in `cwd` with `env` added, writable only in `rw`; returns its exit status.
+    /// Runs `argv`, whose program is an absolute path, in `cwd`, writable only in `rw`: with only
+    /// the variables `env` gives when it is set, and the caller's otherwise. Returns its exit
+    /// status.
+    ///
+    /// NOTE: the step wrapper itself sets the directory and the variables on the process it
+    /// starts, and nothing is looked up on a `PATH`, so no other program starts the command.
     pub fn run(
         &self,
         unit: &str,
         rw: &Path,
         cwd: Option<&Path>,
-        env: &[(&str, String)],
+        env: Option<&[(&str, String)]>,
         argv: &[String],
     ) -> Result<i32> {
-        // NOTE: `env` sets the directory and the variables, since a step runs a plain argv.
-        let mut full = vec!["env".to_string()];
-        if let Some(cwd) = cwd {
-            full.extend(["-C".to_string(), cwd.display().to_string()]);
+        let program = argv.first().ok_or_else(|| Error::refused("step: no command to run"))?;
+        if !Path::new(program).is_absolute() {
+            return Err(Error::refused(format!(
+                "step: {program} is not an absolute path; a step runs no program found on PATH"
+            )));
         }
-        full.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
-        full.extend(argv.iter().cloned());
-        step::run(&self.step(unit, rw), &self.roots, &full)
+        // NOTE: both directories absolute, since the sandbox mounts the writable one over its
+        // read-only home and enters the step's directory only once it is set up.
+        let absolute = |p: &Path| {
+            std::path::absolute(p)
+                .map_err(|e| Error::io(format!("resolving the step directory {}", p.display()), e))
+        };
+        let mut step = self.step(unit, &absolute(rw)?);
+        step.cwd = cwd.map(absolute).transpose()?;
+        step.env = env.map(|env| env.iter().map(|(k, v)| (k.to_string(), v.clone())).collect());
+        step::run(&step, &self.roots, argv)
     }
 
     /// The admissions the steps wrote.
@@ -769,7 +782,7 @@ impl Compile for Solar {
                 self.sha256
             )));
         }
-        self.runner.run(unit, out, Some(root), &[], &argv)
+        self.runner.run(unit, out, Some(root), None, &argv)
     }
 
     fn binary_sha256(&self) -> Sha256 {
@@ -817,34 +830,40 @@ pub trait PairLean: Sync {
     }
 }
 
-/// The binding package's own build of wpgate, run in place as
-/// `<wp_dir>/.lake/build/bin/wpgate pair --before F --before-sha256 H --after F --after-sha256 H
-/// --report PATH`, with the run's own build directory in `WPGATE_BUILD_DIR` and the toolchain's
-/// `bin` first on `PATH`.
+/// The binding package's own build of wpgate, run from a view of the package
+/// ([`package_view`]) as `<view>/.lake/build/bin/wpgate pair --before F --before-sha256 H --after
+/// F --after-sha256 H --report PATH` in the package's directory, with only the toolchain's `bin`
+/// and the system's on `PATH`, the toolchain as `LEAN_SYSROOT`, the package's and the
+/// toolchain's libraries as `LEAN_PATH` and the run's own build directory in `WPGATE_BUILD_DIR`.
 #[derive(Debug)]
 pub struct Wpgate {
-    /// The binding package.
+    /// The binding package, a realpath.
     pub wp_dir: PathBuf,
     /// The Lean toolchain's root, a realpath: wpgate reads its library through `bin/lean` there.
     pub toolchain: PathBuf,
+    /// The read-only copy of the package's wpgate that every check runs.
+    pub executable: PathBuf,
     /// How it runs.
     pub runner: StepRunner,
 }
 
 impl Wpgate {
     /// The checker of the package at `wp_dir`, with the toolchain `lake env which lean` names
-    /// there.
+    /// there, run from the view of the package made in the new directory `view`.
     ///
-    /// NOTE: lake only names the toolchain and never runs a check; the check runs the pinned
-    /// executable itself ([`Self::check`]).
-    pub fn new(lake: &Path, wp_dir: PathBuf, runner: StepRunner) -> Result<Self> {
+    /// NOTE: lake only names the toolchain and never runs a check; the check runs the copy of the
+    /// executable the view holds ([`Self::check`]).
+    pub fn new(lake: &Path, wp_dir: &Path, view: &Path, runner: StepRunner) -> Result<Self> {
+        let wp_dir = std::fs::canonicalize(wp_dir)
+            .map_err(|e| Error::io(format!("resolving the package {}", wp_dir.display()), e))?;
         let toolchain = lean_toolchain(lake, &wp_dir)?;
-        Ok(Self { wp_dir, toolchain, runner })
+        let executable = package_view(&wp_dir, view)?;
+        Ok(Self { wp_dir, toolchain, executable, runner })
     }
 
-    /// The checker executable: the package's own build of wpgate.
+    /// The checker executable every check runs: the view's copy of the package's wpgate.
     pub fn executable(&self) -> PathBuf {
-        self.wp_dir.join(".lake/build/bin/wpgate")
+        self.executable.clone()
     }
 
     /// The argument words of a request.
@@ -892,8 +911,7 @@ impl PairLean for Wpgate {
 
     fn check(&self, request: &LeanRequest) -> Result<i32> {
         let run_dir = request.build_dir.parent().unwrap_or(&request.build_dir);
-        // NOTE: wpgate finds its package from its own path, so it runs where lake built it, not
-        // from a copy: the file there must be the pinned one before the run, by digest, and the
+        // NOTE: the view's copy must be the pinned executable before the run, by digest, and the
         // same file, unchanged, after it.
         let executable = self.executable();
         let identity = file_identity(&executable)?;
@@ -910,7 +928,7 @@ impl PairLean for Wpgate {
             &request.unit,
             run_dir,
             Some(&self.wp_dir),
-            &self.env(request),
+            Some(&self.env(request)),
             &self.argv(request),
         )?;
         let after = util::sha256_file(&executable).ok();
@@ -923,6 +941,58 @@ impl PairLean for Wpgate {
         }
         Ok(exit)
     }
+}
+
+/// Makes the new directory `view` a view of the package at `wp_dir`, a realpath, and returns the
+/// path of its wpgate: every entry of the package, of its `.lake` and of `.lake/build` is a
+/// symbolic link to the package's own, except `.lake/build/bin`, a read-only directory holding
+/// only `wpgate`, a read-only copy of the bytes of the package's `.lake/build/bin/wpgate` read
+/// once.
+///
+/// NOTE: wpgate finds its package from its own path (`IO.appPath`), whose fourth parent is the
+/// view, and reaches the package's sources, libraries and toolchain file through the view's
+/// links; the file that runs is the copy the gate hashed, which no change to the package's file
+/// reaches.
+pub fn package_view(wp_dir: &Path, view: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let link_all = |from: &Path, to: &Path, except: &str| -> Result<()> {
+        std::fs::create_dir(to)
+            .map_err(|e| Error::io(format!("making the package view {}", to.display()), e))?;
+        let entries = std::fs::read_dir(from)
+            .map_err(|e| Error::io(format!("listing {}", from.display()), e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| Error::io(format!("listing {}", from.display()), e))?;
+            if entry.file_name() != except {
+                std::os::unix::fs::symlink(entry.path(), to.join(entry.file_name()))
+                    .map_err(|e| Error::io(format!("linking {}", entry.path().display()), e))?;
+            }
+        }
+        Ok(())
+    };
+    link_all(wp_dir, view, ".lake")?;
+    let view = std::fs::canonicalize(view)
+        .map_err(|e| Error::io(format!("resolving {}", view.display()), e))?;
+    link_all(&wp_dir.join(".lake"), &view.join(".lake"), "build")?;
+    link_all(&wp_dir.join(".lake/build"), &view.join(".lake/build"), "bin")?;
+    let bin = view.join(".lake/build/bin");
+    std::fs::create_dir(&bin)
+        .map_err(|e| Error::io(format!("making the package view {}", bin.display()), e))?;
+    let bytes = util::read(&wp_dir.join(".lake/build/bin/wpgate"))?;
+    let copy = bin.join("wpgate");
+    util::write(&copy, &bytes)?;
+    let read_only = |p: &Path| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o555))
+            .map_err(|e| Error::io(format!("making {} read-only", p.display()), e))
+    };
+    read_only(&copy)?;
+    read_only(&bin)?;
+    if util::sha256_file(&copy)? != util::sha256(&bytes) {
+        return Err(Error::refused(format!(
+            "the package view's {} is not the bytes read",
+            copy.display()
+        )));
+    }
+    Ok(copy)
 }
 
 /// The root of the toolchain `lake env which lean` names in `dir`: the realpath of that `lean`

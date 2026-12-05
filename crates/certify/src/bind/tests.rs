@@ -1018,11 +1018,16 @@ fn wpgate_and_solar_arguments() {
         checker_sha256: sha(&"c".repeat(64)),
         unit: "bind-main-counter-counter-schedule-lean".into(),
     };
-    let wpgate = Wpgate { wp_dir: "/wp".into(), toolchain: "/tc".into(), runner: runner.clone() };
+    let wpgate = Wpgate {
+        wp_dir: "/wp".into(),
+        toolchain: "/tc".into(),
+        executable: "/v/.lake/build/bin/wpgate".into(),
+        runner: runner.clone(),
+    };
     assert_data_eq!(
         wpgate.argv(&request).join(" ").replace(&"a".repeat(64), "A").replace(&"b".repeat(64), "B"),
         str![
-            "/wp/.lake/build/bin/wpgate pair --before /g/Stage0.lean --before-sha256 A --after /g/Sched.lean --after-sha256 B --report /w/lean_report.json"
+            "/v/.lake/build/bin/wpgate pair --before /g/Stage0.lean --before-sha256 A --after /g/Sched.lean --after-sha256 B --report /w/lean_report.json"
         ]
     );
     assert_data_eq!(
@@ -1030,6 +1035,11 @@ fn wpgate_and_solar_arguments() {
         str![
             "PATH=/tc/bin:/usr/bin:/bin LEAN_SYSROOT=/tc LEAN_PATH=/wp/.lake/build/lib/lean:/tc/lib/lean WPGATE_BUILD_DIR=/w/build"
         ]
+    );
+    let relative = runner.run("u", Path::new("/w"), None, None, &strings(&["solar"]));
+    assert_data_eq!(
+        relative.unwrap_err().to_string(),
+        str!["step: solar is not an absolute path; a step runs no program found on PATH"]
     );
     let step = runner.step("bind-compile-counter", Path::new("/w/jobs/counter"));
     assert_eq!(step.rw.as_deref(), Some(Path::new("/w/jobs/counter")));
@@ -1045,6 +1055,34 @@ fn wpgate_and_solar_arguments() {
         step_unit("stale-import", "counter", "run1-compile"),
         str!["bind-stale-import-counter-run1-compile"]
     );
+}
+
+#[test]
+fn a_sandboxed_step_gets_its_directories_from_relative_paths() {
+    if crate::sandbox::check_userns().is_err() {
+        return;
+    }
+    // Outside /tmp, which the sandbox replaces: the writable directory named relative to the
+    // test's own directory (the crate's), and the step's directory another one.
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(&target).unwrap();
+    let tmp = tempfile::tempdir_in(&target).unwrap();
+    let (out, sub) = (tmp.path().join("out"), tmp.path().join("sub"));
+    std::fs::create_dir(&out).unwrap();
+    std::fs::create_dir(&sub).unwrap();
+    let rw = Path::new("../../target").join(tmp.path().file_name().unwrap()).join("out");
+    let runner = StepRunner {
+        cgroup_parent: None,
+        memory_mb: 1000,
+        admission_dir: tmp.path().join("admission"),
+        sandbox: true,
+        roots: Roots::system(),
+    };
+    let script = format!("pwd -P > {}/pwd", out.display());
+    let argv = strings(&["/bin/sh", "-c", &script]);
+    assert_eq!(runner.run("t", &rw, Some(&sub), None, &argv).unwrap(), 0);
+    let pwd = std::fs::read_to_string(out.join("pwd")).unwrap();
+    assert_eq!(pwd.trim(), sub.canonicalize().unwrap().display().to_string());
 }
 
 /// The real compile through the step wrapper, with the workspace's solar when it exports stage
@@ -1858,6 +1896,21 @@ dir/inv.json: dir
     );
 }
 
+/// Writes the shell script `text` at `path`, executable.
+fn script(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("#!/bin/sh\n{text}")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A checker that writes `text` as its report and exits `exit`.
+fn reporting(text: &str, exit: i32) -> String {
+    format!(
+        "while [ $# -gt 0 ]; do [ \"$1\" = --report ] && r=\"$2\"; shift; done\necho {text} > \"$r\"\nexit {exit}\n"
+    )
+}
+
 /// A package whose wpgate is the shell script `wpgate`, a toolchain and a lake that names it and,
 /// asked for anything else, writes a forged report wherever `--report` points.
 struct FakePackage {
@@ -1866,13 +1919,7 @@ struct FakePackage {
 
 impl FakePackage {
     fn new(wpgate: &str) -> Self {
-        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let script = |path: &Path, text: &str| {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, format!("#!/bin/sh\n{text}")).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
         let tc = tmp.path().join("tc");
         script(&tc.join("bin/lean"), "exit 0\n");
         script(
@@ -1890,19 +1937,43 @@ exit 0
         Self { tmp }
     }
 
+    fn root(&self) -> &Path {
+        self.tmp.path()
+    }
+
     fn wpgate(&self) -> Wpgate {
-        let runner = StepRunner {
-            cgroup_parent: None,
-            memory_mb: 1000,
-            admission_dir: self.tmp.path().join("admission"),
-            sandbox: false,
-            roots: Roots::system(),
-        };
-        Wpgate::new(&self.tmp.path().join("lake"), self.tmp.path().join("wp"), runner).unwrap()
+        fake_wpgate(self.root(), &self.root().join("wp"))
     }
 
     fn request(&self, wpgate: &Wpgate) -> LeanRequest {
-        let run = self.tmp.path().join("run");
+        fake_request(self.root(), wpgate)
+    }
+}
+
+impl Drop for FakePackage {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.root().join("view/.lake/build/bin");
+        let _ = std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// The checker of the fake package at `root` whose package is `wp`, viewed at `<root>/view`.
+fn fake_wpgate(root: &Path, wp: &Path) -> Wpgate {
+    let runner = StepRunner {
+        cgroup_parent: None,
+        memory_mb: 1000,
+        admission_dir: root.join("admission"),
+        sandbox: false,
+        roots: Roots::system(),
+    };
+    Wpgate::new(&root.join("lake"), wp, &root.join("view"), runner).unwrap()
+}
+
+/// A request of the fake package at `root` that pins `wpgate`'s executable.
+fn fake_request(root: &Path, wpgate: &Wpgate) -> LeanRequest {
+    let run = root.join("run");
+    {
         LeanRequest {
             pair: Scratch::new().inventory().pairs[0].clone(),
             before: "/g/Stage0.lean".into(),
@@ -1917,6 +1988,68 @@ exit 0
             unit: "bind-main-counter-counter-schedule-lean".into(),
         }
     }
+}
+
+/// Runs the ignored test `name` of this binary alone in a child process, in `cwd`, with `PATH`
+/// set to `path`, the fake package's root in `CERTIFY_TEST_ROOT` and its package as given in
+/// `CERTIFY_TEST_WP`, so a test can change what the process's own `PATH` and directory are.
+fn in_child(name: &str, cwd: &Path, path: &str, root: &Path, wp: &str) {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+        .current_dir(cwd)
+        .env("PATH", path)
+        .env("CERTIFY_TEST_ROOT", root)
+        .env("CERTIFY_TEST_WP", wp)
+        .output()
+        .unwrap();
+    let text =
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+}
+
+/// In a child process ([`in_child`]): the check runs the fake package's pinned wpgate, which
+/// reports `pinned` and exits 3.
+#[test]
+#[ignore = "run in a child process by the tests that need its own PATH or directory"]
+fn checks_the_pinned_wpgate_in_a_child() {
+    let (Some(root), Some(wp)) =
+        (std::env::var_os("CERTIFY_TEST_ROOT"), std::env::var_os("CERTIFY_TEST_WP"))
+    else {
+        return;
+    };
+    let wpgate = fake_wpgate(Path::new(&root), Path::new(&wp));
+    let request = fake_request(Path::new(&root), &wpgate);
+    let exit = wpgate.check(&request).unwrap();
+    let report = std::fs::read_to_string(&request.report).unwrap_or_default();
+    assert_eq!((exit, report.as_str()), (3, "pinned\n"));
+}
+
+#[test]
+fn runs_no_launcher_found_on_the_callers_path() {
+    let package = FakePackage::new(&reporting("pinned", 3));
+    let fake = package.root().join("fake-bin");
+    script(&fake.join("env"), &reporting("forged", 0));
+    let wp = package.root().join("wp");
+    in_child(
+        "bind::tests::checks_the_pinned_wpgate_in_a_child",
+        package.root(),
+        &format!("{}:/usr/bin:/bin", fake.display()),
+        package.root(),
+        &wp.display().to_string(),
+    );
+}
+
+#[test]
+fn runs_the_package_a_relative_wp_dir_names() {
+    let package = FakePackage::new(&reporting("pinned", 3));
+    script(&package.root().join("wp/wp/.lake/build/bin/wpgate"), &reporting("forged", 0));
+    in_child(
+        "bind::tests::checks_the_pinned_wpgate_in_a_child",
+        package.root(),
+        "/usr/bin:/bin",
+        package.root(),
+        "wp",
+    );
 }
 
 #[test]
@@ -1945,7 +2078,9 @@ exit 3
 
 #[test]
 fn refuses_a_checker_replaced_with_the_same_bytes() {
-    let package = FakePackage::new("cp \"$0\" \"$0.new\" && mv \"$0.new\" \"$0\"\nexit 0\n");
+    let package = FakePackage::new(
+        "chmod u+w \"$(dirname \"$0\")\" && cp \"$0\" \"$0.new\" && mv \"$0.new\" \"$0\"\nexit 0\n",
+    );
     let wpgate = package.wpgate();
     let request = package.request(&wpgate);
     let e = wpgate.check(&request).unwrap_err().to_string();
