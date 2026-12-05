@@ -1,0 +1,32 @@
+# UniswapV2ERC20.transfer on the any-caller route over fresh bytes
+
+These scripts state and check one theorem about the pinned UniswapV2ERC20.transfer chain of
+solidity-lean (`tools/certify/solidity-lean.rev`): the runtime bytes the pinned stage compiler
+emits in this run meet `Generic.Expected` for every real caller. The proof is solidity-lean's
+`CertifiedExpected.expected` and `expected_scoped` (Contracts/UniswapV2/ERC20/Certified/
+TransferExpected.lean as the checkout commits it, pinned by EXPECT_PROOF_COMMIT and
+EXPECT_PROOF_SHA256 and checked in place, never rewritten), transported to the restated
+specification.
+
+1. `prep.sh LEAN_DIR SOLAR_BIN TOOLS_DIR OUT` regenerates the candidate-dependent inputs (the stage
+   export, the gas certificate, the backend stage proofs of transfer and the bytes certificates)
+   from one pinned compiler, and records every input file's digest.
+2. `run.sh LEAN_DIR SOLAR_STAGES_BIN OUT` builds solidity-lean's certify executable, emits the
+   flattened port's runtime bytes with `Certified/uv2_erc20/options`, writes
+   `Certified/erc20_any/{Statement,Proof,Final}.lean` with `gen.py`, builds them and runs
+   `certify check-final`.
+3. `replay.sh LEAN_DIR OUT [SHARDS] [MB]` replays the whole closure of the final theorem in the
+   kernel with `certify replay`, the toolchain and upstream packages included, in capped cgroups
+   (`tools/certify/admit.sh replay`, under `CERTIFY_CGROUP_PARENT`), and writes its receipt.
+4. `neg.sh LEAN_DIR OUT` runs the mutation negatives.
+
+`gen.py` reads every byte, digest and stage hash from the run's files; it names no selector,
+slot or byte. The statement imports no proof. The kernel does not hash the sources: `src` is
+solc's AST of the port (the declared frontend), and the manifest's source digests are checked
+against the files by `gen.py`. The statement binds the stage export's bytecode to
+`runtimeBytes`, and `gen.py` refuses an export whose bytecode is not this run's emit. The
+property, context, gas and footprint negatives are harness cases: they show the proof does not
+establish the mutated specification, not that it is false.
+
+`test_gen.py` checks `gen.py` on a synthetic checkout:
+`python3 -m unittest discover -s tools/certify/erc20_any -p 'test_*.py'`.
