@@ -52,6 +52,7 @@ contract GuardedPreheaderStorage {
 
     // A store to a slot the loop computes may write the word it reads.
     // CHECK-LABEL: fn @written(
+    // CHECK-NOT: sload
     // CHECK: phi
     // CHECK: sload 0
     // CHECK: sstore
@@ -64,6 +65,7 @@ contract GuardedPreheaderStorage {
 
     // A break before the read can leave the loop without reading `x`.
     // CHECK-LABEL: fn @stopped(
+    // CHECK-NOT: sload
     // CHECK: phi
     // CHECK: sload 0
     function stopped(uint256 n) external view returns (uint256 s) {
@@ -78,9 +80,9 @@ contract GuardedPreheaderStorage {
     // CHECK: sload 0
     // CHECK: phi
     // CHECK-NOT: sload
-    function nested(uint256 n, uint256 m) external view returns (uint256 s) {
+    function nested(uint256 n, uint256 k) external view returns (uint256 s) {
         for (uint256 i; i < n; ++i) {
-            for (uint256 j; j < m; ++j) {
+            for (uint256 j; j < k; ++j) {
                 s += x;
             }
         }

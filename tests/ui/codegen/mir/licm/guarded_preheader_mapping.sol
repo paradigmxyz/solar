@@ -71,4 +71,12 @@ contract GuardedPreheaderMapping {
             s += owned[owner][ids[i]] * scale[i];
         }
     }
+
+    // A trip count near the end of the integers must not overflow the guard's price.
+    function hugeBound(uint256 k) external view returns (uint256 s) {
+        for (uint256 i; i < 1000000000000000000; ++i) {
+            s += balance[address(uint160(k))];
+            s += owned[address(0)][k];
+        }
+    }
 }

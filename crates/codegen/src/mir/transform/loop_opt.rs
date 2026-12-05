@@ -500,12 +500,11 @@ impl LoopOptimizer {
         if loop_data.invariant_insts.is_empty() {
             return false;
         }
-        let plan = if mode == GuardMode::Insert {
-            let Some(plan) = self.guard_plan(func, loop_data, dominators) else { return false };
-            Some(plan)
-        } else {
-            None
-        };
+        let mut plan = None;
+        if mode == GuardMode::Insert {
+            let Some(guard) = self.guard_plan(func, loop_data, dominators) else { return false };
+            plan = Some(guard);
+        }
 
         let scev = ScalarEvolution::analyze(func, loop_data);
         let inst_blocks = func.inst_block_table();
@@ -960,10 +959,7 @@ impl LoopOptimizer {
             for &inst_id in &contents.instructions {
                 match &func.inst(inst_id).kind {
                     InstKind::Phi(incoming) => uses.extend(
-                        incoming
-                            .iter()
-                            .filter(|&&(from, _)| reachable.contains(from))
-                            .map(|&(from, value)| (from, value)),
+                        incoming.iter().copied().filter(|&(from, _)| reachable.contains(from)),
                     ),
                     kind => uses.extend(kind.operands().into_iter().map(|value| (block, value))),
                 }
@@ -1043,7 +1039,7 @@ impl LoopOptimizer {
                 cost + self.target.op(&func.inst(inst_id).kind.op(), |value| func.value_u256(value))
             });
         let trips = trip_count.unwrap_or(Target::UNCOUNTED_LOOP_ITERATIONS);
-        let saved = u64::from(saving) * trips.saturating_sub(1);
+        let saved = u64::from(saving).saturating_mul(trips.saturating_sub(1));
         let spent = u64::from(self.target.runtime_gas(guard));
         saved > spent && !self.target.deposit_repays_gas(u64::from(guard.bytes), saved - spent)
     }
@@ -1091,26 +1087,24 @@ impl LoopOptimizer {
         }
 
         // Readers behind the exit read its phis instead of the header values.
-        let phis = plan
-            .live_out
-            .iter()
-            .map(|&value| {
-                let phi = Instruction::new(
-                    InstKind::Phi(vec![(header, value), (preheader, entering(value))]),
-                    func.value_ty(value),
-                )
-                .with_debug_loc_dropped();
-                let (inst_id, result) = func.alloc_value_inst(phi);
-                (value, (inst_id, result))
-            })
-            .collect::<FxHashMap<_, _>>();
-        let replacements = phis.iter().map(|(&value, &(_, phi))| (value, phi)).collect();
+        let mut replacements = FxHashMap::default();
+        let mut phis = Vec::new();
+        for &value in &plan.live_out {
+            let phi = Instruction::new(
+                InstKind::Phi(vec![(header, value), (preheader, entering(value))]),
+                func.value_ty(value),
+            )
+            .with_debug_loc_dropped();
+            let (inst_id, result) = func.alloc_value_inst(phi);
+            replacements.insert(value, result);
+            phis.push(inst_id);
+        }
         for block in plan.reachable.iter() {
             for inst_id in func.blocks[block].instructions.clone() {
                 if let InstKind::Phi(incoming) = &mut func.inst_mut(inst_id).kind {
                     for (from, value) in incoming {
                         if plan.reachable.contains(*from)
-                            && let Some(&(_, phi)) = phis.get(value)
+                            && let Some(&phi) = replacements.get(value)
                         {
                             *value = phi;
                         }
@@ -1123,7 +1117,7 @@ impl LoopOptimizer {
                 mir_utils::replace_terminator_uses(term, &replacements);
             }
         }
-        func.blocks[exit].instructions.splice(0..0, phis.values().map(|&(inst_id, _)| inst_id));
+        func.blocks[exit].instructions.splice(0..0, phis);
 
         // preheader: jump entry => jumpi test', entry, exit
         let (then_block, else_block) =
