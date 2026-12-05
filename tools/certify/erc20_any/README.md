@@ -13,11 +13,20 @@ specification.
    from one pinned compiler, and records every input file's digest.
 2. `run.sh LEAN_DIR SOLAR_STAGES_BIN OUT` builds solidity-lean's certify executable, emits the
    flattened port's runtime bytes with `Certified/uv2_erc20/options`, writes
-   `Certified/erc20_any/{Statement,Proof,Final}.lean` with `gen.py`, builds them and runs
-   `certify check-final`.
-3. `replay.sh LEAN_DIR OUT [SHARDS] [MB]` replays the whole closure of the final theorem in the
-   kernel with `certify replay`, the toolchain and upstream packages included, in capped cgroups
-   (`tools/certify/admit.sh replay`, under `CERTIFY_CGROUP_PARENT`), and writes its receipt.
+   `Certified/erc20_any/{Statement,Proof,Final}.lean` with `gen.py`, builds them, runs
+   `certify check-final` and writes the run manifest `OUT/run.json` with `plan.py write`: the
+   checkout's HEAD, the fresh emit, the certify and solar executables, the toolchain, every input
+   file's digest and every module of the final theorem's closure as check-final resolved it, with
+   the digests of its `.olean`, `.olean.private` and `.olean.server` (or that they are absent).
+   It prints the manifest's SHA-256 and never replaces an existing manifest.
+3. `RUN_SHA256=... replay.sh OUT/run.json OUT [SHARDS] [MB]` replays the whole closure of the
+   final theorem in the kernel with `certify replay`, the toolchain and upstream packages
+   included, in capped cgroups (`tools/certify/admit.sh replay`, under `CERTIFY_CGROUP_PARENT`),
+   and writes its receipt. It takes the checkout, certify executable, toolchain and theorem from
+   the manifest, and refuses unless the manifest has `RUN_SHA256`, every recorded file still has
+   its digest before and after the replay (`plan.py verify`), the modules it will import are the
+   manifest's at the same oleans (`plan.py closure`) and the receipt is a replay of the manifest's
+   theorem by its certify executable and toolchain (`plan.py receipt`).
 4. `neg.sh LEAN_DIR OUT` runs the mutation negatives.
 
 `gen.py` reads every byte, digest and stage hash from the run's files; it names no selector,
@@ -31,5 +40,5 @@ those bytes must reproduce `Contracts/UniswapV2/ERC20/Source.lean` exactly. The 
 property, context, gas and footprint negatives are harness cases: they show the proof does not
 establish the mutated specification, not that it is false.
 
-`test_gen.py` checks `gen.py` on a synthetic checkout:
+`test_gen.py` and `test_plan.py` check `gen.py` and `plan.py` on synthetic checkouts:
 `python3 -m unittest discover -s tools/certify/erc20_any -p 'test_*.py'`.
