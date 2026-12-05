@@ -16,6 +16,7 @@ use crate::{
 };
 use solar_certify_schema::Body;
 use std::{
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -153,9 +154,16 @@ fn run_in(
     let mut child = match &step.rw {
         Some(rw) => {
             let mut cfg = SandboxConfig::home_from_env(rw)?;
+            // A build's Lean writes its per-module reports in the run's out directory: each
+            // writable directory opened below the run's descriptor without following a link, and
+            // the sandbox mounts that one.
+            let outputs = match step.run_fd {
+                Some(fd) => sandbox::open_outputs(fd)?,
+                None => Vec::new(),
+            };
             if let Some(fd) = step.run_fd {
-                // A build's Lean writes its per-module reports in the run's out directory.
-                cfg = cfg.with_run_writing(fd, &sandbox::RUN_OUTPUTS);
+                let writable: Vec<_> = outputs.iter().map(|(n, d)| (*n, d.as_raw_fd())).collect();
+                cfg = cfg.with_run_writing(fd, &writable);
             }
             sandbox::spawn(cmd, &cfg)?
         }

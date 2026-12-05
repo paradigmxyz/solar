@@ -4,9 +4,12 @@
 
 use solar_certify::lake::{IsoLean, LakeLean, LakeSettings, Lean};
 use std::{
-    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+    os::unix::{
+        fs::PermissionsExt,
+        process::{CommandExt, ExitStatusExt},
+    },
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -235,4 +238,58 @@ echo olean > \"$out\"\n",
     // The request is mounted read-only into the step: its write failed and the bytes are kept.
     assert_eq!(std::fs::read_to_string(staging.path().join("request.json")).unwrap(), "{}");
     assert!(!staging.path().join("out/overwrote").exists());
+}
+
+/// With the run's directory outside the home, as with a checkout outside it, a build's step finds
+/// the request read-only by the directory's own path as well as at the run's fixed path: a command
+/// that edits it by that path and puts it back fails to, and writes nothing beside it, while the
+/// run's out directory takes its writes by either path.
+#[test]
+fn a_step_cannot_edit_the_request_by_its_own_path() {
+    if let Err(e) = solar_certify::sandbox::check_userns() {
+        eprintln!("skipped: {e}");
+        return;
+    }
+    // Outside /tmp, which the sandboxes replace, and outside the step's home.
+    let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let build = home.join("build");
+    std::fs::create_dir_all(&build).unwrap();
+    let staging = solar_certify::util::private_run_dir(&root, Path::new("runs"), "r").unwrap();
+    for d in solar_certify::sandbox::RUN_OUTPUTS {
+        staging.mkdir(d).unwrap();
+    }
+    let shown = staging.shown().to_path_buf();
+    solar_certify::util::write(&shown.join("request.json"), "{}").unwrap();
+    let script = "d=\"$0\"; m=/tmp/certify-run
+if (echo changed > \"$d/request.json\") 2>/dev/null; then
+  echo \"edited: $(cat \"$m/request.json\")\"; printf '{}' > \"$d/request.json\"
+fi
+(: > \"$d/beside\") 2>/dev/null && echo beside
+echo by-name > \"$d/out/x\" && echo by-mount > \"$m/out/y\" && echo outputs written";
+    let fd = staging.fd();
+    let mut cmd = Command::new(super::DRIVER);
+    cmd.args(["step", "--rw"])
+        .arg(&build)
+        .args(["--run-fd", &fd.to_string(), "--unit", "t", "--", "sh", "-c", script])
+        .arg(&shown)
+        .env("HOME", &home)
+        .stdout(Stdio::piped());
+    // SAFETY: fcntl on the descriptor the test holds, so that the step inherits it.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "outputs written\n");
+    assert_eq!(std::fs::read_to_string(shown.join("request.json")).unwrap(), "{}");
+    assert!(!shown.join("beside").exists());
+    assert_eq!(std::fs::read_to_string(shown.join("out/x")).unwrap(), "by-name\n");
+    assert_eq!(std::fs::read_to_string(shown.join("out/y")).unwrap(), "by-mount\n");
 }

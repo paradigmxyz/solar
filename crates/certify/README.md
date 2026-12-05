@@ -87,13 +87,19 @@ prints `certify: error: MESSAGE` and exits non-zero:
   directory or links another in its place cannot redirect a step's writes. The mount is
   read-only but for the run's `out/` (Lean's report, the replay's receipt and the final check's
   document) and `replay/` (the pinned replay's closure), each mounted writable over it, so no
-  step can change the request, the source or the documents it names. The driver reads Lean's
-  documents through the held directory, and copies the replay's receipt to `replay_receipt.json`.
+  step can change the request, the source or the documents it names. The same mount covers
+  every other path that names the run's directory in the sandbox, its own path among them (as
+  with a checkout outside the home); a step whose sandbox cannot cover one does not start. Each
+  writable directory is opened once without following a link, before anything is removed: that
+  handle removes a stale document, is the directory the sandbox mounts and reads the new one.
+  The driver reads Lean's documents through the held directory, and copies the replay's receipt
+  to `replay_receipt.json`.
   The output of every lake process goes to the run's `lake.log`, opened through the held
   directory and never through a link.
 - The run ends with the digests the driver took, never taken again: before the record, receipts,
-  manifest or verdict is written, the source, every export, the request and the replay's receipt
-  are read again through the held directory and must still have them. The verdict is written
+  manifest or verdict is written, the source, the request, every document it names (the
+  exports, the pins and solc's AST) and the replay's receipt are read again through the held
+  directory and must still have them. The verdict is written
   last, by an atomic rename, as is `PREPARED`'s, only after the request, its source and every
   document it names pass the same check; a refused run leaves no verdict.
 - Every module builds through the hidden `solar-certify step` wrapper (after `CERTIFY_WRAP`): a

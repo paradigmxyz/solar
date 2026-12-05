@@ -1026,6 +1026,20 @@ pub fn finish(
     Ok(manifest)
 }
 
+/// The receipts of a run's request for [Finish::receipts]: the request, at `request_rel` with the
+/// digest the driver took when it wrote it, and every document it names (the exports, the pins,
+/// solc's AST), each with the digest the request records, so that [finish] checks every input
+/// Lean was given before it writes a verdict.
+pub fn request_receipts(
+    request_rel: &str,
+    request_sha256: Sha256,
+    request: &CertifyRequest,
+) -> Vec<(String, Sha256)> {
+    let mut receipts = vec![(request_rel.to_string(), request_sha256)];
+    receipts.extend(request.documents.iter().map(|d| (d.path.clone(), d.sha256)));
+    receipts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1453,7 +1467,7 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.json
     #[test]
     fn finish_writes_receipts() {
         let manifest: StageManifest = fixture("stage_manifest.json");
-        let request: CertifyRequest = fixture("certify_request.json");
+        let mut request: CertifyRequest = fixture("certify_request.json");
         let report: LeanReport = fixture("lean_report.json");
         let replay: ReplayReceipt = fixture("replay_receipt.json");
         let verdict: Verdict = fixture("verdict.json");
@@ -1461,8 +1475,22 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.json
         let held = util::private_run_dir(tmp.path(), Path::new("runs"), "r").unwrap();
         let dir = held.path();
         std::fs::write(dir.join("Entry.sol"), "contract Entry {}\n").unwrap();
-        std::fs::write(dir.join("certify_request.json"), request.clone().write()).unwrap();
         util::write(&dir.join("gen/Entry/stages.json"), "m").unwrap();
+        // The request names the export, the pins and solc's AST.
+        std::fs::write(dir.join("pins.json"), "p").unwrap();
+        std::fs::write(dir.join("solc_ast.json"), "a").unwrap();
+        request.documents = [
+            (Kind::StageManifest, "gen/Entry/stages.json", "m"),
+            (Kind::Pins, "pins.json", "p"),
+            (Kind::SolcAst, "solc_ast.json", "a"),
+        ]
+        .map(|(kind, path, text)| DocumentRef {
+            kind,
+            path: path.into(),
+            sha256: sha256(text.as_bytes()),
+        })
+        .to_vec();
+        std::fs::write(dir.join("certify_request.json"), request.clone().write()).unwrap();
         let mut exports = BTreeMap::new();
         exports.insert("gen/Entry/stages.json".to_string(), sha256(b"m"));
         let export = Export {
@@ -1493,15 +1521,22 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.json
             solar_sha256: sha256(b"solar"),
             negatives: Vec::new(),
             admission: Vec::new(),
-            receipts: vec![("certify_request.json".into(), sha256(request.write().as_bytes()))],
+            receipts: request_receipts(
+                "certify_request.json",
+                sha256(request.clone().write().as_bytes()),
+                &request,
+            ),
         };
         let layout = Layout::default();
-        // A receipt, the source or an export changed since the driver took its digest: refused
-        // before anything is written, through the handle or by path.
+        // A receipt, the source, an export or any other document the request names changed since
+        // the driver took its digest: refused before anything is written, through the handle or by
+        // path.
         for (file, changed) in [
             ("certify_request.json", "{}"),
             ("Entry.sol", "contract Other {}\n"),
             ("gen/Entry/stages.json", "n"),
+            ("pins.json", "q"),
+            ("solc_ast.json", "b"),
         ] {
             let before = std::fs::read(dir.join(file)).unwrap();
             std::fs::write(dir.join(file), changed).unwrap();
@@ -1533,7 +1568,9 @@ ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  a.json
 Entry.sol
 certify_request.json
 gen/Entry/stages.json
+pins.json
 record.json
+solc_ast.json
 verdict.json
 "#]]
         );

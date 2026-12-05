@@ -696,13 +696,14 @@ impl LakeLean {
     /// The sandbox of a certify step with a run directory ([Self::staging]): the home read-only
     /// but the package's build directory (lake's lock), fresh temporary directories, and the run's
     /// directory read-only at [RUN_MOUNT] from its handle, but its [RUN_OUTPUTS], the one other
-    /// place it may write.
-    fn step_sandbox(&self) -> Result<Option<SandboxConfig>> {
+    /// place it may write, each mounted from the handle in `outputs` ([Self::answer]).
+    fn step_sandbox(&self, outputs: &[(&str, HeldDir)]) -> Result<Option<SandboxConfig>> {
         let Some(staging) = &self.staging else { return Ok(None) };
         let build = self.project.join(".lake/build");
         util::create_dir(&build)?;
         let cfg = SandboxConfig::home_from_env(build)?;
-        Ok(Some(cfg.with_run_writing(staging.fd(), &RUN_OUTPUTS)))
+        let writable: Vec<_> = outputs.iter().map(|(n, d)| (*n, d.fd())).collect();
+        Ok(Some(cfg.with_run_writing(staging.fd(), &writable)))
     }
 
     fn replay_receipt_path(&self, request: &Path) -> PathBuf {
@@ -715,10 +716,11 @@ impl LakeLean {
 
     /// Runs `inv`, about `request`, after removing a stale `out`, then reads the document it
     /// wrote there. With a run directory ([Self::staging]), `request` must still be the one the run
-    /// wrote ([Self::check_request]), `out` is below the directory's handle, where the stale report
-    /// is removed and the new one read without following a link, and the step runs in its
-    /// sandbox ([Self::step_sandbox]); the directory must still have its name once it ends. The
-    /// bytes read are kept ([Self::output]).
+    /// wrote ([Self::check_request]), and `out` must be a file of one of its [RUN_OUTPUTS]: each
+    /// is opened once below the directory's handle without following a link, before anything is
+    /// removed, and that one handle removes the stale report, is the directory the step's sandbox
+    /// mounts writable ([Self::step_sandbox]) and reads the new one; the directory must still have
+    /// its name once the step ends. The bytes read are kept ([Self::output]).
     fn answer<T: Body>(
         &mut self,
         request: &Path,
@@ -726,12 +728,41 @@ impl LakeLean {
         out: &Path,
         what: &str,
     ) -> Result<T> {
-        if let Some(staging) = &self.staging {
-            staging.below(out)?;
-        }
+        // The output directories, each opened once, and which of them holds out under what name.
+        let held = match &self.staging {
+            Some(staging) => {
+                let rel = staging.below(out)?;
+                let names: Option<Vec<&str>> = rel.iter().map(|c| c.to_str()).collect();
+                let outputs = RUN_OUTPUTS
+                    .iter()
+                    .map(|n| Ok((*n, staging.open_dir(n)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                let place = match names.as_deref() {
+                    Some(&[dir, file]) => {
+                        outputs.iter().position(|(n, _)| *n == dir).map(|i| (i, file))
+                    }
+                    _ => None,
+                };
+                let Some((i, file)) = place else {
+                    return Err(Error::refused(format!(
+                        "{} is not a file of the run's {}",
+                        out.display(),
+                        RUN_OUTPUTS.join(" or ")
+                    )));
+                };
+                Some((outputs, i, file.to_string()))
+            }
+            None => None,
+        };
         self.check_request(request)?;
-        let cfg = self.step_sandbox()?;
-        remove_stale(out)?;
+        let cfg = match &held {
+            Some((outputs, ..)) => self.step_sandbox(outputs)?,
+            None => None,
+        };
+        match &held {
+            Some((outputs, i, file)) => outputs[*i].1.remove(file)?,
+            None => remove_stale(out)?,
+        }
         let status = inv.run_in(&self.log, cfg.as_ref())?;
         if let Some(staging) = &self.staging {
             staging.check_named()?;
@@ -746,15 +777,19 @@ impl LakeLean {
                 )));
             }
         }
-        if !out.is_file() {
+        let wrote = match &held {
+            Some((outputs, i, file)) => outputs[*i].1.has_file(file),
+            None => out.is_file(),
+        };
+        if !wrote {
             return Err(Error::refused(format!(
                 "{what} wrote no {} at {}",
                 T::KIND,
                 out.display()
             )));
         }
-        let bytes = match &self.staging {
-            Some(staging) => staging.read(&staging.below(out)?)?,
+        let bytes = match &held {
+            Some((outputs, i, file)) => outputs[*i].1.read(Path::new(file))?,
             None => util::read(out)?,
         };
         let text = std::str::from_utf8(&bytes)
@@ -1653,6 +1688,52 @@ ran: ""
 raced: Ok("Certified.r")
 outside: 0
 report kept: true
+"#]]
+        );
+    }
+
+    /// A step's output directory is opened once below the run's handle without following a link,
+    /// before anything is removed: an `out` that is a link to another directory is refused before
+    /// the step runs, and the stale report there, outside the run, is kept.
+    #[test]
+    fn an_output_directory_link_is_never_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let ran = root.join("ran");
+        let certify = root.join("certify");
+        util::write(&certify, format!("#!/bin/sh\n: > {}\n", ran.display())).unwrap();
+        std::fs::set_permissions(&certify, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let lake = root.join("lake");
+        util::write(&lake, "#!/bin/sh\n[ \"$1\" = env ] && shift\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(&lake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut lean =
+            LakeLean::new(lake, root.clone(), LakeSettings::default(), root.join("lake.log"));
+        lean.checker = Some(Checker {
+            certify,
+            toolchain: "/opt/lean".into(),
+            watched: Vec::new(),
+            fingerprint: String::new(),
+        });
+        let staging = Arc::new(util::private_run_dir(&root, Path::new("runs"), "r").unwrap());
+        staging.mkdir(sandbox::RUN_REPLAY).unwrap();
+        let outside = root.join("outside");
+        util::write(&outside.join("lean_report.json"), "canary\n").unwrap();
+        std::os::unix::fs::symlink(&outside, staging.shown().join(sandbox::RUN_OUT)).unwrap();
+        let req = util::read_to_string(&fixture("request.json")).unwrap();
+        let request = staging.path().join("request.json");
+        util::write(&request, &req).unwrap();
+        lean.staging = Some(staging.clone());
+        lean.expect(&request, util::sha256(req.as_bytes()));
+        let e = refusal(lean.modules(&request)).replace(staging.shown().to_str().unwrap(), "<run>");
+        let canary = util::read_to_string(&outside.join("lean_report.json")).unwrap();
+        assert_data_eq!(
+            format!("{e}\nran: {}\ncanary: {canary}", ran.exists()),
+            str![[r#"
+<run>/out is a symbolic link or not a directory: a run's directories are never followed elsewhere
+ran: false
+canary: canary
+
 "#]]
         );
     }

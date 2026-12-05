@@ -828,7 +828,8 @@ pub fn run_prepare(
         ),
     }));
     let verdict = verdict::verdict(&outcome, &names(Some(record_rel)));
-    let mut receipts = vec![(layout.request.clone(), request_sha256)];
+    // The request and every document it names, the pins and solc's AST among them.
+    let mut receipts = run::request_receipts(&layout.request, request_sha256, &request);
     if record.replay.is_some()
         && let Some(bytes) = lean.output(&replay_out)
     {

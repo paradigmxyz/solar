@@ -299,6 +299,41 @@ impl HeldDir {
         Ok(File::from(fd))
     }
 
+    /// The directory `name`, one plain component, in the open directory, opened through its
+    /// handle without following a symbolic link and held open itself; a link or anything but a
+    /// directory there is refused, never followed.
+    pub fn open_dir(&self, name: &str) -> Result<Self> {
+        let at = self.shown.join(name);
+        one_name(name, &self.shown)?;
+        let flags = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+        let fd = openat(&self.fd, name, flags, Mode::empty()).map_err(|e| match e {
+            Errno::ELOOP | Errno::ENOTDIR => Error::refused(format!(
+                "{} is a symbolic link or not a directory: a run's directories are never followed elsewhere",
+                at.display()
+            )),
+            e => Error::io(format!("opening {}", at.display()), e.into()),
+        })?;
+        Self::new(fd, at)
+    }
+
+    /// Removes `name`, one plain component, from the open directory through its handle, a link
+    /// itself rather than what it points at; one already missing is left so.
+    pub fn remove(&self, name: &str) -> Result<()> {
+        one_name(name, &self.shown)?;
+        match unlinkat(&self.fd, name, UnlinkatFlags::NoRemoveDir) {
+            Ok(()) | Err(Errno::ENOENT) => Ok(()),
+            Err(e) => {
+                Err(Error::io(format!("removing {}", self.shown.join(name).display()), e.into()))
+            }
+        }
+    }
+
+    /// Whether `name`, one plain component, is a regular file in the open directory, not a link.
+    pub fn has_file(&self, name: &str) -> bool {
+        fstatat(&self.fd, name, AtFlags::AT_SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| st.st_mode & libc::S_IFMT == libc::S_IFREG)
+    }
+
     fn stat_held(&self) -> Result<FileStat> {
         fstat(&self.fd)
             .map_err(|e| Error::io(format!("reading {}", self.shown.display()), e.into()))
