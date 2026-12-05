@@ -457,12 +457,13 @@ impl<'gcx> EvmCodegen<'gcx> {
         provenance
     }
 
-    /// Returns whether a function can read or observe the reserved free-memory-pointer word, or
-    /// write part of it. Unknown offsets and lengths are conservatively overlapping; constant
-    /// ranges proven disjoint from `[0x40, 0x60)`, and ranges addressed from the heap, which
-    /// starts above the slot, keep the lazy entry initialization optimization.
-    /// A full-word store to the slot overwrites the initialization without observing it, and a
-    /// `revert` or `return` range in the block of such a store reads the stored word.
+    /// Returns whether a function can read the reserved free-memory-pointer word, or the memory
+    /// size that storing it sets. A write to the slot observes nothing: a later read of what it
+    /// left is itself a read. Unknown offsets and
+    /// lengths are conservatively overlapping; constant ranges proven disjoint from
+    /// `[0x40, 0x60)` keep the lazy entry initialization optimization.
+    /// A `revert` or `return` range in the block of a full-word store to the slot reads the stored
+    /// word.
     pub(in crate::backend::evm::codegen) fn function_may_observe_free_memory_slot(
         func: &Function,
     ) -> bool {
@@ -481,8 +482,10 @@ impl<'gcx> EvmCodegen<'gcx> {
     /// Returns what a function does with the slot's initial value: whether it observes the slot
     /// before every path to the observation stored a full word, and the functions it calls before
     /// such a store. A call to a function that stores the slot on every path to its return
-    /// counts as a store, per `stores_slot`. An access at an address for which `heap_addressed`
-    /// holds lies in the heap, above the slot.
+    /// counts as a store, per `stores_slot`. A read at an address for which `heap_addressed`
+    /// holds starts above the slot. It must hold only where no runtime offset or caller-supplied
+    /// pointer can move the address below `0x60`, as assembly can read below a pointer to the
+    /// zero slot.
     pub(in crate::backend::evm::codegen) fn initial_free_memory_use(
         func: &Function,
         heap_addressed: &dyn Fn(ValueId) -> bool,
@@ -608,32 +611,23 @@ impl<'gcx> EvmCodegen<'gcx> {
                 && !heap_addressed(offset)
         };
         match &func.inst(inst_id).kind {
-            InstKind::Store(..) if func.is_fmp_slot_store(inst_id) => false,
-            InstKind::Load(offset, PtrLocation::Memory)
-            | InstKind::Store(offset, _, PtrLocation::Memory) => {
+            InstKind::Load(offset, PtrLocation::Memory) => {
                 overlaps_const(*offset, EvmMemoryLayout::WORD_SIZE)
             }
-            InstKind::Store8(offset, _) => overlaps_const(*offset, 1),
-            InstKind::MemoryZero(offset, size)
-            | InstKind::Keccak256(offset, size)
-            | InstKind::Copy(offset, _, size, PtrLocation::Calldata | PtrLocation::Returndata)
-            | InstKind::DataCopy(_, offset, size)
-            | InstKind::CodeCopy(offset, _, size)
-            | InstKind::ExtCodeCopy(_, offset, _, size) => overlaps(*offset, *size),
-            InstKind::Copy(dest, src, size, PtrLocation::Memory) => {
-                overlaps(*dest, *size) || overlaps(*src, *size)
-            }
-            InstKind::Call { args_offset, args_size, ret_offset, ret_size, .. }
-            | InstKind::CallCode { args_offset, args_size, ret_offset, ret_size, .. }
-            | InstKind::StaticCall { args_offset, args_size, ret_offset, ret_size, .. }
-            | InstKind::DelegateCall { args_offset, args_size, ret_offset, ret_size, .. } => {
-                overlaps(*args_offset, *args_size) || overlaps(*ret_offset, *ret_size)
+            InstKind::Keccak256(offset, size) => overlaps(*offset, *size),
+            InstKind::Copy(_, src, size, PtrLocation::Memory) => overlaps(*src, *size),
+            InstKind::Call { args_offset, args_size, .. }
+            | InstKind::CallCode { args_offset, args_size, .. }
+            | InstKind::StaticCall { args_offset, args_size, .. }
+            | InstKind::DelegateCall { args_offset, args_size, .. } => {
+                overlaps(*args_offset, *args_size)
             }
             InstKind::Create(_, offset, size) | InstKind::Create2(_, offset, size, _) => {
                 overlaps(*offset, *size)
             }
             InstKind::Log { offset, size, .. } => overlaps(*offset, *size),
-            InstKind::Alloc { .. } => true,
+            // The store expands memory to cover the slot, which `msize` reports.
+            InstKind::Alloc { .. } | InstKind::MSize => true,
             _ => false,
         }
     }

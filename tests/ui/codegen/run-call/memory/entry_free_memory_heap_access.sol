@@ -8,6 +8,8 @@
 //@ run-call: values => [7, 9]
 //@ run-call: afterEcho 0x68656c6c6f => 64
 //@ run-call: pointer => true
+//@ run-call: stepBack false => 160
+//@ run-call: stepBack true => 0
 //@ run-call: allocatesAfterHeapReads 0x68656c6c6f => true
 
 // MIR: @module
@@ -16,7 +18,8 @@
 // pointer's initial value, so it does not store it. This holds for a pointer that steps back from
 // the heap to write the return offset, for one that a helper returns, and for a read of the slot
 // that an allocation of the entry stored first. An entry that reads the slot before anything
-// stores it starts the pointer.
+// stores it starts the pointer, as does a read that steps back below a pointer that may address
+// the zero slot, which the entry's floor, 160 here, must answer.
 
 // IR-LABEL: @module HeapAccess_runtime
 // IR: function echo
@@ -27,6 +30,10 @@
 // IR-NOT: push {{[0-9]+}}{{[[:space:]]+}}push 64{{[[:space:]]+}}mstore
 // IR: function pointer
 // IR-NEXT: push 128
+// IR-NEXT: push 64
+// IR-NEXT: mstore
+// IR: function stepBack
+// IR-NEXT: push 160
 // IR-NEXT: push 64
 // IR-NEXT: mstore
 // IR: function allocatesAfterHeapReads
@@ -63,6 +70,14 @@ contract HeapAccess {
             at := b
         }
         return at == before;
+    }
+
+    function stepBack(bool allocate) external pure returns (uint256 word) {
+        bytes memory m;
+        if (allocate) m = new bytes(1);
+        assembly {
+            word := mload(sub(m, 0x20))
+        }
     }
 
     function allocatesAfterHeapReads(bytes memory a) external pure returns (bool) {
