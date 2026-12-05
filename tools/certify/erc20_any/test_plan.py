@@ -54,9 +54,128 @@ def run(*args, env=None):
     )
 
 
+def sha_of(path):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+def tc_list(tc):
+    """The toolchain's file list as toolchain_digest.sh writes it."""
+    rows = []
+    for d, _, fs in os.walk(tc):
+        for n in fs:
+            p = os.path.join(d, n)
+            if os.path.isfile(p) and not os.path.islink(p):
+                rows.append(os.path.relpath(p, tc))
+    rows.sort(key=os.fsencode)
+    return "".join(f"{sha_of(os.path.join(tc, r))}  ./{r}\n" for r in rows)
+
+
+def make_runner(tmp, tc):
+    """A copy of tools/certify: this package, and toolchain.sha256 recording TC."""
+    r = tmp / "runner"
+    shutil.copytree(HERE, r / "erc20_any", ignore=shutil.ignore_patterns("__pycache__"))
+    (r / "toolchain.sha256").write_text(
+        hashlib.sha256(tc_list(tc).encode()).hexdigest() + "\n"
+    )
+    return r
+
+
+def runtime_of(emit):
+    return plan.runtime_of(emit)
+
+
+def session_files(work, *, out, seal_sha, emit, statement, pins, tc, certify, root):
+    """What confine.py and session.sh run leave in WORK for plan.py write, for a passing run: the
+    session's record and lists, check-final reading the snapshot at ROOT, gen.py --check, and a
+    binding and claim over pinned modules."""
+    work.mkdir()
+    shutil.copy(emit, work / "fresh.json")
+    (work / "Statement.lean").write_text(statement)
+    shutil.copy(pins, work / "pins")
+    shutil.copy(out / "seal.json", work / "seal.json")
+    tcl = tc_list(tc)
+    (work / "toolchain.files").write_text(tcl)
+    (work / "runner.files").write_text("")
+    seal = json.loads((out / "seal.json").read_text())
+    (work / "confine.json").write_text(
+        json.dumps(
+            {
+                "root": os.path.dirname(root),
+                "seal": str(out / "seal.json"),
+                "seal_sha256": seal_sha,
+                "certify": str(certify),
+                "certify_sha256": sha_of(certify),
+                "toolchain": str(tc),
+                "toolchain_list_sha256": hashlib.sha256(tcl.encode()).hexdigest(),
+            }
+        )
+    )
+    write_check(work, True, {m: f"{root}/{k}" for m, k in seal["modules"].items()})
+    runtime = plan.runtime_of(emit)
+    (work / "gen_check.log").write_text(
+        f"checked x/Certified/{NAME}: {len(runtime)} runtime bytes\n"
+    )
+    pins_d = plan.read_pins(pins, sha_of(pins))
+    (work / "bind.lean").write_text(plan.bind_source(runtime, statement))
+    (work / "claim.lean").write_text(plan.claim_source(runtime, statement, pins_d))
+    (work / "bind.log").write_text(
+        "module Init.Prelude\nmodule Verify.Generic.Expected\n"
+        f"module {NAME}.Statement\nclaim def @_.7:specAny\n"
+    )
+    (work / "claim.log").write_text(
+        "env Init.Prelude\nenv Verify.Generic.Expected\nclaim def @_.7:specAny\n"
+    )
+    for n in ("gen_check", "bind", "claim"):
+        (work / f"{n}.time").write_text("\tExit status: 0\n")
+
+
+def write_check(work, ok, mods):
+    rows = [{"module": m, "path": p} for m, p in mods.items()]
+    (work / "check_final.json").write_text(
+        json.dumps(
+            {
+                "ok": ok,
+                "command": "check-final",
+                "message": "final : Statement",
+                "modules": rows,
+            }
+        )
+    )
+
+
+def write_args(work, *, seal_sha, pins, certify, solar, root, record, **over):
+    opts = {
+        "fresh": work / "fresh.json",
+        "statement": work / "Statement.lean",
+        "check-final": work / "check_final.json",
+        "bind": work / "bind.lean",
+        "bind-log": work / "bind.log",
+        "bind-time": work / "bind.time",
+        "claim": work / "claim.lean",
+        "claim-log": work / "claim.log",
+        "claim-time": work / "claim.time",
+        "gen-check": work / "gen_check.log",
+        "gen-check-time": work / "gen_check.time",
+        "pins": work / "pins",
+        "pins-sha": sha_of(pins),
+        "toolchain-files": work / "toolchain.files",
+        "runner-files": work / "runner.files",
+        "session": work / "confine.json",
+        "seal": work / "seal.json",
+        "seal-sha": seal_sha,
+        "certify-sha": sha_of(certify),
+        "solar": solar,
+        "root": root,
+        "record": record,
+    }
+    opts.update({k.replace("_", "-"): v for k, v in over.items()})
+    return [x for k, v in opts.items() for x in (f"--{k}", v)]
+
+
 class Checkout:
     """A synthetic solidity-lean checkout after run.sh's build: inputs, generated modules and
-    oleans in the checkout's .lake, Init.Prelude in a toolchain."""
+    oleans in the checkout's .lake (a pinned base module and an unpinned stage export among them),
+    Init.Prelude in a toolchain, and the base pins."""
 
     def __init__(self, root):
         self.root = root
@@ -83,6 +202,8 @@ class Checkout:
             (f"{NAME}.Final", self.lib),
             (f"{NAME}.Statement", self.lib),
             (f"{NAME}.Proof", self.lib),
+            ("Verify.Generic.Expected", self.lib),
+            ("uv2_erc20.gen.UniswapV2ERC20.Bytecode", self.lib),
             ("Init.Prelude", self.toolchain / "lib" / "lean"),
         ]:
             p = lib / (m.replace(".", "/") + ".olean")
@@ -92,22 +213,20 @@ class Checkout:
             self.mods[m] = str(p)
         (self.toolchain / "bin").mkdir()
         (self.toolchain / "bin" / "lean").write_bytes(b"lean")
+        self.record = root / "toolchain.sha256"
+        self.record.write_text(
+            hashlib.sha256(tc_list(self.toolchain).encode()).hexdigest()
+        )
+        self.pins = root / "pins"
+        base = self.lib / "Verify/Generic/Expected.olean"
+        self.pins.write_text(
+            f"{sha_of(base)}  Verify/Generic/Expected.olean\n"
+            f"{sha_of(str(base) + '.private')}  Verify/Generic/Expected.olean.private\n"
+        )
         subprocess.run(["git", "init", "-q", str(self.lean)], check=True)
         subprocess.run(
-            [
-                "git",
-                "-C",
-                str(self.lean),
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "base",
-            ],
+            ["git", "-C", str(self.lean), "-c", "user.name=t", "-c", "user.email=t@t"]
+            + ["commit", "-q", "--allow-empty", "-m", "base"],
             check=True,
         )
         self.fresh = root / "fresh.json"
@@ -151,72 +270,66 @@ class Checkout:
         return r
 
     def snapshot_mods(self, out):
-        return json.loads((out / "seal.json").read_text())["modules"]
+        """The sealed modules at their snapshot paths, as check-final reads them with the
+        snapshot as its root."""
+        snap = out / "snapshot"
+        return {
+            m: f"{snap}/{k}"
+            for m, k in json.loads((out / "seal.json").read_text())["modules"].items()
+        }
 
     def prepare(self, out, mods=None):
-        """run.sh after the build: the seal, check-final reading MODS (by default the
-        snapshot's), gen.py --check and a passing binding."""
+        """run.sh after the build: the seal, then the session's files in OUT/session, with
+        check-final reading MODS (by default the snapshot's)."""
         r = self.seal(out)
         assert r.returncode == 0, r.stderr
-        self.write_check(out, ok=True, mods=mods or self.snapshot_mods(out))
-        (out / "gen_check.log").write_text(
-            f"checked {self.lean}/Certified/{NAME}: 2 runtime bytes\n"
+        work = out / "session"
+        session_files(
+            work,
+            out=out,
+            seal_sha=self.seal_sha[out],
+            emit=self.fresh,
+            statement=STATEMENT,
+            pins=self.pins,
+            tc=self.toolchain,
+            certify=self.certify,
+            root=str(out / "snapshot"),
         )
-        (out / "gen_check.time").write_text("\tExit status: 0\n")
-        r = run("bind", self.fresh, self.statement)
-        assert r.returncode == 0, r.stderr
-        (out / "bind.lean").write_text(r.stdout)
-        (out / "bind.log").write_text("")
-        (out / "bind.time").write_text("\tExit status: 0\n")
-
-    def write_check(self, out, ok, mods):
-        rows = [{"module": m, "path": p} for m, p in mods.items()]
-        (out / "check_final.json").write_text(
-            json.dumps(
-                {
-                    "ok": ok,
-                    "command": "check-final",
-                    "message": "final : Statement",
-                    "modules": rows,
-                }
-            )
-        )
+        if mods is not None:
+            write_check(work, True, mods)
 
     def write(self, out, **over):
-        opts = {
-            "fresh": self.fresh,
-            "check-final": out / "check_final.json",
+        work = out / "session"
+        kw = {
+            "seal_sha": self.seal_sha.get(out, "0" * 64),
+            "pins": self.pins,
             "certify": self.certify,
             "solar": self.solar,
-            "toolchain": self.toolchain,
-            "seal": out / "seal.json",
-            "seal-sha": self.seal_sha.get(out, "0" * 64),
-            "bind": out / "bind.lean",
-            "bind-log": out / "bind.log",
-            "bind-time": out / "bind.time",
-            "gen-check": out / "gen_check.log",
-            "gen-check-time": out / "gen_check.time",
+            "root": out / "snapshot",
+            "record": self.record,
         }
-        opts.update({k.replace("_", "-"): v for k, v in over.items()})
-        args = [x for k, v in opts.items() for x in (f"--{k}", v)]
-        return run("write", self.lean, out, *args)
+        args = write_args(work, **kw)
+        opts = dict(zip(args[::2], args[1::2]))
+        opts.update({f"--{k.replace('_', '-')}": v for k, v in over.items()})
+        args = [x for kv in opts.items() for x in kv]
+        return run("write", self.lean, work, *args)
 
 
 def writable(path):
-    """Lets a test change a sealed file or directory, as an attacker with the uid could."""
+    """Lets a test change a sealed file or directory, as another process of the user could."""
     os.chmod(path, 0o755 if os.path.isdir(path) else 0o644)
 
 
 def restamped(out):
-    """OUT's seal with every stamp taken again now, written beside it with its SHA-256: a seal
-    that did not see what was done to the snapshot before now, such as a descriptor opened."""
+    """OUT's seal with every stamp taken again now, written into the session with its SHA-256: a
+    seal that did not see what was done to the snapshot before now, such as a descriptor opened."""
     s = json.loads((out / "seal.json").read_text())
     snap = s["snapshot"]
     time.sleep(plan.SETTLE)
     s["stamps"] = {k: plan.stamp(os.path.join(snap, k)) for k in s["files"]}
     s["dirs"] = {os.path.relpath(d, snap): plan.stamp(d) for d, _, _ in os.walk(snap)}
     body = (json.dumps(s, indent=1, sort_keys=True) + "\n").encode()
-    path = out / "seal-restamped.json"
+    path = out / "session" / "seal-restamped.json"
     path.write_bytes(body)
     return path, hashlib.sha256(body).hexdigest()
 
@@ -227,6 +340,7 @@ class PlanTest(unittest.TestCase):
         self.co = Checkout(self.tmp)
         self.out = self.tmp / "out"
         self.out.mkdir()
+        self.work = self.out / "session"
 
     def tearDown(self):
         for d, _, fs in os.walk(self.tmp):
@@ -247,36 +361,41 @@ class PlanTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn(msg, r.stderr)
 
-    def verify(self, sha):
-        return run("verify", self.out / "run.json", sha)
+    def verify(self, sha, *extra):
+        return run(
+            "verify", self.work / "run.json", sha, "--record", self.co.record, *extra
+        )
 
     def snap(self, rel):
         return self.out / "snapshot" / rel
 
     def test_write_then_verify(self):
         sha = self.written()
-        run_json = self.out / "run.json"
+        run_json = self.work / "run.json"
         self.assertEqual(hashlib.sha256(run_json.read_bytes()).hexdigest(), sha)
-        self.assertEqual((self.out / "run.json.sha256").read_text().split()[0], sha)
+        self.assertEqual((self.work / "run.json.sha256").read_text().split()[0], sha)
         self.assertFalse(os.access(run_json, os.W_OK))
-        plan = json.loads(run_json.read_text())
+        doc = json.loads(run_json.read_text())
         self.assertEqual(
-            plan["modules"][f"{NAME}.Final"],
-            str(self.snap(f"lib/{NAME}/Final.olean")),
+            doc["modules"][f"{NAME}.Final"], str(self.snap(f"lib/{NAME}/Final.olean"))
         )
         self.assertEqual(
-            plan["modules"]["Init.Prelude"],
+            doc["modules"]["Init.Prelude"],
             str(self.snap("sys/lib/lean/Init/Prelude.olean")),
         )
+        self.assertEqual(doc["seal"]["path"], str(self.out / "seal.json"))
+        self.assertEqual(doc["pins_sha256"], sha_of(self.co.pins))
+        self.assertEqual(doc["claim"], {"modules": 3, "constants": 1, "env": 2})
+        self.assertIn("claim.log", doc["outputs"])
         seal = json.loads((self.out / "seal.json").read_text())
         self.assertIn("sys/lib/lean/Init/Prelude.olean.server", seal["absent"])
+        self.assertEqual(seal["modules"][f"{NAME}.Final"], f"lib/{NAME}/Final.olean")
         self.assertEqual(
             self.snap(f"lib/{NAME}/Proof.olean.private").read_bytes(),
             f"private {NAME}.Proof".encode(),
         )
         self.assertFalse(os.access(self.snap(f"lib/{NAME}/Final.olean"), os.W_OK))
         self.assertFalse(os.access(self.snap("lib"), os.W_OK))
-        self.assertEqual(plan["seal"]["lib"], str(self.snap("lib")))
         r = self.verify(sha)
         self.assertEqual(r.returncode, 0, r.stderr)
         r = run("field", run_json, sha, "replay.theorem")
@@ -320,7 +439,8 @@ class PlanTest(unittest.TestCase):
         self.refused(self.verify(sha), "Proof.olean.private changed")
 
     def test_swapped_snapshot_is_refused(self):
-        # B's snapshot moved into A's place: same paths, other modules.
+        # B's snapshot moved into A's place: same paths, other modules. The snapshot root's own
+        # stamp (another inode) is reported first; every changed file is among the problems.
         sha = self.written()
         out2 = self.tmp / "out2"
         out2.mkdir()
@@ -332,7 +452,12 @@ class PlanTest(unittest.TestCase):
         writable(out2 / "snapshot")
         (out2 / "snapshot").rename(self.out / "snapshot")
         os.chmod(self.out / "snapshot", 0o555)
-        self.refused(self.verify(sha), "Proof.olean changed")
+        r = self.verify(sha)
+        self.refused(
+            r, f"snapshot: {self.out / 'snapshot'} was modified after the seal"
+        )
+        s = json.loads((self.out / "seal.json").read_text())
+        self.assertIn(f"lib/{NAME}/Proof.olean changed", plan.seal_problems(s))
 
     def test_extra_snapshot_file_is_refused(self):
         sha = self.written()
@@ -444,29 +569,51 @@ class PlanTest(unittest.TestCase):
         os.chmod(d, 0o500)
         self.refused(self.verify(sha), f"lib/{NAME}/ was modified after the seal")
 
-    def test_changed_toolchain_is_refused(self):
+    def test_other_toolchain_record_is_refused(self):
         sha = self.written()
-        (self.co.toolchain / "bin" / "lean").write_bytes(b"another lean")
-        self.refused(self.verify(sha), "changed")
+        other = self.tmp / "other.sha256"
+        other.write_text("0" * 64)
+        r = run("verify", self.work / "run.json", sha, "--record", other)
+        self.refused(r, "is not the one toolchain.sha256 records")
+
+    def test_toolchain_list_of_another_record_is_refused(self):
+        self.co.prepare(self.out)
+        (self.work / "toolchain.files").write_text("0" * 64 + "  ./bin/lean\n")
+        self.refused(self.co.write(self.out), "is not the toolchain list")
+
+    def test_toolchain_module_of_another_toolchain_is_refused(self):
+        # The snapshot's Init.Prelude is not the recorded toolchain's: the list (and the record)
+        # name other bytes.
+        self.co.prepare(self.out)
+        lst = tc_list(self.co.toolchain).replace(
+            sha_of(self.co.mods["Init.Prelude"]), "1" * 64
+        )
+        (self.work / "toolchain.files").write_text(lst)
+        self.co.record.write_text(hashlib.sha256(lst.encode()).hexdigest())
+        self.refused(self.co.write(self.out), "are not the recorded toolchain's")
 
     def test_changed_certify_is_refused(self):
         sha = self.written()
         self.co.certify.write_bytes(b"other certify")
         self.refused(self.verify(sha), "certify changed")
 
-    def test_changed_binding_is_refused(self):
+    def test_changed_session_output_is_refused(self):
         sha = self.written()
-        p = self.out / "bind.log"
-        p.write_text("error\n")
-        self.refused(self.verify(sha), "bind.log changed")
+        for n in ("bind.log", "claim.log", "pins", "check_final.json", "gen_check.log"):
+            with self.subTest(n):
+                p = self.work / n
+                before = p.read_bytes()
+                writable(p)
+                p.write_bytes(before + b"\n")
+                self.refused(self.verify(sha), f"{n} changed")
+                p.write_bytes(before)
 
     def test_existing_manifest_is_not_replaced(self):
         sha = self.written()
-        before = (self.out / "run.json").read_bytes()
-        self.co.put(f"Certified/{NAME}/Statement.lean", "-- another statement\n")
+        before = (self.work / "run.json").read_bytes()
         self.refused(self.co.write(self.out), "is never replaced")
-        self.assertEqual((self.out / "run.json").read_bytes(), before)
-        self.assertEqual((self.out / "run.json.sha256").read_text().split()[0], sha)
+        self.assertEqual((self.work / "run.json").read_bytes(), before)
+        self.assertEqual((self.work / "run.json.sha256").read_text().split()[0], sha)
 
     def test_existing_snapshot_is_not_replaced(self):
         self.written()
@@ -485,27 +632,27 @@ class PlanTest(unittest.TestCase):
         self.refused(self.verify("0" * 64), "is not the run manifest")
         self.refused(self.verify(""), "must be given")
         self.refused(
-            run("field", self.out / "run.json", "0" * 64, "lean_dir"), "is not the run"
+            run("field", self.work / "run.json", "0" * 64, "lean_dir"), "is not the run"
         )
 
     def test_failed_check_final_is_refused(self):
         self.co.prepare(self.out)
-        self.co.write_check(self.out, ok=False, mods=self.co.snapshot_mods(self.out))
+        write_check(self.work, False, self.co.snapshot_mods(self.out))
         self.refused(self.co.write(self.out), "is not a passing check-final result")
-        self.assertFalse((self.out / "run.json").exists())
+        self.assertFalse((self.work / "run.json").exists())
 
     def test_missing_statement_module_is_refused(self):
         self.co.prepare(self.out)
         mods = dict(self.co.snapshot_mods(self.out))
         del mods[f"{NAME}.Statement"]
-        self.co.write_check(self.out, ok=True, mods=mods)
+        write_check(self.work, True, mods)
         self.refused(self.co.write(self.out), "does not hold")
 
     def test_check_final_of_the_checkout_is_refused(self):
         # check-final that read the checkout's .lake, not the snapshot, is not the sealed run.
         self.co.prepare(self.out, mods=self.co.mods)
         self.refused(self.co.write(self.out), "did not read the sealed snapshot")
-        self.assertFalse((self.out / "run.json").exists())
+        self.assertFalse((self.work / "run.json").exists())
 
     def test_check_final_of_another_seal_is_refused(self):
         # A's result with B's modules: check-final ran on another snapshot than this run's.
@@ -527,6 +674,29 @@ class PlanTest(unittest.TestCase):
         self.co.prepare(self.out)
         self.refused(self.co.write(self.out, seal_sha="0" * 64), "is not the seal")
 
+    def test_session_of_another_seal_or_certify_is_refused(self):
+        self.co.prepare(self.out)
+        p = self.work / "confine.json"
+        good = json.loads(p.read_text())
+        for k, v in [
+            ("seal_sha256", "0" * 64),
+            ("certify_sha256", "0" * 64),
+            ("root", "/x"),
+        ]:
+            with self.subTest(k):
+                p.write_text(json.dumps(dict(good, **{k: v})))
+                self.refused(
+                    self.co.write(self.out), "is not this seal's and certify's session"
+                )
+
+    def test_session_output_outside_the_session_is_refused(self):
+        self.co.prepare(self.out)
+        other = self.tmp / "bind.log"
+        other.write_text((self.work / "bind.log").read_text())
+        self.refused(
+            self.co.write(self.out, bind_log=other), f"is not a file of {self.work}"
+        )
+
     def test_binding_of_other_bytes_is_refused(self):
         self.co.prepare(self.out)
         other = self.tmp / "other.json"
@@ -539,16 +709,22 @@ class PlanTest(unittest.TestCase):
         )
         st = self.tmp / "Statement.lean"
         st.write_text(STATEMENT.replace("[96, 128]", "[96, 129]"))
-        (self.out / "bind.lean").write_text(run("bind", other, st).stdout)
+        (self.work / "bind.lean").write_text(run("bind", other, st).stdout)
         self.refused(self.co.write(self.out), "does not bind the fresh emit's bytes")
 
-    def test_failed_binding_is_refused(self):
-        self.co.prepare(self.out)
-        (self.out / "bind.time").write_text("\tExit status: 1\n")
-        self.refused(self.co.write(self.out), "the binding did not pass")
-        (self.out / "bind.time").write_text("\tExit status: 0\n")
-        (self.out / "bind.log").write_text("warning: declaration uses 'sorry'\n")
-        self.refused(self.co.write(self.out), "the binding printed something")
+    def test_failed_binding_or_claim_is_refused(self):
+        for n in ("bind", "claim"):
+            with self.subTest(n):
+                out = self.tmp / f"out-{n}"
+                out.mkdir()
+                self.co.prepare(out)
+                (out / "session" / f"{n}.time").write_text("\tExit status: 1\n")
+                self.refused(self.co.write(out), f"the {n} did not pass")
+                (out / "session" / f"{n}.time").write_text("\tExit status: 0\n")
+                (out / "session" / f"{n}.log").write_text(
+                    "warning: declaration uses 'sorry'\n"
+                )
+                self.refused(self.co.write(out), "printed something else")
 
     def test_bind_source(self):
         r = run("bind", self.co.fresh, self.co.statement)
@@ -562,17 +738,160 @@ class PlanTest(unittest.TestCase):
         # The statement module's text, elaborated again in Bind, and nothing of Final in it.
         body = STATEMENT.split("\n", 2)[2].strip("\n")
         self.assertIn(body.replace(".Final", ".Bind"), src)
-        self.assertEqual(src.count(f"Certified.{NAME}.Final"), 1 + 1)
+        self.assertEqual(src.count(f"Certified.{NAME}.Final"), 1 + 1 + 1)
         self.assertIn(
             f"example : Certified.{NAME}.Final.runtimeBytes =\n    [96, 128] := by\n"
             "  decide +kernel\n",
             src,
         )
+        self.assertIn(
+            plan.CHECK.replace("@B@", plan.BIND_NS).replace("@F@", plan.FINAL_NS), src
+        )
         self.assertTrue(
             src.endswith(
-                plan.CHECK.replace("@B@", plan.BIND_NS).replace("@F@", plan.FINAL_NS)
+                plan.ENC
+                + plan.CLAIM_CHECK.replace("@F@", plan.FINAL_NS).replace(
+                    "@E@", plan.EXPECTED
+                )
             )
         )
+
+    def test_claim_source(self):
+        r = run("claim", self.co.fresh, self.co.statement, "--pins", self.co.pins)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        src = r.stdout
+        # Only the pinned import; the claim's definitions in Claim; no Statement, which names the
+        # stage export.
+        self.assertTrue(
+            src.startswith(
+                "import Verify.Generic.Expected\nimport Lean.Elab.Command\n\n"
+            ),
+            src[:200],
+        )
+        self.assertNotIn("uv2_erc20", src)
+        self.assertNotIn("def Statement", src)
+        self.assertNotIn("Final", src)
+        self.assertIn(f"namespace Certified.{NAME}.Claim\n", src)
+        self.assertIn("def runtimeBytes : List Nat := [96, 128]\n", src)
+        self.assertTrue(
+            src.endswith(plan.ENC + plan.CLAIM_RUN.replace("@C@", plan.CLAIM_NS))
+        )
+        empty = self.tmp / "pins-other"
+        empty.write_text("0" * 64 + "  Other.olean\n")
+        self.refused(
+            run("claim", self.co.fresh, self.co.statement, "--pins", empty),
+            "imports no pinned module",
+        )
+
+    def test_claim_of_another_text_or_pins_is_refused(self):
+        self.co.prepare(self.out)
+        p = self.work / "claim.lean"
+        good = p.read_text()
+        p.write_text(good.replace("[96, 128]", "[96, 129]"))
+        self.refused(
+            self.co.write(self.out), "is not the claim of the generated statement"
+        )
+
+    def test_claims_that_differ_are_refused(self):
+        # The checked claim (an unpinned module's notation in scope) is not the claim elaborated
+        # from the pinned modules alone.
+        self.co.prepare(self.out)
+        p = self.work / "claim.log"
+        p.write_text(p.read_text().replace("specAny", "specAny'"))
+        self.refused(
+            self.co.write(self.out), "not the claim elaborated from the pinned modules"
+        )
+        p.write_text(p.read_text().replace("claim def @_.7:specAny'\n", ""))
+        self.refused(
+            self.co.write(self.out), "not the claim elaborated from the pinned modules"
+        )
+
+    def test_unpinned_or_changed_modules_are_refused(self):
+        mod = "uv2_erc20.gen.UniswapV2ERC20.Bytecode"
+        for why, log, line, msg in [
+            (
+                "an unpinned module the claim reaches",
+                "bind.log",
+                f"module {mod}\n",
+                f"{mod} is not the pinned base build's",
+            ),
+            (
+                "an unpinned module in the claim's environment",
+                "claim.log",
+                f"env {mod}\n",
+                f"{mod} is not the pinned base build's",
+            ),
+            (
+                "a module nowhere",
+                "claim.log",
+                "env Nowhere\n",
+                "Nowhere is in neither the snapshot nor the toolchain",
+            ),
+            (
+                "the statement module in the claim's environment",
+                "claim.log",
+                f"env {NAME}.Statement\n",
+                f"{NAME}.Statement is not the pinned base build's",
+            ),
+        ]:
+            with self.subTest(why):
+                out = self.tmp / why.replace(" ", "_").replace("'", "")
+                out.mkdir()
+                self.co.prepare(out)
+                p = out / "session" / log
+                p.write_text(line + p.read_text())
+                self.refused(self.co.write(out), msg)
+
+    def test_changed_base_module_is_refused(self):
+        # The always-true Expected: a base module whose bytes are not the pinned build's.
+        base = pathlib.Path(self.co.mods["Verify.Generic.Expected"])
+        base.write_bytes(b"def Expected := True")
+        self.co.prepare(self.out)
+        self.refused(
+            self.co.write(self.out),
+            "Verify.Generic.Expected is not the pinned base build's (Verify/Generic/Expected.olean)",
+        )
+        # A variant the pins hold that the snapshot lacks is refused too.
+        out2 = self.tmp / "out2"
+        out2.mkdir()
+        base.write_bytes(b"Verify.Generic.Expected")
+        pathlib.Path(str(base) + ".private").unlink()
+        self.co.prepare(out2)
+        self.refused(self.co.write(out2), "(Verify/Generic/Expected.olean.private)")
+
+    def test_wrong_pins_are_refused(self):
+        self.co.prepare(self.out)
+        self.refused(self.co.write(self.out, pins_sha="0" * 64), "is not the base pins")
+        for bad in [
+            "x  Verify.olean\n",
+            "0" * 64 + "  ../x.olean\n",
+            "0" * 64 + "  x.lean\n",
+            "",
+        ]:
+            with self.subTest(bad):
+                p = self.tmp / "pins-bad"
+                p.write_text(bad)
+                self.refused(
+                    run("claim", self.co.fresh, self.co.statement, "--pins", p), "pin"
+                )
+
+    def test_pins_cmd(self):
+        lib = self.tmp / "baselib"
+        (lib / "A").mkdir(parents=True)
+        (lib / "A" / "B.olean").write_bytes(b"b")
+        (lib / "A" / "B.olean.private").write_bytes(b"p")
+        (lib / "A" / "B.ilean").write_bytes(b"i")
+        r = run("pins", lib)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            r.stdout,
+            f"{hashlib.sha256(b'b').hexdigest()}  A/B.olean\n"
+            f"{hashlib.sha256(b'p').hexdigest()}  A/B.olean.private\n",
+        )
+        lib2 = self.tmp / "baselib2"
+        (lib2 / "A").mkdir(parents=True)
+        (lib2 / "A" / "B.olean").write_bytes(b"c")
+        self.refused(run("pins", lib, lib2), "is in two of the build's libraries")
 
     def test_bind_refuses_a_statement_of_another_shape(self):
         claim = (
@@ -591,11 +910,7 @@ class PlanTest(unittest.TestCase):
                 conj,
                 "  SolarTV.Export.UniswapV2ERC20.bytecode = [96, 128] ∧",
             ),
-            (
-                "are not the fresh emit's runtime bytes",
-                "[96, 128]",
-                "[96, 129]",
-            ),
+            ("are not the fresh emit's runtime bytes", "[96, 128]", "[96, 129]"),
             (
                 "has no single runtimeBytes list",
                 "def runtimeBytes : List Nat := [96, 128]",
@@ -618,12 +933,14 @@ class PlanTest(unittest.TestCase):
 
     def test_binding_of_another_statement_is_refused(self):
         self.co.prepare(self.out)
-        self.co.statement.write_text(STATEMENT.replace("-- bytes", "-- the bytes"))
-        self.refused(self.co.write(self.out), "and the checkout's statement")
+        (self.work / "Statement.lean").write_text(
+            STATEMENT.replace("-- bytes", "-- the bytes")
+        )
+        self.refused(self.co.write(self.out), "and the generated statement")
 
     def test_missing_or_failed_generation_check_is_refused(self):
         self.co.prepare(self.out)
-        log, tm = self.out / "gen_check.log", self.out / "gen_check.time"
+        log, tm = self.work / "gen_check.log", self.work / "gen_check.time"
         good = log.read_text()
         for why, text, status in [
             ("failed", "gen: error: x is not this run's generation\n", "1"),
@@ -636,33 +953,22 @@ class PlanTest(unittest.TestCase):
                 tm.write_text(f"\tExit status: {status}\n")
                 self.refused(self.co.write(self.out), "gen.py --check did not accept")
         log.unlink()
-        self.refused(self.co.write(self.out), "the binding is incomplete")
-
-    def test_changed_generation_check_is_refused(self):
-        sha = self.written()
-        (self.out / "gen_check.log").write_text("checked x: 2 runtime bytes\n")
-        self.refused(self.verify(sha), "gen_check.log changed")
-
-    def test_other_toolchain_is_refused(self):
-        self.co.prepare(self.out)
-        other = self.tmp / "toolchain2"
-        shutil.copytree(self.co.toolchain, other)
-        self.refused(self.co.write(self.out, toolchain=other), "seal's toolchain")
+        self.refused(self.co.write(self.out), "--gen-check")
 
     def test_closure(self):
         sha = self.written()
         listing = self.tmp / "closure.json"
         snap_mods = self.co.snapshot_mods(self.out)
         self.co.listing(listing, snap_mods)
-        r = run("closure", self.out / "run.json", sha, listing)
+        r = run("closure", self.work / "run.json", sha, listing)
         self.assertEqual(r.returncode, 0, r.stderr)
         other = self.tmp / "Other.olean"
         other.write_bytes(b"x")
         self.co.listing(listing, dict(snap_mods, Other=str(other)))
-        self.refused(run("closure", self.out / "run.json", sha, listing), "Other at")
+        self.refused(run("closure", self.work / "run.json", sha, listing), "Other at")
         self.co.listing(listing, self.co.mods)
         self.refused(
-            run("closure", self.out / "run.json", sha, listing), "other modules"
+            run("closure", self.work / "run.json", sha, listing), "other modules"
         )
 
     def test_receipt(self):
@@ -675,20 +981,21 @@ class PlanTest(unittest.TestCase):
             "statement": f"Certified.{NAME}.Final.Statement",
             "sorry_present": False,
             "checker": {"tool_sha256": hashlib.sha256(b"certify").hexdigest()},
-            "toolchain": str(self.co.toolchain),
+            "toolchain": plan.TC_ROOT,
         }
         path = self.tmp / "receipt.json"
         path.write_text(json.dumps(rec))
-        r = run("receipt", self.out / "run.json", sha, path)
+        r = run("receipt", self.work / "run.json", sha, path)
         self.assertEqual(r.returncode, 0, r.stderr)
         for k, v, msg in [
             ("theorem", "Certified.other.Final.final", "theorem"),
             ("sorry_present", True, "sorry"),
             ("replayed_count", 9, "replayed 9 of 10"),
             ("checker", {"tool_sha256": "0" * 64}, "certify executable"),
+            ("toolchain", str(self.co.toolchain), "toolchain"),
         ]:
             path.write_text(json.dumps(dict(rec, **{k: v})))
-            self.refused(run("receipt", self.out / "run.json", sha, path), msg)
+            self.refused(run("receipt", self.work / "run.json", sha, path), msg)
 
 
 class ScriptTest(unittest.TestCase):
@@ -698,28 +1005,25 @@ class ScriptTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def test_run_refuses_an_out_with_a_manifest(self):
-        out = self.tmp / "out"
-        out.mkdir()
-        (out / "run.json").write_text("{}")
-        r = subprocess.run(
+    def run_sh(self, out):
+        return subprocess.run(
             ["bash", str(HERE / "run.sh"), str(self.tmp), str(self.tmp), str(out)],
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def test_run_refuses_an_out_with_a_session(self):
+        out = self.tmp / "out"
+        (out / "session").mkdir(parents=True)
+        r = self.run_sh(out)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("already holds a run manifest", r.stderr)
+        self.assertIn("already holds a session", r.stderr)
 
     def test_run_refuses_an_out_with_a_snapshot(self):
         out = self.tmp / "out"
         (out / "snapshot").mkdir(parents=True)
-        r = subprocess.run(
-            ["bash", str(HERE / "run.sh"), str(self.tmp), str(self.tmp), str(out)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        r = self.run_sh(out)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("already holds a sealed snapshot", r.stderr)
 
@@ -727,25 +1031,26 @@ class ScriptTest(unittest.TestCase):
         run_json = self.tmp / "run.json"
         run_json.write_text("{}")
         env = {k: v for k, v in os.environ.items() if k != "RUN_SHA256"}
-        r = subprocess.run(
-            ["bash", str(HERE / "replay.sh"), str(run_json), str(self.tmp / "out")],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=env,
-        )
+        cmd = ["bash", str(HERE / "replay.sh"), str(run_json), str(self.tmp / "out")]
+        r = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("RUN_SHA256", r.stderr)
         env["RUN_SHA256"] = "0" * 64
+        r = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is not the run manifest", r.stderr)
+
+    def test_session_script_refuses_outside_a_session(self):
+        env = {k: v for k, v in os.environ.items() if k != "ERC20_ANY_CONFINED"}
         r = subprocess.run(
-            ["bash", str(HERE / "replay.sh"), str(run_json), str(self.tmp / "out")],
+            ["bash", str(HERE / "session.sh"), "run"],
             capture_output=True,
             text=True,
             check=False,
             env=env,
         )
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("is not the run manifest", r.stderr)
+        self.assertIn("runs only inside confine.py's session", r.stderr)
 
 
 if __name__ == "__main__":

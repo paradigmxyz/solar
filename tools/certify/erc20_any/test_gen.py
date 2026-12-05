@@ -241,7 +241,7 @@ class GenTest(unittest.TestCase):
         )
 
     def test_refuses_a_flat_edited_after_import(self):
-        # The reviewer's case: the flattened file changes after the import, and the digest the
+        # The flattened file changes after the import, and the digest the
         # run records is the edited file's; the edit no longer is the stage sources' flattening.
         tree(self.root)
         flat = self.root / "scripts/verify/uniswap-v2/UniswapV2ERC20.sol"
@@ -276,6 +276,29 @@ class GenTest(unittest.TestCase):
         r = gen(self.root, self.emit, "erc20_any", "--check")
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("Statement.lean is not this run's generation", r.stderr)
+
+    def test_check_writes_the_statement_it_generated(self):
+        tree(self.root)
+        self.assertEqual(gen(self.root, fresh(self.emit)).returncode, 0)
+        out = self.root.parent / "statement-out.lean"
+        r = gen(
+            self.root, self.emit, "erc20_any", "--check", "--statement-out", str(out)
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            out.read_text(),
+            (self.root / "Certified/erc20_any/Statement.lean").read_text(),
+        )
+        # Never over a file, and only with --check.
+        r = gen(
+            self.root, self.emit, "erc20_any", "--check", "--statement-out", str(out)
+        )
+        self.assertNotEqual(r.returncode, 0)
+        out.unlink()
+        r = gen(self.root, self.emit, "erc20_any", "--statement-out", str(out))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--statement-out needs --check", r.stderr)
+        self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

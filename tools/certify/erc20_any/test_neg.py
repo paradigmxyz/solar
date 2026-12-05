@@ -18,6 +18,7 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import neg_check
+import plan
 
 
 class NegCheckTest(unittest.TestCase):
@@ -406,6 +407,7 @@ class NegEndToEndTest(unittest.TestCase):
 
     def setUp(self):
         import test_gen
+        import test_plan
 
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.lean = self.tmp / "lean"
@@ -426,13 +428,23 @@ class NegEndToEndTest(unittest.TestCase):
         prelude = tc / "lib/lean/Init/Prelude.olean"
         prelude.parent.mkdir(parents=True)
         prelude.write_bytes(b"Init.Prelude")
+        self.runner = test_plan.make_runner(self.tmp, tc)
         self.build = self.lean / ".lake/build/lib/lean"
         mods = {"Init.Prelude": str(prelude)}
-        for m in ["Final", "Statement", "Proof"]:
-            p = self.build / f"erc20_any/{m}.olean"
+        for m in [
+            "erc20_any.Final",
+            "erc20_any.Statement",
+            "erc20_any.Proof",
+            "Verify.Generic.Expected",
+        ]:
+            p = self.build / (m.replace(".", "/") + ".olean")
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(m.encode())
-            mods[f"erc20_any.{m}"] = str(p)
+            p.write_bytes(m.split(".")[-1].encode())
+            mods[m] = str(p)
+        pins = self.tmp / "pins"
+        pins.write_text(
+            f"{test_plan.sha_of(mods['Verify.Generic.Expected'])}  Verify/Generic/Expected.olean\n"
+        )
         subprocess.run(["git", "init", "-q", str(self.lean)], check=True)
         subprocess.run(
             ["git", "-C", str(self.lean), "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -443,63 +455,45 @@ class NegEndToEndTest(unittest.TestCase):
         for t in ["certify", "solar"]:
             tools[t] = self.tmp / t
             tools[t].write_text(t)
-        self.run_dir = run_dir = self.tmp / "run"
-        run_dir.mkdir()
+        out = self.tmp / "run"
+        out.mkdir()
         rows = [{"module": m, "path": p} for m, p in mods.items()]
-        (run_dir / "closure.json").write_text(json.dumps({"ok": True, "modules": rows}))
+        (out / "closure.json").write_text(json.dumps({"ok": True, "modules": rows}))
         seal_sha = self.plan(
-            "seal", run_dir, "--closure", run_dir / "closure.json", "--toolchain", tc
+            "seal", out, "--closure", out / "closure.json", "--toolchain", tc
         )
-        seal = json.loads((run_dir / "seal.json").read_text())
-        rows = [{"module": m, "path": p} for m, p in seal["modules"].items()]
-        (run_dir / "check_final.json").write_text(
-            json.dumps({"ok": True, "command": "check-final", "modules": rows})
-        )
-        (run_dir / "bind.lean").write_text(
-            subprocess.run(
-                [sys.executable, str(HERE / "plan.py"), "bind", str(emit)]
-                + [str(self.lean / "Certified/erc20_any/Statement.lean")],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout
+        self.snapshot = out / "snapshot"
+        self.run_dir = work = out / "session"
+        statement = (self.lean / "Certified/erc20_any/Statement.lean").read_text()
+        test_plan.session_files(
+            work,
+            out=out,
+            seal_sha=seal_sha,
+            emit=emit,
+            statement=statement,
+            pins=pins,
+            tc=tc,
+            certify=tools["certify"],
+            root=str(self.snapshot),
         )
         r = test_gen.gen(self.lean, emit, "erc20_any", "--check")
         self.assertEqual(r.returncode, 0, r.stderr)
-        (run_dir / "gen_check.log").write_text(r.stdout + r.stderr)
-        (run_dir / "gen_check.time").write_text("\tExit status: 0\n")
-        (run_dir / "bind.log").write_text("")
-        (run_dir / "bind.time").write_text("\tExit status: 0\n")
+        (work / "gen_check.log").write_text(r.stdout + r.stderr)
         self.sha = self.plan(
             "write",
             self.lean,
-            run_dir,
-            "--fresh",
-            emit,
-            "--check-final",
-            run_dir / "check_final.json",
-            "--certify",
-            tools["certify"],
-            "--solar",
-            tools["solar"],
-            "--toolchain",
-            tc,
-            "--seal",
-            run_dir / "seal.json",
-            "--seal-sha",
-            seal_sha,
-            "--bind",
-            run_dir / "bind.lean",
-            "--bind-log",
-            run_dir / "bind.log",
-            "--bind-time",
-            run_dir / "bind.time",
-            "--gen-check",
-            run_dir / "gen_check.log",
-            "--gen-check-time",
-            run_dir / "gen_check.time",
+            work,
+            *test_plan.write_args(
+                work,
+                seal_sha=seal_sha,
+                pins=pins,
+                certify=tools["certify"],
+                solar=tools["solar"],
+                root=self.snapshot,
+                record=self.runner / "toolchain.sha256",
+            ),
         )
-        self.snapshot = run_dir / "snapshot"
+        time.sleep(0.1)
         self.trace = self.tmp / "trace"
         self.mutated = {
             p: p.read_bytes()
@@ -534,7 +528,11 @@ class NegEndToEndTest(unittest.TestCase):
         env.update(RUN_SHA256=self.sha, STUB_MODE=mode, STUB_TRACE=str(self.trace))
         env.update(env_over)
         return subprocess.run(
-            ["bash", str(HERE / "neg.sh"), str(self.run_dir / "run.json")]
+            [
+                "bash",
+                str(self.runner / "erc20_any" / "neg.sh"),
+                str(self.run_dir / "run.json"),
+            ]
             + [str(self.tmp / "out")],
             capture_output=True,
             text=True,
@@ -562,7 +560,7 @@ class NegEndToEndTest(unittest.TestCase):
         rows = self.trace.read_text().splitlines()
         self.assertEqual(len(rows), 4 * 11, rows[:5])
         for row in rows:
-            self.assertTrue(row.split()[1].startswith(str(self.snapshot) + "/"), row)
+            self.assertTrue(row.split()[1].startswith(plan.SEALED_ROOT + "/"), row)
 
     def test_a_mutant_in_the_snapshot_is_refused(self):
         p = self.snapshot / "lib/erc20_any/Final.olean"

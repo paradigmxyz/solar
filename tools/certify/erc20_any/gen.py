@@ -2,7 +2,7 @@
 """Write the any-caller statement of the pinned UniswapV2ERC20.transfer chain into a solidity-lean
 checkout, from the bytes solar emitted in this run.
 
-gen.py LEAN_DIR FRESH_JSON NAME [--check]
+gen.py LEAN_DIR FRESH_JSON NAME [--check [--statement-out FILE]]
 
 LEAN_DIR is a solidity-lean checkout at tools/certify/solidity-lean.rev after
 scripts/verify/uniswap_v2_gen.sh, uniswap_v2_transfer_slice.sh and prep.sh ran;
@@ -10,8 +10,9 @@ FRESH_JSON is solar's --emit bin-runtime output for the flattened port with
 Certified/uv2_erc20/options. FLAT_SHA256 (required) is the SHA-256 of the flattened port
 (scripts/verify/uniswap-v2/UniswapV2ERC20.sol) solar compiled for FRESH_JSON. Writes
 Certified/NAME/{Statement,Proof,Final}.lean and adds the NAME library to the lakefile; with
---check, writes nothing and refuses unless those files and the lakefile already are what this run
-generates. Nothing here names a selector, slot or byte of the contract: the bytes, digests and
+--check, writes nothing in the checkout and refuses unless those files and the lakefile already are
+what this run generates; --statement-out then writes the statement module it generated to FILE (a
+new file), which the binding reads instead of the checkout's. Nothing here names a selector, slot or byte of the contract: the bytes, digests and
 stage hashes are read from this run's files; the specification is the pinned chain's
 (Contracts/UniswapV2/ERC20/Certified/TransferExpected.lean and Slice/Post.lean).
 
@@ -107,7 +108,10 @@ def main():
     ap.add_argument("fresh_json")
     ap.add_argument("name")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--statement-out")
     a = ap.parse_args()
+    if a.statement_out and not a.check:
+        fail("--statement-out needs --check")
     root = pathlib.Path(a.lean_dir).resolve()
     fresh = json.loads(pathlib.Path(a.fresh_json).read_text())
     name = a.name
@@ -451,6 +455,9 @@ end {ns}
         for p, body in [*files.items(), (lake, text)]:
             if not p.is_file() or p.read_text() != body:
                 fail(f"{p.relative_to(root)} is not this run's generation")
+        if a.statement_out:
+            with open(a.statement_out, "x") as f:
+                f.write(files[out / "Statement.lean"])
         print(f"checked {out}: {len(runtime)} runtime bytes")
         return
     out.mkdir(parents=True, exist_ok=True)
