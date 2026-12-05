@@ -1686,7 +1686,8 @@ impl<'gcx> EvmCodegen<'gcx> {
         {
             return true;
         }
-        let returned_bounds = LazyCell::new(|| Self::returned_pointer_bounds(module));
+        let returned_bounds =
+            LazyCell::new(|| Self::returned_pointer_bounds(module, call_graph, entry));
         let mut seen = DenseBitSet::new_empty(module.functions.len());
         let mut stores = FxHashMap::default();
         let mut stores_slot =
@@ -1727,38 +1728,57 @@ impl<'gcx> EvmCodegen<'gcx> {
         false
     }
 
-    /// Returns the least address of the pointer each single-result function returns, for the
-    /// functions whose every return is bounded by [`AliasAnalysis::read_lower_bound`]. A tail
-    /// call leaves a function unbounded.
-    fn returned_pointer_bounds(module: &Module) -> FxHashMap<FunctionId, u64> {
+    /// Returns the least address of the pointer each single-result function that `entry` reaches
+    /// returns, for the functions whose every return [`AliasAnalysis::read_lower_bound`] bounds.
+    /// A tail call leaves a function unbounded. The reached functions are not recursive, so one
+    /// pass over them with callees first sees every callee's bound.
+    fn returned_pointer_bounds(
+        module: &Module,
+        call_graph: &CallGraphInfo,
+        entry: FunctionId,
+    ) -> FxHashMap<FunctionId, u64> {
+        let mut reached = call_graph.reachable_callees_from([entry]);
+        reached.insert(entry);
+        let mut order = Vec::new();
+        let mut visited = DenseBitSet::new_empty(module.functions.len());
+        let mut stack = vec![(entry, false)];
+        while let Some((func_id, expanded)) = stack.pop() {
+            if expanded {
+                order.push(func_id);
+            } else if visited.insert(func_id) {
+                stack.push((func_id, true));
+                stack.extend(
+                    call_graph
+                        .callees(func_id)
+                        .filter(|&callee| reached.contains(callee))
+                        .map(|callee| (callee, false)),
+                );
+            }
+        }
         let mut bounds = FxHashMap::default();
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for (func_id, func) in module.functions.iter_enumerated() {
-                if bounds.contains_key(&func_id) || func.return_components().len() != 1 {
-                    continue;
-                }
-                let call = |callee| bounds.get(&callee).copied();
-                let mut returned = Some(u64::MAX);
-                let mut returns = false;
-                for block in &func.blocks {
-                    match &block.terminator {
-                        Some(Terminator::Return { values }) => {
-                            returns = true;
-                            let bound = values.first().and_then(|&value| {
-                                AliasAnalysis::read_lower_bound(func, value, &call, false)
-                            });
-                            returned = returned.zip(bound).map(|(least, bound)| least.min(bound));
-                        }
-                        Some(Terminator::TailCall { .. }) => returned = None,
-                        _ => {}
+        for func_id in order {
+            let func = &module.functions[func_id];
+            if func.return_components().len() != 1 {
+                continue;
+            }
+            let call = |callee| bounds.get(&callee).copied();
+            let mut returned = Some(u64::MAX);
+            let mut returns = false;
+            for block in &func.blocks {
+                match &block.terminator {
+                    Some(Terminator::Return { values }) => {
+                        returns = true;
+                        let bound = values.first().and_then(|&value| {
+                            AliasAnalysis::read_lower_bound(func, value, &call, false)
+                        });
+                        returned = returned.zip(bound).map(|(least, bound)| least.min(bound));
                     }
+                    Some(Terminator::TailCall { .. }) => returned = None,
+                    _ => {}
                 }
-                if returns && let Some(least) = returned {
-                    bounds.insert(func_id, least);
-                    changed = true;
-                }
+            }
+            if returns && let Some(least) = returned {
+                bounds.insert(func_id, least);
             }
         }
         bounds
