@@ -492,12 +492,16 @@ pub fn run_prepare(
     caveats.extend(co.caveat());
     let lean_dir = co.dir.clone();
     let _ = writeln!(out, "solidity-lean {} at {}", co.head, lean_dir.display());
-    let dir = lean_dir.join(&run_rel);
-    std::fs::create_dir_all(&dir).map_err(|e| Error::io(format!("creating {run_rel}"), e))?;
+    // NOTE: the run directory is confined to the checkout before anything is written to it, the
+    // source copy first: none of its components may be a symbolic link, so no write below it
+    // lands outside the checkout.
+    let dir = util::confined_dir(&lean_dir, Path::new(&run_rel))?;
     let source_rel = format!("{run_rel}/{name}.sol");
-    let source = lean_dir.join(&source_rel);
-    if source.canonicalize().ok().as_deref() != Some(file.as_path()) {
-        std::fs::copy(&file, &source).map_err(|e| Error::io(format!("copying {source_rel}"), e))?;
+    let source = dir.join(format!("{name}.sol"));
+    let in_place = source.symlink_metadata().is_ok_and(|m| m.is_file())
+        && source.canonicalize().ok().as_deref() == Some(file.as_path());
+    if !in_place {
+        util::write(&source, util::read(&file)?)?;
     }
     let options_file = dir.join("options");
     let mut options = args.options.clone();
@@ -1109,6 +1113,40 @@ certify: error: CERTIFY_PIN_BASE needs SOLIDITY_LEAN_DIR
 certify: error: <tmp>/upstream is at <head>, not the pinned <pin> (CERTIFY_ALLOW_UNPINNED=1 accepts it)
 "#]]
         );
+    }
+
+    /// A run directory, or a directory above it, linked outside the checkout is refused before
+    /// anything is written, the source copy first.
+    #[test]
+    fn a_run_directory_linked_outside_the_checkout_is_refused() {
+        for link in ["Certified", "Certified/foo"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let tmp_path = tmp.path().canonicalize().unwrap();
+            let (root, upstream, outside) =
+                (tmp_path.join("root"), tmp_path.join("upstream"), tmp_path.join("outside"));
+            std::fs::create_dir_all(&outside).unwrap();
+            let at = upstream.join(link);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&outside, &at).unwrap();
+            g(&upstream, &["init", "-q"]);
+            std::fs::write(upstream.join("lakefile.lean"), "base\n").unwrap();
+            g(&upstream, &["add", "-A"]);
+            g(&upstream, &["commit", "-q", "-m", "base"]);
+            let pin = g(&upstream, &["rev-parse", "HEAD"]);
+            std::fs::create_dir_all(root.join("tools/certify")).unwrap();
+            std::fs::write(root.join(pins::REV_PATH), format!("{pin}\n")).unwrap();
+            let file = tmp_path.join("foo.sol");
+            std::fs::write(&file, "contract Foo {}\n").unwrap();
+            let e = step_one(&root, &file, &[("SOLIDITY_LEAN_DIR", upstream.to_str().unwrap())])
+                .unwrap_err();
+            assert_eq!(
+                e.replace(tmp_path.to_str().unwrap(), "<tmp>"),
+                format!(
+                    "<tmp>/upstream/{link} is a symbolic link or not a directory: a run's directories must be plain directories of the checkout"
+                )
+            );
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{link}: wrote outside");
+        }
     }
 
     /// A `CERTIFY_WRAP` that logs its arguments to `log` and exits 42.

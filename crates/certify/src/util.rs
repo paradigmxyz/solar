@@ -4,7 +4,7 @@ use crate::{Error, Result};
 use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, open, openat, renameat},
-    sys::stat::{Mode, fstatat},
+    sys::stat::{Mode, fstatat, mkdirat},
     unistd::{UnlinkatFlags, unlinkat},
 };
 use sha2::{Digest, Sha256};
@@ -14,7 +14,7 @@ use std::{
     fs::File,
     io::Write,
     os::{fd::OwnedFd, unix::fs::PermissionsExt},
-    path::Path,
+    path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -115,6 +115,42 @@ fn fill(mut file: File, dir: &OwnedFd, name: &OsStr, bytes: &[u8]) -> std::io::R
     }
 }
 
+/// The directory `rel` under `root`, made where it is missing. Each component of `rel` must be a
+/// plain name, and is opened relative to the one before it without following a symbolic link,
+/// so a checkout that links any of them elsewhere cannot point a write below it outside `root`.
+pub fn confined_dir(root: &Path, rel: &Path) -> Result<PathBuf> {
+    let flags = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+    let open_root = OFlag::O_DIRECTORY | OFlag::O_RDONLY | OFlag::O_CLOEXEC;
+    let mut dir = open(root, open_root, Mode::empty())
+        .map_err(|e| Error::io(format!("opening {}", root.display()), e.into()))?;
+    let mut at = root.to_path_buf();
+    for component in rel.components() {
+        let Component::Normal(name) = component else {
+            return Err(Error::refused(format!(
+                "{} is not a plain relative path under {}",
+                rel.display(),
+                root.display()
+            )));
+        };
+        at.push(name);
+        let next = match openat(&dir, name, flags, Mode::empty()) {
+            Err(Errno::ENOENT) => match mkdirat(&dir, name, Mode::from_bits_truncate(0o777)) {
+                Ok(()) | Err(Errno::EEXIST) => openat(&dir, name, flags, Mode::empty()),
+                Err(e) => Err(e),
+            },
+            opened => opened,
+        };
+        dir = next.map_err(|e| match e {
+            Errno::ELOOP | Errno::ENOTDIR => Error::refused(format!(
+                "{} is a symbolic link or not a directory: a run's directories must be plain directories of the checkout",
+                at.display()
+            )),
+            e => Error::io(format!("opening {}", at.display()), e.into()),
+        })?;
+    }
+    Ok(at)
+}
+
 /// Creates a directory and its parents, naming it on error.
 pub fn create_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path).map_err(|e| Error::io(format!("creating {}", path.display()), e))
@@ -158,6 +194,37 @@ mod tests {
             .filter(|t| std::fs::read(t).ok().as_deref() != Some(&b"keep"[..]))
             .collect();
         assert!(lost.is_empty(), "the write removed or changed {lost:?}");
+    }
+
+    /// The confined directory refuses a link at any of its components and writes nothing through
+    /// it; plain components are made.
+    #[test]
+    fn a_confined_directory_refuses_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tmp.path().canonicalize().unwrap();
+        let (root, outside) = (tmp.join("root"), tmp.join("outside"));
+        std::fs::create_dir_all(root.join("up")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("up/run")).unwrap();
+        let refused = |rel: &str| {
+            confined_dir(&root, Path::new(rel))
+                .unwrap_err()
+                .to_string()
+                .replace(tmp.to_str().unwrap(), "<tmp>")
+        };
+        assert_eq!(
+            [refused("linked/run"), refused("up/run"), refused("up/../linked"), refused("/abs")]
+                .join("
+"),
+            "<tmp>/root/linked is a symbolic link or not a directory: a run's directories must be plain directories of the checkout
+<tmp>/root/up/run is a symbolic link or not a directory: a run's directories must be plain directories of the checkout
+up/../linked is not a plain relative path under <tmp>/root
+/abs is not a plain relative path under <tmp>/root"
+        );
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        assert_eq!(confined_dir(&root, Path::new("a/b")).unwrap(), root.join("a/b"));
+        assert!(root.join("a/b").is_dir());
     }
 
     /// A link where the driver writes is replaced, and the file it named keeps its bytes.
