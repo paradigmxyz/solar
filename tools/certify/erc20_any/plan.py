@@ -4,10 +4,11 @@ kernel replay and the negatives consume instead of the checkout.
 
     plan.py seal OUT --closure LISTING --toolchain DIR
     plan.py sealed SEAL_JSON SHA256
-    plan.py bind FRESH_JSON
+    plan.py bind FRESH_JSON STATEMENT_LEAN
     plan.py write LEAN_DIR OUT --fresh FRESH_JSON --check-final CHECK_JSON --certify BIN
                   --solar BIN --toolchain DIR --seal SEAL_JSON --seal-sha SHA256
                   --bind BIND_LEAN --bind-log LOG --bind-time TIME
+                  --gen-check LOG --gen-check-time TIME
     plan.py verify RUN_JSON SHA256
     plan.py field RUN_JSON SHA256 KEY
     plan.py closure RUN_JSON SHA256 CLOSURE_JSON
@@ -18,32 +19,48 @@ seal copies the import closure of the final module, as a module listing (certify
 --closure, run after the build) resolved it, into OUT/snapshot: each module's .olean with its
 .olean.private, .olean.server, .ilean, .ir and .ir.sig (those that exist; the absent ones are
 recorded), the toolchain's modules under OUT/snapshot/sys/lib/lean and every other module under
-OUT/snapshot/lib, each at its module path. It hashes the copies, makes the snapshot read-only and
-writes OUT/seal.json, read-only and never replaced, with each module's olean in the snapshot and
-each file's SHA-256, and prints its SHA-256 (also OUT/seal.json.sha256). It refuses an OUT that
-already holds a snapshot. Every later step (check-final, the binding of the bytes, the closure
-listing, the kernel replay and the negative cases) imports from the snapshot alone, with
-LEAN_PATH set to OUT/snapshot/lib and OUT/snapshot/sys/lib/lean and LEAN_SYSROOT to
-OUT/snapshot/sys (sealed.sh), so they read the same modules whatever the checkout's .lake holds.
-sealed refuses unless the snapshot is exactly the sealed files: none extra or missing, none
-changed, no symlink and nothing writable.
+OUT/snapshot/lib, each at its module path. The snapshot is the runner's own: its directories are
+created 0700 and each file is a new inode created exclusively and read-only (0400), so no
+descriptor but the copying one ever writes it, whatever descriptors are open on the build's
+files; each copy is hashed as it is written. The directories are then made 0500, and after a
+settle past one tick of the file-time clock each file's and directory's stamp (inode, mode,
+links, size, mtime and ctime) is recorded with its bytes checked again: a later write, through
+any descriptor, a chmod, a rename or a new link changes a ctime, which no unprivileged process
+can set back, even when the bytes are restored. seal writes OUT/seal.json, read-only and never
+replaced, with each module's olean in the snapshot, each file's SHA-256 and every stamp, and
+prints its SHA-256 (also OUT/seal.json.sha256). It refuses an OUT that already holds a snapshot.
+Every later step (check-final, the binding, the closure listing, the kernel replay and the
+negative cases) imports from the snapshot alone, with LEAN_PATH set to OUT/snapshot/lib and
+OUT/snapshot/sys/lib/lean and LEAN_SYSROOT to OUT/snapshot/sys (sealed.sh), so they read the same
+modules whatever the checkout's .lake holds. sealed refuses unless the snapshot is exactly the
+sealed files and directories: none extra or missing, none changed, none with another stamp, no
+symlink and nothing writable.
 
-bind prints the Lean source that binds the snapshot's runtimeBytes to the fresh emit's runtime
-bytes, a decide +kernel equation that imports only the statement module.
+bind prints the Lean source that binds the checked theorem to the fresh emit, run on the
+snapshot after check-final: STATEMENT_LEAN, the checkout's statement module (gen.py --check
+accepts it as this run's generation first), must have the claim's shape (one runtimeBytes, the
+fresh emit's runtime bytes, and a Statement whose last conjunct is Expected src specAny
+runtimeBytes and Expected src specScoped runtimeBytes and which binds the stage export's bytecode
+to runtimeBytes); the source elaborates that text again in Certified.erc20_any.Bind, beside the
+checked modules, then checks that runtimeBytes is the fresh emit's runtime bytes (decide
++kernel), that every constant Bind.Statement reaches in Bind is the checked Final constant of the
+same name with the same kind, type and value, and that the checked Final.final is a theorem
+whose type is Final.Statement. A checked statement that is not the text's, such as one whose
+claim does not mention runtimeBytes, fails.
 
 write records, after a passing check-final, OUT/run.json: the checkout and its HEAD, the replay's
 module, theorem and statement, the fresh emit and its runtime bytes, check-final's result, the
 certify and solar executables, the toolchain and the SHA-256 of its file list (as
-toolchain_digest.sh computes it), the seal, the binding of the bytes, the digest of every input
-file of the generation (the generated modules, the proof, the flattened port and its imported
-AST, the stage export and its options, the lakefile and lake manifest), and every module of the
-final theorem's closure. It refuses unless the seal holds, check-final read every module from the
-snapshot and no other, the binding is the fresh emit's and passed (exit 0, nothing printed), and
-writes the manifest read-only, never replacing one, and prints its SHA-256 (also
-OUT/run.json.sha256).
+toolchain_digest.sh computes it), the seal, the binding and the generation check, the digest of
+every input file of the generation (the generated modules, the proof, the flattened port and its
+imported AST, the stage export and its options, the lakefile and lake manifest), and every module
+of the final theorem's closure. It refuses unless the seal holds, check-final read every module
+from the snapshot and no other, gen.py --check accepted the generation, and the binding is the
+fresh emit's and the checkout statement's and passed (exit 0, nothing printed). It writes the
+manifest read-only, never replacing one, and prints its SHA-256 (also OUT/run.json.sha256).
 
 verify refuses unless RUN_JSON has SHA256, every recorded file still has its digest, the seal
-holds and the toolchain still has its file list. field prints one value (a dotted KEY) of the
+holds (bytes and stamps) and the toolchain still has its file list. field prints one value (a dotted KEY) of the
 manifest with SHA256. closure refuses unless a module listing (check-final --closure) resolves
 exactly the manifest's modules to the same snapshot oleans. receipt refuses unless a replay
 receipt (certify replay --receipt) replayed the manifest's theorem and statement with the
@@ -56,14 +73,22 @@ import json
 import os
 import pathlib
 import re
-import shutil
 import stat
 import subprocess
 import sys
+import time
 
 NAME = "erc20_any"
-SCHEMA = "erc20_any-run/2"
-SEAL_SCHEMA = "erc20_any-seal/1"
+SCHEMA = "erc20_any-run/3"
+SEAL_SCHEMA = "erc20_any-seal/2"
+FINAL_NS = f"Certified.{NAME}.Final"
+BIND_NS = f"Certified.{NAME}.Bind"
+# The statement's claim and its bytes conjunct, as gen.py writes them: the byte argument of both
+# Expected conjuncts is runtimeBytes, which the stage export's bytecode equals.
+CLAIM = "  Expected src specAny runtimeBytes ∧ Expected src specScoped runtimeBytes"
+BYTES_CONJUNCT = "  SolarTV.Export.UniswapV2ERC20.bytecode = runtimeBytes ∧"
+# Past one tick of the coarsest file-time clock: a write after the seal's stamps changes a ctime.
+SETTLE = 0.1
 EXTS = (".olean", ".olean.private", ".olean.server", ".ilean", ".ir", ".ir.sig")
 INPUTS = (
     "lakefile.lean",
@@ -169,6 +194,33 @@ def toolchain_list_sha(tc):
     return hashlib.sha256(body.encode()).hexdigest()
 
 
+def stamp(path):
+    """What any write to PATH changes, through whatever descriptor, and what no unprivileged
+    process can set back: the inode, mode, links, size, mtime and ctime."""
+    st = os.lstat(path)
+    return [
+        st.st_dev,
+        st.st_ino,
+        st.st_mode,
+        st.st_nlink,
+        st.st_size,
+        st.st_mtime_ns,
+        st.st_ctime_ns,
+    ]
+
+
+def copy_private(src, dst):
+    """Copies SRC to DST, created exclusively and read-only (0400), so no descriptor but this
+    one ever writes it, and returns the SHA-256 of the bytes it wrote."""
+    h = hashlib.sha256()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    with os.fdopen(os.open(dst, flags, 0o400), "wb") as w, open(src, "rb") as r:
+        for chunk in iter(lambda: r.read(1 << 20), b""):
+            h.update(chunk)
+            w.write(chunk)
+    return h.hexdigest()
+
+
 def seal(args):
     if len(args) != 5:
         fail("usage: plan.py seal OUT --closure LISTING --toolchain DIR")
@@ -185,7 +237,7 @@ def seal(args):
     for m, p in mods.items():
         if not p.endswith("/" + m.replace(".", "/") + ".olean"):
             fail(f"the olean of {m} ({p}) is not at its module path")
-    snap.mkdir(parents=True)
+    os.mkdir(snap, 0o700)
     rows, files, absent = {}, {}, []
     for m, p in sorted(mods.items()):
         rel = m.replace(".", "/")
@@ -196,17 +248,28 @@ def seal(args):
             if not os.path.isfile(base + ext):
                 absent.append(key)
                 continue
-            dst = snap / key
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(base + ext, dst)
-            files[key] = digest(dst)
+            d = snap
+            for part in pathlib.PurePath(key).parent.parts:
+                d = d / part
+                if not d.is_dir():
+                    os.mkdir(d, 0o700)
+            files[key] = copy_private(base + ext, snap / key)
         if f"{root}/{rel}.olean" not in files:
             fail(f"the olean of {m} ({p}) is missing")
         rows[m] = str(snap / f"{root}/{rel}.olean")
-    for d, dirs, fs in os.walk(snap, topdown=False):
-        for n in fs:
-            os.chmod(os.path.join(d, n), 0o444)
-        os.chmod(d, 0o555)
+    for d, _, _ in os.walk(snap, topdown=False):
+        os.chmod(d, 0o500)
+    # Each copy was hashed as it was written; after the settle its stamp pins those bytes: a
+    # later write through any descriptor, even one opened before the seal, changes its ctime.
+    time.sleep(SETTLE)
+    stamps = {}
+    for key, want in files.items():
+        p = snap / key
+        before = stamp(p)
+        if digest(p) != want or stamp(p) != before or before[2] & 0o7777 != 0o400:
+            fail(f"{key} changed while it was sealed")
+        stamps[key] = before
+    dirs = {os.path.relpath(d, snap): stamp(d) for d, _, _ in os.walk(snap)}
     body = {
         "schema": SEAL_SCHEMA,
         "snapshot": str(snap),
@@ -215,6 +278,8 @@ def seal(args):
         "toolchain": tclib[: -len("/lib/lean/")],
         "modules": rows,
         "files": files,
+        "stamps": stamps,
+        "dirs": dirs,
         "absent": absent,
     }
     data = (json.dumps(body, indent=1, sort_keys=True) + "\n").encode()
@@ -243,7 +308,9 @@ def seal_problems(s):
     if st is None or not stat.S_ISDIR(st.st_mode):
         return [f"{snap} is not a directory"]
     bad = [f"{snap} is writable"] if st.st_mode & 0o222 else []
-    seen = set()
+    if stamp(snap) != s["dirs"].get("."):
+        bad.append(f"{snap} was modified after the seal")
+    seen, seen_dirs = set(), {"."}
     for d, dirs, fs in os.walk(snap):
         for n in dirs + fs:
             p = os.path.join(d, n)
@@ -255,6 +322,11 @@ def seal_problems(s):
             if st.st_mode & 0o222:
                 bad.append(f"{rel} is writable")
             if stat.S_ISDIR(st.st_mode):
+                seen_dirs.add(rel)
+                if rel not in s["dirs"]:
+                    bad.append(f"{rel}/ is not sealed")
+                elif stamp(p) != s["dirs"][rel]:
+                    bad.append(f"{rel}/ was modified after the seal")
                 continue
             if not stat.S_ISREG(st.st_mode):
                 bad.append(f"{rel} is not a regular file")
@@ -265,7 +337,10 @@ def seal_problems(s):
                 bad.append(f"{rel} is not sealed")
             elif digest(p) != want:
                 bad.append(f"{rel} changed")
+            if want is not None and stamp(p) != s["stamps"].get(rel):
+                bad.append(f"{rel} was modified after the seal")
     bad += [f"{rel} is missing" for rel in s["files"] if rel not in seen]
+    bad += [f"{rel}/ is missing" for rel in s["dirs"] if rel not in seen_dirs]
     for m, p in s["modules"].items():
         if os.path.relpath(p, snap) not in s["files"]:
             bad.append(f"the olean of {m} is not in the snapshot")
@@ -286,22 +361,128 @@ def sealed(args):
     print(f"sealed: {len(s['files'])} files of {len(s['modules'])} modules")
 
 
-def bind_source(runtime):
+# The comparison, in the checked environment, of the snapshot's statement with the statement
+# module's text elaborated again in BIND_NS: from BIND_NS.Statement, every constant of BIND_NS it
+# reaches must be the FINAL_NS constant of the same name, of the same kind, universe parameters,
+# type and value (with BIND_NS read as FINAL_NS), none may name FINAL_NS itself, and the checked
+# theorem FINAL_NS.final must be a theorem whose type is the constant FINAL_NS.Statement.
+CHECK = """open Lean Elab Command in
+run_cmd do
+  let env ← getEnv
+  let b := "@B@".toName
+  let f := "@F@".toName
+  let ren : Expr → Expr := fun e => e.replace fun
+    | .const n us => if b.isPrefixOf n then some (.const (n.replacePrefix b f) us) else none
+    | _ => none
+  let kind : ConstantInfo → String := fun
+    | .defnInfo d => match d.safety with
+      | .safe => "def" | .unsafe => "unsafe def" | .partial => "partial def"
+    | .thmInfo _ => "theorem" | .axiomInfo _ => "axiom" | .opaqueInfo _ => "opaque"
+    | .quotInfo _ => "quot" | .inductInfo _ => "inductive" | .ctorInfo _ => "constructor"
+    | .recInfo _ => "recursor"
+  let mut todo := #[b ++ "Statement".toName]
+  let mut seen : NameSet := {}
+  while !todo.isEmpty do
+    let n := todo.back!
+    todo := todo.pop
+    if seen.contains n then continue
+    seen := seen.insert n
+    let some bc := env.find? n | throwError "bind: {n} is not defined"
+    let m := n.replacePrefix b f
+    let some fc := env.find? m | throwError "bind: the checked environment has no {m}"
+    let bv := bc.value? (allowOpaque := true)
+    unless kind fc == kind bc && fc.levelParams == bc.levelParams && fc.type == ren bc.type &&
+        fc.value? (allowOpaque := true) == bv.map ren do
+      throwError "bind: the checked {m} is not the statement module's"
+    for c in bc.type.getUsedConstants ++ (bv.map (·.getUsedConstants)).getD #[] do
+      if f.isPrefixOf c then throwError "bind: {n} names {c}"
+      if b.isPrefixOf c then todo := todo.push c
+  let fin := f ++ "final".toName
+  let some fi := env.find? fin | throwError "bind: the checked environment has no {fin}"
+  unless (fi matches .thmInfo _) && fi.type == .const (f ++ "Statement".toName) [] do
+    throwError "bind: {fin} is not a theorem whose type is {f}.Statement"
+"""
+
+
+def statement_parts(text, runtime):
+    """The statement module's imports and body, refused unless it has the claim's shape: one
+    FINAL_NS namespace and no other mention of Final, one runtimeBytes that is RUNTIME, and one
+    Statement whose last conjunct is CLAIM and which holds BYTES_CONJUNCT."""
+    lines = text.split("\n")
+    n = 0
+    while n < len(lines) and lines[n].startswith("import "):
+        n += 1
+    imports, body = lines[:n], lines[n:]
+    if (
+        not imports
+        or body.count(f"namespace {FINAL_NS}") != 1
+        or body.count(f"end {FINAL_NS}") != 1
+        or text.count("Final") != 2
+    ):
+        fail(f"the statement module is not one {FINAL_NS} namespace")
+    rb = re.findall(
+        r"^def runtimeBytes : List Nat :=\s*\[([0-9,\s]*)\]$", text, re.MULTILINE
+    )
+    if len(rb) != 1 or len(re.findall(r"^def runtimeBytes\b", text, re.MULTILINE)) != 1:
+        fail("the statement module has no single runtimeBytes list")
+    if [int(x) for x in rb[0].replace(",", " ").split()] != list(runtime):
+        fail("the statement's runtimeBytes are not the fresh emit's runtime bytes")
+    st = re.findall(r"^def Statement : Prop :=\n((?:  .*\n)+)", text, re.MULTILINE)
+    if len(st) != 1 or len(re.findall(r"^def Statement\b", text, re.MULTILINE)) != 1:
+        fail("the statement module has no single Statement")
+    block = st[0].rstrip("\n").split("\n")
+    if block[-1] != CLAIM or BYTES_CONJUNCT not in block:
+        fail(
+            "the Statement does not claim Expected of runtimeBytes, the stage export's bytecode"
+        )
+    return imports, body
+
+
+def bind_source(runtime, statement):
+    """The binding of the checked statement to the fresh emit, in the snapshot's environment:
+    runtimeBytes is the fresh emit's runtime bytes (decide +kernel), and the checked statement and
+    every constant it reaches are the statement module's own (STATEMENT, elaborated again in
+    BIND_NS)."""
+    imports, body = statement_parts(statement, runtime)
+    again = (
+        "\n".join(body)
+        .replace(f"namespace {FINAL_NS}", f"namespace {BIND_NS}")
+        .replace(f"end {FINAL_NS}", f"end {BIND_NS}")
+        .strip("\n")
+    )
     nums = [str(b) for b in runtime]
     rows = [", ".join(nums[i : i + 24]) for i in range(0, len(nums), 24)]
     return (
-        f"import {NAME}.Statement\n\n"
-        "set_option maxRecDepth 100000 in\n"
-        f"example : Certified.{NAME}.Final.runtimeBytes =\n"
-        "    [" + ",\n     ".join(rows) + "] := by\n"
-        "  decide +kernel\n"
+        "\n".join(imports)
+        + f"\nimport {NAME}.Final\nimport Lean.Elab.Command\n\n"
+        + "-- Written by plan.py bind: the statement module's text, elaborated again in\n"
+        + f"-- {BIND_NS}, then the checks of the checked environment against it.\n\n"
+        + again
+        + "\n\nset_option maxRecDepth 100000 in\n"
+        + f"example : {FINAL_NS}.runtimeBytes =\n"
+        + "    ["
+        + ",\n     ".join(rows)
+        + "] := by\n"
+        + "  decide +kernel\n\n"
+        + CHECK.replace("@B@", BIND_NS).replace("@F@", FINAL_NS)
     )
 
 
 def bind(args):
-    if len(args) != 1:
-        fail("usage: plan.py bind FRESH_JSON")
-    sys.stdout.write(bind_source(runtime_of(args[0])))
+    if len(args) != 2:
+        fail("usage: plan.py bind FRESH_JSON STATEMENT_LEAN")
+    try:
+        statement = pathlib.Path(args[1]).read_text()
+    except OSError as e:
+        fail(f"cannot read the statement module: {e}")
+    sys.stdout.write(bind_source(runtime_of(args[0]), statement))
+
+
+def passed(time_file):
+    """Whether a GNU time file records exit 0."""
+    return re.search(
+        r"^\s*Exit status: 0$", pathlib.Path(time_file).read_text(), re.MULTILINE
+    )
 
 
 def write(args):
@@ -338,17 +519,28 @@ def write(args):
     runtime = runtime_of(fresh)
     bind_lean = real(opt(args, "--bind"))
     bind_log, bind_time = real(opt(args, "--bind-log")), real(opt(args, "--bind-time"))
+    gen_log, gen_time = (
+        real(opt(args, "--gen-check")),
+        real(opt(args, "--gen-check-time")),
+    )
+    statement = lean / "Certified" / NAME / "Statement.lean"
     try:
-        if pathlib.Path(bind_lean).read_text() != bind_source(runtime):
-            fail(f"{bind_lean} does not bind the fresh emit's runtime bytes")
-        if pathlib.Path(bind_log).read_bytes():
-            fail(f"the binding of the bytes printed something ({bind_log})")
-        if not re.search(
-            r"^\s*Exit status: 0$", pathlib.Path(bind_time).read_text(), re.MULTILINE
+        gen_out = pathlib.Path(gen_log).read_text()
+        m = re.fullmatch(r"checked \S+: (\d+) runtime bytes\n", gen_out)
+        if not m or int(m[1]) != len(runtime) or not passed(gen_time):
+            fail(f"gen.py --check did not accept the checkout's generation ({gen_log})")
+        if pathlib.Path(bind_lean).read_text() != bind_source(
+            runtime, statement.read_text()
         ):
-            fail(f"the binding of the bytes did not pass ({bind_time})")
+            fail(
+                f"{bind_lean} does not bind the fresh emit's bytes and the checkout's statement"
+            )
+        if pathlib.Path(bind_log).read_bytes():
+            fail(f"the binding printed something ({bind_log})")
+        if not passed(bind_time):
+            fail(f"the binding did not pass ({bind_time})")
     except OSError as e:
-        fail(f"the binding of the bytes is incomplete: {e}")
+        fail(f"the binding is incomplete: {e}")
     inputs = [str(lean / f) for f in INPUTS] + sorted(
         str(p) for p in (lean / "Certified" / NAME).glob("*.lean")
     )
@@ -392,6 +584,12 @@ def write(args):
             "time": bind_time,
             "time_sha256": digest(bind_time),
         },
+        "gen_check": {
+            "log": gen_log,
+            "log_sha256": digest(gen_log),
+            "time": gen_time,
+            "time_sha256": digest(gen_time),
+        },
         "seal": {
             "path": seal_json,
             "sha256": seal_sha,
@@ -416,10 +614,11 @@ def verify(args):
     recorded = dict(plan["files"])
     for k in ("fresh", "check_final"):
         recorded[plan[k]["path"]] = plan[k]["sha256"]
-    b = plan["bind"]
+    b, g = plan["bind"], plan["gen_check"]
     recorded[b["path"]] = b["sha256"]
-    recorded[b["log"]] = b["log_sha256"]
-    recorded[b["time"]] = b["time_sha256"]
+    for x in (b, g):
+        recorded[x["log"]] = x["log_sha256"]
+        recorded[x["time"]] = x["time_sha256"]
     for t in plan["tools"].values():
         recorded[t["path"]] = t["sha256"]
     bad = []

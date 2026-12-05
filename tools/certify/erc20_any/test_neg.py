@@ -3,6 +3,8 @@
 python3 -m unittest discover -s tools/certify/erc20_any -p 'test_*.py'
 """
 
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -10,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -20,28 +23,22 @@ import neg_check
 class NegCheckTest(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
+        with contextlib.redirect_stdout(io.StringIO()):
+            neg_check.write(str(self.tmp))
         self.rows = {n: self.result(n) for n in neg_check.CASES}
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
     def source(self, n):
-        """The case's Lean file as neg.sh writes it: its example's line, proof column and term."""
-        _, diag = neg_check.CASES[n]
-        proof = "by decide +kernel" if diag == neg_check.DECIDE else "Proof.any"
-        lines = ["import erc20_any.Final", "", "def mutPost : Prop := True"]
-        lines.append(f"example : Expected src specAny runtimeBytes := {proof}")
-        src = self.tmp / f"{n}.lean"
-        src.write_text("\n".join(lines) + "\n")
-        return src, len(lines), lines[-1].rindex(" := ") + 4, proof
+        """The case's Lean file as neg.sh has neg_check.py write it."""
+        return self.tmp / f"{n}.lean"
 
     def lean_log(self, n, diag=None, line=None, col=None, term=None, src=None):
         """Lean's real format: FILE:LINE:COL: error: MSG, then the mismatched term."""
-        f, ex, start, proof = self.source(n)
+        ex, at, _, proof = neg_check.site(n)
         diag = diag or neg_check.CASES[n][1]
-        if col is None:
-            col = start + 3 if diag == neg_check.DECIDE else start
-        head = f"{src or f}:{line or ex}:{col}: error: {diag}\n"
+        head = f"{src or self.source(n)}:{line or ex}:{at if col is None else col}: error: {diag}\n"
         if diag == neg_check.MISMATCH:
             return (
                 head
@@ -53,9 +50,14 @@ class NegCheckTest(unittest.TestCase):
         kind, diag = neg_check.CASES[n]
         if rc is None:
             rc = 0 if diag is None else 1
-        src = ""
+        row = {}
         if kind == "lean":
-            src = str(self.source(n)[0])
+            src = self.source(n)
+            row = {
+                "src": str(src),
+                "src_sha256": neg_check.sha256(src.read_bytes()),
+                "src_stamp": neg_check.stamp(src),
+            }
         if log is None:
             if diag is None:
                 log = ""
@@ -73,7 +75,8 @@ class NegCheckTest(unittest.TestCase):
             "exit": str(rc),
             "log": str(self.tmp / f"{n}.log"),
             "time": str(self.tmp / f"{n}.time"),
-            "src": src,
+            "src": "",
+            **row,
         }
 
     def check(self, rows=None, raw=None):
@@ -184,10 +187,17 @@ class NegCheckTest(unittest.TestCase):
 
     def test_mismatch_off_the_proof_site_is_refused(self):
         n = "prop_credit_plus_one"
-        _, _, start, _ = self.source(n)
+        ex, _, start, _ = neg_check.site(n)
         for why, log in [
-            ("on line 3, not the example's line 4", self.lean_log(n, line=3)),
+            (
+                f"on line {ex - 1}, not the example's line {ex}",
+                self.lean_log(n, line=ex - 1),
+            ),
             ("in the statement, not the proof", self.lean_log(n, col=start - 13)),
+            (
+                f"not the proof term at column {start}",
+                self.lean_log(n, col=start + 9),
+            ),
             (
                 "is in /x/Other.lean, not the case's file",
                 self.lean_log(n, src="/x/Other.lean"),
@@ -212,7 +222,7 @@ class NegCheckTest(unittest.TestCase):
         n = "gas_minus_one"
         other = self.tmp / "sub"
         other.mkdir()
-        (other / f"{n}.lean").write_text(self.source(n)[0].read_text())
+        (other / f"{n}.lean").write_text(self.source(n).read_text())
         for src, why in [
             ("", "its source '.' is not"),
             (str(other / f"{n}.lean"), "is not gas_minus_one.lean beside its log"),
@@ -225,15 +235,56 @@ class NegCheckTest(unittest.TestCase):
                 self.rows[n] = dict(self.result(n), src=src)
                 self.refused(self.check(), why)
 
-    def test_decide_case_without_decide_is_refused(self):
+    def test_decide_off_its_tactic_is_refused(self):
+        # A decide failure counts only at the proof's own decide, not at another column of it.
         n = "byte_first"
-        self.rows[n] = self.result(n)
-        f, ex, start, _ = self.source(n)
-        f.write_text(f.read_text().replace("by decide +kernel", "rfl"))
-        (self.tmp / f"{n}.log").write_text(
-            f"{f}:{ex}:{start}: error: {neg_check.DECIDE}\n"
+        _, at, start, _ = neg_check.site(n)
+        for col in (start, at + 1):
+            with self.subTest(col):
+                self.rows[n] = self.result(n, log=self.lean_log(n, col=col))
+                self.refused(self.check(), f"not the decide tactic at column {at}")
+
+    def replace(self, n, text):
+        src = self.source(n)
+        os.chmod(src, 0o644)
+        src.write_text(text)
+        os.chmod(src, 0o444)
+
+    def test_replaced_source_is_refused(self):
+        # A replacement case whose own nested decide fails where the generated case's would: the
+        # log is the one the generated source would give, the source is not that source.
+        n = "byte_first"
+        nested = neg_check.case_source(n).replace(
+            "by decide +kernel", "by exact (by decide : False).elim"
         )
-        self.refused(self.check(), "is not a decide")
+        self.replace(n, nested)
+        self.rows[n] = self.result(n)
+        self.refused(self.check(), f"{n}: its source is not the generated case")
+        # Recorded as the generated case, replaced after.
+        self.replace(n, neg_check.case_source(n))
+        self.rows[n] = self.result(n)
+        self.replace(n, nested)
+        self.refused(self.check(), f"{n}: its source is not the generated case")
+
+    def test_rewritten_and_restored_source_is_refused(self):
+        for n in ("control", "gas_minus_one"):
+            with self.subTest(n):
+                self.rows[n] = self.result(n)
+                time.sleep(0.05)
+                self.replace(n, "example : True := trivial\n")
+                self.replace(n, neg_check.case_source(n))
+                self.refused(self.check(), f"{n}: its source was replaced or rewritten")
+                self.rows[n] = self.result(n)
+
+    def test_writable_source_is_refused(self):
+        n = "source_pins"
+        os.chmod(self.source(n), 0o644)
+        self.rows[n] = self.result(n)
+        self.refused(self.check(), f"{n}: its source is writable")
+
+    def test_write_refuses_existing_sources(self):
+        with self.assertRaises(FileExistsError):
+            neg_check.write(str(self.tmp))
 
 
 class NegScriptTest(unittest.TestCase):
@@ -289,7 +340,8 @@ class NegScriptTest(unittest.TestCase):
 # STUB_TRACE. With a resolved erc20_any.Final that starts with MUTANT every case elaborates.
 # Otherwise the control passes, the byte and pin cases fail as decide does and the rest with a
 # type mismatch of the proof term, at the proof site in Lean's own format. STUB_MODE=pass:NAME,
-# oom:NAME or stmt:NAME (a mismatch in the statement) changes one case.
+# oom:NAME, stmt:NAME (a mismatch in the statement), swap:NAME (the case's source replaced by one
+# with a nested decide) or restore:NAME (the source rewritten and restored) changes one case.
 LEAN = r"""#!/usr/bin/env python3
 import os, pathlib, re, sys
 
@@ -321,6 +373,15 @@ n = pathlib.Path(src).stem
 mode = os.environ.get("STUB_MODE", "")
 lines = text.splitlines()
 ex = [i for i, ln in enumerate(lines, 1) if ln.startswith("example")]
+if mode == f"swap:{n}":
+    os.chmod(src, 0o644)
+    pathlib.Path(src).write_text(text.replace("by decide +kernel", "by exact (by decide : False).elim"))
+    os.chmod(src, 0o444)
+elif mode == f"restore:{n}":
+    os.chmod(src, 0o644)
+    pathlib.Path(src).write_text("example : True := trivial\n")
+    pathlib.Path(src).write_text(text)
+    os.chmod(src, 0o444)
 if n == "control" or mode == f"pass:{n}" or not ex:
     sys.exit(0)
 line = lines[ex[0] - 1]
@@ -396,12 +457,17 @@ class NegEndToEndTest(unittest.TestCase):
         )
         (run_dir / "bind.lean").write_text(
             subprocess.run(
-                [sys.executable, str(HERE / "plan.py"), "bind", str(emit)],
+                [sys.executable, str(HERE / "plan.py"), "bind", str(emit)]
+                + [str(self.lean / "Certified/erc20_any/Statement.lean")],
                 capture_output=True,
                 text=True,
                 check=True,
             ).stdout
         )
+        r = test_gen.gen(self.lean, emit, "erc20_any", "--check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (run_dir / "gen_check.log").write_text(r.stdout + r.stderr)
+        (run_dir / "gen_check.time").write_text("\tExit status: 0\n")
         (run_dir / "bind.log").write_text("")
         (run_dir / "bind.time").write_text("\tExit status: 0\n")
         self.sha = self.plan(
@@ -428,6 +494,10 @@ class NegEndToEndTest(unittest.TestCase):
             run_dir / "bind.log",
             "--bind-time",
             run_dir / "bind.time",
+            "--gen-check",
+            run_dir / "gen_check.log",
+            "--gen-check-time",
+            run_dir / "gen_check.time",
         )
         self.snapshot = run_dir / "snapshot"
         self.trace = self.tmp / "trace"
@@ -515,6 +585,23 @@ class NegEndToEndTest(unittest.TestCase):
         r = self.neg("oom:byte_first")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("byte_first: not the intended diagnostic", r.stdout + r.stderr)
+
+    def test_a_replaced_case_source_fails_the_run(self):
+        r = self.neg("swap:byte_first")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("byte_first: its source is not the generated case", r.stderr)
+        r = subprocess.run(["rm", "-rf", str(self.tmp / "out")], check=True)
+        r = self.neg("restore:gas_minus_one")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("gas_minus_one: its source was replaced or rewritten", r.stderr)
+
+    def test_the_case_sources_are_the_generated_ones(self):
+        r = self.neg()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for n in neg_check.LEAN_CASES:
+            p = self.tmp / f"out/neg/{n}.lean"
+            self.assertEqual(p.read_text(), neg_check.case_source(n))
+            self.assertEqual(os.stat(p).st_mode & 0o222, 0)
 
     def test_a_mismatch_in_the_statement_fails_the_run(self):
         r = self.neg("stmt:prop_credit_plus_one")

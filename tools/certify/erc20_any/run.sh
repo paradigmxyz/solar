@@ -14,14 +14,16 @@
 # Steps: the proof's pins; solidity-lean's certify executable (built into
 # LEAN_DIR/.lake/certify-tool before any generated module, as scripts/certify builds it); fresh
 # emit; gen.py; build; the toolchain against tools/certify/toolchain.sha256; the sealed import
-# snapshot (plan.py seal: the closure of erc20_any.Final as the build resolved it, copied to
-# OUT/snapshot, hashed and made read-only); check-final (its result to OUT/check_final.json); the
-# binding of the bytes (OUT/bind.lean: the snapshot's runtimeBytes are the fresh emit's runtime
-# bytes, by decide +kernel); the run manifest. check-final and the binding import from the snapshot
-# alone (sealed.sh), and the snapshot is checked after each. Each step's exit and peak RSS go to
+# snapshot (plan.py seal: the closure of erc20_any.Final as the build resolved it, copied into new
+# read-only files no other descriptor can write, hashed and stamped); check-final (its result to
+# OUT/check_final.json); gen.py --check (the checkout's generated modules are this run's); the
+# binding (OUT/bind.lean: in the snapshot's environment, the checked statement is the statement
+# module's text elaborated again and runtimeBytes is the fresh emit's runtime bytes, by decide
+# +kernel); the run manifest. check-final and the binding import from the snapshot alone
+# (sealed.sh), and the snapshot's bytes and stamps are checked after each. Each step's exit and peak RSS go to
 # OUT/steps. The run manifest, OUT/run.json (plan.py write), records what check-final accepted: the
 # checkout's HEAD, the fresh emit, the certify and solar executables, the toolchain and its file
-# list, the seal and the binding, every input file's digest and every module of the final theorem's
+# list, the seal, the generation check and the binding, every input file's digest and every module of the final theorem's
 # closure, at its snapshot olean. run.sh prints its SHA-256 last (also OUT/run.json.sha256); the
 # kernel replay (replay.sh) and the negatives (neg.sh) take the manifest and that digest, refuse a
 # checkout or snapshot that is not the run's and import from the same snapshot. An OUT that already
@@ -100,18 +102,24 @@ seal_same "after sealing"
 # module imports no proof module, and its axioms are propext, Classical.choice and Quot.sound.
 # The statement binds the stage export's bytecode to runtimeBytes; the checker's HEX gate, which
 # reads a statement whose first conjunct binds runtimeBytes, is not passed: the binding step below
-# checks the snapshot's runtimeBytes against this run's emit.
+# checks the checked statement against the statement module and its runtimeBytes against this
+# run's emit.
 STDOUT=$out/check_final.json step check_final "${SEALED[@]}" "$certify_bin" check-final "$name" "$name.Proof" || {
   cat "$out/check_final.log" "$out/check_final.json" >&2; exit 1; }
-python3 "$here/plan.py" bind "$out/fresh.json" > "$out/bind.lean" || exit 1
+# The generated modules, the statement among them, are this run's generation (gen.py --check
+# writes nothing); the binding reads the statement module's text from them.
+step gen_check env "FLAT_SHA256=$flat_sha" python3 "$here/gen.py" "$lean" "$out/fresh.json" "$name" --check || {
+  cat "$out/gen_check.log" >&2; echo "refused: the generated modules are not this run's" >&2; exit 1; }
+python3 "$here/plan.py" bind "$out/fresh.json" "Certified/$name/Statement.lean" > "$out/bind.lean" || exit 1
 step bind "${SEALED[@]}" "$tc/bin/lean" "$out/bind.lean" || {
-  cat "$out/bind.log" >&2; echo "refused: the snapshot's runtimeBytes are not this run's emit" >&2; exit 1; }
-seal_same "after check-final and the binding"
+  cat "$out/bind.log" >&2; echo "refused: the checked statement is not the statement module's of this run's emit" >&2; exit 1; }
+seal_same "after check-final, the generation check and the binding"
 proof_same "after check-final"
 [[ $(sha256sum < "$flat" | cut -c1-64) == "$flat_sha" ]] || { echo "refused: $flat changed during the run" >&2; exit 1; }
 echo "$(proof_digest)  $te" > "$out/proof.after"
 # The run manifest: what check-final just accepted, for the replay and the negatives.
 run_sha=$(python3 "$here/plan.py" write "$lean" "$out" --fresh "$out/fresh.json" --check-final "$out/check_final.json" \
   --certify "$certify_bin" --solar "$solar" --toolchain "$tc" --seal "$out/seal.json" --seal-sha "$seal_sha" \
-  --bind "$out/bind.lean" --bind-log "$out/bind.log" --bind-time "$out/bind.time") || exit 1
+  --bind "$out/bind.lean" --bind-log "$out/bind.log" --bind-time "$out/bind.time" \
+  --gen-check "$out/gen_check.log" --gen-check-time "$out/gen_check.time") || exit 1
 echo "run done; run manifest $out/run.json sha256 $run_sha"

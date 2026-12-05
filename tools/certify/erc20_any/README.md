@@ -17,16 +17,30 @@ specification.
    the build (`plan.py seal`): the import closure of `erc20_any.Final`, as the build resolved it,
    is copied with each module's `.olean`, `.olean.private`, `.olean.server`, `.ilean`, `.ir` and
    `.ir.sig` into `OUT/snapshot` (the toolchain's modules under `sys/lib/lean`, the rest under
-   `lib`), hashed into `OUT/seal.json` and made read-only. Every later step imports from that
-   snapshot alone (`sealed.sh`: `LEAN_PATH` and `LEAN_SYSROOT` name only the snapshot, no
-   `lake env`), so another build in the checkout's `.lake` or the caller's `LEAN_PATH` cannot
-   change what it reads. `certify check-final` runs on the snapshot, and `OUT/bind.lean` (`plan.py bind`) checks by
-   `decide +kernel`, on the same snapshot, that its `runtimeBytes` are this run's emit, byte for
-   byte. `plan.py write` then writes the run manifest `OUT/run.json`: the checkout's HEAD, the
-   fresh emit, the certify and solar executables, the toolchain and its file list, the seal, the
-   binding, every input file's digest and every module of the final theorem's closure at its
-   snapshot olean. It refuses unless check-final read exactly the sealed modules, the binding is
-   the fresh emit's and passed silently, and the snapshot is still the sealed one. It prints the
+   `lib`). The snapshot is the runner's own: directories created `0700`, then `0500`, and each
+   file a new inode created exclusively and read-only (`0400`), so no descriptor but the copying
+   one ever writes it, whatever descriptors are open on the build's files. Each copy is hashed as
+   it is written, and after a settle its stamp (inode, mode, links, size, mtime and ctime) goes
+   into `OUT/seal.json` with its digest: a later write through any descriptor, a chmod, a rename
+   or a new link changes a ctime, which no unprivileged process can set back, so bytes written
+   and restored around a step are still refused. Every later step imports from that snapshot
+   alone (`sealed.sh`: `LEAN_PATH` and `LEAN_SYSROOT` name only the snapshot, no `lake env`), so
+   another build in the checkout's `.lake` or the caller's `LEAN_PATH` cannot change what it
+   reads, and the snapshot's bytes and stamps are checked after each. `certify check-final` runs
+   on the snapshot, `gen.py --check` accepts the checkout's generated modules as this run's, and
+   `OUT/bind.lean` (`plan.py bind`) binds the checked theorem to the fresh emit in the snapshot's
+   environment: it elaborates the statement module's text again in `Certified.erc20_any.Bind`
+   and checks that every constant `Bind.Statement` reaches is the checked `Final` constant of the
+   same name, kind, type and value, that `Final.final` is a theorem of `Final.Statement`, and
+   that `runtimeBytes` is this run's emit, byte for byte (`decide +kernel`). `plan.py bind` also
+   refuses a statement module whose claim is not `Expected src specAny runtimeBytes` and
+   `Expected src specScoped runtimeBytes` with the stage export's bytecode bound to
+   `runtimeBytes`. `plan.py write` then writes the run manifest `OUT/run.json`: the checkout's
+   HEAD, the fresh emit, the certify and solar executables, the toolchain and its file list, the
+   seal, the generation check, the binding, every input file's digest and every module of the
+   final theorem's closure at its snapshot olean. It refuses unless check-final read exactly the
+   sealed modules, the generation check passed, the binding is the fresh emit's and the checkout
+   statement's and passed silently, and the snapshot is still the sealed one. It prints the
    manifest's SHA-256 and never replaces an existing manifest or snapshot; the snapshot is
    read-only, so remove it with `chmod -R u+w OUT/snapshot` first.
 3. `RUN_SHA256=... replay.sh OUT/run.json OUT [SHARDS] [MB]` replays the whole closure of the
@@ -40,13 +54,17 @@ specification.
    its certify executable and toolchain (`plan.py receipt`).
 4. `RUN_SHA256=... neg.sh OUT/run.json OUT` runs the mutation negatives against the manifest's
    checkout, fresh emit and sealed snapshot, refusing an OUT it cannot write or that already holds
-   negatives, and unless `plan.py verify` passes before and after the cases. The Lean cases run
-   the manifest's toolchain's `lean` on the snapshot alone. Each case runs under GNU time and
-   `neg_check.py` judges them fail-closed: every case must appear once, a control must pass
-   cleanly, and a mutation counts only when it exits 1 with exactly one error, its intended
-   diagnostic, and no sign of a resource limit, a signal or a setup error. A Lean case's error
-   must be at the mutated proof site: in the case's own file, on its one example's line, in the
-   proof term, and a type mismatch must name that proof term. The generation cases run
+   negatives, and unless `plan.py verify` passes before and after the cases. The Lean cases are
+   `neg_check.py`'s table, written read-only by `neg_check.py write`, and run the manifest's
+   toolchain's `lean` on the snapshot alone; each source's digest and stamp are recorded just
+   before it runs. Each case runs under GNU time and `neg_check.py` judges them fail-closed:
+   every case must appear once, a control must pass cleanly, and a mutation counts only when it
+   exits 1 with exactly one error, its intended diagnostic, and no sign of a resource limit, a
+   signal or a setup error. A Lean case counts only when its source is still the generated case
+   byte for byte with the stamp recorded before its run, and a failing one's error must be at
+   the intended position of that source: on its one example's line, at the column of the proof
+   term for a type mismatch (whose next line must name that term) and of the proof's `decide`
+   for a decide failure. The generation cases run
    `gen.py --check`, which writes nothing, on a mutated emit, a stage source, the flattened port
    and the imported AST; each mutated file is restored and checked against its digest.
 
