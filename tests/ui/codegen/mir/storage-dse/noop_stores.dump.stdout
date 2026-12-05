@@ -147,8 +147,6 @@ fn @staticTouch() {
   bb0:
     v0: i256 = address
     v19 = heap_floor !metadata(alloc_ptr)
-    v20 = add v19, 128 !metadata(alloc_ptr)
-    mstore 64, v20 !metadata(memory=scratch)
     v16 = add v19, 32
     mstore v16, 0x7cb6ded300000000000000000000000000000000000000000000000000000000
     v18 = add v19, 36
