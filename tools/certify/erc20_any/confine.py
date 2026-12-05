@@ -1,44 +1,52 @@
 #!/usr/bin/env python3
-"""Runs the steps of an erc20_any run that read the sealed snapshot in a private session, where
-no other process can rename, swap or write what they import.
+"""Runs the steps of an erc20_any run that read the sealed snapshot in a private session, on
+copies of every byte they read that no other process can reach.
 
     confine.py --seal SEAL_JSON --seal-sha SHA256 --toolchain DIR --certify BIN
                --certify-sha SHA256 --out DIR -- CMD...
 
 The session is a new user and mount namespace (util-linux unshare). In it, a fresh tmpfs covers
-/var/tmp and holds the session's root, ROOT (plan.ROOT): the sealed snapshot at ROOT/sealed, the
-toolchain at ROOT/tc, the certify executable at ROOT/bin/certify and this runner's directory
-(tools/certify) at ROOT/runner, each a read-only bind mount, plus ROOT/work and ROOT/tmp for the
-command's output and temporary files. A bind mount holds the directory or file it was made from,
-not its path, so renaming or replacing a parent outside changes nothing the session reads; no
-process outside can reach ROOT by any path, since the mounts exist only in the session's
-namespace, and every ancestor of ROOT (/, /var, /var/tmp) is root's, so nobody else can rename
-them. The session checks, through the mounts and before CMD runs:
+/var/tmp and holds the session's root, ROOT (plan.ROOT), and on it four more fresh tmpfs: the
+sealed snapshot at ROOT/sealed, the toolchain at ROOT/tc, the certify executable at
+ROOT/bin/certify and this runner's directory (tools/certify) at ROOT/runner, plus ROOT/work and
+ROOT/tmp for the command's output and temporary files. Nothing at ROOT is a mount of the files
+outside: the session copies each file it uses into a new file it creates on its own tmpfs, hashing
+the bytes as it writes them, and checks those digests, before CMD runs:
 
-* the snapshot is exactly the sealed files and directories, with their bytes and stamps (plan.py
-  seal_problems on ROOT/sealed): the stamps hold the inode, so a directory other than the sealed
-  one is refused, and the ctime, so a write before or during the session, then restored, is too;
-* the toolchain's file list has the SHA-256 tools/certify/toolchain.sha256 records (as
-  toolchain_digest.sh computes it), the certify executable has --certify-sha, and the runner's
-  files are hashed; each file's and directory's stamp is taken before and after it is hashed and
-  must not change, and no ctime may be within SETTLE of the clock (a write in the same tick would
-  keep it).
+* each file of the snapshot against the seal (plan.py seal_problems on the copy, which must be
+  exactly the sealed files and directories);
+* the toolchain's file list, with the digest of each copied file taken from the copy (and of each
+  other file from the original), against tools/certify/toolchain.sha256 (as toolchain_digest.sh
+  computes it). The copy holds bin and lib/lean without the static libraries: what lean, certify
+  and the replay load. A symlink is copied as itself and must be relative and resolve to a regular
+  file inside its tree;
+* the certify executable against --certify-sha; the runner's files are hashed as copied (from the
+  runner copy, the scripts, plan.py and toolchain.sha256 the session uses).
+
+A tmpfs file the session created exists only in the session's mount namespace, so no process
+outside has a descriptor or a mapping of it, and no rename, write, shared mapping or new link to
+the originals outside changes it: whatever an original held while it was copied, the session uses
+the copy, and the copy's digest is what was checked. The four tmpfs are then remounted read-only
+and CMD runs without capabilities (setpriv: an empty bounding set, no inheritable or ambient
+capabilities and no_new_privs), so it cannot remount them writable or mount anything.
 
 WORK also gets seal.json, the seal's bytes the session checked, for the command to read instead
-of the seal's path. CMD then runs with RUNNER, CERTIFY, LEAN, TC, WORK, TMPDIR and SEALED_ROOT naming the session's
-paths, LEAN_PATH set to the snapshot's lib and sys/lib/lean and LEAN_SYSROOT to its sys, and
-LEAN_SRC_PATH and CERTIFY_TRUSTED_ROOTS unset; lean's own toolchain is ROOT/tc, for a module the
-snapshot does not hold. Before CMD, WORK holds toolchain.files and runner.files (the lists the
-session hashed) and confine.json (what it checked). After CMD the snapshot is checked again in
-full, and every stamp of the toolchain, the certify executable and the runner must be unchanged.
-Only when CMD exited 0 and every check held are WORK's files copied to OUT, a new directory, each
-created exclusively and read-only and checked against its digest; otherwise they go to OUT.failed
-for diagnosis, OUT is not created, and confine.py exits 1. OUT must not exist yet.
+of the seal's path. CMD then runs with RUNNER, CERTIFY, LEAN, TC, WORK, TMPDIR and SEALED_ROOT
+naming the session's paths, LEAN_PATH set to the snapshot's lib and sys/lib/lean and LEAN_SYSROOT to
+its sys, and LEAN_SRC_PATH and CERTIFY_TRUSTED_ROOTS unset; lean's own toolchain is ROOT/tc, for a
+module the snapshot does not hold. Before CMD, WORK holds toolchain.files and runner.files (the
+lists the session hashed) and confine.json (what it checked). After CMD the four tmpfs must still
+be read-only and the snapshot's copy is checked again in full. Only when CMD exited 0 and every
+check held are WORK's files copied to OUT, a new directory, each created exclusively and
+read-only and checked against its digest; otherwise they go to OUT.failed for diagnosis, OUT is
+not created, and confine.py exits 1. OUT must not exist yet.
+
+The copies are memory: the snapshot, the toolchain's bin and lib/lean and the runner.
 
 What the session does not stop: a process of the same user that can ptrace the session's
 processes (the kernel lets it read and write their memory and reach their files through
-/proc/PID/root; the snapshot, toolchain, certify and runner mounts are read-only even there).
-Run the checks where no other process of the user runs.
+/proc/PID/root; the four tmpfs are read-only even there, ROOT/work is not). Run the checks where
+no other process of the user runs.
 """
 
 import hashlib
@@ -49,16 +57,24 @@ import shutil
 import stat
 import subprocess
 import sys
-import time
 
 HERE = pathlib.Path(__file__).resolve().parent
-# No bytecode cache is written into the runner, whose files the session stamps.
+# No bytecode cache is written into the runner.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 import plan
 
 ROOT = plan.ROOT
 COVER = os.path.dirname(ROOT)
+# The command runs without any capability in the session's user namespace.
+NO_CAPS = [
+    "setpriv",
+    "--bounding-set=-all",
+    "--inh-caps=-all",
+    "--ambient-caps=-all",
+    "--no-new-privs",
+    "--",
+]
 
 
 def fail(msg):
@@ -116,8 +132,9 @@ def outside(a):
     parent = os.path.dirname(a["out"])
     if not os.path.isdir(parent) or not os.access(parent, os.W_OK):
         fail(f"{parent} is not a writable directory")
-    if shutil.which("unshare") is None or shutil.which("mount") is None:
-        fail("util-linux unshare and mount are needed for the private session")
+    for tool in ("unshare", "mount", "setpriv"):
+        if shutil.which(tool) is None:
+            fail(f"util-linux {tool} is needed for the private session")
     r = subprocess.run(
         [
             "unshare",
@@ -143,66 +160,112 @@ def mount(*args):
         fail(f"mount {' '.join(args)}: {r.stderr.strip()}")
 
 
-def bind(src, dst):
-    """A read-only bind mount of SRC at DST."""
-    mount("--bind", src, dst)
-    mount("-o", "remount,ro,bind", dst)
+def tmpfs(path, name):
+    """A new tmpfs at PATH, a directory made for it."""
+    os.mkdir(path, 0o700)
+    mount("-t", "tmpfs", "-o", "mode=0700,nosuid,nodev", name, path)
+
+
+def read_only(path):
+    return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
 
 
 def tree(root):
     """Every directory, regular file and symlink under ROOT (relative), refusing anything else
-    and a symlink that does not resolve to a regular file under ROOT (toolchain_digest.sh lists
-    regular files alone)."""
-    dirs, files = ["."], []
+    and a symlink that is absolute or does not resolve to a regular file under ROOT
+    (toolchain_digest.sh lists regular files alone)."""
+    dirs, files, links = [], [], []
     for d, ds, fs in os.walk(root):
         for n in ds + fs:
             p = os.path.join(d, n)
             rel = os.path.relpath(p, root)
             m = os.lstat(p).st_mode
-            if stat.S_ISDIR(m):
+            if stat.S_ISLNK(m):
+                to = os.path.realpath(p)
+                if (
+                    os.path.isabs(os.readlink(p))
+                    or not to.startswith(root + "/")
+                    or not os.path.isfile(to)
+                ):
+                    fail(f"{p} links outside {root} or to no regular file")
+                links.append(rel)
+            elif stat.S_ISDIR(m):
                 dirs.append(rel)
             elif stat.S_ISREG(m):
                 files.append(rel)
-            elif stat.S_ISLNK(m):
-                to = os.path.realpath(p)
-                if not to.startswith(root + "/") or not os.path.isfile(to):
-                    fail(f"{p} links outside {root} or to no regular file")
-                dirs.append(rel)
             else:
                 fail(f"{p} is not a regular file or directory")
-    return dirs, sorted(files, key=os.fsencode)
+    return sorted(dirs), sorted(files, key=os.fsencode), sorted(links)
 
 
-def stamps(root, rels):
-    return {r: plan.stamp(os.path.join(root, r)) for r in rels}
+def copy_in(src, dst):
+    """Copies SRC to DST, a new file of the session's tmpfs, and returns the SHA-256 of the bytes
+    it wrote. DST keeps SRC's execute bits, read-only."""
+    h = hashlib.sha256()
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    with (
+        os.fdopen(fd, "rb") as r,
+        os.fdopen(os.open(dst, flags, 0o600), "wb") as w,
+    ):
+        x = os.fstat(r.fileno()).st_mode & 0o100
+        for chunk in iter(lambda: r.read(1 << 20), b""):
+            h.update(chunk)
+            w.write(chunk)
+    os.chmod(dst, 0o500 if x else 0o400)
+    return h.hexdigest()
 
 
-def recent(st, now):
-    return [r for r, s in st.items() if s[6] > now - plan.SETTLE * 1e9]
+def seal_dirs(root):
+    """Makes every directory under ROOT, and ROOT, read-only (0500)."""
+    for d, _, _ in os.walk(root, topdown=False):
+        os.chmod(d, 0o500)
 
 
-def pinned_tree(root, what):
-    """Hashes every file under ROOT between two stamps of every entry, which must agree, and
-    returns (stamps, the toolchain_digest.sh-style file list)."""
-    dirs, files = tree(root)
-    now = time.time_ns()
-    before = stamps(root, dirs + files)
-    if bad := recent(before, now):
-        fail(f"{what}: {bad[0]} changed within {plan.SETTLE} s")
-    body = "".join(f"{plan.digest(os.path.join(root, r))}  ./{r}\n" for r in files)
-    if stamps(root, dirs + files) != before or tree(root) != (dirs, files):
-        fail(f"{what} changed while it was hashed")
-    return before, body
+def copy_snapshot(s, dst):
+    """Copies the sealed files from the snapshot into DST, each checked against the seal."""
+    snap = s["snapshot"]
+    for rel in sorted(s["dirs"], key=lambda r: r.count("/")):
+        if rel != ".":
+            os.makedirs(os.path.join(dst, rel), 0o700, exist_ok=True)
+    for rel, want in sorted(s["files"].items()):
+        os.makedirs(os.path.dirname(os.path.join(dst, rel)), 0o700, exist_ok=True)
+        try:
+            got = copy_in(os.path.join(snap, rel), os.path.join(dst, rel))
+        except OSError as e:
+            fail(f"the snapshot's {rel} cannot be copied: {e}")
+        if got != want:
+            fail(f"the snapshot's {rel} is not the sealed one")
+    seal_dirs(dst)
 
 
-def pinned_file(path, sha, what):
-    now = time.time_ns()
-    before = plan.stamp(path)
-    if before[6] > now - plan.SETTLE * 1e9:
-        fail(f"{what} changed within {plan.SETTLE} s")
-    if plan.digest(path) != sha or plan.stamp(path) != before:
-        fail(f"{what} is not the one with SHA-256 {sha}")
-    return before
+def tc_copied(rel):
+    """Whether the session copies the toolchain's file REL: bin and lib/lean, without the static
+    libraries, which only a link needs."""
+    return rel.startswith("bin/") or (
+        rel.startswith("lib/lean/") and not rel.endswith(".a")
+    )
+
+
+def copy_tree(src, dst, copied):
+    """Copies the files of SRC that COPIED(rel) selects, and every symlink, into DST, and returns
+    the toolchain_digest.sh-style list of every file of SRC: each copied file with the digest of
+    its copy, each other one with the digest of the original."""
+    dirs, files, links = tree(src)
+    for rel in dirs:
+        os.makedirs(os.path.join(dst, rel), 0o700, exist_ok=True)
+    rows = []
+    for rel in files:
+        p = os.path.join(src, rel)
+        try:
+            d = copy_in(p, os.path.join(dst, rel)) if copied(rel) else plan.digest(p)
+        except OSError as e:
+            fail(f"{p} cannot be copied: {e}")
+        rows.append(f"{d}  ./{rel}\n")
+    for rel in links:
+        os.symlink(os.readlink(os.path.join(src, rel)), os.path.join(dst, rel))
+    seal_dirs(dst)
+    return "".join(rows), sum(1 for rel in files if copied(rel))
 
 
 def publish(work, parent_fd, name):
@@ -240,30 +303,33 @@ def inside(a, cmd):
     s = json.loads(seal_body)
     if s.get("schema") != plan.SEAL_SCHEMA:
         fail(f"{a['seal']} is not an {plan.SEAL_SCHEMA} seal")
-    mount("-t", "tmpfs", "-o", "mode=0700", "erc20_any", COVER)
-    sealed, tc, cert, runner = (
+    mount("-t", "tmpfs", "-o", "mode=0700,nosuid,nodev", "erc20_any", COVER)
+    sealed, tc, bindir, runner = (
         f"{ROOT}/sealed",
         f"{ROOT}/tc",
-        f"{ROOT}/bin/certify",
+        f"{ROOT}/bin",
         f"{ROOT}/runner",
     )
+    cert = f"{bindir}/certify"
     work, tmp = f"{ROOT}/work", f"{ROOT}/tmp"
-    for d in (ROOT, sealed, tc, f"{ROOT}/bin", runner, work, tmp):
+    for d in (ROOT, work, tmp):
         os.mkdir(d, 0o700)
-    open(cert, "x").close()
-    bind(s["snapshot"], sealed)
-    bind(a["toolchain"], tc)
-    bind(a["certify"], cert)
-    bind(str(HERE.parent), runner)
+    for d in (sealed, tc, bindir, runner):
+        tmpfs(d, "erc20_any_" + os.path.basename(d))
+    run_list, run_n = copy_tree(str(HERE.parent), runner, lambda rel: True)
+    copy_snapshot(s, sealed)
     if bad := plan.seal_problems(s, sealed):
         fail(f"the snapshot is not the sealed one ({len(bad)}): " + "; ".join(bad[:10]))
-    tc_st, tc_list = pinned_tree(tc, "the toolchain")
+    tc_list, tc_n = copy_tree(a["toolchain"], tc, tc_copied)
     record = pathlib.Path(runner, "toolchain.sha256").read_text().strip()
     tc_sha = hashlib.sha256(tc_list.encode()).hexdigest()
     if tc_sha != record:
         fail(f"the toolchain {a['toolchain']} is not the one toolchain.sha256 records")
-    cert_st = pinned_file(cert, a["certify-sha"], "the certify executable")
-    run_st, run_list = pinned_tree(runner, "the runner")
+    if copy_in(a["certify"], cert) != a["certify-sha"]:
+        fail(f"the certify executable is not the one with SHA-256 {a['certify-sha']}")
+    os.chmod(bindir, 0o500)
+    for d in (sealed, tc, bindir, runner):
+        mount("-o", "remount,bind,ro,nosuid,nodev", d)
     pathlib.Path(work, "seal.json").write_bytes(seal_body)
     pathlib.Path(work, "toolchain.files").write_text(tc_list)
     pathlib.Path(work, "runner.files").write_text(run_list)
@@ -278,6 +344,11 @@ def inside(a, cmd):
         "certify_sha256": a["certify-sha"],
         "runner": str(HERE.parent),
         "runner_list_sha256": hashlib.sha256(run_list.encode()).hexdigest(),
+        "copies": {
+            "sealed": len(s["files"]),
+            "toolchain": tc_n,
+            "runner": run_n,
+        },
     }
     pathlib.Path(work, "confine.json").write_text(
         json.dumps(session, indent=1, sort_keys=True) + "\n"
@@ -301,15 +372,14 @@ def inside(a, cmd):
         LEAN_PATH=f"{sealed}/lib:{sealed}/sys/lib/lean",
         LEAN_SYSROOT=f"{sealed}/sys",
     )
-    rc = subprocess.run(cmd, env=env, check=False).returncode
+    rc = subprocess.run([*NO_CAPS, *cmd], env=env, check=False).returncode
     bad = [f"the command exited {rc}"] if rc != 0 else []
+    bad += [
+        f"{d} is no longer read-only"
+        for d in (sealed, tc, bindir, runner)
+        if not read_only(d)
+    ]
     bad += [f"snapshot: {x}" for x in plan.seal_problems(s, sealed)]
-    for what, root, st in (("toolchain", tc, tc_st), ("runner", runner, run_st)):
-        dirs, files = tree(root)
-        if stamps(root, dirs + files) != st:
-            bad.append(f"the {what} was modified during the session")
-    if plan.stamp(cert) != cert_st:
-        bad.append("the certify executable was modified during the session")
     if bad:
         failed = os.path.basename(a["out"]) + ".failed"
         os.mkdir(failed, 0o755, dir_fd=parent_fd)
@@ -333,8 +403,8 @@ def inside(a, cmd):
         fail("; ".join(bad[:10]) + f" (the session's files are in {failed})")
     names = publish(work, parent_fd, os.path.basename(a["out"]))
     print(
-        f"confine: {len(s['files'])} sealed files, {tc_list.count(chr(10))} toolchain files and "
-        f"the certify executable held before and after; {len(names)} files to {a['out']}",
+        f"confine: {len(s['files'])} sealed files, {tc_n} toolchain files, {run_n} runner files "
+        f"and the certify executable copied and checked; {len(names)} files to {a['out']}",
         file=sys.stderr,
     )
 

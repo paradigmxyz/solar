@@ -6,6 +6,7 @@ python3 -m unittest discover -s tools/certify/erc20_any -p 'test_*.py'
 
 import errno
 import json
+import mmap
 import os
 import pathlib
 import shutil
@@ -178,18 +179,47 @@ class ConfineTest(unittest.TestCase):
         self.assertEqual((self.tmp / "p-orig/a/session/seen").read_bytes(), b"A")
         self.assertFalse((self.a / "session").exists())
 
-    def test_a_write_and_restore_during_the_session_is_refused(self):
-        p, _ = self.start(self.a / "session")
+    def test_a_shared_mapping_write_during_the_session_changes_nothing_it_reads(self):
+        # A writable shared mapping of the sealed file, made before the session starts: written
+        # while the command reads, then restored. The command reads the session's copy.
         f = self.a / "snapshot/lib/A.olean"
         os.chmod(f, 0o600)
-        f.write_bytes(b"B")
-        f.write_bytes(b"A")
+        fd = os.open(f, os.O_RDWR)
         os.chmod(f, 0o400)
-        rc, _, err = self.finish(p)
-        self.assertEqual(rc, 1)
-        self.assertIn("lib/A.olean was modified after the seal", err)
+        m = mmap.mmap(fd, 1, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        try:
+            p, _ = self.start(self.a / "session")
+            m[0:1] = b"B"
+            m.flush()
+            self.assertEqual(f.read_bytes(), b"B")
+            rc, _, err = self.finish(p)
+            m[0:1] = b"A"
+            m.flush()
+        finally:
+            m.close()
+            os.close(fd)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((self.a / "session" / "seen").read_bytes(), b"A")
+
+    def test_a_shared_mapping_write_before_the_copy_is_refused(self):
+        f = self.a / "snapshot/lib/A.olean"
+        os.chmod(f, 0o600)
+        fd = os.open(f, os.O_RDWR)
+        os.chmod(f, 0o400)
+        m = mmap.mmap(fd, 1, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        try:
+            m[0:1] = b"B"
+            m.flush()
+            r = self.confine(self.a / "session", 'touch "$SYNC/ran"')
+            m[0:1] = b"A"
+            m.flush()
+        finally:
+            m.close()
+            os.close(fd)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the snapshot's lib/A.olean is not the sealed one", r.stderr)
+        self.assertFalse((self.sync / "ran").exists())
         self.assertFalse((self.a / "session").exists())
-        self.assertTrue((self.a / "session.failed" / "seen").exists())
 
     def test_the_mounts_are_read_only_through_proc(self):
         p, pid = self.start(self.a / "session")
@@ -207,23 +237,38 @@ class ConfineTest(unittest.TestCase):
             rc, _, err = self.finish(p)
         self.assertEqual(rc, 0, err)
 
-    def test_a_toolchain_or_runner_change_during_the_session_is_refused(self):
-        for what, f in [
-            ("toolchain", self.tc / "lib" / "libx.so.1"),
-            ("runner", self.runner / "erc20_any" / "session.sh"),
-        ]:
-            with self.subTest(what):
-                out = self.a / f"session-{what}"
-                for n in ("pid", "go"):
-                    (self.sync / n).unlink(missing_ok=True)
-                p, _ = self.start(out)
-                data = f.read_bytes()
-                f.write_bytes(data + b"\n")
-                f.write_bytes(data)
-                rc, _, err = self.finish(p)
-                self.assertEqual(rc, 1)
-                self.assertIn(f"the {what} was modified during the session", err)
-                self.assertFalse(out.exists())
+    def test_a_toolchain_or_runner_change_during_the_session_changes_nothing_it_runs(
+        self,
+    ):
+        cmd = (
+            WAIT
+            + ' && "$LEAN" > "$WORK/lean" && cat "$RUNNER/erc20_any/session.sh" > "$WORK/s"'
+        )
+        lean = self.tc / "bin" / "lean"
+        sess = self.runner / "erc20_any" / "session.sh"
+        old_lean, old_sess = lean.read_bytes(), sess.read_bytes()
+        p, _ = self.start(self.a / "session", cmd)
+        lean.write_text("#!/bin/sh\necho other\n")
+        sess.write_bytes(b"other")
+        rc, _, err = self.finish(p)
+        lean.write_bytes(old_lean)
+        sess.write_bytes(old_sess)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((self.a / "session" / "lean").read_text(), "lean\n")
+        self.assertEqual((self.a / "session" / "s").read_bytes(), old_sess)
+
+    def test_the_command_has_no_capabilities(self):
+        cmd = (
+            'grep ^CapEff: /proc/self/status > "$WORK/caps"; '
+            'mount -o remount,rw "$SEALED_ROOT" 2> "$WORK/remount" && echo remounted; '
+            'touch "$SEALED_ROOT/x" 2>> "$WORK/remount"; true'
+        )
+        r = self.confine(self.a / "session", cmd)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "")
+        out = self.a / "session"
+        self.assertEqual((out / "caps").read_text().split(), ["CapEff:", "0" * 16])
+        self.assertIn("Read-only file system", (out / "remount").read_text())
 
     def test_a_failed_command_publishes_nothing(self):
         r = self.confine(self.a / "session", 'echo x > "$WORK/x"; exit 3')
@@ -257,10 +302,10 @@ class ConfineTest(unittest.TestCase):
         (self.tc / "lib" / "out.so").unlink()
         f = self.a / "snapshot/lib/A.olean"
         os.chmod(f, 0o600)
-        f.write_bytes(b"A")
+        f.write_bytes(b"Z")
         os.chmod(f, 0o400)
         r = self.confine(self.a / "s-snap", marker)
-        self.assertIn("lib/A.olean was modified after the seal", r.stderr)
+        self.assertIn("the snapshot's lib/A.olean is not the sealed one", r.stderr)
         self.assertFalse((self.sync / "ran").exists())
 
     def test_an_existing_or_covered_out_is_refused(self):

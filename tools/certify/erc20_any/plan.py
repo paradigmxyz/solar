@@ -5,10 +5,15 @@ kernel replay and the negatives consume instead of the checkout.
     plan.py seal OUT --closure LISTING --toolchain DIR
     plan.py sealed SEAL_JSON SHA256 [--root DIR]
     plan.py bind FRESH_JSON STATEMENT_LEAN
+    plan.py claim-env FRESH_JSON STATEMENT_LEAN --pins PINS
     plan.py claim FRESH_JSON STATEMENT_LEAN --pins PINS
+    plan.py preflight SEAL_JSON SHA256 TOOLCHAIN_FILES [--record FILE]
+    plan.py pinned ENV_LOG --pins P --pins-sha SHA256 --seal S --seal-sha SHA256
+                   --toolchain-files F [--record FILE]
     plan.py pins LIB_DIR...
     plan.py write LEAN_DIR WORK --fresh F --statement S --check-final C --bind B --bind-log L
-                  --bind-time T --claim B --claim-log L --claim-time T --gen-check L
+                  --bind-time T --claim B --claim-log L --claim-time T --claim-env B
+                  --claim-env-log L --claim-env-time T --gen-check L
                   --gen-check-time T --pins P --pins-sha SHA256 --toolchain-files F
                   --runner-files F --session F --seal F --seal-sha SHA256 --certify-sha SHA256
                   --solar BIN [--root DIR] [--record FILE]
@@ -32,29 +37,40 @@ any descriptor, a chmod, a rename or a new link changes a ctime, which no unpriv
 can set back, even when the bytes are restored. seal writes OUT/seal.json, read-only and never
 replaced, with each module's olean (relative to the snapshot), each file's SHA-256 and every
 stamp, and prints its SHA-256 (also OUT/seal.json.sha256). It refuses an OUT that already holds a
-snapshot. Every later step reads the snapshot in confine.py's private session, where it is a
-read-only bind mount at SEALED_ROOT that no rename outside can move, with LEAN_PATH and
-LEAN_SYSROOT naming only it. sealed refuses unless the snapshot (at --root, by default where it
-was sealed) is exactly the sealed files and directories: none extra or missing, none changed, none
-with another stamp, no symlink and nothing writable; the root's own problems are reported first.
+snapshot. Every later step reads the snapshot in confine.py's private session, where it is the
+session's own copy at SEALED_ROOT, checked against the seal, with LEAN_PATH and LEAN_SYSROOT naming
+only it. sealed refuses unless the snapshot (at --root, by default where it was sealed) is exactly
+the sealed files and directories: none extra or missing, none changed, no symlink and nothing
+writable, and where it was sealed none with another stamp (a copy elsewhere has its own); the
+root's own problems are reported first.
 
 bind prints the Lean source that binds the checked theorem to the fresh emit, run in the session
 after check-final: STATEMENT_LEAN, the statement module gen.py --check generated, must have the
 claim's shape (one runtimeBytes, the fresh emit's runtime bytes, and a Statement whose last
 conjunct is Expected src specAny runtimeBytes and Expected src specScoped runtimeBytes and which
-binds the stage export's bytecode to runtimeBytes); the source elaborates that text again in
-Certified.erc20_any.Bind, beside the checked modules, then checks that runtimeBytes is the fresh
-emit's runtime bytes (decide +kernel), that every constant Bind.Statement reaches in Bind is the
-checked Final constant of the same name with the same kind, type and value, that the checked
-Final.final is a theorem whose type is Final.Statement, and that the checked claim is exactly
-EXPECTED applied to Final.src, specAny or specScoped and runtimeBytes after the same closed
-arguments. It prints the module of every constant the claim reaches ("module M") and a canonical
-text of each constant of Final it reaches ("claim TEXT"). claim prints the source that elaborates
-the statement's definitions again, without Statement, in Certified.erc20_any.Claim, importing
-only those of the statement's imports the base pins hold, and prints the same texts for the
-constants src, specAny, specScoped and runtimeBytes reach there, and every module of its
-environment ("env M"). pins prints the base pins of a build: every .olean, .olean.private and
-.olean.server under each LIB_DIR with its SHA-256, as the independently built and admitted base
+binds the stage export's bytecode to runtimeBytes). The source imports Lean alone and reads the
+checked environment, the closure of erc20_any.Final, from the snapshot as data (importModules
+with loadExts := false, as certify reads it): no initializer, macro, elaborator, attribute or
+other code of its modules runs, and nothing of them is in scope. It checks that Final.final is a
+theorem whose type is Final.Statement and that the claim, the statement's last conjunct, is
+exactly EXPECTED applied to Final.src, specAny or specScoped and runtimeBytes after the same
+closed arguments, and prints the module of every constant the claim reaches ("module M") and a
+canonical text of each constant of Final it reaches ("claim TEXT"); a reached constant of the
+statement module must be under Final. claim prints the source that elaborates the statement's
+definitions again, runtimeBytes among them, without Statement, in Certified.erc20_any.Claim,
+importing only those of the statement's imports the base pins hold (and Lean.Elab.Command), and
+prints the same texts for the constants src, specAny, specScoped and runtimeBytes reach there,
+and every module of its environment ("env M"). claim-env prints the source that lists that
+environment without running any of its modules: the closure of the claim's imports read as data
+("env M"). preflight refuses a snapshot whose lib holds a module with the name of a module of the
+recorded toolchain (TOOLCHAIN_FILES, the session's list, must hash to --record), which lean would
+load in its place. pinned refuses, before the claim's lean process runs, unless every module of
+the claim's environment (ENV_LOG, claim-env's listing) resolves, as Lean resolves it in the
+session (the snapshot's lib, then its sys/lib/lean, then the toolchain), to the base pins' files
+or the recorded toolchain's: each of its LOAD_EXTS files (.olean, .olean.private, .olean.server,
+.ir and .ir.sig, what Lean opens to import a module; the .ir files hold the code the interpreter
+runs for it), present exactly where the pins have it. pins prints the base pins of a build: every
+LOAD_EXTS file under each LIB_DIR with its SHA-256, as the independently built and admitted base
 gives them.
 
 write records, after a passing session, WORK/run.json: the checkout and its HEAD, the replay's
@@ -67,15 +83,17 @@ lakefile and lake manifest), and every module of the final theorem's closure. It
 the seal holds at --root (by default SEALED_ROOT), check-final read every module from the
 snapshot there and no other, the session's toolchain list is the one --record (by default
 tools/certify/toolchain.sha256) records and the snapshot's toolchain modules are its files, the
-session record names this seal and certify, gen.py --check accepted the generation, the binding
-and the claim are the generated statement's and passed, they printed the same claim texts, and
-every module the checked claim reaches and every module of the claim's environment resolves, as
-Lean resolves it in the session (the snapshot's lib, then its sys/lib/lean, then the toolchain),
-to the base pins' files or the recorded toolchain's, apart from the statement module. It writes
+session record names this seal and certify, gen.py --check accepted the generation, the binding,
+the claim and the listing of its environment are the generated statement's and passed, the
+binding and the claim printed the same claim texts, the claim's environment is the one listed
+before it ran, no lib module of the snapshot is a toolchain module's, and every module the checked
+claim reaches and every module of the claim's environment resolves, as Lean resolves it in the
+session, to the base pins' files or the recorded toolchain's, apart from the statement module. It writes
 the manifest read-only, never replacing one, and prints its SHA-256 (also WORK/run.json.sha256).
 
 verify refuses unless RUN_JSON has SHA256, every recorded file still has its digest, the seal
-holds (bytes and stamps, at --root) and the run's toolchain is the one --record records. field
+holds (at --root: bytes, and stamps where it was sealed) and the run's toolchain is the one
+--record records. field
 prints one value (a dotted KEY) of the manifest with SHA256. closure refuses unless a module
 listing (check-final --closure) resolves exactly the manifest's modules to the same paths. receipt
 refuses unless a replay receipt (certify replay --receipt) replayed the manifest's theorem and
@@ -98,7 +116,6 @@ NAME = "erc20_any"
 SCHEMA = "erc20_any-run/4"
 SEAL_SCHEMA = "erc20_any-seal/3"
 FINAL_NS = f"Certified.{NAME}.Final"
-BIND_NS = f"Certified.{NAME}.Bind"
 CLAIM_NS = f"Certified.{NAME}.Claim"
 STATEMENT_MOD = f"{NAME}.Statement"
 # The claim's predicate: each conjunct of the claim applies it to src, a spec and runtimeBytes.
@@ -108,8 +125,11 @@ EXPECTED = "SolidCore.Verify.Generic.Expected"
 ROOT = "/var/tmp/erc20_any"
 SEALED_ROOT = f"{ROOT}/sealed"
 TC_ROOT = f"{ROOT}/tc"
-# The files of a module Lean reads its constants from.
-OLEAN_EXTS = (".olean", ".olean.private", ".olean.server")
+# The files of a module Lean opens when it imports it: on the recorded toolchain an import fails
+# when any of them is unreadable, also with loadExts := false, and never opens the .ilean. The .ir
+# and .ir.sig hold the code the interpreter runs for the module (its initializers, macros,
+# elaborators and attributes), so the pins cover them with the constants.
+LOAD_EXTS = (".olean", ".olean.private", ".olean.server", ".ir", ".ir.sig")
 RECORD = pathlib.Path(__file__).resolve().parent.parent / "toolchain.sha256"
 # The statement's claim and its bytes conjunct, as gen.py writes them: the byte argument of both
 # Expected conjuncts is runtimeBytes, which the stage export's bytecode equals.
@@ -329,13 +349,16 @@ def load(path, sha, schema=SCHEMA, what="run manifest"):
 
 def seal_problems(s, root=None):
     """Why the snapshot, at ROOT (by default where it was sealed), is not exactly the sealed files,
-    or []. The root's own problems come first."""
+    or []. The root's own problems come first. At any other ROOT the snapshot is a copy, such as
+    confine.py's (new files the session wrote and hashed), and the stamps, which are the copy's,
+    are not compared."""
     snap = root or s["snapshot"]
     st = os.lstat(snap) if os.path.lexists(snap) else None
     if st is None or not stat.S_ISDIR(st.st_mode):
         return [f"{snap} is not a directory"]
+    copy = os.path.realpath(snap) != os.path.realpath(s["snapshot"])
     bad = [f"{snap} is writable"] if st.st_mode & 0o222 else []
-    if stamp(snap) != s["dirs"].get("."):
+    if not copy and stamp(snap) != s["dirs"].get("."):
         bad.append(f"{snap} was modified after the seal")
     seen, seen_dirs = set(), {"."}
     for d, dirs, fs in os.walk(snap):
@@ -352,7 +375,7 @@ def seal_problems(s, root=None):
                 seen_dirs.add(rel)
                 if rel not in s["dirs"]:
                     bad.append(f"{rel}/ is not sealed")
-                elif stamp(p) != s["dirs"][rel]:
+                elif not copy and stamp(p) != s["dirs"][rel]:
                     bad.append(f"{rel}/ was modified after the seal")
                 continue
             if not stat.S_ISREG(st.st_mode):
@@ -364,7 +387,7 @@ def seal_problems(s, root=None):
                 bad.append(f"{rel} is not sealed")
             elif digest(p) != want:
                 bad.append(f"{rel} changed")
-            if want is not None and stamp(p) != s["stamps"].get(rel):
+            if not copy and want is not None and stamp(p) != s["stamps"].get(rel):
                 bad.append(f"{rel} was modified after the seal")
     bad += [f"{rel} is missing" for rel in s["files"] if rel not in seen]
     bad += [f"{rel}/ is missing" for rel in s["dirs"] if rel not in seen_dirs]
@@ -386,49 +409,6 @@ def sealed(args):
         fail("usage: plan.py sealed SEAL_JSON SHA256 [--root DIR]")
     s = load_seal(args[0], args[1], args[3] if len(args) == 4 else None)
     print(f"sealed: {len(s['files'])} files of {len(s['modules'])} modules")
-
-
-# The comparison, in the checked environment, of the snapshot's statement with the statement
-# module's text elaborated again in BIND_NS: from BIND_NS.Statement, every constant of BIND_NS it
-# reaches must be the FINAL_NS constant of the same name, of the same kind, universe parameters,
-# type and value (with BIND_NS read as FINAL_NS), none may name FINAL_NS itself, and the checked
-# theorem FINAL_NS.final must be a theorem whose type is the constant FINAL_NS.Statement.
-CHECK = """open Lean Elab Command in
-run_cmd do
-  let env ← getEnv
-  let b := "@B@".toName
-  let f := "@F@".toName
-  let ren : Expr → Expr := fun e => e.replace fun
-    | .const n us => if b.isPrefixOf n then some (.const (n.replacePrefix b f) us) else none
-    | _ => none
-  let kind : ConstantInfo → String := fun
-    | .defnInfo d => match d.safety with
-      | .safe => "def" | .unsafe => "unsafe def" | .partial => "partial def"
-    | .thmInfo _ => "theorem" | .axiomInfo _ => "axiom" | .opaqueInfo _ => "opaque"
-    | .quotInfo _ => "quot" | .inductInfo _ => "inductive" | .ctorInfo _ => "constructor"
-    | .recInfo _ => "recursor"
-  let mut todo := #[b ++ "Statement".toName]
-  let mut seen : NameSet := {}
-  while !todo.isEmpty do
-    let n := todo.back!
-    todo := todo.pop
-    if seen.contains n then continue
-    seen := seen.insert n
-    let some bc := env.find? n | throwError "bind: {n} is not defined"
-    let m := n.replacePrefix b f
-    let some fc := env.find? m | throwError "bind: the checked environment has no {m}"
-    let bv := bc.value? (allowOpaque := true)
-    unless kind fc == kind bc && fc.levelParams == bc.levelParams && fc.type == ren bc.type &&
-        fc.value? (allowOpaque := true) == bv.map ren do
-      throwError "bind: the checked {m} is not the statement module's"
-    for c in bc.type.getUsedConstants ++ (bv.map (·.getUsedConstants)).getD #[] do
-      if f.isPrefixOf c then throwError "bind: {n} names {c}"
-      if b.isPrefixOf c then todo := todo.push c
-  let fin := f ++ "final".toName
-  let some fi := env.find? fin | throwError "bind: the checked environment has no {fin}"
-  unless (fi matches .thmInfo _) && fi.type == .const (f ++ "Statement".toName) [] do
-    throwError "bind: {fin} is not a theorem whose type is {f}.Statement"
-"""
 
 
 # The canonical text of a constant of the claim's namespace, and the walk from the claim's roots,
@@ -491,8 +471,9 @@ def const (p : Name) (c : ConstantInfo) : Except String String := do
     expr p c.type ++ " " ++ v
 
 /-- Every constant ROOTS reach through types, values (not theorems' proofs) and inductives'
-constructors: the modules of the imported ones, and the text of each one under P. -/
-def reach (env : Environment) (p : Name) (roots : Array Name) :
+constructors: the modules of the imported ones, and the text of each one under P. A reached
+constant of the module OWN must be under P, where its text is compared. -/
+def reach (env : Environment) (p : Name) (own : Name) (roots : Array Name) :
     Except String (Array Name × Array String) := do
   let mut todo := roots
   let mut seen : NameSet := {}
@@ -507,6 +488,7 @@ def reach (env : Environment) (p : Name) (roots : Array Name) :
     let some c := env.find? n | throw s!"{n} is not defined"
     if let some i := env.getModuleIdxFor? n then
       let m := env.header.moduleNames[i]!
+      if m == own && !p.isPrefixOf n then throw s!"{n} of {m} is not under {p}"
       unless modSeen.contains m do
         modSeen := modSeen.insert m
         mods := mods.push m
@@ -524,21 +506,31 @@ end ERC20AnyEnc
 
 """
 
-# In the checked environment: the claim, the last conjunct of FINAL_NS.Statement, must be exactly
-# EXPECTED applied to FINAL_NS.src, specAny and runtimeBytes, and to src, specScoped and
-# runtimeBytes, after the same closed arguments; then the module of every constant it reaches
-# ("module M") and the text of each constant of FINAL_NS it reaches ("claim TEXT"), one per line.
-CLAIM_CHECK = """open Lean Elab Command in
-run_cmd do
-  let env ← getEnv
+# The binding, in a lean process that imports Lean alone: the checked environment, the import
+# closure of @M@ read from the snapshot's files with loadExts := false (as certify reads it), so no
+# initializer, macro, elaborator, attribute or other code of its modules runs, and nothing it holds
+# is in scope of this source. FINAL_NS.final must be a theorem whose type is FINAL_NS.Statement; the
+# claim, the last conjunct of FINAL_NS.Statement, must be exactly EXPECTED applied to FINAL_NS.src,
+# specAny and runtimeBytes, and to src, specScoped and runtimeBytes, after the same closed
+# arguments; then the module of every constant it reaches ("module M") and the text of each
+# constant of FINAL_NS it reaches ("claim TEXT"), one per line. A constant of the statement module
+# it reaches must be under FINAL_NS.
+BIND_RUN = """open Lean in
+#eval show IO Unit from do
+  let fail (m : String) : IO Unit := throw (IO.userError ("bind: " ++ m))
+  let env ← importModules #[{ module := "@M@".toName }] {} (loadExts := false)
   let f := "@F@".toName
   let andN := "And".toName
-  let some st := env.find? (f ++ "Statement".toName) | throwError "bind: no {f}.Statement"
-  let some v := st.value? | throwError "bind: {f}.Statement is not a definition"
+  let fin := f ++ "final".toName
+  let some fi := env.find? fin | fail s!"the checked environment has no {fin}"
+  unless (fi matches .thmInfo _) && fi.type == .const (f ++ "Statement".toName) [] do
+    fail s!"{fin} is not a theorem whose type is {f}.Statement"
+  let some st := env.find? (f ++ "Statement".toName) | fail s!"no {f}.Statement"
+  let some v := st.value? | fail s!"{f}.Statement is not a definition"
   let mut c := v.consumeMData
   while c.isAppOfArity andN 2 && c.appArg!.consumeMData.isAppOfArity andN 2 do
     c := c.appArg!.consumeMData
-  unless c.isAppOfArity andN 2 do throwError "bind: {f}.Statement is not a conjunction"
+  unless c.isAppOfArity andN 2 do fail s!"{f}.Statement is not a conjunction"
   let mut pre : Option (Array Expr) := none
   for (e, s) in [(c.appFn!.appArg!.consumeMData, "specAny"), (c.appArg!.consumeMData, "specScoped")] do
     let args := e.getAppArgs
@@ -549,12 +541,12 @@ run_cmd do
         args[n - 2]! == .const (f ++ s.toName) [] &&
         args[n - 1]! == .const (f ++ "runtimeBytes".toName) [] &&
         lead.all (fun a => !a.hasLooseBVars && !a.hasFVar && !a.hasMVar) do
-      throwError "bind: the claim of {f}.Statement is not @E@ src {s} runtimeBytes"
+      fail s!"the claim of {f}.Statement is not @E@ src {s} runtimeBytes"
     if let some q := pre then
-      unless q == lead do throwError "bind: the claim's conjuncts differ before src"
+      unless q == lead do fail "the claim's conjuncts differ before src"
     pre := some lead
-  match ERC20AnyEnc.reach env f c.getUsedConstants with
-  | .error e => throwError "bind: {e}"
+  match ERC20AnyEnc.reach env f "@S@".toName c.getUsedConstants with
+  | .error e => fail e
   | .ok (mods, encs) =>
     for m in mods.qsort (·.toString < ·.toString) do IO.println s!"module {m}"
     for e in encs.qsort (· < ·) do IO.println s!"claim {e}"
@@ -568,11 +560,20 @@ run_cmd do
   let env ← getEnv
   let p := "@C@".toName
   let roots := #["src", "specAny", "specScoped", "runtimeBytes"].map (p ++ ·.toName)
-  match ERC20AnyEnc.reach env p roots with
+  match ERC20AnyEnc.reach env p .anonymous roots with
   | .error e => throwError "claim: {e}"
   | .ok (_, encs) =>
     for m in env.header.moduleNames.qsort (·.toString < ·.toString) do IO.println s!"env {m}"
     for e in encs.qsort (· < ·) do IO.println s!"claim {e}"
+"""
+
+# The claim's environment, listed before any of its modules runs: in a lean process that imports
+# Lean alone, the import closure of the claim's imports read with loadExts := false, every module
+# of it ("env M").
+CLAIM_ENV_RUN = """open Lean in
+#eval show IO Unit from do
+  let env ← importModules #[@I@] {} (loadExts := false)
+  for m in env.header.moduleNames.qsort (·.toString < ·.toString) do IO.println s!"env {m}"
 """
 
 
@@ -611,35 +612,46 @@ def statement_parts(text, runtime):
 
 
 def bind_source(runtime, statement):
-    """The binding of the checked statement to the fresh emit, in the snapshot's environment:
-    runtimeBytes is the fresh emit's runtime bytes (decide +kernel), and the checked statement and
-    every constant it reaches are the statement module's own (STATEMENT, elaborated again in
-    BIND_NS)."""
-    imports, body = statement_parts(statement, runtime)
-    again = (
-        "\n".join(body)
-        .replace(f"namespace {FINAL_NS}", f"namespace {BIND_NS}")
-        .replace(f"end {FINAL_NS}", f"end {BIND_NS}")
-        .strip("\n")
-    )
-    nums = [str(b) for b in runtime]
-    rows = [", ".join(nums[i : i + 24]) for i in range(0, len(nums), 24)]
+    """The binding of the checked theorem to the fresh emit: STATEMENT, the statement module
+    gen.py --check generated, must have the claim's shape (statement_parts); the source reads the
+    checked environment as data (BIND_RUN) and prints what the claim of the checked statement
+    reaches. That claim's texts are compared with the claim's (claim_source), which elaborates
+    STATEMENT's own text, runtimeBytes included."""
+    statement_parts(statement, runtime)
     return (
-        "\n".join(imports)
-        + f"\nimport {NAME}.Final\nimport Lean.Elab.Command\n\n"
-        + "-- Written by plan.py bind: the statement module's text, elaborated again in\n"
-        + f"-- {BIND_NS}, then the checks of the checked environment against it.\n\n"
-        + again
-        + "\n\nset_option maxRecDepth 100000 in\n"
-        + f"example : {FINAL_NS}.runtimeBytes =\n"
-        + "    ["
-        + ",\n     ".join(rows)
-        + "] := by\n"
-        + "  decide +kernel\n\n"
-        + CHECK.replace("@B@", BIND_NS).replace("@F@", FINAL_NS)
-        + "\n"
+        "import Lean\n\n"
+        + "-- Written by plan.py bind: the checked environment, read from the snapshot as data,\n"
+        + "-- and the claim of its statement.\n\n"
         + ENC
-        + CLAIM_CHECK.replace("@F@", FINAL_NS).replace("@E@", EXPECTED)
+        + BIND_RUN.replace("@M@", f"{NAME}.Final")
+        .replace("@F@", FINAL_NS)
+        .replace("@E@", EXPECTED)
+        .replace("@S@", STATEMENT_MOD)
+    )
+
+
+def claim_imports(runtime, statement, pins):
+    """The imports of the claim: those of the statement module's imports the base pins hold, then
+    Lean.Elab.Command."""
+    imports, _ = statement_parts(statement, runtime)
+    mods = pinned_modules(pins)
+    keep = [i for i in imports if i[len("import ") :].strip() in mods]
+    if not keep:
+        fail("the statement module imports no pinned module")
+    return keep + ["import Lean.Elab.Command"]
+
+
+def claim_env_source(runtime, statement, pins):
+    """The listing of the claim's environment (CLAIM_ENV_RUN), which runs none of its modules."""
+    mods = [
+        i[len("import ") :].strip() for i in claim_imports(runtime, statement, pins)
+    ]
+    return (
+        "import Lean\n\n"
+        + "-- Written by plan.py claim-env: the modules of the claim's environment, read as data.\n\n"
+        + CLAIM_ENV_RUN.replace(
+            "@I@", ", ".join(f'{{ module := "{m}".toName }}' for m in mods)
+        )
     )
 
 
@@ -650,11 +662,8 @@ def claim_source(runtime, statement, pins):
     every constant of CLAIM_NS that src, specAny, specScoped and runtimeBytes reach and every
     module of the environment. A module that is not pinned cannot change how the claim
     elaborates: no notation, instance or macro of it is in scope."""
-    imports, body = statement_parts(statement, runtime)
-    mods = pinned_modules(pins)
-    keep = [i for i in imports if i[len("import ") :].strip() in mods]
-    if not keep:
-        fail("the statement module imports no pinned module")
+    _, body = statement_parts(statement, runtime)
+    keep = claim_imports(runtime, statement, pins)
     text = "\n".join(body) + "\n"
     st = re.search(
         r"^(/--[^\n]*-/\n)?def Statement : Prop :=\n(?:  .*\n)+", text, re.MULTILINE
@@ -667,7 +676,7 @@ def claim_source(runtime, statement, pins):
     )
     return (
         "\n".join(keep)
-        + "\nimport Lean.Elab.Command\n\n"
+        + "\n\n"
         + "-- Written by plan.py claim: the claim's definitions of the statement module, elaborated\n"
         + f"-- again in {CLAIM_NS} with only the pinned modules it imports.\n\n"
         + rest
@@ -692,7 +701,7 @@ def read_pins(path, sha):
             not m
             or m[2] in pins
             or ".." in m[2].split("/")
-            or not m[2].endswith(OLEAN_EXTS)
+            or not m[2].endswith(LOAD_EXTS)
         ):
             fail(f"{path}: bad pin line {ln[:120]!r}")
         pins[m[2]] = m[1]
@@ -712,13 +721,13 @@ def pin_problem(m, s, pins, tcl):
     rel = m.replace(".", "/")
     files = s["files"]
     if f"lib/{rel}.olean" in files:
-        for ext in OLEAN_EXTS:
+        for ext in LOAD_EXTS:
             got, want = files.get(f"lib/{rel}{ext}"), pins.get(f"{rel}{ext}")
             if got != want:
                 return f"{m} is not the pinned base build's ({rel}{ext})"
         return None
     if f"sys/lib/lean/{rel}.olean" in files:
-        for ext in OLEAN_EXTS:
+        for ext in LOAD_EXTS:
             got = files.get(f"sys/lib/lean/{rel}{ext}")
             if got is not None and got != tcl.get(f"./lib/lean/{rel}{ext}"):
                 return f"{m} is not the recorded toolchain's"
@@ -726,6 +735,72 @@ def pin_problem(m, s, pins, tcl):
     if f"./lib/lean/{rel}.olean" in tcl:
         return None
     return f"{m} is in neither the snapshot nor the toolchain"
+
+
+def shadow_problems(s, tcl):
+    """The snapshot's lib modules that have a module name of the recorded toolchain (TCL, its file
+    list): Lean would load them for the toolchain's module, before the toolchain."""
+    bad = set()
+    for key in s["files"]:
+        if key.startswith("lib/"):
+            rel = key[len("lib/") :]
+            for ext in (*LOAD_EXTS, ".ilean"):
+                if rel.endswith(ext):
+                    rel = rel[: -len(ext)]
+                    break
+            if f"./lib/lean/{rel}.olean" in tcl:
+                bad.add(f"lib/{rel} is the toolchain's module {rel.replace('/', '.')}")
+    return sorted(bad)
+
+
+def preflight(args):
+    """Before any lean process of the session: no module of the snapshot's lib has the name of a
+    module of the recorded toolchain, so the Lean that bind, claim-env and claim import is the
+    toolchain's."""
+    (seal_json, seal_sha, tc_files), f = flags(
+        args,
+        3,
+        ("record",),
+        "plan.py preflight SEAL_JSON SHA256 TOOLCHAIN_FILES [--record FILE]",
+    )
+    s = load(seal_json, seal_sha, SEAL_SCHEMA, "seal")
+    tcl = toolchain_files(tc_files, f.get("record", RECORD))
+    if bad := shadow_problems(s, tcl):
+        fail(f"the snapshot shadows the toolchain ({len(bad)}): " + "; ".join(bad[:10]))
+    print("preflight: no module of the snapshot's lib is a toolchain module")
+
+
+def pinned_problems(env_mods, s, pins, tcl):
+    return [x for m in env_mods if (x := pin_problem(m, s, pins, tcl))]
+
+
+def pinned(args):
+    """Before the claim's lean process imports its modules (and runs their initializers and
+    code): every module of the claim's environment (claim-env's listing, ENV_LOG) resolves to the
+    base pins' files or the recorded toolchain's, each of its LOAD_EXTS files."""
+    (env_log,), f = flags(
+        args,
+        1,
+        ("pins", "pins-sha", "seal", "seal-sha", "toolchain-files", "record"),
+        "plan.py pinned ENV_LOG --pins P --pins-sha SHA256 --seal S --seal-sha SHA256 "
+        "--toolchain-files F [--record FILE]",
+    )
+    for k in ("pins", "pins-sha", "seal", "seal-sha", "toolchain-files"):
+        if k not in f:
+            fail(f"plan.py pinned needs --{k}")
+    s = load(f["seal"], f["seal-sha"], SEAL_SCHEMA, "seal")
+    tcl = toolchain_files(f["toolchain-files"], f.get("record", RECORD))
+    pins = read_pins(f["pins"], f["pins-sha"])
+    env_mods = lines_of(env_log, ("env",))["env"]
+    if not env_mods:
+        fail(f"{env_log} lists no module")
+    bad = shadow_problems(s, tcl) + pinned_problems(env_mods, s, pins, tcl)
+    if bad:
+        fail(
+            f"the claim's environment holds modules that are not pinned ({len(bad)}): "
+            + "; ".join(bad[:10])
+        )
+    print(f"pinned: the {len(env_mods)} modules of the claim's environment")
 
 
 def pins_cmd(args):
@@ -736,7 +811,7 @@ def pins_cmd(args):
     for lib in args:
         for d, _, fs in os.walk(lib):
             for n in fs:
-                if n.endswith(OLEAN_EXTS):
+                if n.endswith(LOAD_EXTS):
                     rel = os.path.relpath(os.path.join(d, n), lib)
                     if rel in rows:
                         fail(f"{rel} is in two of the build's libraries")
@@ -757,6 +832,18 @@ def claim(args):
         fail(f"cannot read the statement module or the pins: {e}")
     pins = read_pins(args[3], hashlib.sha256(pins_body).hexdigest())
     sys.stdout.write(claim_source(runtime_of(args[0]), statement, pins))
+
+
+def claim_env(args):
+    if len(args) != 4 or args[2] != "--pins":
+        fail("usage: plan.py claim-env FRESH_JSON STATEMENT_LEAN --pins PINS")
+    try:
+        statement = pathlib.Path(args[1]).read_text()
+        pins_body = pathlib.Path(args[3]).read_bytes()
+    except OSError as e:
+        fail(f"cannot read the statement module or the pins: {e}")
+    pins = read_pins(args[3], hashlib.sha256(pins_body).hexdigest())
+    sys.stdout.write(claim_env_source(runtime_of(args[0]), statement, pins))
 
 
 def bind(args):
@@ -825,6 +912,9 @@ def write(args):
             "claim",
             "claim-log",
             "claim-time",
+            "claim-env",
+            "claim-env-log",
+            "claim-env-time",
             "gen-check",
             "gen-check-time",
             "pins",
@@ -897,13 +987,18 @@ def write(args):
             fail(
                 f"{names['claim']} is not the claim of the generated statement and the pins"
             )
-        for k in ("bind-time", "claim-time"):
+        if names["claim-env"].read_text() != claim_env_source(runtime, statement, pins):
+            fail(f"{names['claim-env']} does not list the claim's environment")
+        for k in ("bind-time", "claim-time", "claim-env-time"):
             if not passed(names[k]):
                 fail(f"the {k[:-5]} did not pass ({names[k]})")
     except OSError as e:
         fail(f"the binding is incomplete: {e}")
     b = lines_of(names["bind-log"], ("module", "claim"))
     c = lines_of(names["claim-log"], ("env", "claim"))
+    ce = lines_of(names["claim-env-log"], ("env",))
+    if not c["env"] or c["env"] != ce["env"]:
+        fail("the claim's environment is not the one listed and pinned before it ran")
     if not b["claim"] or b["claim"] != c["claim"]:
         fail(
             "the checked claim is not the claim elaborated from the pinned modules alone"
@@ -911,7 +1006,7 @@ def write(args):
     if STATEMENT_MOD not in b["module"]:
         fail(f"the checked claim reaches no constant of {STATEMENT_MOD}")
     used = dict.fromkeys([x for x in b["module"] if x != STATEMENT_MOD] + c["env"])
-    bad = [x for mod in used if (x := pin_problem(mod, s, pins, tcl))]
+    bad = shadow_problems(s, tcl) + pinned_problems(used, s, pins, tcl)
     if bad:
         fail(
             f"the claim rests on modules that are not pinned ({len(bad)}): "
@@ -1088,6 +1183,9 @@ def main():
         "sealed": sealed,
         "bind": bind,
         "claim": claim,
+        "claim-env": claim_env,
+        "preflight": preflight,
+        "pinned": pinned,
         "pins": pins_cmd,
         "write": write,
         "verify": verify,

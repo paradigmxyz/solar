@@ -20,16 +20,18 @@
 # snapshot (plan.py seal: the closure of erc20_any.Final as the build resolved it, copied into new
 # read-only files no other descriptor can write, hashed and stamped). Then, in confine.py's private
 # session (its own mount namespace, where the snapshot, the toolchain, certify and this runner are
-# read-only bind mounts at fixed paths nothing outside can rename, each checked before and after;
-# session.sh run): check-final; gen.py --check, which writes the statement it generated; the
-# binding (plan.py bind: in the checked environment, the statement is that text elaborated again,
-# runtimeBytes is the fresh emit's runtime bytes by decide +kernel, and the claim is Expected of
-# src, specAny or specScoped and runtimeBytes); the claim (plan.py claim: the claim's definitions
-# elaborated again with only pinned modules imported, which must give the checked constants
-# exactly); the run manifest (plan.py write, which also refuses unless every module the checked
-# claim reaches, and every module of the claim's environment, is the base pins' or the recorded
-# toolchain's). The session publishes its files to OUT/session only when all of that passed and
-# the snapshot, toolchain, certify and runner held. Each step's exit and peak RSS go to OUT/steps
+# copies the session made on its own read-only tmpfs and checked against the seal, the toolchain
+# record and the certify digest; session.sh run): gen.py --check, which writes the statement it
+# generated; plan.py preflight; check-final; the binding (plan.py bind: the checked environment
+# read as data, no code of its modules run; final is a theorem of Statement and the claim is
+# Expected of src, specAny or specScoped and runtimeBytes); the listing of the claim's
+# environment, read as data too; plan.py pinned (every module of it, each file Lean opens for it,
+# is the base pins' or the recorded toolchain's); only then the claim (plan.py claim: the claim's
+# definitions elaborated again with only pinned modules imported, which must give the checked
+# constants exactly); the run manifest (plan.py write, which also refuses unless every module the
+# checked claim reaches, and every module of the claim's environment, is the base pins' or the
+# recorded toolchain's). The session publishes its files to OUT/session only when all of that
+# passed and its copies held. Each step's exit and peak RSS go to OUT/steps
 # and OUT/session/steps. The run manifest, OUT/session/run.json, records what check-final
 # accepted: the checkout's HEAD, the fresh emit, the certify and solar executables, the toolchain,
 # the seal, the pins, the session's outputs (by name, beside the manifest), every input file's

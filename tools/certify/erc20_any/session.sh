@@ -4,16 +4,25 @@
 #
 #   confine.py ... --out DIR -- bash -c '"$RUNNER/erc20_any/session.sh" run|replay|neg'
 #
-# so this script, plan.py, gen.py and neg_check.py are read from the session's read-only mount of
-# the runner (RUNNER), lean and certify from its mounts (LEAN, CERTIFY) and every import from the
-# sealed snapshot (LEAN_PATH, LEAN_SYSROOT). Each mode writes only to WORK, which confine.py
-# publishes to DIR when this script exits 0 and the snapshot, toolchain, certify and runner held.
+# so this script, plan.py, gen.py and neg_check.py are read from the session's read-only copy of
+# the runner (RUNNER), lean and certify from its copies (LEAN, CERTIFY) and every import from its
+# copy of the sealed snapshot (LEAN_PATH, LEAN_SYSROOT). Each mode writes only to WORK, which
+# confine.py publishes to DIR when this script exits 0 and the copies held.
 #
 # run (run.sh; ERC20_ANY_LEAN, _FRESH, _FLAT_SHA, _SEAL_SHA, _PINS, _PINS_SHA,
-#   _CERTIFY_SHA, _SOLAR): check-final; gen.py --check, which writes the statement module it
-#   generated to WORK/Statement.lean; the binding (plan.py bind) and the claim (plan.py claim) of
-#   that text, each run by lean; the run manifest (plan.py write, whose SHA-256 is the only
-#   output on stdout).
+#   _CERTIFY_SHA, _SOLAR): gen.py --check, which writes the statement module it generated to
+#   WORK/Statement.lean; the sources of the binding (plan.py bind), the claim's environment
+#   (plan.py claim-env) and the claim (plan.py claim) of that text; plan.py preflight; then the
+#   steps that run Lean, in this order:
+#   - check-final (certify, which reads the snapshot's modules as data);
+#   - the binding and the listing of the claim's environment, each a lean process that imports
+#     Lean alone and reads the modules it checks as data (loadExts := false), so no code of the
+#     snapshot's modules runs;
+#   - plan.py pinned: every module of that environment, each file Lean opens for it (.olean,
+#     .olean.private, .olean.server, .ir, .ir.sig), is the base pins' or the recorded toolchain's;
+#   - only then the claim, the one lean process that imports modules and so runs their code
+#     (initializers, macros, elaborators): pinned modules and the toolchain alone;
+#   and the run manifest (plan.py write, whose SHA-256 is the only output on stdout).
 # replay (replay.sh; ERC20_ANY_RUN, RUN_SHA256, ERC20_ANY_SHARDS, _MB): the kernel replay of the
 #   manifest's closure (certify replay) between two plan.py verify, checked by plan.py closure and
 #   receipt; WORK/summary.
@@ -37,22 +46,31 @@ run() {
   local lean=$ERC20_ANY_LEAN
   cp "$ERC20_ANY_FRESH" "$w/fresh.json" && cp "$ERC20_ANY_PINS" "$w/pins" || exit 1
   cd "$lean" || exit 1
-  # check-final: the published theorem's type is exactly the statement module's Statement, that
-  # module imports no proof module, and its axioms are propext, Classical.choice and Quot.sound.
-  STDOUT=$w/check_final.json step check_final "$CERTIFY" check-final "$name" "$name.Proof" || {
-    cat "$w/check_final.log" "$w/check_final.json" >&2; exit 1; }
   step gen_check env "FLAT_SHA256=$ERC20_ANY_FLAT_SHA" python3 "$here/gen.py" "$lean" "$w/fresh.json" "$name" \
     --check --statement-out "$w/Statement.lean" || {
     cat "$w/gen_check.log" >&2; echo "refused: the generated modules are not this run's" >&2; exit 1; }
   plan bind "$w/fresh.json" "$w/Statement.lean" > "$w/bind.lean" || exit 1
+  plan claim-env "$w/fresh.json" "$w/Statement.lean" --pins "$w/pins" > "$w/claim_env.lean" || exit 1
   plan claim "$w/fresh.json" "$w/Statement.lean" --pins "$w/pins" > "$w/claim.lean" || exit 1
+  step preflight python3 "$here/plan.py" preflight "$w/seal.json" "$ERC20_ANY_SEAL_SHA" "$w/toolchain.files" || {
+    cat "$w/preflight.log" >&2; exit 1; }
+  # check-final: the published theorem's type is exactly the statement module's Statement, that
+  # module imports no proof module, and its axioms are propext, Classical.choice and Quot.sound.
+  STDOUT=$w/check_final.json step check_final "$CERTIFY" check-final "$name" "$name.Proof" || {
+    cat "$w/check_final.log" "$w/check_final.json" >&2; exit 1; }
   step bind "$LEAN" "$w/bind.lean" || {
-    cat "$w/bind.log" >&2; echo "refused: the checked statement is not the generated statement of this run's emit" >&2; exit 1; }
+    cat "$w/bind.log" >&2; echo "refused: the checked statement does not make the claim of this run's emit" >&2; exit 1; }
+  step claim_env "$LEAN" "$w/claim_env.lean" || {
+    cat "$w/claim_env.log" >&2; echo "refused: cannot list the claim's environment" >&2; exit 1; }
+  step pinned python3 "$here/plan.py" pinned "$w/claim_env.log" --pins "$w/pins" --pins-sha "$ERC20_ANY_PINS_SHA" \
+    --seal "$w/seal.json" --seal-sha "$ERC20_ANY_SEAL_SHA" --toolchain-files "$w/toolchain.files" || {
+    cat "$w/pinned.log" >&2; echo "refused: the claim would import modules that are not pinned" >&2; exit 1; }
   step claim "$LEAN" "$w/claim.lean" || {
     cat "$w/claim.log" >&2; echo "refused: the claim does not elaborate from the pinned modules alone" >&2; exit 1; }
   plan write "$lean" "$w" --fresh "$w/fresh.json" --statement "$w/Statement.lean" \
     --check-final "$w/check_final.json" --bind "$w/bind.lean" --bind-log "$w/bind.log" --bind-time "$w/bind.time" \
     --claim "$w/claim.lean" --claim-log "$w/claim.log" --claim-time "$w/claim.time" \
+    --claim-env "$w/claim_env.lean" --claim-env-log "$w/claim_env.log" --claim-env-time "$w/claim_env.time" \
     --gen-check "$w/gen_check.log" --gen-check-time "$w/gen_check.time" \
     --pins "$w/pins" --pins-sha "$ERC20_ANY_PINS_SHA" --toolchain-files "$w/toolchain.files" \
     --runner-files "$w/runner.files" --session "$w/confine.json" \

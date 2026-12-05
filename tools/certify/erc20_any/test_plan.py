@@ -118,6 +118,9 @@ def session_files(work, *, out, seal_sha, emit, statement, pins, tc, certify, ro
     pins_d = plan.read_pins(pins, sha_of(pins))
     (work / "bind.lean").write_text(plan.bind_source(runtime, statement))
     (work / "claim.lean").write_text(plan.claim_source(runtime, statement, pins_d))
+    (work / "claim_env.lean").write_text(
+        plan.claim_env_source(runtime, statement, pins_d)
+    )
     (work / "bind.log").write_text(
         "module Init.Prelude\nmodule Verify.Generic.Expected\n"
         f"module {NAME}.Statement\nclaim def @_.7:specAny\n"
@@ -125,7 +128,10 @@ def session_files(work, *, out, seal_sha, emit, statement, pins, tc, certify, ro
     (work / "claim.log").write_text(
         "env Init.Prelude\nenv Verify.Generic.Expected\nclaim def @_.7:specAny\n"
     )
-    for n in ("gen_check", "bind", "claim"):
+    (work / "claim_env.log").write_text(
+        "env Init.Prelude\nenv Verify.Generic.Expected\n"
+    )
+    for n in ("gen_check", "bind", "claim", "claim_env"):
         (work / f"{n}.time").write_text("\tExit status: 0\n")
 
 
@@ -154,6 +160,9 @@ def write_args(work, *, seal_sha, pins, certify, solar, root, record, **over):
         "claim": work / "claim.lean",
         "claim-log": work / "claim.log",
         "claim-time": work / "claim.time",
+        "claim-env": work / "claim_env.lean",
+        "claim-env-log": work / "claim_env.log",
+        "claim-env-time": work / "claim_env.time",
         "gen-check": work / "gen_check.log",
         "gen-check-time": work / "gen_check.time",
         "pins": work / "pins",
@@ -707,19 +716,26 @@ class PlanTest(unittest.TestCase):
             run("bind", other, self.co.statement),
             "are not the fresh emit's runtime bytes",
         )
+        # The bytes are bound through the claim, whose text holds runtimeBytes.
         st = self.tmp / "Statement.lean"
         st.write_text(STATEMENT.replace("[96, 128]", "[96, 129]"))
-        (self.work / "bind.lean").write_text(run("bind", other, st).stdout)
-        self.refused(self.co.write(self.out), "does not bind the fresh emit's bytes")
+        r = run("claim", other, st, "--pins", self.co.pins)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (self.work / "claim.lean").write_text(r.stdout)
+        self.refused(
+            self.co.write(self.out), "is not the claim of the generated statement"
+        )
 
     def test_failed_binding_or_claim_is_refused(self):
-        for n in ("bind", "claim"):
+        for n in ("bind", "claim", "claim_env"):
             with self.subTest(n):
                 out = self.tmp / f"out-{n}"
                 out.mkdir()
                 self.co.prepare(out)
                 (out / "session" / f"{n}.time").write_text("\tExit status: 1\n")
-                self.refused(self.co.write(out), f"the {n} did not pass")
+                self.refused(
+                    self.co.write(out), f"the {n.replace('_', '-')} did not pass"
+                )
                 (out / "session" / f"{n}.time").write_text("\tExit status: 0\n")
                 (out / "session" / f"{n}.log").write_text(
                     "warning: declaration uses 'sorry'\n"
@@ -729,31 +745,157 @@ class PlanTest(unittest.TestCase):
     def test_bind_source(self):
         r = run("bind", self.co.fresh, self.co.statement)
         self.assertEqual(r.returncode, 0, r.stderr)
-        src = r.stdout
-        head = (
-            "import Verify.Generic.Expected\nimport uv2_erc20.gen.UniswapV2ERC20.Bytecode\n"
-            f"import {NAME}.Final\nimport Lean.Elab.Command\n\n"
+        # Lean alone imported: the checked environment is read as data (loadExts := false), so
+        # nothing of the snapshot's modules runs or is in scope.
+        self.assertEqual(
+            r.stdout,
+            "import Lean\n\n"
+            "-- Written by plan.py bind: the checked environment, read from the snapshot as data,\n"
+            "-- and the claim of its statement.\n\n"
+            + plan.ENC
+            + plan.BIND_RUN.replace("@M@", f"{NAME}.Final")
+            .replace("@F@", plan.FINAL_NS)
+            .replace("@E@", plan.EXPECTED)
+            .replace("@S@", plan.STATEMENT_MOD),
         )
-        self.assertTrue(src.startswith(head), src[:300])
-        # The statement module's text, elaborated again in Bind, and nothing of Final in it.
-        body = STATEMENT.split("\n", 2)[2].strip("\n")
-        self.assertIn(body.replace(".Final", ".Bind"), src)
-        self.assertEqual(src.count(f"Certified.{NAME}.Final"), 1 + 1 + 1)
+        self.assertIn("(loadExts := false)", plan.BIND_RUN)
+        self.assertNotIn("import " + NAME, r.stdout)
+
+    def test_claim_env_source(self):
+        r = run("claim-env", self.co.fresh, self.co.statement, "--pins", self.co.pins)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("import Lean\n\n"), r.stdout[:100])
         self.assertIn(
-            f"example : Certified.{NAME}.Final.runtimeBytes =\n    [96, 128] := by\n"
-            "  decide +kernel\n",
-            src,
+            'importModules #[{ module := "Verify.Generic.Expected".toName }, '
+            '{ module := "Lean.Elab.Command".toName }] {} (loadExts := false)',
+            r.stdout,
         )
+        self.assertNotIn("uv2_erc20", r.stdout)
+
+    def test_claim_env_other_than_listed_is_refused(self):
+        self.co.prepare(self.out)
+        p = self.work / "claim_env.log"
+        p.write_text("env Init.Prelude\n")
+        self.refused(self.co.write(self.out), "not the one listed and pinned")
+        p.write_text("env Init.Prelude\nenv Verify.Generic.Expected\n")
+        (self.work / "claim_env.lean").write_text("import Lean\n")
+        self.refused(self.co.write(self.out), "does not list the claim's environment")
+
+    def pinned(self, env_log, pins=None):
+        work = self.out / "session"
+        pins = pins or self.co.pins
+        return run(
+            "pinned",
+            env_log,
+            "--pins",
+            pins,
+            "--pins-sha",
+            sha_of(pins),
+            "--seal",
+            self.out / "seal.json",
+            "--seal-sha",
+            self.co.seal_sha[self.out],
+            "--toolchain-files",
+            work / "toolchain.files",
+            "--record",
+            self.co.record,
+        )
+
+    def test_pinned_checks_every_loaded_file_before_the_claim(self):
+        base = pathlib.Path(self.co.mods["Verify.Generic.Expected"])
+        ir = pathlib.Path(str(base)[: -len(".olean")] + ".ir")
+        ir.write_bytes(b"code")
+        pins = self.tmp / "pins-ir"
+        pins.write_text(
+            self.co.pins.read_text() + f"{sha_of(ir)}  Verify/Generic/Expected.ir\n"
+        )
+        self.co.prepare(self.out)
+        log = self.work / "claim_env.log"
+        r = self.pinned(log, pins)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("pinned: the 2 modules", r.stdout)
+        for why, line, msg in [
+            (
+                "an unpinned module",
+                "env uv2_erc20.gen.UniswapV2ERC20.Bytecode\n",
+                "uv2_erc20.gen.UniswapV2ERC20.Bytecode is not the pinned base build's",
+            ),
+            ("a module nowhere", "env Nowhere\n", "Nowhere is in neither"),
+        ]:
+            with self.subTest(why):
+                extra = self.tmp / "env-extra.log"
+                extra.write_text(log.read_text() + line)
+                self.refused(self.pinned(extra, pins), msg)
+        # The executable code of a pinned module, changed: refused before any lean imports it.
+        out2 = self.tmp / "out2"
+        out2.mkdir()
+        ir.write_bytes(b"other code")
+        self.co.prepare(out2)
+        self.out = out2
+        self.refused(
+            self.pinned(out2 / "session" / "claim_env.log", pins),
+            "Verify.Generic.Expected is not the pinned base build's (Verify/Generic/Expected.ir)",
+        )
+        # Its .ir missing from the snapshot, or missing from the pins, is refused too.
+        self.refused(
+            self.pinned(out2 / "session" / "claim_env.log"),
+            "(Verify/Generic/Expected.ir)",
+        )
+
+    def test_preflight_refuses_a_toolchain_module_in_lib(self):
+        core = self.co.toolchain / "lib" / "lean" / "Init" / "Core.olean"
+        core.write_bytes(b"core")
+        self.co.record.write_text(
+            hashlib.sha256(tc_list(self.co.toolchain).encode()).hexdigest()
+        )
+        self.co.prepare(self.out)
+        work = self.out / "session"
+        args = [
+            self.out / "seal.json",
+            self.co.seal_sha[self.out],
+            work / "toolchain.files",
+        ]
+        r = run("preflight", *args, "--record", self.co.record)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        shadow = self.co.lib / "Init" / "Core.olean"
+        shadow.parent.mkdir(parents=True)
+        shadow.write_bytes(b"not core")
+        self.co.mods["Init.Core"] = str(shadow)
+        out2 = self.tmp / "out2"
+        out2.mkdir()
+        self.co.prepare(out2)
+        args = [
+            out2 / "seal.json",
+            self.co.seal_sha[out2],
+            out2 / "session" / "toolchain.files",
+        ]
+        msg = "lib/Init/Core is the toolchain's module Init.Core"
+        self.refused(run("preflight", *args, "--record", self.co.record), msg)
+        self.refused(self.co.write(out2), msg)
+
+    def test_a_copy_of_the_snapshot_is_checked_by_its_bytes(self):
+        self.co.prepare(self.out)
+        s = json.loads((self.out / "seal.json").read_text())
+        copy = self.tmp / "copy"
+        shutil.copytree(self.out / "snapshot", copy)
+        for d, _, fs in os.walk(copy, topdown=False):
+            for f in fs:
+                os.chmod(os.path.join(d, f), 0o400)
+            os.chmod(d, 0o500)
+        self.assertEqual(plan.seal_problems(s, str(copy)), [])
+        f = copy / "lib" / "Verify" / "Generic" / "Expected.olean"
+        writable(f.parent)
+        writable(f)
+        f.write_bytes(b"other")
+        os.chmod(f, 0o400)
         self.assertIn(
-            plan.CHECK.replace("@B@", plan.BIND_NS).replace("@F@", plan.FINAL_NS), src
+            "lib/Verify/Generic/Expected.olean changed",
+            plan.seal_problems(s, str(copy)),
         )
-        self.assertTrue(
-            src.endswith(
-                plan.ENC
-                + plan.CLAIM_CHECK.replace("@F@", plan.FINAL_NS).replace(
-                    "@E@", plan.EXPECTED
-                )
-            )
+        writable(f.parent)
+        (f.parent / "x.olean").write_bytes(b"x")
+        self.assertIn(
+            "lib/Verify/Generic/x.olean is not sealed", plan.seal_problems(s, str(copy))
         )
 
     def test_claim_source(self):
@@ -838,8 +980,10 @@ class PlanTest(unittest.TestCase):
                 out = self.tmp / why.replace(" ", "_").replace("'", "")
                 out.mkdir()
                 self.co.prepare(out)
-                p = out / "session" / log
-                p.write_text(line + p.read_text())
+                # The claim's environment as listed before it ran, too.
+                for n in [log] + (["claim_env.log"] if log == "claim.log" else []):
+                    p = out / "session" / n
+                    p.write_text(line + p.read_text())
                 self.refused(self.co.write(out), msg)
 
     def test_changed_base_module_is_refused(self):
@@ -881,10 +1025,15 @@ class PlanTest(unittest.TestCase):
         (lib / "A" / "B.olean").write_bytes(b"b")
         (lib / "A" / "B.olean.private").write_bytes(b"p")
         (lib / "A" / "B.ilean").write_bytes(b"i")
+        (lib / "A" / "B.ir").write_bytes(b"r")
+        (lib / "A" / "B.ir.sig").write_bytes(b"s")
+        (lib / "A" / "B.ir.hash").write_bytes(b"h")
         r = run("pins", lib)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(
             r.stdout,
+            f"{hashlib.sha256(b'r').hexdigest()}  A/B.ir\n"
+            f"{hashlib.sha256(b's').hexdigest()}  A/B.ir.sig\n"
             f"{hashlib.sha256(b'b').hexdigest()}  A/B.olean\n"
             f"{hashlib.sha256(b'p').hexdigest()}  A/B.olean.private\n",
         )
@@ -934,9 +1083,11 @@ class PlanTest(unittest.TestCase):
     def test_binding_of_another_statement_is_refused(self):
         self.co.prepare(self.out)
         (self.work / "Statement.lean").write_text(
-            STATEMENT.replace("-- bytes", "-- the bytes")
+            STATEMENT.replace("(2 bytes)", "(two bytes)")
         )
-        self.refused(self.co.write(self.out), "and the generated statement")
+        self.refused(
+            self.co.write(self.out), "is not the claim of the generated statement"
+        )
 
     def test_missing_or_failed_generation_check_is_refused(self):
         self.co.prepare(self.out)

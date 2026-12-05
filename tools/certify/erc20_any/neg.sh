@@ -6,11 +6,11 @@
 # RUN_JSON is run.sh's run manifest (OUT/session/run.json) and RUN_SHA256 (required) its SHA-256.
 # The negatives run in confine.py's private session over the manifest's sealed snapshot, toolchain
 # and certify executable (session.sh neg), published to OUT/neg only when the judge accepts every
-# case and the snapshot, toolchain, certify and runner held (else OUT/neg.failed); OUT/neg must
+# case and the session's copies held (else OUT/neg.failed); OUT/neg must
 # not exist yet. In the session the checkout must be the run's (plan.py verify: the session's
 # outputs, the checkout's inputs and the sealed snapshot) before the cases and again after them;
 # the fresh emit is the run's (beside the manifest). The Lean cases import from the sealed
-# snapshot alone. Each case runs under GNU time with its log and time file and one JSON line
+# snapshot alone, and so run the code of the modules they import; they are not part of the claim. Each case runs under GNU time with its log and time file and one JSON line
 # (name, kind, exit, log, time, src with its SHA-256 and stamp just before the run) in
 # results.jsonl; neg_check.py then judges them all against its table and the session exits with
 # its status. The Lean cases' sources are neg_check.py's, written read-only; a Lean case counts

@@ -8,10 +8,10 @@
 # RUN_JSON is run.sh's run manifest (OUT/session/run.json) and RUN_SHA256 (required) its SHA-256,
 # as run.sh printed it. The replay runs in confine.py's private session over the manifest's sealed
 # snapshot, toolchain and certify executable (session.sh replay): the snapshot, toolchain, certify
-# and this runner are read-only bind mounts nothing outside the session can rename, checked before
-# and after. In the session the replay refuses unless the manifest has that digest and every file
-# it records (the session's outputs, the inputs and the executables) and the sealed snapshot
-# (bytes and stamps) still are the run's (plan.py verify), before the replay and again after it,
+# and this runner are copies the session made on its own read-only tmpfs, checked before the
+# replay. In the session the replay refuses unless the manifest has that digest and every file
+# it records (the session's outputs, the inputs and the executables) and the snapshot's copy
+# (its bytes) still are the run's (plan.py verify), before the replay and again after it,
 # and the modules the replay will import (certify check-final --closure) must be exactly the
 # manifest's, at the same paths check-final read. SHARDS (default 1) worker processes are each
 # capped at MB MiB (default 12000) with no swap: tools/certify/admit.sh replay runs the session in

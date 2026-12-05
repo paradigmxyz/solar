@@ -569,7 +569,9 @@ class NegEndToEndTest(unittest.TestCase):
         os.chmod(p, 0o444)
         r = self.neg()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("lib/erc20_any/Final.olean changed", r.stderr)
+        self.assertIn(
+            "the snapshot's lib/erc20_any/Final.olean is not the sealed one", r.stderr
+        )
         self.assertFalse((self.tmp / "out/neg/results.jsonl").exists())
         self.assertFalse(self.trace.exists())
 
