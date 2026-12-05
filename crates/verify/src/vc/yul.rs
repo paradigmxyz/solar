@@ -1649,6 +1649,9 @@ impl<'p, 'a> Vc<'p, 'a> {
                 Ok(())
             }
             K::AssignSingle(p, e) => {
+                if self.y_is_cd_struct(cx, p) {
+                    return self.y_cd_struct_ptr(cx, s.span, p, e);
+                }
                 let v = self.y_expr(cx, e)?;
                 self.y_assign(cx, s.span, p, v)
             }
@@ -1773,6 +1776,97 @@ impl<'p, 'a> Vc<'p, 'a> {
         Ok(segs[0].as_str().to_string())
     }
 
+    /// Whether `p` names a calldata struct of the Solidity code (a calldata parameter, return or
+    /// local), not a variable of the block.
+    fn y_is_cd_struct(&self, cx: &Yc<'a>, p: &'a ast::AstPath<'a>) -> bool {
+        let [id] = p.segments() else { return false };
+        if Self::is_local(cx, id.as_str()) {
+            return false;
+        }
+        let k = self.key(id);
+        self.cd_params.contains(&k)
+            && self.env.get(&k).is_some_and(|v| matches!(v.ty, Ty::Struct(_)))
+    }
+
+    /// `s := data.offset`, for a calldata struct `s` of value-type fields (its ABI head is the
+    /// whole tuple) and calldata bytes `data` proved to hold the struct's words: Solidity then
+    /// reads `s` from `data` as `abi.decode(data, (S))` does, so `s` gets the value that decode
+    /// gives (each field any value of its type). The clean words decode checks are not tied to
+    /// the fields: the block reads `s`, and the words at it, as any words, so a check of them may
+    /// revert on any path. Any other assignment to a calldata struct is not supported.
+    fn y_cd_struct_ptr(
+        &mut self,
+        cx: &mut Yc<'a>,
+        span: Span,
+        p: &'a ast::AstPath<'a>,
+        e: &'a yul::Expr<'a>,
+    ) -> R<()> {
+        let id = &p.segments()[0];
+        let n = id.as_str();
+        let k = self.key(id);
+        let var = self.env[&k].clone();
+        let Ty::Struct(sn) = &var.ty else { unreachable!() };
+        let refuse = |why: String| {
+            unsupported(span, format!("assembly assignment to calldata struct `{n}`: {why}"))
+        };
+        if self.spec {
+            return refuse("inside a spec".into());
+        }
+        // The source: `data.offset` of calldata bytes `data` of the Solidity code.
+        let src = match &e.kind {
+            yul::ExprKind::Path(rp) => match rp.segments() {
+                [d, f] if f.as_str() == "offset" && !Self::is_local(cx, d.as_str()) => {
+                    let dk = self.key(d);
+                    self.env
+                        .get(&dk)
+                        .filter(|v| v.ty == Ty::Opaque && self.cd_params.contains(&dk))
+                        .cloned()
+                        .map(|v| (d.as_str(), v))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((dn, data)) = src else {
+            return refuse("only `.offset` of calldata bytes is modelled".into());
+        };
+        // Every field is one static word, so the head is the whole tuple.
+        let fields = self.prog.struct_fields(sn).cloned().unwrap_or_default();
+        if fields.is_empty() {
+            return refuse(format!("struct {sn} has no fields"));
+        }
+        for (f, fty) in &fields {
+            if !matches!(
+                fty,
+                Ty::Bool
+                    | Ty::Uint(_)
+                    | Ty::Int(_)
+                    | Ty::Addr
+                    | Ty::Contract(_)
+                    | Ty::Bytes(_)
+                    | Ty::Enum(..)
+            ) {
+                return refuse(format!("field `{f}` of type {} is not a value type", fty.name()));
+            }
+        }
+        let len = data.len.clone().unwrap_or_else(|| self.opaque_len(&data.t));
+        self.prove(
+            &format!("(<= {} {len})", 32 * fields.len()),
+            &format!("calldata struct `{n}` read in place may reach past the end of `{dn}`"),
+            span,
+            None,
+        );
+        let vals: Vec<Var> = fields.iter().map(|(f, fty)| self.fresh_var(f, fty)).collect();
+        let t = self.struct_term(sn, &fields, &vals);
+        let ty = var.ty;
+        self.bind(&k, ty.clone(), Var { ty, t, len: None });
+        // From here the block reads `s` as a new word, any word: tying it to `data.offset` would
+        // be wrong past a branch that did not run this assignment.
+        let w = self.y_fresh(span, "cdptr")?;
+        cx.ptrs.insert(k, w);
+        Ok(())
+    }
+
     fn y_assign(
         &mut self,
         cx: &mut Yc<'a>,
@@ -1871,6 +1965,16 @@ impl<'p, 'a> Vc<'p, 'a> {
             Ty::Int(_) => {
                 let pos = self.iv(&v.t).is_some_and(|(l, _)| !l.is_negative());
                 Ok(if pos { v.t.clone() } else { format!("(mod {} {})", v.t, num(&w256())) })
+            }
+            // A calldata struct: the calldata offset it points at, an arbitrary word (the same
+            // within the block) unless the block set it (see y_cd_struct_ptr).
+            Ty::Struct(_) if self.cd_params.contains(k) => {
+                if let Some(p) = cx.ptrs.get(k) {
+                    return Ok(p.clone());
+                }
+                let p = self.y_fresh(span, "cdptr")?;
+                cx.ptrs.insert(k.to_string(), p.clone());
+                Ok(p)
             }
             Ty::Struct(sn) => {
                 if let Some((_, _, _, p)) = cx.regions.iter().find(|r| r.0 == n) {
