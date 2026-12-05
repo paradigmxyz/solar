@@ -457,16 +457,21 @@ pub fn load(path: &Path) -> Result<Loaded> {
     Ok(Loaded { sha256, inventory, dir })
 }
 
-/// Runs git in `dir` on the repository found there alone: the caller's `GIT_*` variables and
-/// global and system configuration are dropped, and replacement objects are off.
+/// Runs git in `dir` on the repository found there alone; returns its output, trimmed.
 fn git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
+    git_bytes(dir, args).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// Runs git in `dir` on the repository found there alone: the git of the system's `PATH`
+/// (`/usr/bin:/bin`), not the caller's, with the caller's variables, global and system
+/// configuration dropped and replacement objects off; returns its output as it wrote it.
+fn git_bytes(dir: &Path, args: &[&str]) -> std::result::Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
     cmd.env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
-        cmd.env("PATH", path);
-    }
     let out = cmd
         .envs([
+            ("PATH", "/usr/bin:/bin"),
+            ("HOME", "/nonexistent"),
             ("LC_ALL", "C"),
             ("GIT_CONFIG_NOSYSTEM", "1"),
             ("GIT_CONFIG_GLOBAL", "/dev/null"),
@@ -485,7 +490,7 @@ fn git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(out.stdout)
 }
 
 /// Why the checkout's history may not be the history its objects store: replacement refs, a
@@ -517,22 +522,45 @@ fn rewritten_history(checkout: &Path) -> Vec<String> {
     why
 }
 
-/// The parents `commit`'s stored object lists (`git cat-file commit`), whatever a replacement
-/// or graft says.
-fn stored_parents(checkout: &Path, commit: &str) -> std::result::Result<Vec<String>, String> {
-    let object = git(checkout, &["cat-file", "commit", commit])?;
-    Ok(object
+/// The bytes of the commit object stored as `id` (`git cat-file commit`), whatever a replacement
+/// or graft says, once they are checked to be that commit: the SHA-1 of `commit <size>\0` and the
+/// bytes, or their SHA-256 for a 64-digit ID, must be `id`, so an object stored under another
+/// commit's ID is refused rather than read as that commit.
+fn verified_commit(checkout: &Path, id: &str) -> std::result::Result<Vec<u8>, String> {
+    use sha2::Digest;
+    let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+    if !matches!(id.len(), 40 | 64) || !id.chars().all(hex) {
+        return Err(format!("{id} is not a full commit ID"));
+    }
+    let body = git_bytes(checkout, &["cat-file", "commit", id])?;
+    let mut object = format!("commit {}\0", body.len()).into_bytes();
+    object.extend_from_slice(&body);
+    let digest = if id.len() == 40 {
+        alloy_primitives::hex::encode(sha1::Sha1::digest(&object))
+    } else {
+        alloy_primitives::hex::encode(sha2::Sha256::digest(&object))
+    };
+    if digest != id {
+        return Err(format!("the object stored as commit {id} hashes to {digest}"));
+    }
+    Ok(body)
+}
+
+/// The parents a commit object's header lists.
+fn commit_parents(body: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(body)
         .lines()
         .take_while(|l| !l.is_empty())
         .filter_map(|l| l.strip_prefix("parent "))
         .map(str::to_string)
-        .collect())
+        .collect()
 }
 
 /// Checks that the checkout's `HEAD` is one of the bases plus exactly the allowed patches of its
 /// repository, in order, reading each commit's parent from its stored object: from `HEAD`, each
-/// allowed patch, last first, has that one parent, and the first's is the base. A checkout with
-/// replacement refs, grafts or a shallow history is refused. Returns why not.
+/// allowed patch, last first, has that one parent, and the first's is the base. Every object
+/// read, the base's included, must hash to the ID it is stored as (`verified_commit`). A
+/// checkout with replacement refs, grafts or a shallow history is refused. Returns why not.
 pub fn check_bases(checkout: &Path, inventory: &BindingInventory) -> Vec<String> {
     let head = match git(checkout, &["rev-parse", "--verify", "HEAD^{commit}"]) {
         Ok(h) => h,
@@ -554,8 +582,8 @@ pub fn check_bases(checkout: &Path, inventory: &BindingInventory) -> Vec<String>
         let mut above = Vec::new();
         let mut at = head.clone();
         while at != base.commit && above.len() < patches.len() {
-            let parents = match stored_parents(checkout, &at) {
-                Ok(p) => p,
+            let parents = match verified_commit(checkout, &at) {
+                Ok(body) => commit_parents(&body),
                 Err(e) => {
                     tried.push(format!("over base {}: {e}", base.commit));
                     continue 'bases;
@@ -574,7 +602,13 @@ pub fn check_bases(checkout: &Path, inventory: &BindingInventory) -> Vec<String>
         }
         above.reverse();
         if at == base.commit && above == patches {
-            return Vec::new();
+            match verified_commit(checkout, &at) {
+                Ok(_) => return Vec::new(),
+                Err(e) => {
+                    tried.push(format!("over base {}: {e}", base.commit));
+                    continue;
+                }
+            }
         }
         tried.push(format!(
             "over base {} HEAD's stored history is [{}] above {at}, the allowed patches are [{}]",

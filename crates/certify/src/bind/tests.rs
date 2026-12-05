@@ -898,6 +898,54 @@ fn refuses_rewritten_history() {
     assert!(why.iter().any(|w| w.contains("has 2 parents, not one")), "{why:?}");
 }
 
+/// Stores the object of the commit `with` as the commit `id`: its loose object file replaces
+/// `id`'s.
+fn store_as(checkout: &Path, id: &str, with: &str) {
+    let object = |c: &str| checkout.join(".git/objects").join(&c[..2]).join(&c[2..]);
+    std::fs::remove_file(object(id)).unwrap();
+    std::fs::copy(object(with), object(id)).unwrap();
+}
+
+#[test]
+fn refuses_commit_objects_stored_under_other_ids() {
+    // HEAD is the patch, a hidden commit and two listed ones; the first listed commit's object is
+    // replaced by one that makes its parent the patch.
+    let s = Scratch::new();
+    let checkout = s.checkout();
+    git(&checkout, &["commit", "-q", "--allow-empty", "-m", "hidden"]);
+    git(&checkout, &["commit", "-q", "--allow-empty", "-m", "listed"]);
+    let listed = git(&checkout, &["rev-parse", "HEAD"]);
+    git(&checkout, &["commit", "-q", "--allow-empty", "-m", "top"]);
+    let top = git(&checkout, &["rev-parse", "HEAD"]);
+    let mut inventory = s.inventory();
+    let patch = inventory.allowed_patches[0].clone();
+    inventory.allowed_patches.push(AllowedPatch { commit: listed.clone(), ..patch.clone() });
+    inventory.allowed_patches.push(AllowedPatch { commit: top, ..patch });
+    assert!(!check_bases(&checkout, &inventory).is_empty());
+    let tree = git(&checkout, &["rev-parse", "HEAD^{tree}"]);
+    let forged = git(&checkout, &["commit-tree", &tree, "-p", &s.patch, "-m", "listed"]);
+    store_as(&checkout, &listed, &forged);
+    assert_eq!(
+        git(&checkout, &["cat-file", "-p", &listed]),
+        git(&checkout, &["cat-file", "-p", &forged])
+    );
+    let why = check_bases(&checkout, &inventory);
+    let hashes = format!("the object stored as commit {listed} hashes to {forged}");
+    assert!(why.iter().any(|w| w.contains(&hashes)), "{why:?}");
+    let bound = s.run_plain(inventory);
+    assert_refused(&bound, &bound.report.why, &hashes);
+
+    // The base's own object, replaced by another commit's.
+    let s = Scratch::new();
+    let checkout = s.checkout();
+    let tree = git(&checkout, &["rev-parse", "HEAD^{tree}"]);
+    let other = git(&checkout, &["commit-tree", &tree, "-m", "another base"]);
+    store_as(&checkout, &s.base, &other);
+    let why = check_bases(&checkout, &s.inventory());
+    let hashes = format!("the object stored as commit {} hashes to {other}", s.base);
+    assert!(why.iter().any(|w| w.contains(&hashes)), "{why:?}");
+}
+
 #[test]
 fn reports_omissions() {
     let s = Scratch::new();

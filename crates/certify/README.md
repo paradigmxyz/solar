@@ -118,7 +118,12 @@ the job's declared closure must equal.
    `manifest::closure_sha256` of the job's `sources` and the `[context:]prefix=path` remappings
    of its options.
 2. The solar checkout's `HEAD` must be one base plus exactly the allowed patches of its
-   repository, in order (`git rev-list --reverse BASE..HEAD`).
+   repository, in order: from `HEAD`, each allowed patch, last first, has exactly one parent in
+   its stored commit object, and the first's is the base. Every commit object read, the base's
+   included, must hash (SHA-1, or SHA-256 for a 64-digit ID) to the ID it is stored as. Git runs
+   from `/usr/bin:/bin` with the caller's variables and configuration dropped and replacement
+   objects off, and a checkout with replacement refs, a grafts file or a shallow history is
+   refused.
 3. Each job compiles `--runs` times (default 1), each run into a new directory
    `WORK/run/jobs/<id>/run<n>` (an existing one is refused),
    after its source's digest and every closure file's digest on disk are checked (a changed file
