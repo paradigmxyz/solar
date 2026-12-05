@@ -892,9 +892,10 @@ pub fn decide_route(
 /// their own body are routed; a loop function the envelope blocks has no route.
 ///
 /// A loop belongs to the function of its name whose definition's span holds it, so an override
-/// that holds no loop takes no route from the definition it overrides. A loop whose name more
-/// than one external function shares is refused: the facts name a loop's function `Contract.f`
-/// without its signature, and a route by that name would be every overload's.
+/// that holds no loop takes no route from the definition it overrides. A loop that more than one
+/// external function of its name holds is refused: the facts name a loop's function `Contract.f`
+/// without its signature, and a route by that name would be every such overload's. Overloads
+/// that do not hold the loop, such as those beside an overridden base definition's, are not.
 pub fn routes(
     facts: &SourceFacts,
     iface: &Interface,
@@ -902,8 +903,9 @@ pub fn routes(
 ) -> Result<Vec<FunctionRoute>, String> {
     for l in facts.loops.iter().filter(|l| !l.creation_only) {
         let name = bare(&l.function);
-        let mut same = iface.functions.iter().filter(|f| f.name == name);
-        if let (Some(a), Some(b)) = (same.next(), same.next()) {
+        let mut owners =
+            iface.functions.iter().filter(|f| f.name == name && within(&l.span, &f.span));
+        if let (Some(a), Some(b)) = (owners.next(), owners.next()) {
             return Err(format!(
                 "the loop at {} is in `{name}`, which names more than one external function ({}, {}): the route cannot tell which one holds it",
                 line_of(&l.span),
@@ -1290,6 +1292,24 @@ BLOCKED: constructor parameters (1x, first parameter value of type contract D: o
                 "the loop at line 7 is in `bump`, which names more than one external function (bump(uint256), bump(bytes32)): the route cannot tell which one holds it"
             ]
         );
+    }
+
+    /// An overridden base definition's loop that neither of two active overloads holds routes
+    /// neither, and the overloads are not refused for it.
+    #[test]
+    fn a_base_loop_no_active_overload_holds_takes_no_route() {
+        let f = with(|v| v["loops"][0]["trip_count"] = json!("4"));
+        let env = envelope(&f, &iface(), &Options::default());
+        let mut neither = iface();
+        let mut overload = neither.functions[0].clone();
+        overload.signature = "bump(bytes32)".into();
+        overload.selector = 9;
+        overload.span.start = 500;
+        overload.span.end = 600;
+        neither.functions.push(overload);
+        neither.functions[0].span.start = 300;
+        neither.functions[0].span.end = 400;
+        assert!(routes(&f, &neither, &env).unwrap().is_empty());
     }
 
     #[test]
