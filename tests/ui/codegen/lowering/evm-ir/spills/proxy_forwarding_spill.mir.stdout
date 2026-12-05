@@ -107,26 +107,26 @@ fn @run() -> i256 [selector=0xc0406226, abi_params=[], abi_returns=[word], abi_r
   bb3:                                            ; preds = bb2
     revert_returndata
   bb4:                                            ; preds = bb2
-    v12 = gas
-    v13 = alloc 64
-    mstore v13, 16
-    v14 = ptradd v13, 32
-    mstore v14, 0xdeadbeefdeadbeefdeadbeefdeadbeef00000000000000000000000000000000
-    v15 = abi_encode [word, word, word, memory_bytes], scratch, selector 0xe6a9b50500000000000000000000000000000000000000000000000000000000, args 10, 20, 30, v13
-    v16 = extract_value slice<memory>, v15, 0
-    v17 = extract_value slice<memory>, v15, 1
-    v18 = zext i160 v10 to i256
-    v19 = extcodesize v18
-    v20 = eq v19, 0
-    icall revert_if<target_contract_has_no_code>, v20
+    v12 = alloc 64
+    mstore v12, 16
+    v13 = ptradd v12, 32
+    mstore v13, 0xdeadbeefdeadbeefdeadbeefdeadbeef00000000000000000000000000000000
+    v14 = abi_encode [word, word, word, memory_bytes], scratch, selector 0xe6a9b50500000000000000000000000000000000000000000000000000000000, args 10, 20, 30, v12
+    v15 = extract_value slice<memory>, v14, 0
+    v16 = extract_value slice<memory>, v14, 1
+    v17 = zext i160 v10 to i256
+    v18 = extcodesize v17
+    v19 = eq v18, 0
+    icall revert_if<target_contract_has_no_code>, v19
+    v20 = gas
     v21 = zext i160 v10 to i256
-    v22 = call v12, v21, 0, v16, v17, 0, 0
+    v22 = call v20, v21, 0, v15, v16, 0, 0
     jumpi v22, bb6, bb5
   bb5:                                            ; preds = bb4
     revert_returndata
   bb6:                                            ; preds = bb4
-    v23 = gas
     mstore 0, 0x7c2efcba !metadata(memory=scratch)
+    v23 = gas
     v24 = zext i160 v10 to i256
     v25 = staticcall v23, v24, 28, 4, 0, 32
     jumpi v25, bb8, bb7

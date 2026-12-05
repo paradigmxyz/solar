@@ -61,8 +61,8 @@ fn @reentrant() {
     v14 = calldataload 4
     tstore 0, v14 !metadata(storage=slot(0))
     v0: i256 = address
-    v1 = gas
     mstore 0, 0x57de26a4 !metadata(memory=scratch)
+    v1 = gas
     v3 = staticcall v1, v0, 28, 4, 0, 32
     jumpi v3, bb2, bb1
   bb1 [cold]:                                     ; preds = bb7
@@ -102,8 +102,8 @@ fn @clearedAfterCall() {
     tstore 0, v11 !metadata(storage=slot(0))
     tstore 1, 1 !metadata(storage=slot(1))
     v0: i256 = address
-    v1 = gas
     mstore 0, 0x57de26a4 !metadata(memory=scratch)
+    v1 = gas
     v3 = staticcall v1, v0, 28, 4, 0, 32
     jumpi v3, bb2, bb1
   bb1 [cold]:                                     ; preds = bb5
@@ -142,14 +142,14 @@ fn @afterReturn() {
   bb2:                                            ; preds = bb7
     tstore 1, 2 !metadata(storage=slot(1))
     v7: i256 = address
-    v8 = gas
     mstore 0, 0x14ee0c6f !metadata(memory=scratch)
+    v8 = gas
     v10 = staticcall v8, v7, 28, 4, 0, 32
     jumpi v10, bb4, bb3
   bb1:                                            ; preds = bb7
     v0: i256 = address
-    v1 = gas
     mstore 0, 0x14ee0c6f !metadata(memory=scratch)
+    v1 = gas
     v3 = staticcall v1, v0, 28, 4, 0, 32
     jumpi v3, bb4, bb3
   bb3 [cold]:                                     ; preds = bb1, bb2

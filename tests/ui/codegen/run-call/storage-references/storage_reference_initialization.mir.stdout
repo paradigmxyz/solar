@@ -119,16 +119,16 @@ fn @mayFail(arg0: i1) [selector=0x8aef7752, pure, abi_params=[bool], abi_returns
 fn @tryBind(arg0: i1, arg1: i256) -> i256 [selector=0x9a0c8f93, abi_params=[bool, uint256], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
     v0 = address
-    v1 = gas
     mstore 0, 0x8aef7752 !metadata(memory=scratch)
-    v2 = zext i1 arg0 to i256
-    mstore 32, v2 !metadata(memory=scratch)
-    v3 = zext i160 v0 to i256
-    v4 = extcodesize v3
-    v5 = eq v4, 0
-    icall revert_if<target_contract_has_no_code>, v5
+    v1 = zext i1 arg0 to i256
+    mstore 32, v1 !metadata(memory=scratch)
+    v2 = zext i160 v0 to i256
+    v3 = extcodesize v2
+    v4 = eq v3, 0
+    icall revert_if<target_contract_has_no_code>, v4
+    v5 = gas
     v6 = zext i160 v0 to i256
-    v7 = staticcall v1, v6, 28, 36, 0, 0
+    v7 = staticcall v5, v6, 28, 36, 0, 0
     jumpi v7, bb1, bb2
   bb2 [cold_hint]:                                ; preds = bb0
     jump bb4

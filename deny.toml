@@ -6,6 +6,8 @@ ignore = [
     "RUSTSEC-2024-0436",
     # `crypto-bigint` 0.5 has no patched release; only test tooling pulls it in, through `k256` 0.13.
     "RUSTSEC-2026-0387",
+    # `fxhash` is unmaintained; only the optional slang parser bench pulls it in, through `slang_solidity` 1.x.
+    "RUSTSEC-2025-0057",
 ]
 
 [bans]

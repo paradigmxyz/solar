@@ -3,8 +3,8 @@
 ; function read(Target target) external view returns (uint256) [selector 0xa087a87e]
 fn @read(arg0: i160) -> i256 [selector=0xa087a87e, view, abi_params=[address], abi_returns=[word], abi_return_params=[uint256]] {
   bb0:
-    v0 = gas
     mstore 0, 0x57de26a4 !metadata(memory=scratch)
+    v0 = gas
     v1 = zext i160 arg0 to i256
     v2 = staticcall v0, v1, 28, 4, 0, 32
     jumpi v2, bb2, bb1
@@ -24,10 +24,10 @@ fn @readPointer(arg0: i256) -> i256 [selector=0x92528617, view, abi_params=[func
     v0 = and arg0, 0xffffffff
     v1 = shl v0, 224
     v2 = shr arg0, 32
-    v3 = gas
-    v4 = shr v1, 224
-    mstore 0, v4 !metadata(memory=scratch)
-    v5 = staticcall v3, v2, 28, 4, 0, 32
+    v3 = shr v1, 224
+    mstore 0, v3 !metadata(memory=scratch)
+    v4 = gas
+    v5 = staticcall v4, v2, 28, 4, 0, 32
     jumpi v5, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata

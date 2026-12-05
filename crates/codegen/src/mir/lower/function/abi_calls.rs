@@ -283,9 +283,17 @@ impl<'gcx, 'ctx> FunctionLowerer<'gcx, 'ctx> {
         expr: &'gcx hir::Expr<'gcx>,
         ty: Ty<'gcx>,
     ) -> Option<Lowered<'gcx>> {
+        self.enter_expr(expr, |this| this.lower_operand_inner(expr, ty))
+    }
+
+    fn lower_operand_inner(
+        &mut self,
+        expr: &'gcx hir::Expr<'gcx>,
+        ty: Ty<'gcx>,
+    ) -> Option<Lowered<'gcx>> {
         let span = expr.span;
-        if let Some(value) = self.lower_fixed_bytes_literal(ty, expr) {
-            let value = LoweredValue::Word(Word::from_clean(value));
+        if let Some(word) = self.fixed_bytes_literal(ty, expr) {
+            let value = LoweredValue::Word(self.lower_fixed_bytes_literal(expr, word));
             return Some(Lowered { value, source: None, target: ty, span });
         }
         let source_expr = self.peel_bytes_conversion(expr);

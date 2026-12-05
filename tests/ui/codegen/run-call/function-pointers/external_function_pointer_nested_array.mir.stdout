@@ -13,10 +13,10 @@ fn @f(arg0: ptr<memory>) -> ptr<memory> [selector=0x2ed7fe6a, abi_params=[array<
     v6 = and v5, 0xffffffff
     v7 = shl v6, 224
     v8 = shr v5, 32
-    v9 = gas
-    v10 = shr v7, 224
-    mstore 0, v10 !metadata(memory=scratch)
-    v11 = call v9, v8, 0, 28, 4, 0, 0
+    v9 = shr v7, 224
+    mstore 0, v9 !metadata(memory=scratch)
+    v10 = gas
+    v11 = call v10, v8, 0, 28, 4, 0, 0
     jumpi v11, bb2, bb1
   bb1:                                            ; preds = bb0
     revert_returndata
@@ -45,10 +45,10 @@ fn @f(arg0: ptr<memory>) -> ptr<memory> [selector=0x2ed7fe6a, abi_params=[array<
     v28 = and v27, 0xffffffff
     v29 = shl v28, 224
     v30 = shr v27, 32
-    v31 = gas
-    v32 = shr v29, 224
-    mstore 0, v32 !metadata(memory=scratch)
-    v33 = call v31, v30, 0, 28, 4, 0, 0
+    v31 = shr v29, 224
+    mstore 0, v31 !metadata(memory=scratch)
+    v32 = gas
+    v33 = call v32, v30, 0, 28, 4, 0, 0
     jumpi v33, bb4, bb3
   bb3:                                            ; preds = bb2
     revert_returndata
@@ -76,10 +76,10 @@ fn @f(arg0: ptr<memory>) -> ptr<memory> [selector=0x2ed7fe6a, abi_params=[array<
     v50 = and v49, 0xffffffff
     v51 = shl v50, 224
     v52 = shr v49, 32
-    v53 = gas
-    v54 = shr v51, 224
-    mstore 0, v54 !metadata(memory=scratch)
-    v55 = call v53, v52, 0, 28, 4, 0, 0
+    v53 = shr v51, 224
+    mstore 0, v53 !metadata(memory=scratch)
+    v54 = gas
+    v55 = call v54, v52, 0, 28, 4, 0, 0
     jumpi v55, bb6, bb5
   bb5:                                            ; preds = bb4
     revert_returndata
@@ -146,13 +146,13 @@ fn @test() -> struct0 [selector=0xf8a8fd6d, abi_params=[], abi_returns=[word, wo
   bb7:                                            ; preds = bb2
     revert_returndata
   bb8:                                            ; preds = bb2
-    v33 = gas
-    v34 = alloc 96
-    v35 = abi_encode [memory_array<function>], scratch, selector 0x2ed7fe6a00000000000000000000000000000000000000000000000000000000, args v4
-    v36 = extract_value slice<memory>, v35, 0
-    v37 = extract_value slice<memory>, v35, 1
+    v33 = alloc 96
+    v34 = abi_encode [memory_array<function>], scratch, selector 0x2ed7fe6a00000000000000000000000000000000000000000000000000000000, args v4
+    v35 = extract_value slice<memory>, v34, 0
+    v36 = extract_value slice<memory>, v34, 1
+    v37 = gas
     v38 = zext i160 v31 to i256
-    v39 = call v33, v38, 0, v36, v37, v34, 96
+    v39 = call v37, v38, 0, v35, v36, v33, 96
     jumpi v39, bb10, bb9
   bb9:                                            ; preds = bb8
     revert_returndata
@@ -160,7 +160,7 @@ fn @test() -> struct0 [selector=0xf8a8fd6d, abi_params=[], abi_returns=[word, wo
     v40 = returndatasize
     v41 = lt v40, 96
     icall revert_if<tuple_data_too_short>, v41
-    v42 = make_memory_slice v34, 96
+    v42 = make_memory_slice v33, 96
     v43 = abi_decode [array<3, function>], v42
     v44 = lt 0, 3
     v45 = eq v44, false
@@ -170,10 +170,10 @@ fn @test() -> struct0 [selector=0xf8a8fd6d, abi_params=[], abi_returns=[word, wo
     v48 = and v47, 0xffffffff
     v49 = shl v48, 224
     v50 = shr v47, 32
-    v51 = gas
-    v52 = shr v49, 224
-    mstore 0, v52 !metadata(memory=scratch)
-    v53 = call v51, v50, 0, 28, 4, 0, 32
+    v51 = shr v49, 224
+    mstore 0, v51 !metadata(memory=scratch)
+    v52 = gas
+    v53 = call v52, v50, 0, 28, 4, 0, 32
     jumpi v53, bb12, bb11
   bb11:                                           ; preds = bb10
     revert_returndata
@@ -191,10 +191,10 @@ fn @test() -> struct0 [selector=0xf8a8fd6d, abi_params=[], abi_returns=[word, wo
     v62 = and v61, 0xffffffff
     v63 = shl v62, 224
     v64 = shr v61, 32
-    v65 = gas
-    v66 = shr v63, 224
-    mstore 0, v66 !metadata(memory=scratch)
-    v67 = call v65, v64, 0, 28, 4, 0, 32
+    v65 = shr v63, 224
+    mstore 0, v65 !metadata(memory=scratch)
+    v66 = gas
+    v67 = call v66, v64, 0, 28, 4, 0, 32
     jumpi v67, bb14, bb13
   bb13:                                           ; preds = bb12
     revert_returndata
@@ -212,10 +212,10 @@ fn @test() -> struct0 [selector=0xf8a8fd6d, abi_params=[], abi_returns=[word, wo
     v76 = and v75, 0xffffffff
     v77 = shl v76, 224
     v78 = shr v75, 32
-    v79 = gas
-    v80 = shr v77, 224
-    mstore 0, v80 !metadata(memory=scratch)
-    v81 = call v79, v78, 0, 28, 4, 0, 32
+    v79 = shr v77, 224
+    mstore 0, v79 !metadata(memory=scratch)
+    v80 = gas
+    v81 = call v80, v78, 0, 28, 4, 0, 32
     jumpi v81, bb16, bb15
   bb15:                                           ; preds = bb14
     revert_returndata
