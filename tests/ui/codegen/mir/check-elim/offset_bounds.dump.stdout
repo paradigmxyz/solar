@@ -6,14 +6,16 @@ fn @entry() [entry] {
   bb0:
     v0 = callvalue
     v1 = ne v0, 0
-    jumpi v1, bb3, bb1
+    jumpi v1, bb4, bb1
   bb1:                                            ; preds = bb0
     v2 = calldataload 0
     v3 = shr v2, 224
-    switch v3, default bb3, [0xf4f1833d => bb2]
-  bb2:                                            ; preds = bb1
+    switch v3, default bb4, [0x613d37d5 => bb2, 0xf4f1833d => bb3]
+  bb3:                                            ; preds = bb1
     tail_call @copyHigh
-  bb3 [cold]:                                     ; preds = bb0, bb1
+  bb2:                                            ; preds = bb1
+    tail_call @copyAt
+  bb4 [cold]:                                     ; preds = bb0, bb1
     revert 0, 0
 }
 
@@ -28,42 +30,17 @@ fn @copyHigh() {
     v90 = add v89, v6 !metadata(alloc_ptr)
     v98 = shr v90, 64
     v92 = ne v98, 0
-    jumpi v92, bb9, bb8
-  bb8:                                            ; preds = bb0
+    jumpi v92, bb4, bb3
+  bb3:                                            ; preds = bb0
     calldatacopy v89, v0, v6
     mstore v89, v60
     v33 = eq v0, 0
-    jumpi v33, bb2, bb4
-  bb4:                                            ; preds = bb8
+    jumpi v33, bb1, bb2
+  bb2:                                            ; preds = bb3
     v80 = add v89, 96
-    v82 = add v89, 32
-    v43 = lt v80, v82
-    jumpi v43, bb1, bb5
-  bb5:                                            ; preds = bb4
     calldatacopy v80, 0, v0
-    jump bb2
-  bb1:                                            ; preds = bb4, bb7
-    v11 = phi [bb4: 0], [bb7: v32]
-    v12 = lt v11, v0
-    jumpi v12, bb3, bb2
-  bb3:                                            ; preds = bb1
-    v22 = calldataload v11
-    v23 = byte 0, v22
-    v25 = add v11, 64
-    v26 = mload v89
-    v27 = lt v25, v26
-    jumpi v27, bb7, bb6
-  bb6 [cold]:                                     ; preds = bb3
-    mstore 32, 50 !metadata(memory=scratch)
-    mstore 0, 0x4e487b71 !metadata(memory=scratch)
-    revert 28, 36
-  bb7:                                            ; preds = bb3
-    v84 = add v89, v25
-    v85 = add v84, 32
-    mstore8 v85, v23
-    v32 = add v11, 1
     jump bb1
-  bb2:                                            ; preds = bb1, bb5, bb8
+  bb1:                                            ; preds = bb2, bb3
     v65 = mload v89
     v66 = add v65, 31
     v67 = and v66, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
@@ -74,8 +51,90 @@ fn @copyHigh() {
     mstore v77, 32
     v72 = add v67, 64
     returndata v77, v72
-  bb9 [cold]:                                     ; preds = bb0
+  bb4 [cold]:                                     ; preds = bb0
     mstore 32, 65 !metadata(memory=scratch)
     mstore 0, 0x4e487b71 !metadata(memory=scratch)
     revert 28, 36
+}
+
+; function copyAt(uint256 o) external pure returns (bytes memory d) [selector 0x613d37d5]
+fn @copyAt() {
+  bb0:
+    v65 = calldatasize
+    v66 = lt v65, 36
+    jumpi v66, bb11, bb12
+  bb12:                                           ; preds = bb0
+    v67 = calldataload 4
+    v61 = add v65, v67
+    v62 = lt v61, v65
+    jumpi v62, bb8, bb9
+  bb9:                                            ; preds = bb12
+    v102 = add v61, 63
+    v6 = and v102, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v7 = lt v6, v61
+    v95 = heap_floor !metadata(alloc_ptr)
+    v96 = add v95, v6 !metadata(alloc_ptr)
+    v105 = shr v96, 64
+    v97 = lt v96, v95
+    v107 = zext i1 v97 to i256
+    v108 = or v105, v107
+    v110 = zext i1 v7 to i256
+    v111 = or v108, v110
+    v104 = ne v111, 0
+    jumpi v104, bb5, bb13
+  bb13:                                           ; preds = bb9
+    calldatacopy v95, v65, v6
+    mstore v95, v61
+    v85 = add v95, v67
+    v86 = add v85, 32
+    v88 = add v95, 32
+    v44 = lt v86, v88
+    jumpi v44, bb1, bb4
+  bb4:                                            ; preds = bb13
+    calldatacopy v86, 0, v65
+    jump bb2
+  bb1:                                            ; preds = bb7, bb13
+    v12 = phi [bb13: 0], [bb7: v33]
+    v13 = lt v12, v65
+    jumpi v13, bb3, bb2
+  bb2:                                            ; preds = bb1, bb4
+    v71 = mload v95
+    v72 = add v71, 31
+    v73 = and v72, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v76 = add v88, v71
+    mstore v76, 0
+    v83 = sub v95, 32
+    mstore v83, 32
+    v78 = add v73, 64
+    returndata v83, v78
+  bb3:                                            ; preds = bb1
+    v23 = calldataload v12
+    v24 = byte 0, v23
+    v63 = add v67, v12
+    v64 = lt v63, v67
+    jumpi v64, bb8, bb10
+  bb10:                                           ; preds = bb3
+    v27 = mload v95
+    v28 = lt v63, v27
+    jumpi v28, bb7, bb6
+  bb6 [cold]:                                     ; preds = bb10
+    mstore 32, 50 !metadata(memory=scratch)
+    mstore 0, 0x4e487b71 !metadata(memory=scratch)
+    revert 28, 36
+  bb7:                                            ; preds = bb10
+    v90 = add v95, v63
+    v91 = add v90, 32
+    mstore8 v91, v24
+    v33 = add v12, 1
+    jump bb1
+  bb5 [cold]:                                     ; preds = bb9
+    mstore 32, 65 !metadata(memory=scratch)
+    mstore 0, 0x4e487b71 !metadata(memory=scratch)
+    revert 28, 36
+  bb8 [cold]:                                     ; preds = bb3, bb12
+    mstore 32, 17 !metadata(memory=scratch)
+    mstore 0, 0x4e487b71 !metadata(memory=scratch)
+    revert 28, 36
+  bb11 [cold]:                                    ; preds = bb0
+    revert 0, 0
 }

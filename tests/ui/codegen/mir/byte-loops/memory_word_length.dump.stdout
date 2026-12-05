@@ -74,13 +74,10 @@ fn @copy() {
     v71 = ne v70, 0
     jumpi v71, bb1, bb5
   bb5:                                            ; preds = bb4
-    v73 = gt v142, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
     v74 = not v142
     v75 = lt v74, v140
-    v76 = or v73, v75
     v81 = lt v74, v141
-    v82 = or v73, v81
-    v85 = or v76, v82
+    v85 = or v75, v81
     jumpi v85, bb6, bb12
   bb12:                                           ; preds = bb5
     mcopy v106, v103, v42

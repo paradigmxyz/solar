@@ -27,7 +27,7 @@
 //!
 //! Two tests that an addition wrapped, `s1 < s0` for `s1 = s0 + a1` and then
 //! `s2 < s1` for `s2 = s1 + a2`, combine into `s2 < s0` instead when `a1 + a2`
-//! cannot reach `2^256`, as for loop counters the target's trip-count limit
+//! cannot reach `2^N` at the sums' width `N`, as for loop counters the target's trip-count limit
 //! bounds: the sum then wraps at most once, and exactly when it falls below
 //! `s0`. The overflow checks of an unrolled accumulation of counters become a
 //! single comparison.
@@ -76,7 +76,10 @@ use crate::{
     mir::{
         BlockId, Callee, EffectKind, Function, FunctionId, Immediate, InstKind, MirType, Module,
         Terminator, Value, ValueId,
-        analysis::{CfgInfo, aborts},
+        analysis::{
+            CfgInfo, aborts,
+            integers::{integer_max, unsigned_bounds_with},
+        },
         pass::{MirPass, run_function_pass},
         utils::{append_value_inst, rebuild_predecessors, replace_terminator},
     },
@@ -529,8 +532,8 @@ fn addend(func: &Function, sum: ValueId, base: ValueId) -> Option<ValueId> {
 }
 
 /// The wrap test that stands for both a wrap test of `s1 = s0 + a1` and the following one of
-/// `s2 = s1 + a2`, when `a1 + a2` cannot reach `2^256`: then the sum wraps at most once, exactly
-/// when `s2 < s0`, as either test reports.
+/// `s2 = s1 + a2`, when `a1 + a2` cannot reach `2^N` at the sums' width `N`: then the sum wraps at
+/// most once, exactly when `s2 < s0`, as either test reports.
 fn fused_wrap(
     func: &Function,
     first: ValueId,
@@ -541,57 +544,35 @@ fn fused_wrap(
         Some(&wrap) => wrap,
         None => {
             let &InstKind::Lt(sum, base) = func.value_inst_kind(first)? else { return None };
-            Wrap { sum, base, bound: upper_bound(func, addend(func, sum, base)?, 8)? }
+            Wrap { sum, base, bound: upper_bound(func, addend(func, sum, base)?) }
         }
     };
     let &InstKind::Lt(next, sum) = func.value_inst_kind(second)? else { return None };
     if sum != wrap.sum {
         return None;
     }
-    let bound = wrap.bound.checked_add(upper_bound(func, addend(func, next, sum)?, 8)?)?;
-    Some(Wrap { sum: next, base: wrap.base, bound })
+    let bound = wrap.bound.checked_add(upper_bound(func, addend(func, next, sum)?))?;
+    // The sums wrap at their own width, which may be narrower than a word.
+    (bound <= integer_max(func, next)).then_some(Wrap { sum: next, base: wrap.base, bound })
 }
 
-/// The largest value a word can take: literals, sums of bounded words, comparisons, masks,
-/// right shifts, and loop counters that start at a literal and add a literal step, which the
-/// target's trip-count limit bounds.
-fn upper_bound(func: &Function, value: ValueId, depth: usize) -> Option<U256> {
-    if let Some(constant) = func.value_u256(value) {
-        return Some(constant);
-    }
-    let depth = depth.checked_sub(1)?;
-    match *func.value_inst_kind(value)? {
-        InstKind::Add(a, b) => {
-            upper_bound(func, a, depth)?.checked_add(upper_bound(func, b, depth)?)
-        }
-        InstKind::Lt(..)
-        | InstKind::Gt(..)
-        | InstKind::SLt(..)
-        | InstKind::SGt(..)
-        | InstKind::Eq(..)
-        | InstKind::Ne(..) => Some(U256::ONE),
-        InstKind::Zext(source, ..) => upper_bound(func, source, depth),
-        InstKind::And(a, b) => match (upper_bound(func, a, depth), upper_bound(func, b, depth)) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (bound, None) | (None, bound) => bound,
-        },
-        InstKind::Shr(shift, source) => {
-            let shift = usize::try_from(func.value_u256(shift)?).ok()?;
-            Some(upper_bound(func, source, depth)?.wrapping_shr(shift))
-        }
-        InstKind::Phi(ref incoming) => {
-            // counter = phi [entry: start], [latch: counter + c1 + ... + ck]
-            let &[(_, first), (_, second)] = incoming.as_slice() else { return None };
-            let (start, next) = match (func.value_u256(first), func.value_u256(second)) {
-                (Some(start), None) => (start, second),
-                (None, Some(start)) => (start, first),
-                _ => return None,
-            };
-            let step = counter_step(func, value, next)?;
-            start.checked_add(step.checked_shl(Target::MAX_TRIP_COUNT_BITS)?)
-        }
-        _ => None,
-    }
+/// The largest value a word can take, from the shared interval walk, with loop counters that
+/// start at a literal and add a literal step bounded by the target's trip-count limit.
+fn upper_bound(func: &Function, value: ValueId) -> U256 {
+    let counter = |value| {
+        // counter = phi [entry: start], [latch: counter + c1 + ... + ck]
+        let InstKind::Phi(incoming) = func.value_inst_kind(value)? else { return None };
+        let &[(_, first), (_, second)] = incoming.as_slice() else { return None };
+        let (start, next) = match (func.value_u256(first), func.value_u256(second)) {
+            (Some(start), None) => (start, second),
+            (None, Some(start)) => (start, first),
+            _ => return None,
+        };
+        let step = counter_step(func, value, next)?;
+        let hi = start.checked_add(step.checked_shl(Target::MAX_TRIP_COUNT_BITS)?)?;
+        Some((start, hi))
+    };
+    unsigned_bounds_with(func, value, &counter).1
 }
 
 /// The literal a loop's update adds to its counter phi per iteration, through a chain of

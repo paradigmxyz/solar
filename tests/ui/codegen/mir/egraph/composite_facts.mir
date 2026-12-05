@@ -1,0 +1,46 @@
+//@ compile-flags: -Zmir-pipeline=egraph
+// Integer facts of patterns that use one value twice, which the per-operation transformers lose,
+// let the masks below go. Each `_kept` function sits just past the fact and keeps its mask.
+@module CompositeFacts
+
+// `x + x` is even.
+fn @doubled(arg0: i256) -> i256 {
+  bb0:
+    v0 = add arg0, arg0
+    v1 = and v0, 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe
+    ret v1
+}
+
+fn @doubled_kept(arg0: i256) -> i256 {
+  bb0:
+    v0 = add arg0, arg0
+    v1 = and v0, 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd
+    ret v1
+}
+
+// `x * x` is 0 or 1 modulo 4.
+fn @squared(arg0: i256) -> i256 {
+  bb0:
+    v0 = mul arg0, arg0
+    v1 = and v0, 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd
+    ret v1
+}
+
+// `x * (x < k)` is below `k`.
+fn @guarded(arg0: i256) -> i256 {
+  bb0:
+    v0 = lt arg0, 256
+    v1 = zext i1 v0 to i256
+    v2 = mul arg0, v1
+    v3 = and v2, 255
+    ret v3
+}
+
+fn @guarded_kept(arg0: i256) -> i256 {
+  bb0:
+    v0 = lt arg0, 257
+    v1 = zext i1 v0 to i256
+    v2 = mul arg0, v1
+    v3 = and v2, 255
+    ret v3
+}

@@ -73,7 +73,7 @@ use crate::{
         AbiParamType, AbiType, ArgIdx, BlockId, Builtin, Callee, EffectKind, Function, Immediate,
         InstId, InstKind, MirPhase, MirType, Module, Op, OpTraits, PtrLocation, RequireKind,
         Terminator, Value, ValueId,
-        analysis::{CallGraphInfo, CfgInfo, Liveness},
+        analysis::{CallGraphInfo, CfgInfo, Liveness, integers::IntFacts},
         pass::{
             MirPass, run_selected_function_pass, run_selected_function_pass_cached,
             run_selected_function_pass_without_analyses_cached,
@@ -382,6 +382,8 @@ struct Builder<'a> {
     phis: FxHashMap<PhiKey, ValueId>,
     /// Number of uses of every value before the pass.
     uses: IndexVec<ValueId, u32>,
+    /// Integer facts of the values rules have queried.
+    int_facts: FxHashMap<ValueId, IntFacts>,
     /// Computed lazily when a newly numbered alternative proposes reuse.
     liveness: Option<Liveness>,
     /// Instructions merged into another class or deleted as no-ops.
@@ -420,6 +422,7 @@ impl<'a> Builder<'a> {
             undo: Vec::with_capacity(num_insts / 2),
             phis: FxHashMap::default(),
             uses,
+            int_facts: FxHashMap::default(),
             liveness: None,
             dead,
             alternatives: Vec::new(),
@@ -993,6 +996,7 @@ impl<'a> Builder<'a> {
             .with_block(block)
             .with_uses(&self.uses)
             .with_target(self.target)
+            .with_facts(&mut self.int_facts)
     }
 
     /// Returns the value `node` folds to when its operands allow it, as [`const_fold`] on `kind`.
@@ -1005,6 +1009,7 @@ impl<'a> Builder<'a> {
     fn simplify_views(&mut self, node: &Op, operands: &[(ValueId, Op)]) -> Option<ValueId> {
         matching_views(node, operands).find_map(|view| {
             isle::RuleContext::new(self.func, self.target.evm_version())
+                .with_facts(&mut self.int_facts)
                 .with_views(view)
                 .simplify(node)
         })

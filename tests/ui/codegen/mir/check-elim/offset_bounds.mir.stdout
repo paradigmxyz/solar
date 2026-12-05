@@ -55,3 +55,60 @@ fn @copyHigh() -> ptr<memory> [selector=0xf4f1833d, pure, abi_params=[], abi_ret
     v32 = checked_add uint256, v11, 1
     jump bb1
 }
+
+; function copyAt(uint256 o) external pure returns (bytes memory d) [selector 0x613d37d5]
+fn @copyAt(arg0: i256) -> ptr<memory> [selector=0x613d37d5, pure, abi_params=[uint256], abi_returns=[memory_bytes], abi_return_params=[bytes]] {
+  bb0:
+    v0 = calldatasize
+    v1 = make_calldata_slice ptr<calldata> 0, v0
+    v2 = extract_value slice<calldata>, v1, 1
+    v3 = checked_add uint256, v2, arg0
+    v4 = add v3, 31
+    v5 = and v4, 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0
+    v6 = add v5, 32
+    v7 = lt v6, v3
+    icall panic_if<0x41>, v7
+    v8 = alloc zeroed checked v6
+    mstore v8, v3
+    jump bb1
+  bb1:                                            ; preds = bb0, bb3
+    v9 = phi [bb0: arg0], [bb3: v9]
+    v10 = phi [bb0: v8], [bb3: v10]
+    v11 = phi [bb0: v2], [bb3: v11]
+    v12 = phi [bb0: 0], [bb3: v33]
+    v13 = lt v12, v11
+    jumpi v13, bb4, bb5
+  bb5:                                            ; preds = bb1
+    jump bb2
+  bb2:                                            ; preds = bb5
+    ret v10
+  bb4:                                            ; preds = bb1
+    v14 = calldatasize
+    v15 = make_calldata_slice ptr<calldata> 0, v14
+    v16 = extract_value slice<calldata>, v15, 1
+    v17 = lt v12, v16
+    v18 = eq v17, false
+    icall panic_if<0x32>, v18
+    v19 = extract_value slice<calldata>, v15, 0
+    v20 = extract_value slice<calldata>, v15, 0
+    v21 = ptrtoint ptr<calldata> v20 to i256
+    v22 = add v21, v12
+    v23 = calldataload v22
+    v24 = byte 0, v23
+    v25 = shl v24, 248
+    v26 = checked_add uint256, v9, v12
+    v27 = mload v10
+    v28 = lt v26, v27
+    v29 = eq v28, false
+    icall panic_if<0x32>, v29
+    v30 = byte 0, v25
+    v31 = ptradd v10, v26
+    v32 = ptradd v31, 32
+    mstore8 v32, v30
+    jump bb6
+  bb6:                                            ; preds = bb4
+    jump bb3
+  bb3:                                            ; preds = bb6
+    v33 = checked_add uint256, v12, 1
+    jump bb1
+}

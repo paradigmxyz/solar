@@ -1,20 +1,48 @@
-//! Bounded unsigned interval proofs for typed scalar arithmetic.
+//! Integer facts: known bits and unsigned intervals of typed scalars.
 //!
-//! Every unknown value starts with its integer type's full range. Recursive
-//! producer queries refine that range only when the operation cannot wrap.
-//! Callers can supply loop induction bounds; cyclic or deep definitions fall
-//! back to the type range. A shared query budget bounds work across phi inputs. Address and affine
-//! analyses use the same no-wrap proof before treating modular arithmetic as an ordinary offset.
+//! [`int_facts`] answers what a value may hold by walking its definitions on demand, to
+//! [`FACTS_DEPTH`] definitions and within [`FACTS_BUDGET`] visits shared across phi inputs.
+//! [`IntFacts`] is the reduced product of known zero and one bits with an unsigned interval:
+//! each transformer computes both parts, and every constructor tightens each part with the
+//! other, so masks bound ranges and ranges fix leading bits. Both parts form lattices, so
+//! joins at phis and meets of several derivations are exact; a wrapping interval, which is not
+//! a lattice, is not used. Narrow MIR types use their own width: the sign is bit `N - 1`.
+//!
+//! Run in sequence, per-operation transformers lose facts when a pattern uses one value twice,
+//! as `x + x`, `x * (x < k)` and the average `(a & b) + ((a ^ b) >> 1)` do. The transformers
+//! handle an operation whose operands are one value, and [`int_facts`] meets the facts of the
+//! other patterns' composite transformers with the sequential ones. Callers that know more about a
+//! value, such as a loop counter's range or a flow-sensitive bound, pass it as `known`, which
+//! replaces what the definition would show. Interval queries ([`unsigned_bounds`]) and no-wrap
+//! proofs ([`arithmetic_no_wrap`]) walk intervals alone, with the same depth and budget: they need
+//! no bits, and an interval step costs a fraction of an [`IntFacts`] step. Address and affine
+//! analyses use the no-wrap proof before treating modular arithmetic as an ordinary offset.
+//! `scripts/evm-rules/facts.py` checks these transformers against the best facts Z3 finds for
+//! logged queries.
+//!
+//! This module holds the queries and the demand-driven walk. [`IntFacts`] and its lattice
+//! operations live in `domain`, the per-operation transformers in `transfer`, the composite
+//! transformers in `composite`, and the opt-in query log for offline checks in `profile`.
 
 use crate::{
     backend::evm::{op, select::InstKindOpcode},
     mir::{
         Callee, Function, FunctionId, InstKind, MirType, Module, Terminator, Value, ValueId,
+        analysis::integers::profile::{self as fact_profile, Pred},
         memory::EvmMemoryLayout,
     },
 };
 use alloy_primitives::U256;
 use solar_data_structures::map::FxHashMap;
+
+mod composite;
+mod domain;
+pub(crate) mod profile;
+mod transfer;
+
+pub(crate) use composite::{average, composite_facts};
+pub(crate) use domain::IntFacts;
+pub(crate) use transfer::derive_facts;
 
 #[inline]
 pub(crate) fn integer_bits(func: &Function, value: ValueId) -> u32 {
@@ -43,10 +71,23 @@ pub(crate) fn heap_floor_bounds() -> (U256, U256) {
     (U256::from(EvmMemoryLayout::HEAP_START), U256::from(EvmMemoryLayout::MAX_HEAP_FLOOR) << 1)
 }
 
+/// The unsigned interval of `value`.
 pub(crate) fn unsigned_bounds(func: &Function, value: ValueId) -> (U256, U256) {
-    bounds_with(func, value, 8, &mut 64, &|_| None)
+    unsigned_bounds_with(func, value, &|_| None)
 }
 
+/// Like [`unsigned_bounds`], with the intervals `known` supplies for some values.
+pub(crate) fn unsigned_bounds_with(
+    func: &Function,
+    value: ValueId,
+    known: &impl Fn(ValueId) -> Option<(U256, U256)>,
+) -> (U256, U256) {
+    bounds_with(func, value, FACTS_DEPTH, &mut { FACTS_BUDGET }, known)
+}
+
+/// The interval of `value`, to `depth` definitions and within `budget` visits. Interval
+/// queries walk intervals alone: [`int_facts`] costs several times more per step, and the known
+/// bits it adds changed no interval query's answer on the benchmark corpus.
 fn bounds_with(
     func: &Function,
     value: ValueId,
@@ -103,21 +144,40 @@ fn bounds_with(
     }
 }
 
+#[track_caller]
 pub(crate) fn arithmetic_no_wrap(func: &Function, value: ValueId) -> bool {
     no_wrap_with(func, value, &|_| None)
 }
 
+#[track_caller]
 pub(crate) fn no_wrap_with(
     func: &Function,
     value: ValueId,
     known: &impl Fn(ValueId) -> Option<(U256, U256)>,
 ) -> bool {
     let Value::Inst(id) = func.value(value) else { return true };
-    let mut budget = 64;
-    arithmetic_bounds(&func.inst(*id).kind, integer_max(func, value), |operand| {
-        bounds_with(func, operand, 8, &mut budget, known)
-    })
-    .is_some()
+    let kind = &func.inst(*id).kind;
+    let mut budget = FACTS_BUDGET;
+    // The average `(a & b) + ((a ^ b) >> 1)` never wraps.
+    let average = matches!(*kind, InstKind::Add(p, q)
+        if average(func, p, q).is_some());
+    let answer = average
+        || arithmetic_bounds(kind, integer_max(func, value), |operand| {
+            bounds_with(func, operand, FACTS_DEPTH, &mut budget, known)
+        })
+        .is_some();
+    if fact_profile::enabled() {
+        fact_profile::log(
+            func,
+            std::panic::Location::caller(),
+            &[value],
+            FACTS_DEPTH + 1,
+            Pred::NoWrap,
+            Some(answer),
+            known,
+        );
+    }
+    answer
 }
 
 fn arithmetic_bounds(
@@ -155,6 +215,7 @@ fn arithmetic_bounds(
 }
 
 /// Like [`unsigned_bounds`], bounding call results by `returns`, as [`return_bounds`] computes.
+#[track_caller]
 pub(crate) fn unsigned_bounds_with_returns(
     func: &Function,
     value: ValueId,
@@ -168,7 +229,7 @@ pub(crate) fn unsigned_bounds_with_returns(
         };
         returns.get(&callee).map(|&max| (U256::ZERO, max))
     };
-    bounds_with(func, value, 8, &mut 64, &known)
+    unsigned_bounds_with(func, value, &known)
 }
 
 /// Like [`unsigned_bounds`], bounding the result of an operation whose opcode is declared narrower
@@ -190,7 +251,7 @@ pub(crate) fn unsigned_bounds_with_opcodes_and(
             (bits < 256).then(|| (U256::ZERO, integer_mask(u32::from(bits))))
         })
     };
-    bounds_with(func, value, 8, &mut 64, &known)
+    unsigned_bounds_with(func, value, &known)
 }
 
 /// The largest word each function can return, for functions that return one word on every
@@ -232,4 +293,65 @@ pub(crate) fn return_bounds(module: &Module) -> FxHashMap<FunctionId, U256> {
         }
     }
     bounds
+}
+
+/// How many defining instructions [`int_facts`] follows from the queried value.
+pub(crate) const FACTS_DEPTH: u32 = 8;
+
+/// How many instructions one query may visit in total, so that shared producers and wide phis
+/// do not multiply the work at each depth.
+pub(crate) const FACTS_BUDGET: u32 = 64;
+
+/// What `value` is known to hold, from its definition and its operands' definitions.
+pub(crate) fn int_facts(func: &Function, value: ValueId) -> IntFacts {
+    int_facts_with(func, value, FACTS_DEPTH, &mut { FACTS_BUDGET }, &|_| None)
+}
+
+/// Like [`int_facts`], to `depth` definitions and within `budget` visits. `known` supplies facts
+/// a caller proved for a value, such as an argument's width or a loop counter's range; they
+/// replace what the definition would show.
+pub(crate) fn int_facts_with(
+    func: &Function,
+    value: ValueId,
+    depth: u32,
+    budget: &mut u32,
+    known: &impl Fn(ValueId) -> Option<IntFacts>,
+) -> IntFacts {
+    let width = integer_bits(func, value).min(256);
+    if let Some(constant) = func.value_u256(value) {
+        return IntFacts::constant(width, constant);
+    }
+    if let Some(facts) = known(value) {
+        return IntFacts::top(width).meet(facts);
+    }
+    let top = IntFacts::top(width);
+    let Value::Inst(id) = func.value(value) else { return top };
+    let kind = &func.inst(*id).kind;
+    // Past the depth or budget, a value still bounds itself without reading operands.
+    let leaf = || leaf_facts(kind, width).unwrap_or(top);
+    let Some(depth) = depth.checked_sub(1) else { return leaf() };
+    let Some(remaining) = budget.checked_sub(1) else { return leaf() };
+    *budget = remaining;
+    let mut operand = |value, depth| int_facts_with(func, value, depth, budget, known);
+    let derived = derive_facts(func, kind, width, depth, &mut operand);
+    match composite_facts(func, kind, width, depth, &mut operand) {
+        Some(composite) => derived.meet(composite),
+        None => derived,
+    }
+}
+
+/// The facts of a value that `kind` bounds without reading operands: the heap floor, a data
+/// size, and an opcode whose result is declared narrower than a word, as `calldatasize` is.
+pub(crate) fn leaf_facts(kind: &InstKind, width: u32) -> Option<IntFacts> {
+    match *kind {
+        InstKind::HeapFloor => {
+            let (lo, hi) = heap_floor_bounds();
+            Some(IntFacts::range(width, lo, hi))
+        }
+        InstKind::DataSize(size) => Some(IntFacts::range(width, U256::ZERO, size.bound())),
+        _ => {
+            let bits = op::definition(kind.evm_opcode()?)?.result_bits;
+            (bits < 256).then(|| IntFacts::range(width, U256::ZERO, integer_mask(u32::from(bits))))
+        }
+    }
 }

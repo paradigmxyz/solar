@@ -15,6 +15,10 @@ use crate::{
     mir::{
         ArgIdx, BlockId, Function, Immediate, InstKind, MirType, Op, ResultKind, Value as MirValue,
         ValueId,
+        analysis::integers::{
+            FACTS_DEPTH, IntFacts, int_facts_with, integer_bits, integer_mask,
+            profile::{self as fact_profile, Pred},
+        },
         transform::commute::{Reading, Spellings, commutative_definition, swappable},
         utils::eval::eval_opcode,
     },
@@ -22,7 +26,7 @@ use crate::{
 };
 use alloy_primitives::U256;
 use solar_config::EvmVersion;
-use solar_data_structures::index::IndexVec;
+use solar_data_structures::{index::IndexVec, map::FxHashMap};
 
 /// Rewrite-rule name of a MIR value.
 type Value = ValueId;
@@ -66,6 +70,8 @@ pub(super) struct RuleContext<'a> {
     /// The commuted spelling of the root being matched.
     reading: Reading,
     integer_ty: MirType,
+    /// The integer facts of values already queried in this pass.
+    facts: Option<&'a mut FxHashMap<ValueId, IntFacts>>,
 }
 
 impl<'a> RuleContext<'a> {
@@ -80,6 +86,21 @@ impl<'a> RuleContext<'a> {
             views: [None; 2],
             reading: Reading::default(),
             integer_ty: MirType::I256,
+            facts: None,
+        }
+    }
+
+    /// Shares the integer facts of values across the rule contexts of one pass.
+    pub(super) fn with_facts(mut self, facts: &'a mut FxHashMap<ValueId, IntFacts>) -> Self {
+        self.facts = Some(facts);
+        self
+    }
+
+    /// The integer facts of `value`, computed once per pass.
+    fn int_facts(&mut self, value: ValueId) -> IntFacts {
+        match &mut self.facts {
+            Some(facts) => *facts.entry(value).or_insert_with(|| rule_facts(self.func, value)),
+            None => rule_facts(self.func, value),
         }
     }
 
@@ -209,18 +230,30 @@ impl<'a> RuleContext<'a> {
     }
 }
 
-/// How many defining instructions [`max_bits`] follows before giving up.
-const MAX_BITS_DEPTH: u32 = 8;
+/// How many defining instructions a rule's integer facts follow. The e-graph asks about most
+/// values it visits, and an [`IntFacts`] step costs several times a [`max_bits_with_args`]
+/// step, so the facts walk stays shallow and meets the deeper leading-zero bound.
+const RULE_FACTS_DEPTH: u32 = 2;
 
-/// Returns an upper bound on the number of significant bits of `value`.
-///
-/// Immediates and a few instructions bound their result exactly: comparisons
-/// are one bit, `byte` is eight, addresses produced by an opcode are 160, and
-/// the arithmetic and bitwise operations bound their result from their
-/// operands. Phis take the widest input. Stop traversing operands once the
-/// result is determined; unknown values may hold any word.
-fn max_bits(func: &Function, value: ValueId, depth: u32) -> u32 {
-    max_bits_with_args(func, value, depth, &|_| 256)
+/// How many instructions one rule query visits: a value and two levels of binary operands, with
+/// one to spare for a phi.
+const RULE_FACTS_BUDGET: u32 = 8;
+
+/// The facts rules read for `value`: its [`IntFacts`] to [`RULE_FACTS_DEPTH`] definitions, met
+/// with the leading zeros [`max_bits_with_args`] finds to [`FACTS_DEPTH`].
+fn rule_facts(func: &Function, value: ValueId) -> IntFacts {
+    let facts =
+        int_facts_with(func, value, RULE_FACTS_DEPTH, &mut { RULE_FACTS_BUDGET }, &|_| None);
+    let bits = max_bits_with_args(func, value, FACTS_DEPTH, &|_| 256).clamp(1, 256);
+    facts.meet(IntFacts::range(facts.width(), U256::ZERO, integer_mask(bits)))
+}
+
+/// Logs a rule's integer-fact decision for offline synthesis.
+fn profile(func: &Function, consumer: &str, value: ValueId, pred: Pred, answer: bool) {
+    if fact_profile::enabled() {
+        let depth = RULE_FACTS_DEPTH;
+        fact_profile::log(func, &consumer, &[value], depth, pred, Some(answer), &|_| None);
+    }
 }
 
 /// Bounds a value using caller-proved argument widths instead of nominal types.
@@ -323,15 +356,19 @@ fn max_bits_with_budget(
 }
 
 /// Returns whether `value` is always below `bound`.
-fn below(func: &Function, value: ValueId, bound: U256) -> bool {
-    let bits = max_bits(func, value, MAX_BITS_DEPTH);
-    bits < 256 && bound >= U256::ONE << bits
+fn below(func: &Function, facts: IntFacts, value: ValueId, bound: U256) -> bool {
+    let answer = facts.hi < bound;
+    if !bound.is_zero() {
+        profile(func, "below", value, Pred::Ule(bound - U256::ONE), answer);
+    }
+    answer
 }
 
 /// Returns whether `value` never exceeds `bound`.
-fn at_most(func: &Function, value: ValueId, bound: U256) -> bool {
-    let bits = max_bits(func, value, MAX_BITS_DEPTH);
-    bits < 256 && bound >= (U256::ONE << bits) - U256::ONE
+fn at_most(func: &Function, facts: IntFacts, value: ValueId, bound: U256) -> bool {
+    let answer = facts.hi <= bound;
+    profile(func, "at_most", value, Pred::Ule(bound), answer);
+    answer
 }
 
 /// Returns whether the value carries the canonical boolean invariant.
@@ -339,10 +376,11 @@ pub(in crate::mir::transform) fn is_bool_value(func: &Function, value: ValueId) 
     func.value_ty(value) == Some(MirType::I1)
 }
 
+/// Whether `value`'s sign bit is set through any depth of `or` and `sar`, which the shallow
+/// facts walk may not reach.
 fn has_known_sign_bit(func: &Function, value: ValueId) -> bool {
     if let Some(constant) = func.value_u256(value) {
-        let bits = func.value_ty(value).and_then(MirType::integer_bits).unwrap_or(256);
-        return constant.bit((bits - 1) as usize);
+        return constant.bit(integer_bits(func, value) as usize - 1);
     }
     match func.value_inst_kind(value) {
         Some(InstKind::Or(a, b)) => has_known_sign_bit(func, *a) || has_known_sign_bit(func, *b),
@@ -463,27 +501,42 @@ impl generated::Context for RuleContext<'_> {
     }
 
     fn below_const(&mut self, value: Value, bound: U256) -> bool {
-        below(self.func, value, bound)
+        let facts = self.int_facts(value);
+        below(self.func, facts, value, bound)
     }
 
     fn at_most_const(&mut self, value: Value, bound: U256) -> bool {
-        at_most(self.func, value, bound)
+        let facts = self.int_facts(value);
+        at_most(self.func, facts, value, bound)
     }
 
     fn shifted_out(&mut self, shift: U256, value: Value) -> bool {
-        shift >= U256::from(max_bits(self.func, value, MAX_BITS_DEPTH))
+        let answer = shift >= U256::from(self.int_facts(value).max_bits());
+        if shift < U256::from(256) {
+            let bound = integer_mask(shift.to::<u32>());
+            profile(self.func, "shifted_out", value, Pred::Ule(bound), answer);
+        }
+        answer
     }
 
     fn sign_clear(&mut self, byte: U256, value: Value) -> bool {
         // `signextend(b, x)` reads bit `8 * (b + 1) - 1` as the sign.
-        byte < U256::from(31)
-            && max_bits(self.func, value, MAX_BITS_DEPTH) < 8 * (byte.to::<u32>() + 1)
+        if byte >= U256::from(31) {
+            return false;
+        }
+        let sign = 8 * byte.to::<u32>() + 7;
+        let answer = self.int_facts(value).max_bits() <= sign;
+        profile(self.func, "sign_clear", value, Pred::Ule(integer_mask(sign)), answer);
+        answer
     }
 
     fn mask_covers(&mut self, mask: U256, value: Value) -> bool {
-        // A mask of the form `2^n - 1` keeps `n` low bits.
-        let contiguous = (mask.wrapping_add(U256::ONE) & mask).is_zero();
-        contiguous && max_bits(self.func, value, MAX_BITS_DEPTH) <= mask.bit_len() as u32
+        // Every bit the value may set survives the mask.
+        let answer = (!self.int_facts(value).zeros & !mask).is_zero();
+        if (mask.wrapping_add(U256::ONE) & mask).is_zero() {
+            profile(self.func, "mask_covers", value, Pred::Ule(mask), answer);
+        }
+        answer
     }
 
     fn has_bitwise_shifting(&mut self) -> bool {
@@ -651,6 +704,9 @@ impl generated::Context for RuleContext<'_> {
     }
 
     fn has_known_sign_bit(&mut self, value: Value) -> bool {
-        has_known_sign_bit(self.func, value)
+        let answer = self.int_facts(value).sign_set() || has_known_sign_bit(self.func, value);
+        let sign = U256::ONE << (integer_bits(self.func, value).min(256) - 1);
+        profile(self.func, "has_known_sign_bit", value, Pred::Uge(sign), answer);
+        answer
     }
 }
