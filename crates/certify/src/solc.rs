@@ -238,15 +238,18 @@ pub fn compile(solc: &Path, source: &Path) -> Result<Compiled> {
         .spawn()
         .map_err(|e| Error::io(format!("running {}", solc.display()), e))?;
     let input = standard_input(name);
-    {
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        stdin
-            .write_all(input.as_bytes())
-            .map_err(|e| Error::io(format!("writing to {}", solc.display()), e))?;
-    }
+    let written = child.stdin.take().expect("piped stdin").write_all(input.as_bytes());
     let out = child
         .wait_with_output()
         .map_err(|e| Error::io(format!("running {}", solc.display()), e))?;
+    let stdout = finish(solc, written, &out)?;
+    parse_output(&stdout, name)
+}
+
+/// The standard output of a solc run whose input was `written`, or why it is refused: its exit
+/// status when it failed, whether or not it read its input first (one that exits early closes the
+/// pipe), else a failed write.
+fn finish(solc: &Path, written: std::io::Result<()>, out: &std::process::Output) -> Result<String> {
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let rc = out.status.code().unwrap_or(-1);
@@ -256,7 +259,8 @@ pub fn compile(solc: &Path, source: &Path) -> Result<Compiled> {
         ))
         .into());
     }
-    parse_output(&String::from_utf8_lossy(&out.stdout), name)
+    written.map_err(|e| Error::io(format!("writing to {}", solc.display()), e))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The `solc_ast` document of `compiled`, for the source at `path` (as the request names it)
@@ -1034,6 +1038,33 @@ REJECTED: succeeds_witness.args must be arity words below 2^256
 REJECTED: succeeds_witness: only the zero call is supported
 REJECTED: succeeds_witness.function must be a Solidity name
 REJECTED: succeeds_witness.function must be a Solidity name
+"#]]
+        );
+    }
+
+    /// A solc that exits before reading its input is refused for its exit status, never for the
+    /// pipe it closed; one that exits 0 without reading it all is refused for the write.
+    #[test]
+    fn an_early_exit_is_refused_for_its_status() {
+        use std::os::unix::process::ExitStatusExt;
+        let pipe = || Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+        let out = |code: i32| std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: b"{}".to_vec(),
+            stderr: b"ran".to_vec(),
+        };
+        let solc = Path::new("/s/solc");
+        let lines = [
+            finish(solc, pipe(), &out(1)).unwrap_err().to_string(),
+            finish(solc, pipe(), &out(0)).unwrap_err().to_string(),
+            finish(solc, Ok(()), &out(0)).unwrap(),
+        ];
+        snapbox::assert_data_eq!(
+            lines.join("\n"),
+            snapbox::str![[r#"
+REJECTED: solc --standard-json exits 1: ran
+writing to /s/solc: broken pipe
+{}
 "#]]
         );
     }
