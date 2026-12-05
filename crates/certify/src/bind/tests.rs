@@ -597,6 +597,7 @@ fn refuses_a_failing_compile_that_leaves_files() {
             control: "main",
             runs: 1,
             jobs: 1,
+            caught: Mutex::default(),
         };
         let checked = gate
             .check(
@@ -729,7 +730,7 @@ fn refuses_each_lean_answer() {
             }),
             "imported Other.lean is not one of the export's Lean files",
         ),
-        ("no report", Box::new(|_, _| None), "omitted: Lean wrote no lean_report"),
+        ("no report", Box::new(|_, _| None), "Lean wrote no lean_report"),
     ];
     for (what, edit, marker) in cases {
         let s = Scratch::new();
@@ -987,8 +988,15 @@ fn real_solar_compile() {
     inventory.jobs.truncate(1);
     inventory.pairs.clear();
     let hooks = NoHooks;
-    let gate =
-        Gate { compile: &compile, lean: None, hooks: &hooks, control: "main", runs: 1, jobs: 1 };
+    let gate = Gate {
+        compile: &compile,
+        lean: None,
+        hooks: &hooks,
+        control: "main",
+        runs: 1,
+        jobs: 1,
+        caught: Mutex::default(),
+    };
     let checked = gate.check(&inventory, &s.root().join("inputs"), &s.root().join("work")).unwrap();
     let job = &checked.jobs[0];
     // NOTE: a solar built without its provenance never claims a clean tree.
@@ -1477,6 +1485,7 @@ fn refuses_a_checker_that_changes_during_the_run() {
         control: "main",
         runs: 1,
         jobs: 1,
+        caught: Mutex::default(),
     };
     let inventory = s.inventory();
     let checked = gate.check(&inventory, &s.root().join("inputs"), &s.root().join("work")).unwrap();
@@ -1598,4 +1607,133 @@ fn refuses_steps_it_cannot_admit() {
     let bound = bind(&opts, &compiler(|_, _| {}), None, &|| Ok(Vec::new())).unwrap();
     assert_refused(&bound, &bound.report.why, "admission: no cgroup");
     assert!(bound.report.jobs.is_empty() && bound.report.controls.is_empty());
+}
+
+/// A Lean answer never counts as a control's refusal: a report whose theorem is refused with every
+/// control's words as its reason, its axioms and an import's name holds those words in the gate's
+/// reasons, yet no control is caught, since a refusal counts only where the driver's own check
+/// refuses its job or pair.
+#[test]
+fn a_lean_answer_never_counts_as_a_control_refusal() {
+    let s = Scratch::new();
+    let words: Vec<&str> = Control::ALL.iter().map(|c| c.marker()).collect();
+    let all = words.join("; ");
+    let lean = FakeLean {
+        edit: Box::new(move |q, r| {
+            r.theorems[0].status = TheoremStatus::Refused;
+            r.theorems[0].why = Some(all.clone());
+            r.theorems[0].axioms.extend(words.iter().map(|w| w.to_string()));
+            for w in &words {
+                let other = q.report.with_file_name(format!("{w}.lean"));
+                util::write(&other, "x").unwrap();
+                let imports = r.probes.get_mut("imports").unwrap().as_array_mut().unwrap();
+                imports.push(serde_json::json!({
+                    "path": other.display().to_string(), "sha256": util::sha256(b"x").to_string(),
+                }));
+            }
+            Some(())
+        }),
+        ..FakeLean::new()
+    };
+    let compile = compiler(|_, _| {});
+    let gate = Gate {
+        compile: &compile,
+        lean: Some(&lean),
+        hooks: &NoHooks,
+        control: "main",
+        runs: 1,
+        jobs: 1,
+        caught: Mutex::default(),
+    };
+    let inventory = s.inventory();
+    let checked = gate.check(&inventory, &s.root().join("inputs"), &s.root().join("work")).unwrap();
+    let failures = checked.failures(&inventory);
+    let lines: Vec<String> = Control::ALL
+        .iter()
+        .filter_map(|c| {
+            let edited = c.inventory(&inventory).ok()?;
+            let words = failures.iter().any(|w| w.contains(c.marker()));
+            let caught = c.caught(&checked, &edited) || c.refuses_text(&failures);
+            Some(format!("{}: its words {words}, caught {caught}", c.name()))
+        })
+        .collect();
+    assert_data_eq!(
+        lines.join("\n"),
+        str![[r#"
+omitted-pair: its words true, caught false
+extra-file: its words true, caught false
+substituted-import: its words true, caught false
+stale-import: its words true, caught false
+failed-compile-leftover: its words true, caught false
+stage0-mislabelled: its words true, caught false
+wrong-compiler: its words true, caught false
+non-fresh-output: its words true, caught false
+stale-binding-module: its words true, caught false
+wrong-checker-binary: its words true, caught false
+wrong-checker-imports: its words true, caught false
+wrong-theorem-statement: its words true, caught false
+missing-compiler-digest: its words true, caught false
+null-compiler-digest: its words true, caught false
+"#]]
+    );
+}
+
+/// A Lean check that never ran, or a checker that cannot be read, is no control's refusal: the
+/// controls whose check reads Lean's report, or the checker's digest, are not caught.
+#[test]
+fn a_check_that_never_ran_credits_no_control() {
+    struct Absent {
+        start: bool,
+        readable: bool,
+    }
+    impl PairLean for Absent {
+        fn check(&self, _request: &LeanRequest) -> Result<i32> {
+            if self.start {
+                return Ok(127);
+            }
+            Err(Error::io("starting lake", std::io::Error::from(std::io::ErrorKind::NotFound)))
+        }
+        fn executable_sha256(&self) -> Result<Sha256> {
+            if self.readable {
+                return Ok(fake_executable_sha256());
+            }
+            Err(Error::io("reading wpgate", std::io::Error::from(std::io::ErrorKind::NotFound)))
+        }
+    }
+    let mut lines = Vec::new();
+    for (what, lean) in [
+        ("not found", Absent { start: false, readable: true }),
+        ("no report", Absent { start: true, readable: true }),
+        ("unreadable checker", Absent { start: true, readable: false }),
+    ] {
+        let s = Scratch::new();
+        let inventory = s.inventory();
+        let results = controls(
+            &inventory,
+            &s.root().join("inputs"),
+            &s.root().join("work"),
+            &compiler(|_, _| {}),
+            Some(&lean),
+            1,
+            1,
+        );
+        let refused = |name: &str| results.iter().find(|r| r.control == name).unwrap().refused;
+        for name in ["wrong-theorem-statement", "wrong-checker-imports", "wrong-checker-binary"] {
+            lines.push(format!("{what}: {name} refused {}", refused(name)));
+        }
+    }
+    assert_data_eq!(
+        lines.join("\n"),
+        str![[r#"
+not found: wrong-theorem-statement refused false
+not found: wrong-checker-imports refused false
+not found: wrong-checker-binary refused true
+no report: wrong-theorem-statement refused false
+no report: wrong-checker-imports refused false
+no report: wrong-checker-binary refused true
+unreadable checker: wrong-theorem-statement refused false
+unreadable checker: wrong-checker-imports refused false
+unreadable checker: wrong-checker-binary refused false
+"#]]
+    );
 }

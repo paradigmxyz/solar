@@ -155,7 +155,11 @@ the job's declared closure must equal.
    `wrong-compiler`, `non-fresh-output`, `stale-binding-module`, `wrong-checker-binary`,
    `wrong-checker-imports`, `wrong-theorem-statement`, `missing-compiler-digest` and
    `null-compiler-digest` (the last two edit the inventory's text, which must be refused as it is
-   read: the compiler's digest is required). `--control NAME` runs one
+   read: the compiler's digest is required). Its own reason is the driver's check the control is
+   for refusing the job or pair it edits (`Control::caught`), recorded where that check
+   refuses, or, for `omitted-pair`, the pair without a result; for the last two, exactly the
+   refusal of the field. A reason's words never count, nor does Lean's exit, a missing report or
+   anything a report says. `--control NAME` runs one
    control as the gate's run instead, so its refusal fails the report and the command exits 1
    with the control's own reasons.
 

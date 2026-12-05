@@ -851,6 +851,18 @@ pub fn check_export(
     inventory: &BindingInventory,
     binary_sha256: Sha256,
 ) -> std::result::Result<(DigestChain, Export), Vec<String>> {
+    check_export_caught(job, root, dir, inventory, binary_sha256, &mut BTreeSet::new())
+}
+
+/// [`check_export`], recording in `caught` each control whose check refused the export.
+fn check_export_caught(
+    job: &Job,
+    root: &Path,
+    dir: &Path,
+    inventory: &BindingInventory,
+    binary_sha256: Sha256,
+    caught: &mut BTreeSet<Control>,
+) -> std::result::Result<(DigestChain, Export), Vec<String>> {
     let mut why = Vec::new();
     let Ok(manifest_bytes) = util::read(&dir.join("stages.json")) else {
         return Err(vec![format!(
@@ -891,6 +903,7 @@ pub fn check_export(
         Err(e) => why.push(format!("cannot list the export: {e}")),
     }
     for extra in present.iter().filter(|p| !listed.contains(p.as_str())) {
+        caught.insert(Control::ExtraFile);
         why.push(format!("extra stage document {extra} that stages.json does not list"));
     }
     for missing in listed.iter().filter(|l| !present.contains(**l)) {
@@ -929,6 +942,7 @@ pub fn check_export(
         None => why.push("stages.json lists no stage".to_string()),
         Some(first) => {
             if first.file != "Stage0.json" || first.previous.is_some() {
+                caught.insert(Control::Stage0Mislabelled);
                 why.push(format!(
                     "Stage0 mislabelled: the first stage is {} after {:?}, not Stage0.json after none",
                     first.file, first.previous
@@ -974,6 +988,7 @@ pub fn check_export(
     }
     let compiler = &manifest.compiler;
     if compiler.commit.as_deref() != Some(inventory.compiler.commit.as_str()) {
+        caught.insert(Control::WrongCompiler);
         why.push(format!(
             "compiler commit {:?} is not the inventory's {}",
             compiler.commit, inventory.compiler.commit
@@ -1216,6 +1231,9 @@ pub struct Checked {
     pub checker: Option<CheckerObserved>,
     /// Failures of the checker outside any one pair.
     pub why: Vec<String>,
+    /// Each control whose check refused the run, with the job or pair it refused: recorded where
+    /// the check refuses, never read back from a reason's words.
+    pub caught: BTreeSet<(Control, String)>,
 }
 
 impl Checked {
@@ -1265,6 +1283,8 @@ pub struct Gate<'a> {
     pub runs: u32,
     /// How many compiles or Lean checks run at a time.
     pub jobs: usize,
+    /// Each control whose check refused the run being checked, with its job or pair.
+    pub caught: Mutex<BTreeSet<(Control, String)>>,
 }
 
 /// Runs `f` on every item, at most `n` at a time; returns the results in the items' order.
@@ -1330,6 +1350,7 @@ impl Gate<'_> {
         }
         util::create_dir(&work.join("jobs"))?;
         util::create_dir(&work.join("pairs"))?;
+        self.caught.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let mut checked = Checked::default();
         let mut exports = BTreeMap::new();
         let jobs_dir = work.join("jobs");
@@ -1357,16 +1378,20 @@ impl Gate<'_> {
             Some(lean) if !pairs.is_empty() => Some(lean.executable_sha256()),
             _ => None,
         };
+        // The refusal, and whether it is the pin's: an executable that cannot be read is not.
         let refusal = match &before {
-            Some(Ok(sha)) if *sha != pinned.executable_sha256 => Some(format!(
-                "checker executable has SHA-256 {sha}, the inventory pins {}",
-                pinned.executable_sha256
+            Some(Ok(sha)) if *sha != pinned.executable_sha256 => Some((
+                format!(
+                    "checker executable has SHA-256 {sha}, the inventory pins {}",
+                    pinned.executable_sha256
+                ),
+                true,
             )),
-            Some(Err(e)) => Some(format!("checker executable: {e}")),
+            Some(Err(e)) => Some((format!("checker executable: {e}"), false)),
             _ => None,
         };
         let results = parallel(&pairs, self.jobs, |pair| {
-            self.pair(pair, exports.get(&pair.job), pinned, refusal.as_deref(), &pairs_dir)
+            self.pair(pair, exports.get(&pair.job), pinned, refusal.as_ref(), &pairs_dir)
                 .unwrap_or_else(|e| {
                     let mut r = new_pair_result(pair);
                     fail(&mut r.outcome, &mut r.why, format!("error: {e}"));
@@ -1397,7 +1422,15 @@ impl Gate<'_> {
                 Err(e) => checked.why.push(format!("checker executable after the last pair: {e}")),
             }
         }
+        checked.caught =
+            std::mem::take(&mut *self.caught.lock().unwrap_or_else(|e| e.into_inner()));
         Ok(checked)
+    }
+
+    /// Records that `control`'s check refused `subject`, a job or pair of the run.
+    fn catch(&self, control: Control, subject: &str) {
+        let mut caught = self.caught.lock().unwrap_or_else(|e| e.into_inner());
+        caught.insert((control, subject.to_string()));
     }
 
     fn job(
@@ -1412,6 +1445,7 @@ impl Gate<'_> {
         self.hooks.before_compile(job, &out)?;
         // NOTE: `create_dir` fails on an existing directory, so an output is never reused.
         if let Err(e) = std::fs::create_dir(&out) {
+            self.catch(Control::NonFreshOutput, &job.id);
             fail(
                 &mut r.outcome,
                 &mut r.why,
@@ -1478,6 +1512,7 @@ impl Gate<'_> {
             if job.expect == Expect::Fails {
                 let left = leftovers(&run_dir);
                 if !left.is_empty() {
+                    self.catch(Control::FailedCompileLeftover, &job.id);
                     let reason = format!(
                         "the failed compile left bindable files in run {run}: {}",
                         left.join(", ")
@@ -1544,7 +1579,14 @@ impl Gate<'_> {
                     }
                 }
                 let binary = self.compile.binary_sha256();
-                match check_export(job, root, &gen_dir.join(&job.contract), inventory, binary) {
+                let export_dir = gen_dir.join(&job.contract);
+                let mut caught = BTreeSet::new();
+                let checked =
+                    check_export_caught(job, root, &export_dir, inventory, binary, &mut caught);
+                for control in caught {
+                    self.catch(control, &job.id);
+                }
+                match checked {
                     Ok((chain, export)) => {
                         r.chain = Some(chain);
                         if r.outcome == Outcome::Pass {
@@ -1563,6 +1605,7 @@ impl Gate<'_> {
                 }
                 r.leftovers = leftovers(&run_dir);
                 if !r.leftovers.is_empty() {
+                    self.catch(Control::FailedCompileLeftover, &job.id);
                     let reason = format!(
                         "the failed compile left bindable files: {}",
                         r.leftovers.join(", ")
@@ -1579,7 +1622,7 @@ impl Gate<'_> {
         pair: &Pair,
         export: Option<&Export>,
         checker: &Checker,
-        refusal: Option<&str>,
+        refusal: Option<&(String, bool)>,
         pairs: &Path,
     ) -> Result<(PairResult, Option<Sha256>)> {
         let mut r = new_pair_result(pair);
@@ -1662,6 +1705,7 @@ impl Gate<'_> {
         ] {
             let real = path.canonicalize().ok();
             if real.is_none() || real != export.dir.join(name).canonicalize().ok() {
+                self.catch(Control::SubstitutedImport, &pair.id);
                 let reason = format!(
                     "imported {} is not one of the export's Lean files: it is handed {}",
                     name,
@@ -1669,6 +1713,7 @@ impl Gate<'_> {
                 );
                 fail(&mut r.outcome, &mut r.why, reason);
             } else if export.lean.get(name.as_str()) != Some(&sha) {
+                self.catch(Control::SubstitutedImport, &pair.id);
                 fail(
                     &mut r.outcome,
                     &mut r.why,
@@ -1687,6 +1732,7 @@ impl Gate<'_> {
             ] {
                 let now = util::sha256_file(&export.dir.join(name)).ok();
                 if now.as_ref() != digests.get(name.as_str()) {
+                    self.catch(Control::StaleImport, &pair.id);
                     fail(
                         &mut r.outcome,
                         &mut r.why,
@@ -1700,6 +1746,7 @@ impl Gate<'_> {
         match std::fs::create_dir(&build_dir) {
             Ok(()) => r.fresh_imports = true,
             Err(e) => {
+                self.catch(Control::StaleBindingModule, &pair.id);
                 let reason = format!("build directory pairs/{}/build is not new: {e}", pair.id);
                 fail(&mut r.outcome, &mut r.why, reason);
             }
@@ -1711,8 +1758,11 @@ impl Gate<'_> {
             fail(&mut r.outcome, &mut r.why, "no Lean check (--wp-dir) to run");
             return Ok((r, None));
         };
-        if let Some(reason) = refusal {
-            fail(&mut r.outcome, &mut r.why, reason);
+        if let Some((reason, pin)) = refusal {
+            if *pin {
+                self.catch(Control::WrongCheckerBinary, &pair.id);
+            }
+            fail(&mut r.outcome, &mut r.why, reason.clone());
             return Ok((r, None));
         }
         let exit = lean.check(&request)?;
@@ -1720,7 +1770,7 @@ impl Gate<'_> {
             fail(&mut r.outcome, &mut r.why, format!("Lean exited {exit}"));
         }
         let Ok(bytes) = util::read(&report_path) else {
-            fail(&mut r.outcome, &mut r.why, "omitted: Lean wrote no lean_report");
+            fail(&mut r.outcome, &mut r.why, "Lean wrote no lean_report");
             return Ok((r, None));
         };
         r.lean_report_sha256 = Some(util::sha256(&bytes));
@@ -1777,6 +1827,7 @@ impl Gate<'_> {
                 Err(e) => why.push(format!("checker imports have no digest: {e}")),
                 Ok(digest) => {
                     if digest != checker.imports_sha256 {
+                        self.catch(Control::WrongCheckerImports, &pair.id);
                         why.push(format!(
                             "checker imports have SHA-256 {digest}, the inventory pins {}",
                             checker.imports_sha256
@@ -1786,12 +1837,12 @@ impl Gate<'_> {
                 }
             },
         }
-        why.extend(check_theorems(
-            &report,
-            checker,
-            &request.before_definition,
-            &request.after_definition,
-        ));
+        let (theorems, restated) =
+            check_theorems(&report, checker, &request.before_definition, &request.after_definition);
+        if restated {
+            self.catch(Control::WrongTheoremStatement, &pair.id);
+        }
+        why.extend(theorems);
         for reason in why {
             fail(&mut r.outcome, &mut r.why, reason);
         }
@@ -1866,8 +1917,9 @@ fn check_theorems(
     checker: &Checker,
     before: &str,
     after: &str,
-) -> Vec<String> {
+) -> (Vec<String>, bool) {
     let mut why = Vec::new();
+    let mut restated = false;
     for expected in &checker.theorems {
         let Some(t) = report.theorems.iter().find(|t| t.name == expected.name) else {
             why.push(format!("lean_report has no checker theorem {}", expected.name));
@@ -1882,6 +1934,7 @@ fn check_theorems(
         }
         let want = instantiate(&expected.statement, before, after);
         if t.statement.as_deref() != Some(want.as_str()) {
+            restated = true;
             why.push(format!(
                 "checker theorem {} states {:?}, not the pinned statement {want:?}",
                 t.name,
@@ -1889,11 +1942,11 @@ fn check_theorems(
             ));
         }
     }
-    why
+    (why, restated)
 }
 
 /// A refusing control: a typed edit of a run the gate must refuse.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Control {
     /// A pair left without a result.
     OmittedPair,
@@ -1999,7 +2052,9 @@ impl Control {
         }
     }
 
-    /// What the gate's reason must say for the refusal to count.
+    /// What the gate's reason for the refusal says. A refusal counts by [`Self::caught`] and
+    /// [`Self::refuses_text`], never by these words, which a reason can hold for another cause:
+    /// a reason quotes what Lean, the compiler or the inventory wrote.
     pub const fn marker(self) -> &'static str {
         match self {
             Self::OmittedPair => "omitted",
@@ -2016,6 +2071,37 @@ impl Control {
             Self::WrongTheoremStatement => "pinned statement",
             Self::MissingCompilerDigest | Self::NullCompilerDigest => "binary_sha256",
         }
+    }
+
+    /// Whether the gate refused the run it edits for this control's own reason: the check the
+    /// control is for refused its job or pair ([`Checked::caught`], recorded at the check), or,
+    /// for an omitted pair, the pair has no result. A failure of anything else, Lean's exit, a
+    /// missing or unreadable report or what a report says, never counts.
+    pub fn caught(self, checked: &Checked, edited: &BindingInventory) -> bool {
+        let subject = if self.needs_pair() {
+            edited.pairs.first().map(|p| &p.id)
+        } else {
+            edited.jobs.first().map(|j| &j.id)
+        };
+        let Some(subject) = subject else { return false };
+        if self == Self::OmittedPair {
+            return !checked.pairs.iter().any(|r| r.pair == *subject);
+        }
+        checked.caught.contains(&(self, subject.clone()))
+    }
+
+    /// Whether reading its edited inventory was refused for its own reason: exactly the refusal
+    /// of the field it removes or nulls.
+    pub fn refuses_text(self, refusal: &[String]) -> bool {
+        let want = match self {
+            Self::MissingCompilerDigest => "is missing",
+            Self::NullCompilerDigest => "is null",
+            _ => return false,
+        };
+        let want = format!(
+            "the inventory's compiler.binary_sha256 {want}: the gate runs only a pinned compiler"
+        );
+        refusal.contains(&want)
     }
 
     /// Whether it edits a pair.
@@ -2195,19 +2281,26 @@ pub fn controls(
                 Ok(why) => result.why = why,
                 Err(e) => result.why.push(format!("error: {e}")),
             }
-            result.refused = result.why.iter().any(|w| w.contains(control.marker()));
+            result.refused = control.refuses_text(&result.why);
             results.push(result);
             continue;
         }
         match control.inventory(inventory) {
             Err(e) => result.why.push(format!("cannot run: {e}")),
             Ok(edited) => {
-                let gate =
-                    Gate { compile, lean, hooks: &control, control: control.name(), runs, jobs };
+                let gate = Gate {
+                    compile,
+                    lean,
+                    hooks: &control,
+                    control: control.name(),
+                    runs,
+                    jobs,
+                    caught: Mutex::default(),
+                };
                 match gate.check(&edited, dir, &work.join(control.name())) {
                     Ok(checked) => {
                         result.why = checked.failures(&edited);
-                        result.refused = result.why.iter().any(|w| w.contains(control.marker()));
+                        result.refused = control.caught(&checked, &edited);
                     }
                     Err(e) => result.why.push(format!("error: {e}")),
                 }
@@ -2326,7 +2419,7 @@ pub fn bind(
                             result.why.push("the inventory was read".to_string())
                         }
                         Ok(refusal) => {
-                            result.refused = refusal.iter().any(|w| w.contains(control.marker()));
+                            result.refused = control.refuses_text(&refusal);
                             result.why = refusal;
                         }
                         Err(e) => result.why.push(format!("error: {e}")),
@@ -2340,12 +2433,12 @@ pub fn bind(
                             control: control.name(),
                             runs: opts.runs,
                             jobs: opts.jobs,
+                            caught: Mutex::default(),
                         };
                         match gate.check(&edited, &loaded.dir, &opts.work.join("run")) {
                             Ok(checked) => {
                                 result.why = checked.failures(&edited);
-                                result.refused =
-                                    result.why.iter().any(|w| w.contains(control.marker()));
+                                result.refused = control.caught(&checked, &edited);
                                 report.checker = checked.checker;
                                 report.jobs = checked.jobs;
                                 report.pairs = checked.pairs;
@@ -2370,6 +2463,7 @@ pub fn bind(
                     control: "main",
                     runs: opts.runs,
                     jobs: opts.jobs,
+                    caught: Mutex::default(),
                 };
                 match gate.check(inventory, &loaded.dir, &opts.work.join("run")) {
                     Ok(checked) => {
